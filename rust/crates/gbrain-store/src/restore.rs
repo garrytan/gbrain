@@ -673,6 +673,9 @@ impl Store {
         let identity = self.restore_identity()?;
         let inventory_key = format!("restore.{}.detached_execution", plan.restore_id);
         let config_key = keys::text(keys::CONFIG, &[&inventory_key]);
+        // `set_config('gbrain.topology_change','on',true)` in the PGLite restore transaction
+        // (backup/snapshot.ts): the source rebase is writer administration (`write_scope.rs`).
+        let _topology = crate::write_scope::grant::topology_change();
         let report = self.write(|tx| {
             if tx.get(&config_key)?.is_some() {
                 return Err(StoreError::new(INVALID_STATE, format!("restore {} was already applied", plan.restore_id)));

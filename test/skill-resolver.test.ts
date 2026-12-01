@@ -29,6 +29,7 @@ import { acquireLease, holdsLease, releaseLease, tryAcquireLease } from '../src/
 import { commitSession, commitSessionAsync, gcSessions, gcSessionsAsync, loadSession, sessionGcSettled, sessionKey } from '../src/core/skills/resolver/session.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
 import { parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
+import { parseSkillFrontmatter } from '../src/core/skill-frontmatter.ts';
 import { appendDailyLog, appendDailyLogSync, DAILY_LOG_DAY_CAP_BYTES, dailyLogFile, LANE_LOG, readRecentDailyLog, RESOLVER_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { EXCLUDE_MAX, STAT_CHECK_SLICE } from '../src/core/skills/resolver/resolve.ts';
 import { RACY_MTIME_MS } from '../src/core/skills/resolver/build.ts';
@@ -1101,6 +1102,16 @@ describe('deprecated skills', () => {
     const named = await resolveSkills({ message: 'use the reports skill', top_gate: 0 }, { home });
     expect(named.output.suggestions[0]).toMatchObject({ id: 'reports', match_strength: 'named', path: old });
     expect(named.output.suggestions[0]!.reason).toStartWith('named in the turn; deprecated, use status-digest instead; ');
+  });
+
+  test('the trigger index and the resolver read deprecated the same way, however the YAML spells it', () => {
+    for (const v of ['true', 'True', 'TRUE', 'true # retired', '"true"', 'false', 'False', 'yes']) {
+      const text = `---\nname: reports\ndescription: Write weekly status reports\ndeprecated: ${v}\n---\nBody.\n`;
+      expect({ v, deprecated: Boolean(parseSkillFrontmatter(text)?.deprecated) }).toEqual({ v, deprecated: parseSkillDoc(text).deprecated });
+    }
+    const broken = '---\nname: reports\ndescription: Use when: writing reports\ndeprecated: true\n---\nBody.\n';
+    expect(parseSkillFrontmatter(broken)?.deprecated).toBe(true);
+    expect(parseSkillDoc(broken).deprecated).toBe(true);
   });
 
   test('a JSON entry takes deprecated and replaced_by the same way, and a deprecated that is not a boolean is refused', async () => {

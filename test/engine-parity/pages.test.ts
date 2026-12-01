@@ -23,6 +23,7 @@ import { syncIdentityDecisions } from '../../src/core/entities/identity-decision
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { parseFindPattern, type FindPagesQuery } from '../../src/core/page-find.ts';
 import { QUARANTINE_KEY } from '../../src/core/quarantine.ts';
+import type { PageCountQuery } from '../../src/core/page-counts.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import type { Page, PageInput } from '../../src/core/types.ts';
 import { archiveSource, createSource, parityArms, pick, sorted } from './harness.ts';
@@ -761,6 +762,41 @@ describe('engine parity: pages', () => {
       expect(out.hidden).not.toContain('alt:people/alice-example');
       expect(out.granted).toContain('default:people/private-example');
       expect(out.member).toContain('default:people/readers-example');
+      return out;
+    },
+  );
+
+  parityTest(
+    'countPagesBy under untrusted leaves out private and quarantined pages, before grouping',
+    { methods: ['countPagesBy', 'putPage', 'softDeletePage'] },
+    async (engine, backend) => {
+      await seedPrivate(engine, backend);
+      // A distinct type per hidden page, so a dropped policy changes bySourceType and the groups, not only the totals.
+      await engine.putPage('notes/private-note', {
+        type: 'note', title: 'notes/private-note', compiled_truth: 'private note body', timeline: '', frontmatter: { visibility: 'private' },
+      });
+      await engine.putPage('companies/quarantined-example', {
+        type: 'company', title: 'companies/quarantined-example', compiled_truth: 'quarantined body', timeline: '',
+        frontmatter: { [QUARANTINE_KEY]: { reason: 'parity' } },
+      });
+      const count = async (untrusted?: PageCountQuery['untrusted']) => {
+        const plain = await engine.countPagesBy({ untrusted });
+        const grouped = await engine.countPagesBy({ untrusted }, (types) => types.map((t) => (t === 'person' ? 'people' : t)));
+        return {
+          bySourceType: sorted(plain.bySourceType, (r) => `${r.source_id}:${r.type}`),
+          total: plain.total,
+          byTypeGroup: sorted(grouped.byTypeGroup, (r) => r.group),
+          groupedTotal: grouped.total,
+        };
+      };
+      const out = { trusted: await count(), empty: await count({}), hidden: await count({ excludePrivate: true }) };
+      const types = (c: typeof out.trusted) => c.bySourceType.map((r) => `${r.source_id}:${r.type}`);
+      expect(types(out.trusted)).toEqual(['alt:person', 'default:company', 'default:note', 'default:person']);
+      expect(types(out.empty)).toEqual(['alt:person', 'default:note', 'default:person']);
+      expect(types(out.hidden)).toEqual(['default:person']);
+      expect(out.hidden.byTypeGroup.map((g) => g.group)).toEqual(['people']);
+      expect(out.hidden.groupedTotal).toEqual(out.hidden.total);
+      expect(out.hidden.total.pages).toBeLessThan(out.empty.total.pages);
       return out;
     },
   );

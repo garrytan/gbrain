@@ -204,7 +204,6 @@ src/commands/doctor/skill-checks.ts#skillsManifestIntegrityCheck	catch_empty	1
 src/commands/embed.ts#embedAllStale	catch_empty	2
 src/commands/embed.ts#preflightDimMismatch	catch_empty	2
 src/commands/embed.ts#runEmbedCore	catch_empty	1
-src/commands/engine-shadow.ts#seedFrom	promise_catch_empty	1	added on the shadow seed branch (rust-engine/shadow-s3) before it merged this guard; known debt, fix by a typed degraded marker
 src/commands/engine-status.ts#mountFor	catch_empty	1
 src/commands/enrich.ts#retrieveEvidence	catch_empty	1
 src/commands/eval-cross-modal.ts#runBatchMode	catch_empty	1
@@ -468,7 +467,6 @@ src/core/audit/self-upgrade-audit.ts#readAllSelfUpgrades	catch_empty	1
 src/core/autopilot-heartbeat.ts#readAutopilotHeartbeat	catch_empty	1
 src/core/autopilot-heartbeat.ts#readDaemonStaleAfter	catch_empty	1
 src/core/autopilot-lock.ts#readProcessCommand	catch_empty	1
-src/core/autopilot-paths.ts#autopilotPauseReason	catch_empty	1
 src/core/autopilot-paths.ts#readInstallIdRecord	catch_empty	1
 src/core/backfill-base.ts#ensureBackfillIndex	capability_refusal_swallowed	1
 src/core/backfill-base.ts#getCheckpoint	catch_empty	1
@@ -1045,7 +1043,6 @@ src/core/persistence/bounded-reads.ts#boundedReads>get<anon@1>	capability_refusa
 src/core/persistence/capacity-view.ts#readCapacityView	promise_catch_empty	1
 src/core/persistence/claim-phase.ts#readMaxClaimMs	promise_catch_empty	1
 src/core/persistence/connector-status.ts#readGitHoldStatuses	promise_catch_empty	1
-src/core/persistence/connector-sync.ts#ManagedConnectorSync.submit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/connector-sync.ts#prepareConnectorMutation	promise_catch_empty	1
 src/core/persistence/consumer-diagnostics.ts#hostIdentityMismatches<anon@1>	catch_empty	1
 src/core/persistence/consumer-election.ts#WaiterOnlyConsumer.reportServeOverlap	catch_empty	1
@@ -1282,7 +1279,6 @@ src/core/rust-engine/addon-loader.ts#readCachedManifest	catch_empty	1
 src/core/rust-engine/chunk-input.ts#defaultModel	catch_empty	1
 src/core/rust-engine/store-members/chunks.ts#writeChunks	promise_catch_empty	1
 src/core/rust-engine/store-members/pages.ts#currentRevision	promise_catch_empty	1
-src/core/rust-engine/store-members/transactions.ts#savepoint<anon@5>	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/core/rust-engine/store.ts#openRustStore	promise_catch_empty	1
 src/core/rust-engine/store.ts#openRustStore>close	promise_catch_empty	1
 src/core/schema-events.ts#readRecentSchemaEvents	catch_empty	3
@@ -1417,7 +1413,7 @@ src/core/setup/launcher-lanes.ts#readJson	catch_empty	1
 src/core/setup/local-receipts.ts#parse	catch_empty	1
 src/core/setup/openclaw-skill-plugin.ts#openclawRoster	catch_empty	1
 src/core/setup/openclaw-skill-plugin.ts#readOpenclawSkillState	catch_empty	1
-src/core/setup/openclaw-skill-plugin.ts#removeOpenclawSkillPlugin	catch_empty	1
+src/core/setup/openclaw-skill-plugin.ts#turnOpenclawSkillOff	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#installedAccess	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#openclawPluginRegistered	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#removeOpenclawTurnPlugin	catch_empty	1

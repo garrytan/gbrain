@@ -46,9 +46,9 @@ export function followHarness<E extends BrainEngine>(primary: E, opts: { failRaw
 export const PAGE = (title: string) => ({ type: 'person' as const, title, compiled_truth: `${title} body.`, timeline: '' });
 
 /**
- * A write member whose pre-read selects a column that does not exist, so the pre-read query fails. Run it inside a
- * transaction after a real write: the transaction must still commit (the failed read must not abort it) and the batch
- * must carry a relation-level item for the member's table.
+ * A write member whose pre-read selects a column that does not exist, so the pre-read query would fail. Run it inside a
+ * transaction after a real write: the transaction must still commit and the batch must carry a relation-level item for the
+ * member's table (`pre_read_busy`: inside a transaction no pre-read runs).
  */
 export async function failedPreReadKeepsTransaction(primary: BrainEngine): Promise<void> {
   const proto = Object.getPrototypeOf(primary) as Record<string, unknown>;
@@ -64,13 +64,13 @@ export async function failedPreReadKeepsTransaction(primary: BrainEngine): Promi
   if (!(await primary.getPage('people/savepoint'))) throw new Error('the transaction did not commit');
   if (!(await primary.getTags('people/savepoint')).includes('after')) throw new Error('the write after the failed pre-read was lost');
   const items = h.batches.flatMap((b) => b.items);
-  if (!items.some((i) => i.kind === 'relation' && i.relation === 'pages' && i.reason === 'pre_read_failed')) throw new Error(`no relation-level item: ${JSON.stringify(items)}`);
+  if (!items.some((i) => i.kind === 'relation' && i.relation === 'pages' && i.reason === 'pre_read_busy')) throw new Error(`no relation-level item: ${JSON.stringify(items)}`);
 }
 
 /**
  * The same failing pre-read, sent while sibling writes of the same transaction are in flight (how a pipelined import or put_page
- * sends its statements together): the failed shadow read must not undo any of them. Every sibling call resolves, so a sibling write
- * missing after the commit is a primary write the shadow rolled back.
+ * sends its statements together): a shadow read must not undo any of them, and inside a transaction none runs. Every sibling call resolves,
+ * so a sibling write missing after the commit is a primary write the shadow rolled back.
  */
 export async function failedPreReadKeepsSiblingWrites(primary: BrainEngine): Promise<void> {
   const proto = Object.getPrototypeOf(primary) as Record<string, unknown>;
@@ -97,12 +97,12 @@ export async function failedPreReadKeepsSiblingWrites(primary: BrainEngine): Pro
     ...((await primary.getPage('people/sibling'))?.title === 'Raw Sibling' ? [] : ['the raw page update'])];
   if (lost.length) throw new Error(`the failed shadow pre-read rolled back sibling writes that reported success: ${lost.join(', ')}`);
   const items = h.batches.flatMap((b) => b.items);
-  if (!items.some((i) => i.kind === 'relation' && i.relation === 'pages' && i.reason === 'pre_read_failed')) throw new Error(`no relation-level item: ${JSON.stringify(items)}`);
+  if (!items.some((i) => i.kind === 'relation' && i.relation === 'pages' && i.reason === 'pre_read_busy')) throw new Error(`no relation-level item: ${JSON.stringify(items)}`);
 }
 
 /**
- * A pre-read beside a running nested transaction waits for it, while a followed write inside that nested transaction never waits for the outer
- * pre-read (which is waiting for it): both writes commit, row by row, with no stall until the 2 second bound.
+ * A followed delete beside a running nested transaction, and a followed write inside it: both commit with no stall, and both are relation-level
+ * (`pre_read_busy`), because inside a transaction no pre-read runs and nothing waits for one.
  */
 export async function busyPreReadIsRelationLevel(primary: BrainEngine): Promise<void> {
   const h = followHarness(primary);
@@ -112,7 +112,7 @@ export async function busyPreReadIsRelationLevel(primary: BrainEngine): Promise<
   await h.engine.transaction(async (tx) => {
     await Promise.all([
       tx.transaction(async (nested) => { await new Promise((r) => setTimeout(r, 30)); await nested.addTag('people/busy', 'nested'); }),
-      tx.deletePage('people/busy-gone'), // a delete pre-reads the rows it removes: it waits for the nested transaction
+      tx.deletePage('people/busy-gone'), // outside a transaction a delete pre-reads the rows it removes; inside one it does not
     ]);
   });
   const ms = Date.now() - t0;
@@ -120,7 +120,8 @@ export async function busyPreReadIsRelationLevel(primary: BrainEngine): Promise<
   if (await primary.getPage('people/busy-gone')) throw new Error('the delete did not commit');
   if (ms > 1_500) throw new Error(`the nested write and the waiting delete stalled each other until the bound (${ms} ms)`);
   const items = h.batches.flatMap((b) => b.items);
-  if (items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')) throw new Error(`a write was planned pre_read_busy: ${JSON.stringify(items)}`);
+  for (const relation of ['pages', 'tags']) if (!items.some((i) => i.kind === 'relation' && i.relation === relation && i.reason === 'pre_read_busy')) throw new Error(`no relation-level ${relation} item: ${JSON.stringify(items)}`);
+  if (items.some((i) => i.kind === 'rows' && (i.relation === 'pages' || i.relation === 'tags'))) throw new Error(`an in-transaction write was read row by row: ${JSON.stringify(items)}`);
 }
 
 /**
@@ -147,7 +148,7 @@ export async function syncThrowRollsBackHeldWrite(primary: BrainEngine): Promise
 
 /**
  * Follow and write sampling wired together, as production wires them: a sampled page write holds the sampler's gate, and a tag write sent beside it
- * waits there. When it is let go, its own pre-read must not wait for itself: it is planned row by row, at once, not relation-level after a timeout.
+ * waits there. When it is let go it must not wait for itself (no stall until a bound); it is relation-level at once, as every in-transaction followed write is.
  */
 export async function sampledSiblingDoesNotWaitForItself(primary: BrainEngine): Promise<void> {
   const batches: InvalidationBatch[] = [];
@@ -159,7 +160,8 @@ export async function sampledSiblingDoesNotWaitForItself(primary: BrainEngine): 
   const ms = Date.now() - t0;
   await sampler.settle(2_000);
   const items = batches.flatMap((b) => b.items);
-  if (items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')) throw new Error(`a call waited for itself and was planned relation-level (${ms} ms): ${JSON.stringify(items)}`);
+  if (ms > 1_500) throw new Error(`a call waited for itself (${ms} ms): ${JSON.stringify(items)}`);
+  if (!items.some((i) => i.kind === 'relation' && i.relation === 'tags' && i.reason === 'pre_read_busy')) throw new Error(`the tag write was not relation-level: ${JSON.stringify(items)}`);
   if (!(await primary.getTags('notes/gate')).includes('tagged')) throw new Error('the tag write was lost');
 }
 
@@ -230,7 +232,7 @@ export async function heldCallKeepsItsContext(primary: BrainEngine): Promise<voi
   if (JSON.stringify(rows.map((r) => [r.slug, r.title])) !== JSON.stringify([['People/Legacy', 'Legacy Updated']])) throw new Error(`the held write lost its caller's context: ${JSON.stringify(rows)}`);
 }
 
-/** A nested transaction the callback already awaited no longer counts as running: the next followed write is planned row by row. */
+/** A followed write after a nested transaction the callback already awaited commits at once and is relation-level, as every in-transaction followed write is. */
 export async function finishedNestedIsNotBusy(primary: BrainEngine): Promise<void> {
   const h = followHarness(primary);
   await primary.putPage('people/after-nested', PAGE('After Nested'));
@@ -239,7 +241,8 @@ export async function finishedNestedIsNotBusy(primary: BrainEngine): Promise<voi
     await tx.addTag('people/after-nested', 'next');
   });
   const items = h.batches.flatMap((b) => b.items);
-  if (items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')) throw new Error(`a finished nested transaction made the next write busy: ${JSON.stringify(items)}`);
+  if (!(await primary.getTags('people/after-nested')).includes('next')) throw new Error('the write after the nested transaction was lost');
+  if (!items.some((i) => i.kind === 'relation' && i.relation === 'tags' && i.reason === 'pre_read_busy') || items.some((i) => i.kind === 'rows' && i.relation === 'tags')) throw new Error(`the in-transaction tag write was not relation-level: ${JSON.stringify(items)}`);
 }
 
 /** An unawaited followed write inside a nested transaction that then throws stays rolled back with it, and an awaited one inside a nested transaction never waits on that transaction. */
@@ -259,7 +262,6 @@ export async function nestedFollowedWritesStayInTheirSavepoint(primary: BrainEng
   if ((await value('test.follow.rollback')) !== 'keep') throw new Error('the unawaited write escaped its nested rollback');
   if ((await value('test.follow.awaited')) !== undefined) throw new Error('the awaited nested write did not commit');
   if (ms > 1_500) throw new Error(`a write inside a nested transaction waited on that transaction (${ms} ms)`);
-  if (h.batches.flatMap((b) => b.items).some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')) throw new Error('a nested write was planned pre_read_busy');
 }
 
 /** Writes keep their submission order while a sibling nested transaction runs: an unset sent before a set of the same key never lands after it. */
@@ -389,46 +391,60 @@ export async function pgliteTemplateWriteIsSeen(primary: BrainEngine): Promise<v
 }
 
 /**
- * A nested transaction that waits for a later call of its enclosing transaction, while an outer write waits for the nested one: the committed result is
- * the one the same calls give with shadow off. Two cases: the nested transaction waits for a later outer read and then rolls back (the driver runs the
- * outer delete inside the nested savepoint, so the rollback undoes it), and it waits for a later outer write (that write must not overtake the earlier one).
+ * A nested transaction that is still open while its enclosing transaction sends an outer write and then waits on a later outer call: the committed
+ * result is the one the same calls give with shadow off. The engine holds the outer calls until the nested transaction ends (page-state/transactions.ts),
+ * so the nested transaction ends on its own (a timer), never by waiting for an outer call: that pattern hangs and is unsupported. Two cases: the nested
+ * transaction rolls back (the outer delete must survive it) and it commits while a later outer write follows the delete (it must not overtake it).
  */
-export async function nestedThatWaitsForALaterCallMatchesShadowOff(primary: BrainEngine): Promise<void> {
+export async function nestedBesideHeldOuterCallsMatchesShadowOff(primary: BrainEngine): Promise<void> {
   const rolledBack = async (eng: BrainEngine) => {
     await primary.setConfig('test.follow.trapped', 'present');
     let opened!: () => void; const nestedOpen = new Promise<void>((r) => { opened = r; });
-    let flush!: () => void; const flushed = new Promise<void>((r) => { flush = r; });
     await eng.transaction(async (tx) => {
-      const nested = tx.transaction(async (inner) => { await inner.executeRaw('SELECT 1'); opened(); await flushed; throw new Error('nested rollback'); })
+      const nested = tx.transaction(async (inner) => { await inner.executeRaw('SELECT 1'); opened(); await new Promise((r) => setTimeout(r, 50)); throw new Error('nested rollback'); })
         .catch((e: Error) => { if (e.message !== 'nested rollback') throw e; });
       await nestedOpen;
       const write = tx.unsetConfig('test.follow.trapped');
-      await tx.executeRaw('SELECT 1'); // a later outer call the nested transaction waits for
-      flush();
+      await tx.executeRaw('SELECT 1'); // a later outer call, held until the nested transaction has rolled back
       await write;
       await nested;
     });
     return (await primary.getConfig('test.follow.trapped')) ?? 'none';
   };
+  // The same delete sent on the transaction's driver handle (shadow mode wraps that handle's queries itself).
+  const driverDelete = async (eng: BrainEngine) => {
+    await primary.setConfig('test.follow.driver', 'present');
+    let opened!: () => void; const nestedOpen = new Promise<void>((r) => { opened = r; });
+    await eng.transaction(async (tx) => {
+      const nested = tx.transaction(async (inner) => { await inner.executeRaw('SELECT 1'); opened(); await new Promise((r) => setTimeout(r, 50)); throw new Error('nested rollback'); })
+        .catch((e: Error) => { if (e.message !== 'nested rollback') throw e; });
+      await nestedOpen;
+      const handle = tx as unknown as { sql?: { unsafe(text: string, params: unknown[]): Promise<unknown> }; db?: { query(text: string, params: unknown[]): Promise<unknown> } };
+      const text = "DELETE FROM config WHERE key = $1";
+      const write = handle.sql ? handle.sql.unsafe(text, ['test.follow.driver']) : handle.db!.query(text, ['test.follow.driver']);
+      await write;
+      await nested;
+    });
+    return (await primary.getConfig('test.follow.driver')) ?? 'none';
+  };
   const overtaken = async (eng: BrainEngine) => {
     await primary.setConfig('test.follow.order', 'original');
     let opened!: () => void; const nestedOpen = new Promise<void>((r) => { opened = r; });
-    let release!: () => void; const latch = new Promise<void>((r) => { release = r; });
     await eng.transaction(async (tx) => {
-      const nested = tx.transaction(async (inner) => { await inner.executeRaw('SELECT 1'); opened(); await latch; });
+      const nested = tx.transaction(async (inner) => { await inner.executeRaw('SELECT 1'); opened(); await new Promise((r) => setTimeout(r, 50)); });
       await nestedOpen;
       const unset = tx.unsetConfig('test.follow.order');
-      await tx.setConfig('test.follow.order', 'replacement'); // a later outer write the nested transaction waits for
-      release();
+      await tx.setConfig('test.follow.order', 'replacement'); // a later outer write, held with the unset until the nested transaction ends
       await Promise.all([nested, unset]);
     });
     return (await primary.getConfig('test.follow.order')) ?? 'none';
   };
   const wrong: string[] = [];
-  for (const [name, run] of [['a nested rollback after a later outer read', rolledBack], ['a later outer write', overtaken]] as const) {
+  for (const [name, run, expected] of [['a nested rollback beside an outer delete', rolledBack, 'none'], ['a nested rollback beside a driver-handle delete', driverDelete, 'none'], ['a later outer write', overtaken, 'replacement']] as const) {
     const off = await run(primary);
     const on = await run(followHarness(primary).engine);
     if (on !== off) wrong.push(`${name}: '${on}' with shadow on, '${off}' with shadow off`);
+    else if (off !== expected) wrong.push(`${name}: '${off}' committed with shadow on and off, expected '${expected}'`);
   }
   if (wrong.length) throw new Error(`shadow mode changed what a transaction committed: ${wrong.join('; ')}`);
 }

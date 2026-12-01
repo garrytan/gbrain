@@ -4,7 +4,7 @@
  * fake engines, the report and the doctor check. CLI, engine-factory and real-child coverage live in
  * rust-engine-shadow.serial.test.ts (they set GBRAIN_HOME).
  */
-import { describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, jest, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,6 +33,9 @@ import { shadowChildArgv } from '../src/shadow/attach.ts';
 import { parseBenchmarkEngineKind, createBenchmarkBrain, RustEngineAddonUnavailableError } from '../src/eval/longmemeval/harness.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
+
+manifestIsRunningBuild();
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -110,8 +113,8 @@ describe('wrapper', () => {
     expect(s.counters.sampled_out).toBe(1);
     const sampled = wrapShadowEngine(primary, s, { sampleRate: 1 });
     await (sampled.getPage as unknown as (arg: unknown) => Promise<unknown>)(probe);
-    // A sampled read reads the probe three times: the function-argument check, the argument encode and the result encode.
-    expect(touched).toBe(3);
+    // A sampled read reads the probe twice: the argument encode and the result encode. The function-argument check reads property descriptors only, never a getter.
+    expect(touched).toBe(2);
     expect(s.offered).toHaveLength(1);
   });
 
@@ -235,6 +238,21 @@ describe('wrapper', () => {
 
 describe('mirror queue', () => {
   const read = (op = 'getPage'): CapturedRead => ({ op, args: ['a'], result: { slug: 'a' }, primary_ms: 1, at: 1 });
+
+  test('a read started while the follower holds unsent writes carries behind: true, taken before the call; otherwise the field is absent', async () => {
+    const lines: string[] = [];
+    let behind = true;
+    const q = new MirrorQueue({ bound: 8, transport: { send: (l) => { lines.push(l); return true; } }, schedule: () => {}, behind: () => behind });
+    const primary = fakePrimary();
+    const getPage = (primary as unknown as { getPage: (slug: string) => Promise<unknown> }).getPage.bind(primary);
+    (primary as unknown as { getPage: (slug: string) => Promise<unknown> }).getPage = async (slug) => { behind = false; return getPage(slug); }; // sent while the read runs
+    const engine = wrapShadowEngine(primary, { counters: q.counters, offer: (c) => q.offer(c), token: () => q.token(), active: () => true }, { sampleRate: 1 });
+    await engine.getPage('a');
+    await engine.getPage('b');
+    q.stop();
+    expect(lines.map((l) => JSON.parse(l)).filter((e) => e.t === 'read').map((e) => [e.args[0], e.behind])).toEqual([['a', true], ['b', undefined]]);
+    expect(new MirrorQueue({ bound: 1, transport: { send: () => true }, behind: () => { throw new Error('x'); } }).token().behind).toBeUndefined(); // unknown is no lag evidence
+  });
 
   test('sheds once the bound is reached and never blocks', async () => {
     const lines: string[] = [];
@@ -793,8 +811,13 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
   test('a sample is qualifying only by the op the sampler wrote as its second key, never by text inside the page', () => {
     expect(sampleQualifyingWeight('{"t":"write","op":"putPage","args":[]}\n')).toBe(1);
     for (const op of ['deletePage', 'addLink', 'addLinksBatch', 'removeLink']) expect(sampleQualifyingWeight(`{"t":"write","op":"${op}"}\n`)).toBe(1);
-    expect(sampleQualifyingWeight('{"t":"write","op":"softDeletePages","outcome":"capability_missing"}\n')).toBe(0);
-    expect(sampleQualifyingWeight('{"t":"write","op":"softDeletePages","args":[{"op":"putPage"}],"dropped":3}\n')).toBe(3); // the refusals it carries only
+    // The six still compared of the nine added since adapter version 13 qualify the same way (write-compare.ts PILOT_WRITES, the one set).
+    for (const op of ['softDeletePage', 'softDeletePages', 'stripStaleFrontmatterKeys']) expect(sampleQualifyingWeight(`{"t":"write","op":"${op}","args":[]}\n`)).toBe(0); // capability_missing, not pilot writes
+    for (const op of ['refreshPageBody', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource', 'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature']) {
+      expect(sampleQualifyingWeight(`{"t":"write","op":"${op}","args":[]}\n`)).toBe(1);
+    }
+    expect(sampleQualifyingWeight('{"t":"write","op":"restorePage","outcome":"capability_missing"}\n')).toBe(0);
+    expect(sampleQualifyingWeight('{"t":"write","op":"restorePage","args":[{"op":"putPage"}],"dropped":3}\n')).toBe(3); // the refusals it carries only
     expect(sampleQualifyingWeight('{"t":"read","op":"putPage"}\n')).toBe(0);
     expect(sampleQualifyingWeight('{"t":"write","x":{"op":"putPage"}}\n')).toBe(0);
   });
@@ -1193,7 +1216,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
         expect(existsSync(join(h.dir, `write-owed.${s0}.json`))).toBe(false); // no record yet
         expect(statSync(join(h.dir, `write-pending.${s0}.json`)).ino).toBe(statSync(join(h.dir, 'child.log')).ino); // linked to child.log
         expect(h.status()).toMatchObject({ state: 'capability_missing', unresolved_replays: 1, pending_markers: [join(h.dir, `write-pending.${s0}.json`)] });
-        await wait(30); expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(true); // nothing cleared it
+        await wait(30); expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(true); // nothing cleared it // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
         // no child.log: the chain falls to state.json
         rmSync(join(h.dir, `write-pending.${s0}.json`)); rmSync(join(h.dir, 'child.log')); writeFileSync(join(h.dir, 'state.json'), '{}');
         expect((h.sup as unknown as { markPending(s: string): boolean }).markPending(s0)).toBe(true);
@@ -1278,10 +1301,11 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
       try {
         h.sup.send(sample(0)); await turn(); const s0 = h.sessions[0]!; h.settle({ [s0]: 1 });
         await h.respawn(0); h.disk.failing = true; h.attempts.length = 0;
+        jest.useFakeTimers(); // the burst's clock and the keeper's timer move only here, 10 ms a step: a stalled runner cannot open a gap as long as a retry interval (#10584: one wall-clock wait(10) took 46 ms)
         const t0 = Date.now(); let maxGap = 0; let last = t0; let reads = 0; const bad: string[] = [];
         h.sup.oweRefused(1);
         while (Date.now() - t0 < 400) {
-          await wait(10); const now = Date.now(); maxGap = Math.max(maxGap, now - last); last = now;
+          jest.advanceTimersByTime(10); await turn(); const now = Date.now(); maxGap = Math.max(maxGap, now - last); last = now;
           h.sup.oweRefused(1); // the burst: a refusal every ~10 ms, status read after each
           if (now - t0 >= 80) { // two retry intervals after the first refusal (one interval, plus a timer's lateness)
             reads++; const st = h.status().state; const markers = readdirSync(h.dir).filter((n) => /^write-pending\.r/.test(n)).length;
@@ -1292,7 +1316,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
         expect(reads).toBeGreaterThan(10);
         expect(bad).toEqual([]);
         expect(h.attempts.length).toBeGreaterThan(0);
-      } finally { h.done(); }
+      } finally { h.done(); jest.useRealTimers(); }
     });
 
     test('ship-r1 A: successful samples cannot postpone the clearing of a marker whose record is already durable', async () => {

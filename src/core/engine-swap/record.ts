@@ -30,6 +30,11 @@ export interface SwapRecord {
   state: SwapState;
   started_at: string;
   updated_at: string;
+  /** The digest of the seed plan the plan's gap count used (seed-gap-recheck.ts seedPlanDigest). The fence step refuses when the store's differs; absent on older records. */
+  seed_plan_digest?: string;
+  /** Whether the approved plan read the brain as managed (plan.ts `managed_known_losses`). Absent in a record an older build
+   * wrote: read as unmanaged, so a brain managed now is refused (plan.ts managedRunGate). */
+  managed?: boolean;
   /** PGLite: a data-directory dump (no `format`). Postgres: `format: 'pg_dump_custom'`. Path, size and hash only. */
   checkpoint?: { format?: 'pg_dump_custom'; path: string; sha256: string; bytes: number; tables: Record<string, number> };
   fence?: { tables: number; drained: number; at: string };
@@ -38,9 +43,15 @@ export interface SwapRecord {
     digests: Array<{ relation: string; rows: number; primary: string; rust: string }>;
     allocators: Array<{ relation: string; counter: string; floor: string | null; ok: boolean }>;
     probe: string;
+    /** The count behind the fence of rows the Rust store has no home for (seed-gap-recheck.ts); always 0 on a verified run. */
+    gaps?: { total: number; observed_at: string };
     at: string;
   };
   switch?: { previous: PreviousAuthority; at: string };
+  /** Set when a resume found this run switched with no store fence for it (a build without the fence, or another
+   * run's accepted fence): writes may have reached the Rust store before the fence, so a failed probe never restores
+   * the old engine (that would strand them); the run stays switched and fenced until a probe passes. */
+  unfenced_switch?: { at: string };
   probe?: { effective_engine: string | null; database_path: string | null; ok: boolean; at: string };
   /** The last failure: the state it stopped at, its code and a diagnostic id (never a value). */
   error?: { state: SwapState; code: string; reason: string | null; diagnostic_id: string; at: string } | null;

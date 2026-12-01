@@ -18,6 +18,10 @@ pub(crate) enum Jsonb {
     String(String),
     Array(Vec<Jsonb>),
     Object(Vec<(String, Jsonb)>),
+    /// A jsonb text saved as Postgres printed it, printed as written. It holds a value this
+    /// reader does not take (a number past `numeric_text`'s range written before the writer
+    /// refused one), so it is never built from parsed input.
+    Saved(String),
 }
 
 impl Jsonb {
@@ -40,7 +44,7 @@ impl Jsonb {
         match self {
             Jsonb::Null => out.push_str("null"),
             Jsonb::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Jsonb::Number(n) => out.push_str(n),
+            Jsonb::Number(n) | Jsonb::Saved(n) => out.push_str(n),
             Jsonb::String(s) => out.push_str(&Value::String(s.clone()).to_string()),
             Jsonb::Array(items) => {
                 out.push('[');
@@ -81,9 +85,20 @@ pub(crate) fn parse(text: &str) -> Option<Jsonb> {
     (parser.at == parser.bytes.len()).then_some(value)
 }
 
+/// The largest exponent Postgres's `numeric` input takes (`INT_MAX / 2`); a larger one overflows,
+/// even on zero.
+const MAX_EXPONENT: i64 = 1_073_741_823;
+/// `NUMERIC_DSCALE_MAX`: the most fraction digits a `numeric` keeps.
+const MAX_SCALE: i64 = 16_383;
+/// The most digits before the point a `numeric` keeps: `NUMERIC_WEIGHT_MAX` (32767) + 1 base-10000
+/// digits of 4 decimal digits each.
+const MAX_WHOLE_DIGITS: i64 = 131_072;
+
 /// The `numeric` text Postgres prints for a JSON number literal: every digit of the literal, the
 /// point moved by the exponent, `max(0, fraction digits - exponent)` fraction digits, no leading
-/// zeros, and no sign on zero. None for text that is not a JSON number or an exponent past 10^6.
+/// zeros, and no sign on zero. None for text that is not a JSON number, and for a number Postgres
+/// refuses with "value overflows numeric format": an exponent past `MAX_EXPONENT`, more than
+/// `MAX_SCALE` fraction digits, or more than `MAX_WHOLE_DIGITS` digits before the point.
 pub(crate) fn numeric_text(literal: &str) -> Option<String> {
     let (negative, rest) = match literal.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -95,12 +110,33 @@ pub(crate) fn numeric_text(literal: &str) -> Option<String> {
     };
     let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits_only = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
-    if int.is_empty() || !digits_only(int) || !digits_only(frac) || exponent.abs() > 1_000_000 {
+    // A signed range check: `exponent.abs()` overflows at `i64::MIN`.
+    if int.is_empty()
+        || !digits_only(int)
+        || !digits_only(frac)
+        || !(-MAX_EXPONENT..=MAX_EXPONENT).contains(&exponent)
+    {
         return None;
     }
     let digits = format!("{int}{frac}");
     let point = int.len() as i64 + exponent;
-    let scale = (frac.len() as i64 - exponent).max(0) as usize;
+    let scale = frac.len() as i64 - exponent;
+    if scale > MAX_SCALE {
+        return None;
+    }
+    let scale = scale.max(0) as usize;
+    let zero = digits.bytes().all(|c| c == b'0');
+    if zero {
+        // Zero keeps only its scale, whatever its exponent, so nothing is built from the exponent.
+        return Some(match scale {
+            0 => "0".to_string(),
+            _ => format!("0.{}", "0".repeat(scale)),
+        });
+    }
+    let leading_zeros = digits.bytes().take_while(|&c| c == b'0').count() as i64;
+    if point - leading_zeros > MAX_WHOLE_DIGITS {
+        return None;
+    }
     let (whole, fraction) = if point <= 0 {
         (
             "0".to_string(),
@@ -122,9 +158,8 @@ pub(crate) fn numeric_text(literal: &str) -> Option<String> {
         "" => "0",
         trimmed => trimmed,
     };
-    let zero = digits.bytes().all(|c| c == b'0');
     let mut out = String::with_capacity(whole.len() + scale + 2);
-    if negative && !zero {
+    if negative {
         out.push('-');
     }
     out.push_str(whole);
@@ -291,6 +326,46 @@ mod tests {
         }
         assert_eq!(numeric_text("1e2000000"), None);
         assert_eq!(numeric_text(".5"), None);
+    }
+
+    #[test]
+    fn numbers_past_postgres_numeric_range_are_refused() {
+        // Each literal is where Postgres 16 starts or stops refusing it with "value overflows
+        // numeric format"; the length is `length(literal::jsonb::text)` when Postgres takes it.
+        let len = |literal: &str| numeric_text(literal).map(|t| t.len());
+        assert_eq!(len("0e1000001"), Some(1));
+        assert_eq!(len("0e1073741823"), Some(1));
+        assert_eq!(len("0e1073741824"), None);
+        assert_eq!(len("0e-1073741824"), None);
+        assert_eq!(len("0.00e1000000"), Some(1));
+        assert_eq!(len("0e-16383"), Some(16385));
+        assert_eq!(len("0e-16384"), None);
+        assert_eq!(len("0.0e-16382"), Some(16385));
+        assert_eq!(len("0.0e-16383"), None);
+        assert_eq!(len("1e-16383"), Some(16385));
+        assert_eq!(len("1e-16384"), None);
+        assert_eq!(len("1.5e-16382"), Some(16385));
+        assert_eq!(len("1.5e-16383"), None);
+        assert_eq!(len("1e131071"), Some(131072));
+        assert_eq!(len("1e131072"), None);
+        assert_eq!(len("12e131070"), Some(131072));
+        assert_eq!(len("12e131071"), None);
+        assert_eq!(len("1.0e131071"), Some(131072));
+        assert_eq!(len("00012e131070"), Some(131072));
+        assert_eq!(len("0e99999999999999999999"), None);
+        assert_eq!(numeric_text("-0e1000001").as_deref(), Some("0"));
+        assert_eq!(numeric_text("-0.00e1").as_deref(), Some("0.0"));
+    }
+
+    #[test]
+    fn an_exponent_at_the_i64_limits_is_refused_without_overflow() {
+        // The exponent parses as an i64; at its limits the range check must not overflow.
+        assert_eq!(numeric_text("1e-9223372036854775808"), None);
+        assert_eq!(numeric_text("0e-9223372036854775808"), None);
+        assert_eq!(numeric_text("-1E-9223372036854775808"), None);
+        assert_eq!(numeric_text("1e9223372036854775807"), None);
+        assert_eq!(numeric_text("1.5e-9223372036854775807"), None);
+        assert_eq!(parse(r#"{"n": 1e-9223372036854775808}"#), None);
     }
 
     #[test]

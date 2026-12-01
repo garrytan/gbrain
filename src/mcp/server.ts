@@ -574,6 +574,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
 
     // v0.45.7 ambient recall: age out stale session cursors once per serve boot (7-day TTL, indexed DELETE). Best-effort — GC failure never blocks serve.
     gcSessionContextState(engine).catch(() => {});
+    import('../core/household/at-risk.ts').then(m => m.refreshAtRiskCandidates(engine)).catch(() => {}); // R2-Q: at_risk candidates rebuilt once per boot
 
     // Startup maintenance sweep [ENG-5][CX-P0.1+P0.3]: the serve process is
     // the lock owner, so it runs the bounded sweep that ingests the corpus +
@@ -666,7 +667,9 @@ export async function handleToolCall(
   engine: BrainEngine,
   tool: string,
   params: Record<string, unknown>,
-  opts?: { sourceId?: string; localFederatedSourceIds?: string[]; writeWaitMs?: number },
+  opts?: { sourceId?: string; localFederatedSourceIds?: string[]; writeWaitMs?: number;
+    /** The trusted local caller named no source / took it from the cwd checkout (OperationContext.localSourceImplicit). */
+    localSourceImplicit?: boolean; localSourceFromCheckout?: boolean },
 ): Promise<unknown> {
   const [{ operations }, { buildOperationContext }] = await Promise.all([import('../core/operations.ts'), loadDispatch()]);
   const op = operations.find(o => o.name === tool);
@@ -685,6 +688,7 @@ export async function handleToolCall(
     ...(opts?.localFederatedSourceIds
       ? { localFederatedSourceIds: opts.localFederatedSourceIds }
       : {}),
+    ...(opts?.localSourceImplicit ? { localSourceImplicit: true, ...(opts.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
   });
 
   return op.handler(ctx, safeParams);

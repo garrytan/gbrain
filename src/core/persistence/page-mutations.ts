@@ -47,7 +47,7 @@ import { decideUnboundWrite, isUnboundSourcePage } from './unbound-source.ts';
 import { assertRestoreOrigin } from './detached-pages.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { colonSlugWindowsRefusal, isWindowsColonTarget } from './native-file-target.ts';
-import { CALLER_CONTENT_OPERATIONS, publishesDatabaseOnly } from './page-prepare.ts';
+import { CALLER_CONTENT_OPERATIONS, pageOwnsNoFile, publishesDatabaseOnly } from './page-prepare.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { liveSearchable } from './searchable.ts';
 import { cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
@@ -263,7 +263,7 @@ const OWNER_FILE_INTENTS: ReadonlySet<string> = new Set(['managed_file_import', 
 export interface PageBatchMember { id: string; index: number; size: number; requestId: string; repeats?: number[] }
 
 export async function submitPageMutation(ctx: OperationContext,
-  input: { operation: string; params: Record<string, unknown>; waitMs?: number; managedFileImport?: true; timelineSection?: TimelineSection; databaseOnly?: 'overwrite_restore' | 'detached';
+  input: { operation: string; params: Record<string, unknown>; waitMs?: number; managedFileImport?: true; timelineSection?: TimelineSection; databaseOnly?: 'overwrite_restore' | 'detached' | 'private_derived';
     /** commit_page_upload: `params.body_ref` names the caller's sealed upload session (persistence/page-upload.ts). */
     stagedBody?: true; unsourcedForkGuard?: true; serverComposed?: true }): Promise<Record<string, unknown>> {
   assertPersistenceAccepting(ctx.engine);
@@ -393,7 +393,7 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
 export async function preparePageAdmission(ctx: OperationContext,
   input: { operation: string; params: Record<string, unknown>; managedFileImport?: true; batch?: PageBatchMember; timelineSection?: TimelineSection;
     /** #6712 `repair overwritten-edits`: publish to the database only, so the restore never rewrites the committed file. */
-    databaseOnly?: 'overwrite_restore' | 'detached'; stagedBody?: true;
+    databaseOnly?: 'overwrite_restore' | 'detached' | 'private_derived'; stagedBody?: true;
     /** pages-02: put_page's handler (and put_pages, and commit_page_upload for a new page, when the caller named no source) asks for the unsourced-put fork refusal, applied to a fresh request after the write authority. */
     unsourcedForkGuard?: true;
     /** GST-4024: the page text is rebuilt by the server from the stored page; the operation screened the caller's own text (secrets.on_write). */
@@ -622,7 +622,12 @@ export async function preparePageAdmission(ctx: OperationContext,
     const fileBacked = Boolean(snapshot?.page.source_path) || Boolean(input.operation === 'revert_version' && snapshot
       && await ctx.engine.readVersionSourcePath(Number(p.version_id), Number(snapshot.page.id)));
     const decision = await decideUnboundWrite(ctx.engine, { sourceId, sourceKind: source.kind, fileBacked, path: ctx.remote === false ? root : null });
-    if (decision.kind === 'claim') binding = await claimWorktree(ctx.engine, sourceId, root, undefined, undefined, { automatic: true });
+    if (decision.kind === 'claim') {
+      // Row 61: preparation's database-only reads run before the claim, so one that refuses leaves the source unclaimed. The answer
+      // does not change the decision; preparation reads it again.
+      await pageOwnsNoFile(ctx.engine, sourceId, slug, snapshot);
+      binding = await claimWorktree(ctx.engine, sourceId, root, undefined, undefined, { automatic: true });
+    }
     else authority.databaseOnlyReason = decision.reason;
   }
   // #6609 (D5): a restore that writes no file refuses a page whose recorded file is gone, unless detach.

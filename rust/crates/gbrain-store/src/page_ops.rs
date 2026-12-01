@@ -137,8 +137,9 @@ pub struct FindPagesQuery {
     pub untrusted: Option<PageReadScope>,
 }
 
-/// `PageCountQuery` without `untrusted`. `since` is an ISO string; `typeGroups` maps each type the
-/// caller's grouper saw to its group (the second call of `countPagesBy` with a grouper).
+/// `PageCountQuery`. `since` is an ISO string; `typeGroups` maps each type the caller's grouper saw
+/// to its group (the second call of `countPagesBy` with a grouper). `untrusted` is a remote caller's
+/// read policy as a `PageReadScope`, applied as in `FindPagesQuery`: a counted page must also pass it.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageCountQuery {
@@ -146,6 +147,7 @@ pub struct PageCountQuery {
     pub source_ids: Option<Vec<String>>,
     pub since: Option<String>,
     pub type_groups: Option<BTreeMap<String, String>>,
+    pub untrusted: Option<PageReadScope>,
 }
 
 /// `DomainBankSampleOpts`.
@@ -1283,11 +1285,22 @@ impl Store {
         };
         let read = self.read()?;
         let sources = sources_by_id(&*read)?;
-        let pages: Vec<PageRecord> = all_pages(&*read)?
+        let mut pages: Vec<PageRecord> = all_pages(&*read)?
             .into_iter()
             .filter(|p| visible(p, &query.source_id, &query.source_ids, &sources))
             .filter(|p| since.is_none_or(|s| effective_us(p) >= s))
             .collect();
+        if let Some(scope) = &query.untrusted {
+            let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
+            let mut kept = Vec::with_capacity(pages.len());
+            let mut owner_only = OwnerOnlyCache::default();
+            for page in pages {
+                if passes_read_scope(&*read, &page, scope, &trust, &sources, &mut owner_only)? {
+                    kept.push(page);
+                }
+            }
+            pages = kept;
+        }
         let mut by_source_type: BTreeMap<(&str, &str), u64> = BTreeMap::new();
         for p in &pages {
             *by_source_type

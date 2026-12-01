@@ -17,6 +17,8 @@ export interface Sample {
   /** Encoded call arguments. */
   args: unknown;
   access?: CallerAccess;
+  /** The schema version the read's page policy rendered by when no remote policy carried one (mirror.ts `schema_version`). */
+  schema_version?: number;
   /** Epoch milliseconds when the primary call returned. */
   at: number;
   /** The serving process's write generation (follower.published) when the read was captured; undefined without a follower. */

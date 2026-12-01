@@ -16,7 +16,8 @@
  *  - Seam: none. The translator runs in process under withCallerAccess; no engine is opened.
  */
 import { describe, expect, test } from 'bun:test';
-import { storePageTextPolicy, storePrivacyPolicy } from '../src/core/rust-engine/store-members/private-provenance.ts';
+import { storeFloorPolicy, storePageTextPolicy, storePrivacyPolicy } from '../src/core/rust-engine/store-members/private-provenance.ts';
+import { storeRemoteFloor } from '../src/core/rust-engine/store-members/remote-floor.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, remoteReadFloorSql, withCallerAccess } from '../src/core/search/private-visibility.ts';
 
 const REMOTE = { hidePrivate: true, restricted: true, applyRemoteReadPolicy: true };
@@ -101,10 +102,26 @@ describe('the Rust page and fact policy translator under excludePrivate', () => 
       for (const policy of [one, two]) expect({ name, folders: { satisfiedRuleIds: policy?.satisfiedRuleIds, folderCoverage: policy?.folderCoverage } }).toEqual({ name, folders });
       expect({ name, terms: one?.labelledOnly }).toEqual({ name, terms: 'labelledOnly' in record ? { identity: ['member:alice-example'], satisfiedRuleIds: ['default:r1'], lineage: true, member: 'alice-example' } : undefined });
     }
-    // Without lineage the policy carries none of it: the earlier rule stays.
+    // Without lineage the policy carries no lineage flag: the earlier rule stays. The text still renders inside the caller record,
+    // so callerRecord is set and the store judges folder state by the record the request captured (row 32e-b-5, G5).
     for (const read of [first, second]) {
       const plain = read({ ...MEMBER, ...folders });
-      expect({ provenanceLineage: plain?.provenanceLineage, ownerRead: plain?.ownerRead, callerRecord: plain?.callerRecord }).toEqual({ provenanceLineage: undefined, ownerRead: undefined, callerRecord: undefined });
+      expect({ provenanceLineage: plain?.provenanceLineage, ownerRead: plain?.ownerRead, callerRecord: plain?.callerRecord }).toEqual({ provenanceLineage: undefined, ownerRead: undefined, callerRecord: true });
     }
+  });
+
+  test('a plain audience of two identities refuses every reader-based fact and page policy, and serves the floors that read no identity (row 32e-b-5, fail closed)', () => {
+    const audience = { ...REMOTE, identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']], audienceKindMembers: [] };
+    const reads: Record<string, () => unknown> = {
+      'fact policy (provenance form)': () => storePrivacyPolicy('listFactsSince', true, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true }),
+      'fact policy (reader form)': () => storePrivacyPolicy('getOntology', true, () => privateFactFilterForReader('facts'), { callerReaders: true }),
+      'page policy': () => storePageTextPolicy('getPage', () => privatePagesFilterForCaller('p'), { callerReaders: true }),
+      'provenance floor': () => storeFloorPolicy('listSingleFactMetadata'),
+      'remote floor': () => storeRemoteFloor('readForgetTarget'),
+    };
+    expect(Object.fromEntries(Object.entries(reads).map(([name, run]) => [name, outcome(run, audience)]))).toEqual({
+      'fact policy (provenance form)': 'refused', 'fact policy (reader form)': 'refused', 'page policy': 'refused',
+      'provenance floor': 'served', 'remote floor': 'served',
+    });
   });
 });

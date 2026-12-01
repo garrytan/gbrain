@@ -290,7 +290,7 @@ the family adds no key prefix. Versions have no by-id index: the version reads s
   no-reader policy (`noReaders`). `pickValidTimeEdition` serves the same callers when the caller's snapshot policy is
   the canonical one for those readers: a version that names readers is visible when one of them is in the policy's
   identity, and a private version when the page's source is a private-readable source and the page is not a pinned
-  question. Both pinned by `test/engine-parity/valid-time-member-reads.test.ts` and `tests/valid_time.rs`.
+  question. Both pinned by `test/engine-parity/valid-time-member-reads.test.ts` and `tests/valid_time.rs`. A labelled-only caller (row 32e-b-5) is served too: its snapshot text adds the labelled-only conjunct of a version, which the store reads as the version's own readers naming the caller or the live page passing the labelled-only test (`live_labelled`, asked once per page, as `getVersions` does), for the pick's visibility and for the successor that withholds a reason. An audience of several identities refuses. Pinned by `test/engine-parity/labelled-only-floors.test.ts`.
 - The other TypeScript members refuse a caller page policy that is not the no-caller one and a cursor, limit or id that is
   not an integer; the trust scan reads pages, facts, takes and timeline entries. The store refuses any other
   table and a NUL byte with `invalid_argument`.

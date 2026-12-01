@@ -213,7 +213,7 @@ impl Store {
             row.context = a.context.clone();
             if let Some(from) = valid_from
                 && row.valid_from_us != from
-                && super::fence_projection::whole_second(row.valid_from_us) != from
+                && !super::fence_projection::stored_second_is(row.valid_from_us, from)?
             {
                 row.valid_from_us = from;
             }

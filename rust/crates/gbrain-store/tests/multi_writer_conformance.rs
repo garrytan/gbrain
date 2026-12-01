@@ -466,6 +466,68 @@ fn c06_stale_holder_data_write_refused_by_its_token() {
     assert_eq!(snap["page"]["compiled_truth"], "from the new holder");
 }
 
+/// C06 twin, the managed write guard's lease fence once explicit transactions stop holding the writer
+/// (M3): a transaction that passed its drain lease fence and then paused past the lease's expiry
+/// commits nothing, on a cursor-only write path as on a guarded page write. Today an explicit
+/// transaction holds the writer (`serialized_transactions`), so no takeover can commit while it is
+/// open, and the fence is checked at the transaction's start time, as Postgres checks `now()` once
+/// under `FOR KEY SHARE`. The multi-writer mode must recheck every recorded fence at commit against
+/// the current clock, or refuse `engine_capability_missing` while `serialized_transactions` is off.
+#[test]
+#[ignore = "multi_writer"]
+fn c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer() {
+    let b = brain("c06-fence");
+    b.set_brain_enabled(true).unwrap();
+    let holder = "00000000-0000-4000-8000-0000000000c6";
+    let fenced = |write: &dyn Fn(&Store) -> gbrain_store::error::Result<Value>| {
+        b.acquire_cycle_lock("drain", &lock(1, holder, 1.0))
+            .unwrap()
+            .expect("the drain lease");
+        let tx = b.begin_transaction(false).unwrap();
+        let passed = tx
+            .sync_store_rows("lease_fence", &[json!("drain"), json!(holder)])
+            .unwrap();
+        assert_eq!(passed.as_array().map(Vec::len), Some(1), "the fence holds");
+        // The holder pauses past the one-minute lease; nobody renews it.
+        b.clock.advance(120_000_000);
+        let outcome = write(&tx).and_then(|_| tx.commit_transaction());
+        if outcome.is_err() {
+            let _ = tx.rollback_transaction();
+        }
+        outcome
+    };
+    // A cursor-only write: no guarded row changes, only the checkpoint.
+    let cursor = fenced(&|tx| {
+        tx.sync_store_write(
+            "cursor_insert",
+            &[json!("sync"), json!("k1"), json!("[{}]")],
+        )
+    });
+    assert_eq!(cursor.unwrap_err().code, LEASE_LOST);
+    let fresh = b
+        .sync_store_write(
+            "cursor_insert",
+            &[json!("sync"), json!("k1"), json!("[{}]")],
+        )
+        .unwrap();
+    assert_eq!(
+        fresh,
+        json!([{ "fingerprint": "k1" }]),
+        "the stale cursor committed"
+    );
+    // A guarded page write in scope.
+    let page_write = fenced(&|tx| {
+        tx.apply_write_trust(&["gbrain.write_sources".into()], &[r#"["default"]"#.into()])?;
+        tx.put_page(
+            "protected",
+            &page("from the paused holder"),
+            &PutPageOptions::default(),
+        )
+    });
+    assert_eq!(page_write.unwrap_err().code, LEASE_LOST);
+    assert!(!exists(&b, "protected"));
+}
+
 /// C07, `claim_effects`: one claimant; a crashed owner's effect is claimed again; no duplicate row.
 #[test]
 #[ignore = "multi_writer"]

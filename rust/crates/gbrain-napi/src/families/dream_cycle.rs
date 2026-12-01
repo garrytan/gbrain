@@ -234,16 +234,16 @@ impl Brain {
         })
     }
 
-    /// `setConsolidatedFactValidUntil(validUntil, id)`: resolves null.
+    /// `setConsolidatedFactValidUntil(successorId, id)`: resolves null.
     #[napi]
     pub fn set_consolidated_fact_valid_until<'env>(
         &self,
         env: &'env Env,
-        valid_until: String,
+        successor_id: i64,
         id: i64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.set_consolidated_fact_valid_until(&valid_until, id)
+            s.set_consolidated_fact_valid_until(successor_id, id)
         })
     }
 

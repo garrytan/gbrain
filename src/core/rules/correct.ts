@@ -9,7 +9,8 @@
  *
  * Who may do what: the owner (a trusted local caller, or a remote credential bound to the owner) writes active rules
  * at once; they render in the standing-rules section only after the owner confirms that exact revision at a terminal
- * (gbrain correct at a TTY with no agent marker, or gbrain rules approve <id>@<revision>). Any other caller's rule
+ * (gbrain correct at a TTY with no agent marker, or gbrain rules approve <id>@<revision>). On a brain with one user, a
+ * local stdio agent speaking for itself counts as that user's own agent (GST-4067). Any other caller's rule
  * stays proposed and its fact unchanged until the owner approves it. Guests and tool output are refused.
  *
  * Works the same on a repo-less brain: the pages go through the ordinary write path, the receipt and the
@@ -26,6 +27,7 @@ import { callerMember, factVisibilitySql, memberPageSlug, ownerSpeaksForItself }
 import { hiddenPersonalSources } from '../access/member-sources.ts';
 import { listMembers } from '../access/members.ts';
 import { ownerMemberId } from '../access/owner.ts';
+import { brainServes } from '../access/serves.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { ownerReachesFact, readForgetTarget } from '../persistence/forget-prepare.ts';
@@ -41,6 +43,7 @@ import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import { confirmOnTerminal, confirmRequiredError, terminalAuthorityProblem, type OwnerProof, type TerminalProbe } from '../policy/authority.ts';
 import { withRuleWriter } from './admission.ts';
+import { currentCliWriteWait } from '../persistence/write-wait.ts';
 import { approvalDigest, clearApproval, readApproval, readConfirmations, saveApproval, saveConfirmation, type ApprovedFact, type PendingApproval } from './confirm.ts';
 import { isRuleSlug, parseChecks, readRule, renderRulePage, ruleDigest, ruleIdOf, ruleName, ruleSlugOf, RULE_PREFIX, RULE_SCOPES, RULE_TEXT_MAX, type RuleCheck, type RuleScope, type RuleStatus } from './record.ts';
 
@@ -180,10 +183,24 @@ const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/
 const approvedFact = (f: CorrectReceipt['fact']): ApprovedFact | null => f.action === 'none' || !f.id ? null : { action: f.action, id: f.id, text: f.text };
 const factLine = (f: ApprovedFact) => `Fact ${f.id}: ${f.action === 'replace' ? `replaced by "${oneLine(f.text ?? '')}"` : 'withdrawn'}`;
 
+/**
+ * GST-4067: a local stdio agent speaking for itself (no audience, attested person, subagent or slug fence) on a brain
+ * with one user (no owner set, no access members, not marked as serving several people) acts for that user, so its
+ * correction fixes the fact and makes the rule active like the user's own agent does; the rule still joins the
+ * standing-rules section only once the user approves that revision at a terminal.
+ */
+async function soloLocalAgent(ctx: OperationContext): Promise<boolean> {
+  const access = currentCallerAccess();
+  if (ctx.remote === false || ctx.transport !== 'stdio' || ctx.viaSubagent === true || ctx.allowedSlugPrefixes?.length || ctx.auth?.boundSlugPrefixes || ctx.auth?.fenceProjectionDegraded
+    || access.actor || access.audience !== null || callerMember()) return false;
+  if ((await ownerMemberId(ctx.engine)) !== null || (await listMembers(ctx.engine)).length) return false;
+  return (await brainServes(ctx.engine)).serves === 'one';
+}
+
 /** Owner, member or other; the client label names who saved it ("saved by <client> on <date>"). */
-function authorOf(ctx: OperationContext): CorrectReceipt['author'] {
+async function authorOf(ctx: OperationContext): Promise<CorrectReceipt['author']> {
   const local = ctx.remote === false;
-  const owner = local || ownerSpeaksForItself(ctx);
+  const owner = local || ownerSpeaksForItself(ctx) || await soloLocalAgent(ctx);
   const client = local ? 'gbrain CLI' : oneLine(ctx.auth?.clientName || callerMember() || 'an agent').slice(0, 60);
   return { owner, member: local ? null : callerMember(), client };
 }
@@ -224,7 +241,21 @@ interface CorrectInput {
 export function parseCorrectInput(ctx: OperationContext, p: Record<string, unknown>): CorrectInput {
   refuseOrigin(p.content_origin);
   const rule = typeof p.rule === 'string' ? oneLine(p.rule) : '';
-  if (!rule) throw opError('invalid_params', 'correct needs rule: the standing rule in the user\'s words.', 'Pass rule, for example "Alice-example is VP Engineering; never call her the CTO."');
+  if (!rule) {
+    const wrongId = typeof p.fact_id === 'string' || typeof p.fact_id === 'number' ? String(p.fact_id).trim() : '';
+    const rightFact = typeof p.corrected_fact === 'string' ? oneLine(p.corrected_fact) : '';
+    if (/^[1-9][0-9]{0,15}$/.test(wrongId) && rightFact) {
+      const entity = typeof p.entity === 'string' && p.entity.trim() ? { entity: p.entity.trim() } : {};
+      const provenance = typeof p.provenance === 'string' && p.provenance.trim() ? p.provenance.trim() : 'the user\'s correction';
+      const source = typeof p.source_id === 'string' && p.source_id.trim() ? { source_id: p.source_id.trim() } : {};
+      throw opError('invalid_params', 'correct needs rule: the standing rule in the user\'s words. Nothing was written.',
+        'The user corrected a fact without stating a standing rule, so do not invent one: replace the fact with remember {fact, replaces}, as fix.mcp shows.',
+        { fix: { mcp: { tool: 'remember', arguments: { fact: rightFact, replaces: wrongId, ...entity, provenance, ...source } }, consent: [], actor: 'agent', requires_exclusive: false,
+          why: 'remember with replaces supersedes the wrong fact with the right one; correct is only for a rule the user stated.' } });
+    }
+    throw opError('invalid_params', 'correct needs rule: the standing rule in the user\'s words. Nothing was written.',
+      'Call correct only when the user states a standing rule, and pass it as rule, for example "Alice-example is VP Engineering; never call her the CTO." To save a fact, or replace a wrong one, call remember (with replaces: <fact_id>).');
+  }
   if (rule.length > RULE_TEXT_MAX) throw opError('invalid_params', `rule is ${rule.length} characters; a standing rule is at most ${RULE_TEXT_MAX}.`, 'Shorten it to one sentence.');
   const scope = (p.scope ?? 'me') as RuleScope;
   if (!RULE_SCOPES.includes(scope)) throw opError('invalid_params', 'scope must be me or team.', 'Omit scope for your own rule, or pass team for a rule every agent in this brain follows.');
@@ -410,10 +441,22 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
         }
         if (own?.state !== 'committed') {
           retryEnded(own);
-          r.steps.activate!.principal = { kind: by.kind, id: by.id };
-          await persist();
-          await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug: r.rule.slug, source_id: r.source_id, content: pageFor('active'),
-            expected_revision: r.steps.rule!.revision, request_id: requestId } }));
+          const activate = async (writer: OperationContext) => {
+            const who = await requestPrincipalForContext(writer);
+            r.steps.activate!.principal = { kind: who.kind, id: who.id };
+            await persist();
+            await withRuleWriter(() => submitPageMutation(writer, { operation: 'put_page', params: { slug: r.rule.slug, source_id: r.source_id, content: pageFor('active'),
+              expected_revision: r.steps.rule!.revision, request_id: requestId } }));
+          };
+          if (ctx.remote === false || ownerSpeaksForItself(ctx)) await activate(ctx);
+          else {
+            const snap = await engine.readPageSnapshot(r.rule.slug, { sourceId: r.source_id });
+            const live = snap && !snap.page.deleted_at ? readRule({ ...snap.page, source_id: r.source_id }) : null;
+            if (!isRuleSlug(r.rule.slug) || !live || live.status !== 'proposed' || live.receipt !== r.receipt_id || String(snap!.revision) !== r.steps.rule?.revision || !(await soloLocalAgent(ctx))) {
+              throw new OperationError('rule_transition', 'The rule page changed, was retired, or the brain gained an owner or member before the rule was made active, so it was left as it is.', `Run gbrain rules show ${ruleIdOf(r.rule.slug)}.`);
+            }
+            await asOwner(engine, () => activate(localRulesCtx(engine, r.source_id)));
+          }
         }
       }
       __correctFaults.after?.(step);
@@ -587,7 +630,7 @@ async function continueReceipt(ctx: OperationContext, r: CorrectReceipt, probe?:
       const landed = snap && !snap.page.deleted_at ? readRule({ ...snap.page, source_id: fresh.source_id }) : null;
       if (landed?.receipt !== fresh.receipt_id) return fresh;
     }
-    if (fresh.author.owner) return advance(ctx, fresh, authorOf(ctx).owner, proof);
+    if (fresh.author.owner) return advance(ctx, fresh, (await authorOf(ctx)).owner, proof);
     return advance(ctx, fresh, false, null);
   });
 }
@@ -622,7 +665,7 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
     throw opError('correct_guest_refused', `Source ${input.source_id} is a guest source; a guest cannot save standing rules or correct facts there. Nothing was written.`,
       'Tell the user what should be corrected; the brain\'s owner saves the rule.', { detail: codeOf(e) });
   }
-  const author = authorOf(ctx);
+  const author = await authorOf(ctx);
   const ownerId = remote ? await ownerMemberId(ctx.engine) : null;
   const ownerSubject = !remote || callerIsOwner() || (author.member !== null && author.member === ownerId);
   const solo = remote && ownerId === null && !author.member && (await listMembers(ctx.engine)).length === 0;
@@ -640,7 +683,7 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
     return receiptView(prior.state === 'conflicted' ? prior : await continueReceipt(ctx, prior), remote);
   }
   const entity = input.fact_id
-    ? await factEntity(ctx, input.fact_id, input.source_id, input.entity, remote ? { member: author.member, withdraw: !input.corrected_fact, owner: author.owner } : null)
+    ? await factEntity(ctx, input.fact_id, input.source_id, input.entity, remote ? { member: author.member, withdraw: !input.corrected_fact, owner: ownerSpeaksForItself(ctx) } : null)
     : input.entity;
   if (ctx.dryRun) return { dry_run: true, action: 'correct', scope: input.scope, rule: input.rule, fact: input.fact_id ? { action: input.corrected_fact ? 'replace' : 'withdraw', id: input.fact_id, entity } : null };
   const underCap = async (stored: Awaited<ReturnType<typeof readAllReceipts>>) => {
@@ -719,6 +762,15 @@ export function localRulesCtx(engine: BrainEngine, sourceId = 'default'): Operat
     logger: { info: () => {}, warn: (m: string) => console.error(m), error: (m: string) => console.error(m) } } as unknown as OperationContext;
 }
 
+/**
+ * #10466: `gbrain rules approve` / `retire` wait for the commit like every other owner CLI write. The waits run inside one
+ * rule lease, which another caller may take over once it is RULE_LEASE_STALE_MS old, and an approval writes at most three
+ * times under it (proposal, fact, activation), so each wait is capped at a third of a minute under that age.
+ */
+export function ownerCliRulesCtx(engine: BrainEngine, sourceId: string): OperationContext {
+  return { ...localRulesCtx(engine, sourceId), writeWaitMs: Math.min(currentCliWriteWait().waitMs, (RULE_LEASE_STALE_MS - 60_000) / 3) };
+}
+
 function staleRevision(id: string, revision: string, current: string | null): OperationError {
   return opError('rule_revision_stale', `Revision ${revision} is not the current revision of rule ${id}${current ? ` (it is ${current})` : ''}, so nothing was approved.`,
     `Run gbrain rules show ${id} to read the current revision, then approve that one.`);
@@ -770,7 +822,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
     const now = await engine.readPageSnapshot(slug, { sourceId });
     const at = now && !now.page.deleted_at ? String(now.revision) : null;
     if (at !== revision) throw staleRevision(rule.id, revision, at);
-    const ctx = localRulesCtx(engine, sourceId);
+    const ctx = ownerCliRulesCtx(engine, sourceId);
     await initializeLocalPersistence(ctx);
     let finalRevision = revision;
     if (rule.status === 'proposed') {
@@ -819,7 +871,7 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   const fm = snap!.page.frontmatter ?? {};
   const page = renderRulePage({ scope: rule.scope, status: 'retired', text: rule.text, corrects: rule.corrects, attribution: rule.attribution, receipt: rule.receipt ?? '', checks: rule.checks,
     ...(fm.visibility === 'private' ? { visibility: 'private' as const } : {}), ...(rule.readable_by ? { readable_by: rule.readable_by } : {}) });
-  const ctx = localRulesCtx(engine, sourceId);
+  const ctx = ownerCliRulesCtx(engine, sourceId);
   await initializeLocalPersistence(ctx);
   await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: page, expected_revision: String(snap!.revision) } }));
   await settleRetired(engine, rule.receipt, slug);

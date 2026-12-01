@@ -57,6 +57,9 @@ describe('fix-wave gate decision', () => {
     expect(r.out).toContain('Contributed by @alice-example');
     expect(r.out).toContain('Co-Authored-By:');
     expect(r.out).toContain('CONTRIBUTING.md#how-an-outside-pull-request-is-handled');
+    expect(r.out).toContain('CONTRIBUTING.md#welcome-prs');
+    expect(r.out).toContain('within 48 hours of the label going on');
+    expect(r.out).not.toContain('at most one of these a day');
     expect(r.summary).toContain('fail (fork)');
     expect(calls).toEqual([]);
   });

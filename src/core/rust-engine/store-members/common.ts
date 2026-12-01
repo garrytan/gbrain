@@ -4,7 +4,7 @@
  */
 import type { Capability } from '../../engine-capabilities.ts';
 import { RetryAbortError } from '../../retry.ts';
-import { capabilityMissing } from '../errors.ts';
+import { capabilityMissing, nameRefusal, type NamedRefusal } from '../errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../members.ts';
 import { mapStoreError, type StoreErrorContext } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
@@ -37,7 +37,6 @@ export function takeOptions(member: string, opts: object | undefined, supported:
   return out;
 }
 
-/** Refuses a member whose arguments need something the store does not have. */
 /** The text search configurations the store ports (keyword/stem.rs, keyword/stem_german.rs). */
 const STORE_FTS_CONFIGS = ['english', 'german'] as const;
 
@@ -51,8 +50,10 @@ export function storeFtsConfig(member: string, what = 'the text search configura
   return refuseMember(member, `no Snowball port for ${what} ${config}`);
 }
 
-export function refuseMember(member: string, what: string): never {
-  throw capabilityMissing(memberCapability(member), `${member} (${what})`);
+/** Refuses a member whose arguments need something the store does not have; `refusal` names the case for the swap report. */
+export function refuseMember(member: string, what: string, refusal?: NamedRefusal): never {
+  const error = capabilityMissing(memberCapability(member), `${member} (${what})`);
+  throw refusal ? nameRefusal(error, refusal) : error;
 }
 
 /** Runs one store call and maps a rejection. `ctx` names the page and source for the errors that need them. */

@@ -172,7 +172,7 @@ impl Brain {
         self.run(env, move |s| s.list_rederive_held_concept_ids())
     }
 
-    /// `listExpiredPages(hours)`: resolves `[{ id, source_id, slug }]`, by id.
+    /// `listExpiredPages(hours)`: resolves `[{ id, source_id, slug, deleted_us }]`, by id.
     #[napi]
     pub fn list_expired_pages<'env>(
         &self,
@@ -192,7 +192,7 @@ impl Brain {
         self.run(env, move |s| s.list_expired_page_ids(&hours))
     }
 
-    /// `listOwedExpiredPages(ids, hours)`: resolves `[{ id, source_id, slug }]`, oldest first.
+    /// `listOwedExpiredPages(ids, hours)`: resolves `[{ id, source_id, slug, deleted_us }]`, oldest first.
     #[napi]
     pub fn list_owed_expired_pages<'env>(
         &self,

@@ -81,6 +81,10 @@ export const COMPACTABLE_RECEIPTS_SQL = `SELECT * FROM persistence_requests r
       AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id),'managed_sync_checkpoint')='managed_sync_checkpoint'
       AND COALESCE(c.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')
     OR (r.operation='put_page' AND c.state='failed' AND c.operation='put_page' AND COALESCE(NOT (c.intent ? 'kind'), false))
+    OR (r.operation='submit_job' AND c.state='committed'
+      AND (c.operation IN ('put_page','edit_page','append_page','delete_page','purge_page') OR (c.operation='submit_job' AND c.worktree_id IS NOT NULL
+        AND (r.slug<>'__managed_sync_checkpoint__' OR c.intent->>'kind' IN ('managed_sync_import','managed_sync_delete'))))
+      AND (SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id) IN ('managed_sync_import','managed_sync_delete'))
     OR (r.operation='submit_job' AND c.operation='submit_job' AND c.state='committed' AND COALESCE(c.intent ? 'retryOf', false)
       AND EXISTS (SELECT 1 FROM persistence_requests k, persistence_requests cc WHERE k.id=r.id AND cc.sequence=c.sequence
         AND k.intent->>'kind' IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint')

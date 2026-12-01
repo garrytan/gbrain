@@ -327,18 +327,24 @@ impl Store {
             .collect())
     }
 
-    /// `setConsolidatedFactValidUntil(validUntil, id)`: writes the fact's `valid_until` only when
-    /// it differs.
-    pub fn set_consolidated_fact_valid_until(&self, valid_until: &str, id: i64) -> Result<()> {
-        let until = parse_timestamptz(valid_until, "setConsolidatedFactValidUntil: validUntil")?;
-        let Ok(id) = u64::try_from(id) else {
+    /// `setConsolidatedFactValidUntil(successorId, id)` (GST-4049): closes the fact at its successor's
+    /// effective time (`COALESCE(valid_from, created_at)`, to the microsecond), never later than an
+    /// expiry it already carries (`LEAST(valid_until, at)`), and writes only when that differs. A
+    /// successor that is gone closes nothing, as the SQL join finds no row.
+    pub fn set_consolidated_fact_valid_until(&self, successor_id: i64, id: i64) -> Result<()> {
+        let (Ok(successor_id), Ok(id)) = (u64::try_from(successor_id), u64::try_from(id)) else {
             return Ok(());
         };
         let trust = &self.write_trust()?;
         self.write(|tx| {
+            let Some(successor) = read_fact(&*tx, successor_id)? else {
+                return Ok(());
+            };
             let Some(old) = read_fact(&*tx, id)? else {
                 return Ok(());
             };
+            let at = successor.at_us();
+            let until = old.valid_until_us.map_or(at, |held| held.min(at));
             if old.valid_until_us == Some(until) {
                 return Ok(());
             }

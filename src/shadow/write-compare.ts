@@ -1,22 +1,40 @@
 /**
  * Write comparisons, the part both processes share (swap criterion 5; docs/designs/RUST_ENGINE.md, "What is compared", Writes).
  *
- * A pilot covers ONLY putPage, deletePage, addLink, addLinksBatch and removeLink. For a sampled one the serving process copies the
+ * A pilot covers ONLY the members in PILOT_WRITES: putPage, deletePage, addLink, addLinksBatch and removeLink, and refreshPageBody, setEmotionalWeightBatch,
+ * removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature. The soft deletes (softDeletePage,
+ * softDeletePages) and stripStaleFrontmatterKeys are not compared: they are `capability_missing` like any other non-pilot write. For a sampled one the serving process copies the
  * rows the write touches from the primary (the preimage) and sends them with the write; the shadow child seeds a SCRATCH Rust store
  * with them, applies the same write there (never to the live shadow store, never to the primary) and compares typed read-backs
  * of the changed rows. Every sampled write of another family is `capability_missing`, by family. Fail closed: a write
- * whose preimage could not be read or loaded, or that failed on one side, is `uncomparable` and never `comparable`.
+ * whose preimage could not be read or loaded, that failed on one side, whose pages cannot be named (`target_unresolved`) or that had nothing to
+ * change (`target_absent`, `nothing_to_compare`) is `uncomparable` and never `comparable`: a replay that reads back nothing from both sides proves nothing.
  *
  * Counts live in `write-comparisons.json`, written only through the locked tally below; `status` reads them.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { flushDirectory, flushFile } from '../core/fs-durable.ts';
-import { readEpoch, withLock } from './evidence-epoch.ts';
-import { memberKind, WRITE_MAP } from './write-map.ts';
+import { readEpochRaw, withLock } from './evidence-epoch.ts';
+import { sqlWrites } from './sql-writes.ts';
+import { memberKind, UNMAPPED_WRITE_MEMBERS, WRITE_MAP } from './write-map.ts';
+import { WRITE_NAMED_FAMILIES } from '../core/engine-swap/readiness.ts';
 
-export const PILOT_WRITES: ReadonlySet<string> = new Set(['putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink']);
+export const PILOT_WRITES: ReadonlySet<string> = new Set([
+  'putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink',
+  'refreshPageBody', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource',
+  'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature',
+]);
+
+/**
+ * Pilot writes that read their arguments after their own first await, so with sampling off a caller's change made after the call can still reach the write.
+ * Their primary call gets the caller's own arguments (never a copy), and a sample whose arguments changed before the write returned is `args_changed`.
+ * Every other pilot write reads its arguments as it is called, and its primary call gets the copy made then. Pinned by test (b) in shadow-write-compare.
+ */
+export const LATE_READERS: ReadonlySet<string> = new Set(['putPage']);
+/** Writes that name their pages by id, not slug: the serving process looks the ids up and sends the pages with the sample (`WriteEvent.targets`). None is a pilot write now (stripStaleFrontmatterKeys left the pilot). */
+export const ID_TARGET_WRITES: ReadonlySet<string> = new Set(['stripStaleFrontmatterKeys']);
 /** Most pages and links one sampled write copies; a bigger write is `uncomparable` (preimage_too_large). */
 export const MAX_PRE_PAGES = 40;
 export const MAX_PRE_LINKS = 200;
@@ -26,7 +44,12 @@ export interface PageRef { source: string; slug: string }
 /** Text-valued rows of the primary as the seed reads them (seed.ts `relationRead`). */
 export interface PreImage { sources: Array<Record<string, string | null>>; pages: Array<Record<string, string | null>>; links: Array<Record<string, string | null>> }
 /** What the serving process sends for one sampled write: a full sample (`pre`, `post`), or just its outcome (`outcome`, `reason`/`family`). */
-export interface WriteEvent { t: 'write'; op: string; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
+/**
+ * The format of a full write sample (`WriteEvent.v`). A sample from a serving process that wrote another format (an older build's read-back lacks fields the child
+ * now reads back, so an identical write would read as a difference) is `uncomparable` / `sample_format`, never compared. Bump it with any change to what a sample carries or how its read-back is made.
+ */
+export const WRITE_SAMPLE_FORMAT = 1;
+export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** The adapter version (adapter-identity.ts `shadowAdapterVersion()`; a number from a build of the last hand-numbered adapter) of the build that made a full sample. The child compares only samples of its own build's version: a serving process that outlived an upgrade sends its old build's, and a line with none is an older producer's; both are `uncomparable` / `producer_version`. */ producer_adapter_version?: number | string; /** How many rows the primary write changed (writeReturn): the replay must return the same, and 0 is never comparable. */ affected?: number; /** What a soft delete returned to its caller (writeReturn): the replay must return the same. */ returned?: unknown; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
 
 const ref = (slug: unknown, source: unknown): PageRef | null =>
   (typeof slug === 'string' && slug ? { source: typeof source === 'string' && source ? source : 'default', slug: slug.toLowerCase() } : null);
@@ -34,28 +57,75 @@ const ref = (slug: unknown, source: unknown): PageRef | null =>
 /** Where each pilot write takes its options: `putPage(slug, page, opts)`, `deletePage(slug, opts)`, `addLink(from, to, context, type, source, originSlug, originField, opts)`, `removeLink(from, to, type, source, opts)`. */
 const OPTS_AT: Record<string, number> = { putPage: 2, deletePage: 1, addLink: 7, removeLink: 4 };
 
-/** The pages a pilot write names (both link ends and the origin page of a link), by source and slug. An omitted origin source is `default` on both engines, whatever the from-source. */
+/** A page named by exact source and slug, as the write matches it (no default source, no lower-casing); null when either is missing. */
+const exact = (slug: unknown, source: unknown): PageRef | null => (typeof slug === 'string' && slug && typeof source === 'string' && source ? { source, slug } : null);
+/** A link end as the SQL link writes look it up: the slug exactly as given, and the source given (`??` / `||` default, as each write defaults it) or `default`; null with no slug. */
+const asWritten = (slug: unknown, source: unknown, orEmpty = false): PageRef | null =>
+  (typeof slug === 'string' && slug ? { source: typeof source === 'string' && (source || !orEmpty) ? source : 'default', slug } : null);
+/** removeLink's two ends as its delete matches them (engine-sql/links.ts removeLink). */
+const removalEnds = (args: any[]): [PageRef | null, PageRef | null] => { const o = (args[OPTS_AT.removeLink!] ?? {}) as Record<string, unknown>; return [asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId)]; };
+const unique = (refs: PageRef[]): PageRef[] => [...new Map(refs.map((r) => [`${r.source}\0${r.slug}`, r])).values()];
+/** Every ref, or none at all when there is no ref or one cannot be named: a write whose pages are only partly known is unresolved, never compared on the part that is. */
+const wholly = (refs: Array<PageRef | null>): PageRef[] => (refs.length > 0 && refs.every((r) => r !== null) ? unique(refs as PageRef[]) : []);
+/** The link ends, all of them or none, and then the origin pages that are named (an origin is optional). */
+const withOrigins = (ends: Array<PageRef | null>, origins: Array<PageRef | null>): PageRef[] => { const base = wholly(ends); return base.length ? unique([...base, ...origins.filter((r): r is PageRef => r !== null)]) : []; };
+const items = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+
+/**
+ * What a pilot write returned that its caller sees, in the form both sides compare: `affected` is how many rows it changed (the count it returned, or 1 or 0 for a soft
+ * delete that hid its page or did not), and `returned` the slugs a soft delete hid (sorted for softDeletePages, whose order is not part of its contract).
+ */
+export function writeReturn(op: string, result: unknown): { affected?: number; returned?: unknown } {
+  if (op === 'softDeletePage') { const slug = (result as { slug?: unknown } | null | undefined)?.slug; return { affected: result == null ? 0 : 1, returned: slug ?? null }; }
+  if (op === 'softDeletePages') { const slugs = Array.isArray(result) ? result.map(String).sort() : []; return { affected: slugs.length, returned: slugs }; }
+  return typeof result === 'number' ? { affected: result } : {};
+}
+
+/**
+ * The pages a pilot write names (both link ends and the origin page of a link), by source and slug. An omitted origin source is `default` on both engines, whatever the from-source.
+ * Empty means the write's pages cannot be named from its arguments (no page, a part of them unnamed, or a page id: ID_TARGET_WRITES), and the sample is `target_unresolved`.
+ */
 export function pageRefs(op: string, args: any[]): PageRef[] {
   const o = (args[OPTS_AT[op] ?? 1] ?? {}) as Record<string, unknown>;
-  const all = op === 'addLinksBatch'
-    ? (args[0] as any[]).flatMap((l) => [ref(l.from_slug, l.from_source_id), ref(l.to_slug, l.to_source_id), ref(l.origin_slug, l.origin_source_id)])
-    : op === 'addLink' ? [ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId), ref(args[5], o.originSourceId)]
-    : op === 'removeLink' ? [ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId)]
-    : [ref(args[0], o.sourceId)];
-  return [...new Map(all.filter((r): r is PageRef => r !== null).map((r) => [`${r.source}\0${r.slug}`, r])).values()];
+  switch (op) {
+    case 'softDeletePage': return wholly([exact(args[0], o.sourceId)]); // with no sourceId it hides the slug in every source: not one page
+    case 'softDeletePages': return wholly(items(args[0]).map((slug) => exact(slug, o.sourceId)));
+    case 'refreshPageBody': return wholly([exact(args[0], args[1])]);
+    case 'setPageEmbeddingSignature': return wholly([exact(args[0], o.sourceId ?? 'default')]);
+    case 'setEmotionalWeightBatch': case 'markPagesExtractedBatch': case 'markPagesAttendanceBlocked': case 'removeLinksByPagesAndSource':
+      return wholly(items(args[0]).map((r) => exact(r?.slug, r?.source_id)));
+    case 'stripStaleFrontmatterKeys': return [];
+    case 'addLinksBatch': {
+      const links = items(args[0]);
+      return withOrigins(links.flatMap((l) => [ref(l?.from_slug, l?.from_source_id), ref(l?.to_slug, l?.to_source_id)]), links.map((l) => ref(l?.origin_slug, l?.origin_source_id)));
+    }
+    case 'addLink': return withOrigins([ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId)], [ref(args[5], o.originSourceId)]);
+    case 'removeLink': return wholly([ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId)]);
+    case 'deletePage': return wholly([asWritten(args[0], o.sourceId)]); // the slug exactly as given (engine-sql/pages.ts deletePage): never lower-cased
+    default: return wholly([ref(args[0], o.sourceId)]); // putPage
+  }
 }
 
 /** What a pilot write itself changes: the pages it writes or deletes, and the links it adds or removes (from, to, and the type and source it names; one it leaves out matches any). An added link also names its origin page: `null` is no origin, which only a row with no origin matches; a removal leaves `origin` out and matches any. */
-export function footprint(op: string, args: any[]): { pages: PageRef[]; links: Array<{ from: PageRef; to: PageRef; type?: string; source?: string; origin?: PageRef | null }> } {
+export function footprint(op: string, args: any[], targets: PageRef[] = pageRefs(op, args)): { pages: PageRef[]; links: Array<{ from: PageRef; to: PageRef | null; type?: string | null; source?: string | null; origin?: PageRef | null; keep?: Array<{ from: PageRef; to: PageRef }> }> } {
   const o = (args[OPTS_AT[op] ?? 1] ?? {}) as Record<string, unknown>;
   const link = (from: PageRef | null, to: PageRef | null, type?: unknown, source?: unknown, origin?: PageRef | null) => (from && to ? [{ from, to, type: typeof type === 'string' ? type : undefined, source: typeof source === 'string' ? source : undefined, origin }] : []);
   if (op === 'addLinksBatch') return { pages: [], links: (args[0] as any[]).flatMap((l) => link(ref(l.from_slug, l.from_source_id), ref(l.to_slug, l.to_source_id), l.link_type, l.link_source, ref(l.origin_slug, l.origin_source_id))) };
   if (op === 'addLink') return { pages: [], links: link(ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId), args[3], args[4], ref(args[5], o.originSourceId)) };
-  if (op === 'removeLink') return { pages: [], links: link(ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId), args[2], args[3]) };
-  return { pages: pageRefs(op, args), links: [] };
+  // A removal matches exactly what the delete does: slugs as given (no lower-casing), an omitted source is `default`, and only an omitted type or source matches any (a null source matches only a row with none).
+  if (op === 'removeLink') { const [from, to] = removalEnds(args); return { pages: [], links: from && to ? [{ from, to, type: args[2] === undefined ? undefined : args[2], source: args[3] === undefined ? undefined : args[3] }] : [] }; }
+  // Every link from these pages with this link source, to any page (`to: null`), except a typed-NER link between a pair it keeps (`keep`): the write does not change those, so they are not excused.
+  if (op === 'removeLinksByPagesAndSource') {
+    const opts = (args[1] ?? {}) as { linkSource?: unknown; keepTypedNerPairs?: unknown };
+    const keep = items(opts.keepTypedNerPairs).flatMap((k) => { const [from, to] = [exact(k?.from_slug, k?.from_source_id), exact(k?.to_slug, k?.to_source_id)]; return from && to ? [{ from, to }] : []; });
+    return { pages: [], links: targets.map((from) => ({ from, to: null, source: typeof opts.linkSource === 'string' ? opts.linkSource : undefined, keep })) };
+  }
+  return { pages: targets, links: [] };
 }
 
 type Row = Record<string, string | null>;
+/** A footprint link that may reach any page (never a page id, which is a number). */
+const ANY_PAGE = '*';
 /** Job-queue state the seed read joins in beside a page (not page content): background workers move it, and that is not another writer's edit. */
 const JOB_COLUMNS = new Set(['projection_job_revision', 'projection_job_reason', 'projection_job_updated_at']);
 const sameRow = (a: Row, b: Row): boolean => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => JOB_COLUMNS.has(k) || a[k] === b[k]);
@@ -68,20 +138,23 @@ const sameRow = (a: Row, b: Row): boolean => Object.keys(a).length === Object.ke
  * was pinned just before the commit (the revision and every compared field), where the fence and the pin decide.
  * Open gap: another process editing the very rows the write changes is not seen here; it can show as a difference, never as a match.
  */
-export function movedOutsideFootprint(op: string, args: any[], pre: PreImage, now: PreImage): boolean {
-  const fp = footprint(op, args);
+export function movedOutsideFootprint(op: string, args: any[], pre: PreImage, now: PreImage, targets: PageRef[] = pageRefs(op, args)): boolean {
+  const fp = footprint(op, args, targets);
   const key = (r: PageRef): string => `${r.source}\0${r.slug}`;
   const ids = new Map<string, string | null>([...pre.pages, ...now.pages].map((p) => [`${p.source_id}\0${p.slug}`, p.id ?? null]));
   const ownPages = new Set(fp.pages.map((r) => ids.get(key(r))));
-  const own = fp.links.map((l) => ({ from: ids.get(key(l.from)), to: ids.get(key(l.to)), type: l.type, source: l.source, origin: l.origin === undefined ? undefined : l.origin ? ids.get(key(l.origin)) ?? null : null }));
-  const ownLink = (l: Row): boolean => own.some((w) => w.from === l.from_page_id && w.to === l.to_page_id && (w.type === undefined || w.type === l.link_type) && (w.source === undefined || w.source === l.link_source) && (w.origin === undefined || w.origin === (l.origin_page_id ?? null)))
+  const own = fp.links.map((l) => ({ from: ids.get(key(l.from)), to: l.to === null ? ANY_PAGE : ids.get(key(l.to)), type: l.type, source: l.source, origin: l.origin === undefined ? undefined : l.origin ? ids.get(key(l.origin)) ?? null : null, keep: new Set((l.keep ?? []).map((k) => `${ids.get(key(k.from))}\0${ids.get(key(k.to))}`)) }));
+  const kept = (w: (typeof own)[number], l: Row): boolean => (l.link_kind ?? '') === 'typed_ner' && w.keep.has(`${l.from_page_id}\0${l.to_page_id}`);
+  const ownLink = (l: Row): boolean => own.some((w) => w.from === l.from_page_id && (w.to === ANY_PAGE || w.to === l.to_page_id) && (w.type === undefined || w.type === l.link_type) && (w.source === undefined || w.source === l.link_source) && (w.origin === undefined || w.origin === (l.origin_page_id ?? null)) && !kept(w, l))
     || (op === 'deletePage' && (ownPages.has(l.from_page_id) || ownPages.has(l.to_page_id)));
   const after = (rows: Row[]): Map<string | null, Row> => new Map(rows.map((r) => [r.id ?? null, r]));
   const pagesNow = after(now.pages); const linksNow = after(now.links);
   const preLinks = new Set(pre.links.map((l) => l.id));
   const known = new Set([...pre.pages.map((p) => p.id), ...ownPages]); // only links between pages that were copied (or written) count: the re-read reaches further than the copy did
+  // A deleted page that authored a link between two other pages leaves that link with no origin (the foreign key sets it null): the write's own change, and the only one excused on such a link.
+  const originCleared = (l: Row, n: Row): boolean => op === 'deletePage' && l.origin_page_id != null && ownPages.has(l.origin_page_id) && n.origin_page_id === null && sameRow({ ...l, origin_page_id: null }, n);
   return pre.pages.some((p) => !ownPages.has(p.id ?? null) && !(pagesNow.has(p.id ?? null) && sameRow(p, pagesNow.get(p.id ?? null)!)))
-    || pre.links.some((l) => !ownLink(l) && !(linksNow.has(l.id ?? null) && sameRow(l, linksNow.get(l.id ?? null)!)))
+    || pre.links.some((l) => { const n = linksNow.get(l.id ?? null); return !ownLink(l) && !(n && (sameRow(l, n) || originCleared(l, n))); })
     || now.links.some((l) => !preLinks.has(l.id) && !ownLink(l) && known.has(l.from_page_id) && known.has(l.to_page_id));
 }
 
@@ -89,10 +162,34 @@ export function movedOutsideFootprint(op: string, args: any[], pre: PreImage, no
 export const pageSet = (targets: PageRef[], pre: PreImage): PageRef[] =>
   [...new Map([...targets, ...pre.pages.map((p) => ({ source: p.source_id ?? 'default', slug: p.slug ?? '' }))].map((r) => [`${r.source}\0${r.slug}`, r])).values()];
 
-/** The typed read-back both engines answer: the written pages, and the links among the pages in `set`. */
-export async function readBack(engine: Record<string, any>, targets: PageRef[], set: PageRef[]): Promise<{ pages: unknown[]; links: unknown[] }> {
-  const pages = await Promise.all(targets.map((r) => engine.getPage(r.slug, { sourceId: r.source, includeDeleted: true })));
+/** The three `pages` columns no typed read returns (the comparison widens its page read with exactly these): text per page, `links_extracted_at` as microseconds since the epoch. */
+export const STATE_COLUMNS = ['links_extracted_at', 'links_attendance_blocked_revision', 'embedding_signature'] as const;
+/** One engine's read of STATE_COLUMNS for the pages `refs` name: a row `{ source_id, slug, ...columns }` for each page that exists. */
+export type StateColumnsRead = (refs: PageRef[]) => Promise<Array<Record<string, string | null>>>;
+
+/** One engine's read of the links among the pages `refs` name, in the shape `getLinks` returns them (every link whose two ends are both in `refs`), bounded: a throw past MAX_PRE_LINKS. */
+export type LinksAmongRead = (refs: PageRef[]) => Promise<unknown[]>;
+/** Writes whose compared page also carries `chunker_version` (getPageSealState): refreshPageBody sets the seal a protected read trusts, so an engine that keeps another one differs. */
+export const SEAL_STATE_WRITES: ReadonlySet<string> = new Set(['refreshPageBody']);
+
+/**
+ * The typed read-back both engines answer: the written pages (with STATE_COLUMNS when `columns` reads them, and `chunker_version` for SEAL_STATE_WRITES), and the links among the pages in `set`.
+ * `links`: a bounded read of those links in one statement (the primary's); without it each page's links are read with getLinks (the scratch store, which holds only the copied pages).
+ */
+export async function readBack(engine: Record<string, any>, targets: PageRef[], set: PageRef[], columns?: StateColumnsRead, opts: { op?: string; links?: LinksAmongRead } = {}): Promise<{ pages: unknown[]; links: unknown[] }> {
+  let pages = await Promise.all(targets.map((r) => engine.getPage(r.slug, { sourceId: r.source, includeDeleted: true })));
+  if (opts.op !== undefined && SEAL_STATE_WRITES.has(opts.op)) {
+    pages = await Promise.all(pages.map(async (p: any) => (p ? { ...p, chunker_version: (await engine.getPageSealState(Number(p.id)))?.chunker_version ?? null } : p)));
+  }
+  if (columns && targets.length) {
+    const found = await columns(targets);
+    pages = pages.map((p: any) => {
+      const row = p && found.find((f) => f.source_id === p.source_id && f.slug === p.slug);
+      return row ? { ...p, ...Object.fromEntries(STATE_COLUMNS.map((c) => [c, row[c] ?? null])) } : p;
+    });
+  }
   const keys = new Set(set.map((r) => `${r.source}\0${r.slug}`));
+  if (opts.links) return { pages, links: set.length ? await opts.links(set) : [] };
   const links: unknown[] = [];
   for (const r of set) {
     for (const l of await engine.getLinks(r.slug, { sourceId: r.source }) as any[]) {
@@ -100,6 +197,73 @@ export async function readBack(engine: Record<string, any>, targets: PageRef[], 
     }
   }
   return { pages, links };
+}
+
+/**
+ * Why a replay would compare nothing, or null. A page-writing member whose pages are all missing from the copy changes nothing on either engine, and a link
+ * removal with no link it could remove changes nothing either: both read back the same empty rows, so the sample is uncomparable, never a match.
+ * (A putPage creates its page and the link adds are judged by their own failures, so neither is held to this.)
+ */
+export function nothingToCompare(op: string, args: any[], targets: PageRef[], pre: PreImage): 'target_absent' | 'nothing_to_compare' | null {
+  if (op === 'putPage') return null;
+  const idOf = (r: PageRef): string | null => pre.pages.find((p) => p.source_id === r.source && p.slug === r.slug)?.id ?? null;
+  // A link add writes a row only for a link whose two ends exist exactly as named (the SQL looks each end up by its exact slug and source and skips, or refuses, the rest):
+  // a write none of whose links has both ends in the copy changes nothing on either side.
+  if (op === 'addLink' || op === 'addLinksBatch') {
+    const o = (args[OPTS_AT.addLink!] ?? {}) as Record<string, unknown>;
+    const pairs = op === 'addLink' ? [[asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId)]] : items(args[0]).map((l) => [asWritten(l?.from_slug, l?.from_source_id, true), asWritten(l?.to_slug, l?.to_source_id, true)]);
+    const held = (r: PageRef | null): boolean => r !== null && idOf(r) !== null;
+    if (pairs.some(([from, to]) => held(from!) && held(to!))) return null;
+    return pairs.some(([from, to]) => held(from!) || held(to!)) ? 'nothing_to_compare' : 'target_absent';
+  }
+  const present = targets.filter((r) => idOf(r) !== null);
+  if (op === 'removeLink' ? present.length < targets.length : present.length === 0) return 'target_absent';
+  // A signature stamp that writes the signature the page already holds changes nothing on either side (it returns no count to say so).
+  if (op === 'setPageEmbeddingSignature') {
+    const signature = (args[1] as { signature?: unknown } | undefined)?.signature;
+    return pre.pages.find((p) => p.source_id === targets[0]!.source && p.slug === targets[0]!.slug)?.embedding_signature === signature ? 'nothing_to_compare' : null;
+  }
+  // A body refresh that writes the content hash the page already holds, or names a soft-deleted page (which it skips), changes no compared column on either
+  // side (it returns nothing to say so). Identity is the hash, never the body text (a segmented page has none; docs/ci-guards.md#page-body-readers): a caller
+  // whose new hash equals the old one with another body is booked uncomparable, never a match.
+  if (op === 'refreshPageBody') {
+    const page = pre.pages.find((p) => p.source_id === targets[0]!.source && p.slug === targets[0]!.slug);
+    return page && (page.deleted_at != null || page.content_hash === args[4]) ? 'nothing_to_compare' : null;
+  }
+  if (op === 'removeLink') {
+    // The ends as the delete matches them (exact slugs, from the arguments: the target list holds a self-link's one page once); only an omitted type or source matches any, and a null source matches only a row with none.
+    const [from, to] = removalEnds(args).map((r) => (r ? idOf(r) : null));
+    const [type, source] = [args[2], args[3]];
+    return from !== null && to !== null && pre.links.some((l) => l.from_page_id === from && l.to_page_id === to && (type === undefined || l.link_type === type) && (source === undefined || l.link_source === source)) ? null : 'nothing_to_compare';
+  }
+  if (op === 'removeLinksByPagesAndSource') {
+    const opts = (args[1] ?? {}) as { linkSource?: unknown; keepTypedNerPairs?: Array<{ from_slug: string; from_source_id: string; to_slug: string; to_source_id: string }> };
+    const from = new Set(present.map(idOf));
+    const idAt = (slug: string, source: string): string | null => pre.pages.find((p) => p.source_id === source && p.slug === slug)?.id ?? null;
+    const kept = new Set(items(opts.keepTypedNerPairs).map((k) => `${idAt(k.from_slug, k.from_source_id)}\0${idAt(k.to_slug, k.to_source_id)}`));
+    return pre.links.some((l) => from.has(l.from_page_id ?? null) && l.link_source === opts.linkSource && !(l.link_kind === 'typed_ner' && kept.has(`${l.from_page_id}\0${l.to_page_id}`))) ? null : 'nothing_to_compare';
+  }
+  return null;
+}
+
+/**
+ * True when a link write may change a temporal relationship (a link type with dated state: link-validity.ts `isTemporalLinkType`, which the serving process passes in, packs loaded):
+ * the SQL engines refresh `link_relationships` beside the link, which the comparison neither copies nor reads, so the sample is `uncomparable` / `temporal_state`.
+ * A removal that names no type counts every copied link between its ends; removeLinksByPagesAndSource every copied link from its pages.
+ */
+export function temporalLinkWrite(op: string, args: any[], targets: PageRef[], pre: PreImage, temporal: (type: string | null | undefined) => boolean): boolean {
+  const ids = (refs: Array<PageRef | null>): Set<string | null> => new Set(refs.map((r) => (r ? pre.pages.find((p) => p.source_id === r.source && p.slug === r.slug)?.id ?? null : null)));
+  switch (op) {
+    case 'addLink': return temporal(typeof args[3] === 'string' ? args[3] : undefined);
+    case 'addLinksBatch': return items(args[0]).some((l) => temporal(typeof l?.link_type === 'string' ? l.link_type : undefined));
+    case 'removeLink': {
+      if (args[2] !== undefined) return temporal(typeof args[2] === 'string' ? args[2] : null);
+      const ends = ids([...removalEnds(args), ...targets]);
+      return pre.links.some((l) => ends.has(l.from_page_id ?? null) && ends.has(l.to_page_id ?? null) && temporal(l.link_type));
+    }
+    case 'removeLinksByPagesAndSource': { const from = ids(targets); return pre.links.some((l) => from.has(l.from_page_id ?? null) && temporal(l.link_type)); }
+    default: return false;
+  }
 }
 
 /** Fields each engine generates itself (ids, clocks, a random revision): never compared. */
@@ -112,12 +276,37 @@ export function readBackText(encoded: any): string {
   return JSON.stringify({ pages: (encoded.pages as unknown[]).map(page), links: (encoded.links as unknown[]).map(link).sort() });
 }
 
-/** The family a sampled write that the pilot does not cover is counted under (never a pilot member's own family). */
-export function writeFamily(op: string): string {
+/** A single `LOCK TABLE <names> IN <mode> MODE [NOWAIT]` statement: no `;` inside, so no second statement can ride behind it. (The write parser reads `SHARE UPDATE EXCLUSIVE` as an UPDATE, so a lock is never left to it.) Each part has one way to match (a mode word is whole letters between whitespace runs; the optional `;` owns the whitespace before it), so a long whitespace run costs linear time, never a stall of the serving process. */
+export const PURE_LOCK = /^\s*LOCK\s+TABLE\s+(?:ONLY\s+)?[\w."]+(?:\s*,\s*(?:ONLY\s+)?[\w."]+)*\s+IN(?:\s+[A-Za-z]+)+\s+MODE(?:\s+NOWAIT)?(?:\s*;)?\s*$/i;
+/** The first table `statements` write, '' when they write none, or undefined when one cannot be read or writes something other than a table. */
+function firstWrittenTable(statements: readonly string[]): string | undefined {
+  for (const sql of statements) {
+    if (PURE_LOCK.test(sql)) continue; // a table lock writes no row
+    let writes; try { writes = sqlWrites(sql); } catch { return undefined; }
+    const first = writes[0];
+    if (first) return first.kind === 'relation' ? first.relation : undefined;
+  }
+  return '';
+}
+
+/**
+ * The family a sampled write that the pilot does not cover is counted under (never a pilot member's own family): the first table it writes. A mapped member's
+ * comes from the write map. A raw statement's, and a typed member's whose statements are known (`statements`: write-capture.ts `sampledStatements`), come from
+ * parsing them. A typed member whose statements write no row (transaction settings, row or table locks) is `no_row:<member>`; a raw statement that writes no row is never
+ * sampled (the wrapper samples raw SQL only when it parses a write, wrapper.ts `mayWrite`), so no serving process sends `no_row:executeRaw`. A page or link table is `pages:<member>`
+ * or `links:<member>`. A table is counted under its own name without its schema (`tenant.takes` is `takes`), and a quoted table spelled like a report key (with a `:`, or
+ * `raw_sql`) is `other`, so it is never read as a no-row member, an unreadable statement or a page write. A raw statement the parser cannot read stays `raw_sql`, and a typed
+ * member outside the map with no known statements is `unmapped:<member>`.
+ * The family only names the sample: every one of them is `capability_missing`, never compared and never counted toward the write bar.
+ */
+export function writeFamily(op: string, statements?: readonly string[]): string {
   const kind = memberKind(op);
-  if (kind === 'raw') return 'raw_sql';
-  const table = kind === 'mapped' ? WRITE_MAP[op]!.tables[0]! : 'unmapped';
-  return table === 'pages' || table === 'links' ? `${table}:${op}` : table;
+  const table = kind === 'mapped' ? WRITE_MAP[op]!.tables[0]! : statements?.length ? firstWrittenTable(statements) : undefined;
+  if (table === undefined) return kind === 'raw' ? 'raw_sql' : `unmapped:${op}`;
+  if (table === '') return `no_row:${op}`;
+  const name = table.slice(table.lastIndexOf('.') + 1);
+  if (name.includes(':') || name === 'raw_sql') return 'other';
+  return name === 'pages' || name === 'links' ? `${name}:${op}` : name;
 }
 
 export interface WriteTallyFile {
@@ -362,7 +551,7 @@ export function holdBlocker(dir: string, key: string, epoch: string): OwedRecord
       const have = blockerFor(dir, key, epoch);
       if (have === 'unreadable') return null;
       if (have !== null) return have;
-      if (readEpoch(dir)?.epoch_id !== epoch) return null;
+      if (readEpochRaw(dir)?.epoch_id !== epoch) return null;
       const prior = parseOwed(blockerPath(dir, key)); // another epoch's (blockerFor found none for this one)
       if (prior === 'unreadable') return null;
       if (prior !== null) {
@@ -407,7 +596,7 @@ function removeSettledOwed(dir: string, key: string, requireClosed: boolean, epo
           if ((blocker.booked_through ?? 0) < settled || (blocker.booked_qualifying ?? 0) < settledQ) putBlocker(dir, key, epoch, target, Math.max(blocker.booked_through ?? 0, settled), Math.max(blocker.booked_qualifying ?? 0, settledQ), blocker.serving_pid);
         }
       } else if (blocker === null && rec.v === 2) {
-        if (readEpoch(dir)?.epoch_id !== epoch) return false; // the epoch moved: the next owner decides
+        if (readEpochRaw(dir)?.epoch_id !== epoch) return false; // the epoch moved: the next owner decides
         bankSettled(dir, key, tally, settled, settledQ);
         putBlocker(dir, key, epoch, rec.owed, settled, settledQ, rec.serving_pid);
       }
@@ -430,7 +619,7 @@ function removeStaleTomb(dir: string, key: string, epoch: string): boolean {
       const rec = parseOwed(join(dir, `write-owed.${key}.json`));
       if (rec === null) return true;
       if (rec === 'unreadable' || rec.v !== 2 || rec.booked_epoch === undefined || rec.booked_epoch === epoch) return false;
-      if (readEpoch(dir)?.epoch_id !== epoch) return false; // the epoch moved after this pass began: this may be the new epoch's blocker, and the new owner decides
+      if (readEpochRaw(dir)?.epoch_id !== epoch) return false; // the epoch moved after this pass began: this may be the new epoch's blocker, and the new owner decides
       if (session !== key && rec.serving_pid > 1 && running(rec.serving_pid)) return false; // the session's serving process is alive: its delayed record (the cumulative count) may still be published, and this blocker is what keeps the samples it already settled from being booked again
       removeOwed(dir, key); return true;
     }, REMOVER_LOCK_WAIT_MS);
@@ -445,10 +634,11 @@ const MAX_LOST_PER_RECORD = 10_000;
  * `session` key is an older writer's: its obligation is unknown (the tally's `legacy_lines`). True only when the line and its directory entry are flushed to disk; false otherwise.
  */
 export const lostPath = (dir: string, pid: number): string => join(dir, `write-lost.${pid}.jsonl`);
-/** Appends `n` lost lines (no flush). Throws when the append failed. */
-function appendLostLines(dir: string, epoch: string, reason: string, n: number, session: string, numbered?: { w: string; from: number }): void {
+/** Appends `n` lost lines (no flush). Throws when the append failed. `qualifying`: each line settles one page or link write of its session (`q: 1`, see `QUALIFYING_LINE_REASONS`). */
+function appendLostLines(dir: string, epoch: string, reason: string, n: number, session: string, numbered?: { w: string; from: number }, qualifying = false): void {
   // A numbered line (`w`, `n`) is added once by the owner however often it is written: a partial append that is retried whole leaves the same numbers twice, and the second copy of each is skipped.
-  const text = numbered ? Array.from({ length: n }, (_, i) => JSON.stringify({ epoch_id: epoch, reason, session, w: numbered.w, n: numbered.from + i }) + '\n').join('') : (JSON.stringify({ epoch_id: epoch, reason, session }) + '\n').repeat(n);
+  const q = qualifying ? { q: 1 } : {};
+  const text = numbered ? Array.from({ length: n }, (_, i) => JSON.stringify({ epoch_id: epoch, reason, session, w: numbered.w, n: numbered.from + i, ...q }) + '\n').join('') : (JSON.stringify({ epoch_id: epoch, reason, session, ...q }) + '\n').repeat(n);
   appendFileSync(lostPath(dir, process.pid), text, { flag: 'a', mode: 0o600 });
 }
 function flushLostFile(dir: string): void { flushFile(lostPath(dir, process.pid)); flushDirectory(dir); }
@@ -462,8 +652,8 @@ export function recordLostCount(dir: string, epoch: string, reason: string, n: n
   while (done < n) { const k = Math.min(n - done, MAX_LOST_PER_RECORD); if (!recordLost(dir, epoch, reason, k, session)) break; done += k; }
   return done;
 }
-/** One line of a lost file: its reason, whether it names the epoch asked for, and its session (`null`: no `session` key at all, an older writer's). */
-interface LostLine { reason: string; thisEpoch: boolean; epoch: string | null; session: string | null; w: string | null; n: number | null }
+/** One line of a lost file: its reason, whether it names the epoch asked for, and its session (`null`: no `session` key at all, an older writer's). `q`: the line says it settles a page or link write (`q: 1`). */
+interface LostLine { reason: string; thisEpoch: boolean; epoch: string | null; session: string | null; w: string | null; n: number | null; q: boolean }
 /** The lost lines past what `applied` took, per file: the complete lines' end offset and the lines (every epoch's: another epoch's settle their session but are no outcome here; a line that is not readable, or an unfinished one whose writer is dead, counts as `lost_unreadable`). */
 function readLost(dir: string, epoch: string, applied: Record<string, number> = {}): Array<{ name: string; end: number; lines: LostLine[]; unreadable?: true }> {
   let names: string[] = [];
@@ -475,7 +665,7 @@ function readLost(dir: string, epoch: string, applied: Record<string, number> = 
       const end = open && !running(Number(/\d+/.exec(name)![0])) ? buf.length : cut; // its writer is gone: it ends as one lost_unreadable (its offset moves past it); while the writer lives it is unresolved
       if (end <= from && !open) return [];
       const lines = buf.subarray(from, end).toString('utf8').split('\n').filter(Boolean).map((l): LostLine => {
-        try { const e = JSON.parse(l); return { reason: String(e?.reason), thisEpoch: e?.epoch_id === epoch, epoch: typeof e?.epoch_id === 'string' ? e.epoch_id : null, session: typeof e?.session === 'string' ? e.session : null, w: typeof e?.w === 'string' ? e.w : null, n: Number.isSafeInteger(e?.n) ? e.n : null }; } catch { return { reason: 'lost_unreadable', thisEpoch: true, epoch: null, session: '', w: null, n: null }; }
+        try { const e = JSON.parse(l); return { reason: String(e?.reason), thisEpoch: e?.epoch_id === epoch, epoch: typeof e?.epoch_id === 'string' ? e.epoch_id : null, session: typeof e?.session === 'string' ? e.session : null, w: typeof e?.w === 'string' ? e.w : null, n: Number.isSafeInteger(e?.n) ? e.n : null, q: e?.q === 1 }; } catch { return { reason: 'lost_unreadable', thisEpoch: true, epoch: null, session: '', w: null, n: null, q: false }; }
       });
       return [{ name, end: Math.max(end, from), lines, ...(open && end < buf.length ? { unreadable: true as const } : {}) }];
     } catch { return [{ name, end: 0, lines: [], unreadable: true }]; } // a file that cannot be read stays unfolded and unresolved: status reads it as no evidence
@@ -500,16 +690,20 @@ export function unfoldedLines(dir: string, epoch: string | null, taken?: Record<
     for (const x of lines) {
       if (!x.session) continue;
       out.bySession[x.session] = (out.bySession[x.session] ?? 0) + 1;
-      if (QUALIFYING_LINE_REASONS.has(x.reason)) out.qualifyingBySession[x.session] = (out.qualifyingBySession[x.session] ?? 0) + 1;
+      if (settlesQualifying(x)) out.qualifyingBySession[x.session] = (out.qualifyingBySession[x.session] ?? 0) + 1;
     }
   }
   return out;
 }
 export function unfoldedLost(dir: string, epoch: string | null, taken?: Record<string, number>): number { return unfoldedLines(dir, epoch, taken).outcomes; }
 
-/** Identifies the published tally file (inode, size, modification time): a rename publishes a new one. */
+/**
+ * Identifies the published tally file (inode, size, modification time) and its bytes: a rename publishes a new one, but two saves inside one
+ * mtime tick (a 4 ms jiffy on ext4) can keep all three, an in-place write or a reused inode with the same length, and only the bytes tell them apart.
+ */
 function tallyIdentity(dir: string): string {
-  try { const s = statSync(writeTallyPath(dir), { bigint: true }); return `${s.ino}:${s.size}:${s.mtimeNs}`; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'error'; }
+  const path = writeTallyPath(dir);
+  try { const s = statSync(path, { bigint: true }); return `${s.ino}:${s.size}:${s.mtimeNs}:${createHash('sha256').update(readFileSync(path)).digest('hex')}`; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'error'; }
 }
 const SNAPSHOT_TRIES = 3;
 /**
@@ -551,16 +745,44 @@ export function readWriteSnapshot(dir: string, epoch: string | null, between?: (
 }
 
 const MAX_KEYS = 64;
+/** The family map's cap on families the swap report does not name on their own line: every sampled write outside the pilot can name a family (each table, and `no_row:`, `unmapped:`, `pages:` and `links:` per member), more than `MAX_KEYS` in all. Past it, such a family folds into `other` (which counts toward the cap). A family a report line names (`reservedWriteFamily`) never counts toward the cap and never folds, so the map holds at most this many keys plus the named ones, a set bounded by the code (the named tables, `raw_sql`, the lost-line reasons, and four prefixed keys per write member). */
+const MAX_FAMILY_KEYS = 128;
 /** The one reason a full map never folds into `other`: status reads it as a lost window of unknown size (never measured), so it must stay countable (the map may hold one key more than `MAX_KEYS` for it). */
 export const WINDOW_LOST_REASON = 'write_window_lost';
 /** Lost-line reasons that settle page and link writes (`settled_qualifying`); a line of any other reason settles only `settled`, so the qualifying part of a session is never overstated. A lost window's one counts: the open marker's extra sample is counted as a page and link write. */
-const QUALIFYING_LINE_REASONS: ReadonlySet<string> = new Set(['pipe_unflushed', 'receipt_orphaned', WINDOW_LOST_REASON]);
-const bump = (map: Record<string, number>, key: string, n: number): void => { const k = key in map || Object.keys(map).length < MAX_KEYS || key === WINDOW_LOST_REASON ? key : 'other'; map[k] = (map[k] ?? 0) + n; };
+export const QUALIFYING_LINE_REASONS: ReadonlySet<string> = new Set(['pipe_unflushed', 'receipt_orphaned', WINDOW_LOST_REASON]);
+/** Whether a lost line settles a page or link write: its reason is one of `QUALIFYING_LINE_REASONS`, or it says so (`q: 1`, a client or retired worker's verdict on one). A line of an older writer has no `q`: it settles only `settled`. */
+const settlesQualifying = (x: LostLine): boolean => x.q || QUALIFYING_LINE_REASONS.has(x.reason);
+/** Own keys only: a family named for a table such as `constructor` must count from 0, never from an inherited Object property. */
+const bump = (map: Record<string, number>, key: string, n: number, cap = MAX_KEYS, keep?: string): void => { const k = Object.hasOwn(map, key) || Object.keys(map).length < cap || key === keep ? key : 'other'; map[k] = (Object.hasOwn(map, k) ? map[k]! : 0) + n; };
+/** The lost-line reasons a `capability_missing` count is kept under: `LOST_NONQUALIFYING`, and a line the child could not read (write-compare-child.ts). */
+const LOST_FAMILY_KEYS: ReadonlySet<string> = new Set([...LOST_NONQUALIFYING, 'line_unreadable_nonqualifying']);
+const MEMBER_FAMILY = /^(?:no_row|unmapped|pages|links):(.+)$/;
+/**
+ * Whether a report line can name `key`, so the tally keeps it past its cap: the named types' keys, the side and bookkeeping tables (`WRITE_NAMED_FAMILIES`),
+ * `raw_sql`, the lost-line reasons, and `no_row:`, `unmapped:`, `pages:` or `links:` with a member the wrapper samples (mapped, raw, or listed in
+ * `UNMAPPED_WRITE_MEMBERS`). Only a table no line names, or a prefixed key with a name that is no such member, counts toward the cap.
+ */
+export function reservedWriteFamily(key: string): boolean {
+  if (WRITE_NAMED_FAMILIES.has(key) || key === 'raw_sql' || LOST_FAMILY_KEYS.has(key)) return true;
+  const member = MEMBER_FAMILY.exec(key)?.[1];
+  if (member === undefined) return false;
+  const kind = memberKind(member);
+  return kind === 'mapped' || kind === 'raw' || UNMAPPED_WRITE_MEMBERS.has(member);
+}
+/** A family is bumped under its own cap, which counts only the keys no report line names (`reservedWriteFamily`); a family named for a table called `write_window_lost` gets no room past it: only the reason map keeps that key. */
+const bumpFamily = (map: Record<string, number>, key: string, n: number): void => {
+  const named = reservedWriteFamily(key);
+  const unnamed = named ? 0 : Object.keys(map).filter((k) => !reservedWriteFamily(k)).length;
+  const k = named || Object.hasOwn(map, key) || unnamed < MAX_FAMILY_KEYS ? key : 'other';
+  map[k] = (Object.hasOwn(map, k) ? map[k]! : 0) + n;
+};
+const bumpReason = (map: Record<string, number>, key: string, n: number): void => bump(map, key, n, MAX_KEYS, WINDOW_LOST_REASON);
 function applyVerdict(file: WriteTallyFile, outcome: WriteOutcome, key: string | undefined, n: number): void {
   file[outcome] += n;
   const name = typeof key === 'string' && /^[A-Za-z][A-Za-z0-9_:]{0,59}$/.test(key) ? key : 'other'; // a name, never text that could hold content
-  if (outcome === 'capability_missing') bump(file.capability_missing_by_family, name, n);
-  if (outcome === 'uncomparable') bump(file.uncomparable_by_reason, name, n);
+  if (outcome === 'capability_missing') bumpFamily(file.capability_missing_by_family, name, n);
+  if (outcome === 'uncomparable') bumpReason(file.uncomparable_by_reason, name, n);
 }
 export const running = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
 
@@ -581,6 +803,7 @@ interface Batch { seq: number; delta: WriteTallyFile; credit: number; creditQual
  *
  * Settling. Each verdict is noted with the credit it settles: how many of the session's owed samples (`write-owed.<session>.json`) it stands for. The credit is part of the verdict's batch, so one rename takes both or neither (`settled[session]`).
  * A client child and a child whose epoch was retired cannot write the tally: their verdicts become lost lines tagged with the session (`no_epoch`, `epoch_retired`), which the owner folds into `settled` (any epoch's) and into the outcomes (this epoch's only).
+ * A line that settles a page or link write says so (`q: 1`), so the owner's `settled_qualifying` matches what the tally would have saved and the orphan pass books the rest of the session by kind.
  * Each such line is numbered (`w`, `n`) when its batch is first tried, and a retry writes the same numbers: after an append that failed part-way, or that succeeded and whose flush failed, the owner adds each number once, so no partial write can credit a line twice.
  */
 export class WriteTally {
@@ -588,15 +811,28 @@ export class WriteTally {
   private sealed = 0; // the first `sealed` pending batches were in a save that may have landed: never added to, until a durable save takes them
   private seq = 0;
   private retired = false; // the manifest names another epoch than this child's: its verdicts can only be lost lines
-  private readonly journal = new Map<string, number>(); // lost lines not yet appended: `reason\0credited` -> count
+  private readonly journal = new Map<string, number>(); // lost lines not yet appended: `reason\0credited\0qualifying` -> count
   private nextLine = 0; // the last line number given to a lost line
   private attempt: { k: string; from: number; n: number } | null = null; // the batch being written: its numbers stay the same on every retry
   private failingSince: number | null = null;
   private readonly id: string;
   private readonly key: string;
-  constructor(private readonly dir: string, private readonly epoch: () => string | null, private readonly alive: () => boolean = () => existsSync(dir), private readonly pid: number = process.pid, session = '', private readonly now: () => number = Date.now) {
+  private saveQueued = false;
+  /**
+   * `defer`: when given, `note` does not save at once; it asks `defer` to run one save later (the child passes `setImmediate`), and every outcome noted before that save runs goes into it. Without it every `note` saves at once.
+   * The child reads a burst of write samples far faster than one locked, flushed rename per sample allows (about 6 ms each): saving once per event-loop turn removes that bottleneck; the measured bursts through 1,000 page writes left no pipe backlog at exit. Slow or failing saves and other bottlenecks can still leave samples unsettled.
+   * An outcome not yet saved when the child dies is a deficit the next owner books as `receipt_orphaned`, as for any unsaved outcome; a replay's in-flight mark stays on disk until the save that ends it.
+   */
+  constructor(private readonly dir: string, private readonly epoch: () => string | null, private readonly alive: () => boolean = () => existsSync(dir), private readonly pid: number = process.pid, session = '', private readonly now: () => number = Date.now, private readonly defer?: (save: () => void) => void) {
     this.id = `${pid}.${randomBytes(4).toString('hex')}`;
     this.key = session ? sessionKey(session) : '';
+  }
+  /** Saves now, or once later for everything noted until then (see `defer`). */
+  private saveSoon(): void {
+    if (!this.defer) { this.update(); return; }
+    if (this.saveQueued) return;
+    this.saveQueued = true;
+    this.defer(() => { this.saveQueued = false; this.update(); });
   }
   private journalSize(): number { let n = 0; for (const v of this.journal.values()) n += v; return n; }
   private holding(): boolean { return this.pending.length > 0 || this.journal.size > 0; }
@@ -620,7 +856,7 @@ export class WriteTally {
     try {
       withLock(join(this.dir, 'write-comparisons.lock'), () => {
         // Only a manifest that names ANOTHER epoch retires this child: one that cannot be read (a torn read, an I/O error) is a failed save, tried again, never a verdict that this child's epoch is gone.
-        const current = readEpoch(this.dir);
+        const current = readEpochRaw(this.dir);
         if (current === null) throw new Error('epoch manifest unreadable');
         if (current.epoch_id !== epoch) { retiredNow = true; return; } // a child of a retired epoch must not replace the current epoch's file
         const saved = loadTally(this.dir);
@@ -640,14 +876,14 @@ export class WriteTally {
         for (const l of lost) {
           for (const x of firstCopies(l.lines, file.line_seq)) {
             if (x.thisEpoch) { applyVerdict(file, LOST_NONQUALIFYING.has(x.reason) ? 'capability_missing' : 'uncomparable', x.reason, 1); if (x.session === null) file.legacy_lines = (file.legacy_lines ?? 0) + 1; }
-            if (x.session) { this.credit(file, x.session, 1, QUALIFYING_LINE_REASONS.has(x.reason) ? 1 : 0); credited.add(x.session); if (x.reason === WINDOW_LOST_REASON && x.epoch !== null) windowLines.set(x.session, x.epoch); }
+            if (x.session) { this.credit(file, x.session, 1, settlesQualifying(x) ? 1 : 0); credited.add(x.session); if (x.reason === WINDOW_LOST_REASON && x.epoch !== null) windowLines.set(x.session, x.epoch); }
           }
           file.lost_applied[l.name] = l.end;
         }
         for (const b of todo) {
           for (const o of OUTCOMES) file[o] += b.delta[o];
-          for (const [k, n] of Object.entries(b.delta.capability_missing_by_family)) bump(file.capability_missing_by_family, k, n);
-          for (const [k, n] of Object.entries(b.delta.uncomparable_by_reason)) bump(file.uncomparable_by_reason, k, n);
+          for (const [k, n] of Object.entries(b.delta.capability_missing_by_family)) bumpFamily(file.capability_missing_by_family, k, n);
+          for (const [k, n] of Object.entries(b.delta.uncomparable_by_reason)) bumpReason(file.uncomparable_by_reason, k, n);
           if (b.ending) file.in_flight = file.in_flight.filter((p) => p !== this.pid);
           if (b.credit > 0 && this.key) { this.credit(file, this.key, b.credit, b.creditQualifying); credited.add(this.key); }
           file.applied[this.id] = b.seq;
@@ -685,7 +921,7 @@ export class WriteTally {
     } catch { if (renamed) this.sealed = batches.length; return this.track(false); } // silent-read-ok: false is the answer, never a pass: begin() refuses the replay, and note() keeps the unsaved batches for the next save
   }
   /**
-   * This child's epoch is not the manifest's any more. Its verdicts can never be added to the tally, so each unsaved credit becomes lost lines of its own epoch (`epoch_retired`) that the owner of the current epoch folds into `settled`.
+   * This child's epoch is not the manifest's any more. Its verdicts can never be added to the tally, so each unsaved credit becomes lost lines of its own epoch (`epoch_retired`) that the owner of the current epoch folds into `settled` (and its page and link writes, `q: 1`, into `settled_qualifying`).
    * A batch the current file already took (a save that landed, then failed to flush) is left out: its credit exists once. Until the current file can be read to tell, the batches stay.
    */
   private retire(): void { this.retired = true; this.reconcileRetired(); }
@@ -693,11 +929,13 @@ export class WriteTally {
     if (this.pending.length === 0) return true;
     let taken = 0;
     try { taken = loadTally(this.dir)?.applied?.[this.id] ?? 0; } catch { return false; } // silent-read-ok: an unreadable file cannot say which batches it took; they stay until it can
-    for (const b of this.pending) if (b.seq > taken && b.credit - b.windowCredit > 0 && this.key) this.addJournal(RETIRED_REASON, true, b.credit - b.windowCredit); // the window's credit is not retired credit: its verdict was never saved, so the next epoch's owner books it
+    for (const b of this.pending) if (b.seq > taken && b.credit - b.windowCredit > 0 && this.key) this.addCredit(RETIRED_REASON, b.credit - b.windowCredit, b.creditQualifying - b.windowCredit); // the window's credit is not retired credit: its verdict was never saved, so the next epoch's owner books it (a window's credit is all page and link writes)
     this.pending = []; this.sealed = 0;
     return true;
   }
-  private addJournal(reason: string, credited: boolean, n: number): void { if (n > 0) this.journal.set(`${reason}\0${credited ? 1 : 0}`, (this.journal.get(`${reason}\0${credited ? 1 : 0}`) ?? 0) + n); }
+  private addJournal(reason: string, credited: boolean, n: number, qualifying = false): void { if (n <= 0) return; const k = `${reason}\0${credited ? 1 : 0}\0${qualifying && credited ? 1 : 0}`; this.journal.set(k, (this.journal.get(k) ?? 0) + n); }
+  /** `n` credited lost lines of `reason`, `qualifying` of them (clamped to 0..n) settling a page or link write each, so the owner's `settled_qualifying` takes them as the tally would have. */
+  private addCredit(reason: string, n: number, qualifying: number): void { const q = Math.min(n, Math.max(0, qualifying)); this.addJournal(reason, true, q, true); this.addJournal(reason, true, n - q); }
   /**
    * The lost lines of a client child (no epoch of its own) or a retired child, written once the flusher or a save asks: one append per reason, never one durable write per verdict. The tally file itself is not touched.
    * With no epoch on disk yet a client's count waits for the next flush. True when nothing is left to write (or the shadow directory is gone).
@@ -707,13 +945,13 @@ export class WriteTally {
     if (!this.alive()) { this.journal.clear(); this.attempt = null; return true; }
     const keys = [...this.journal.keys()]; if (this.attempt && keys.includes(this.attempt.k)) keys.splice(keys.indexOf(this.attempt.k), 1), keys.unshift(this.attempt.k); // the batch that was being written goes first, with its own numbers
     for (const k of keys) {
-      const [reason, credited] = k.split('\0') as [string, string];
+      const [reason, credited, qualifying] = k.split('\0') as [string, string, string];
       for (let left = this.journal.get(k) ?? 0; left > 0; left = this.journal.get(k) ?? 0) {
-        const epoch = this.retired ? this.epoch() : readEpoch(this.dir)?.epoch_id;
+        const epoch = this.retired ? this.epoch() : readEpochRaw(this.dir)?.epoch_id;
         if (epoch === null || epoch === undefined) return this.track(false);
         if (!this.attempt || this.attempt.k !== k) { const n = Math.min(left, MAX_LOST_PER_RECORD); this.attempt = { k, from: this.nextLine + 1, n }; this.nextLine += n; }
         const { from, n } = this.attempt;
-        try { appendLostLines(this.dir, epoch, reason, n, credited === '1' ? this.key : '', { w: this.id, from }); flushLostFile(this.dir); } catch { return this.track(false); } // a failure keeps the batch and its numbers: the retry writes them all again, and the owner takes each number once
+        try { appendLostLines(this.dir, epoch, reason, n, credited === '1' ? this.key : '', { w: this.id, from }, qualifying === '1'); flushLostFile(this.dir); } catch { return this.track(false); } // a failure keeps the batch and its numbers: the retry writes them all again, and the owner takes each number once
         this.attempt = null;
         if (left - n > 0) this.journal.set(k, left - n); else this.journal.delete(k);
       }
@@ -746,7 +984,7 @@ export class WriteTally {
    */
   private obligations(): void {
     const epoch = this.epoch();
-    if (epoch === null || !this.alive() || this.retired || readEpoch(this.dir)?.epoch_id !== epoch) return;
+    if (epoch === null || !this.alive() || this.retired || readEpochRaw(this.dir)?.epoch_id !== epoch) return;
     try {
       const names = readdirSync(this.dir);
       const pending = listPending(this.dir); if (pending.failed) return; // a marker that cannot be listed settles nothing
@@ -799,7 +1037,7 @@ export class WriteTally {
         const age = Date.now() - statSync(path).mtimeMs;
         if (!(age > STALE_RECEIPT_MS || (r.pid !== undefined && r.pid > 1 && r.pid !== this.pid && !running(r.pid)))) continue;
         if (recordLostCount(this.dir, epoch, 'receipt_orphaned', r.sent, sessionKey(r.session)) < r.sent) continue; // a receipt that names another epoch is settled like any other (it can only be hand-written: this version writes none)
-        if (readEpoch(this.dir)?.epoch_id !== epoch) return; // the epoch moved while this was booked: the receipt stays for the new owner
+        if (readEpochRaw(this.dir)?.epoch_id !== epoch) return; // the epoch moved while this was booked: the receipt stays for the new owner
         rmSync(path, { force: true });
       }
     } catch { /* silent-read-ok: an obligation that could not be settled stays on disk, and status reads it as no evidence */ }
@@ -819,20 +1057,21 @@ export class WriteTally {
   /** Counts one outcome; `ends` is a replay's own verdict, which removes its mark. `credit`: how many of the session's owed samples this outcome settles (saved in the same batch as the outcome, or written as lines tagged with the session). */
   note(outcome: WriteOutcome, key?: string, n = 1, ends = false, credit = 0, creditQualifying = 0): void {
     const epoch = this.epoch();
+    const isWindow = outcome === 'uncomparable' && key === WINDOW_LOST_REASON; // a lost window is booked uncomparable; a capability_missing family named for a table called write_window_lost is not one
     if (!this.alive()) return;
     if (epoch === null || this.retired) { // a client child (another process owns the store), or a child whose epoch was retired: it records nothing in the tally; its verdict is written as lost lines for the owner to add up
-      const settles = this.key ? Math.min(n, credit) : 0;
-      if (this.retired) this.addJournal(RETIRED_REASON, true, key === WINDOW_LOST_REASON ? 0 : settles); // a retired epoch's outcome counts nowhere: only what it settles matters, and never the window (the next epoch's owner books it)
-      else { this.addJournal(NO_EPOCH_REASON, true, settles); this.addJournal(NO_EPOCH_REASON, false, n - settles); }
+      const settles = this.key ? Math.min(n, credit) : 0; const settlesQualifying = Math.min(settles, creditQualifying); // the page and link writes it settles ride the lines (`q`), as a batch's `creditQualifying` would
+      if (this.retired) { if (!isWindow) this.addCredit(RETIRED_REASON, settles, settlesQualifying); } // a retired epoch's outcome counts nowhere: only what it settles matters, and never the window (the next epoch's owner books it)
+      else { this.addCredit(NO_EPOCH_REASON, settles, settlesQualifying); this.addJournal(NO_EPOCH_REASON, false, n - settles); }
       return;
     }
     let batch = this.pending.at(-1);
     if (!batch || this.pending.length === this.sealed) this.pending.push(batch = { seq: ++this.seq, delta: blank(epoch), credit: 0, creditQualifying: 0, windowCredit: 0, ending: false });
     applyVerdict(batch.delta, outcome, key, n);
     batch.credit += credit; batch.creditQualifying += Math.min(credit, creditQualifying);
-    if (key === WINDOW_LOST_REASON) batch.windowCredit += credit; // the window's own credit is kept apart: a batch that never saved before its epoch was retired must not stand for a booked window
+    if (isWindow) batch.windowCredit += credit; // the window's own credit is kept apart: a batch that never saved before its epoch was retired must not stand for a booked window
     batch.ending ||= ends;
-    this.update();
+    this.saveSoon();
   }
   /**
    * `n` samples the pipe never delivered (the serving process owed them, the child never read them), settling that many: `nonqualifying` of them were writes the shadow never compares (`capability_missing` `pipe_unflushed_nonqualifying`),
@@ -847,11 +1086,13 @@ export class WriteTally {
       for (const [reason, k] of [['pipe_unflushed', plain], ['pipe_unflushed_nonqualifying', other], [WINDOW_LOST_REASON, win]] as const) { if (k > 0) { this.addJournal(reason, true, k * settles); this.addJournal(reason, false, k * (1 - settles)); } }
       return;
     }
-    if (plain > 0) this.note('uncomparable', 'pipe_unflushed', plain, false, plain, plain);
-    if (other > 0) this.note('capability_missing', 'pipe_unflushed_nonqualifying', other, false, other, 0);
+    // Each part is saved on its own, at once, even when `note` defers its saves: the window's one must be saved after the others, in a save of its own.
+    if (plain > 0) { this.note('uncomparable', 'pipe_unflushed', plain, false, plain, plain); if (this.defer) this.update(); }
+    if (other > 0) { this.note('capability_missing', 'pipe_unflushed_nonqualifying', other, false, other, 0); if (this.defer) this.update(); }
     if (win > 0) { // the window's one is booked LAST (as `obligations` does), and only once its blocker is on disk: a save that only partly lands leaves a deficit the next owner books as the window, exactly once
       if (!this.retired && (!this.key || holdBlocker(this.dir, this.key, this.epoch()!) === null)) return; // no blocker held (no marker any more, a lock that stayed held): the pass books the rest
       this.note('uncomparable', WINDOW_LOST_REASON, win, false, win, win);
+      if (this.defer) this.update();
     }
   }
   /**

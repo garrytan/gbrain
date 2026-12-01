@@ -9,12 +9,13 @@ import type { EngineConfig } from '../core/types.ts';
 import { buildDrillStatus } from './drill-status.ts';
 import { buildBenchStatus } from './bench.ts';
 import { buildEligibilityStatus } from './eligibility.ts';
-import { buildEvidenceStatus, type EvidenceStatus } from './evidence.ts';
+import { buildEvidenceStatus, swapReadinessMinimum, type EvidenceStatus } from './evidence.ts';
 import { readEpoch, readEpochState } from './evidence-epoch.ts';
 import { buildFollowStatus } from './follow-status.ts';
 import { readFaults, readShadowSummary } from './ledger.ts';
 import { storageReport, type StorageReport } from './managed-gate.ts';
-import { readSeedRecord, type SeedRecord } from './seed.ts';
+import { readSeedRecord, seedRecordPath, type SeedRecord } from './seed.ts';
+import { seedPartialView, type SeedPartialView } from './seed-progress.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor, shadowStatePath } from './state.ts';
 
 export type ShadowStatusDocument = Awaited<ReturnType<typeof shadowStatusDocument>>;
@@ -44,7 +45,7 @@ export async function shadowStatusDocument(brain: { key: string; dir: string }, 
       const epoch = readEpoch(brain.dir);
       const before = epoch?.epoch_id ?? null;
       const follow = buildFollowStatus(brain.dir, state, now);
-      const evidence = buildEvidenceStatus({ dir: brain.dir, now });
+      const evidence = buildEvidenceStatus({ dir: brain.dir, now, ...swapReadinessMinimum(now, state?.storage?.managed) });
       const drills = buildDrillStatus(brain.dir, epoch);
       const after = readEpoch(brain.dir)?.epoch_id ?? null;
       if (before === after && follow.epoch_id === after && (evidence.evidence?.epoch_id ?? null) === after) return { follow, evidence, drills };
@@ -58,7 +59,7 @@ export async function shadowStatusDocument(brain: { key: string; dir: string }, 
     children: summary?.children ?? 0, recent_faults: faults, storage: storageReport(state?.storage),
     ...(bound ? bound.follow : { ...buildFollowStatus(brain.dir, state, now), epoch_id: null, epoch_started_at: null }),
     ...(bound ? {} : { evidence_epoch_unstable: true as const }),
-    seed: seedStatus(readSeedRecord(brain.dir)), // the seed block carries the recorded storage mode
+    seed: seedStatus(readSeedRecord(brain.dir), brain.dir), // the seed block carries the recorded storage mode
     ...eligibility,
     ...(bound ? bound.evidence : ({} as EvidenceStatus)),
     // Unbound: the epoch kept moving, so the evidence fields above are left out and the swap cannot be READY; the drills
@@ -72,13 +73,33 @@ export async function shadowStatusDocument(brain: { key: string; dir: string }, 
 const EPOCH_READ_ATTEMPTS = 3;
 
 /** The `seed` block of the status document: null fields until a seed finished. */
-export function seedStatus(record: SeedRecord | null): {
+export function seedStatus(record: SeedRecord | null, dir?: string): {
   seed_id: string | null; finished_at: string | null; unseeded_gap_rows_total: number | null; storage: StorageReport | null;
+  /** A seed that did not finish (read-only: the store is never opened); null when there is none. */
+  partial: SeedPartialView | null;
 } {
   return {
     seed_id: record?.seed_id ?? null, finished_at: record?.finished_at ?? null, unseeded_gap_rows_total: record?.unseeded_gap_rows_total ?? null,
     storage: storageReport(record?.storage),
+    partial: dir === undefined ? null : seedPartialView(dir, finishedSeedState(dir, record)),
   };
+}
+
+/** Whether `seed.json` exists and this build can read it. */
+export function finishedSeedState(dir: string, record: SeedRecord | null = readSeedRecord(dir)): 'readable' | 'unreadable' | 'absent' {
+  return record ? 'readable' : existsSync(seedRecordPath(dir)) ? 'unreadable' : 'absent';
+}
+
+/** The evidence epoch id the configured brain's epoch file names, read synchronously from that file alone (no database,
+ * no wait); null when no shadow runs for the brain or no readable manifest exists, as the status document's `epoch_id`.
+ * The swap plan re-checks it after its last storage-mode query. */
+export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
+  const c = config();
+  const key = c ? shadowBrainKey(c) : null;
+  if (!key) return null;
+  const dir = shadowDirFor(key);
+  if (!existsSync(shadowStatePath(dir))) return null;
+  return readEpoch(dir)?.epoch_id ?? null;
 }
 
 /**

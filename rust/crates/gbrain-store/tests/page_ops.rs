@@ -661,6 +661,47 @@ fn find_pages_under_untrusted_hides_private_and_quarantined_pages() {
 }
 
 #[test]
+fn count_pages_by_under_untrusted_leaves_out_private_and_quarantined_pages() {
+    let dir = TempDir::new("ops-count-untrusted");
+    let store = open(&dir);
+    put(
+        &store,
+        "people/alice-example",
+        json!({ "type": "person", "title": "Alice", "compiled_truth": "a" }),
+    );
+    put(
+        &store,
+        "people/private-example",
+        json!({ "type": "person", "title": "Private", "compiled_truth": "p",
+            "frontmatter": { "visibility": "private" } }),
+    );
+    put(
+        &store,
+        "people/quarantined-example",
+        json!({ "type": "person", "title": "Quarantined", "compiled_truth": "q",
+            "frontmatter": { "quarantine": { "reason": "test" } } }),
+    );
+    let count = |untrusted: Value| {
+        let counts = store
+            .count_pages_by(&de(json!({ "untrusted": untrusted })))
+            .unwrap();
+        counts["total"]["pages"].clone()
+    };
+    assert_eq!(count(Value::Null), 3);
+    assert_eq!(
+        count(json!({ "live": true })),
+        2,
+        "a live read scope leaves out a quarantined page"
+    );
+    assert_eq!(
+        count(json!({ "live": true,
+            "excludePrivate": { "honorAliases": true, "entityPrivacy": true } })),
+        1,
+        "excludePrivate leaves out a private page"
+    );
+}
+
+#[test]
 fn count_pages_by_counts_visible_pages_with_and_without_groups() {
     let dir = TempDir::new("ops-count");
     let store = open(&dir);
@@ -723,6 +764,103 @@ fn count_pages_by_counts_visible_pages_with_and_without_groups() {
         .count_pages_by(&de(json!({ "since": "last week" })))
         .unwrap_err();
     assert_eq!(error.code, INVALID_ARGUMENT);
+}
+
+#[test]
+fn count_pages_by_under_untrusted_counts_only_the_pages_the_read_scope_admits() {
+    let dir = TempDir::new("ops-count-untrusted");
+    let store = open(&dir);
+    source(&store, "work");
+    // Each page is written in a transaction that declares its writer's trust tier; a page with no
+    // declared tier is `unknown`, which any floor hides.
+    let put_at = |tier: &str, source: &str, slug: &str, page: Value| {
+        let tx = store.begin_transaction(false).unwrap();
+        let names = ["gbrain.write_trust_tier", "gbrain.write_origin"].map(String::from);
+        tx.apply_write_trust(
+            &names,
+            &[tier.to_string(), r#"{"channel":"test"}"#.to_string()],
+        )
+        .unwrap();
+        put_in(&tx, source, slug, page);
+        tx.commit_transaction().unwrap();
+    };
+    put_at(
+        "operator_curated",
+        "default",
+        "people/alice-example",
+        json!({ "type": "person", "title": "A", "compiled_truth": "a" }),
+    );
+    put_at(
+        "operator_curated",
+        "default",
+        "people/private-example",
+        json!({ "type": "person", "title": "P", "compiled_truth": "p",
+            "frontmatter": { "visibility": "private" } }),
+    );
+    put_at(
+        "operator_curated",
+        "default",
+        "notes/quarantined",
+        json!({ "type": "note", "title": "Q", "compiled_truth": "q",
+            "frontmatter": { "quarantine": { "reason": "test" } } }),
+    );
+    put_at(
+        "external_untrusted",
+        "default",
+        "notes/outside",
+        note("O", "o"),
+    );
+    put_at(
+        "operator_curated",
+        "work",
+        "notes/work-note",
+        note("W", "w"),
+    );
+    store.set_source_archived("work", true).unwrap();
+    let total = |query: Value| store.count_pages_by(&de(query)).unwrap()["total"]["pages"].clone();
+    // Without a policy every page of a live source counts; the archived source never does.
+    assert_eq!(total(json!({})), 4);
+    assert_eq!(
+        total(json!({ "untrusted": { "live": true } })),
+        3,
+        "live hides quarantine"
+    );
+    let private = json!({ "live": true,
+        "excludePrivate": { "honorAliases": true, "entityPrivacy": true } });
+    assert_eq!(
+        total(json!({ "untrusted": private })),
+        2,
+        "excludePrivate hides a private page"
+    );
+    assert_eq!(
+        total(json!({ "untrusted": { "live": true, "minTrust": "agent_written" } })),
+        2,
+        "a trust floor hides an external_untrusted page"
+    );
+    let grouped = store
+        .count_pages_by(&de(
+            json!({ "typeGroups": { "person": "people", "note": "notes" },
+            "untrusted": { "live": true, "minTrust": "agent_written",
+                "excludePrivate": { "honorAliases": true, "entityPrivacy": true } } }),
+        ))
+        .unwrap();
+    assert_eq!(
+        grouped["bySourceType"],
+        json!([{ "source_id": "default", "type": "person", "pages": 1 }])
+    );
+    assert_eq!(
+        grouped["byTypeGroup"],
+        json!([{ "group": "people", "pages": 1, "distinct_slugs": 1 }])
+    );
+    let error = store
+        .count_pages_by(&de(
+            json!({ "untrusted": { "live": true, "minTrust": "nobody" } }),
+        ))
+        .unwrap_err();
+    assert_eq!(
+        error.code, INVALID_ARGUMENT,
+        "an unknown trust floor refuses"
+    );
 }
 
 #[test]

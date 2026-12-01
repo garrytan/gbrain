@@ -172,6 +172,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "batch": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect-own-engine",
+        "preConnectRules": [
+          {
+            "condition": "command === 'batch'",
+            "connectsEngine": true,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "batch"
+            ]
+          }
+        ],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "beliefs": {
         "hasSwitchCase": true,
         "phase": "post-connect",
@@ -1368,6 +1387,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "people": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "pglite-repair": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -1927,6 +1953,25 @@
             "thinClientCheck": false,
             "unconditionalFor": [
               "skillpack-check"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
+      "skills-loop": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'skills-loop'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "skills-loop"
             ]
           }
         ],

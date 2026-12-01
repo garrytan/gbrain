@@ -503,10 +503,32 @@ pub(crate) fn pages_titled_within(
     query: &str,
     min_chars: usize,
 ) -> Result<Option<Vec<PageRecord>>> {
+    match title_ids_within(read, query, min_chars)? {
+        Some(ids) => Ok(Some(pages_by_ids(read, ids)?)),
+        None => Ok(None),
+    }
+}
+
+/// The page ids `pages_titled_within` reads back.
+///
+/// Each starting character of the query gives one key range: the titles that start with its next
+/// `min_chars` characters and sort no later than the rest of the query. A query that repeats a
+/// character gives ranges that overlap (512 `a` characters give 510 ranges over the same `aaa`
+/// entries), so the ranges are merged and each entry is read once. An entry in a merged range
+/// matches when the rest of the query from one of that range's starting characters begins with
+/// its title. Every entry in the merged range starts with some lead of `min_chars` characters,
+/// so a title that begins one of those rests also begins with that rest's lead and lies in its
+/// range: exactly what one range read per starting character finds (`keyed_index/tests.rs`
+/// checks the two agree). `matches_from` says how each entry is tested.
+fn title_ids_within(
+    read: &dyn KvRead,
+    query: &str,
+    min_chars: usize,
+) -> Result<Option<BTreeSet<u64>>> {
     if full_scan() || query.contains('\0') || query.len() > RAW_TITLE_MAX {
         return Ok(None);
     }
-    let mut ids = BTreeSet::new();
+    let mut ranges: Vec<(Vec<u8>, Vec<u8>, usize)> = Vec::new();
     for (start, _) in query.char_indices() {
         let rest = &query[start..];
         // The shortest title that can match: its first `min_chars` characters.
@@ -522,16 +544,47 @@ pub(crate) fn pages_titled_within(
         let Some(to) = crate::kv::prefix_end(&raw_title_prefix(rest)) else {
             continue;
         };
+        ranges.push((from, to, start));
+    }
+    ranges.sort();
+    // Each merged range keeps the starting characters whose ranges it covers.
+    let mut merged: Vec<(Vec<u8>, Vec<u8>, Vec<usize>)> = Vec::with_capacity(ranges.len());
+    for (from, to, start) in ranges {
+        match merged.last_mut() {
+            Some((_, end, starts)) if from <= *end => {
+                if to > *end {
+                    *end = to;
+                }
+                starts.push(start);
+            }
+            _ => merged.push((from, to, vec![start])),
+        }
+    }
+    let bytes = query.as_bytes();
+    let mut ids = BTreeSet::new();
+    for (from, to, mut starts) in merged {
+        starts.sort_by(|&a, &b| bytes[a..].cmp(&bytes[b..]));
         read.scan(&from, &to, false, &mut |k, _| {
             if let Some((title, id)) = raw_title_of(k)
-                && rest.as_bytes().starts_with(title)
+                && matches_from(bytes, &starts, title)
             {
                 ids.insert(id);
             }
             true
         })?;
     }
-    Ok(Some(pages_by_ids(read, ids)?))
+    Ok(Some(ids))
+}
+
+/// True when the query from one of `starts` begins with `title`. `starts` is sorted by the rest
+/// of the query from each start, so the rests that begin with `title` sit together, the first
+/// at the first rest not below `title`: one binary search and one prefix check per entry, however
+/// many ranges merged. A range that merged with no other makes the one prefix check it always made.
+fn matches_from(bytes: &[u8], starts: &[usize], title: &[u8]) -> bool {
+    let at = starts.partition_point(|&start| &bytes[start..] < title);
+    starts
+        .get(at)
+        .is_some_and(|&start| bytes[start..].starts_with(title))
 }
 
 /// Candidates for `findDuplicatePage` in `source_id`: every page (soft-deleted included) that

@@ -10,8 +10,11 @@ use crate::test_support::store;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+mod batch;
 mod displace;
+mod evidence;
 mod fences;
+mod owner_only;
 mod stream;
 mod swaps;
 

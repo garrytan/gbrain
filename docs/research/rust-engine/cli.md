@@ -1,33 +1,33 @@
 # CLI contract map
 
-Reference: gbrain `master` at `8bbfd0b5e8` (VERSION `0.60.733.0`), facts refreshed to master `116d737413` (2026-11-24, VERSION `0.60.769.0`). Line numbers on facts that did not change are at `8bbfd0b5e8`. New or changed facts cite `116d737413`. The agent-facing CLI contract the Rust port must keep is the command names, flags, `--json` output, stdout/stderr split and exit codes.
+Reference: gbrain `master` at `8bbfd0b5e8` (VERSION `0.60.733.0`), facts refreshed to master `d97ddd139c` (2026-11-29, VERSION `0.60.786.0`). Line numbers on facts that did not change are at `8bbfd0b5e8` or `116d737413`. New or changed facts cite `d97ddd139c`. The agent-facing CLI contract the Rust port must keep is the command names, flags, `--json` output, stdout/stderr split and exit codes.
 
-The CI-enforced list of public names is `docs/contracts/public-surface.json` in gbrain: 237 `cli-command`, 652 `cli-flag`, 773 `exit-code`, 527 `config-key`. Flattened copies are in [data/](data/) (`cli-commands-and-flags.txt`, `exit-codes.txt`, `config-keys.txt`, `ops-summary.tsv`). Regenerate them with `bun docs/research/rust-engine/scripts/dump-contract-data.ts <gbrain-checkout> docs/research/rust-engine/data`.
+The CI-enforced list of public names is `docs/contracts/public-surface.json` in gbrain: 252 `cli-command`, 661 `cli-flag`, 873 `exit-code`, 543 `config-key`. Flattened copies are in [data/](data/) (`cli-commands-and-flags.txt`, `exit-codes.txt`, `config-keys.txt`, `ops-summary.tsv`). Regenerate them with `bun docs/research/rust-engine/scripts/dump-contract-data.ts <gbrain-checkout> docs/research/rust-engine/data`.
 
-How the 237 commands split:
+How the 252 commands split:
 
 | Kind | Where defined | Count | Covered in |
 |---|---|---|---|
-| Op-backed commands (generated from an operation's `cliHints`) | `src/core/ops/*.ts` -> `src/core/operation-manifest.generated.ts` | 86 visible names + 3 aliases (117 ops have a CLI name; 31 are hidden) | Part A |
-| CLI-only commands (command table) | `src/cli/command-table.ts` + `src/cli/commands/*.ts` (+ `src/commands/*.ts`) | 136 records | Part B |
+| Op-backed commands (generated from an operation's `cliHints`) | `src/core/ops/*.ts` -> `src/core/operation-manifest.generated.ts` | 88 visible names + 3 aliases (128 ops have a CLI name; 40 are hidden) | Part A |
+| CLI-only commands (command table) | `src/cli/command-table.ts` + `src/cli/commands/*.ts` (+ `src/commands/*.ts`) | 149 records | Part B |
 | Subcommand names listed in the public surface (no record of their own) | `gbrain skillpack doctor`, `gbrain skillpack health`, and every `gbrain skills index`, `library`, `pin`, `resolve` name, read from `SKILLPACK_SUBCOMMANDS` (`src/commands/skillpack.ts:121`) and `SKILLS_RESOLVER_CLI` (`src/commands/skill-resolver.ts:36`) by `scripts/build-public-surface.ts:58-63` | 12 names | Part B (section 2.7) |
-| Usage class (agent-core / occasional / admin / setup / dev / hidden) for all 237 | gbrain `skills/`, MCP instructions, gbrain-evals call sites | 237 rows | Part C |
+| Usage class (agent-core / occasional / admin / setup / dev / hidden) for all 252 | gbrain `skills/`, MCP instructions, gbrain-evals call sites | 252 rows | Part C |
 
-Nine names are both an op and a CLI-only command (`capture`, `advisor`, `sync`, `orphans`, `think`, `salience`, `anomalies`, `transcripts`, `whoknows`). At the top level the CLI-only command wins (`src/cli/main.ts:525`). Every op, hidden or not, is also reachable as `gbrain call <op> '<json>'`.
+Nine names are both an op and a CLI-only command (`capture`, `advisor`, `sync`, `orphans`, `think`, `salience`, `anomalies`, `transcripts`, `whoknows`). At the top level the CLI-only command wins (`src/cli/main.ts:530`). Every op, hidden or not, is also reachable as `gbrain call <op> '<json>'`.
 
 Evidence limits: the CLI was not executed. gbrain needs Bun >= 1.4.4 and the research host had 1.3.14, so `src/core/bun-floor.ts` refuses to start. All JSON examples come from tests, golden fixtures (`test/fixtures/agent-contract/`, `test/fixtures/goldens/cli/`) and code literals. Handler-free modules (manifest, tool-defs, surfaces) were imported directly with Bun to produce [data/](data/).
 
 Contents:
 
 - Part A. Op-backed commands and the shared CLI machinery: dispatch, argv parsing from `ParamDef`, global flags, agent contract v1 (`--json` documents, notices, error envelope), exit codes, the full op-command table, and detailed JSON examples for the agent-critical commands.
-- Part B. CLI-only commands: dispatch phases, thin-client modes, flag validation, help, the full 136-record table by category, detailed sections for `init`, `import`, `sync`, `export`, `embed`, `extract`, `serve`, `doctor`, `status`, `jobs`, `eval`, `config`, `sources`, `capture`, `dream`, `upgrade`, `frontmatter`, `agent`, and portability risks.
+- Part B. CLI-only commands: dispatch phases, thin-client modes, flag validation, help, the full 149-record table by category, detailed sections for `init`, `import`, `sync`, `export`, `embed`, `extract`, `serve`, `doctor`, `status`, `jobs`, `eval`, `config`, `sources`, `capture`, `dream`, `upgrade`, `frontmatter`, `agent`, and portability risks.
 - Part C. Which commands agents and evals use.
 
 # Part A. Op-backed commands and the shared CLI machinery
 
 Scope: the commands generated from operations (`cliHints.name` / aliases), plus the generic dispatch, argv parsing, output rendering, agent contract v1 and exit-code machinery they run on. CLI_ONLY command-table commands are out of scope here (other research part), except where they shadow an op name (section 0).
 
-Source: gbrain (`github.com/garrytan/gbrain`) at `8bbfd0b5e8`, with changed facts read at `116d737413`. Every file:line below was read in one of those checkouts. Nothing in the repo was modified.
+Source: gbrain (`github.com/garrytan/gbrain`) at `8bbfd0b5e8`, with changed facts read at `116d737413` and `d97ddd139c`. Every file:line below was read in one of those checkouts. Nothing in the repo was modified.
 
 Evidence caveat: the CLI could not be executed on this host. `package.json` requires Bun `>=1.4.4` and `src/core/bun-floor.ts` refuses to run on the installed 1.3.14 (`GBrain requires Bun 1.4.4 or newer (found Bun 1.3.14)`). All JSON examples below come from tests, from code literals, or from read-only Bun scripts that imported the handler-free manifest and command table (`local scratch scripts, not committed`, outside the repo). No live `--json` capture was done.
 
@@ -37,20 +37,20 @@ Evidence caveat: the CLI could not be executed on this host. `package.json` requ
 
 | Item | Count / fact | Evidence |
 |---|---|---|
-| Operations in manifest | 206 | `operation-manifest.generated.ts`, ops-summary.tsv |
-| Ops with a CLI name (`cliHints.name`) | 117 | dumped via `OPERATION_MANIFEST` |
-| CLI name, visible (`cliOps` map) | 86 | `src/cli/op-manifest.ts:13-17` (hidden excluded) |
+| Operations in manifest | 224 | `operation-manifest.generated.ts`, ops-summary.tsv |
+| Ops with a CLI name (`cliHints.name`) | 128 | dumped via `OPERATION_MANIFEST` |
+| CLI name, visible (`cliOps` map) | 88 | `src/cli/op-manifest.ts:13-17` (hidden excluded) |
 | CLI alias entries (`cliAliases`) | 3: `link-add`->`add_link`, `link-rm`->`remove_link`, `get_links`->`get_links` | `buildCliAliases`, `src/cli/flag-validation.ts:22-43` |
-| Hidden ops with a CLI name | 31 | `cliHints.hidden` |
-| Of those, also a CLI_ONLY table name (shadowed) | 9: `capture`, `advisor`, `sync`, `orphans`, `think`, `salience`, `anomalies`, `transcripts`, `whoknows` | CLI_ONLY wins: `src/cli/main.ts:525` runs before `runSharedOperation` (`main.ts:530`) |
-| Hidden, not shadowed, not an alias | 22 | top-level dispatch -> `unknown_command` (`main.ts:546`); reachable only via `gbrain call` (section 1.4) or a CLI_ONLY router (e.g. `purge-deleted` via `src/commands/pages.ts`). `reveal-secret` (`src/core/ops/secrets.ts:65`) is one of them |
-| Ops with no CLI name at all | 89 | MCP-only; reachable via `gbrain call <op>` |
-| Op CLI rows flagged `mutating` | 41 of 117 | manifest `mutating` |
-| Op CLI rows flagged `localOnly` (thin client refuses) | 17 | `localOnly` (`main.ts:600-604`) |
+| Hidden ops with a CLI name | 40 | `cliHints.hidden` |
+| Of those, also a CLI_ONLY table name (shadowed) | 9: `capture`, `advisor`, `sync`, `orphans`, `think`, `salience`, `anomalies`, `transcripts`, `whoknows` | CLI_ONLY wins: `src/cli/main.ts:530` runs before `runSharedOperation` (`main.ts:535`) |
+| Hidden, not shadowed, not an alias | 31 | the top-level dispatch ends in `unknown_command` (`main.ts:551`); reachable only via `gbrain call` (section 1.4) or a CLI_ONLY router (e.g. `purge-deleted` via `src/commands/pages.ts`). `reveal-secret` (`src/core/ops/secrets.ts:65`) is one of them |
+| Ops with no CLI name at all | 96 | MCP-only; reachable via `gbrain call <op>` |
+| Op CLI rows flagged `mutating` | 47 of 128 | manifest `mutating` |
+| Op CLI rows flagged `localOnly` (thin client refuses) | 17 | `localOnly` (`main.ts:607`) |
 | Op CLI rows flagged `cliOnly` (not an MCP tool) | 15 | `cliOnly` in ops-summary.tsv |
 | Visible ops that the CLI lists by a different name than the op | e.g. `get`->`get_page`, `put`->`put_page`, `list`->`list_pages`, `tags`->`get_tags`, `links`->`get_links`, `backlinks`->`get_backlinks`, `timeline`->`get_timeline`, `stats`->`get_stats`, `find`->`find_pages`, `history`->`get_versions`, `link`->`add_link`, `unlink`->`remove_link`, `tag`->`add_tag`, `untag`->`remove_tag`, `delete`->`delete_page` | `cliHints.name` vs `op.name` |
 
-Exit-code registry: 773 codes; 724 of them exit 1 (section 5).
+Exit-code registry: 873 codes; 821 of them exit 1 (section 5).
 
 ---
 
@@ -67,12 +67,14 @@ Exit-code registry: 773 codes; 724 of them exit 1 (section 5).
    5. Help: `cliHelpRequested` (`main.ts:332`) then `printRouterHelp` / `printCuratedHelp`, then `printOpHelp(op, command)` for an op (`main.ts` ~ lines 386-395; `printOpHelp` at `main.ts:2817`).
    6. `strictArgsRefusal` (`main.ts:416`) for destructive subcommands.
    7. **Unknown-flag gate**: `validateCommandFlags(command, subArgs)` (`main.ts:492`, `src/cli/flag-validation.ts:77`) runs before any engine. Refusal is `unknown_flag`, exit 2, with a did-you-mean from `CLI_FLAG_REGISTRY` (`src/cli/main.ts` ~ lines 493-505; `unknownFlagError` at `src/cli/cli-error.ts:137`).
-   8. `if (CLI_ONLY.has(command))` -> `handleCliOnly` (`main.ts:525`). Shadowed names stop here.
-   9. Otherwise `runSharedOperation(command, subArgs, cliOpts)` (`main.ts:530`, body at `main.ts:542`).
+   8. `if (CLI_ONLY.has(command))` -> `handleCliOnly` (`main.ts:530`). Shadowed names stop here.
+   9. Otherwise `runSharedOperation(command, subArgs, cliOpts)` (`main.ts:535`, body at `main.ts:547`).
 
 `OPERATION_MANIFEST` (`src/core/operation-manifest.generated.ts`) is handler-free. The dispatcher builds `cliOps` and `cliAliases` from it (`src/cli/op-manifest.ts:13-17`, `src/cli/flag-validation.ts:43`). The handler module (`src/core/operations.ts`) is loaded only inside `runSharedOperation` via `loadOperation` (`main.ts:546-548`).
 
-#### 1.2 `runSharedOperation` (src/cli/main.ts:542-785), in order
+#### 1.2 `runSharedOperation` (src/cli/main.ts:547-789), in order
+
+The Lines column in this table is at `8bbfd0b5e8`. At `d97ddd139c` each stage sits about 5 lines later.
 
 | Step | Lines | What happens |
 |---|---|---|
@@ -336,7 +338,7 @@ Revision conflict (`test/pending-write-exit.serial.test.ts:207`): `write_error:'
 
 ### 4. Every op-backed CLI command
 
-Generated from the 117 ops that have `cliHints.name`, using the manifest (`OPERATION_MANIFEST`), the alias map, and the handler scan. Grouped by the inventory `area`.
+Generated from the 128 ops that have `cliHints.name`, using the manifest (`OPERATION_MANIFEST`), the alias map, and the handler scan. Grouped by the inventory `area`.
 
 How to read the columns:
 
@@ -360,10 +362,10 @@ Notes on the table:
 
 | CLI name (aliases) | Operation | Positional | Key flags (`*` required) | Mut | Scope | Handler | Engine / core calls | Returns (op description, cut) |
 |---|---|---|---|---|---|---|---|---|
-| `remember` | `remember` | <fact> | --source-id --expected-revision --force --request-id --content-origin{enum} --items --provenance +12 | yes | write | - | verbs.ts runRememberBatch / write-single (facts) | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on ` |
+| `remember` | `remember` | <fact> | --source-id --expected-revision --force --request-id --content-origin{enum} --items --provenance --facet +12 | yes | write | - | verbs.ts runRememberBatch / write-single (facts) | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on ` |
 | `entity` | `entity` | <name> | --names --source-id --prefer-source-id --variants | no | read | - | verbs.ts lookupEntityNames, buildEntityCard | Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating |
 | `synthesize` | `synthesize` | <question> | --since --until | no | read | - | verbs.ts runThink, recordThinkAnswer | [EXPENSIVE / SLOW: LLM calls] Cited answer to a broad question across pages. Lookups: recall or |
-| `context-pack` | `context_pack` | - | --entities --budget-tokens --since --session-id --include-private --min-trust{enum} --include-quarantined +5 | no | read | ops/facts.ts:714 | assembleContextPack, loadCoreBlock, readPackReferences | Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Ca |
+| `context-pack` | `context_pack` | - | --entities --budget-tokens --since --session-id --include-private --min-trust{enum} --include-quarantined --profile --include-rules +5 | no | read | ops/facts.ts:714 | assembleContextPack, loadCoreBlock, readPackReferences | Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Ca |
 | `delta` | `delta` | - | --since --since-slug --cursor --entities --budget-tokens --session-id --include-private +2 | no | read | ops/facts.ts:955 | readDeltaSessionState, resolveDeltaStart, upsertSessionContextState | Pages, facts, thread events changed since a cursor, zero LLM. Pass session_id, cursor or since. |
 
 ##### Area: pages (20 CLI ops)
@@ -521,7 +523,7 @@ Notes on the table:
 | `sources_status` **[hidden]** | `sources_status` | - | --id* | no | read | ops/sources.ts:304 | getSourceStatus, readCompanyBrainSourceStatus, readAppliedWatermark | Per-source diagnostic. Returns clone_state ("healthy" / "missing" / "not-a-dir" / "no-git" / "u |
 | `sources_resolve_path` **[hidden]** | `sources_resolve_path` | - | --id* --paths* | no | read | ops/sources.ts:365 | resolveSourcePaths, readPolicyOpts | Read-only: what gbrain did with each file path of a source, by its own rules. Per path: the slu |
 
-##### Area: insights (8 CLI ops)
+##### Area: insights (10 CLI ops)
 
 | CLI name (aliases) | Operation | Positional | Key flags (`*` required) | Mut | Scope | Handler | Engine / core calls | Returns (op description, cut) |
 |---|---|---|---|---|---|---|---|---|
@@ -533,6 +535,8 @@ Notes on the table:
 | `whoknows` **[hidden]** | `find_experts` | <topic> | --limit --explain --source-ids | no | read | ops/insights.ts:151 | loadActivePackBestEffort, readPolicyOpts, findExperts | Answers 'who in my brain knows about <topic>'. Returns ranked person/company pages by expertise |
 | `find-trajectory` | `find_trajectory` | - | --entity-slug --metric --kind{enum} --since --until --limit | no | read | ops/insights.ts:301 | findTrajectory | Return the chronological claim trajectory for an entity (typed metric values over time, plus au |
 | `learned` | `learned` | - | --since --limit --stats | no | read | ops/learned.ts:16 | learningTablePresent, learnedStats, readLearned | What the brain learned since you last looked. New facts its extractors saved, facts that disagr |
+| `learned-keep` | `learned_keep` | <ids> | - | yes | write | ops/learned.ts:76 | ledgerScope, keepItems (`core/learning/decide.ts`) | Keep items from the learned note: mark what the brain learned as right. Writes only the note's own record (no page or fact changes). Takes item ids from learned |
+| `learned-undo` | `learned_undo` | <ids> | --reason | yes | write | ops/learned.ts:102 | ledgerScope, undoItems (`core/learning/decide.ts`) | Undo items from the learned note through the operation that owns each change: a new fact is forgotten (withdrawn; history kept), a promise is dropped, a filled-page change is reverted |
 
 ##### Area: chronicle (6 CLI ops)
 
@@ -588,6 +592,30 @@ Notes on the table:
 | `code_blast` **[hidden]** | `code_blast` | - | --symbol* --depth --max-nodes --exact --source-id | no | read | ops/code-intel.ts:205 | runRecursiveWalk | BEFORE editing any function, run code_blast with the symbol name to surface every transitive ca |
 | `code_flow` **[hidden]** | `code_flow` | - | --entry-point* --depth --max-nodes --exact --source-id | no | read | ops/code-intel.ts:243 | runRecursiveWalk | When tracing how a request flows through the codebase from entry point to side effect (DB write |
 
+##### Area: agent-policy (3 CLI ops)
+
+| CLI name (aliases) | Operation | Positional | Key flags (`*` required) | Mut | Scope | Handler | Engine / core calls | Returns (op description, cut) |
+|---|---|---|---|---|---|---|---|---|
+| `policy-check` **[hidden]** | `policy_check` | - | --verb* --amount --currency --merchant --to{enum} | no | read | ops/policy.ts:29 | checkPolicy | Before you send, spend, delete, sign up, call or publish on the user's behalf outside this brain, ask whether the user's agent policy allows it. Advisory: allow |
+| `agent-policy` **[hidden]** | `agent_policy` | - | - | no | read | ops/policy.ts:55 | describePolicy | The user's agent policy rules that apply to you, as rows, with its state and revision. Advisory; call policy_check for one action. |
+| `policy-reserve` **[hidden]** | `policy_reserve` | - | --verb* --amount* --currency* --summary* --merchant --to{enum} --purpose{enum} --harness --request-id | yes | write | ops/ledger.ts:93 | policyReserve | Before a spend, check the agent policy with its day, week and month budgets and hold the amount for 24 hours, in one step, so two agents cannot both use the last of a budget. |
+
+##### Area: action-ledger (2 CLI ops)
+
+| CLI name (aliases) | Operation | Positional | Key flags (`*` required) | Mut | Scope | Handler | Engine / core calls | Returns (op description, cut) |
+|---|---|---|---|---|---|---|---|---|
+| `log-action` **[hidden]** | `log_action` | - | --verb* --summary --status{enum} --purpose{enum} --counterparty --harness --at --currency --spent --saved --saved-period{enum} --estimated --minutes-saved --evidence --approval-by{enum} --approval-rule --policy-revision --cost-usd --supersedes --action-id --request-id | yes | write | ops/ledger.ts:23 | logAction | After you act on the user's behalf outside this brain (send, spend, cancel, sign up...), record it. An amount needs evidence (the slug of a saved page that shows it). |
+| `ledger-totals` **[hidden]** | `ledger` | - | --since --verb{enum} --counterparty | no | read | ops/ledger.ts:70 | ledgerReport | Totals of the outside actions you can read for a window: spent and saved per currency, split by evidenced, user_confirmed and estimated, by verb and by counterparty. |
+
+##### Area: onboarding (4 CLI ops)
+
+| CLI name (aliases) | Operation | Positional | Key flags (`*` required) | Mut | Scope | Handler | Engine / core calls | Returns (op description, cut) |
+|---|---|---|---|---|---|---|---|---|
+| `onboarding-status` **[hidden]** | `onboarding_status` | - | - | no | read | ops/onboarding.ts:48 | onboardingStatusFor | Whether the first-session suggestion is armed on this brain, and why not when it is off: not_new_install, not_personal, window_expired, sessions_exhausted or stopped. |
+| `onboarding-off` **[hidden]** | `onboarding_off` | - | - | yes | write | ops/onboarding.ts:64 | callerIsInstallOwner, stopFirstSession | Turn the first-session suggestion off for this install (the owner only). Writes only the suggestion's own record, then reads it back. |
+| `propose-jobs` **[hidden]** | `propose_jobs` | - | --days | no | read | ops/propose.ts:26 | requireOwner, proposeJobs | Jobs your agent could take on, found in data already in the brain with no model call: people waiting on the user, threads they owe a reply, recurring meetings with no prep page. The owner only. |
+| `propose-decide` **[hidden]** | `propose_decide` | - | --signal{enum}* --decision{enum}* | yes | write | ops/propose.ts:51 | requireOwner, setProposalDecision | Record the user's answer to one proposed job (the owner only): accepted or declined, by signal. A declined job is not offered again at session start. |
+
 ---
 
 ### 5. Exit codes
@@ -603,16 +631,16 @@ Notes on the table:
   - `130` = interrupted (registry `interrupted`, exit 130; SIGINT path in `main.ts`).
   - `2` for usage is registry `invalid_params` / `unknown_flag` / `unknown_command` (`error-registry.ts:478, 958`, and `unknown_command` exit 2).
   - `3` for consent is registry `confirmation_required` (`error-registry.ts:202`).
-- Verdict and single exit: `setCliExitVerdict` (`src/core/cli-force-exit.ts:236`) stores the verdict and mirrors `process.exitCode`. `runCli` (`src/cli/main.ts:2857`) exits once with `flushThenExit(currentExitCode())` after `main()` resolves. A fatal rejection goes to `exitOnFatalCliError` (`main.ts:2872`), then `writeFatalCliError` (`src/cli/cli-error.ts:159`), which defaults to exit 1.
+- Verdict and single exit: `setCliExitVerdict` (`src/core/cli-force-exit.ts:237`) stores the verdict and mirrors `process.exitCode`. `runCli` (`src/cli/main.ts:2861`) exits once with `flushThenExit(currentExitCode())` after `main()` resolves. A fatal rejection goes to `exitOnFatalCliError` (`main.ts:2878`), then `writeFatalCliError` (`src/cli/cli-error.ts:159`), which defaults to exit 1.
 - Under `--json` the envelope's `exit_code` is not included on op paths. Only the fallback document (guarded commands) carries `exit_code` (`agent-output.ts:942-951`).
 
-#### 5.2 Distinct exit values (from `exit-codes.txt`, 773 codes)
+#### 5.2 Distinct exit values (from `exit-codes.txt`, 873 codes)
 
 | Exit | Codes (count) | Meaning (docs/guides/exit-codes.md) | Representative codes |
 |---|---|---|---|
 | 0 | 3 | ok; or a "nothing ran" success | `maintenance_disabled`, `maintenance_owned_by_serve`, `maintenance_owned_by_autopilot` |
-| 1 | 724 | failed; error envelope, follow `fix.next`, retry only if `retryable` | `not_found`, `page_not_found`, `revision_conflict`, `internal_error`, `database_error`, `command_failed` (no explicit exit: default 1) |
-| 2 | 14 | usage error or invalid input | `invalid_params`, `unknown_flag`, `unknown_command`, `skill_source_invalid`, `setup_harness_unsupported` |
+| 1 | 821 | failed; error envelope, follow `fix.next`, retry only if `retryable` | `not_found`, `page_not_found`, `revision_conflict`, `internal_error`, `database_error`, `command_failed` (no explicit exit: default 1) |
+| 2 | 17 | usage error or invalid input | `invalid_params`, `unknown_flag`, `unknown_command`, `skill_source_invalid`, `setup_harness_unsupported`, `profile_entity_not_self`, `profile_facet_unknown`, `profile_metric_reserved` (`error-registry.ts:883`, `:888`, `:893`) |
 | 3 | 12 | `confirmation_required`: nothing ran, consent payload | `confirmation_required`, `migration_declined`, `enforced_member_refused`, `restart_refused`, `forget_requires_owner` |
 | 4 | 1 | push not confirmed | `push_unconfirmed` |
 | 10 | 1 | write accepted, still pending; poll the receipt | `write_pending` |
@@ -628,7 +656,7 @@ Notes on the table:
 | 124 | 1 (+ literal) | the command's deadline elapsed | `timeout` |
 | 130 | 1 (+ literal) | interrupted (SIGINT) | `interrupted` |
 
-Counts sum to 773 (3+724+14+12+1+1+4+4+1+1+1+1+1+1+2+1+1). Tally from `docs/research/rust-engine/data/exit-codes.txt`.
+Counts sum to 873 (3+821+17+12+1+1+4+4+1+1+1+1+1+1+2+1+1). Tally from `docs/research/rust-engine/data/exit-codes.txt`.
 
 Exit 15 is listed in `docs/guides/exit-codes.md` and `docs/protocol/AGENT_OPERATOR_v1.md` for `get --as-of` with no edition in force. No registry entry has `exit: 15`, and grep finds no `exit(15)` or `Verdict(15)` emitter in `src/`. Treat it as **doc-only** until a runtime path is found (open question 7.6).
 
@@ -636,6 +664,7 @@ Exit 15 is listed in `docs/guides/exit-codes.md` and `docs/protocol/AGENT_OPERAT
 
 - Exit is per **code**, not per class. Exit 1 covers most server and caller failures. Do not derive exit from class.
 - The same code can change exit by reason (`reason_overrides`, e.g. `access_labelled_only_owner` exit 3 in `error-registry.ts:104`).
+- Class `consent` does not set exit 3 by itself. `policy_confirm_required` (`error-registry.ts:856`), `ledger_confirm_required` (`:188`) and `owner_confirm_required` (`:207`) set no `exit`, so `exitCodeForCode` returns 1 (`src/core/error-catalogue.ts:235-239`). The exit-3 set stays at the 12 codes in section 5.2.
 - `--json` does not change the exit. It changes only where the document goes.
 - Thin client, `tool_error` (server-side tool error): `exitCliError(e)` uses the registry exit (`main.ts` ~ lines 875-880). Transport failure: exit 1 for human output (the mapped code exit under `--json`); an aborted request exits 130 (`process.exit(130)` in the `network`/`aborted` branch). Under `--json` the failure document is written first, then the same exit (`main.ts` ~ lines 885-935).
 
@@ -858,8 +887,8 @@ Each entry says where the shape comes from: **[test]** a file that asserts it, *
 #### 7.5 Exit and error
 
 21. **Exit depends on code, not class** (section 5.3). Rust must carry the registry's `exit` per code and the `reason_overrides`.
-22. **`unknown_command` for hidden ops**: top-level `gbrain sources_add` exits 2 (`main.ts:546-548`), but `gbrain call sources_add '{...}'` works. A port must keep both paths or document the removal.
-23. **Shadowing**: 9 names are both an op and a CLI_ONLY command (`capture`, `advisor`, `sync`, `orphans`, `think`, `salience`, `anomalies`, `transcripts`, `whoknows`). The CLI_ONLY command wins at the top level (`main.ts:525`). An MCP caller of `sync_brain` gets the op, not `sync status`. Keep both mappings explicit.
+22. **`unknown_command` for hidden ops**: top-level `gbrain sources_add` exits 2 (`main.ts:551-553`), but `gbrain call sources_add '{...}'` works. A port must keep both paths or document the removal.
+23. **Shadowing**: 9 names are both an op and a CLI_ONLY command (`capture`, `advisor`, `sync`, `orphans`, `think`, `salience`, `anomalies`, `transcripts`, `whoknows`). The CLI_ONLY command wins at the top level (`main.ts:530`). An MCP caller of `sync_brain` gets the op, not `sync status`. Keep both mappings explicit.
 23a. Exit 124 on the read path happens after the handler is abandoned. The port must not block on a non-cancellable read (the Bun code notes that a wedged handler "may hold ref'd sockets", `main.ts:663-667`).
 
 #### 7.6 Open questions (verify before finalizing)
@@ -879,13 +908,13 @@ Each entry says where the shape comes from: **[test]** a file that asserts it, *
 # Part B. CLI-only commands
 
 Source: gbrain (`github.com/garrytan/gbrain`) at master `8bbfd0b5e8`, VERSION `0.60.733.0`. Read-only research; nothing in the gbrain repo was modified.
-Scope: every `CLI_ONLY` command (the 136 records in `src/cli/command-table.ts`, which includes `capture`, `forget`, `call`), plus the pre-table fast paths in `src/cli.ts` (`--version`, `version`, bare `gbrain`, `--help`/`-h`, and the skill-resolver hook lane).
+Scope: every `CLI_ONLY` command (the 149 records in `src/cli/command-table.ts`, which includes `capture`, `forget`, `call`), plus the pre-table fast paths in `src/cli.ts` (`--version`, `version`, bare `gbrain`, `--help`/`-h`, and the skill-resolver hook lane).
 
-Verification note: `/usr/bin/bun` is 1.3.14 and gbrain requires `>=1.4.4` (`package.json` `engines`). The CLI refuses to run any command except `--version` on this machine, so `--help` text here was read from source (`src/cli/help/*.ts`, `src/commands/*.ts`), not captured by running the binary. Counts and membership were checked by importing `src/cli/command-table.ts` directly and comparing with `test/fixtures/goldens/cli/membership-sets.json` (CLI_ONLY 136, CLI_ONLY_SELF_HELP 109, SELF_HELP_WITHOUT_ENGINE 48, STARTUP_HOOK_SKIP_COMMANDS 9, THIN_CLIENT_REFUSED_COMMANDS 51). Those counts match exactly at `116d737413`.
+Verification note: `/usr/bin/bun` is 1.3.14 and gbrain requires `>=1.4.4` (`package.json` `engines`). The CLI refuses to run any command except `--version` on this machine, so `--help` text here was read from source (`src/cli/help/*.ts`, `src/commands/*.ts`), not captured by running the binary. Counts and membership were checked by importing `src/cli/command-table.ts` directly and comparing with `test/fixtures/goldens/cli/membership-sets.json` (CLI_ONLY 149, CLI_ONLY_SELF_HELP 122, SELF_HELP_WITHOUT_ENGINE 55, STARTUP_HOOK_SKIP_COMMANDS 10, THIN_CLIENT_REFUSED_COMMANDS 62). Those counts match exactly at `d97ddd139c`.
 
-Phase counts (from the table): `pre-connect` 46, `pre-connect-own-engine` 10, deferred-persistence 3 (`capture`, `forget`, `call`), `post-connect` 77. Thin-client modes: `none` 82, `refuse` 47, `route-then-refuse` 7. `--json` declared on the record: `document` 15, `ndjson` 1 (`bench`), plus per-subcommand ndjson on `eval` (export, replay, gate).
+Phase counts (from the table): `pre-connect` 47, `pre-connect-own-engine` 11, deferred-persistence 3 (`capture`, `forget`, `call`), `post-connect` 88. Thin-client modes: `none` 84, `refuse` 58, `route-then-refuse` 7. `--json` declared on the record: `document` 18, `ndjson` 1 (`bench`), plus per-subcommand ndjson on `eval` (export, replay, gate).
 
-Items that are dual-lane (CLI_ONLY and also an operation, so an MCP op exists): `capture`, `forget`, `sync`, `orphans`, `salience`, `anomalies`, `advisor`, `whoknows`, `transcripts`, `think`, `recall` (golden `membership-sets.json`, `cliOnlyNameAlsoAnOp`). Those dispatch to the CLI handler, not the op lane.
+Items that are dual-lane (CLI_ONLY and also an operation, so an MCP op exists): `capture`, `forget`, `sync`, `orphans`, `salience`, `anomalies`, `advisor`, `whoknows`, `transcripts`, `think`, `recall`, `correct` (golden `membership-sets.json`, `cliOnlyNameAlsoAnOp`). Those dispatch to the CLI handler, not the op lane. The `correct` op has `cliHints: { hidden: true }` and no CLI name (`src/core/ops/correct.ts:33`). The top-level `gbrain correct` command uses the CLI-only handler (section 2.9). The op is also reachable as `gbrain call correct '<json>'` (`src/commands/call.ts:104-110`, `src/mcp/server.ts:671-690`).
 
 ---
 
@@ -909,39 +938,39 @@ Kill switch for the hook lane: `GBRAIN_HOOKS=0` (`src/cli.ts:44-46`).
 - `CliCommandBase` (`:86`) fields: `name`, `thinClient` (`none` | `refuse` | `route-then-refuse`), `selfHelp`, `skipStartupHooks`, `json` (`document` | `ndjson`), `jsonSubcommands`, `read_only`, `startup` (`observational`), `end_of_options`, `routes_source` (`true` | `'--source-id'`), `help` (lazy curated help module), `slowRead` (heartbeat label).
 - `CliCommandRecord` (`:131`) is a union on `phase` and `dispatchedBy`: `pre-connect`, `pre-connect-own-engine`, `post-connect`, or `dispatchedBy: 'deferred-persistence'`.
 - `CLI_COMMANDS` (`:148`) is the full list, in master's switch order for post-connect records.
-- Derived sets: `CLI_ONLY` (`:459`), `CLI_ONLY_SELF_HELP` (`:466`), `THIN_CLIENT_REFUSED_COMMANDS` (`:483`, excludes `cache`, `quarantine`, `jobs`), `STARTUP_HOOK_SKIP_COMMANDS` (`:492`).
-- `findCliCommand` (`:454`) is the lookup the dispatcher uses.
+- Derived sets: `CLI_ONLY` (`:486`), `CLI_ONLY_SELF_HELP` (`:493`), `THIN_CLIENT_REFUSED_COMMANDS` (`:510`, excludes `cache`, `quarantine`, `jobs`), `STARTUP_HOOK_SKIP_COMMANDS` (`:519`).
+- `findCliCommand` (`:481`) is the lookup the dispatcher uses.
 
-Records with `selfHelp` are excluded from the generic one-line help stub (109 records). The 27 CLI_ONLY records without `selfHelp` are: `publish`, `check-backlinks`, `lint`, `report`, `apply-migrations`, `repair-jsonb`, `doctor`, `smoke-test`, `call`, `import`, `files`, `serve`, `autopilot`, `reconcile-links`, `diag`, `status`, `calibration`, `onboard`, `notability-eval`, `code-def`, `code-refs`, `reindex-code`, `reindex-search-vector`, `reindex-frontmatter`, `code-callers`, `code-callees`, `repos`. Eight of them have a lazy curated help module (`apply-migrations`, `doctor`, `import`, `serve`, `autopilot`, `diag`, `status`, `onboard`), which `main()` prints first (`main.ts:384-386`). The other 19 get the generic stub `printCliOnlyHelp` (`main.ts:396-400`) unless the handler prints its own help (not checked per command).
+Records with `selfHelp` are excluded from the generic one-line help stub (122 records). The 27 CLI_ONLY records without `selfHelp` are: `publish`, `check-backlinks`, `lint`, `report`, `apply-migrations`, `repair-jsonb`, `doctor`, `smoke-test`, `call`, `import`, `files`, `serve`, `autopilot`, `reconcile-links`, `diag`, `status`, `calibration`, `onboard`, `notability-eval`, `code-def`, `code-refs`, `reindex-code`, `reindex-search-vector`, `reindex-frontmatter`, `code-callers`, `code-callees`, `repos`. Eight of them have a lazy curated help module (`apply-migrations`, `doctor`, `import`, `serve`, `autopilot`, `diag`, `status`, `onboard`), which `main()` prints first (`main.ts:384-386`). The other 19 get the generic stub `printCliOnlyHelp` (`main.ts:396-400`) unless the handler prints its own help (not checked per command).
 
-#### 1.3 Dispatch pipeline (`handleCliOnly`, `src/cli/main.ts:1881`)
+#### 1.3 Dispatch pipeline (`handleCliOnly`, `src/cli/main.ts:1888`)
 
-`main()` (`src/cli/main.ts:289`) runs first: preflight (`runCliPreflight`), global flags (`parseGlobalFlags`, `setCliOptions`), help and version (`:305`, `:310`), enforced-member gate (`:316` onward), `--tools-json`, and `helpRequested` (`:332`, `cliHelpRequested`). Then the update marker and backup nag run for non-help invocations (`maybeEmitUpdateMarker`, `:196`). Command aliasing and routing come next (`ask` maps to `query`, `routeCommand` for `search --exact`). Help handling is at `:384-398`. After that:
+`main()` (`src/cli/main.ts:294`) runs first: preflight (`runCliPreflight`), global flags (`parseGlobalFlags`, `setCliOptions`), help and version (`:305`, `:310`), enforced-member gate (`:316` onward), `--tools-json`, and `helpRequested` (`:332`, `cliHelpRequested`). Then the update marker and backup nag run for non-help invocations (`maybeEmitUpdateMarker`, `:196`). Command aliasing and routing come next (`ask` maps to `query`, `routeCommand` for `search --exact`). Help handling is at `:384-398`. After that:
 
-- `cliOnlyFlagArgs` (`:403`, `src/cli/main.ts:1301`) splits `--flag=value` tokens for CLI-only commands (`src/cli/flag-equals.ts`).
-- `printSelfHelpWithoutEngine` (`:406`, table at `:131`) answers help for 48 records before any engine work.
-- `strictArgsRefusal` (`:416`, `src/cli/strict-args.ts:151`) refuses unknown tokens for destructive subcommands (exit 2).
-- Unknown-flag validation (`:491-502`) and curated-flag validation (`src/cli/help/validate.ts:33`).
-- `if (CLI_ONLY.has(command))` (`:525`) then `handleCliOnly` under the slow-read heartbeat. Anything else goes to `runSharedOperation` (`:542`), where an unknown command gets `unknown_command` exit 2 (`:546`).
+- `cliOnlyFlagArgs` (`:408`, `src/cli/main.ts:1307`) splits `--flag=value` tokens for CLI-only commands (`src/cli/flag-equals.ts`).
+- `printSelfHelpWithoutEngine` (`:417`, defined at `:182`, table at `:132`) answers help for 55 records before any engine work.
+- `strictArgsRefusal` (`:421`, `src/cli/strict-args.ts:151`) refuses unknown tokens for destructive subcommands (exit 2).
+- Unknown-flag validation (`:497-507`) and curated-flag validation (`src/cli/help/validate.ts:33`).
+- `if (CLI_ONLY.has(command))` (`:530`) then `handleCliOnly` under the slow-read heartbeat. Anything else goes to `runSharedOperation` (`:535`, defined at `:547`), where an unknown command gets `unknown_command` exit 2 (`:551`).
 
-`handleCliOnly` (`:1881`) is an explicit ordered pipeline. Each stage is tagged `@cliPipelineStage` in the source:
+`handleCliOnly` (`:1888`) is an explicit ordered pipeline. Each stage is tagged `@cliPipelineStage` in the source:
 
 | Stage | Function (line) | What it does |
 |---|---|---|
-| 1 | `routeCliOnlyBeforeTable` (`:1916`) | Thin-client guard: for `THIN_CLIENT_REFUSED_COMMANDS` plus `cache`/`quarantine`, tries `routeThinClientCommand` then `refuseThinClient` (`:1811`, hint map at `:1755`). Deferred persistence: `capture`, `forget`, `call`, `sources` writer/reconcile/add/remove/archive/restore/purge/set-path/reclone, `takes` add/update/supersede/resolve/remove/rebuild go to `runDeferredPersistenceCommand` (`src/commands/persistence-delegate.ts:91`). `transcripts recent` delegates to a live serve. `agent register` pre-connect guards (exit 1). |
-| 2 | `dispatchPreConnectCommand` (`:1849`) | For records with `phase !== 'post-connect'` and no `dispatchedBy`: `await (await record.load()).run(args, CLI_DISPATCH_CONTEXT)`. |
-| 3a | `routeEngineFreeSubcommands` (`:1985`) | Engine-free subcommand paths: `config` DB-connection keys (`tryRunConfigEngineFree`), `maintain --schedule`, `migrate` graduation, `mcp` (no engine unless `mcpNeedsEngine`), `sweep --help`, `eval cross-modal`, `eval run-all`, `eval takes-quality replay`, `eval brainbench`, `eval longmemeval`, `eval chronicle`, `eval synthesize-concepts`, `eval conversation-parser`, `eval whoknows` on thin clients, `conversation-parser` pure subcommands, `status` on thin clients and `status --funnel`. |
-| 3b | `routeEngineFreeHelp` (`:2184`) | `--help` for `sync`, `extract`, `capture`, `enrich`, `takes`, `eval`, `storage`, `reindex` answered before the engine. |
-| 4 | `runReadOnlyTimeoutDispatch` (`:2274`) | Only `search` and `sources` (`resolveReadOnlyDispatchTimeoutMs`, `:2612`): 30 s for search, 10 s for `sources list`. Timeout exits 124. |
-| 5 | `prepareConnectedDispatch` (`:2337`) | `sync` watchdog and delegation (`installProcessWatchdog`, `--hard-deadline`, serve/persistence delegates), `sources refresh`, `reindex-code`, `trust`, `extract --stale`, `embed --facts`, `sweep` (serve delegate), `jobs` thin-client routes (`list`/`get`/`wait` engine-free, `stats` routed, `supervisor status` engine-free when the pid file is live), `autopilot` status/uninstall/pause/resume engine-free, `think` on thin clients, `salience`/`anomalies`/`graph-query`/`whoknows`/`founder` on thin clients, `recall` on thin clients (unless in-process). |
-| 6 | `connectCliOnlyEngine` (`:2498`) | `connectEngine({ probeOnly, oneShotRead })` (`:2525`). `probeOnly` is set for `startup: 'observational'` records (`embed`, `trust`) and `jobs supervisor status`. `serve` degraded mode on Postgres only (`GBRAIN_SERVE_DEGRADED=0` disables). Other failures throw. |
-| 7 | `dispatchConnectedCommand` (`:1857`) inside `configSnapshot.run`, then `finishCliTeardown` (never for `serve`, `:1905-1906`) | Calls `record.load().run(engine, args, ctx)` for `post-connect` records. |
+| 1 | `routeCliOnlyBeforeTable` (`:1923`) | Thin-client guard: for `THIN_CLIENT_REFUSED_COMMANDS` plus `cache`/`quarantine`, tries `routeThinClientCommand` then `refuseThinClient` (`:1819`, hint map at `:1763`). Deferred persistence: `capture`, `forget`, `call`, `sources` writer/reconcile/add/remove/archive/restore/purge/set-path/reclone, `takes` add/update/supersede/resolve/remove/rebuild go to `runDeferredPersistenceCommand` (`src/commands/persistence-delegate.ts:91`). `transcripts recent` delegates to a live serve. `agent register` pre-connect guards (exit 1). |
+| 2 | `dispatchPreConnectCommand` (`:1856`) | For records with `phase !== 'post-connect'` and no `dispatchedBy`: `await (await record.load()).run(args, CLI_DISPATCH_CONTEXT)`. |
+| 3a | `routeEngineFreeSubcommands` (`:1992`) | Engine-free subcommand paths: `config` DB-connection keys (`tryRunConfigEngineFree`), `maintain --schedule`, `migrate` graduation, `mcp` (no engine unless `mcpNeedsEngine`), `sweep --help`, `eval cross-modal`, `eval run-all`, `eval takes-quality replay`, `eval brainbench`, `eval longmemeval`, `eval chronicle`, `eval synthesize-concepts`, `eval conversation-parser`, `eval whoknows` on thin clients, `conversation-parser` pure subcommands, `status` on thin clients and `status --funnel`. |
+| 3b | `routeEngineFreeHelp` (`:2191`) | `--help` for `sync`, `extract`, `capture`, `enrich`, `takes`, `eval`, `storage`, `reindex` answered before the engine. |
+| 4 | `runReadOnlyTimeoutDispatch` (`:2281`) | Only `search` and `sources` (`resolveReadOnlyDispatchTimeoutMs`, `:2612`): 30 s for search, 10 s for `sources list`. Timeout exits 124. |
+| 5 | `prepareConnectedDispatch` (`:2344`) | `sync` watchdog and delegation (`installProcessWatchdog`, `--hard-deadline`, serve/persistence delegates), `sources refresh`, `reindex-code`, `trust`, `extract --stale`, `embed --facts`, `sweep` (serve delegate), `jobs` thin-client routes (`list`/`get`/`wait` engine-free, `stats` routed, `supervisor status` engine-free when the pid file is live), `autopilot` status/uninstall/pause/resume engine-free, `think` on thin clients, `salience`/`anomalies`/`graph-query`/`whoknows`/`founder` on thin clients, `recall` on thin clients (unless in-process). |
+| 6 | `connectCliOnlyEngine` (`:2501`) | `connectEngine({ probeOnly, oneShotRead })` (`:2525`). `probeOnly` is set for `startup: 'observational'` records (`embed`, `trust`) and `jobs supervisor status`. `serve` degraded mode on Postgres only (`GBRAIN_SERVE_DEGRADED=0` disables). Other failures throw. |
+| 7 | `dispatchConnectedCommand` (`:1864`) inside `configSnapshot.run`, then `finishCliTeardown` (never for `serve`, `:1905-1906`) | Calls `record.load().run(engine, args, ctx)` for `post-connect` records. |
 
-Pre-connect-own-engine records (10 table records plus the 3 deferred ones) are in stage 2. The module opens its own engine through `ctx.connectEngine` (`CliDispatchContext`, `command-table.ts:~50-60`). They skip stage 6 and the dispatcher's teardown.
+Pre-connect-own-engine records (11 table records plus the 3 deferred ones) are in stage 2. The module opens its own engine through `ctx.connectEngine` (`CliDispatchContext`, `command-table.ts:~50-60`). They skip stage 6 and the dispatcher's teardown.
 
-`connectEngine` (`:2705`) and `completeEngineStartup` (`:2743`) are the shared connect path. `completeEngineStartup` runs migrations and config merge for observational commands once consent is granted (`CliDispatchContext.completeStartup`).
+`connectEngine` (`:2708`) and `completeEngineStartup` (`:2746`) are the shared connect path. `completeEngineStartup` runs migrations and config merge for observational commands once consent is granted (`CliDispatchContext.completeStartup`).
 
-Enforced-member mode (`GBRAIN_ENFORCED_MEMBER`, `src/cli/enforced-member.ts`, GST-2476) gates before any handler runs (`main.ts:316-330`). When set, CLI-only commands run through `runEnforcedCliOnly` (`main.ts:~525`), and help is static (`printCliOnlyHelp`, `:789`).
+Enforced-member mode (`GBRAIN_ENFORCED_MEMBER`, `src/cli/enforced-member.ts`, GST-2476) gates before any handler runs (`main.ts:316-330`). When set, CLI-only commands run through `runEnforcedCliOnly` (`main.ts:527`), and help is static (`printCliOnlyHelp`, `:795`).
 
 #### 1.4 Thin-client modes
 
@@ -950,27 +979,28 @@ A thin client is an install with `remote_mcp` set in config; it routes operation
 | Mode | Behavior | Where |
 |---|---|---|
 | `none` | No thin-client check in the dispatcher. The handler may still check `isThinClient` itself (for example `think`, `recall`, `status`, `jobs`). | `command-table.ts` records; `main.ts:2166` (`status`), `:1985` (`eval` no-DB routes) |
-| `refuse` | Refused before connect with `refuseThinClient(command, mcpUrl)` (`main.ts:1811`): error code `requires_local_engine`, exit 1 (`exit-codes.txt`), with the `THIN_CLIENT_REFUSE_HINTS` text (`main.ts:1755`, 43 hints) as `why`, and a `fix` argv naming the host-side command. | `main.ts:1916` |
+| `refuse` | Refused before connect with `refuseThinClient(command, mcpUrl)` (`main.ts:1819`): error code `requires_local_engine`, exit 1 (`exit-codes.txt`), with the `THIN_CLIENT_REFUSE_HINTS` text (`main.ts:1763`, 43 hints) as `why`, and a `fix` argv naming the host-side command. A refused command with no hint gets the generic `requires_local_engine` message (`main.ts:1819-1830`). The 11 refused commands added in section 2.9 have no hint. | `main.ts:1923` |
 | `route-then-refuse` | `routeThinClientCommand` (`src/commands/thin-client-routing.ts`, 198 lines) maps specific subcommands to MCP ops; unrouted subcommands are refused. | `main.ts:1924` |
 
 Routed subcommands seen in the source (`src/commands/thin-client-routing.ts`, matched by case label and MCP op name): `cache stats`, `takes` list/search/add/update/supersede/resolve/scorecard/calibration, `jobs stats` (`get_job_stats`), `quarantine list`, `search modes/stats/tune`. `jobs list`, `jobs get`, `jobs wait` are engine-free thin routes in the dispatcher (`main.ts:~2440`, prepareConnectedDispatch). `sources` has no thin route in `thin-client-routing.ts`: its records are refused unless the dispatcher handles them first (`sources pull --path` is DB-free on any install; its branch sits just before the `CLI_ONLY` dispatch in `main()`).
 
-Thin-refused set (51): `access, advisor, apple-contacts, apply-migrations, beliefs, call, code-callees, code-callers, code-def, code-refs, compile-context, config, decide, dedupe, diag, dream, edge-proposals, embed, embeddings, enrich, eval, export, extract, extract-conversation-facts, facts, feedback, files, guests, identity, integrity, memory-proposals, migrate, orphans, pages, pricing, projections, questions, repair, repair-jsonb, retrieval-upgrade, secrets, serve, sources, storage, sweep, sync, takes, transcripts, trust, wakeshift, watch`. The `route-then-refuse` records among them (`beliefs`, `sources`, `takes`, `wakeshift`) answer their routed subcommands first and refuse the rest. `cache`, `quarantine` and `jobs` are route-then-refuse but are not in the set; they run their own route-or-refuse branch.
+Thin-refused set (62): `access, advisor, apple-contacts, apply-migrations, batch, beliefs, call, claims, code-callees, code-callers, code-def, code-refs, compile-context, config, correct, decide, dedupe, diag, dream, edge-proposals, embed, embeddings, enrich, eval, export, extract, extract-conversation-facts, facts, feedback, files, guests, household, identity, integrity, ledger, memory-proposals, migrate, onboarding, orphans, pages, people, policy, pricing, projections, propose, questions, repair, repair-jsonb, retrieval-upgrade, rules, secrets, serve, sources, storage, sweep, sync, takes, transcripts, trust, value, wakeshift, watch`. The `route-then-refuse` records among them (`beliefs`, `sources`, `takes`, `wakeshift`) answer their routed subcommands first and refuse the rest. `cache`, `quarantine` and `jobs` are route-then-refuse but are not in the set; they run their own route-or-refuse branch.
 
 Refused by `bootstrap` and `hook` by design: they must never enter the refused set (ENG-2 comment, `command-table.ts:201-205`).
 
 #### 1.5 Startup hooks and observational startup
 
-- `maybeEmitUpdateMarker` (`main.ts:196`): cache-read-only update heartbeat. Skipped when `GBRAIN_SKIP_STARTUP_HOOKS` is set, for the 9 `STARTUP_HOOK_SKIP_COMMANDS` (`bundled-skill`, `check-update`, `git`, `hook`, `post-upgrade`, `self-upgrade`, `skill-resolver`, `trust`, `upgrade`), and for help. Spawns a detached `check-update --refresh-cache` on a stale cache. Never blocks, never throws.
+- `maybeEmitUpdateMarker` (`main.ts:201`): cache-read-only update heartbeat. Skipped when `GBRAIN_SKIP_STARTUP_HOOKS` is set, for the 10 `STARTUP_HOOK_SKIP_COMMANDS` (`bundled-skill`, `check-update`, `git`, `hook`, `post-upgrade`, `self-upgrade`, `skill-resolver`, `telemetry`, `trust`, `upgrade`), and for help. Spawns a detached `check-update --refresh-cache` on a stale cache. Never blocks, never throws.
 - `maybeEmitBackupNag` (`src/core/backup/status-file.ts`), monthly, cache-read-only.
 - `warnShadowedProviderKeys` (`src/core/ai/key-warnings.ts`), skipped for `hook`.
 - `markShortLivedCliProcess` (`main.ts:379`), skipped for `serve`, `jobs`, `autopilot`.
 - Observational commands (`startup: 'observational'`): `embed` and `trust` connect with `probeOnly` and call `completeStartup` after consent (`command-table.ts:~55-60`, `main.ts:2525`).
 - Teardown: `finishCliTeardown` drains background sinks, then disconnects (`main.ts:1905-1906`). Skipped for `serve` (the daemon owns its lifecycle).
+- Telemetry seam: `telemetryAfterCli` (`src/cli/telemetry-hook.ts`) runs once at the end of each one-shot command. `runCli` calls it before `flushThenExit` (`main.ts:2865-2866`). `exitOnFatalCliError` calls it with the error before it exits (`main.ts:2885`). At tier `off` it reads one settings file and returns. It never throws and never waits on the network. It never starts a send from a `--json` run, a hook, a server or the `telemetry` command (`telemetry-hook.ts:1-10`). The commands that never start a send are `serve`, `hook`, `mcp`, `telemetry`, `check-update`, `self-upgrade`, `upgrade` and `post-upgrade` (`NO_SEND_COMMANDS`, `telemetry-hook.ts:27`). The tier and the 6-hour sync window are in the `telemetry` row (section 2.9).
 
 #### 1.6 Flag validation and the unknown-flag error
 
-- CLI_ONLY commands: legal flags come from `CLI_FLAG_REGISTRY` in `src/core/cli-flag-registry.generated.ts` (246 lines, generated by `scripts/generate-flag-registry.ts`). Validation: `validateCommandFlags` (`src/cli/flag-validation.ts:77`), CLI_ONLY lane at `:85-89`. The registry is deliberately over-inclusive (help-text mentions count, per the file header). If a command has no entry, validation fails open (`:88`).
+- CLI_ONLY commands: legal flags come from `CLI_FLAG_REGISTRY` in `src/core/cli-flag-registry.generated.ts` (280 lines, generated by `scripts/generate-flag-registry.ts`). Validation: `validateCommandFlags` (`src/cli/flag-validation.ts:77`), CLI_ONLY lane at `:85-89`. The registry is deliberately over-inclusive (help-text mentions count, per the file header). If a command has no entry, validation fails open (`:88`).
 - Exempt from validation (`flag-validation.ts:70-75`): `call` (arbitrary `--param`), `config` (arbitrary `set` values), `jobs submit` (payload params), `eval brainbench` (own exit-code contract 0/1/2).
 - Op-backed commands use `findUnknownOpFlag` (`src/cli/flag-validation.ts`) against the op's params.
 - Unknown flag: `unknown flag <flag> for 'gbrain <command>'`, exit 2, code `unknown_flag` (`main.ts:491-502`, `src/cli/cli-error.ts:137`). Did-you-mean from the curated help flags, else the registry. `--json` gets one envelope whose legacy keys are `{status:'error', reason:'invalid_flag', message}` (`main.ts:502`).
@@ -982,10 +1012,10 @@ Refused by `bootstrap` and `hook` by design: they must never enter the refused s
 
 - Top level: `printHelp()` (`src/cli/top-help.ts:8`). Golden: `test/fixtures/goldens/cli/help-and-errors.json` (the full top-level text, with `<version>` placeholder).
 - Grammar (`src/cli/subcommands.ts:1-17`, `helpFlagRequested` and `subcommandHelpRequested`): `--help`/`-h` anywhere before `--` asks for help, including in a flag-value slot. A bare `help` is help only as the first token for router commands with `bareHelpFirst` (`pages help`), or after a subcommand (`pages purge-deleted help`). Help never runs the command.
-- Routers (`ROUTERS`, `subcommands.ts:49`, 13 entries): `pages`, `cache`, `integrity`, `hook`, `search`, `edge-proposals`, `memory-proposals`, `schema`, `config`, `quarantine`, `core`, `loops`, `guests`. `printRouterHelp` (`src/cli/router-help.ts:35`) prints the router's usage (`ROUTER_MODULES` lazy loader).
+- Routers (`ROUTERS`, `subcommands.ts:55`, 19 entries): `pages`, `cache`, `integrity`, `hook`, `search`, `edge-proposals`, `memory-proposals`, `schema`, `config`, `quarantine`, `core`, `loops`, `batch`, `household`, `guests`, `people`, `claims`, `correct`, `rules`. Every router except `search` is `bareHelpFirst` (`subcommands.ts:56-77`). `printRouterHelp` (`src/cli/router-help.ts:41`) prints the router's usage (`ROUTER_MODULES` lazy loader).
 - Curated help (lazy `help:` on the record, `src/cli/help/*.ts`): `apply-migrations`, `autopilot`, `diag`, `doctor`, `import`, `onboard`, `serve`, `status`. `printCuratedHelp` (`src/cli/help/render.ts:50`). Under `--json`, curated help prints one JSON document: `{command, ...spec, contract_version}` (`render.ts:53`).
-- Self-help: 109 records print their own usage (`selfHelp`), reached through the dispatcher (help branch `main.ts:384-398`). 48 of them answer help without a brain (`SELF_HELP_WITHOUT_ENGINE`, `main.ts:131`, pinned by `test/cli-help-without-brain.test.ts`).
-- Generic stub: a CLI_ONLY record with no `selfHelp` and no curated help prints `Usage: gbrain <cmd>` plus "run gbrain --help for the full command list" (`printCliOnlyHelp`, `main.ts:789`). This stub is what the `selfHelp` flag was added to avoid.
+- Self-help: 122 records print their own usage (`selfHelp`), reached through the dispatcher (help branch `main.ts:384-398`). 55 of them answer help without a brain (`SELF_HELP_WITHOUT_ENGINE`, `main.ts:132`, pinned by `test/cli-help-without-brain.test.ts`).
+- Generic stub: a CLI_ONLY record with no `selfHelp` and no curated help prints `Usage: gbrain <cmd>` plus "run gbrain --help for the full command list" (`printCliOnlyHelp`, `main.ts:795`). This stub is what the `selfHelp` flag was added to avoid.
 - Help-gate test: `test/cli-help-no-side-effects*.serial.test.ts` runs every listed subcommand's help (`src/cli/subcommands.ts` header).
 
 #### 1.8 `--json` contract mechanics and the error envelope
@@ -993,8 +1023,8 @@ Refused by `bootstrap` and `hook` by design: they must never enter the refused s
 - Guard: `agentJsonGuardMode(argv)` (`src/cli/json-guard.ts:16`). It returns a mode only when the record declares `json` (or `jsonSubcommands[<first positional>]`) and `--json` is present (`jsonRequested`, `src/core/cli-force-exit.ts:914`). Otherwise no guard, and stdout is whatever the handler prints.
 - Document mode: one JSON document on stdout via `writeJsonDocument` (`src/core/cli-force-exit.ts:928`). NDJSON mode: `writeNdjsonLine` (one line per record, used by `eval export`, `eval replay`, `eval gate`, `bench`).
 - Missing-document safety (E11): in document mode, an exit-0 run that wrote no document records `json_document_missing` (`json-guard.ts:24-30`). No fallback document is written when a sanitized re-run already wrote the command's own `--json` document to the shared stdout (`jsonDocumentDelegated`, `src/core/cli-force-exit.ts:848`).
-- Error envelope: `renderCliError` (`src/core/agent-output.ts:868`) prints `AgentEnvelope` (`agent-output.ts:99`) as JSON under `--json`: `error`, `code`, `reason?`, `message`, `suggestion`, `why?`, `fix?`, `docs?`, `docs_cmd[]`, `class`, `retryable`, `notices?`, `contract_version: 1`, plus optional `detail`, `write_request`, `fence`, etc. On a TTY, stderr gets `Error [code]: msg`, `Fix:`, `Why:`, `Docs:`.
-- Exit code for an error is `exitCodeForCode(env.code, env.reason)` from `src/core/error-catalogue.ts`. The full mapping is in `docs/research/rust-engine/data/exit-codes.txt` (773 lines). Most codes are 1; `invalid_params` and `unknown_flag` and `unknown_command` are 2; `confirmation_required` is 3; `timeout` is 124; `graduation_in_progress` and `migrations_running` are 75; `serve_unhealthy_exit` is 69.
+- Error envelope: `renderCliError` (`src/core/agent-output.ts:880`) prints `AgentEnvelope` (`agent-output.ts:100`) as JSON under `--json`: `error`, `code`, `reason?`, `message`, `suggestion`, `why?`, `fix?`, `docs?`, `docs_cmd[]`, `class`, `retryable`, `notices?`, `contract_version: 1`, plus optional `detail`, `write_request`, `fence`, etc. On a TTY, stderr gets `Error [code]: msg`, `Fix:`, `Why:`, `Docs:`.
+- Exit code for an error is `exitCodeForCode(env.code, env.reason)` from `src/core/error-catalogue.ts`. The full mapping is in `docs/research/rust-engine/data/exit-codes.txt` (873 lines). Most codes are 1; `invalid_params` and `unknown_flag` and `unknown_command` are 2; `confirmation_required` is 3; `timeout` is 124; `graduation_in_progress` and `migrations_running` are 75; `serve_unhealthy_exit` is 69.
 - Declared-but-not-used: `jobs`, `status`, `config`, `frontmatter`, `backup`, `bootstrap`, `connect`, `export`, `files`, `call`, `autopilot`, `sources`, `takes`, `watch`, `storage` have no `json` on their record even though several print JSON (see section 4.3).
 
 #### 1.9 Exit codes (constants)
@@ -1023,7 +1053,7 @@ Refused by `bootstrap` and `hook` by design: they must never enter the refused s
 
 ---
 
-### 2. CLI-only command table (136 records)
+### 2. CLI-only command table (149 records)
 
 Column key. Thin: `none`, `refuse`, `route` (route-then-refuse). `--json`: the record's declared contract (`document`, `ndjson`, or `—` for none; `—` does not mean the command prints no JSON, see section 4.3). Attributes: `SH` selfHelp, `HELP` curated help module, `SKIP` skipStartupHooks, `RO` read_only, `OBS` startup observational, `SLOW` slowRead heartbeat, `RS` routes_source (`--source-id` where noted), `EOO` end_of_options, `DEF` deferred-persistence. Phase: `pre` pre-connect, `own` pre-connect-own-engine, `post` post-connect.
 
@@ -1045,7 +1075,7 @@ Subcommands come from the module's switch cases, the `ROUTERS` inventory (`src/c
 | `resolvers` | pre | none | — | SH | Skill resolver management (no sub labels found). |
 | `mounts` | pre | none | — | SH | `add`, `list`/`ls`, `remove`/`rm`, `enable`, `disable`, `trust-frontmatter`, `untrust-frontmatter`. Multi-brain mounts (`--brain` target). |
 | `notices` | pre | none | — | SH | Lists agent notices. |
-| `engine` | pre | none | — | SH | `engine status [--json] [--probe]`: which engine and URL source, engine-free (golden help line in `help-and-errors.json`). `--probe` also prints `brain_ref`, a one-way reference to the brain (`src/commands/engine-status.ts:93`, `:110`). `engine shadow` takes `start`, `status`, `stop`, `report`, `seed`, `reconcile` (`src/commands/engine-shadow.ts:186-209`). `engine swap --to rust --plan` previews moving the brain to the Rust engine and writes nothing (`src/commands/engine-swap.ts:44`, dispatch at `src/cli/commands/engine.ts:12-26`). Source: `src/cli/commands/engine.ts`, `src/commands/engine-status.ts`. |
+| `engine` | pre | none | — | SH | `engine status [--json] [--probe]`: which engine and URL source, engine-free (golden help line in `help-and-errors.json`). `--probe` also prints `brain_ref`, a one-way reference to the brain (`src/commands/engine-status.ts:93`, `:110`). `engine shadow` takes `start`, `status`, `stop`, `report`, `seed`, `reconcile`, `capture`, `replay`, `bench` and `drill` (dispatch `src/commands/engine-shadow.ts:265-297`, help `:68`, run `:259`). `engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--restart] [--reseed]` parses at `engine-shadow.ts:163-190`. The default budget is 30 minutes (`DEFAULT_SEED_BUDGET_MS`, `src/shadow/seed.ts:28`). `0` or `none` means no limit (`parseSeedBudgetMs`, `seed.ts:38`). `GBRAIN_SHADOW_SEED_BUDGET_MINUTES` (`seed.ts:32`) applies only when the flag is absent. `--batch-rows` takes 1 to 10000 and defaults to 500 (`seed.ts:27,30`). A seed that runs past its budget stops and leaves a partial store (`SeedBudgetError`, `SEED_BUDGET_FIX` at `seed.ts:116`). `--restart` deletes that partial store and seeds again. It refuses a finished seed (help `engine-shadow.ts:103`). `engine shadow capture on --yes | off | status [--json] | delete --yes` is off by default. `on` and `delete` print a notice and exit 1 without `--yes`. `GBRAIN_SHADOW_CAPTURE=off` keeps capture off (`src/commands/engine-shadow-capture.ts:44,57,74`). `engine shadow replay [--json] [--budget-minutes <n>]` defaults to 120 minutes. A budget that is not a positive number raises `shadow_replay_budget` (`src/commands/engine-shadow-replay.ts:27-28`). `engine shadow bench --import <receipt.json>` reads a receipt (`engine-shadow.ts:554`). `engine shadow drill [--backup] [--evals] [--json]` runs the checks it names and exits 1 when a selected check does not pass. A backup drill with no `op_id` and a reason prints `shadow_drill_failed` (`engine-shadow.ts:719-737`). The hidden `__child <dir>` and `__replay-child <run dir>` are the child processes (`engine-shadow.ts:269-286`). `engine install rust [--from <file>] [--json]` is engine-free. It downloads the addon the release names, checks its SHA-256 and build attestation, and installs it under the gbrain home. An addon that is already installed and checks out is kept. A usage error exits 2 (`src/commands/engine-install.ts:11-45`, dispatch `src/cli/commands/engine.ts:17-20`). Whether each shadow read-path fix in the recent commits behaves as described is (unverified). `engine swap --to rust --plan` previews moving the brain to the Rust engine and writes nothing (`src/commands/engine-swap.ts:44`, dispatch at `src/cli/commands/engine.ts:12-26`). Source: `src/cli/commands/engine.ts`, `src/commands/engine-status.ts`. |
 | `embeddings` | pre | refuse | — | SH | `enable --embedding-model <p:model>` (opens the selected brain itself, `--brain`), `prewarm`. Thin refusal hint: changes brain host config. |
 | `reinit-pglite` | pre | none | — | SH | Wipe-and-reinit PGLite at a new vector width. Flags: `--path`, `--pglite`, `--embedding-dimensions`, `--embedding-model`, `--no-sync`, `--yes`, `--json`. Moves the datastore to `<path>.bak`. DB-only pages and `remember` facts are not carried over (`src/cli/commands/reinit-pglite.ts` header). |
 | `pglite-repair` | pre | none | — | SH | Diagnose and repair a torn-WAL PGLite data dir. Flags: `--dry-run` (read-only), `--yes`, `--expect`, `--legacy-lock`, `--path`, `--json`. Never connects an engine (`src/cli/commands/pglite-repair.ts` / `src/commands/pglite-repair.ts` header). |
@@ -1090,8 +1120,8 @@ Subcommands come from the module's switch cases, the `ROUTERS` inventory (`src/c
 | `status` | post | none | — (record) | HELP, SLOW | Brain status snapshot. Section 3.9. |
 | `diag` | post | refuse | document | HELP, RO, SLOW | Diagnostic bundle. Flags: `--json`, `--budget-ms` (default 30000), `--query`. Every section has `elapsed_ms` and `status` (`ok`, `not_read`, `not_applicable`, `error`). |
 | `orphans` | post | refuse | — | SH, SLOW | Orphan page report. |
-| `dedupe` | post | refuse | — | SH, SLOW | Likely-duplicate person and company pages with evidence and a class (`clean`, `likely`, `weak`, `thin`, `conflict`). `--preview` is read-only. Also `confirm`, `reject`, `reconcile`, `link-contacts`, `classes`, `sample` (help in `src/commands/dedupe.ts:36-100`, record at `command-table.ts:353`). |
-| `repair` | post | refuse | — | SH | Repair kinds with dry-run/apply contract (`REPAIR_HELP`). Thin refusal: repairs publish coordinated writes. |
+| `dedupe` | post | refuse | — | SH, SLOW | Likely-duplicate person and company pages with evidence and a class (`clean`, `likely`, `weak`, `thin`, `conflict`). `--preview` is read-only. Also `confirm`, `reject`, `reconcile`, `link-contacts`, `classes`, `sample`, `decide --source <id> --file <choices.json> [--dry-run] [--json]`, `undo <decision-id | collapse-id>... [--json]` and `auto [--apply] [--source <id>] [--json]`. `auto --off <class>` and `auto --on <class>` switch one class. `sample --class <class> --since <7d> [--n 20] [--seed <n>]` samples recent decisions. Help is `HELP` at `src/commands/dedupe.ts:44`, dispatch is at `:183-190`, and the `decide` code is in `src/commands/dedupe-decide.ts`. The contact actions are `link`, `new`, `reject`, `ignore` and `skip` (`dedupe-decide.ts:39`). The record is at `src/cli/command-table.ts:357`. |
+| `repair` | post | refuse | — | SH | Repair kinds with dry-run/apply contract (`REPAIR_HELP`). Thin refusal: repairs publish coordinated writes. `repair slug-spelling --source <id> [--apply --expect <preview-hash> --yes] [--json]` is explicit-only and preview-bound (help `src/commands/repair.ts:100`, `--yes` list `:226`, registry `src/core/repair/registry.ts:608`). The preview hash binds the apply. A page that changed since the preview refuses with `changed_since_preview` (`src/core/repair/slug-spelling.ts:172`). It handles up to 1000 pages (`SLUG_SPELLING_LIMIT`, `slug-spelling.ts:60`). A managed brain refuses with `managed_remedy_unavailable` (`slug-spelling.ts:58`). A Postgres database that is not UTF-8 raises `slug_spelling_encoding` (`src/core/error-registry.ts:673`). |
 | `secrets` | post | refuse | — | SH | `list`, `reveal <id>`, `restore <id>` (`--apply --expect <hash>`), `key status\|export\|import`, `backup` (`--restore <object>`). The secret store keeps the originals that redaction replaced with `<REDACTED:rule:ss_...>` markers, encrypted with a key kept on the host (help in `src/commands/secrets.ts:20-34`, record at `command-table.ts:345`). Trusted local CLI only. The MCP twin is the hidden `reveal_secret` op (section 4). |
 | `repair-jsonb` | pre | refuse | — | — | JSONB repair (Postgres). No help record. |
 | `integrity` | pre | refuse | — | SH | `check`, `auto`, `review`, `reset-progress`. |
@@ -1109,10 +1139,10 @@ Subcommands come from the module's switch cases, the `ROUTERS` inventory (`src/c
 | `feedback` | post | refuse | — | SH | Feedback records. |
 | `storage` | post | refuse | — | SH | `status` (+ `storage-*` ops, op-backed). |
 | `config` | post | refuse | — | SH | `show`, `get <key>`, `set <key> <value>`, `unset <key>` (`--pattern`). DB-connection keys are engine-free (`tryRunConfigEngineFree`, `main.ts:1987`). Section 3.12. |
-| `backup` | own | none | — | SH | `status` (verdict + per-asset table, `--json`), `check` (force recompute). Exit 0 ok, 1 warn. Baseline shape in section 3.8 notes. |
+| `backup` | own | none | — | SH | `status` (verdict + per-asset table, `--json`), `check` (force recompute). Exit 0 ok, 1 warn. Baseline shape in section 3.8 notes. Also `create --output <abs> [--json]`, `verify-store <abs-dir> [--json]` and `restore <archive> --into <abs> [--mode new-brain|recovery] [--purge-mirror <abs>] [--confirm-quiesced] [--confirm-backup-compatible] [--confirm-authority-reviewed] [--json]` (`BACKUP_USAGE` `src/commands/backup.ts:38`, `HELP` `:81`, `runBackupCli` `:198`). `createBackup` takes the Rust path for a brain whose `.gbrain/config.json` says `engine: rust`, and the PGLite path for any other brain. `restoreBackup` picks by the archive manifest `kind`. `gbrain-rust` takes the Rust path, and anything else takes the PGLite path (`src/core/backup/rust-snapshot.ts:444-460`). A Postgres brain is refused with `pglite_required` and exits 1 (`src/core/backup/preflight.ts:109`, `backup.ts:255`). A Rust backup needs the managed `<root>/.gbrain/brain.rust` with no symlink, or it raises `unmanaged_database_path` (`preflight.ts:164-172`). A payload over 8 GiB raises `backup_too_large` (`BACKUP_ARCHIVE_MAX_BYTES`, `src/core/backup/archive.ts:11`; `preflight.ts:174-180`). The Rust snapshot is taken up to 3 times inside a 60 second budget (`rust-snapshot.ts:37-38`). `restoreRustBackup` restores into a new, absent root (`rust-snapshot.ts:291`). It refuses before it reserves a folder when the mode is `recovery` or the addon is too old (`BEFORE_RESERVING`, `src/core/backup/rust-restore-safety.ts:27`). Other refusals are `restore_step_unsupported` with a reason from `RESTORE_REFUSAL_REASONS` (`rust-restore-safety.ts:17`). Six codes pass through with their own fix and exit 1 (`PASS_THROUGH_CODES`, `backup.ts:54`). `verify-store` exits 0 on an ok verdict and 1 on any other. The exit code for invalid params on `verify-store` is (unverified). |
 | `beliefs` | post | route | document | SH, RS | `enable`, `disable`, `status`, `reconcile`, `backfill`. `--json` contract declared; `trust backfill --dry-run` is observational. |
 | `trust` | post | refuse | document | SH, SKIP, OBS | `pages`, `facts`, `takes` (trust levels). Observational; `maybeDelegateTrust` (serve delegate) first. |
-| `pages` | post | refuse | — | SH | `purge-deleted`, `purges`, `unpurge`, `unsearchable`, `ghosts`, `status`. Strict flags for `purge-deleted` (section 1.6). Brain-wide only; `--source` refused. |
+| `pages` | post | refuse | — | SH | `purge-deleted`, `purges`, `unpurge`, `unsearchable`, `ghosts`, `status`. Strict flags for `purge-deleted` (section 1.6). Brain-wide only; `--source` refused. Also `prune-history <slug> | --prefix <p> | --type <t> | --all [--source <id>] (--keep N | --older-than <72h|30d> | --version <id>...) [--json] [--yes --expect <plan_hash>]` (`src/cli/subcommands.ts:20`, `src/commands/pages.ts:130,173`, `src/commands/pages-prune-history.ts:21`). It accepts `--source` (`pages-prune-history.ts:41`). Without `--yes` it previews and prints a `plan_hash`. No op in `src/core/ops` names it, so it is owner-run on the brain host. |
 | `quarantine` | post | route | — | SH | `list`, `clear`, `scan`, `release`, `drop`. Thin: `quarantine list` routed (`quarantine_list`). |
 | `memory-proposals` | post | refuse | — | SH | Owner review of proposed timeline entries and links: `list`, `show`, `approve`, `deny`. Host-local, never an MCP op. |
 | `edge-proposals` | post | refuse | — | SH | Relationship-contradiction proposals: `list`, `show`, `accept`, `reject`, `undo`, `date`, `retry`. Host-local. |
@@ -1183,7 +1213,7 @@ Subcommands come from the module's switch cases, the `ROUTERS` inventory (`src/c
 | Command | Phase | Thin | `--json` | Attributes | Subcommands / key flags / notes |
 |---|---|---|---|---|---|
 | `bundled-skill` | pre | none | document | SH, RO, SKIP | Bundled skill inspection (read-only). `--json` with no name also gives `skills_root`, the skills folder this gbrain was installed with, or null for a single-file binary (`installedSkillsRoot`, `src/cli/commands/bundled-skill.ts:56`, `:98`). A name that moved to another catalog prints where it went (`bundled-skill.ts:104-110`). |
-| `skill-resolver` | pre | none | — | SH, SKIP | `skills index <build\|status\|remove>` (flags `--catalog`, `--dir`, `--from-json`, `--claude-plugins`, `--routing`, `--harness`, `--scope`, `--session`, `--bundled`, `--json`, `--shadow`), `skills resolve` (flags `--catalog`, `--text`, `--previous`, `--input-json`, `--session`, `--harness`, `--exclude`, `--top-k`, `--min-match`, `--top-gate`, `--shadow-log`, `--explain-target`, `--expect-catalog`, `--load-hint`, `--shadow`, `--json`, `--fail-open`, `--reset-session`, `--names-only`), `skills library` (`--out`, `--json`) and `skills pin <add\|remove\|list>` (`--catalog`, `--line`, `--json`). The flag lists are `SKILLS_RESOLVER_CLI` (`src/commands/skill-resolver.ts:36-41`), and `src/cli/command-route.ts:14` sends these `skills` subcommands here. Exit 0 on success, 1 on a runtime error (`--fail-open` makes it exit 0 with an empty block), 2 on a usage error (`skill-resolver.ts:8-13`). Engine-free on every install shape. Hook lane shares the module (`src/core/skills/resolver/*`). |
+| `skill-resolver` | pre | none | — | SH, SKIP | `skills index <build\|status\|remove>` (flags `--catalog`, `--dir`, `--from-json`, `--claude-plugins`, `--routing`, `--harness`, `--scope`, `--session`, `--bundled`, `--json`, `--shadow`), `skills resolve` (flags `--catalog`, `--text`, `--previous`, `--input-json`, `--session`, `--harness`, `--exclude`, `--top-k`, `--min-match`, `--top-gate`, `--shadow-log`, `--explain-target`, `--expect-catalog`, `--load-hint`, `--shadow`, `--json`, `--fail-open`, `--reset-session`, `--names-only`), `skills library` (`--out`, `--json`) and `skills pin <add\|remove\|list>` (`--catalog`, `--line`, `--class owner\|conversation\|owner,conversation`, `--brief`, `--every-turn`, `--json`). `--brief` shows an OpenClaw pin once per owner session, and `--every-turn` moves it back. `--brief` with `--every-turn` is a usage error (`skill-resolver.ts:381`). `--class`, `--brief` and `--every-turn` need an `openclaw-<agent>` catalog (`:379`, `:382`). A brief pin cannot have the `conversation` class (`:393`). The flag lists are `SKILLS_RESOLVER_CLI` (`src/commands/skill-resolver.ts:36-42`), and `src/cli/command-route.ts:14` sends these `skills` subcommands here. Exit 0 on success, 1 on a runtime error (`--fail-open` makes it exit 0 with an empty block), 2 on a usage error (`skill-resolver.ts:8-13`). Engine-free on every install shape. Hook lane shares the module (`src/core/skills/resolver/*`). |
 | `skillify` | pre | none | — | SH | Create a skill from a brain or session (no subcommand labels found). |
 | `skillpack` | pre | none | — | SH | 26 subcommands (`SKILLPACK_SUBCOMMANDS`, `src/commands/skillpack.ts:121`): `list`, `scaffold`, `reference`, `pin`, `unpin`, `restore`, `status`, `sync`, `setup`, `migrate-fence`, `scrub-legacy-fence-rows`, `harvest`, `diff`, `check`, `health`, `search`, `info`, `registry`, `doctor`, `init`, `init-brain-pack`, `pack`, `endorse`, `remove`, `install`, `uninstall`. `health` and `doctor` are the two listed in the public surface (`scripts/build-public-surface.ts:63`). `install` and `uninstall` only print a removal error and exit 2 (`skillpack.ts:211-222`). `status` marks a skill that moved to another catalog as `moved` (`skillpack.ts:365`, `:378-381`). Restores and installs write host state. |
 | `skillpack-check` | pre | none | — | SH | Skillpack consistency check. |
@@ -1205,9 +1235,31 @@ Subcommands come from the module's switch cases, the `ROUTERS` inventory (`src/c
 | `friction` | pre | none | — | SH | `log`, `render`, `list`, `summary`, `diff`. |
 | `identity` | post | refuse | — | SH | `identity [--member <id>] [--json]` shows who gbrain takes the brain's owner to be and the signals behind it (owner member email, owner-owned Google source accounts, linked external ids). Trusted local CLI only, because it prints personal identifiers (help in `src/commands/identity.ts:10-19`, record at `command-table.ts:366`). |
 
-#### 2.9 Counts check
+#### 2.9 Owner memory, policy, ledger and household commands (13 records)
 
-Reconciled against `src/cli/command-table.ts` after writing: all 136 records appear exactly once in the section 2 tables (checked by script that parses the table rows). Groups are by primary use; some commands also fit a neighbouring group.
+These 13 records are at `d97ddd139c`. Each prints its own help (`SH`). Eleven refuse a thin client, and none of the 11 has a `THIN_CLIENT_REFUSE_HINTS` entry, so the refusal text is the generic `requires_local_engine` message (golden `membership-sets.json`, `refusedWithoutHint`; `main.ts:1819-1830`). `telemetry` and `profile` have thin mode `none`. Records, line numbers and dispatch use the table at `src/cli/command-table.ts`.
+
+| Command | Phase | Thin | `--json` | Attributes | Subcommands / key flags / notes |
+|---|---|---|---|---|---|
+| `telemetry` | pre | none | document | SH, SKIP | `status` (default), `show`, `off`, `anonymous`, `community`, `forget`, `pulse`, `sync [--force]`. All take `--json` (help `src/commands/telemetry.ts:19-38`, run `:121`, record `command-table.ts:157`). Engine-free. Sends nothing until the owner answers yes. `off` stops sending and deletes the local queue. `anonymous` sends counts with no install id. `community` adds a random install id. `forget` deletes this install's server record. `pulse` reads the public aggregate and fails with `telemetry_pulse_unavailable` when the data is stale or unreachable. `sync` sends now, and `--force` skips the 6-hour window (`SYNC_INTERVAL_MS`, `src/core/telemetry/client.ts:50`). `GBRAIN_TELEMETRY=off` forces it off. The detached `telemetry sync` child skips startup hooks. The CLI end-of-run seam is in section 1.5. |
+| `policy` | post | refuse | — | SH | The owner's agent policy (help `src/commands/policy.ts:31`, run `:138`, record `command-table.ts:307`). `init [--preset] [--scope owner\|company]`, `show [--check]`, `allow\|ask\|deny <verb>` with `--amount`, `--currency`, `--merchant`, `--to self\|household\|known\|new`, `--window per_action\|day\|week\|month`, `--id`, `--note`, `--scope`. Also `edit` (needs the owner's terminal, and opens `$VISUAL`, `$EDITOR` or `vi`, `src/commands/policy.ts:115-125`), `accept <revision>`, `check <verb> ...`, `presets`, `status`. Every change asks for a short code at the owner's own terminal, and an agent session cannot approve its own change (`policy_confirm_required`, exit 1, `error-registry.ts:856`). A usage error exits 2. Errors go through `writeCliError` and `setCliExitVerdict`. MCP twins are the hidden `policy_check`, `agent_policy` and `policy_reserve` (section 4). |
+| `ledger` | post | refuse | — | SH | The action ledger (help `src/commands/ledger.ts:25`, run `:84`, record `command-table.ts:308`). Default form `[--since 30d] [--verb] [--counterparty] [--json]` prints totals. `add <verb> --summary ... [--spent\|--saved --period one_time\|monthly\|yearly] [--currency] [--estimated] [--evidence <slug>]... [--counterparty] [--status done] [--at <iso>]`. `confirm <action_id>` works only at the owner's own terminal (`ledger_confirm_required`, exit 1). `digest --week [--save]` raises `ledger_scan_too_large` when more actions fall in the week than the scan limit (`ledger.ts:135`). The op named `ledger` has the CLI name `ledger-totals`, so it does not shadow this command. |
+| `onboarding` | post | refuse | — | SH | `onboarding status [--json]` and `onboarding off [--json]` (help `src/commands/onboarding.ts:10`, run `:17`, record `command-table.ts:392`). `off` exits 1 when the stored state does not say stopped. The first-session suggestion lasts 3 sessions within 14 days on a new personal brain. MCP twins are the hidden `onboarding_status` and `onboarding_off`. |
+| `value` | post | refuse | document | SH, RO | `value [--json]` prints the value card. The document schema is `gbrain.value` with `schema_version` 1 (help `src/commands/value.ts:11`, run `:25`, record `command-table.ts:394`). It reads only. It has no MCP op. When every count fails it raises the registered `value_unavailable` error (`value.ts:5`). |
+| `propose` | post | refuse | — | SH | `propose [--days N] [--json]` lists jobs the agent could take on, from data already in the brain (help `src/commands/propose.ts:10`, run `:18`, record `command-table.ts:395`). `--days` is 1 to 90, default 7. `propose accept <signal>` and `propose decline <signal>` record the owner's answer. The signals are `waiting_on_you`, `owe_reply`, `meeting_prep`, `repeat_question` and `bulk_senders`. It makes no model call. It exits 1 when the store does not confirm the decision. MCP twins are the hidden `propose_jobs` and `propose_decide`. |
+| `profile` | post | none | document | SH | `profile [--json] [--budget-tokens <n>]` prints the caller's own profile by running `context_pack` with `profile: true`. `--budget-tokens` takes a positive whole number (help `src/commands/profile.ts:11`, run `:71`, record `command-table.ts:397`). `profile import <file> [--format <name>] [--source <id>] [--json]` previews. It applies only with `--yes --preview <hash>`. `--status <receipt>` and `--resume <receipt>` also exist. `profile export --format memory-text\|muse-memory\|markdown [--include-private] [--into <Memory.md>] [--json]` exports only world-visible facts by default, and `--into` works only with `muse-memory`. Import `--format` values are not listed here (unverified). On a thin client the read calls the remote `context_pack`. `--brain` and import `--source` are refused there (`profile.ts:81-83`, message `THIN_CLIENT_BRAIN_FLAG_MESSAGE`, `src/core/cli-options.ts:67`). Import raises `profile_entity_not_self` (exit 2) when the credential has no profile. When no profile block returns, the command exits 1. |
+| `batch` | own | refuse | — | SH | The Anthropic batch route for atom extraction (help `src/commands/batch.ts:27`, record `command-table.ts:415`). `status [--source] [--json]`, `cancel <id>`, `release <id> [--yes]`, `pickup [--source] [--wait <s>]`, `allow <source-id> [--yes]`, `revoke <source-id>`. Router `ROUTERS.batch`. It has no MCP op. The route is off until `gbrain config set cycle.extract_atoms.route batch` (`src/core/cycle/extract-atoms-batch-route.ts:20`). `ai.batch.max_requests` caps requests per batch (`:21`). A missing id exits 2. A failed result exits 1. `pickup --wait` polls every `BATCH_POLL_MS` (30 s, `batch.ts:25`) until the deadline. |
+| `claims` | post | refuse | — | SH, RS | `claims check "<draft>" [--file <path>] [--source <id>] [--json]` (help `src/commands/claims.ts:12`, run `:51`, record `command-table.ts:417`). It reads the draft from the argument, from `--file` or from stdin. It runs the `check_claims` op through `handleToolCall` (`src/core/ops/claims.ts:27`, read-only, no CLI name). Each claim is classified as supported, conflicting or not found. |
+| `correct` | post | refuse | — | SH, RS | `correct "<rule>" [--fact-id N] [--corrected-fact "<text>"] [--entity <slug>] [--scope me\|team] [--question "<q>" --expect a,b --reject c] [--source <id>] [--request-id <id>] [--provenance "<text>"] [--json]`, plus `correct status <receipt>` and `correct resume <receipt>` (help `src/commands/correct.ts:20`, run `:61`, record `command-table.ts:419`). It runs the `correct` op (`src/core/ops/correct.ts:10`, write scope, hidden, no CLI name). An unknown flag raises `unknown_flag` (exit 2). Confirmed standing rules reach `context_pack` only with `include_rules` (`src/core/ops/facts.ts:966`). They reach session start only when `rules.session_start` is on (`src/mcp/context-pack-handler.ts:280`, `src/core/rules/section.ts:19`). |
+| `rules` | post | refuse | — | SH, RS | Standing rules saved by `correct` (help `src/commands/rules.ts:24`, run `:42`, record `command-table.ts:420`). `list`, `show <id>`, `approve <id>@<revision>`, `retire <id>`, `check [<id>]`. Every form takes `--source <id>` (default `default`). Every form accepts `--json`, including `approve` and `retire` (`rules.ts:44-48,63-74`). `approve` needs the owner's terminal. When the rule is not approved the exit is 10 if the receipt state is `pending`, else 1 (`rules.ts:67`). `check` exits 1 when a check failed or a rule was not checked (`rules.ts:80`). `retire` is permanent. |
+| `household` | post | refuse | — | SH, RS | Dated household records (help `src/commands/household.ts:35`, run `:101`, record `command-table.ts:422`). `due`, `add <kind>`, `mark <slug> <event>`, `list`, `replace`, `template`. The kinds are supply, birthday, bill, deadline, appointment, return and credit (`HOUSEHOLD_KINDS`, `src/core/household/record.ts:11`). `due`, `list`, `add`, `mark` and `replace` run the `household_due`, `household_add`, `household_mark` or `household_replace` op through `handleToolCall` (`list` uses `household_due`). `template` runs `runHouseholdTemplate` instead (`src/commands/household.ts:105-148`). All four ops have no CLI name. Only `household_replace` is `cliOnly` and `localOnly` (`src/core/ops/household.ts:520-524`). `--amount N` may be followed by a 3-letter currency. `template` takes `--household-members`, `--owner`, `--source`, `--harness`, `--receipt`, `--resume`, `--yes`, `--status` and `--json` (`src/commands/household-template.ts`). An unknown flag raises `unknown_flag` (exit 2). |
+| `people` | post | refuse | — | SH | The owner reviews people the chats mention but no page covers (help `src/commands/people.ts:14`, run `:74`, record `command-table.ts:457`). `candidates`, `promote <candidate> [--source] [--into <slug> \| --slug <slug> --name "<Full Name>"] [--alias]... [--facts id,...] (--dry-run \| --expect <digest>)`, `reject`, `hold`, `undo <receipt>`. A candidate needs 3 conversations, 5 facts and a 7-day span by default. Config keys `people.candidates.min_conversations`, `min_facts` and `min_span_days` set them (`src/core/people/candidates.ts:34-36`, `:276-278`). The owner on the trusted local CLI only. A usage error exits 2. |
+
+The 13 names have no flags in the public surface (`cli-commands-and-flags.txt`), so their flag lists above come from help text and handlers, not from the stable promise.
+
+#### 2.10 Counts check
+
+Reconciled against `src/cli/command-table.ts` after writing. All 149 records appear exactly once in the section 2 tables (13 of them are in section 2.9; checked by script that parses the table rows). Groups are by primary use; some commands also fit a neighbouring group.
 
 ---
 
@@ -1232,6 +1284,7 @@ Evidence labels: `[code]` = read in source, `[fixture]` = from a test fixture or
 - Engine calls [code, `src/cli/commands/import.ts`, `src/commands/import.ts`]: `engine.getConfig`, `setConfig`, `executeRaw`, `logIngest`. Uses `git rev-parse HEAD` (`execFileSync`, `src/commands/import.ts:1043`) for provenance. Also `--cached`/`--include-gitignored` flags suggest git file listing (not traced further).
 - Exit: `1` if any file errors (`setCliExitVerdict(1)` when `importResult.errors > 0`, `src/cli/commands/import.ts`). Abort errors (`ImportAbortError`, preflight failures, such as the content-sanity hard-block) exit with the abort's exit code.
 - Privacy-label notice is rendered to stderr unless `--json` (`src/cli/commands/import.ts`).
+- An engine that cannot run an import refuses it with `engine_capability_missing`. The run ends with that refusal. No file is listed as failed and no ledger row is written (`src/commands/import.ts:804-806`, `src/core/engine-capability-refusal.ts:13-18`). The untyped-pages warning after an import reads `engine.getStats` (`src/commands/import.ts:985`).
 
 #### 3.3 `sync`
 
@@ -1275,6 +1328,7 @@ Evidence labels: `[code]` = read in source, `[fixture]` = from a test fixture or
 - Thin client: bare `serve` is a stdio bridge to the remote brain and takes only `--surface`, `--advertise`, `--source-guard` (help text).
 - Degraded mode (`connectCliOnlyEngine`, `main.ts:2498`): a `serve` with no brain, a missing brain, or an unreadable config answers in status-only mode instead of exiting; a Postgres connect failure starts a degraded engine that re-probes on each call. PGLite keeps die-on-startup. `GBRAIN_SERVE_DEGRADED=0|false` disables. `--fail-fast` exits non-zero with a classified envelope on stderr instead (`serve-fail-fast.ts`).
 - Lifecycle: `serve` never runs teardown (`main.ts:1905-1906`); engine-graduation guard exits 75 while a run owns the brain (`graduation-serve-guard.ts`). Serve writes its own log through `installServeLogSink` (rotate and dedupe when stdout/stderr is a file).
+- Google token socket: when the file-plane key `google.mint_socket` is `true`, `serve --http` tries to start the socket and closes it when the HTTP server exits. A start failure is logged and does not fail serve. Stdio mode does not start it. When the key is off, serve does not load the socket server module (`src/commands/serve.ts:359,375,464-478`, `src/core/google-socket/server.ts:51-59`).
 - Hook CWD: `captureHookSessionCwd()` runs first for `serve` (`GBRAIN_HOOK_CWD`, `main.ts:303`).
 - PGLite single-writer lock: while a serve holds the lock, other CLI commands that need the engine fail with `LiveServeLockError` or delegate over the serve IPC socket (sync, sweep, transcripts recent, persistence writes). This is why several commands have serve delegates.
 - Exit: `69` (`SERVE_UNHEALTHY_EXIT_CODE`) for unhealthy exit; `75` during graduation.
@@ -1300,7 +1354,7 @@ Evidence labels: `[code]` = read in source, `[fixture]` = from a test fixture or
 
 - Phase `post-connect`, thin `none`, curated help `src/cli/help/status.ts`, `slowRead` `the brain status snapshot` (not for `--funnel`). The record has no `json` contract (section 4.3).
 - Usage [help]: `gbrain status [--json] [--section sync|cycle|locks|workers|queue|autopilot] [--fast | --deadline-ms <ms>]`, or `gbrain status --funnel [--json] [--enable | --delete]`.
-- `--json` envelope [code `src/commands/status.ts:33-40`]: `{schema_version: 1, sync, cycle, locks?, workers?, queue?, autopilot?}`. Sections may be omitted (thin-client mode, `--section` filter, or a section-build failure).
+- `--json` envelope [code `src/commands/status.ts:33-40`]: `{schema_version: 1, sync, cycle, locks?, workers?, queue?, autopilot?}`. Sections may be omitted (thin-client mode, `--section` filter, or a section-build failure). The report type also has two optional local-mode fields, `repo_less_sources` and `embeddings_off` (`src/commands/status.ts:168,170`). They are set at `status.ts:528-529`. A repo-less source renders as `[OK] <id> repo-less (pages live in the database; nothing to sync)` (`status.ts:691`). `cycle.last_full` is the newer of the autopilot row and the dream cycle record (`status.ts:283-286`, `readDreamFullCycle` from `src/core/dream-last-cycle.ts`).
 - Thin client: engine-free. `status` routes sync and cycle through the `get_status_snapshot` MCP op, and locks and autopilot render as "local-only — N/A on remote brain" (`main.ts:2166-2172`, `status.ts` header).
 - Exit: `0`, `1` or `2` from `runStatus` (`status.ts` ~`:896-930`, `{exitCode}` result).
 - `stats` is not a CLI_ONLY command. It is an operation defined in `src/core/ops/admin.ts` (flags `--by`, `--collapse-aliases`, `--since`), so it is covered by the op-backed inventory, not this report.
@@ -1349,7 +1403,19 @@ Evidence labels: `[code]` = read in source, `[fixture]` = from a test fixture or
 - `config set <key> <value>`: arbitrary value strings (flag validation exempt). `config unset <key>` and `unset --pattern <prefix>`. `config show`.
 - DB-connection keys are engine-free (`tryRunConfigEngineFree`, `main.ts:1987`) so `config set database_url` works while the database is down.
 - `secrets.on_push` is a file-plane key that takes only `redact` or `refuse`, and any other value exits 1 (`src/commands/config.ts:67`, `:578-585`).
-- Keys: the inventory `config-keys.txt` (527 lines) lists the keys read by the code.
+- `secrets.on_write` is a file-plane key. The values are `off` (the default), `redact` and `block`, and any other value passed to `config set` exits 1 (`src/commands/config.ts:69`, `:595-602`). In `block` mode a remote page write is refused with `secret_in_write` only when the scanner finds a secret, and a write with no findings goes through (`src/core/persistence/write-secrets.ts:57-76`, `src/core/error-registry.ts:834`).
+- `mcp.default_surface_claude_code`, `mcp.default_surface_codex` and `mcp.default_surface_hermes` are file-plane keys that `gbrain setup` reads engine-free (`config.ts:82`). The Codex key accepts `full` or `starter` (`src/commands/setup-codex-default.ts:56-58`).
+- `config set google.gmail.redact_credentials` checks the value before it writes (`config.ts:435`, `src/core/config-runtime-keys.ts:12`).
+- `cycle.extract_atoms.route` is `sync` or `batch`. `ai.batch.max_requests` is the per-batch request cap (`src/core/cycle/extract-atoms-batch-route.ts:20-21`).
+- `learning.note.push` is on by default, and `false` turns off the session-start count line (`src/core/learning/push.ts:4,12`).
+- `loops.owner_addresses` is a comma list of the owner's other mailboxes (`src/core/config-runtime-keys.ts:9`).
+- `people.candidates.min_conversations`, `min_facts` and `min_span_days` default to 3, 5 and 7 (`src/core/people/candidates.ts:34-36`, `:276-278`).
+- `rules.session_start` is off until the owner turns it on (`src/mcp/context-pack-handler.ts:280`, `src/core/rules/section.ts:19`).
+- `dream.synthesize.since` is an optional inclusive cutoff, an ISO date or timestamp (`src/commands/dream.ts:504`).
+- `write_gate.orphan_sweep` is on by default. Only an explicit falsy value skips the sweep (`src/core/write-gate-recheck.ts:35,82`).
+- `policy.approved.*` and `brain_first.*` are reserved. `config set` and `config unset` never write an approval. They run before any engine opens (`src/commands/config/reserved-keys.ts:1-8`, `src/commands/config.ts:80`, `src/cli/main.ts:1998-1999`).
+- `self_upgrade.worker_launcher` is typed `'external'` (`src/core/config.ts:309`). What it changes at run time is (unverified).
+- Keys: the inventory `config-keys.txt` (543 lines) lists the keys read by the code.
 
 #### 3.13 `sources`
 
@@ -1478,9 +1544,9 @@ These are facts the Rust port should not infer from the record table alone:
 4. Help text is hand-written TypeScript template strings (no generator). Top-level help is pinned by `test/fixtures/goldens/cli/help-and-errors.json`; per-command help is not golden-pinned except through the help-gate tests (`test/cli-help-no-side-effects-*.serial.test.ts`).
 5. `CLI_FLAG_REGISTRY` is over-inclusive (help-text mentions count, file header) and fails open when a command is missing. It is good for "unknown flag" detection, not for an exact list of accepted flags. Use the handler source for exact flags.
 6. Exempt from unknown-flag validation: `call`, `config`, `jobs submit`, `eval brainbench` (`src/cli/flag-validation.ts:70-75`). Keep the exemptions; CI reads brainbench exit 0/1/2.
-7. Dual-lane commands (CLI_ONLY and also an operation): `capture`, `forget`, `sync`, `orphans`, `salience`, `anomalies`, `advisor`, `whoknows`, `transcripts`, `think`, `recall`. For each, the CLI handler and the MCP op may differ (the CLI reads its own flags). The `membership-sets.json` golden lists them as `cliOnlyNameAlsoAnOp`.
+7. Dual-lane commands (CLI_ONLY and also an operation): `capture`, `forget`, `sync`, `orphans`, `salience`, `anomalies`, `advisor`, `whoknows`, `transcripts`, `think`, `recall`, `correct`. For each, the CLI handler and the MCP op may differ (the CLI reads its own flags). The `membership-sets.json` golden lists them as `cliOnlyNameAlsoAnOp`.
 8. Phase ordering is contract. `test/fixtures/goldens/cli/dispatch-phase.json` and `membership-sets.json` pin: help before flag validation, flag validation before connect, thin-client guard before the table step, `agent register` guards before connect, and `bootstrap`/`hook` never in the thin-client refused set (ENG-2).
-9. Engine-free commands are contract. 48 records answer `--help` without a brain (`SELF_HELP_WITHOUT_ENGINE`), and several run with no brain at all (`init`, `setup`, `hook`, `bootstrap` except `verify`, `pglite-repair`, `db-repair`, `engine status`, `eval` no-DB subcommands, `conversation-parser` pure subcommands). `test/cli-help-without-brain.test.ts` runs the CLI with an empty `GBRAIN_HOME` and requires exit 0 plus real help.
+9. Engine-free commands are contract. 55 records answer `--help` without a brain (`SELF_HELP_WITHOUT_ENGINE`), and several run with no brain at all (`init`, `setup`, `hook`, `bootstrap` except `verify`, `pglite-repair`, `db-repair`, `engine status`, `eval` no-DB subcommands, `conversation-parser` pure subcommands). `test/cli-help-without-brain.test.ts` runs the CLI with an empty `GBRAIN_HOME` and requires exit 0 plus real help.
 
 #### 4.4 Open questions for the main agent
 
@@ -1509,12 +1575,12 @@ These are facts the Rust port should not infer from the record table alone:
 
 Source (in gbrain (`github.com/garrytan/gbrain`)):
 
-- Command table and records: `src/cli/command-table.ts` (records `:148`, `CLI_ONLY` `:459`, `CLI_ONLY_SELF_HELP` `:466`, `THIN_CLIENT_REFUSED_COMMANDS` `:483`, `STARTUP_HOOK_SKIP_COMMANDS` `:492`).
-- Dispatcher: `src/cli/main.ts` (`main` `:289`, `printSelfHelpWithoutEngine` `:177`, `SELF_HELP_WITHOUT_ENGINE` `:131`, `maybeEmitUpdateMarker` `:196`, `printCliOnlyHelp` `:789`, `cliOnlyFlagArgs` `:1301`, `refuseThinClient` `:1811`, `THIN_CLIENT_REFUSE_HINTS` `:1755`, `CLI_DISPATCH_CONTEXT` `:1835`, `dispatchPreConnectCommand` `:1849`, `dispatchConnectedCommand` `:1857`, `handleCliOnly` `:1881`, `routeCliOnlyBeforeTable` `:1916`, `routeEngineFreeSubcommands` `:1985`, `routeEngineFreeHelp` `:2184`, `runReadOnlyTimeoutDispatch` `:2274`, `prepareConnectedDispatch` `:2337`, `connectCliOnlyEngine` `:2498`, `connectEngine` `:2705`, `completeEngineStartup` `:2743`).
+- Command table and records: `src/cli/command-table.ts` (records `:148`, `CLI_ONLY` `:486`, `CLI_ONLY_SELF_HELP` `:493`, `THIN_CLIENT_REFUSED_COMMANDS` `:510`, `STARTUP_HOOK_SKIP_COMMANDS` `:519`).
+- Dispatcher: `src/cli/main.ts` (`main` `:294`, `printSelfHelpWithoutEngine` `:182`, `SELF_HELP_WITHOUT_ENGINE` `:132`, `maybeEmitUpdateMarker` `:201`, `printCliOnlyHelp` `:795`, `cliOnlyFlagArgs` `:1307`, `refuseThinClient` `:1819`, `THIN_CLIENT_REFUSE_HINTS` `:1763`, `CLI_DISPATCH_CONTEXT` `:1842`, `dispatchPreConnectCommand` `:1856`, `dispatchConnectedCommand` `:1864`, `handleCliOnly` `:1888`, `routeCliOnlyBeforeTable` `:1923`, `routeEngineFreeSubcommands` `:1992`, `routeEngineFreeHelp` `:2191`, `runReadOnlyTimeoutDispatch` `:2281`, `prepareConnectedDispatch` `:2344`, `connectCliOnlyEngine` `:2501`, `connectEngine` `:2708`, `completeEngineStartup` `:2746`, `runCli` `:2861`, `exitOnFatalCliError` `:2878`).
 - Entry: `src/cli.ts` (`cliFastPath` `:27`, `runFastPath` `:60`, entry `:67-88`).
 - Flags: `src/cli/flag-validation.ts` (`validateCommandFlags` `:77`), `src/cli/flag-equals.ts`, `src/cli/strict-args.ts` (`STRICT_SUBCOMMANDS` `:41`), `src/core/cli-flag-registry.generated.ts`, `scripts/generate-flag-registry.ts`.
-- Help: `src/cli/top-help.ts` (`printHelp` `:8`), `src/cli/subcommands.ts` (`ROUTERS` `:49`, grammar header), `src/cli/router-help.ts` (`printRouterHelp` `:35`), `src/cli/help/render.ts` (`printCuratedHelp` `:50`), `src/cli/help/validate.ts` (`curatedFlagError` `:33`), `src/cli/help/{apply-migrations,autopilot,diag,doctor,import,onboard,serve,status}.ts`.
-- JSON and errors: `src/cli/json-guard.ts` (`agentJsonGuardMode` `:16`), `src/core/cli-force-exit.ts` (`jsonRequested` `:914`, `writeJsonDocument` `:928`), `src/cli/cli-error.ts` (`writeCliError` `:53`, `exitCliError` `:89`, `usageError` `:122`, `unknownFlagError` `:137`), `src/core/agent-output.ts` (`AgentEnvelope` `:99`, `renderCliError` `:868`), `src/core/error-catalogue.ts`, `src/core/exit-codes.ts`.
+- Help: `src/cli/top-help.ts` (`printHelp` `:8`), `src/cli/subcommands.ts` (`ROUTERS` `:55`, grammar header), `src/cli/router-help.ts` (`printRouterHelp` `:41`), `src/cli/help/render.ts` (`printCuratedHelp` `:50`), `src/cli/help/validate.ts` (`curatedFlagError` `:33`), `src/cli/help/{apply-migrations,autopilot,diag,doctor,import,onboard,serve,status}.ts`.
+- JSON and errors: `src/cli/json-guard.ts` (`agentJsonGuardMode` `:16`), `src/core/cli-force-exit.ts` (`jsonRequested` `:916`, `writeJsonDocument` `:930`), `src/cli/cli-error.ts` (`writeCliError` `:53`, `exitCliError` `:89`, `usageError` `:122`, `unknownFlagError` `:137`), `src/core/agent-output.ts` (`AgentEnvelope` `:100`, `renderCliError` `:880`), `src/core/error-catalogue.ts`, `src/core/exit-codes.ts`.
 - Runtime gate: `src/core/runtime-version.ts` (`exitOnUnsupportedBun` `:64`).
 - Deferred persistence: `src/commands/persistence-delegate.ts` (`runDeferredPersistenceCommand` `:91`), `src/commands/thin-client-routing.ts`.
 - Handlers cited: `src/commands/{init,import,sync,export,embed,extract,serve,doctor,status,jobs,eval,config,sources,capture,dream,upgrade,apply-migrations,frontmatter,think,agent,hook,git,bootstrap,setup,connect,check-update,autopilot}.ts`, `src/cli/commands/*.ts` (thin wrappers), `src/commands/doctor.ts` (`Check` `:146`, `DoctorReport` `:194`), `src/commands/eval-export.ts`, `src/commands/eval-gate.ts`, `src/commands/eval-brainbench.ts`, `src/commands/eval-replay.ts`.
@@ -1531,7 +1597,7 @@ Fixtures and tests (in gbrain `test/`):
 - `fixtures/goldens/jobs/handler-registry.json`, `fixtures/goldens/setup/fresh-setup-migration-ledger.json`.
 - Tests named in this report: `test/cli-command-table.test.ts`, `test/cli-flag-validation.test.ts`, `test/cli-help-without-brain.test.ts`, `test/cli-help-no-side-effects-{2,3,4}.serial.test.ts`, `test/hook-command.serial.test.ts`, `test/terminal-schema-missing-6904.test.ts`, `test/doctor-alert-w4.test.ts`, `test/fix-routing.test.ts`, `test/persistence-file-import.test.ts`, `test/thin-client-contract-skew.test.ts`.
 
-Inventory (in `docs/research/rust-engine/data/`): `cli-commands-and-flags.txt` (flags per public command), `ops-summary.tsv` (206 ops; CLI_ONLY cross-check), `exit-codes.txt` (error code to exit code).
+Inventory (in `docs/research/rust-engine/data/`): `cli-commands-and-flags.txt` (flags per public command), `ops-summary.tsv` (224 ops; CLI_ONLY cross-check), `exit-codes.txt` (error code to exit code).
 
 
 
@@ -1549,9 +1615,9 @@ Each command gets one class by its primary purpose. Eval use and agent reference
 - **setup/install**: bring-up and host wiring (`init`, `setup`, `bootstrap`, `engine`, `connect`, `auth`, `creds`, `providers`, `google`, `remote`, `mcp`, `onboard`, `integrations`, skillpack install).
 - **dev/eval-only**: benchmarks, eval runners, routing/skillpack checks, smoke tests.
 - **hidden/internal**: harness-invoked (`hook`), aliases (`get_links`, `link-add`, `link-rm`), plumbing with no agent or skill references (`conversation-parser`, `compile-context`, `protocol`, `founder`).
-- **MCP classes**: `hidden/internal` = not in the public contract (18 ops; CLI-only or local-only). `agent-core` = verbs or instruction-named ops. `agent-occasional` = starter surface, or any skill/doc/instruction/eval reference. `admin/maintenance` = everything else.
+- **MCP classes**: `hidden/internal` = not in the public contract (19 ops; `cliOnly`). `agent-core` = verbs or instruction-named ops. `agent-occasional` = starter surface, or any skill/doc/instruction/eval reference. `admin/maintenance` = everything else.
 
-### C.1 CLI commands (237)
+### C.1 CLI commands (252)
 
 Columns: skills/ = refs in `skills/` excluding `migrations/`; migration = refs in `skills/migrations/`; agent docs = refs in templates and the top-level agent guides; plugin/instr = refs in `plugin/skills/` (mirror) plus `src/mcp/instructions.ts`, `openclaw.plugin.json`, `src/openclaw-context-engine.ts`, `plugin/README.md`; MCP op = the op whose `cliHints` names this CLI command (`ops-summary.tsv`); eval use = verified call site, `classify only` = listed in the eval's write-path set, `MCP:` = reached only through MCP; phase = command-table dispatch phase (`pre`/`post`/`-` = op-dispatched, not in the table).
 
@@ -1570,230 +1636,247 @@ Columns: skills/ = refs in `skills/` excluding `migrations/`; migration = refs i
 | 11 | `backfill` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
 | 12 | `backlinks` | agent-core | 8 | 0 | 4 | 7 | `get_backlinks` | - | - |
 | 13 | `backup` | admin/maintenance | 2 | 3 | 3 | 2 | - | - | pre |
-| 14 | `beliefs` | dev/eval-only | 0 | 0 | 0 | 0 | - | - | post |
-| 15 | `bench` | dev/eval-only | 0 | 0 | 0 | 0 | - | - | pre |
-| 16 | `book-mirror` | agent-occasional | 7 | 4 | 0 | 7 | - | - | post |
-| 17 | `bootstrap` | setup/install | 32 | 6 | 52 | 29 | - | - | pre |
-| 18 | `brain-skillpack` | agent-occasional | 0 | 0 | 0 | 0 | `list_brain_skillpack` | - | - |
-| 19 | `brainstorm` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
-| 20 | `bundled-skill` | setup/install | 0 | 0 | 0 | 0 | - | - | pre |
-| 21 | `cache` | admin/maintenance | 0 | 1 | 0 | 0 | - | - | pre |
-| 22 | `calibration` | agent-occasional | 1 | 0 | 0 | 1 | - | - | post |
-| 23 | `call` | agent-core | 8 | 6 | 5 | 6 | - | Y: lifecycle/drivers.ts:93, p4-stream/run.ts:209, facts-absorb-gate.ts:171 | pre |
-| 24 | `cancel-write-request` | agent-occasional | 0 | 0 | 0 | 0 | `cancel_write_request` | - | - |
-| 25 | `capture` | agent-occasional | 22 | 0 | 1 | 21 | `capture` | classify only: cat41/classify.ts:54 | pre |
-| 26 | `check-backlinks` | admin/maintenance | 11 | 10 | 1 | 11 | - | - | pre |
-| 27 | `check-resolvable` | admin/maintenance | 11 | 2 | 0 | 5 | - | - | pre |
-| 28 | `check-update` | admin/maintenance | 0 | 2 | 1 | 0 | - | - | pre |
-| 29 | `chronicle-backfill` | admin/maintenance | 0 | 2 | 0 | 0 | `chronicle_backfill` | - | - |
-| 30 | `claw-test` | dev/eval-only | 0 | 0 | 0 | 0 | - | - | pre |
-| 31 | `code-callees` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
-| 32 | `code-callers` | agent-occasional | 0 | 4 | 0 | 0 | - | - | post |
-| 33 | `code-def` | agent-occasional | 0 | 2 | 0 | 0 | - | - | post |
-| 34 | `code-refs` | agent-occasional | 0 | 3 | 0 | 0 | - | - | post |
-| 35 | `compile-context` | hidden/internal | 0 | 1 | 1 | 0 | - | - | pre |
-| 36 | `config` | admin/maintenance | 50 | 91 | 16 | 48 | - | Y: p5-brain.ts:164, p4-stream/run.ts:207, shim.py:625 | post |
-| 37 | `connect` | setup/install | 9 | 2 | 0 | 9 | - | - | pre |
-| 38 | `connectors` | admin/maintenance | 14 | 0 | 3 | 14 | - | - | post |
-| 39 | `context-pack` | agent-core | 0 | 0 | 2 | 0 | `context_pack` | - | - |
-| 40 | `conversation-parser` | hidden/internal | 5 | 0 | 0 | 5 | - | - | post |
-| 41 | `core` | agent-occasional | 2 | 0 | 0 | 0 | - | - | post |
-| 42 | `creds` | setup/install | 0 | 0 | 0 | 0 | - | - | pre |
-| 43 | `day` | agent-occasional | 2 | 2 | 0 | 2 | `chronicle_day` | - | - |
-| 44 | `db-repair` | admin/maintenance | 14 | 0 | 5 | 13 | - | - | pre |
-| 45 | `decide` | dev/eval-only | 1 | 16 | 4 | 0 | - | - | pre |
-| 46 | `dedupe` | admin/maintenance | 0 | 0 | 0 | 0 | - | scored from a saved `dedupe --preview --json` file, not run: person-dedupe.ts:343 (gbrain-evals) | post |
-| 47 | `delete` | admin/maintenance | 5 | 1 | 1 | 5 | `delete_page` | - | - |
-| 48 | `delete-skill` | agent-occasional | 0 | 0 | 0 | 0 | `delete_skill` | - | - |
-| 49 | `delta` | agent-core | 0 | 0 | 2 | 0 | `delta` | - | - |
-| 50 | `diag` | admin/maintenance | 1 | 0 | 0 | 1 | - | - | post |
-| 51 | `doctor` | admin/maintenance | 74 | 130 | 34 | 72 | - | Y: shim.py:582, shim.py:905 (quiesce gate) | pre |
-| 52 | `dream` | admin/maintenance | 18 | 30 | 1 | 18 | - | Y: chronicle-lift.ts:232 (dream --phase chronicle) | pre |
-| 53 | `edge-proposals` | admin/maintenance | 0 | 3 | 0 | 0 | - | - | post |
-| 54 | `edges-backfill` | admin/maintenance | 1 | 1 | 0 | 1 | - | - | post |
-| 55 | `embed` | admin/maintenance | 12 | 20 | 7 | 12 | - | Y: lifecycle-experiment.ts:251 (embed --stale) | post |
-| 56 | `embeddings` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | pre |
-| 57 | `engine` | setup/install | 16 | 0 | 2 | 16 | - | - | pre |
-| 58 | `enrich` | agent-occasional | 1 | 1 | 0 | 1 | - | - | post |
-| 59 | `entity` | agent-core | 7 | 1 | 4 | 6 | `entity` | - | - |
-| 60 | `entity-identity-link` | admin/maintenance | 0 | 0 | 0 | 0 | `entity_identity_link` | - | - |
-| 61 | `entity-identity-list` | admin/maintenance | 0 | 0 | 0 | 0 | `entity_identity_list` | - | - |
-| 62 | `entity-identity-unlink` | admin/maintenance | 0 | 0 | 0 | 0 | `entity_identity_unlink` | - | - |
-| 63 | `errors` | agent-occasional | 3 | 0 | 2 | 2 | - | - | pre |
-| 64 | `eval` | dev/eval-only | 31 | 14 | 4 | 16 | - | Y: scripts/run-shootout-phase1.sh:188 | post |
-| 65 | `export` | admin/maintenance | 0 | 1 | 0 | 0 | - | Y: predictive/cli-arm.ts:183 | post |
-| 66 | `extract` | admin/maintenance | 17 | 38 | 10 | 17 | - | Y: lifecycle-experiment.ts:158, p5-agent.ts:115 | post |
-| 67 | `extract-conversation-facts` | agent-occasional | 6 | 3 | 0 | 6 | - | Y: workload-suites/bench.ts:258 | post |
-| 68 | `extract-entities` | agent-occasional | 0 | 0 | 0 | 0 | `extract_entities` | - | - |
-| 69 | `extraction-pending` | admin/maintenance | 0 | 0 | 0 | 0 | `extraction_pending` | - | - |
-| 70 | `extraction-review` | admin/maintenance | 0 | 0 | 0 | 0 | `extraction_review` | - | - |
-| 71 | `facts` | agent-occasional | 1 | 4 | 0 | 1 | - | - | pre |
-| 72 | `features` | admin/maintenance | 4 | 0 | 0 | 3 | - | - | post |
-| 73 | `feedback` | admin/maintenance | 0 | 1 | 0 | 0 | - | - | post |
-| 74 | `fetch` | agent-occasional | 0 | 0 | 0 | 0 | `fetch` | - | - |
-| 75 | `files` | agent-occasional | 25 | 16 | 0 | 25 | - | - | post |
-| 76 | `find` | agent-occasional | 2 | 0 | 4 | 1 | `find_pages` | - | - |
-| 77 | `find-contradictions` | agent-occasional | 2 | 0 | 0 | 2 | `find_contradictions` | - | - |
-| 78 | `find-trajectory` | agent-occasional | 0 | 0 | 0 | 0 | `find_trajectory` | - | - |
-| 79 | `forget` | agent-core | 6 | 2 | 0 | 6 | - | MCP: correction-adapters.ts:102 | pre |
-| 80 | `founder` | hidden/internal | 0 | 3 | 1 | 0 | - | - | post |
-| 81 | `friction` | agent-occasional | 7 | 0 | 0 | 7 | - | - | pre |
-| 82 | `frontmatter` | admin/maintenance | 14 | 8 | 7 | 14 | - | - | pre |
-| 83 | `get` | agent-core | 38 | 4 | 8 | 36 | `get_page` | Y (argv): write-contract-gen.ts:166-169 | - |
-| 84 | `get_links` | hidden/internal | 0 | 0 | 0 | 0 | - | - | - |
-| 85 | `git` | agent-occasional | 10 | 1 | 8 | 10 | - | Y (argv, not run): write-contract-gen.ts:145 | pre |
-| 86 | `google` | setup/install | 13 | 1 | 1 | 13 | - | - | pre |
-| 87 | `graph` | agent-occasional | 3 | 4 | 1 | 3 | `traverse_graph` | - | - |
-| 88 | `graph-query` | agent-occasional | 19 | 9 | 5 | 19 | - | - | post |
-| 89 | `guests` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 90 | `health` | admin/maintenance | 13 | 2 | 0 | 13 | `get_health` | - | - |
-| 91 | `history` | agent-occasional | 3 | 2 | 0 | 3 | `get_versions` | - | - |
-| 92 | `hook` | hidden/internal | 0 | 0 | 0 | 0 | - | - | pre |
-| 93 | `identity` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 94 | `import` | agent-occasional | 10 | 0 | 1 | 10 | - | Y: p5-agent.ts:80, chronicle-lift.ts:222 | post |
-| 95 | `init` | setup/install | 17 | 12 | 16 | 17 | - | Y: cat40/gbrain-arm.ts:396, p5-brain.ts:160, shim.py:571 | pre |
-| 96 | `integrations` | setup/install | 0 | 12 | 3 | 0 | - | - | pre |
-| 97 | `integrity` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | pre |
-| 98 | `jobs` | admin/maintenance | 72 | 74 | 6 | 67 | - | Y: memory-trust/flag-rate.ts:182, p8-write-cost.ts:132, shim.py:499 | post |
-| 99 | `join-brain` | agent-occasional | 0 | 0 | 0 | 0 | `join_brain` | - | - |
-| 100 | `last-seen` | agent-occasional | 0 | 0 | 0 | 0 | `chronicle_last_seen` | - | - |
-| 101 | `learned` | agent-occasional | 0 | 0 | 0 | 0 | `learned` | - | - |
-| 102 | `leave-brain` | agent-occasional | 0 | 0 | 0 | 0 | `leave_brain` | - | - |
-| 103 | `link` | agent-occasional | 12 | 0 | 7 | 12 | `add_link` | classify only: cat41/classify.ts:54 | - |
-| 104 | `link-add` | hidden/internal | 0 | 0 | 0 | 0 | - | - | - |
-| 105 | `link-rm` | hidden/internal | 0 | 0 | 0 | 0 | - | - | - |
-| 106 | `link-sources` | agent-occasional | 3 | 0 | 0 | 3 | `list_link_sources` | - | - |
-| 107 | `links` | agent-occasional | 1 | 0 | 0 | 1 | `get_links` | - | - |
-| 108 | `lint` | admin/maintenance | 3 | 10 | 1 | 3 | - | - | pre |
-| 109 | `list` | agent-occasional | 5 | 0 | 4 | 4 | `list_pages` | - | - |
-| 110 | `loops` | agent-occasional | 6 | 0 | 1 | 6 | - | - | post |
-| 111 | `lsd` | agent-occasional | 8 | 0 | 0 | 8 | - | - | post |
-| 112 | `maintain` | admin/maintenance | 10 | 0 | 1 | 8 | - | - | post |
-| 113 | `mcp` | setup/install | 56 | 2 | 6 | 54 | - | - | post |
-| 114 | `memory-proposals` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 115 | `memory-settings` | admin/maintenance | 0 | 0 | 0 | 0 | `get_memory_settings` | - | - |
-| 116 | `migrate` | admin/maintenance | 9 | 15 | 2 | 9 | - | - | post |
-| 117 | `models` | admin/maintenance | 8 | 3 | 0 | 7 | - | Y: shim.py:642 | post |
-| 118 | `mounts` | admin/maintenance | 3 | 3 | 1 | 3 | - | - | pre |
-| 119 | `notability-eval` | dev/eval-only | 0 | 0 | 0 | 0 | - | - | post |
-| 120 | `notices` | agent-occasional | 4 | 0 | 0 | 4 | - | - | pre |
-| 121 | `on-this-day` | agent-occasional | 0 | 0 | 0 | 0 | `chronicle_on_this_day` | - | - |
-| 122 | `onboard` | setup/install | 15 | 0 | 6 | 13 | - | - | post |
-| 123 | `ontology` | agent-occasional | 0 | 0 | 0 | 0 | `ontology_get` | - | - |
-| 124 | `ontology-add` | agent-occasional | 0 | 0 | 0 | 0 | `ontology_propose` | - | - |
-| 125 | `ontology-contradictions` | agent-occasional | 0 | 0 | 0 | 0 | `ontology_conflicts` | - | - |
-| 126 | `ontology-dimensions` | agent-occasional | 0 | 0 | 0 | 0 | `ontology_dimensions` | - | - |
-| 127 | `orient` | agent-occasional | 0 | 0 | 0 | 0 | `volunteer_chronicle` | - | - |
-| 128 | `orphans` | admin/maintenance | 1 | 0 | 0 | 1 | `find_orphans` | - | post |
-| 129 | `pages` | agent-occasional | 4 | 2 | 0 | 4 | - | - | post |
-| 130 | `pglite-repair` | admin/maintenance | 3 | 0 | 0 | 3 | - | - | pre |
-| 131 | `post-upgrade` | admin/maintenance | 1 | 14 | 8 | 1 | - | - | pre |
-| 132 | `pricing` | admin/maintenance | 7 | 2 | 0 | 7 | - | - | post |
-| 133 | `projections` | admin/maintenance | 0 | 1 | 0 | 0 | - | - | pre |
-| 134 | `protocol` | hidden/internal | 0 | 0 | 0 | 0 | - | - | pre |
-| 135 | `providers` | setup/install | 2 | 0 | 0 | 0 | - | - | pre |
-| 136 | `prune-skill-revisions` | admin/maintenance | 0 | 0 | 0 | 0 | `prune_skill_revisions` | - | - |
-| 137 | `publish` | admin/maintenance | 19 | 9 | 0 | 19 | - | - | pre |
-| 138 | `put` | agent-core | 17 | 3 | 2 | 17 | `put_page` | Y: predictive/cli-arm.ts (put); write-contract-gen.ts | - |
-| 139 | `put-pages` | agent-occasional | 0 | 0 | 0 | 0 | `put_pages` | - | - |
-| 140 | `put-skill` | agent-occasional | 0 | 0 | 0 | 0 | `put_skill` | - | - |
-| 141 | `quarantine` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 142 | `query` | agent-core | 59 | 7 | 10 | 56 | `query` | MCP: shim.py STARTER_CALLS | - |
-| 143 | `questions` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
-| 144 | `rank-entities` | agent-occasional | 0 | 0 | 0 | 0 | `rank_entities` | - | - |
-| 145 | `rate` | agent-occasional | 0 | 1 | 0 | 0 | `rate_answer` | - | - |
-| 146 | `recall` | agent-core | 21 | 3 | 4 | 20 | - | Y: predictive/cli-arm.ts:193; facts-absorb-gate.ts:171 (via call) | post |
-| 147 | `reconcile-links` | admin/maintenance | 0 | 3 | 0 | 0 | - | - | post |
-| 148 | `reindex` | admin/maintenance | 0 | 12 | 0 | 0 | - | - | post |
-| 149 | `reindex-code` | admin/maintenance | 0 | 5 | 0 | 0 | - | - | post |
-| 150 | `reindex-frontmatter` | admin/maintenance | 0 | 3 | 0 | 0 | - | - | post |
-| 151 | `reindex-search-vector` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 152 | `reinit-pglite` | admin/maintenance | 1 | 0 | 0 | 1 | - | - | pre |
-| 153 | `remember` | agent-core | 5 | 1 | 4 | 4 | `remember` | Y (argv): write-contract-gen.ts:123 | - |
-| 154 | `remote` | setup/install | 0 | 0 | 0 | 0 | - | - | pre |
-| 155 | `repair` | admin/maintenance | 14 | 44 | 4 | 12 | - | - | post |
-| 156 | `repair-jsonb` | admin/maintenance | 0 | 0 | 3 | 0 | - | - | pre |
-| 157 | `report` | admin/maintenance | 0 | 7 | 0 | 0 | - | classify only: cat41/classify.ts:54 | pre |
-| 158 | `repos` | admin/maintenance | 0 | 1 | 0 | 0 | - | - | post |
-| 159 | `resolvers` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 160 | `restore` | admin/maintenance | 10 | 2 | 1 | 9 | `restore_page` | - | - |
-| 161 | `retain-skill-revision` | admin/maintenance | 0 | 0 | 0 | 0 | `retain_skill_revision` | - | - |
-| 162 | `retrieval-upgrade` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 163 | `revert` | admin/maintenance | 1 | 1 | 0 | 1 | `revert_version` | - | - |
-| 164 | `routing-eval` | dev/eval-only | 2 | 0 | 0 | 2 | - | - | pre |
-| 165 | `salience` | agent-occasional | 1 | 0 | 0 | 1 | `get_recent_salience` | - | post |
-| 166 | `schema` | agent-occasional | 96 | 1 | 0 | 93 | - | - | pre |
-| 167 | `search` | agent-core | 63 | 6 | 10 | 60 | `search` | Y (search modes): shim.py:641, cat40/rerank-pool-replay.ts:688 | - |
-| 168 | `search-by-image` | agent-occasional | 0 | 0 | 0 | 0 | `search_by_image` | - | - |
-| 169 | `search-exact` | agent-occasional | 0 | 0 | 0 | 0 | `search_exact` | - | - |
-| 170 | `secrets` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 171 | `self-upgrade` | admin/maintenance | 10 | 0 | 2 | 10 | - | - | pre |
-| 172 | `serve` | agent-core | 28 | 29 | 12 | 28 | - | Y: cat40/gbrain-arm.ts:93, shim.py:684 | post |
-| 173 | `set-skill-policy` | admin/maintenance | 0 | 0 | 0 | 0 | `set_skill_policy` | - | - |
-| 174 | `setup` | setup/install | 10 | 0 | 15 | 11 | - | - | pre |
-| 175 | `since` | agent-occasional | 0 | 0 | 0 | 0 | `chronicle_since` | - | - |
-| 176 | `skill` | agent-occasional | 1 | 0 | 0 | 0 | `get_skill` | - | - |
-| 177 | `skill-asset` | agent-occasional | 0 | 0 | 0 | 0 | `get_skill_asset` | - | - |
-| 178 | `skill-policy` | admin/maintenance | 0 | 0 | 0 | 0 | `get_skill_policy` | - | - |
-| 179 | `skill-resolver` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 180 | `skill-retention` | admin/maintenance | 0 | 0 | 0 | 0 | `get_skill_retention` | - | - |
-| 181 | `skillify` | agent-occasional | 8 | 0 | 0 | 0 | - | - | pre |
-| 182 | `skillopt` | dev/eval-only | 13 | 5 | 0 | 9 | - | - | post |
-| 183 | `skillpack` | setup/install | 22 | 12 | 6 | 12 | - | - | pre |
-| 184 | `skillpack doctor` | setup/install | 0 | 0 | 0 | 0 | - | - | pre |
-| 185 | `skillpack health` | setup/install | 1 | 0 | 0 | 1 | - | - | pre |
-| 186 | `skillpack-check` | dev/eval-only | 4 | 0 | 0 | 4 | - | - | pre |
-| 187 | `skills` | agent-occasional | 5 | 0 | 8 | 3 | `list_skills` | - | - |
-| 188 | `skills index` | agent-occasional | 2 | 0 | 4 | 1 | - | - | pre |
-| 189 | `skills index build` | agent-occasional | 2 | 0 | 4 | 1 | - | - | pre |
-| 190 | `skills index remove` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 191 | `skills index status` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 192 | `skills library` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 193 | `skills pin` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 194 | `skills pin add` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 195 | `skills pin list` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 196 | `skills pin remove` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
-| 197 | `skills resolve` | agent-occasional | 2 | 0 | 4 | 1 | - | - | pre |
-| 198 | `smoke-test` | dev/eval-only | 5 | 0 | 0 | 4 | - | - | pre |
-| 199 | `sources` | admin/maintenance | 40 | 87 | 12 | 40 | - | Y: p5-brain.ts:161, lifecycle-experiment.ts:208, write-contract-gen.ts:152 | post |
-| 200 | `stats` | admin/maintenance | 6 | 12 | 5 | 5 | `get_stats` | Y: cat41/scenarios.ts:186 | - |
-| 201 | `status` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 202 | `storage` | admin/maintenance | 6 | 1 | 0 | 6 | - | - | post |
-| 203 | `storage-find` | agent-occasional | 4 | 0 | 4 | 3 | `storage_find` | - | - |
-| 204 | `storage-get` | agent-occasional | 1 | 0 | 0 | 1 | `storage_get` | - | - |
-| 205 | `storage-list` | agent-occasional | 0 | 0 | 0 | 0 | `storage_list` | - | - |
-| 206 | `storage-register` | admin/maintenance | 1 | 0 | 0 | 1 | `storage_register` | - | - |
-| 207 | `storage-update` | admin/maintenance | 1 | 0 | 0 | 1 | `storage_update` | - | - |
-| 208 | `sweep` | admin/maintenance | 6 | 0 | 6 | 6 | - | Y: p5-brain.ts:194 | post |
-| 209 | `sync` | admin/maintenance | 62 | 44 | 16 | 61 | `sync_brain` | Y: predictive/cli-arm.ts (sync), write-contract-gen.ts:131 | post |
-| 210 | `sync-brain-skills` | agent-occasional | 0 | 0 | 0 | 0 | `sync_brain_skills` | - | - |
-| 211 | `synthesize` | agent-core | 0 | 0 | 0 | 0 | `synthesize` | - | - |
-| 212 | `tag` | agent-occasional | 1 | 0 | 0 | 1 | `add_tag` | classify only: cat41/classify.ts:54 | - |
-| 213 | `tags` | agent-occasional | 1 | 0 | 0 | 1 | `get_tags` | - | - |
-| 214 | `takes` | agent-occasional | 3 | 7 | 1 | 3 | - | - | post |
-| 215 | `takes-calibration` | agent-occasional | 0 | 0 | 0 | 0 | `takes_calibration` | - | - |
-| 216 | `takes-list` | agent-occasional | 0 | 0 | 0 | 0 | `takes_list` | - | - |
-| 217 | `takes-scorecard` | agent-occasional | 0 | 0 | 0 | 0 | `takes_scorecard` | - | - |
-| 218 | `takes-search` | agent-occasional | 0 | 0 | 0 | 0 | `takes_search` | - | - |
-| 219 | `think` | agent-occasional | 3 | 3 | 1 | 3 | `think` | MCP: shim.py FULL_SURFACE_CALLS | post |
-| 220 | `timeline` | agent-occasional | 7 | 3 | 4 | 6 | `get_timeline` | - | - |
-| 221 | `timeline-add` | agent-occasional | 7 | 0 | 3 | 7 | `add_timeline_entry` | classify only: cat41/classify.ts:54 | - |
-| 222 | `transcripts` | agent-occasional | 17 | 1 | 4 | 15 | `get_recent_transcripts` | - | post |
-| 223 | `trust` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
-| 224 | `unlink` | agent-occasional | 1 | 0 | 0 | 1 | `remove_link` | - | - |
-| 225 | `untag` | agent-occasional | 0 | 0 | 0 | 0 | `remove_tag` | - | - |
-| 226 | `upgrade` | admin/maintenance | 9 | 69 | 13 | 9 | - | - | pre |
-| 227 | `volunteer-context` | agent-core | 0 | 0 | 0 | 0 | `volunteer_context` | - | - |
-| 228 | `waiting` | agent-occasional | 13 | 1 | 2 | 13 | - | - | post |
-| 229 | `wakeshift` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
-| 230 | `wanted` | agent-occasional | 1 | 0 | 0 | 1 | `wanted_pages` | - | - |
-| 231 | `watch` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
-| 232 | `whoami` | agent-core | 0 | 0 | 0 | 0 | `whoami` | - | - |
-| 233 | `whois` | agent-occasional | 8 | 0 | 1 | 8 | `whois` | - | - |
-| 234 | `whoknows` | agent-occasional | 4 | 0 | 0 | 4 | `find_experts` | - | post |
-| 235 | `write-conflicts` | admin/maintenance | 0 | 0 | 0 | 0 | `list_write_conflicts` | - | - |
-| 236 | `write-request` | agent-occasional | 22 | 0 | 2 | 22 | `get_write_request` | - | - |
-| 237 | `write-requests` | agent-occasional | 0 | 0 | 0 | 0 | `list_write_requests` | - | - |
+| 14 | `batch` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | pre |
+| 15 | `beliefs` | dev/eval-only | 0 | 0 | 0 | 0 | - | - | post |
+| 16 | `bench` | dev/eval-only | 0 | 0 | 0 | 0 | - | - | pre |
+| 17 | `book-mirror` | agent-occasional | 7 | 4 | 0 | 7 | - | - | post |
+| 18 | `bootstrap` | setup/install | 32 | 6 | 52 | 29 | - | - | pre |
+| 19 | `brain-skillpack` | agent-occasional | 0 | 0 | 0 | 0 | `list_brain_skillpack` | - | - |
+| 20 | `brainstorm` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
+| 21 | `bundled-skill` | setup/install | 0 | 0 | 0 | 0 | - | - | pre |
+| 22 | `cache` | admin/maintenance | 0 | 1 | 0 | 0 | - | - | pre |
+| 23 | `calibration` | agent-occasional | 1 | 0 | 0 | 1 | - | - | post |
+| 24 | `call` | agent-core | 8 | 6 | 5 | 6 | - | Y: lifecycle/drivers.ts:93, p4-stream/run.ts:209, facts-absorb-gate.ts:171 | pre |
+| 25 | `cancel-write-request` | agent-occasional | 0 | 0 | 0 | 0 | `cancel_write_request` | - | - |
+| 26 | `capture` | agent-occasional | 22 | 0 | 1 | 21 | `capture` | classify only: cat41/classify.ts:54 | pre |
+| 27 | `check-backlinks` | admin/maintenance | 11 | 10 | 1 | 11 | - | - | pre |
+| 28 | `check-resolvable` | admin/maintenance | 11 | 2 | 0 | 5 | - | - | pre |
+| 29 | `check-update` | admin/maintenance | 0 | 2 | 1 | 0 | - | - | pre |
+| 30 | `chronicle-backfill` | admin/maintenance | 0 | 2 | 0 | 0 | `chronicle_backfill` | - | - |
+| 31 | `claims` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
+| 32 | `claw-test` | dev/eval-only | 0 | 0 | 0 | 0 | - | - | pre |
+| 33 | `code-callees` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
+| 34 | `code-callers` | agent-occasional | 0 | 4 | 0 | 0 | - | - | post |
+| 35 | `code-def` | agent-occasional | 0 | 2 | 0 | 0 | - | - | post |
+| 36 | `code-refs` | agent-occasional | 0 | 3 | 0 | 0 | - | - | post |
+| 37 | `compile-context` | hidden/internal | 0 | 1 | 1 | 0 | - | - | pre |
+| 38 | `config` | admin/maintenance | 50 | 91 | 16 | 48 | - | Y: p5-brain.ts:164, p4-stream/run.ts:207, shim.py:625 | post |
+| 39 | `connect` | setup/install | 9 | 2 | 0 | 9 | - | - | pre |
+| 40 | `connectors` | admin/maintenance | 14 | 0 | 3 | 14 | - | - | post |
+| 41 | `context-pack` | agent-core | 0 | 0 | 2 | 0 | `context_pack` | - | - |
+| 42 | `conversation-parser` | hidden/internal | 5 | 0 | 0 | 5 | - | - | post |
+| 43 | `core` | agent-occasional | 2 | 0 | 0 | 0 | - | - | post |
+| 44 | `correct` | agent-occasional | 2 | 0 | 0 | 2 | - | - | post |
+| 45 | `creds` | setup/install | 0 | 0 | 0 | 0 | - | - | pre |
+| 46 | `day` | agent-occasional | 2 | 2 | 0 | 2 | `chronicle_day` | - | - |
+| 47 | `db-repair` | admin/maintenance | 14 | 0 | 5 | 13 | - | - | pre |
+| 48 | `decide` | dev/eval-only | 1 | 16 | 4 | 0 | - | - | pre |
+| 49 | `dedupe` | admin/maintenance | 0 | 0 | 0 | 0 | - | scored from a saved `dedupe --preview --json` file, not run: person-dedupe.ts:343 (gbrain-evals) | post |
+| 50 | `delete` | admin/maintenance | 5 | 1 | 1 | 5 | `delete_page` | - | - |
+| 51 | `delete-skill` | agent-occasional | 0 | 0 | 0 | 0 | `delete_skill` | - | - |
+| 52 | `delta` | agent-core | 0 | 0 | 2 | 0 | `delta` | - | - |
+| 53 | `diag` | admin/maintenance | 1 | 0 | 0 | 1 | - | - | post |
+| 54 | `doctor` | admin/maintenance | 74 | 130 | 34 | 72 | - | Y: shim.py:582, shim.py:905 (quiesce gate) | pre |
+| 55 | `dream` | admin/maintenance | 18 | 30 | 1 | 18 | - | Y: chronicle-lift.ts:232 (dream --phase chronicle) | pre |
+| 56 | `edge-proposals` | admin/maintenance | 0 | 3 | 0 | 0 | - | - | post |
+| 57 | `edges-backfill` | admin/maintenance | 1 | 1 | 0 | 1 | - | - | post |
+| 58 | `embed` | admin/maintenance | 12 | 20 | 7 | 12 | - | Y: lifecycle-experiment.ts:251 (embed --stale) | post |
+| 59 | `embeddings` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | pre |
+| 60 | `engine` | setup/install | 16 | 0 | 2 | 16 | - | - | pre |
+| 61 | `enrich` | agent-occasional | 1 | 1 | 0 | 1 | - | - | post |
+| 62 | `entity` | agent-core | 7 | 1 | 4 | 6 | `entity` | - | - |
+| 63 | `entity-identity-link` | admin/maintenance | 0 | 0 | 0 | 0 | `entity_identity_link` | - | - |
+| 64 | `entity-identity-list` | admin/maintenance | 0 | 0 | 0 | 0 | `entity_identity_list` | - | - |
+| 65 | `entity-identity-unlink` | admin/maintenance | 0 | 0 | 0 | 0 | `entity_identity_unlink` | - | - |
+| 66 | `errors` | agent-occasional | 3 | 0 | 2 | 2 | - | - | pre |
+| 67 | `eval` | dev/eval-only | 31 | 14 | 4 | 16 | - | Y: scripts/run-shootout-phase1.sh:188 | post |
+| 68 | `export` | admin/maintenance | 0 | 1 | 0 | 0 | - | Y: predictive/cli-arm.ts:183 | post |
+| 69 | `extract` | admin/maintenance | 17 | 38 | 10 | 17 | - | Y: lifecycle-experiment.ts:158, p5-agent.ts:115 | post |
+| 70 | `extract-conversation-facts` | agent-occasional | 6 | 3 | 0 | 6 | - | Y: workload-suites/bench.ts:258 | post |
+| 71 | `extract-entities` | agent-occasional | 0 | 0 | 0 | 0 | `extract_entities` | - | - |
+| 72 | `extraction-pending` | admin/maintenance | 0 | 0 | 0 | 0 | `extraction_pending` | - | - |
+| 73 | `extraction-review` | admin/maintenance | 0 | 0 | 0 | 0 | `extraction_review` | - | - |
+| 74 | `facts` | agent-occasional | 1 | 4 | 0 | 1 | - | - | pre |
+| 75 | `features` | admin/maintenance | 4 | 0 | 0 | 3 | - | - | post |
+| 76 | `feedback` | admin/maintenance | 0 | 1 | 0 | 0 | - | - | post |
+| 77 | `fetch` | agent-occasional | 0 | 0 | 0 | 0 | `fetch` | - | - |
+| 78 | `files` | agent-occasional | 25 | 16 | 0 | 25 | - | - | post |
+| 79 | `find` | agent-occasional | 2 | 0 | 4 | 1 | `find_pages` | - | - |
+| 80 | `find-contradictions` | agent-occasional | 2 | 0 | 0 | 2 | `find_contradictions` | - | - |
+| 81 | `find-trajectory` | agent-occasional | 0 | 0 | 0 | 0 | `find_trajectory` | - | - |
+| 82 | `forget` | agent-core | 6 | 2 | 0 | 6 | - | MCP: correction-adapters.ts:102 | pre |
+| 83 | `founder` | hidden/internal | 0 | 3 | 1 | 0 | - | - | post |
+| 84 | `friction` | agent-occasional | 7 | 0 | 0 | 7 | - | - | pre |
+| 85 | `frontmatter` | admin/maintenance | 14 | 8 | 7 | 14 | - | - | pre |
+| 86 | `get` | agent-core | 38 | 4 | 8 | 36 | `get_page` | Y (argv): write-contract-gen.ts:166-169 | - |
+| 87 | `get_links` | hidden/internal | 0 | 0 | 0 | 0 | - | - | - |
+| 88 | `git` | agent-occasional | 10 | 1 | 8 | 10 | - | Y (argv, not run): write-contract-gen.ts:145 | pre |
+| 89 | `google` | setup/install | 13 | 1 | 1 | 13 | - | - | pre |
+| 90 | `graph` | agent-occasional | 3 | 4 | 1 | 3 | `traverse_graph` | - | - |
+| 91 | `graph-query` | agent-occasional | 19 | 9 | 5 | 19 | - | - | post |
+| 92 | `guests` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 93 | `health` | admin/maintenance | 13 | 2 | 0 | 13 | `get_health` | - | - |
+| 94 | `history` | agent-occasional | 3 | 2 | 0 | 3 | `get_versions` | - | - |
+| 95 | `hook` | hidden/internal | 0 | 0 | 0 | 0 | - | - | pre |
+| 96 | `household` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 97 | `identity` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 98 | `import` | agent-occasional | 10 | 0 | 1 | 10 | - | Y: p5-agent.ts:80, chronicle-lift.ts:222 | post |
+| 99 | `init` | setup/install | 17 | 12 | 16 | 17 | - | Y: cat40/gbrain-arm.ts:396, p5-brain.ts:160, shim.py:571 | pre |
+| 100 | `integrations` | setup/install | 0 | 12 | 3 | 0 | - | - | pre |
+| 101 | `integrity` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | pre |
+| 102 | `jobs` | admin/maintenance | 72 | 74 | 6 | 67 | - | Y: memory-trust/flag-rate.ts:182, p8-write-cost.ts:132, shim.py:499 | post |
+| 103 | `join-brain` | agent-occasional | 0 | 0 | 0 | 0 | `join_brain` | - | - |
+| 104 | `last-seen` | agent-occasional | 0 | 0 | 0 | 0 | `chronicle_last_seen` | - | - |
+| 105 | `learned` | agent-occasional | 0 | 0 | 0 | 0 | `learned` | - | - |
+| 106 | `learned-keep` | agent-occasional | 1 | 0 | 0 | 1 | `learned_keep` | - | - |
+| 107 | `learned-undo` | agent-occasional | 1 | 0 | 0 | 1 | `learned_undo` | - | - |
+| 108 | `leave-brain` | agent-occasional | 0 | 0 | 0 | 0 | `leave_brain` | - | - |
+| 109 | `ledger` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 110 | `link` | agent-occasional | 12 | 0 | 7 | 12 | `add_link` | classify only: cat41/classify.ts:54 | - |
+| 111 | `link-add` | hidden/internal | 0 | 0 | 0 | 0 | - | - | - |
+| 112 | `link-rm` | hidden/internal | 0 | 0 | 0 | 0 | - | - | - |
+| 113 | `link-sources` | agent-occasional | 3 | 0 | 0 | 3 | `list_link_sources` | - | - |
+| 114 | `links` | agent-occasional | 1 | 0 | 0 | 1 | `get_links` | - | - |
+| 115 | `lint` | admin/maintenance | 3 | 10 | 1 | 3 | - | - | pre |
+| 116 | `list` | agent-occasional | 5 | 0 | 4 | 4 | `list_pages` | - | - |
+| 117 | `loops` | agent-occasional | 6 | 0 | 1 | 6 | - | - | post |
+| 118 | `lsd` | agent-occasional | 8 | 0 | 0 | 8 | - | - | post |
+| 119 | `maintain` | admin/maintenance | 10 | 0 | 1 | 8 | - | - | post |
+| 120 | `mcp` | setup/install | 56 | 2 | 6 | 54 | - | - | post |
+| 121 | `memory-proposals` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 122 | `memory-settings` | admin/maintenance | 0 | 0 | 0 | 0 | `get_memory_settings` | - | - |
+| 123 | `migrate` | admin/maintenance | 9 | 15 | 2 | 9 | - | - | post |
+| 124 | `models` | admin/maintenance | 8 | 3 | 0 | 7 | - | Y: shim.py:642 | post |
+| 125 | `mounts` | admin/maintenance | 3 | 3 | 1 | 3 | - | - | pre |
+| 126 | `notability-eval` | dev/eval-only | 0 | 0 | 0 | 0 | - | - | post |
+| 127 | `notices` | agent-occasional | 4 | 0 | 0 | 4 | - | - | pre |
+| 128 | `on-this-day` | agent-occasional | 0 | 0 | 0 | 0 | `chronicle_on_this_day` | - | - |
+| 129 | `onboard` | setup/install | 15 | 0 | 6 | 13 | - | - | post |
+| 130 | `onboarding` | setup/install | 0 | 0 | 0 | 0 | - | - | post |
+| 131 | `ontology` | agent-occasional | 0 | 0 | 0 | 0 | `ontology_get` | - | - |
+| 132 | `ontology-add` | agent-occasional | 0 | 0 | 0 | 0 | `ontology_propose` | - | - |
+| 133 | `ontology-contradictions` | agent-occasional | 0 | 0 | 0 | 0 | `ontology_conflicts` | - | - |
+| 134 | `ontology-dimensions` | agent-occasional | 0 | 0 | 0 | 0 | `ontology_dimensions` | - | - |
+| 135 | `orient` | agent-occasional | 0 | 0 | 0 | 0 | `volunteer_chronicle` | - | - |
+| 136 | `orphans` | admin/maintenance | 1 | 0 | 0 | 1 | `find_orphans` | - | post |
+| 137 | `pages` | agent-occasional | 4 | 2 | 0 | 4 | - | - | post |
+| 138 | `people` | agent-occasional | 2 | 0 | 0 | 2 | - | - | post |
+| 139 | `pglite-repair` | admin/maintenance | 3 | 0 | 0 | 3 | - | - | pre |
+| 140 | `policy` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 141 | `post-upgrade` | admin/maintenance | 1 | 14 | 8 | 1 | - | - | pre |
+| 142 | `pricing` | admin/maintenance | 7 | 2 | 0 | 7 | - | - | post |
+| 143 | `profile` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 144 | `projections` | admin/maintenance | 0 | 1 | 0 | 0 | - | - | pre |
+| 145 | `propose` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 146 | `protocol` | hidden/internal | 0 | 0 | 0 | 0 | - | - | pre |
+| 147 | `providers` | setup/install | 2 | 0 | 0 | 0 | - | - | pre |
+| 148 | `prune-skill-revisions` | admin/maintenance | 0 | 0 | 0 | 0 | `prune_skill_revisions` | - | - |
+| 149 | `publish` | admin/maintenance | 19 | 9 | 0 | 19 | - | - | pre |
+| 150 | `put` | agent-core | 17 | 3 | 2 | 17 | `put_page` | Y: predictive/cli-arm.ts (put); write-contract-gen.ts | - |
+| 151 | `put-pages` | agent-occasional | 0 | 0 | 0 | 0 | `put_pages` | - | - |
+| 152 | `put-skill` | agent-occasional | 0 | 0 | 0 | 0 | `put_skill` | - | - |
+| 153 | `quarantine` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 154 | `query` | agent-core | 59 | 7 | 10 | 56 | `query` | MCP: shim.py STARTER_CALLS | - |
+| 155 | `questions` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
+| 156 | `rank-entities` | agent-occasional | 0 | 0 | 0 | 0 | `rank_entities` | - | - |
+| 157 | `rate` | agent-occasional | 0 | 1 | 0 | 0 | `rate_answer` | - | - |
+| 158 | `recall` | agent-core | 21 | 3 | 4 | 20 | - | Y: predictive/cli-arm.ts:193; facts-absorb-gate.ts:171 (via call) | post |
+| 159 | `reconcile-links` | admin/maintenance | 0 | 3 | 0 | 0 | - | - | post |
+| 160 | `reindex` | admin/maintenance | 0 | 12 | 0 | 0 | - | - | post |
+| 161 | `reindex-code` | admin/maintenance | 0 | 5 | 0 | 0 | - | - | post |
+| 162 | `reindex-frontmatter` | admin/maintenance | 0 | 3 | 0 | 0 | - | - | post |
+| 163 | `reindex-search-vector` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 164 | `reinit-pglite` | admin/maintenance | 1 | 0 | 0 | 1 | - | - | pre |
+| 165 | `remember` | agent-core | 5 | 1 | 4 | 4 | `remember` | Y (argv): write-contract-gen.ts:123 | - |
+| 166 | `remote` | setup/install | 0 | 0 | 0 | 0 | - | - | pre |
+| 167 | `repair` | admin/maintenance | 14 | 44 | 4 | 12 | - | - | post |
+| 168 | `repair-jsonb` | admin/maintenance | 0 | 0 | 3 | 0 | - | - | pre |
+| 169 | `report` | admin/maintenance | 0 | 7 | 0 | 0 | - | classify only: cat41/classify.ts:54 | pre |
+| 170 | `repos` | admin/maintenance | 0 | 1 | 0 | 0 | - | - | post |
+| 171 | `resolvers` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 172 | `restore` | admin/maintenance | 10 | 2 | 1 | 9 | `restore_page` | - | - |
+| 173 | `retain-skill-revision` | admin/maintenance | 0 | 0 | 0 | 0 | `retain_skill_revision` | - | - |
+| 174 | `retrieval-upgrade` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 175 | `revert` | admin/maintenance | 1 | 1 | 0 | 1 | `revert_version` | - | - |
+| 176 | `routing-eval` | dev/eval-only | 2 | 0 | 0 | 2 | - | - | pre |
+| 177 | `rules` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 178 | `salience` | agent-occasional | 1 | 0 | 0 | 1 | `get_recent_salience` | - | post |
+| 179 | `schema` | agent-occasional | 96 | 1 | 0 | 93 | - | - | pre |
+| 180 | `search` | agent-core | 63 | 6 | 10 | 60 | `search` | Y (search modes): shim.py:641, cat40/rerank-pool-replay.ts:688 | - |
+| 181 | `search-by-image` | agent-occasional | 0 | 0 | 0 | 0 | `search_by_image` | - | - |
+| 182 | `search-exact` | agent-occasional | 0 | 0 | 0 | 0 | `search_exact` | - | - |
+| 183 | `secrets` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 184 | `self-upgrade` | admin/maintenance | 10 | 0 | 2 | 10 | - | - | pre |
+| 185 | `serve` | agent-core | 28 | 29 | 12 | 28 | - | Y: cat40/gbrain-arm.ts:93, shim.py:684 | post |
+| 186 | `set-skill-policy` | admin/maintenance | 0 | 0 | 0 | 0 | `set_skill_policy` | - | - |
+| 187 | `setup` | setup/install | 10 | 0 | 15 | 11 | - | - | pre |
+| 188 | `since` | agent-occasional | 0 | 0 | 0 | 0 | `chronicle_since` | - | - |
+| 189 | `skill` | agent-occasional | 1 | 0 | 0 | 0 | `get_skill` | - | - |
+| 190 | `skill-asset` | agent-occasional | 0 | 0 | 0 | 0 | `get_skill_asset` | - | - |
+| 191 | `skill-policy` | admin/maintenance | 0 | 0 | 0 | 0 | `get_skill_policy` | - | - |
+| 192 | `skill-resolver` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 193 | `skill-retention` | admin/maintenance | 0 | 0 | 0 | 0 | `get_skill_retention` | - | - |
+| 194 | `skillify` | agent-occasional | 8 | 0 | 0 | 0 | - | - | pre |
+| 195 | `skillopt` | dev/eval-only | 13 | 5 | 0 | 9 | - | - | post |
+| 196 | `skillpack` | setup/install | 22 | 12 | 6 | 12 | - | - | pre |
+| 197 | `skillpack doctor` | setup/install | 0 | 0 | 0 | 0 | - | - | pre |
+| 198 | `skillpack health` | setup/install | 1 | 0 | 0 | 1 | - | - | pre |
+| 199 | `skillpack-check` | dev/eval-only | 4 | 0 | 0 | 4 | - | - | pre |
+| 200 | `skills` | agent-occasional | 5 | 0 | 8 | 3 | `list_skills` | - | - |
+| 201 | `skills index` | agent-occasional | 2 | 0 | 4 | 1 | - | - | pre |
+| 202 | `skills index build` | agent-occasional | 2 | 0 | 4 | 1 | - | - | pre |
+| 203 | `skills index remove` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 204 | `skills index status` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 205 | `skills library` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 206 | `skills pin` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 207 | `skills pin add` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 208 | `skills pin list` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 209 | `skills pin remove` | agent-occasional | 0 | 0 | 0 | 0 | - | - | pre |
+| 210 | `skills resolve` | agent-occasional | 2 | 0 | 4 | 1 | - | - | pre |
+| 211 | `smoke-test` | dev/eval-only | 5 | 0 | 0 | 4 | - | - | pre |
+| 212 | `sources` | admin/maintenance | 40 | 87 | 12 | 40 | - | Y: p5-brain.ts:161, lifecycle-experiment.ts:208, write-contract-gen.ts:152 | post |
+| 213 | `stats` | admin/maintenance | 6 | 12 | 5 | 5 | `get_stats` | Y: cat41/scenarios.ts:186 | - |
+| 214 | `status` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 215 | `storage` | admin/maintenance | 6 | 1 | 0 | 6 | - | - | post |
+| 216 | `storage-find` | agent-occasional | 4 | 0 | 4 | 3 | `storage_find` | - | - |
+| 217 | `storage-get` | agent-occasional | 1 | 0 | 0 | 1 | `storage_get` | - | - |
+| 218 | `storage-list` | agent-occasional | 0 | 0 | 0 | 0 | `storage_list` | - | - |
+| 219 | `storage-register` | admin/maintenance | 1 | 0 | 0 | 1 | `storage_register` | - | - |
+| 220 | `storage-update` | admin/maintenance | 1 | 0 | 0 | 1 | `storage_update` | - | - |
+| 221 | `sweep` | admin/maintenance | 6 | 0 | 6 | 6 | - | Y: p5-brain.ts:194 | post |
+| 222 | `sync` | admin/maintenance | 62 | 44 | 16 | 61 | `sync_brain` | Y: predictive/cli-arm.ts (sync), write-contract-gen.ts:131 | post |
+| 223 | `sync-brain-skills` | agent-occasional | 0 | 0 | 0 | 0 | `sync_brain_skills` | - | - |
+| 224 | `synthesize` | agent-core | 0 | 0 | 0 | 0 | `synthesize` | - | - |
+| 225 | `tag` | agent-occasional | 1 | 0 | 0 | 1 | `add_tag` | classify only: cat41/classify.ts:54 | - |
+| 226 | `tags` | agent-occasional | 1 | 0 | 0 | 1 | `get_tags` | - | - |
+| 227 | `takes` | agent-occasional | 3 | 7 | 1 | 3 | - | - | post |
+| 228 | `takes-calibration` | agent-occasional | 0 | 0 | 0 | 0 | `takes_calibration` | - | - |
+| 229 | `takes-list` | agent-occasional | 0 | 0 | 0 | 0 | `takes_list` | - | - |
+| 230 | `takes-scorecard` | agent-occasional | 0 | 0 | 0 | 0 | `takes_scorecard` | - | - |
+| 231 | `takes-search` | agent-occasional | 0 | 0 | 0 | 0 | `takes_search` | - | - |
+| 232 | `telemetry` | admin/maintenance | 0 | 0 | 5 | 0 | - | - | pre |
+| 233 | `think` | agent-occasional | 3 | 3 | 1 | 3 | `think` | MCP: shim.py FULL_SURFACE_CALLS | post |
+| 234 | `timeline` | agent-occasional | 7 | 3 | 4 | 6 | `get_timeline` | - | - |
+| 235 | `timeline-add` | agent-occasional | 7 | 0 | 3 | 7 | `add_timeline_entry` | classify only: cat41/classify.ts:54 | - |
+| 236 | `transcripts` | agent-occasional | 17 | 1 | 4 | 15 | `get_recent_transcripts` | - | post |
+| 237 | `trust` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 238 | `unlink` | agent-occasional | 1 | 0 | 0 | 1 | `remove_link` | - | - |
+| 239 | `untag` | agent-occasional | 0 | 0 | 0 | 0 | `remove_tag` | - | - |
+| 240 | `upgrade` | admin/maintenance | 9 | 69 | 13 | 9 | - | - | pre |
+| 241 | `value` | admin/maintenance | 0 | 0 | 0 | 0 | - | - | post |
+| 242 | `volunteer-context` | agent-core | 0 | 0 | 0 | 0 | `volunteer_context` | - | - |
+| 243 | `waiting` | agent-occasional | 13 | 1 | 2 | 13 | - | - | post |
+| 244 | `wakeshift` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
+| 245 | `wanted` | agent-occasional | 1 | 0 | 0 | 1 | `wanted_pages` | - | - |
+| 246 | `watch` | agent-occasional | 0 | 0 | 0 | 0 | - | - | post |
+| 247 | `whoami` | agent-core | 0 | 0 | 0 | 0 | `whoami` | - | - |
+| 248 | `whois` | agent-occasional | 8 | 0 | 1 | 8 | `whois` | - | - |
+| 249 | `whoknows` | agent-occasional | 4 | 0 | 0 | 4 | `find_experts` | - | post |
+| 250 | `write-conflicts` | admin/maintenance | 0 | 0 | 0 | 0 | `list_write_conflicts` | - | - |
+| 251 | `write-request` | agent-occasional | 22 | 0 | 2 | 22 | `get_write_request` | - | - |
+| 252 | `write-requests` | agent-occasional | 0 | 0 | 0 | 0 | `list_write_requests` | - | - |
 
 The 17 rows for names added in the public surface at `116d737413` (`apple-contacts`, `dedupe`, `identity`, `learned`, `secrets`, `skillpack doctor`, `skillpack health`, and the `skills index`, `skills library`, `skills pin` and `skills resolve` names) were counted at that commit with `rg -o 'gbrain <name>\b'` over the same surfaces. The skills/ surface for those counts was the `SKILL.md` files, `RESOLVER.md`, `_AGENT_README.md` and `conventions/*.md`. The older rows keep their counts from `8bbfd0b5e8`, so the two sets may differ slightly in method. None of the five new single-word commands is named in `skills/`, in the agent guides or in `src/mcp/instructions.ts`, so their classes follow what each command does and their agent use is unverified. The `skills index`, `library`, `pin` and `resolve` rows are classed like `skill-resolver`, the record that runs them.
+
+The 15 rows for names added in the public surface at `d97ddd139c` (`batch`, `claims`, `correct`, `household`, `ledger`, `learned-keep`, `learned-undo`, `onboarding`, `people`, `policy`, `profile`, `propose`, `rules`, `telemetry` and `value`) were counted at that commit with `rg -o 'gbrain <name>\b'` over the same surfaces. The older rows keep the counts they had. Eval use for the 15 new rows is `-` because the evals repo was not searched for them. Agent use of these names is unverified, except where `skills/` names them. `gbrain correct` is in `skills/correction-pipeline/SKILL.md:148,155`. `gbrain people candidates` and `gbrain people promote` are in `skills/enrich/SKILL.md:99`. `gbrain learned-keep` and `gbrain learned-undo` are in `skills/briefing/SKILL.md:162`. The `learned-keep` and `learned-undo` rows are op-backed names with no CLI-only record, so their phase is `-`. The `claims`, `correct` and `household` names also have ops that carry no CLI name, so those ops do not appear in the MCP op column.
 

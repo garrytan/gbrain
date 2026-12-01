@@ -272,9 +272,12 @@ describe('engine parity: the retention purge bookkeeping', () => {
     const preview = await engine.purgeDeletedPages(0, { dryRun: true });
     const purged = await engine.purgeDeletedPages(0);
     const after = await engine.purgeDeletedPages(0, { dryRun: true });
-    expect(preview.slugs).toEqual(purged.slugs);
-    expect([...purged.slugs].sort()).toEqual(['h/closed', 'h/plain']);
-    return { preview: preview.slugs, purged: purged.slugs, count: purged.count, after: after.slugs };
+    // The purge's DELETE ... RETURNING has no row order (Postgres may return h/plain first), so both lists are compared sorted.
+    const previewSlugs = [...preview.slugs].sort();
+    const purgedSlugs = [...purged.slugs].sort();
+    expect(previewSlugs).toEqual(purgedSlugs);
+    expect(purgedSlugs).toEqual(['h/closed', 'h/plain']);
+    return { preview: previewSlugs, purged: purgedSlugs, count: purged.count, after: after.slugs };
   });
 
   parityTest('a retention purge of an unmanaged brain removes the expired tombstones and keeps the parked origin and the downgrade', {

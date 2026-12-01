@@ -278,6 +278,7 @@
           "countPagesByTypeAndOwner: (sourceIds?: string[]) => Promise<PageTypeOwnerRow[]>",
           "countPagesByTypeForSource: (sourceId: string, limit: number) => Promise<PageTypeCount[]>",
           "countPagesDueForMentions: (q: MentionDueQuery) => Promise<number>",
+          "countPagesDueForMentionsAt: (q: MentionDueQuery) => Promise<MentionDueCountAt>",
           "countPagesHiddenByPrefix: (pattern: string, sourceIds: string[] | null) => Promise<number>",
           "countPagesWithMentionLinks: () => Promise<number>",
           "countParkedEffects: (sourceIds: string[] | null) => Promise<number>",
@@ -629,6 +630,7 @@
           "hasMcpLogRowsPastWindow: (days: number, keepOperations: readonly string[]) => Promise<boolean>",
           "hasNewQuestionFacts: (sourceId: string, factId: number, entitySlug: string | null) => Promise<boolean>",
           "hasNewQuestionPages: (sourceId: string, generation: number, prefix: string | null) => Promise<boolean>",
+          "hasNonOwnerAccessHolder: (ownerMemberId: string) => Promise<boolean>",
           "hasNotifierCoverage: () => Promise<boolean>",
           "hasOAuthBoundSourceColumn: () => Promise<boolean>",
           "hasOverdueWatchdogSuspect: (queue: string, names: readonly string[], waitMs: number) => Promise<boolean>",
@@ -977,6 +979,7 @@
           "listFenceRowTrust: (keys: readonly FenceRowKey[]) => Promise<FenceRowTrust[]>",
           "listFenceVersionBodies: (sourceId: string, slug: string, before: number | null, limit: number) => Promise<FenceVersionBodyRow[]>",
           "listFencedFactsOfMissingPages: (sourceId: string) => Promise<Array<{ id: number; slug: string; }>>",
+          "listFileClaimCandidates: (read: FileClaimCandidatesRead) => Promise<FileClaimCandidateRow[]>",
           "listFileRowsForVerify: () => Promise<FileRecord[]>",
           "listFileTombstones: (sourceId: string, q: FileTombstoneQuery) => Promise<FileTombstone[]>",
           "listFiles: (opts: ListFilesOptions) => Promise<FileRow[]>",
@@ -1038,6 +1041,7 @@
           "listKeysReadingSource: (sourceId: string) => Promise<MemberKeyReadingRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownEdgeProposals: (fromPageId: number, linkType: string, evidenceHashes: string[]) => Promise<KnownEdgeProposalRow[]>",
+          "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
           "listLabelFactCandidates: (sourceIds: string[], slug: string | null, args: LabelFactArgs) => Promise<LabelFactCandidateRow[]>",
           "listLabelledOnlyMemberIds: () => Promise<string[]>",
           "listLabelledPages: (sourceIds: string[], after: number, ids: number[] | null, timeoutMs: number) => Promise<LabelledPageRow[]>",
@@ -1274,7 +1278,7 @@
           "listRecordedTombstones: (hours: string, released: readonly number[]) => Promise<RecordedTombstoneRow[]>",
           "listRedactedFactCandidates: (sourceIds: readonly string[], ids: readonly number[] | null) => Promise<RedactedFactRow[]>",
           "listRederiveHeldConceptIds: () => Promise<number[]>",
-          "listReferrerTargetSources: (slug: string, sources: readonly string[]) => Promise<string[]>",
+          "listReferrerTargetSources: (slug: string, sources: readonly string[], opts?: { excludePrivate?: boolean; }) => Promise<string[]>",
           "listRefusalBreakerRows: (sourceId: string, windowHours: number, threshold: number, limit: number) => Promise<RefusalBreakerRow[]>",
           "listRejectedDeclarationPages: (sourceId: string, types: readonly string[], pattern: string) => Promise<PageNameTextRow[]>",
           "listRejectedTakeProposalClaims: (sourceId: string, pageSlug: string) => Promise<string[]>",
@@ -1726,6 +1730,7 @@
           "readConfigForUpdate: (key: string) => Promise<string | null>",
           "readConsolidationTakesMaxRowNum: (pageId: number) => Promise<number>",
           "readContentReceiptBinding: (sourceId: string) => Promise<ContentReceiptBinding | null>",
+          "readContentSetupSource: (sourceId: string) => Promise<ContentSetupSource | null>",
           "readConversationSlotValueHash: (sourceId: string, entitySlug: string, dimension: string, validFrom: Date | string) => Promise<{ value_hash: string; } | null>",
           "readCounterDrift: (clampedKey: string) => Promise<CounterDriftRow[]>",
           "readCounterRows: (keys: readonly string[]) => Promise<CounterRow[]>",
@@ -1805,6 +1810,7 @@
           "readFactWithdrawalClaim: (spec: FactWithdrawalClaimSpec) => Promise<FactWithdrawalClaim | null>",
           "readFactWithdrawnBacking: (spec: FactWithdrawnSpec) => Promise<{ visible: boolean; hidden: boolean; }>",
           "readFactWithdrawnRow: (spec: FactWithdrawnSpec) => Promise<FactWithdrawnRow | null>",
+          "readFactWrittenDates: (ids: readonly number[]) => Promise<FactWrittenDateRow[]>",
           "readFactsEmbeddingColumn: () => Promise<{ type: string; dims: number; } | null>",
           "readFactsFtsIndexState: (name: string) => Promise<{ valid: boolean; def: string; } | null>",
           "readFalseStampedChunkCounts: (column: string, signature: string, model: string) => Promise<{ pages: number; chunks: number; chars: number; }>",
@@ -1826,6 +1832,7 @@
           "readFolderAccess: (readers: readonly string[]) => Promise<FolderAccessRows>",
           "readForecastPredictions: (q: PredictionQuery) => Promise<PredictionRow[]>",
           "readForgetTarget: (spec: ForgetTargetSpec) => Promise<ForgetTargetRow | null>",
+          "readFreshContentDatabase: () => Promise<boolean>",
           "readGenerationActivationState: (activationId: string, slug: string, sourceId: string) => Promise<GenerationActivationState | null>",
           "readGenerationFenceBlocks: (generationIds: readonly number[]) => Promise<GenerationFenceBlockRow[]>",
           "readGenerationItemsByIds: (generationIds: readonly number[]) => Promise<GenerationRepairItemRow[]>",
@@ -2007,6 +2014,7 @@
           "readOpenPassWork: (spec: OpenPassWorkSpec) => Promise<string | null>",
           "readOriginIndexState: () => Promise<OriginIndexState>",
           "readOrphanedManagedSyncFailureRows: <F = Record<string, unknown>>(sourceIds: readonly string[] | null) => Promise<Array<{ failure: F; }>>",
+          "readOwnMemberFactIds: (sourceId: string, ids: readonly number[]) => Promise<OwnMemberFactIdRow[]>",
           "readOwnedLinks: (linkSource: string, originPageId: number | string) => Promise<OwnedLink[]>",
           "readOwnerHostBinding: (worktreeId: string) => Promise<string | null>",
           "readOwnerOnlySourceConfig: (sourceId: string) => Promise<{ config: unknown; } | null>",
@@ -2192,6 +2200,7 @@
           "readSourceLastCommit: (sourceId: string) => Promise<string | null>",
           "readSourceLocalPath: (sourceId: string) => Promise<string | null>",
           "readSourceLocalPathForVerify: (sourceId: string) => Promise<string | null>",
+          "readSourceMaxPageId: (sourceId: string) => Promise<number>",
           "readSourceMembership: (sourceId: string, opts?: { lock?: boolean | \"update\"; }) => Promise<SourceMembership | null>",
           "readSourceMovementRows: (binding: SourceMovementBinding) => Promise<SourceMovementRows>",
           "readSourcePurgeEpoch: (sourceId: string) => Promise<string | number | null>",
@@ -2475,7 +2484,7 @@
           "setBodyStagingState: (id: string, state: BodyStagingState, opts?: { commitRequestId?: string | null; }) => Promise<void>",
           "setChunkerVersion: (slug: string, version: number, opts?: { sourceId?: string; }) => Promise<void>",
           "setConfig: (key: string, value: string) => Promise<void>",
-          "setConsolidatedFactValidUntil: (validUntil: Date, id: number) => Promise<void>",
+          "setConsolidatedFactValidUntil: (successorId: number, id: number) => Promise<void>",
           "setDecideCalibrationRetired: (id: number, retired: boolean) => Promise<boolean>",
           "setEdgeProposalStatus: (id: number, status: string) => Promise<void>",
           "setEffectTransactionLimits: () => Promise<void>",
@@ -3721,6 +3730,7 @@
           "countPagesByTypeAndOwner: (sourceIds?: string[]) => Promise<PageTypeOwnerRow[]>",
           "countPagesByTypeForSource: (sourceId: string, limit: number) => Promise<PageTypeCount[]>",
           "countPagesDueForMentions: (q: MentionDueQuery) => Promise<number>",
+          "countPagesDueForMentionsAt: (q: MentionDueQuery) => Promise<MentionDueCountAt>",
           "countPagesHiddenByPrefix: (pattern: string, sourceIds: string[] | null) => Promise<number>",
           "countPagesWithMentionLinks: () => Promise<number>",
           "countParkedEffects: (sourceIds: string[] | null) => Promise<number>",
@@ -4074,6 +4084,7 @@
           "hasMcpLogRowsPastWindow: (days: number, keepOperations: readonly string[]) => Promise<boolean>",
           "hasNewQuestionFacts: (sourceId: string, factId: number, entitySlug: string | null) => Promise<boolean>",
           "hasNewQuestionPages: (sourceId: string, generation: number, prefix: string | null) => Promise<boolean>",
+          "hasNonOwnerAccessHolder: (ownerMemberId: string) => Promise<boolean>",
           "hasNotifierCoverage: () => Promise<boolean>",
           "hasOAuthBoundSourceColumn: () => Promise<boolean>",
           "hasOverdueWatchdogSuspect: (queue: string, names: readonly string[], waitMs: number) => Promise<boolean>",
@@ -4422,6 +4433,7 @@
           "listFenceRowTrust: (keys: readonly FenceRowKey[]) => Promise<FenceRowTrust[]>",
           "listFenceVersionBodies: (sourceId: string, slug: string, before: number | null, limit: number) => Promise<FenceVersionBodyRow[]>",
           "listFencedFactsOfMissingPages: (sourceId: string) => Promise<{ id: number; slug: string; }[]>",
+          "listFileClaimCandidates: (read: FileClaimCandidatesRead) => Promise<FileClaimCandidateRow[]>",
           "listFileRowsForVerify: () => Promise<FileRecord[]>",
           "listFileTombstones: (sourceId: string, q: FileTombstoneQuery) => Promise<FileTombstone[]>",
           "listFiles: (opts: ListFilesOptions) => Promise<FileRow[]>",
@@ -4483,6 +4495,7 @@
           "listKeysReadingSource: (sourceId: string) => Promise<MemberKeyReadingRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownEdgeProposals: (fromPageId: number, linkType: string, evidenceHashes: string[]) => Promise<KnownEdgeProposalRow[]>",
+          "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
           "listLabelFactCandidates: (sourceIds: string[], slug: string | null, args: LabelFactArgs) => Promise<LabelFactCandidateRow[]>",
           "listLabelledOnlyMemberIds: () => Promise<string[]>",
           "listLabelledPages: (sourceIds: string[], after: number, ids: number[] | null, timeoutMs: number) => Promise<LabelledPageRow[]>",
@@ -4719,7 +4732,7 @@
           "listRecordedTombstones: (hours: string, released: readonly number[]) => Promise<RecordedTombstoneRow[]>",
           "listRedactedFactCandidates: (sourceIds: readonly string[], ids: readonly number[] | null) => Promise<RedactedFactRow[]>",
           "listRederiveHeldConceptIds: () => Promise<number[]>",
-          "listReferrerTargetSources: (slug: string, sources: readonly string[]) => Promise<string[]>",
+          "listReferrerTargetSources: (slug: string, sources: readonly string[], opts?: { excludePrivate?: boolean; }) => Promise<string[]>",
           "listRefusalBreakerRows: (sourceId: string, windowHours: number, threshold: number, limit: number) => Promise<RefusalBreakerRow[]>",
           "listRejectedDeclarationPages: (sourceId: string, types: readonly string[], pattern: string) => Promise<PageNameTextRow[]>",
           "listRejectedTakeProposalClaims: (sourceId: string, pageSlug: string) => Promise<string[]>",
@@ -5071,6 +5084,7 @@
           "private attributionReads",
           "private autocommitSql",
           "private batchRetry",
+          "private brainChunkEstimate",
           "private checkoutGauge",
           "private chunkRead",
           "private cleanupSql",
@@ -5239,6 +5253,7 @@
           "readConfigForUpdate: (key: string) => Promise<string | null>",
           "readConsolidationTakesMaxRowNum: (pageId: number) => Promise<number>",
           "readContentReceiptBinding: (sourceId: string) => Promise<ContentReceiptBinding | null>",
+          "readContentSetupSource: (sourceId: string) => Promise<ContentSetupSource | null>",
           "readConversationSlotValueHash: (sourceId: string, entitySlug: string, dimension: string, validFrom: Date | string) => Promise<{ value_hash: string; } | null>",
           "readCounterDrift: (clampedKey: string) => Promise<CounterDriftRow[]>",
           "readCounterRows: (keys: readonly string[]) => Promise<CounterRow[]>",
@@ -5318,6 +5333,7 @@
           "readFactWithdrawalClaim: (spec: FactWithdrawalClaimSpec) => Promise<FactWithdrawalClaim | null>",
           "readFactWithdrawnBacking: (spec: FactWithdrawnSpec) => Promise<{ visible: boolean; hidden: boolean; }>",
           "readFactWithdrawnRow: (spec: FactWithdrawnSpec) => Promise<FactWithdrawnRow | null>",
+          "readFactWrittenDates: (ids: readonly number[]) => Promise<FactWrittenDateRow[]>",
           "readFactsEmbeddingColumn: () => Promise<{ type: string; dims: number; } | null>",
           "readFactsFtsIndexState: (name: string) => Promise<{ valid: boolean; def: string; } | null>",
           "readFalseStampedChunkCounts: (column: string, signature: string, model: string) => Promise<{ pages: number; chunks: number; chars: number; }>",
@@ -5339,6 +5355,7 @@
           "readFolderAccess: (readers: readonly string[]) => Promise<FolderAccessRows>",
           "readForecastPredictions: (q: PredictionQuery) => Promise<PredictionRow[]>",
           "readForgetTarget: (spec: ForgetTargetSpec) => Promise<ForgetTargetRow | null>",
+          "readFreshContentDatabase: () => Promise<boolean>",
           "readGenerationActivationState: (activationId: string, slug: string, sourceId: string) => Promise<GenerationActivationState | null>",
           "readGenerationFenceBlocks: (generationIds: readonly number[]) => Promise<GenerationFenceBlockRow[]>",
           "readGenerationItemsByIds: (generationIds: readonly number[]) => Promise<GenerationRepairItemRow[]>",
@@ -5520,6 +5537,7 @@
           "readOpenPassWork: (spec: OpenPassWorkSpec) => Promise<string | null>",
           "readOriginIndexState: () => Promise<OriginIndexState>",
           "readOrphanedManagedSyncFailureRows: <F = Record<string, unknown>>(sourceIds: readonly string[] | null) => Promise<{ failure: F; }[]>",
+          "readOwnMemberFactIds: (sourceId: string, ids: readonly number[]) => Promise<OwnMemberFactIdRow[]>",
           "readOwnedLinks: (linkSource: string, originPageId: number | string) => Promise<OwnedLink[]>",
           "readOwnerHostBinding: (worktreeId: string) => Promise<string | null>",
           "readOwnerOnlySourceConfig: (sourceId: string) => Promise<{ config: unknown; } | null>",
@@ -5704,6 +5722,7 @@
           "readSourceLastCommit: (sourceId: string) => Promise<string | null>",
           "readSourceLocalPath: (sourceId: string) => Promise<string | null>",
           "readSourceLocalPathForVerify: (sourceId: string) => Promise<string | null>",
+          "readSourceMaxPageId: (sourceId: string) => Promise<number>",
           "readSourceMembership: (sourceId: string, opts?: { lock?: boolean | \"update\"; }) => Promise<SourceMembership | null>",
           "readSourceMovementRows: (binding: { source_id: string; worktree_id: string; source_incarnation: string; }) => Promise<SourceMovementRows>",
           "readSourcePurgeEpoch: (sourceId: string) => Promise<string | number | null>",
@@ -5988,7 +6007,7 @@
           "setBodyStagingState: (id: string, state: BodyStagingState, opts?: { commitRequestId?: string | null; }) => Promise<void>",
           "setChunkerVersion: (slug: string, version: number, opts?: { sourceId?: string; }) => Promise<void>",
           "setConfig: (key: string, value: string) => Promise<void>",
-          "setConsolidatedFactValidUntil: (validUntil: Date, id: number) => Promise<void>",
+          "setConsolidatedFactValidUntil: (successorId: number, id: number) => Promise<void>",
           "setDecideCalibrationRetired: (id: number, retired: boolean) => Promise<boolean>",
           "setEdgeProposalStatus: (id: number, status: string) => Promise<void>",
           "setEffectTransactionLimits: () => Promise<void>",
@@ -6992,6 +7011,13 @@
       },
       {
         "kind": "function",
+        "name": "batchLaneEligibility",
+        "signature": [
+          "(modelStr: string) => { ok: true; apiKey: string; modelId: string; } | { ok: false; reason: string; }"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "capBatchItems",
         "signature": [
           "(texts: string[], maxItems: number) => string[][]"
@@ -7002,6 +7028,13 @@
         "name": "chat",
         "signature": [
           "(opts: ChatOpts) => Promise<ChatResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "chatOnBatchLane",
+        "signature": [
+          "(opts: ChatOpts, laneFetch: typeof fetch) => Promise<ChatResult>"
         ]
       },
       {
@@ -7399,12 +7432,15 @@
         "kind": "interface",
         "members": [
           "cacheWriteTtl?: \"5m\" | \"1h\" | undefined",
+          "deferSettle?: boolean | undefined",
           "estimatedInputTokens?: number | undefined",
           "kind: \"decide\" | \"embedding\" | \"rerank\" | \"chat\" | \"transcription\" | \"multimodal\"",
           "maxInputTokens?: number | undefined",
           "maxOutputTokens?: number | undefined",
           "model: string",
-          "operation: string"
+          "onAdmitted?: ((reservationIds: readonly string[]) => void) | undefined",
+          "operation: string",
+          "route?: \"batch\" | undefined"
         ],
         "name": "AIInvocation"
       },
@@ -7437,6 +7473,8 @@
       {
         "kind": "interface",
         "members": [
+          "defer?: ((usage: AIInvocationUsage | null) => Promise<void>) | undefined",
+          "reservationIds?: readonly string[] | undefined",
           "settle: (usage: AIInvocationUsage | null) => Promise<void>"
         ],
         "name": "AIInvocationPermit"
@@ -7900,6 +7938,13 @@
       },
       {
         "kind": "function",
+        "name": "guardrailProviderIds",
+        "signature": [
+          "() => string[]"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "hasGuardrails",
         "signature": [
           "() => boolean"
@@ -7910,6 +7955,13 @@
         "name": "loadGuardrailProvidersFromEnv",
         "signature": [
           "(env?: Record<string, string | undefined>, opts?: { cwd?: string; skipCwdCheck?: boolean; }) => Promise<GuardrailEnvLoadResult>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "loadedGuardrailModule",
+        "signature": [
+          "() => { path: string; sha256: string | null; } | null"
         ]
       },
       {
@@ -7935,6 +7987,13 @@
       }
     ],
     "./core/model-pricing": [
+      {
+        "kind": "variable",
+        "name": "ANTHROPIC_BATCH_MULT",
+        "signature": [
+          "0.5"
+        ]
+      },
       {
         "kind": "variable",
         "name": "ANTHROPIC_CACHE_READ_MULT",
@@ -7993,6 +8052,13 @@
         "name": "ModelPricing"
       },
       {
+        "kind": "type",
+        "name": "PricingRoute",
+        "signature": [
+          "\"sync\" | \"batch\""
+        ]
+      },
+      {
         "kind": "function",
         "name": "canonicalLookup",
         "signature": [
@@ -8004,6 +8070,13 @@
         "name": "priceAtPromptSize",
         "signature": [
           "(pricing: ModelPricing, inputTokens: number | null | undefined) => ModelPricing"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "pricingForRoute",
+        "signature": [
+          "(pricing: ModelPricing, route: PricingRoute) => ModelPricing"
         ]
       }
     ],
@@ -8714,6 +8787,7 @@
           "countPagesByTypeAndOwner: (sourceIds?: string[]) => Promise<DoctorDerivedSql.PageTypeOwnerRow[]>",
           "countPagesByTypeForSource: (sourceId: string, limit: number) => Promise<PageTypeCount[]>",
           "countPagesDueForMentions: (q: MentionDueQuery) => Promise<number>",
+          "countPagesDueForMentionsAt: (q: MentionDueQuery) => Promise<MentionDueCountAt>",
           "countPagesHiddenByPrefix: (pattern: string, sourceIds: string[] | null) => Promise<number>",
           "countPagesWithMentionLinks: () => Promise<number>",
           "countParkedEffects: (sourceIds: string[] | null) => Promise<number>",
@@ -9065,6 +9139,7 @@
           "hasMcpLogRowsPastWindow: (days: number, keepOperations: readonly string[]) => Promise<boolean>",
           "hasNewQuestionFacts: (sourceId: string, factId: number, entitySlug: string | null) => Promise<boolean>",
           "hasNewQuestionPages: (sourceId: string, generation: number, prefix: string | null) => Promise<boolean>",
+          "hasNonOwnerAccessHolder: (ownerMemberId: string) => Promise<boolean>",
           "hasNotifierCoverage: () => Promise<boolean>",
           "hasOAuthBoundSourceColumn: () => Promise<boolean>",
           "hasOverdueWatchdogSuspect: (queue: string, names: readonly string[], waitMs: number) => Promise<boolean>",
@@ -9413,6 +9488,7 @@
           "listFenceRowTrust: (keys: readonly FenceRowKey[]) => Promise<FenceRowTrust[]>",
           "listFenceVersionBodies: (sourceId: string, slug: string, before: number | null, limit: number) => Promise<FenceVersionBodyRow[]>",
           "listFencedFactsOfMissingPages: (sourceId: string) => Promise<Array<{ id: number; slug: string; }>>",
+          "listFileClaimCandidates: (read: FileClaimCandidatesRead) => Promise<FileClaimCandidateRow[]>",
           "listFileRowsForVerify: () => Promise<FilesOpsSql.FileRecord[]>",
           "listFileTombstones: (sourceId: string, q: FileTombstoneQuery) => Promise<FileTombstone[]>",
           "listFiles: (opts: ListFilesOptions) => Promise<FileRow[]>",
@@ -9474,6 +9550,7 @@
           "listKeysReadingSource: (sourceId: string) => Promise<MemberKeyReadingRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownEdgeProposals: (fromPageId: number, linkType: string, evidenceHashes: string[]) => Promise<ContradictionsCycleSql.KnownEdgeProposalRow[]>",
+          "listKnownNames: (opts: KnownNamesStatementOpts) => Promise<KnownNamesRow[]>",
           "listLabelFactCandidates: (sourceIds: string[], slug: string | null, args: LabelFactArgs) => Promise<LabelFactCandidateRow[]>",
           "listLabelledOnlyMemberIds: () => Promise<string[]>",
           "listLabelledPages: (sourceIds: string[], after: number, ids: number[] | null, timeoutMs: number) => Promise<LabelledPageRow[]>",
@@ -9710,7 +9787,7 @@
           "listRecordedTombstones: (hours: string, released: readonly number[]) => Promise<DoctorDerivedSql.RecordedTombstoneRow[]>",
           "listRedactedFactCandidates: (sourceIds: readonly string[], ids: readonly number[] | null) => Promise<RedactedFactRow[]>",
           "listRederiveHeldConceptIds: () => Promise<number[]>",
-          "listReferrerTargetSources: (slug: string, sources: readonly string[]) => Promise<string[]>",
+          "listReferrerTargetSources: (slug: string, sources: readonly string[], opts?: { excludePrivate?: boolean; }) => Promise<string[]>",
           "listRefusalBreakerRows: (sourceId: string, windowHours: number, threshold: number, limit: number) => Promise<DoctorPersistenceSql.RefusalBreakerRow[]>",
           "listRejectedDeclarationPages: (sourceId: string, types: readonly string[], pattern: string) => Promise<PageNameTextRow[]>",
           "listRejectedTakeProposalClaims: (sourceId: string, pageSlug: string) => Promise<string[]>",
@@ -10162,6 +10239,7 @@
           "readConfigForUpdate: (key: string) => Promise<string | null>",
           "readConsolidationTakesMaxRowNum: (pageId: number) => Promise<number>",
           "readContentReceiptBinding: (sourceId: string) => Promise<ContentReceiptBinding | null>",
+          "readContentSetupSource: (sourceId: string) => Promise<ContentSetupSource | null>",
           "readConversationSlotValueHash: (sourceId: string, entitySlug: string, dimension: string, validFrom: Date | string) => Promise<{ value_hash: string; } | null>",
           "readCounterDrift: (clampedKey: string) => Promise<DoctorPersistenceSql.CounterDriftRow[]>",
           "readCounterRows: (keys: readonly string[]) => Promise<CounterRow[]>",
@@ -10241,6 +10319,7 @@
           "readFactWithdrawalClaim: (spec: FactWithdrawalClaimSpec) => Promise<FactWithdrawalClaim | null>",
           "readFactWithdrawnBacking: (spec: FactWithdrawnSpec) => Promise<{ visible: boolean; hidden: boolean; }>",
           "readFactWithdrawnRow: (spec: FactWithdrawnSpec) => Promise<FactWithdrawnRow | null>",
+          "readFactWrittenDates: (ids: readonly number[]) => Promise<FactWrittenDateRow[]>",
           "readFactsEmbeddingColumn: () => Promise<{ type: string; dims: number; } | null>",
           "readFactsFtsIndexState: (name: string) => Promise<{ valid: boolean; def: string; } | null>",
           "readFalseStampedChunkCounts: (column: string, signature: string, model: string) => Promise<{ pages: number; chunks: number; chars: number; }>",
@@ -10262,6 +10341,7 @@
           "readFolderAccess: (readers: readonly string[]) => Promise<FolderAccessRows>",
           "readForecastPredictions: (q: PredictionQuery) => Promise<PredictionRow[]>",
           "readForgetTarget: (spec: ForgetTargetSpec) => Promise<ForgetTargetRow | null>",
+          "readFreshContentDatabase: () => Promise<boolean>",
           "readGenerationActivationState: (activationId: string, slug: string, sourceId: string) => Promise<GenerationActivationState | null>",
           "readGenerationFenceBlocks: (generationIds: readonly number[]) => Promise<GenerationFenceBlockRow[]>",
           "readGenerationItemsByIds: (generationIds: readonly number[]) => Promise<GenerationRepairItemRow[]>",
@@ -10443,6 +10523,7 @@
           "readOpenPassWork: (spec: OpenPassWorkSpec) => Promise<string | null>",
           "readOriginIndexState: () => Promise<OriginIndexState>",
           "readOrphanedManagedSyncFailureRows: <F = Record<string, unknown>>(sourceIds: readonly string[] | null) => Promise<Array<{ failure: F; }>>",
+          "readOwnMemberFactIds: (sourceId: string, ids: readonly number[]) => Promise<OwnMemberFactIdRow[]>",
           "readOwnedLinks: (linkSource: string, originPageId: number | string) => Promise<OwnedLink[]>",
           "readOwnerHostBinding: (worktreeId: string) => Promise<string | null>",
           "readOwnerOnlySourceConfig: (sourceId: string) => Promise<{ config: unknown; } | null>",
@@ -10628,6 +10709,7 @@
           "readSourceLastCommit: (sourceId: string) => Promise<string | null>",
           "readSourceLocalPath: (sourceId: string) => Promise<string | null>",
           "readSourceLocalPathForVerify: (sourceId: string) => Promise<string | null>",
+          "readSourceMaxPageId: (sourceId: string) => Promise<number>",
           "readSourceMembership: (sourceId: string, opts?: { lock?: boolean | \"update\"; }) => Promise<SourceMembership | null>",
           "readSourceMovementRows: (binding: SourceMovementBinding) => Promise<SourceMovementRows>",
           "readSourcePurgeEpoch: (sourceId: string) => Promise<string | number | null>",
@@ -10911,7 +10993,7 @@
           "setBodyStagingState: (id: string, state: BodyStagingState, opts?: { commitRequestId?: string | null; }) => Promise<void>",
           "setChunkerVersion: (slug: string, version: number, opts?: { sourceId?: string; }) => Promise<void>",
           "setConfig: (key: string, value: string) => Promise<void>",
-          "setConsolidatedFactValidUntil: (validUntil: Date, id: number) => Promise<void>",
+          "setConsolidatedFactValidUntil: (successorId: number, id: number) => Promise<void>",
           "setDecideCalibrationRetired: (id: number, retired: boolean) => Promise<boolean>",
           "setEdgeProposalStatus: (id: number, status: string) => Promise<void>",
           "setEffectTransactionLimits: () => Promise<void>",
@@ -12557,7 +12639,7 @@
           "error?: string | undefined",
           "fence_issues?: FenceIssueWire[] | undefined",
           "fences_normalized?: FenceFix[] | undefined",
-          "flag_reason?: \"markup_heavy\" | \"oversized\" | \"instruction_like\" | undefined",
+          "flag_reason?: \"oversized\" | \"markup_heavy\" | \"instruction_like\" | undefined",
           "flagged?: boolean | undefined",
           "frontmatter_recovery?: { quoted: boolean; comment_value: boolean; } | undefined",
           "gate?: WriteGateAssessment | undefined",
@@ -14360,6 +14442,7 @@
           "cliHints?: { name?: string; aliases?: string[]; positional?: string[]; stdin?: string; hidden?: boolean; } | undefined",
           "cliOnly?: { argv: readonly string[]; } | undefined",
           "description: string",
+          "effect?: \"read\" | \"brain\" | \"outside\" | undefined",
           "handler: (ctx: OperationContext, params: Record<string, unknown>) => Promise<unknown>",
           "idempotent?: boolean | undefined",
           "localOnly?: boolean | undefined",
@@ -14367,6 +14450,7 @@
           "name: string",
           "outputRedaction: OutputRedactionPolicy",
           "params: Record<string, ParamDef>",
+          "policyVerb?: \"other\" | \"send\" | \"publish\" | \"spend\" | \"delete\" | \"sign_up\" | \"call\" | \"book\" | \"cancel\" | \"dispute\" | \"submit\" | \"return\" | \"use\" | \"renew\" | \"remind\" | undefined",
           "publishGateKey?: \"mcp.publish_skills\" | \"mcp.publish_advisor\" | \"mcp.publish_memory_settings\" | \"mcp.publish_wakeshift\" | undefined",
           "requiredScopes?: readonly string[] | undefined",
           "scope?: \"read\" | \"write\" | \"agent\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
@@ -14869,6 +14953,7 @@
           "countPagesByTypeAndOwner: (sourceIds?: string[]) => Promise<doctorDerivedImpl.PageTypeOwnerRow[]>",
           "countPagesByTypeForSource: (sourceId: string, limit: number) => Promise<schemaDetectImpl.PageTypeCount[]>",
           "countPagesDueForMentions: (q: entityReadsImpl.MentionDueQuery) => Promise<number>",
+          "countPagesDueForMentionsAt: (q: entityReadsImpl.MentionDueQuery) => Promise<entityReadsImpl.MentionDueCountAt>",
           "countPagesHiddenByPrefix: (pattern: string, sourceIds: string[] | null) => Promise<number>",
           "countPagesWithMentionLinks: () => Promise<number>",
           "countParkedEffects: (sourceIds: string[] | null) => Promise<number>",
@@ -15221,6 +15306,7 @@
           "hasMcpLogRowsPastWindow: (days: number, keepOperations: readonly string[]) => Promise<boolean>",
           "hasNewQuestionFacts: (sourceId: string, factId: number, entitySlug: string | null) => Promise<boolean>",
           "hasNewQuestionPages: (sourceId: string, generation: number, prefix: string | null) => Promise<boolean>",
+          "hasNonOwnerAccessHolder: (ownerMemberId: string) => Promise<boolean>",
           "hasNotifierCoverage: () => Promise<boolean>",
           "hasOAuthBoundSourceColumn: () => Promise<boolean>",
           "hasOverdueWatchdogSuspect: (queue: string, names: readonly string[], waitMs: number) => Promise<boolean>",
@@ -15569,6 +15655,7 @@
           "listFenceRowTrust: (keys: readonly cliReadsOpsImpl.FenceRowKey[]) => Promise<cliReadsOpsImpl.FenceRowTrust[]>",
           "listFenceVersionBodies: (sourceId: string, slug: string, before: number | null, limit: number) => Promise<generationFenceEvidenceImpl.FenceVersionBodyRow[]>",
           "listFencedFactsOfMissingPages: (sourceId: string) => Promise<{ id: number; slug: string; }[]>",
+          "listFileClaimCandidates: (read: fileClaimsImpl.FileClaimCandidatesRead) => Promise<fileClaimsImpl.FileClaimCandidateRow[]>",
           "listFileRowsForVerify: () => Promise<filesOpsImpl.FileRecord[]>",
           "listFileTombstones: (sourceId: string, q: repairPageScansImpl.FileTombstoneQuery) => Promise<repairPageScansImpl.FileTombstone[]>",
           "listFiles: (opts: ListFilesOptions) => Promise<FileRow[]>",
@@ -15630,6 +15717,7 @@
           "listKeysReadingSource: (sourceId: string) => Promise<accessSetupImpl.MemberKeyReadingRow[]>",
           "listKnownBeliefSubjectKeys: (sourceId: string, keys: readonly string[]) => Promise<string[]>",
           "listKnownEdgeProposals: (fromPageId: number, linkType: string, evidenceHashes: string[]) => Promise<contradictionsCycleImpl.KnownEdgeProposalRow[]>",
+          "listKnownNames: (opts: knownNamesImpl.KnownNamesStatementOpts) => Promise<knownNamesImpl.KnownNamesRow[]>",
           "listLabelFactCandidates: (sourceIds: string[], slug: string | null, args: labelRepairImpl.LabelFactArgs) => Promise<labelRepairImpl.LabelFactCandidateRow[]>",
           "listLabelledOnlyMemberIds: () => Promise<string[]>",
           "listLabelledPages: (sourceIds: string[], after: number, ids: number[] | null, timeoutMs: number) => Promise<privateLabelScansImpl.LabelledPageRow[]>",
@@ -15866,7 +15954,7 @@
           "listRecordedTombstones: (hours: string, released: readonly number[]) => Promise<doctorDerivedImpl.RecordedTombstoneRow[]>",
           "listRedactedFactCandidates: (sourceIds: readonly string[], ids: readonly number[] | null) => Promise<factTextRepair.RedactedFactRow[]>",
           "listRederiveHeldConceptIds: () => Promise<number[]>",
-          "listReferrerTargetSources: (slug: string, sources: readonly string[]) => Promise<string[]>",
+          "listReferrerTargetSources: (slug: string, sources: readonly string[], opts?: { excludePrivate?: boolean; }) => Promise<string[]>",
           "listRefusalBreakerRows: (sourceId: string, windowHours: number, threshold: number, limit: number) => Promise<doctorPersistenceImpl.RefusalBreakerRow[]>",
           "listRejectedDeclarationPages: (sourceId: string, types: readonly string[], pattern: string) => Promise<mentionReadsImpl.PageNameTextRow[]>",
           "listRejectedTakeProposalClaims: (sourceId: string, pageSlug: string) => Promise<string[]>",
@@ -16366,6 +16454,7 @@
           "readConfigForUpdate: (key: string) => Promise<string | null>",
           "readConsolidationTakesMaxRowNum: (pageId: number) => Promise<number>",
           "readContentReceiptBinding: (sourceId: string) => Promise<ownedContentImpl.ContentReceiptBinding | null>",
+          "readContentSetupSource: (sourceId: string) => Promise<contentSetup.ContentSetupSource | null>",
           "readConversationSlotValueHash: (sourceId: string, entitySlug: string, dimension: string, validFrom: Date | string) => Promise<{ value_hash: string; } | null>",
           "readCounterDrift: (clampedKey: string) => Promise<doctorPersistenceImpl.CounterDriftRow[]>",
           "readCounterRows: (keys: readonly string[]) => Promise<persistenceJournalImpl.CounterRow[]>",
@@ -16445,6 +16534,7 @@
           "readFactWithdrawalClaim: (spec: FactWithdrawalClaimSpec) => Promise<FactWithdrawalClaim | null>",
           "readFactWithdrawnBacking: (spec: trustWithdrawalsImpl.FactWithdrawnSpec) => Promise<{ visible: boolean; hidden: boolean; }>",
           "readFactWithdrawnRow: (spec: trustWithdrawalsImpl.FactWithdrawnSpec) => Promise<trustWithdrawalsImpl.FactWithdrawnRow | null>",
+          "readFactWrittenDates: (ids: readonly number[]) => Promise<factsRecallImpl.FactWrittenDateRow[]>",
           "readFactsEmbeddingColumn: () => Promise<{ type: string; dims: number; } | null>",
           "readFactsFtsIndexState: (name: string) => Promise<{ valid: boolean; def: string; } | null>",
           "readFalseStampedChunkCounts: (column: string, signature: string, model: string) => Promise<{ pages: number; chunks: number; chars: number; }>",
@@ -16466,6 +16556,7 @@
           "readFolderAccess: (readers: readonly string[]) => Promise<accessControlImpl.FolderAccessRows>",
           "readForecastPredictions: (q: listReadsImpl.PredictionQuery) => Promise<listReadsImpl.PredictionRow[]>",
           "readForgetTarget: (spec: ForgetTargetSpec) => Promise<ForgetTargetRow | null>",
+          "readFreshContentDatabase: () => Promise<boolean>",
           "readGenerationActivationState: (activationId: string, slug: string, sourceId: string) => Promise<generationActivationsImpl.GenerationActivationState | null>",
           "readGenerationFenceBlocks: (generationIds: readonly number[]) => Promise<generationFenceRestoreImpl.GenerationFenceBlockRow[]>",
           "readGenerationItemsByIds: (generationIds: readonly number[]) => Promise<generationRepairImpl.GenerationRepairItemRow[]>",
@@ -16647,6 +16738,7 @@
           "readOpenPassWork: (spec: checkpointValidationImpl.OpenPassWorkSpec) => Promise<string | null>",
           "readOriginIndexState: () => Promise<repairPageReadsImpl.OriginIndexState>",
           "readOrphanedManagedSyncFailureRows: <F = Record<string, unknown>>(sourceIds: readonly string[] | null) => Promise<{ failure: F; }[]>",
+          "readOwnMemberFactIds: (sourceId: string, ids: readonly number[]) => Promise<factsRecallImpl.OwnMemberFactIdRow[]>",
           "readOwnedLinks: (linkSource: string, originPageId: number | string) => Promise<remoteLinksImpl.OwnedLink[]>",
           "readOwnerHostBinding: (worktreeId: string) => Promise<string | null>",
           "readOwnerOnlySourceConfig: (sourceId: string) => Promise<{ config: unknown; } | null>",
@@ -16831,6 +16923,7 @@
           "readSourceLastCommit: (sourceId: string) => Promise<string | null>",
           "readSourceLocalPath: (sourceId: string) => Promise<string | null>",
           "readSourceLocalPathForVerify: (sourceId: string) => Promise<string | null>",
+          "readSourceMaxPageId: (sourceId: string) => Promise<number>",
           "readSourceMembership: (sourceId: string, opts?: { lock?: boolean | \"update\"; }) => Promise<persistenceClaimsImpl.SourceMembership | null>",
           "readSourceMovementRows: (binding: { source_id: string; worktree_id: string; source_incarnation: string; }) => Promise<appliedWatermarkReadsImpl.SourceMovementRows>",
           "readSourcePurgeEpoch: (sourceId: string) => Promise<string | number | null>",
@@ -17115,7 +17208,7 @@
           "setBodyStagingState: (id: string, state: BodyStagingState, opts?: { commitRequestId?: string | null; }) => Promise<void>",
           "setChunkerVersion: (slug: string, version: number, opts?: { sourceId?: string; }) => Promise<void>",
           "setConfig: (key: string, value: string) => Promise<void>",
-          "setConsolidatedFactValidUntil: (validUntil: Date, id: number) => Promise<void>",
+          "setConsolidatedFactValidUntil: (successorId: number, id: number) => Promise<void>",
           "setDecideCalibrationRetired: (id: number, retired: boolean) => Promise<boolean>",
           "setEdgeProposalStatus: (id: number, status: string) => Promise<void>",
           "setEffectTransactionLimits: () => Promise<void>",
@@ -18754,7 +18847,7 @@
         "members": [
           "block: { token_cap: number; tokenizer: string; }",
           "build: { args: string[]; rebuild_argv: string[] | null; ms: number; built_at: string; generation: number; }",
-          "catalog: { name: string; catalog_hash: string; source: { kind: \"dir\" | \"bundled\" | \"json\" | \"claude_plugins\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"user\" | \"project\"; hints: \"shown\" | \"names_only\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; }",
+          "catalog: { name: string; catalog_hash: string; source: { kind: \"dir\" | \"bundled\" | \"json\" | \"claude_plugins\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"user\" | \"project\"; hints: \"shown\" | \"names_only\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; declared_jobs?: number; }",
           "gbrain_commit: string | null",
           "gbrain_version: string",
           "index: { file: \"index.bin\"; index_hash: string; size: number; n_terms: number; n_postings: number; truncated_skills: number; }",
@@ -18798,6 +18891,19 @@
         "signature": [
           "{ audience?: \"owner\" | \"others\" | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | undefined; offline?: boolean | undefined; now?: (() => number) | undefined; }"
         ]
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "catalog: string",
+          "est_minutes_per_unit?: number | undefined",
+          "id: string",
+          "job: string",
+          "name: string",
+          "requires: (\"transcripts\" | \"gmail\" | \"calendar\")[]",
+          "signal: string"
+        ],
+        "name": "DeclaredJob"
       },
       {
         "kind": "variable",
@@ -19059,6 +19165,13 @@
         "name": "openCatalog",
         "signature": [
           "(catalogs: string[], opts?: CatalogHandleOptions) => CatalogHandle"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "readDeclaredJobs",
+        "signature": [
+          "(opts?: { home?: string; env?: NodeJS.ProcessEnv; catalogs?: string[]; audience?: \"owner\" | \"others\"; }) => { jobs: DeclaredJob[]; errors: string[]; }"
         ]
       },
       {

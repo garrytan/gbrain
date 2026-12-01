@@ -83,9 +83,9 @@ worker enforces it:
 |---|---|---|---|
 | `book-mirror` | one `subagent` per chapter | `authorized`, one group | the approved total, shared by the chapters |
 | `enrich --background` (Postgres) | one `enrich` per source | `authorized`, one group | the approved total, shared by the sources |
-| `jobs submit enrich\|subagent` | one | `authorized` | the approved cap |
+| `jobs submit enrich\|subagent\|embed\|embed-backfill\|embed-catch-up` | one | `authorized` | the approved cap (embedding jobs record it only when you set the cap yourself, and stop at the first refusal; a backfill also keeps its own `embed.backfill_max_usd` cap, and the lower one stops it) |
 | jobs of those commands queued before submit-time authorization | as above | `legacy_default`, one group per job | `enrich`: the job's `--max-usd`, else $5; `subagent`: $5 |
-| everything else (`agent run`, MCP `submit_agent`/`submit_job`, `doctor --remediate`, autopilot and dream phases, `skillopt`, `import`, `reindex`, `sync`, embedding backfills) | various | none (`unrecorded`) | the producer's own budget: client daily budget, cycle budget, embedding caps, write-path embedding as configured, `--max-usd` for remediation |
+| everything else (`agent run`, MCP `submit_agent`/`submit_job`, `doctor --remediate`, autopilot and dream phases, `skillopt`, `import`, `reindex`, `sync`, automatically queued embedding backfills) | various | none (`unrecorded`) | the producer's own budget: client daily budget, cycle budget, embedding caps, write-path embedding as configured, `--max-usd` for remediation |
 
 Each provider attempt reserves its maximum cost against the group in the
 durable spend meter and settles its measured usage; an attempt that never
@@ -155,6 +155,7 @@ line naming the cap, its source and how to remove it, e.g.
 | Image-OCR per-run ceiling | `embedding_image_ocr_max_images` / `embedding_image_ocr_max_usd` | `200` images / `$1.00` (estimated) | skips OCR over-cap (import continues; skips counted in `ocr_skipped_budget`, surfaced by doctor `ocr_health`) | `0` disables that cap | **not** bypassed (per-run cap, not a tracker gate) |
 | Dream `extract_atoms` phase budget | `cycle.extract_atoms.budget_usd` | `0.30` | caps the phase's budget tracker (one tracker per drain attempt, across all its batches) | `0` = spend nothing | **not** consulted (phase budget enforces regardless) |
 | Atom auto-drain daily cap | `autopilot.auto_drain.max_usd_per_day` | `2.00` | daily cap on drain **attempts** (`floor(max / 0.30)` = 6), not a dollar ledger | `gbrain config set autopilot.auto_drain.enabled false` | **not** consulted |
+| `extract_atoms` batch route | `cycle.extract_atoms.route` | `sync` | `batch` sends atom extraction through Anthropic Message Batches at half the per-token price, with answers within a day; holds count against the same phase budget at the batch rate ([batch route](../guides/batch-route.md)) | `sync` | **not** consulted |
 | Connector email/meeting atoms | `cycle.extract_atoms.connector_pages` | on (unset) | Gmail/Calendar `email`/`meeting` pages are extracted like other pages, under the auto-drain cap | `false` | **not** consulted |
 | Life Chronicle event extraction | `chronicle.job_budget_usd` (per page) / `chronicle.auto_daily_limit` (calls per rolling 24 h) | `0.25` / `200` | caps one extraction call; past the daily limit pending pages wait for a free slot | `gbrain config set auto_chronicle false` | **not** consulted |
 | [Fence model repair (Tier 3)](#fence-model-repair-tier-3) | `fences.repair.max_usd_per_page` / `fences.repair.max_usd_per_day` | `0.30` / `1.00` | refuses the call: a page whose estimate is over the per-page cap or over today's remainder in the durable USD ledger (`llm_repair`/`fences`, per UTC day across every process) waits as `budget_exhausted`, and `gbrain repair fences --apply` stops there with exit 1. `--max-usd <n>` lowers a run's cap, never raises it | `gbrain config set fences.repair.llm false` (`0` on a cap = no model spend) | **not** consulted |
@@ -555,6 +556,23 @@ a negative), the operator clearly intended a cap, so the $10 default applies
 and is NEVER dropped — even for unpriced models — with a stderr warning
 naming both fixes (correct the value, or set it to `off` to remove the
 ceiling). A typo must not silently degrade to uncapped spend.
+
+### How a capped embedding run counts each request
+
+Under any dollar cap (`--max-usd`, `embed.backfill_max_usd`, the
+maintenance daily cap, an approved job), every request to the embedding
+provider is admitted on its own before it is sent. It holds the most input
+the request can bill: one token per UTF-8 byte of its text, capped per input
+by the model's input limit. Character counts are not used, because dense text
+such as Chinese or Vietnamese bills several times more tokens than its
+character count suggests. The hold settles to the tokens the provider
+reports. When the provider reports no usage, or the request failed in a way
+that may still have billed, the full hold stays charged. A request the SDK
+would split into several is sent as separate requests, each admitted on its
+own, and the SDK's hidden retries are off; gbrain's own rate-limit retries
+admit each attempt again. A run can therefore stop a little before the cap,
+with the spend it kept charged shown as estimated in the ledger. Uncapped
+runs are unchanged.
 
 ## Escape hatches at a glance
 

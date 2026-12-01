@@ -33,12 +33,15 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Decision, Notice } from '../core/agent-output.ts';
 import { gbrainPath } from '../core/config.ts';
-import { getCliOptions } from '../core/cli-options.ts';
+import { resolveBrainId } from '../core/brain-resolver.ts';
+import { getCliOptions, setCliOptions } from '../core/cli-options.ts';
+import { COMPANY_FIRST_ADD_ARGS } from '../core/setup/company-source.ts';
 import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../core/managed-block.ts';
 import { writeUnlessChanged } from '../core/setup/brain-first.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
 import { readLine } from '../core/interaction.ts';
 import { templateLines, type TemplateResult } from './household-template.ts';
+import { teamBlocked, teamLines, type TeamResult } from './access-team.ts';
 
 export type BrainShape = 'personal' | 'company' | 'both' | 'household' | 'none';
 
@@ -54,6 +57,8 @@ export interface LayoutFlags {
   team?: boolean;
   /** H2, --shape household: --household-members and the owner the template names when none is set. */
   household?: { members?: string; owner?: string };
+  /** O1 v1, --template team: the team template's roster (access-team.ts) and the owner it names when none is set. */
+  teamTemplate?: { members: string; groups?: string; owner?: string; ownerKey?: boolean };
   dryRun: boolean;
 }
 
@@ -290,13 +295,33 @@ export interface LayoutOutcome {
   archive: { state: 'on' | 'off' | 'offered' | 'unknown'; detail: string } | null;
   /** H2, --shape household: the household template's result (gbrain household template), or why it did not run. */
   household?: { result: TemplateResult | null; argv: string[]; detail?: string };
+  /** O1 v1, --template team: the team template's result (gbrain access team), or why it did not run. */
+  team?: { result: TeamResult | null; argv: string[]; detail?: string };
 }
 
 /**
- * GST-4043: setup's gbrain children open the brain setup was run against: an explicit --brain is forwarded as
- * GBRAIN_BRAIN_ID (which they inherit as it is), else they resolve it from the working directory as the harness does.
+ * GST-4043: setup's gbrain children open the brain setup was run against: an explicit --brain, or the brain the
+ * registration pins (pinSetupBrain), is forwarded as GBRAIN_BRAIN_ID (which they inherit as it is), else they resolve it
+ * from the working directory as the harness does.
  */
 export const chosenBrainEnv = (): { GBRAIN_BRAIN_ID?: string } => { const brain = getCliOptions().brain; return brain ? { GBRAIN_BRAIN_ID: brain } : {}; };
+
+/**
+ * GST-4069: the brain a Claude Code or Codex registration pins with GBRAIN_BRAIN_ID, so its sessions open the brain this
+ * run set up wherever they start: --brain or GBRAIN_BRAIN_ID, else the brain an earlier setup pinned (`prior`), else,
+ * when the run labels people or binds the entry to a member (`labels`), the brain setup resolves here. It becomes this
+ * run's --brain, so every child opens it too. Null leaves the brain to the session's directory, as before.
+ */
+export function pinSetupBrain(prior: string | undefined, labels: boolean): string | null {
+  const chosen = getCliOptions().brain ?? (process.env.GBRAIN_BRAIN_ID || prior || null);
+  if (!chosen && !labels) return null;
+  const brain = resolveBrainId(chosen);
+  setCliOptions({ ...getCliOptions(), brain });
+  return brain;
+}
+
+/** The --shape (and --team) of this run, for a printed setup re-run that has to keep them. */
+export const shapeArgv = (shape: BrainShape | undefined, team: boolean): string[] => [...(shape ? ['--shape', shape] : []), ...(team ? ['--team'] : [])];
 
 /** A gbrain child on the brain setup was run against (chosenBrainEnv), as the labelling children; `source` pins it to one source through GBRAIN_SOURCE (null: the caller's environment as it is). */
 type Run = (argv: string[], stdin?: string, source?: string | null) => { code: number; stdout: string; stderr: string };
@@ -473,7 +498,7 @@ function ensureCompanySource(exec: Run, launcher: string, dryRun: boolean, feder
  * is added --no-federated: a one-person brain's default would put company pages in default search.
  */
 export const labelsInCompany = (shape: BrainShape | undefined, team: boolean, source: string | undefined): boolean => source === COMPANY_SOURCE && !team && hasCompany(shape);
-export const companySourceFirst = (launcher: string, dryRun: boolean): NonNullable<LayoutOutcome['company']> => ensureCompanySource(run, launcher, dryRun, ['--no-federated']);
+export const companySourceFirst = (launcher: string, dryRun: boolean): NonNullable<LayoutOutcome['company']> => ensureCompanySource(run, launcher, dryRun, [...COMPANY_FIRST_ADD_ARGS]);
 
 /**
  * The layout for this run. `instructionsPath` is the file the brain-first block lives in (null when the harness has
@@ -491,6 +516,7 @@ export function applyBrainLayout(opts: { harness: string; scope?: LayoutScope; s
   const block = opts.instructionsDeclined ? (removed?.action === 'skip' ? null : removed)
     : written && written !== 'none' ? syncLayoutBlock(opts.instructionsPath, harness, scope, source, written, flags.dryRun)
     : flags.brain === 'none' ? syncLayoutBlock(opts.instructionsPath, harness, scope, source, 'none', flags.dryRun) : null;
+  if (flags.teamTemplate) return { ...empty('none', block), team: runTeamTemplate(opts.run ?? run, launcher, source, flags) };
   if (!flags.brain) return block && opts.instructionsDeclined ? empty('none', block) : null;
   const exec = opts.run ?? run;
   const outcome = empty(flags.brain, block);
@@ -586,8 +612,22 @@ function runHouseholdTemplate(exec: Run, launcher: string, harness: string, sour
   return { result: null, argv, detail: flags.dryRun ? `no preview: ${lastLine(child.stderr || child.stdout)} (with --yes setup creates the brain first)` : lastLine(child.stderr || child.stdout) };
 }
 
+/** O1 v1: the team template as a child of the launcher, like the household one: a preview on a dry run, applied with --yes. */
+function runTeamTemplate(exec: Run, launcher: string, source: string | null, flags: LayoutFlags): NonNullable<LayoutOutcome['team']> {
+  const t = flags.teamTemplate!;
+  const args = ['access', 'team', '--members', t.members, ...(t.groups ? ['--groups', t.groups] : []), ...(t.owner ? ['--owner', t.owner] : []), ...(source ? ['--source', source] : []), ...(t.ownerKey ? ['--owner-key'] : []), ...(flags.dryRun ? [] : ['--yes'])];
+  const argv = ['gbrain', ...args];
+  const child = exec([launcher, ...args, '--json']);
+  try {
+    const result = JSON.parse(child.stdout) as TeamResult;
+    if (result.template === 'team') return { result, argv };
+  } catch { /* not a result document */ }
+  return { result: null, argv, detail: flags.dryRun ? `no preview: ${lastLine(child.stderr || child.stdout)} (with --yes setup creates the brain first)` : lastLine(child.stderr || child.stdout) };
+}
+
 /** Lines for the human report. */
 export function describeLayout(o: LayoutOutcome, dryRun: boolean): string[] {
+  if (o.team) return o.team.result ? teamLines(o.team.result) : [`Team template not run: ${o.team.detail ?? 'unknown error'} (${o.team.argv.join(' ')})`];
   const would = dryRun ? 'would ' : '';
   const lines = [`Brain layout: ${o.shape}`];
   if (o.block) lines.push(`  instructions  ${o.block.detail}`);
@@ -647,6 +687,16 @@ export function layoutNotices(o: LayoutOutcome | null, harness: string, scope: L
       fix: { argv: resume, consent: ['credentials'], actor: 'agent', requires_exclusive: true,
         why: 'Finishes the household template: members, groups, folder rules and one key file per member.',
         ...(hh.result?.error ? {} : { ask_user: true as const, user_message: 'The household setup needs a change before it can run; the BLOCKED lines say which. Once fixed, run it again with --yes.' }) },
+    });
+  }
+  const tm = o.team;
+  if (tm && (!tm.result || tm.result.error || (tm.result.fresh.ok && teamBlocked(tm.result)))) {
+    out.push({
+      code: 'team_template_pending', kind: 'coaching',
+      why: tm.result?.error ? `The team template stopped: ${tm.result.error.message}. Every step is idempotent and member keys come last.`
+        : tm.result ? 'The team template has BLOCKED keys, so it wrote nothing; each BLOCKED line names its fix.' : `The team template did not run (${tm.detail ?? 'unknown error'}).`,
+      fix: { argv: [...tm.argv.filter(a => a !== '--yes'), '--yes'], consent: ['credentials'], actor: 'agent', requires_exclusive: true,
+        why: 'Finishes the team template: owner, members, groups, folder rules and one key file per member.' },
     });
   }
   const failed = o.pages.filter(p => p.action === 'failed');

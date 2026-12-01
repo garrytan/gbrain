@@ -3064,12 +3064,12 @@ async function writeSummaryPage(
   lines.push(`**Pages written:** ${writtenSlugs.length}.`);
   if (fromEarlierRuns > 0) lines.push(`**Pages from earlier runs today:** ${fromEarlierRuns}.`);
   lines.push('');
+  // #4337: deterministic, lexicographically sorted sample — small cycles
+  // stay fully linked; large cycles list exactly SUMMARY_LINK_SAMPLE_LIMIT
+  // links while keeping exact totals above. The provenance section below
+  // names the frontmatter query and what it misses (#6642).
+  const sampledSlugs = [...linked].sort().slice(0, SUMMARY_LINK_SAMPLE_LIMIT);
   if (linked.size > 0) {
-    // #4337: deterministic, lexicographically sorted sample — small cycles
-    // stay fully linked; large cycles list exactly SUMMARY_LINK_SAMPLE_LIMIT
-    // links while keeping exact totals above. The provenance section below
-    // names the frontmatter query and what it misses (#6642).
-    const sampledSlugs = [...linked].sort().slice(0, SUMMARY_LINK_SAMPLE_LIMIT);
     lines.push(
       linked.size > SUMMARY_LINK_SAMPLE_LIMIT
         ? `## Page sample (${sampledSlugs.length} of ${linked.size})`
@@ -3106,7 +3106,7 @@ async function writeSummaryPage(
     { type: 'note' as string, title: `Dream cycle ${summaryDate}`, tags: ['dream-cycle'] },
   );
 
-  const [{ parseMarkdown }, derivation] = await Promise.all([import('../markdown.ts'), summaryDerivation(engine, sourceId, writtenSlugs)]);
+  const [{ parseMarkdown }, derivation] = await Promise.all([import('../markdown.ts'), summaryDerivation(engine, sourceId, writtenSlugs, sampledSlugs)]);
   const parsed = parseMarkdown(fullMarkdown);
   if (!maintenance) {
     try {

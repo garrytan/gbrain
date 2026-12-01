@@ -133,13 +133,14 @@ pub(crate) use page_purges::has_page_purges;
 pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
-    concept_inputs, declared_slugs, hidden_by_provenance_page, live_labelled,
+    concept_inputs, declared_slugs, edition_hidden, hidden_by_provenance_page, live_labelled,
     names_no_readers_or_rules, owner_reads_page, page_hidden, page_hidden_with, privacy_allows,
-    stamped_rules, successor_withholds_reason, version_hidden,
+    stamped_rules, successor_withholds_reason,
 };
 use privacy::{hidden_by_private_provenance, hidden_by_private_provenance_with};
 pub use widen::VisibilityWidening;
-use widen::{visibility_admits, world_admits};
+use widen::visibility_admits;
+pub(crate) use widen::world_admits;
 
 use crate::chunks::embedding_dimensions;
 use crate::config::read_config;

@@ -53,8 +53,10 @@ sort, it reads every page as before.
 
 `listPagesTitledIn` keeps pages whose `pg_lower(title)` (three characters or more) is a substring of the query. For
 each character position of the query, the titles that are prefixes of the rest of the query sort between the raw
-entry of its first three characters and the end of the entries that start with the whole rest, so the read walks only
-that range of keys and reads the pages whose title bytes match. A query that holds a NUL or is longer than 512 bytes
+entry of its first three characters and the end of the entries that start with the whole rest. Ranges that overlap,
+as they do when the query repeats one character, are merged, so the read walks each key once. Each merged range keeps
+its character positions sorted by the rest of the query; an entry matches when one binary search finds a rest that
+starts with its title bytes, and the read then reads that page. A query that holds a NUL or is longer than 512 bytes
 reads every page, as before.
 
 ## Tests

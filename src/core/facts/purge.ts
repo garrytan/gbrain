@@ -53,6 +53,7 @@ import { appendPurgeCommitted, appendPurgeIntent } from '../belief/purge-mirror.
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } from './purge-reasons.ts';
 import { clearReasonScanCache } from '../reason-trailers.ts';
+import { sweepPeopleStores } from '../people/purge.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
 
@@ -518,6 +519,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const proposals = await tx.deletePurgeTakeProposals(p.sourceId, current.fact_hash);
       const notices = await tx.blankPurgeCoreEditNotices(p.sourceId, current.fact.toLowerCase());
       const facts = await tx.deletePurgedFacts(ids, p.sourceId);
+      await sweepPeopleStores(tx, p.sourceId, { factIds: ids });
       const bodies = await rewritePageBodies(tx, p.sourceId, plan.pages);
       ({ rewritten, unsealed } = bodies);
       const pageIds = plan.pages.map(page => page.page_id);

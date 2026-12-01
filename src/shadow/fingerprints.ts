@@ -33,6 +33,14 @@ export async function hasFingerprintFunctions(engine: BrainEngine): Promise<bool
 }
 
 /** What the probe adds to the record: the host's locale and what its per-code-point answers differ in. */
+/** The primary's `gbrain_fact_fingerprint` and `_v1` of each text, in order (the probe's fixture check and the reconcile pass's repaired facts). */
+export async function sqlFingerprints(engine: BrainEngine, texts: readonly string[]): Promise<FingerprintPair[]> {
+  const rows = await engine.executeRaw<{ a: string; b: string }>(
+    `/* shadow-follow read */ SELECT gbrain_fact_fingerprint(u.t) AS a, gbrain_fact_fingerprint_v1(u.t) AS b
+       FROM jsonb_array_elements_text($1::text::jsonb) WITH ORDINALITY AS u(t, ord) ORDER BY u.ord`, [JSON.stringify(texts)]);
+  return rows.map((r) => [r.a, r.b]);
+}
+
 export type ProbeMeta = Omit<ProbeRecord, 'state' | 'checked_at' | 'mismatches'>;
 /** A code point the primary's `lower()` changes or `[[:space:]]` matches: `l` = ascii(lower), `n` its length (-1: the sigma rule). */
 export interface CharRow { cp: number; l: number; n: number; sp: boolean }
@@ -81,11 +89,8 @@ export async function probeOnPrimary(engine: BrainEngine): Promise<{ sql: Finger
   const differing = differingCodePoints(chars, ref);
   let seeded = 0;
   const sample = ref.rows.filter((r) => !r.name.startsWith('seeded ') || seeded++ % SAMPLE_EVERY === 0);
-  const got = await engine.executeRaw<{ a: string; b: string }>(
-    `/* shadow-follow read */ SELECT gbrain_fact_fingerprint(u.t) AS a, gbrain_fact_fingerprint_v1(u.t) AS b
-       FROM jsonb_array_elements_text($1::text::jsonb) WITH ORDINALITY AS u(t, ord) ORDER BY u.ord`,
-    [JSON.stringify(sample.map((r) => (r.rep ? r.rep[0].repeat(r.rep[1]) + r.rep[2] : r.text ?? '')))]);
-  const wrong = sample.filter((r, i) => got[i]?.a !== r.fingerprint || got[i]?.b !== r.fingerprint_v1).map((r) => r.name);
+  const got = await sqlFingerprints(engine, sample.map((r) => (r.rep ? r.rep[0].repeat(r.rep[1]) + r.rep[2] : r.text ?? '')));
+  const wrong = sample.filter((r, i) => got[i]?.[0] !== r.fingerprint || got[i]?.[1] !== r.fingerprint_v1).map((r) => r.name);
   // Counts only, never text: stored facts holding a differing code point (translate drops the listed characters), and purge
   // tombstones, which keep a claim hash the primary computed while the claim itself is gone, so no code point can be checked.
   const counts = differing.length === 0 ? [] : await engine.executeRaw<{ n: number | string; p: number | string }>(

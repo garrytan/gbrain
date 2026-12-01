@@ -63,6 +63,7 @@ import * as loopMutes from './loop-mutes.ts';
 import * as sourceArchive from './source-archive.ts';
 import * as trustWriteGate from './trust-write-gate.ts';
 import * as cliSources from './cli-sources.ts';
+import * as contentSetup from './content-setup.ts';
 import * as filesSources from './files-sources.ts';
 import * as dreamConfig from './dream-config.ts';
 import * as dreamCycle from './dream-cycle.ts';
@@ -176,6 +177,7 @@ import * as linkTemporal from './link-temporal.ts';
 import * as aliasFanoutReads from './alias-fanout-reads.ts';
 import * as entityIdentities from './entity-identities.ts';
 import * as writeGuards from './write-guards.ts';
+import * as fileClaims from './file-claims.ts';
 import * as ownerOnlyMarks from './owner-only-marks.ts';
 import * as pageVisibility from './page-visibility.ts';
 import * as conceptRebuild from './concept-rebuild.ts';
@@ -238,6 +240,7 @@ import * as volunteerEvents from './volunteer-events.ts';
 import * as retrievalFeedback from './retrieval-feedback.ts';
 import * as gitGapCensus from './git-gap-census.ts';
 import * as evalHarnessReads from './eval-harness-reads.ts';
+import * as access from './access.ts';
 
 const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
 
@@ -259,6 +262,8 @@ export const STORE_MEMBERS = {
   // The minion queue and its cycle locks (rust/crates/gbrain-store/src/jobs.rs).
   ...jobs,
   // Typed reads that replace raw SQL in CLI paths (rust/crates/gbrain-store/src/cli_reads/).
+  // Content-root setup of gbrain init (rust/docs/store/content-setup.md).
+  ...contentSetup,
   ...cliSources, ...filesSources, ...dreamConfig, ...dreamCycle, ...tailReads, ...factsHeld, ...factsRest, ...factsHoldingPurges,
   // Typed reads that CLI paths ran through executeRaw (docs/research/rust-cli-executeraw-map.md).
   ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages, ...sweepReads,
@@ -375,6 +380,8 @@ export const STORE_MEMBERS = {
   ...trustScan,
   // The page write guards a page write runs around the page row (rust/docs/store/write-guards.md).
   ...writeGuards, ...trustFence, ...trustProposals,
+  // The recorded-origin census a removal and a reconcile read (rust/docs/store/file-claims.md).
+  ...fileClaims,
   // The page visibility guards a remote page write runs (rust/docs/store/page-visibility.md).
   ...pageVisibility,
   // The held-concept rebuild's reads and link carry (rust/docs/store/concept_rebuild.md).
@@ -463,6 +470,8 @@ export const STORE_MEMBERS = {
   ...fenceProjection,
   // The memory-trust evals' harness reads (rust/docs/store/eval-harness-reads.md).
   ...evalHarnessReads,
+  // Access reads the store answers (rust/docs/store/access-members.md).
+  ...access,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;
