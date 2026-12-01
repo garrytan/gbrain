@@ -257,16 +257,20 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     if (first !== undefined) return { slug: first, slugs: offered(first) };
     // (d) no page under any of those: the stored spellings that normalize to the same slug. One is the page; two or more are ambiguous.
     const liveOthers: string[] = [];
+    let spellings: string[] = [];
     try {
-      for (const slug of await storedSpellings(ctx, normalized, scope, order)) {
-        const page = await probe(slug);
-        if (readable(page) && (includeDeleted || !page!.deleted_at)) liveOthers.push(slug);
-        if (liveOthers.length > 1) break;
-      }
+      spellings = await storedSpellings(ctx, normalized, scope, order);
     } catch (err) {
       // An engine that does not serve the scan (a typed capability refusal) knows no other spelling; any other failure is
       // not "nothing found", so it reaches the fallback below, which answers the normal form.
       if (!isEngineCapabilityRefusal(err)) throw err;
+    }
+    // A probe's refusal is not caught here: an engine that cannot read one candidate cannot tell a single match from an
+    // ambiguous one, so answering another candidate's page would be a guess (the outer catch makes the refusal final).
+    for (const slug of spellings) {
+      const page = await probe(slug);
+      if (readable(page) && (includeDeleted || !page!.deleted_at)) liveOthers.push(slug);
+      if (liveOthers.length > 1) break;
     }
     if (liveOthers.length > 1) throw ambiguousSpelling(op, raw, liveOthers[0]!, liveOthers[1]!);
     if (liveOthers.length === 1) return { slug: liveOthers[0]!, slugs: [liveOthers[0]!] };
