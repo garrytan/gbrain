@@ -20,8 +20,13 @@
 //!   must be open with a live page that passes the floor in a granted source; a slug ref must lie in the incarnation of a granted
 //!   source and name no page of it that fails the floor; a page that does not exist at a slug hides nothing. A fact's label names
 //!   its subject, entity and page slugs (with the pages a bare name key reads as), a link's label names `[source, slug]` pairs, and
-//!   a fact with no page lifetime sits on its own stream's page: each must pass the floor. An event whose key, value or cause does
-//!   not parse by the grammar is hidden. Free text (a claim, a note, a context) is never read for references.
+//!   a fact with no page lifetime sits on its own stream's page: each must pass the floor, and the slugs of a rename must each name a
+//!   page that exists now and passes it. An event whose key, value or cause does not parse by the grammar is hidden. Free text (a
+//!   claim, a note, a context) is never read for references.
+//! - the rule of the whole read: an event is returned only when it names no subject other than its own. The table (table.rs) hides
+//!   an event that carries a field naming another subject (a retier's inputs, a replaced or replacing key, the key a move came
+//!   from, an ontology key), a hash of held or released text, or that is of a kind it marks `!` (a bulk summary, a release, a hold, a
+//!   fact's contested event and hidden derived rows), and a fact's own key must say `world`.
 //! - the `derived.hidden` test: the subject index under every incarnation of the source.
 //!
 //! Text order is byte order, as PGLite's `C` collation gives it.
@@ -232,8 +237,8 @@ struct RowFacts<'a> {
     /// The ids of every source by the lower-cased incarnation it holds, read once for the whole read, the first time a slug ref
     /// is judged: a new slug under a known incarnation then costs no pass over the source catalog.
     sources_by_incarnation: Option<HashMap<String, Vec<String>>>,
-    /// Whether the page a fact or take key names is quarantined, by its reference (lifetime, or incarnation and slug).
-    quarantined: HashMap<PageRef, bool>,
+    /// Whether a page of a source, named by slug, exists now and passes the floor, by `(source, slug)`.
+    live_slugs: HashMap<(String, String), bool>,
 }
 
 /// The per-row visibility facts the remote filter reads.
@@ -245,7 +250,7 @@ struct Facts {
 
 mod refs;
 mod table;
-use refs::{NamedSubject, PageRef};
+use refs::PageRef;
 
 const OP: &str = "readBeliefHistoryRows";
 
@@ -469,85 +474,12 @@ impl RowFacts<'_> {
                 return Ok(false);
             }
         }
-        for subject in &named.subjects {
-            if !self.subject_readable(&e.source_id, subject, holders)? {
+        for slug in &named.live_slugs {
+            if !self.slug_live(&e.source_id, slug)? {
                 return Ok(false);
             }
         }
         Ok(true)
-    }
-
-    /// A fact or a take an event names by key, judged at its own visibility: a fact key must say `world`, its claim must be carried
-    /// by no private fact event of the source's current incarnation, and its page must pass the floor (the lifetime and slug
-    /// checks of `readable`) and not be quarantined; a take key's page must not be quarantined and its newest holder must be one the
-    /// caller may read.
-    fn subject_readable(
-        &mut self,
-        source: &str,
-        subject: &NamedSubject,
-        readable_holders: &[String],
-    ) -> Result<bool> {
-        let (NamedSubject::Fact { page, .. } | NamedSubject::Take { page, .. }) = subject;
-        if self.page_quarantined(page)? {
-            return Ok(false);
-        }
-        let Some(current) = read_source(self.read, source)? else {
-            return Ok(false);
-        };
-        match subject {
-            NamedSubject::Fact {
-                fingerprint,
-                visibility,
-                ..
-            } => {
-                if visibility.as_str() != Some("world") {
-                    return Ok(false);
-                }
-                let claim = (
-                    fingerprint.clone(),
-                    current.incarnation.clone(),
-                    "fact".to_owned(),
-                );
-                if !self.private_claims.contains_key(&claim) {
-                    let newest =
-                        self.newest_private(source, &current.incarnation, "fact", fingerprint)?;
-                    self.private_claims.insert(claim.clone(), newest);
-                }
-                Ok(self.private_claims[&claim].is_none())
-            }
-            NamedSubject::Take { key, .. } => {
-                let named = self.holders_of(source, &current.incarnation, key)?;
-                Ok(named
-                    .last()
-                    .is_some_and(|(_, h)| readable_holders.contains(h)))
-            }
-        }
-    }
-
-    /// Whether the page a key names is quarantined: the open lifetime's live page, or a page of that incarnation at the slug.
-    fn page_quarantined(&mut self, page: &PageRef) -> Result<bool> {
-        if let Some(seen) = self.quarantined.get(page) {
-            return Ok(*seen);
-        }
-        let marked = |p: &PageRecord| p.frontmatter.contains_key(QUARANTINE_KEY);
-        let quarantined = match page {
-            PageRef::Lifetime(lifetime) => match canonical_uuid(lifetime) {
-                Ok(lifetime) => live_page(self.read, &lifetime)?.is_some_and(|p| marked(&p)),
-                Err(_) => true,
-            },
-            PageRef::Slug { incarnation, slug } => {
-                let mut found = false;
-                for source in self.sources_of(incarnation)? {
-                    if read_page(self.read, &source, slug)?.is_some_and(|p| marked(&p)) {
-                        found = true;
-                        break;
-                    }
-                }
-                found
-            }
-        };
-        self.quarantined.insert(page.clone(), quarantined);
-        Ok(quarantined)
     }
 
     /// The ids of the sources that hold an incarnation (lower case), read once for the whole read.
@@ -586,6 +518,23 @@ impl RowFacts<'_> {
         }
         self.slug_refs.insert(key, hidden);
         Ok(hidden)
+    }
+
+    /// Whether a page of the source exists at the slug now (not in the trash) and passes the floor: the slugs of a rename.
+    fn slug_live(&mut self, source: &str, slug: &str) -> Result<bool> {
+        let key = (source.to_owned(), slug.to_owned());
+        if let Some(seen) = self.live_slugs.get(&key) {
+            return Ok(*seen);
+        }
+        let live = match read_page(self.read, source, slug)? {
+            Some(page) => {
+                page.deleted_at_us.is_none()
+                    && !page_hidden_with(self.read, &page, self.floor, &self.owner_only)?
+            }
+            None => false,
+        };
+        self.live_slugs.insert(key, live);
+        Ok(live)
     }
 
     /// Whether a page of the source exists at the slug (live or in the trash) and fails the floor.
@@ -734,7 +683,7 @@ impl Store {
             slugs: HashMap::new(),
             slug_refs: HashMap::new(),
             sources_by_incarnation: None,
-            quarantined: HashMap::new(),
+            live_slugs: HashMap::new(),
         };
         // A remote read judges each event before the limit and the cursor count it, so a hidden event takes no
         // place in a page and a cursor is only ever the id of an event the caller may read.
@@ -1154,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retier_that_names_a_fact_or_take_by_key_is_read_only_when_that_subject_is_readable() {
+    fn an_event_that_names_a_fact_or_take_by_key_is_never_read_remotely() {
         let store = store();
         let open = page(&store, "people/a", json!({}));
         let quarantined = page(&store, "people/q", json!({"quarantine": "x"}));
@@ -1165,6 +1114,7 @@ mod tests {
         };
         let tk = |claim: &str| json!(["t", format!("L:{L1}"), claim, 0]).to_string();
         let held = json!(["h", format!("L:{L1}"), "fact", "abc"]).to_string();
+        let ontology = json!(["o", format!("L:{L1}"), "dimension", "hash", null, null]).to_string();
         let fact = |key: &str, extra: Value| {
             let mut base = json!({"subject_kind": "fact", "subject_key": key, "page_lifetime": L1});
             for (k, v) in extra.as_object().unwrap() {
@@ -1192,8 +1142,8 @@ mod tests {
         event(&store, "a2", take("te", "eve"));
         event(&store, "a3", take("tw", "world"));
         event(&store, "a4", fact(&fk(L1, "ok", "world"), json!({})));
-        // Ids 5..=11: retiers whose cause names a fact whose key says private, a fact of a claim a private event carries, a fact on a
-        // quarantined page, eve's take, a world fact, a world take and a hold.
+        // Ids 5..=12: retiers whose cause names a fact whose key says private, a fact of a claim a private event carries, a fact on a
+        // quarantined page, eve's take, a world fact, a world take, a hold and an ontology key: whoever the subject is, none is read.
         event(&store, "b1", retier(&fk(L1, "x", "private")));
         event(&store, "b2", retier(&fk(L1, "moved", "world")));
         event(&store, "b3", retier(&fk(L2, "q", "world")));
@@ -1201,6 +1151,7 @@ mod tests {
         event(&store, "b5", retier(&fk(L1, "ok", "world")));
         event(&store, "b6", retier(&tk("tw")));
         event(&store, "b7", retier(&held));
+        event(&store, "b8", retier(&ontology));
         let ids = |extra: Value| {
             let mut base = json!({"remote": true});
             for (k, v) in extra.as_object().unwrap() {
@@ -1208,12 +1159,66 @@ mod tests {
             }
             pick(&store.read_belief_history_rows(&query(base)).unwrap(), "id")
         };
-        assert_eq!(ids(json!({"remote": false})).len(), 11);
-        assert_eq!(ids(json!({})), [3, 4, 9, 10].map(Value::from));
+        assert_eq!(ids(json!({"remote": false})).len(), 12);
+        assert_eq!(ids(json!({})), [3, 4].map(Value::from));
         assert_eq!(
             ids(json!({"takesHolders": ["eve"]})),
-            [2, 4, 8, 9].map(Value::from)
+            [2, 4].map(Value::from)
         );
+    }
+
+    #[test]
+    fn a_rename_a_summary_and_a_release_are_read_remotely_only_when_they_name_no_other_subject() {
+        let store = store();
+        let open = page(&store, "people/a", json!({}));
+        page(&store, "people/b", json!({}));
+        page(&store, "people/p", json!({"visibility": "private"}));
+        page(&store, "people/t", json!({}));
+        store.soft_delete_page("people/t", Some("default")).unwrap();
+        mint(&store, L1, "people/a", open);
+        let pk = json!(["p", format!("L:{L1}")]).to_string();
+        let page_event = |event_type: &str, value: Value, cause: Value| {
+            json!({"subject_kind": "page", "subject_key": pk, "page_lifetime": L1, "event_type": event_type,
+                "value": value.to_string(), "cause": cause.to_string()})
+        };
+        let rename = |old: &str, new: &str| {
+            page_event(
+                "page.renamed",
+                json!({"old_slug": old, "new_slug": new}),
+                json!({"op": "sync_rename"}),
+            )
+        };
+        // Id 1 reads: both slugs name a page the caller may read. A vacant old slug, a private page, a deleted page and a summary do not.
+        event(&store, "a1", rename("people/a", "people/b"));
+        event(&store, "a2", rename("people/gone", "people/b"));
+        event(&store, "a3", rename("people/p", "people/b"));
+        event(&store, "a4", rename("people/a", "people/t"));
+        event(
+            &store,
+            "a5",
+            page_event(
+                "trust.retiered",
+                json!({"summary": true, "subjects": 3, "to": {"unknown": 3}}),
+                json!({"op": "trust_backfill", "manifest": true}),
+            ),
+        );
+        event(
+            &store,
+            "a6",
+            page_event(
+                "redaction.released",
+                json!({"releases": [{"field": "fact", "purge_request": "pr", "released_hash": "h"}]}),
+                json!({"op": "purge_release", "released_by": "o"}),
+            ),
+        );
+        let all = store
+            .read_belief_history_rows(&query(json!({"remote": false})))
+            .unwrap();
+        assert_eq!(all.len(), 6);
+        let remote = store
+            .read_belief_history_rows(&query(json!({"remote": true})))
+            .unwrap();
+        assert_eq!(pick(&remote, "id"), [1].map(Value::from));
     }
 
     #[test]

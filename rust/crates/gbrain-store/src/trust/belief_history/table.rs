@@ -16,14 +16,14 @@ pub(super) const TABLE: &str = r##"
 @TAKE active:own claim:own holder:own kind:own resolved_at:own resolved_by:own resolved_outcome:own resolved_quality:own resolved_source:own resolved_unit:own resolved_value:own since_date:own source:own until_date:own weight:own
 @LINK origin_field:own link_kind:own resolution_type:own assertion_tense:own context:own
 @TRANS date_precision:own line_hash:own
-# The pages a subject's label names, and the keys and lifetimes a move or a replacement names.
+# The pages a subject's label names, and the keys and lifetimes a move or a replacement names (a key of another subject hides the event).
 @LFACT row:own label.subject_slug:slug label.entity_slug:eslug
 @LTAKE row:own label.slug:slug
 @LLINK label.from:pair label.to:pair label.origin:pair
-@FROM from_key:key from_lifetime:lifetime
-@REPLACES replaces:key
-@REPLACED replaced_by:key
-@INPUTS inputs[].subject_key:key inputs[].event_key:bound
+@FROM from_key:foreign from_lifetime:lifetime
+@REPLACES replaces:foreign
+@REPLACED replaced_by:foreign
+@INPUTS inputs[].subject_key:foreign inputs[].event_key:foreign
 @REPLAY cause:own request_id:own outcome:own
 @RUN op:own run:own row:own
 @BACKFILL version:own at_coverage_start:own
@@ -44,7 +44,7 @@ link_transition link.transition_removed | - | @BATCH label.from:pair label.to:pa
 
 page page.published | revision_before:own revision_after:own snapshot:own counts:agg deleted:own | @BATCH @BACKFILL
 page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before:own revision_after:own hard:own materialized:own visible:own | @BATCH
-page page.renamed | old_slug:slug new_slug:slug absorbed_lifetime:lifetime | @BATCH
+page page.renamed | old_slug:live new_slug:live absorbed_lifetime:lifetime | @BATCH
 page page.purged | - | @BATCH @REPLAY
 page backfill | backfill_complete:own versions:own reasons:own coverage_start:own | op:own purge_epoch:own
 page baseline | revision_after:own snapshot:own counts:agg deleted:own | op:own run:own
@@ -63,11 +63,13 @@ link_transition reconcile | @TRANS | op:own drift:own prior_event:own uncertifie
 page trust.retiered | from:own to:own | @BATCH @INPUTS
 fact trust.retiered | from:own to:own | @BATCH @INPUTS @LFACT
 take trust.retiered | from:own to:own | @BATCH @INPUTS @LTAKE
-page trust.retiered#summary | summary:own subjects:agg to:agg | op:own manifest:own
-page,fact,take trust.contested | - | @BATCH
-fact,take trust.held | value_hash:hidden | @BATCH
-page,fact,take,link,link_transition derived.hidden | - | @BATCH row:own
-page,fact,take,link,link_transition redaction.released | releases[].field:own releases[].purge_request:own releases[].released_hash:own | op:own released_by:own
+page trust.retiered#summary | ! summary:own subjects:agg to:agg | op:own manifest:own
+page,take trust.contested | - | @BATCH
+fact trust.contested | ! | @BATCH
+fact,take trust.held | ! value_hash:hidden | @BATCH
+page,take,link,link_transition derived.hidden | - | @BATCH row:own
+fact derived.hidden | ! | @BATCH row:own
+page,fact,take,link,link_transition redaction.released | ! releases[].field:own releases[].purge_request:own releases[].released_hash:hidden | op:own released_by:own
 
 coverage coverage.started,coverage.stopped | - | op:own run:own
 coverage coverage.complete | - | op:own run:own certified:own pages:own unkeyable_slugs:slugs unbaselined_slugs:slugs
@@ -83,8 +85,6 @@ pub(super) enum Class {
     Lifetime,
     /// A page reference (`L:<uuid>` or `S:<incarnation>:<slug>`).
     Ref,
-    /// A subject key.
-    Key,
     /// A slug in the event's own source.
     Slug,
     /// A slug in the event's own source, read also as a bare entity name.
@@ -95,10 +95,13 @@ pub(super) enum Class {
     Pair,
     /// An aggregate over other subjects of the page: not read, and hidden from a remote caller by the served layer.
     Agg,
-    /// Derived from text the event's own visibility does not cover (a hash of held text): the event is never read by a remote caller.
+    /// Derived from text the event's own visibility does not cover (a hash of held or released text): the event is not read by a
+    /// remote caller when the field is present.
     Hidden,
-    /// A hash bound to a subject key named beside it (the field names a `key` sibling); it names nothing by itself.
-    Bound,
+    /// A key or hash that names another subject than the event's own: the event is not read by a remote caller when it is present.
+    Foreign,
+    /// A slug in the event's own source that must name a page that exists now and that the caller may read.
+    Live,
 }
 
 impl Class {
@@ -107,14 +110,14 @@ impl Class {
             "own" => Class::Own,
             "lifetime" => Class::Lifetime,
             "ref" => Class::Ref,
-            "key" => Class::Key,
             "slug" => Class::Slug,
             "eslug" => Class::Eslug,
             "slugs" => Class::Slugs,
             "pair" => Class::Pair,
             "agg" => Class::Agg,
             "hidden" => Class::Hidden,
-            "bound" => Class::Bound,
+            "foreign" => Class::Foreign,
+            "live" => Class::Live,
             _ => return None,
         })
     }
@@ -134,6 +137,8 @@ pub(super) type Fields = HashMap<String, Field>;
 pub(super) struct Shape {
     pub value: Fields,
     pub cause: Fields,
+    /// A kind a remote read never returns (the `!` of its row).
+    pub hidden: bool,
 }
 
 /// Adds one field path (`a`, `a.b`, `a[].b`) to a field map.
@@ -222,7 +227,7 @@ pub(super) fn parse(text: &str) -> HashMap<String, Shape> {
             sets.insert(name, members);
             continue;
         }
-        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        let mut cells: Vec<&str> = line.split('|').map(str::trim).collect();
         let head: Vec<&str> = cells
             .first()
             .copied()
@@ -233,6 +238,13 @@ pub(super) fn parse(text: &str) -> HashMap<String, Shape> {
             cells.len() == 3 && head.len() == 2,
             "belief event table: malformed row {line}"
         );
+        let hidden = cells.get(1).and_then(|v| v.split_whitespace().next()) == Some("!");
+        if hidden {
+            cells[1] = cells[1].trim_start_matches('!').trim();
+            if cells[1].is_empty() {
+                cells[1] = "-";
+            }
+        }
         for kind in head[0].split(',') {
             assert!(
                 SUBJECT_KINDS.contains(&kind),
@@ -249,6 +261,7 @@ pub(super) fn parse(text: &str) -> HashMap<String, Shape> {
                     Shape {
                         value: fields_of(cells[1], &sets),
                         cause: fields_of(cells[2], &sets),
+                        hidden,
                     },
                 );
             }
@@ -310,11 +323,11 @@ mod tests {
         let renamed = shape("page", "page.renamed", None).unwrap();
         assert_eq!(
             renamed.value.get("old_slug"),
-            Some(&Field::Leaf(Class::Slug))
+            Some(&Field::Leaf(Class::Live))
         );
         assert_eq!(
             renamed.value.get("new_slug"),
-            Some(&Field::Leaf(Class::Slug))
+            Some(&Field::Leaf(Class::Live))
         );
         assert_eq!(
             renamed.value.get("absorbed_lifetime"),
@@ -350,7 +363,10 @@ mod tests {
             panic!("inputs is a list of objects");
         };
         assert!(list);
-        assert_eq!(fields.get("subject_key"), Some(&Field::Leaf(Class::Key)));
+        assert_eq!(
+            fields.get("subject_key"),
+            Some(&Field::Leaf(Class::Foreign))
+        );
     }
 
     #[test]
@@ -401,7 +417,10 @@ mod tests {
             };
             for cell in cells {
                 for token in cell.split_whitespace() {
-                    if token != "-" && !token.starts_with('@') && !token.contains(':') {
+                    if !matches!(token, "-" | "!")
+                        && !token.starts_with('@')
+                        && !token.contains(':')
+                    {
                         bare.push(format!("{token} in: {line}"));
                     }
                 }
@@ -411,30 +430,63 @@ mod tests {
     }
 
     #[test]
-    fn the_fields_that_commit_to_held_text_hide_the_event_and_a_bound_field_has_a_key_beside_it() {
-        for kind in ["fact trust.held", "take trust.held"] {
-            let held = shape(&kind.replace(" trust.held", ""), "trust.held", None).unwrap();
+    fn the_fields_that_commit_to_text_hide_the_event_and_a_kind_marked_never_read_is_hidden() {
+        for kind in ["fact", "take"] {
+            let held = shape(kind, "trust.held", None).unwrap();
             let Some(Field::Leaf(class)) = held.value.get("value_hash") else {
                 panic!("{kind}: value_hash is a leaf");
             };
-            assert_eq!(format!("{class:?}"), "Hidden", "{kind}");
+            assert_eq!(*class, Class::Hidden, "{kind}");
+            assert!(held.hidden, "{kind}");
         }
-        for (key, shape) in parse(TABLE) {
+        let released = shape("page", "redaction.released", None).unwrap();
+        let Some(Field::Object { fields, .. }) = released.value.get("releases") else {
+            panic!("releases is a list of objects");
+        };
+        assert_eq!(
+            fields.get("released_hash"),
+            Some(&Field::Leaf(Class::Hidden))
+        );
+        let mut never: Vec<String> = parse(TABLE)
+            .into_iter()
+            .filter(|(_, shape)| shape.hidden)
+            .map(|(key, _)| key)
+            .collect();
+        never.sort();
+        assert_eq!(
+            never,
+            [
+                "fact derived.hidden",
+                "fact redaction.released",
+                "fact trust.contested",
+                "fact trust.held",
+                "link redaction.released",
+                "link_transition redaction.released",
+                "page redaction.released",
+                "page trust.retiered#summary",
+                "take redaction.released",
+                "take trust.held",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_class_that_judges_one_named_subject_at_a_time_is_left() {
+        let mut classes = Vec::new();
+        for (_, shape) in parse(TABLE) {
             for fields in [&shape.value, &shape.cause] {
                 let mut objects = vec![fields];
                 while let Some(at) = objects.pop() {
-                    let has_key = at.values().any(|f| matches!(f, Field::Leaf(Class::Key)));
-                    for (name, field) in at {
+                    for field in at.values() {
                         match field {
-                            Field::Leaf(class) if format!("{class:?}") == "Bound" => {
-                                assert!(has_key, "{key}: {name}");
-                            }
+                            Field::Leaf(class) => classes.push(format!("{class:?}")),
                             Field::Object { fields, .. } => objects.push(fields),
-                            Field::Leaf(_) => {}
                         }
                     }
                 }
             }
         }
+        assert!(!classes.iter().any(|c| c == "Key" || c == "Bound"));
+        assert!(classes.iter().any(|c| c == "Foreign"));
     }
 }

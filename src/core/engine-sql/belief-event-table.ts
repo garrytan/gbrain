@@ -7,7 +7,8 @@
  * "The pages a belief event names"); test/belief-event-writers-guard.test.ts drives every writer and fails on one the table does not list.
  *
  * Syntax. A line is a comment (`#`), a set (`@NAME field...`, which later lines name as `@NAME`), or an event row
- * `subject_kind event_type[,event_type...] | value fields | cause fields`. A list of `-` is no field: the value is null. A field is
+ * `subject_kind event_type[,event_type...] | value fields | cause fields`. A list of `-` is no field: the value is null. A `!` among the
+ * value fields marks a kind whose events a remote read never returns (see below). A field is
  * `name:class`, always with its class (a field with none is a table that does not parse: nothing is `own` by default); `a.b` is the
  * field `b` of the object `a`, and `a[].b` the field `b` of each object of the list `a`. An event type that ends in `#summary` is the
  * variant of the event whose value carries `summary: true`. Each class says what the field is derived from, and so what a remote read
@@ -17,29 +18,32 @@
  *   publication, a purge request, a hold row): derived from nothing whose visibility the event does not carry; read as it is;
  * - `lifetime`: a page lifetime (a uuid), a page the event names;
  * - `ref`: a page reference (`L:<uuid>` or `S:<incarnation>:<slug>`), a page the event names;
- * - `key`: a subject key, the pages its grammar names (belief-history-refs.ts);
  * - `slug`: a slug in the event's own source, a page the event names; `eslug`: the same, read also as a bare entity name;
  * - `slugs`: a list of such slugs;
  * - `pair`: `[source id, slug]`, a page the event names;
  * - `agg`: an aggregate over other subjects of the page (totals, counts of rows), which commits to rows the caller may not read: a
  *   remote read hides the field and sends hashes over the value without it (belief/history.ts);
- * - `hidden`: a value or hash derived from data whose own visibility the event does not carry (the hash of held text): a remote read
- *   hides the whole event, and so does one keyed by a hold (the `h` key), until the hold carries its own privacy;
- * - `bound`: a hash derived from a subject key that a `key` field of the same object names, so the check of that key covers it.
+ * - `hidden`: a value or hash derived from data whose own visibility the event does not carry (the hash of held text, the hash of
+ *   released text): a remote read hides the whole event when the field is present, and so does one keyed by a hold (the `h` key);
+ * - `foreign`: a key or hash that names another subject than the event's own (an input of a retier, a replaced or replacing key, the
+ *   key a move came from): a remote read hides the whole event when the field is present;
+ * - `live`: a slug in the event's own source that must name a page that exists now and that the caller may read (the slugs of a
+ *   rename): a slug no page holds, or one a page the caller may not read holds, hides the event.
  *
- * A `key` field names another subject, and the event is read only when the subject is one the caller may read at its own visibility:
- * a fact key must say `world`, name a claim no private event of the source's facts carries, and lie on a page the caller may read and
- * that is not quarantined; a take key lies on such a page and names a take of a holder the caller may read; a hold key is never read.
+ * The rule of a remote read is that an event is returned only when it names no subject other than its own: the `foreign` and `hidden`
+ * fields, the `!` kinds (a bulk summary, a release, a hold, a fact's contested event, a fact's hidden derived rows) and a fact key that
+ * does not say `world` hide the event, whatever the page it lies on. A subject named by key is never judged at its own visibility:
+ * an event that names one is not read, so nothing of that subject's privacy has to be re-derived from the event.
  */
 
-export type FieldClass = 'own' | 'lifetime' | 'ref' | 'key' | 'slug' | 'eslug' | 'slugs' | 'pair' | 'agg' | 'hidden' | 'bound';
-const CLASSES: ReadonlySet<string> = new Set(['own', 'lifetime', 'ref', 'key', 'slug', 'eslug', 'slugs', 'pair', 'agg', 'hidden', 'bound']);
+export type FieldClass = 'own' | 'lifetime' | 'ref' | 'slug' | 'eslug' | 'slugs' | 'pair' | 'agg' | 'hidden' | 'foreign' | 'live';
+const CLASSES: ReadonlySet<string> = new Set(['own', 'lifetime', 'ref', 'slug', 'eslug', 'slugs', 'pair', 'agg', 'hidden', 'foreign', 'live']);
 
 /** One field of a value or a cause: a leaf of a class, or an object (a list of objects when `list`) with fields of its own. */
 export interface FieldSpec { cls: FieldClass | null; list: boolean; fields: Map<string, FieldSpec> | null }
 
 /** The fields an event of one kind may carry. */
-export interface EventShape { value: Map<string, FieldSpec>; cause: Map<string, FieldSpec> }
+export interface EventShape { value: Map<string, FieldSpec>; cause: Map<string, FieldSpec>; /** A kind a remote read never returns (the `!` of its row). */ hidden: boolean }
 
 export const BELIEF_EVENT_TABLE = `
 # What a batch's cause may carry on any event it writes (the cause its caller gave, and the operation and publication).
@@ -49,14 +53,14 @@ export const BELIEF_EVENT_TABLE = `
 @TAKE active:own claim:own holder:own kind:own resolved_at:own resolved_by:own resolved_outcome:own resolved_quality:own resolved_source:own resolved_unit:own resolved_value:own since_date:own source:own until_date:own weight:own
 @LINK origin_field:own link_kind:own resolution_type:own assertion_tense:own context:own
 @TRANS date_precision:own line_hash:own
-# The pages a subject's label names, and the keys and lifetimes a move or a replacement names.
+# The pages a subject's label names, and the keys and lifetimes a move or a replacement names (a key of another subject hides the event).
 @LFACT row:own label.subject_slug:slug label.entity_slug:eslug
 @LTAKE row:own label.slug:slug
 @LLINK label.from:pair label.to:pair label.origin:pair
-@FROM from_key:key from_lifetime:lifetime
-@REPLACES replaces:key
-@REPLACED replaced_by:key
-@INPUTS inputs[].subject_key:key inputs[].event_key:bound
+@FROM from_key:foreign from_lifetime:lifetime
+@REPLACES replaces:foreign
+@REPLACED replaced_by:foreign
+@INPUTS inputs[].subject_key:foreign inputs[].event_key:foreign
 @REPLAY cause:own request_id:own outcome:own
 @RUN op:own run:own row:own
 @BACKFILL version:own at_coverage_start:own
@@ -77,7 +81,7 @@ link_transition link.transition_removed | - | @BATCH label.from:pair label.to:pa
 
 page page.published | revision_before:own revision_after:own snapshot:own counts:agg deleted:own | @BATCH @BACKFILL
 page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before:own revision_after:own hard:own materialized:own visible:own | @BATCH
-page page.renamed | old_slug:slug new_slug:slug absorbed_lifetime:lifetime | @BATCH
+page page.renamed | old_slug:live new_slug:live absorbed_lifetime:lifetime | @BATCH
 page page.purged | - | @BATCH @REPLAY
 page backfill | backfill_complete:own versions:own reasons:own coverage_start:own | op:own purge_epoch:own
 page baseline | revision_after:own snapshot:own counts:agg deleted:own | op:own run:own
@@ -96,11 +100,13 @@ link_transition reconcile | @TRANS | op:own drift:own prior_event:own uncertifie
 page trust.retiered | from:own to:own | @BATCH @INPUTS
 fact trust.retiered | from:own to:own | @BATCH @INPUTS @LFACT
 take trust.retiered | from:own to:own | @BATCH @INPUTS @LTAKE
-page trust.retiered#summary | summary:own subjects:agg to:agg | op:own manifest:own
-page,fact,take trust.contested | - | @BATCH
-fact,take trust.held | value_hash:hidden | @BATCH
-page,fact,take,link,link_transition derived.hidden | - | @BATCH row:own
-page,fact,take,link,link_transition redaction.released | releases[].field:own releases[].purge_request:own releases[].released_hash:own | op:own released_by:own
+page trust.retiered#summary | ! summary:own subjects:agg to:agg | op:own manifest:own
+page,take trust.contested | - | @BATCH
+fact trust.contested | ! | @BATCH
+fact,take trust.held | ! value_hash:hidden | @BATCH
+page,take,link,link_transition derived.hidden | - | @BATCH row:own
+fact derived.hidden | ! | @BATCH row:own
+page,fact,take,link,link_transition redaction.released | ! releases[].field:own releases[].purge_request:own releases[].released_hash:hidden | op:own released_by:own
 
 coverage coverage.started,coverage.stopped | - | op:own run:own
 coverage coverage.complete | - | op:own run:own certified:own pages:own unkeyable_slugs:slugs unbaselined_slugs:slugs
@@ -157,14 +163,16 @@ export function parseBeliefEventTable(text: string): Map<string, EventShape> {
       sets.set(name, tokens.flatMap(t => t.startsWith('@') ? sets.get(t) ?? [t] : [t]));
       continue;
     }
-    const [head, value, cause, ...extra] = line.split('|').map(s => s.trim()) as [string, string?, string?, ...string[]];
+    const [head, rawValue, cause, ...extra] = line.split('|').map(s => s.trim()) as [string, string?, string?, ...string[]];
+    const hidden = rawValue !== undefined && rawValue.split(/\s+/)[0] === '!';
+    const value = hidden ? rawValue!.slice(1).trim() || '-' : rawValue;
     const [kinds, types, ...more] = head.split(/\s+/) as [string, string?, ...string[]];
     if (!types || value === undefined || cause === undefined || extra.length || more.length) throw new Error(`belief event table: malformed row ${line}`);
     for (const kind of kinds.split(',')) {
       if (!(SUBJECT_KINDS as readonly string[]).includes(kind)) throw new Error(`belief event table: unknown subject kind ${kind}`);
       for (const type of types.split(',')) {
         if (shapes.has(`${kind} ${type}`)) throw new Error(`belief event table: ${kind} ${type} listed twice`);
-        shapes.set(`${kind} ${type}`, { value: fieldsOf(value, sets), cause: fieldsOf(cause, sets) });
+        shapes.set(`${kind} ${type}`, { value: fieldsOf(value, sets), cause: fieldsOf(cause, sets), hidden });
       }
     }
   }

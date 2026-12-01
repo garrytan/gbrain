@@ -109,8 +109,7 @@ export async function remoteVisibleBeliefRows<R extends RemoteBeliefRowFields>(e
 
 /**
  * A row as a remote caller reads it, without anything that commits to data the caller may not read. An event keeps its own fields but
- * not the ones the table of its kind marks as aggregates over other subjects (a page event's `counts`, a bulk retier summary's
- * `subjects` and `to`), and its value hash covers the value as sent, so no guess at the totals can be tested against it. Its prior hash
+ * not the ones the table of its kind marks as aggregates over other subjects (a page event's `counts`), and its value hash covers the value as sent, so no guess at the totals can be tested against it. Its prior hash
  * is the value hash of the previous event of the subject, which commits to the same totals, so a page event sends none. The page state
  * hash of any row is a hash over every subject of the page, private ones included, so no remote row sends it (the empty string). The
  * value arrives parsed, or as JSON text from a store that returns it so. Null when the row's kind or fields are not in the table.
