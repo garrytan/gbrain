@@ -355,6 +355,7 @@ timeline extraction run as tiered derivers since #5575 (I2). A new writer
 that cannot be attributed yet is declared here:
 
 <!-- write-attribution-unattributed:start -->
+- `src/shadow/write-families.ts` (1): the shadow family compare's tag-claim probe (`scratchFamilyBack`) calls `addTag` on the compare child's scratch Rust store only, never on the brain, so there is no brain write to attribute.
 <!-- write-attribution-unattributed:end -->
 
 ## The privacy boundary
