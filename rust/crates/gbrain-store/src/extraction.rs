@@ -499,10 +499,10 @@ impl Store {
         }
         let mut names: BTreeMap<u64, Option<(String, String)>> = BTreeMap::new();
         let mut name = |id: u64| -> Result<(Value, Value)> {
-            if !names.contains_key(&id) {
-                let found =
-                    crate::pages::read_page_by_id(&*read, id)?.map(|p| (p.source_id, p.slug));
-                names.insert(id, found);
+            if let std::collections::btree_map::Entry::Vacant(slot) = names.entry(id) {
+                slot.insert(
+                    crate::pages::read_page_by_id(&*read, id)?.map(|p| (p.source_id, p.slug)),
+                );
             }
             Ok(match names.get(&id).cloned().flatten() {
                 Some((source, slug)) => (Value::String(source), Value::String(slug)),

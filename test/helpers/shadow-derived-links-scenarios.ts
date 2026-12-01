@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { captureTransactionWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
+import { readSideRows } from '../../src/shadow/derived-links-capture.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import type { WriteEvent } from '../../src/shadow/write-compare.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
@@ -461,5 +462,21 @@ export function defineDerivedLinkScenarios(ctx: WriteCompareContext): void {
         expect(r.detail).toContain('0 of 1000 comparable');
       }, 120_000);
     });
+  });
+
+  describe('the side-row read-back', () => {
+    test('reads relationship ranges as ISO dates whatever the session DateStyle: the Rust copy writes ISO, so a ::text range under SQL, DMY would differ', async () => {
+      await ctx.reset();
+      await fillSeedFixture(primary(), 'member_of');
+      await primary().putPage(ALICE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice Example.', timeline: `- **2026-01-05** | Started works_at [[${ACME}]]` } as never, { sourceId: SRC });
+      const snap = (await primary().readPageSnapshot(ALICE, { sourceId: SRC }))!;
+      await primary().replaceDerivedLinks({ slug: ALICE, sourceId: SRC, expectedRevision: snap.revision, sourceIncarnation: snap.sourceIncarnation }, [row(ALICE, { to: ACME, type: 'works_at' })], OPTS);
+      const refs = [{ source: SRC, slug: ALICE }, { source: SRC, slug: ACME }];
+      const under = (style: string) => primary().transaction(async (tx) => { await tx.executeRaw(`SET LOCAL DateStyle = '${style}'`); return readSideRows(tx)(refs); });
+      const iso = await under('ISO, MDY');
+      expect([...new Set((iso.relationships as Array<{ valid_ranges: string }>).map((r) => r.valid_ranges))]).toEqual(['{[2026-01-05,)}']); // one row per scope
+      expect(await under('SQL, DMY')).toEqual(iso);
+      expect(await under('German')).toEqual(iso);
+    }, 120_000);
   });
 }

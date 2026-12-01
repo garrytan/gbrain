@@ -107,6 +107,10 @@ export const readSideRows = (engine: BrainEngine): SidesRead => async (refs) => 
   const params = [refs.map((r) => r.source), refs.map((r) => r.slug)];
   const set = 'SELECT p.id FROM pages p WHERE (p.source_id::text, p.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))';
   const day = (c: string): string => `to_char(${c}, 'YYYY-MM-DD')`;
+  // A range list printed with ::text follows the session DateStyle; the Rust copy prints ISO, so each bound goes through to_char (infinity stays as text).
+  const bound = (c: string): string => `coalesce(CASE WHEN isfinite(${c}) THEN ${day(c)} ELSE ${c}::text END, '')`;
+  const ranges = (c: string): string => `'{' || coalesce((SELECT string_agg(CASE WHEN lower_inc(x) THEN '[' ELSE '(' END || ${bound('lower(x)')} || ',' || ${bound('upper(x)')}
+      || CASE WHEN upper_inc(x) THEN ']' ELSE ')' END, ',' ORDER BY x) FROM unnest(${c}) AS x), '') || '}'`;
   const read = async (sql: string): Promise<unknown[]> => {
     const rows = await engine.executeRaw<Record<string, unknown>>(`/* shadow write sides */ ${sql} LIMIT ${MAX_PRE_SIDE_ROWS + 1}`, params);
     if (rows.length > MAX_PRE_SIDE_ROWS) throw new Error('readback_too_large');
@@ -117,7 +121,7 @@ export const readSideRows = (engine: BrainEngine): SidesRead => async (refs) => 
       CASE WHEN w.checked_at = '-infinity' THEN 'pending' ELSE 'timed' END AS checked
       FROM wanted_links w JOIN pages o ON o.id = w.origin_page_id WHERE w.origin_page_id IN (${set}) ORDER BY w.id`),
     relationships: await read(`SELECT f.source_id AS from_source_id, f.slug AS from_slug, t.source_id AS to_source_id, t.slug AS to_slug, r.link_type, r.scope, r.source_id, r.semantics,
-      r.valid_ranges::text AS valid_ranges, r.status_now, ${day('r.first_start')} AS first_start, ${day('r.last_start')} AS last_start, ${day('r.last_end')} AS last_end,
+      ${ranges('r.valid_ranges')} AS valid_ranges, r.status_now, ${day('r.first_start')} AS first_start, ${day('r.last_start')} AS last_start, ${day('r.last_end')} AS last_end,
       r.undated_present::text AS undated_present, r.undated_past::text AS undated_past, r.disputed::text AS disputed, (r.retired_at IS NOT NULL)::text AS retired, r.evidence_hash
       FROM link_relationships r JOIN pages f ON f.id = r.from_page_id JOIN pages t ON t.id = r.to_page_id
       WHERE r.from_page_id IN (${set}) AND r.to_page_id IN (${set}) ORDER BY r.from_page_id, r.to_page_id, r.link_type, r.scope`),
