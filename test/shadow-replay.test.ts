@@ -23,7 +23,7 @@ import {
   startEpoch, wrapCaptureEngine, type CaptureRecord,
 } from '../src/shadow/capture.ts';
 import { captureDir, writePrivateJson } from '../src/shadow/capture-state.ts';
-import { FanOutSeedTarget, SqlSeedTarget } from '../src/shadow/replay-copy.ts';
+import { collectSeededValues, PieceFanOutTarget, SqlSeedTarget } from '../src/shadow/replay-copy.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runNightlyReplay, settleSeededEpoch } from '../src/shadow/replay-run.ts';
 import { appendPurgeIntent as purgeIntent } from '../src/core/belief/purge-mirror.ts';
@@ -382,10 +382,8 @@ describe('review fixes (ship pass 2)', () => {
 
   test('the seed lists ids inside JSON text and nested values too, so they are compared as stored values', async () => {
     const id = 'aaaaaaaa-1111-4222-8333-444444444444';
-    const rust = { seedPlan: async () => ({}) as never, importRelation: async () => ({ imported: 1, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) };
-    const fan = new FanOutSeedTarget(rust as never, {});
-    await fan.importRelation('s', 'pages', [{ slug: 'a', frontmatter: JSON.stringify({ owner: id.toUpperCase() }), tags: [`x:${id}`] } as never]);
-    expect(fan.seededIds.has(id)).toBe(true);
+    const seeded = collectSeededValues([{ slug: 'a', frontmatter: JSON.stringify({ owner: id.toUpperCase() }), tags: [`x:${id}`] } as never], new Set(), 0);
+    expect(seeded.has(id)).toBe(true);
   });
 
 });
@@ -405,7 +403,7 @@ describe('the replay copy keeps the owner-only held flag', () => {
     expect((await copy.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_held() AS held'))[0]?.held).toBe(false);
     const held: string[] = [];
     const rust = { seedPlan: async () => ({}) as never, async holdOwnerOnly(seedId: string) { held.push(seedId); return true; } };
-    const fan = new FanOutSeedTarget(rust as never, { pglite: new SqlSeedTarget(copy, {} as never) });
+    const fan = new PieceFanOutTarget(rust as never, new SqlSeedTarget(copy, {} as never), null as never);
     expect(await fan.holdOwnerOnly('seed-1')).toBe(true);
     expect(held).toEqual(['seed-1']);
     expect((await copy.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_held() AS held'))[0]?.held).toBe(true);
@@ -650,11 +648,8 @@ describe('fix round (review of aefcd32430)', () => {
   });
 
   test('#7 a future time the seed copied is a stored value, not replay noise, in any spelling', async () => {
-    const rust = { seedPlan: async () => ({}) as never, importRelation: async () => ({ imported: 1, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) };
-    const fan = new FanOutSeedTarget(rust as never, {});
-    await fan.seedPlan();
-    await fan.importRelation('s', 'pages', [{ slug: 'a', frontmatter: JSON.stringify({ expires: '2030-01-01T00:00:00.000Z' }) } as never]);
-    const n = new NormState(fan.seededIds, { from: 0, to: Date.parse('2031-01-01T00:00:00Z') });
+    const seeded = collectSeededValues([{ slug: 'a', frontmatter: JSON.stringify({ expires: '2030-01-01T00:00:00.000Z' }) } as never], new Set(), Date.now());
+    const n = new NormState(seeded, { from: 0, to: Date.parse('2031-01-01T00:00:00Z') });
     expect(firstDiff({ at: '2030-01-01 00:00:00+00' }, { at: '2030-01-02T00:00:00.000Z' }, n)).toEqual(['at']);
   });
 

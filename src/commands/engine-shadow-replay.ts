@@ -18,6 +18,39 @@ export interface ShadowReplayIo {
   brain: { key: string; dir: string; engine: string };
   config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null;
   openPrimary: () => Promise<BrainEngine>;
+  /** Test seams: subscribe to SIGINT and SIGTERM (returns the unsubscribe), and exit at once. */
+  onSignal?: (handler: () => void) => () => void;
+  exit?: (code: number) => void;
+}
+
+function defaultOnSignal(handler: () => void): () => void {
+  process.on('SIGINT', handler);
+  process.on('SIGTERM', handler);
+  return () => { process.off('SIGINT', handler); process.off('SIGTERM', handler); };
+}
+
+/**
+ * Runs the nightly replay and prints its outcome: 0 for a finished run; 1 for `seed_partial` (the stop and the resume
+ * step on stderr) and for a replay error (one stderr line, then a redacted trace for an unexpected seed failure).
+ */
+export async function replayOutcome(run: () => Promise<import('../shadow/replay-run.ts').NightlyResult>, json: boolean, io: Pick<ShadowReplayIo, 'out' | 'err'>): Promise<number> {
+  try {
+    const result = await run();
+    if (result.status === 'seed_partial') {
+      const stop = result.seed_stop ?? {};
+      if (json) io.out(JSON.stringify({ ...result, code: 'shadow_replay_seed_partial' }, null, 2));
+      io.err(`engine shadow: shadow_replay_seed_partial: ${REPLAY_ERRORS.shadow_replay_seed_partial.what} (${String(stop.code ?? 'stopped')}: ${String(stop.message ?? '')}) Fix: ${result.fix ?? REPLAY_ERRORS.shadow_replay_seed_partial.fix}`);
+      return 1;
+    }
+    io.out(json ? JSON.stringify(result, null, 2) : `replay: ${result.status}${result.replayed_epoch ? ` (epoch ${result.replayed_epoch}, coverage ${result.coverage})` : ''}${result.report ? `\nreport (local only): ${result.report}\nsummary (may leave this machine): ${result.summary}` : ''}`);
+    return 0;
+  } catch (e) {
+    if (!(e instanceof ReplayError)) throw e;
+    if (json) io.out(JSON.stringify(e.json(), null, 2));
+    io.err(`engine shadow: ${e.message}`);
+    for (const frame of e.info.trace ?? []) io.err(`  at ${frame}`);
+    return 1;
+  }
 }
 
 export async function runShadowReplayCommand(sub: string, rest: string[], io: ShadowReplayIo): Promise<number> {
@@ -27,15 +60,19 @@ export async function runShadowReplayCommand(sub: string, rest: string[], io: Sh
     const budgetMinutes = budget >= 0 ? Number(rest[budget + 1]) : 120;
     if (!Number.isFinite(budgetMinutes) || budgetMinutes <= 0) throw new ReplayError('shadow_replay_budget', '--budget-minutes needs a positive number');
     const { runNightlyReplay } = await import('../shadow/replay-run.ts');
+    // Ctrl-C or SIGTERM stops the seed at its next checkpoint (the run reports seed_partial); a second signal quits at once.
+    const abort = new AbortController();
+    let signals = 0;
+    const unsubscribe = (io.onSignal ?? defaultOnSignal)(() => {
+      signals += 1;
+      if (signals > 1) { (io.exit ?? ((c: number) => process.exit(c)))(130); return; }
+      io.err('engine shadow: stopping the seed at the next checkpoint (a signal again quits at once; the next run then seeds that night\'s copies from empty).');
+      abort.abort();
+    });
     try {
-      const result = await runNightlyReplay(nightlyDeps(io), { budgetMinutes });
-      io.out(json ? JSON.stringify(result, null, 2) : `replay: ${result.status}${result.replayed_epoch ? ` (epoch ${result.replayed_epoch}, coverage ${result.coverage})` : ''}${result.report ? `\nreport (local only): ${result.report}\nsummary (may leave this machine): ${result.summary}` : ''}`);
-      return 0;
-    } catch (e) {
-      if (!(e instanceof ReplayError)) throw e;
-      if (json) io.out(JSON.stringify({ schema_version: 1, status: 'error', code: e.code, ...REPLAY_ERRORS[e.code] }, null, 2));
-      io.err(`engine shadow: ${e.message}`);
-      return 1;
+      return await replayOutcome(() => runNightlyReplay({ ...nightlyDeps(io), signal: abort.signal }, { budgetMinutes }), json, io);
+    } finally {
+      unsubscribe();
     }
   }
 

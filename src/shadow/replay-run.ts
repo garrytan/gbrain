@@ -5,10 +5,11 @@
  *      acknowledge (sealEpoch), and the next epoch starts; it stays only while capture is on;
  *   3. replay the sealed epoch in the isolated child, killing it when the purge log changes or the budget runs out;
  *   4. delete the sealed epoch's recording and copies (the report stays);
- *   5. seed the new epoch's copies from one snapshot of the brain (Rust store and PGLite).
+ *   5. seed the new epoch's copies (Rust store and PGLite) in short read-only pieces of the brain (replay-seed.ts).
+ *      A seed stopped at a checkpoint is resumed by the next run before anything is sealed.
  * The first night only seeds. Nothing here writes to the brain.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
@@ -19,19 +20,15 @@ import {
 } from './capture.ts';
 import { acquireReplayLock } from './capture-lock.ts';
 import { captureDir, captureIsOn, writePrivateJson } from './capture-state.ts';
-import { FanOutSeedTarget, refusePostgresArm, SqlSeedTarget, type ArmImport } from './replay-copy.ts';
+import { refusePostgresArm } from './replay-copy.ts';
 import { ReplayError } from './replay-errors.ts';
 import { childEnv, hmacKey, prepareRun, removeRun, type ReplayReport, type RunSpec } from './replay.ts';
-import { runSeed, type SeedRecord, type SeedTarget } from './seed.ts';
-import { readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
+import {
+  REPLAY_RESUME_STEP, RESUMABLE_SEED_STOPS, seedEpochPieces, seedFailure, seedStopView, type BaseManifest, type ReplaySeedDeps, type SeedStart,
+} from './replay-seed.ts';
+import { SeedStop, type PieceSeedRecord, type PieceTarget } from './seed-pieces.ts';
 
-export interface BaseManifest {
-  version: 1;
-  epoch: string;
-  cut: { before: number; after: number | null };
-  seed: SeedRecord;
-  arms: Record<string, ArmImport>;
-}
+export type { BaseManifest } from './replay-seed.ts';
 
 export interface NightlyDeps {
   shadowDir: string;
@@ -42,17 +39,27 @@ export interface NightlyDeps {
   openPrimary(): Promise<BrainEngine>;
   loadAddon(): Promise<RustEngineAddonLoad>;
   rustDir?: string;
-  openStore(addon: object, path: string): Promise<SeedTarget & { close(): Promise<void> }>;
+  openStore(addon: object, path: string): Promise<PieceTarget & { close(): Promise<void> }>;
   /** A connected PGLite brain at a path, schema not yet created. */
   openSql(kind: 'pglite', where: string): Promise<BrainEngine>;
   /** Runs the child on `runDir` with `env`; resolves its exit code. `kill` stops it. */
   spawnChild(runDir: string, env: Record<string, string>): { exited: Promise<number>; kill(): void };
   now?: () => Date;
+  /** Aborted by SIGINT or SIGTERM: the seed stops at its next checkpoint and the run reports `seed_partial`. */
+  signal?: AbortSignal;
+  seedOptions?: ReplaySeedDeps['seedOptions'];
+  seedFaults?: ReplaySeedDeps['seedFaults'];
 }
 
 export interface NightlyResult {
   schema_version: 1;
-  status: 'replayed' | 'seeded_only' | 'purged' | 'off';
+  /** `seed_partial`: the seed of the new epoch stopped at a checkpoint; the next run resumes it (exit 1). */
+  status: 'replayed' | 'seeded_only' | 'purged' | 'off' | 'seed_partial';
+  /** How the new epoch's seed started (fresh, resumed, or reset and seeded from empty). */
+  seed?: SeedStart;
+  /** `seed_partial` only: the stop's safe fields and the resume step. */
+  seed_stop?: Record<string, unknown>;
+  fix?: string;
   replayed_epoch?: string;
   started_epoch?: string;
   coverage?: ReplayReport['coverage'];
@@ -61,45 +68,13 @@ export interface NightlyResult {
   summary?: string;
 }
 
-async function seedEpoch(deps: NightlyDeps, cap: string, epoch: EpochPointer): Promise<BaseManifest> {
-  const load = await deps.loadAddon();
-  if (!load.ok) throw new ReplayError('shadow_replay_addon_unavailable', `${load.code} (${load.reason})`);
-  const base = basesDir(cap, epoch.id);
-  mkdirSync(base, { recursive: true, mode: 0o700 });
-  const store = await deps.openStore(load.addon, join(base, 'rust'));
-  const sql: Record<string, SqlSeedTarget> = {};
-  const opened: BrainEngine[] = [];
-  let primary: BrainEngine | null = null;
-  try {
-    const plan = await store.seedPlan();
-    primary = await deps.openPrimary();
-    // Copies get the brain's own embedding layout (dimensions, model), not this process's defaults.
-    const identity = await readStoredEmbeddingIdentity(primary);
-    const init = identity?.model ? { embedding: { dimensions: identity.dimensions, model: identity.model } } : {};
-    const initCopy = (e: BrainEngine) => (e.initSchema as (o?: object) => Promise<void>).call(e, init);
-    const pglite = await deps.openSql('pglite', join(base, 'pglite'));
-    opened.push(pglite);
-    await initCopy(pglite);
-    sql.pglite = new SqlSeedTarget(pglite, plan);
-    const fan = new FanOutSeedTarget(store, sql);
-    const seed = await runSeed(primary, fan, { primaryEngine: deps.primaryEngine, now: deps.now });
-    for (const t of Object.values(sql)) await t.finish(primary);
-    const current = readEpoch(cap);
-    if (current?.id !== epoch.id || current.state !== 'recording') throw new ReplayError('shadow_replay_purged', 'the epoch was invalidated while it was seeded');
-    writePrivateJson(join(base, 'seeded-ids.json'), [...fan.seededIds].sort());
-    const manifest: BaseManifest = { version: 1, epoch: epoch.id, cut: fan.cut, seed, arms: fan.arms };
-    writePrivateJson(join(base, 'manifest.json'), manifest);
-    return manifest;
-  } finally {
-    await primary?.disconnect().catch(() => undefined);
-    for (const e of opened) await e.disconnect().catch(() => undefined);
-    await store.close().catch(() => undefined); // silent-read-ok: closing the seed's Rust store after the seed finished or failed; the seed's own outcome is what counts
-  }
-}
-
-function seedLosses(m: BaseManifest): boolean {
+export function seedLosses(m: BaseManifest): boolean {
   const r = m.arms.rust;
-  return m.seed.unseeded_gap_rows_total > 0 || m.seed.segmented_pages > 0 || !!r && (r.dropped > 0 || r.skipped > 0
+  const piece = m.seed as Partial<PieceSeedRecord>;
+  // The replay has no catch-up: rows the piece seed deferred (a live-brain race) and calls it could not count are losses.
+  const deferred = Object.values(piece.deferred ?? {}).some(byReason => Object.values(byReason).some(n => n > 0));
+  const uncertain = (piece.copy?.uncertain?.length ?? 0) > 0;
+  return m.seed.unseeded_gap_rows_total > 0 || m.seed.segmented_pages > 0 || deferred || uncertain || !!r && (r.dropped > 0 || r.skipped > 0
     || r.unmapped_columns.length > 0 || Object.values(r.losses).some(n => n > 0));
 }
 
@@ -214,12 +189,15 @@ export async function runNightlyReplay(deps: NightlyDeps, opts: { budgetMinutes?
     const purged = purgeIfLogChanged(cap, home);
     if (purgePending(cap)) throw new ReplayError('shadow_replay_purged', 'a purge could not delete every recording yet; nothing was replayed');
     let pointer = readEpoch(cap);
+    const on = captureIsOn(cap, deps.env);
+    // A recording epoch whose seed did not finish: resumed while capture is on and its base exists (replay-seed.ts
+    // resumes or resets it); otherwise retired as unseeded. It is not sealed until its seed finishes.
+    let resume: EpochPointer | null = null;
     if (pointer?.state === 'recording' && !existsSync(join(basesDir(cap, pointer.id), 'manifest.json'))) {
-      retireEpoch(cap, 'unseeded');
-      pointer = readEpoch(cap);
+      if (on && existsSync(basesDir(cap, pointer.id))) resume = pointer;
+      else { retireEpoch(cap, 'unseeded'); pointer = readEpoch(cap); }
     }
     const sealed = pointer && pointer.state !== 'invalidated' && existsSync(join(basesDir(cap, pointer.id), 'manifest.json')) ? pointer : null;
-    const on = captureIsOn(cap, deps.env);
     // The next seed must be able to open the brain (a PGLite brain held by a running serve cannot be): check before
     // retiring anything, so a busy brain leaves tonight's recording in place for a later run.
     if (on) {
@@ -253,6 +231,8 @@ export async function runNightlyReplay(deps: NightlyDeps, opts: { budgetMinutes?
         next = startEpoch(cap, home, deps.now?.(), { after: sealed.id });
       }
       if (!on) { retireEpoch(cap, 'unseeded'); next = null; } // capture is off: nothing records into it
+    } else if (resume) {
+      next = resume;
     } else if (on) {
       next = startEpoch(cap, home, deps.now?.());
     }
@@ -272,12 +252,16 @@ export async function runNightlyReplay(deps: NightlyDeps, opts: { budgetMinutes?
     if (!sealed && purged) result.status = 'purged';
     if (next && result.status !== 'purged') {
       try {
-        await seedEpoch(deps, cap, next);
+        result.seed = (await seedEpochPieces(deps, cap, basesDir(cap, next.id), next)).start;
       } catch (e) {
         const purgedNow = purgeLogChanged(next.purge_log, home) || (e instanceof ReplayError && e.code === 'shadow_replay_purged');
         if (purgedNow) { purgeCapture(cap); result.status = 'purged'; return result; }
-        retireEpoch(cap, 'seed_failed');
-        throw e instanceof ReplayError ? e : new ReplayError('shadow_replay_seed_failed', `error code ${(e as { code?: unknown }).code ?? (e as Error).name}`);
+        if (!(e instanceof SeedStop) || !RESUMABLE_SEED_STOPS.has(e.code)) {
+          retireEpoch(cap, 'seed_failed');
+          throw seedFailure(e);
+        }
+        // A stop at a checkpoint: the epoch keeps recording and its partial copies stay for the next run.
+        Object.assign(result, { status: 'seed_partial', seed_stop: seedStopView(e, 'kept'), fix: `${REPLAY_RESUME_STEP[0]!.toUpperCase()}${REPLAY_RESUME_STEP.slice(1)}.` });
       }
       if (!await settleSeededEpoch(cap, next, home)) result.status = 'purged';
       else if (result.status === 'off') result.status = 'seeded_only';

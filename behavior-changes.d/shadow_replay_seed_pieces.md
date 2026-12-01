@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+The nightly shadow replay (gbrain engine shadow replay) now copies the brain in short pieces instead of one long read, so it never holds a long transaction open on a live brain. The two copies are no longer one frozen moment of the brain: calls made while the seed runs are skipped, and more later calls may be labeled replay_diverged. If the seed is stopped by Ctrl-C, SIGTERM or a lost database connection, the run reports seed_partial and exits 1 with code shadow_replay_seed_partial; it keeps the partial copies and the recording, and running gbrain engine shadow replay again resumes the seed from its last checkpoint. A hard crash during a write to a copy makes the next run seed that night's copies again from empty, and the replay lock it leaves must be removed by hand after checking that no replay process is running.

@@ -15,13 +15,33 @@ export const REPLAY_ERRORS = {
   shadow_replay_addon_unavailable: { what: 'The Rust engine addon is not installed or does not match this release.', fix: 'Install the addon for this release (or set GBRAIN_RUST_ENGINE_ADDON to a build), then rerun.', changed: 'nothing', retry: 'after_fix' },
   shadow_replay_budget: { what: 'The replay ran past its time budget and was stopped; its work copies were deleted.', fix: 'Raise --budget-minutes or replay on a quieter night.', changed: 'deleted the run\'s work copies', retry: 'safe' },
   shadow_replay_key_invalid: { what: 'The per-brain hash key (capture/key) is empty, short or not hex, so no report or summary was written (its hashes would be guessable).', fix: 'Delete capture/key (the next run writes a new one; earlier summaries become incomparable), then rerun.', changed: 'nothing', retry: 'after_fix' },
+  shadow_replay_seed_partial: { what: 'The seed of tonight\'s copies stopped at a checkpoint (Ctrl-C, SIGTERM or a lost database connection); the partial copies are kept.', fix: 'Run gbrain engine shadow replay again: it resumes the seed from its last checkpoint.', changed: 'kept the partial copies and the recording', retry: 'safe' },
+  shadow_replay_settle_unsupported: { what: 'The replay seed was asked to settle an interrupted import call; it resets that generation instead.', fix: 'Nothing: rerun gbrain engine shadow replay; it seeds that night\'s copies from empty.', changed: 'nothing', retry: 'safe' },
   shadow_replay_busy: { what: 'Another replay holds the lock for this brain, or a crashed replay left its lock behind.', fix: 'Wait for the running replay to end. For a stale lock (the message says so: its process is gone and its deadline passed), remove the lock file it names, then rerun.', changed: 'nothing', retry: 'after_fix' },
 } as const satisfies Record<string, ReplayErrorInfo>;
 
 export type ReplayErrorCode = keyof typeof REPLAY_ERRORS;
 
+/**
+ * Details a replay error can carry past its registry entry: a fix specific to this stop, safe fields of the seed
+ * stop (codes, names, counts, what happened to the copies) and a short redacted trace for an unexpected failure.
+ */
+export interface ReplayErrorDetails {
+  fix?: string;
+  seed?: Record<string, unknown>;
+  trace?: string[];
+}
+
 export class ReplayError extends Error {
-  constructor(readonly code: ReplayErrorCode, readonly detail: string) {
-    super(`${code}: ${REPLAY_ERRORS[code].what} (${detail}) Fix: ${REPLAY_ERRORS[code].fix}`);
+  constructor(readonly code: ReplayErrorCode, readonly detail: string, readonly info: ReplayErrorDetails = {}) {
+    super(`${code}: ${REPLAY_ERRORS[code].what} (${detail}) Fix: ${info.fix ?? REPLAY_ERRORS[code].fix}`);
+  }
+
+  /** The `--json` body of this error. */
+  json(): Record<string, unknown> {
+    return {
+      schema_version: 1, status: 'error', code: this.code, ...REPLAY_ERRORS[this.code], detail: this.detail,
+      ...(this.info.fix ? { fix: this.info.fix } : {}), ...(this.info.seed ? { seed: this.info.seed } : {}), ...(this.info.trace ? { trace: this.info.trace } : {}),
+    };
   }
 }

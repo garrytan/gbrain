@@ -2,7 +2,8 @@
  * The piece mode of the shadow seed (`gbrain engine shadow seed`): the brain is copied in short keyset pieces, each read in
  * its own read-only transaction that is capped under a minute, and every import call is recorded in
  * `<shadow dir>/seed-progress.json` (src/shadow/seed-progress.ts), so a budget stop, a crash or Ctrl-C resumes where it
- * stopped. `runSeed` (src/shadow/seed.ts) keeps the one-snapshot mode for the nightly replay.
+ * stopped. The nightly replay seeds its copies in pieces too (src/shadow/replay-seed.ts); `runSeed` (src/shadow/seed.ts) is the
+ * one-snapshot mode, which no command uses any more.
  *
  * The cap. Each piece is BEGIN READ ONLY, the digest session settings, `statement_timeout` (what is left of the client
  * deadline), `idle_in_transaction_session_timeout` and, on a PostgreSQL 17 or newer server, `transaction_timeout`, then ONE

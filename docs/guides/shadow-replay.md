@@ -39,6 +39,23 @@ record. `gbrain engine shadow capture status` lists how many processes are recor
 Each later `gbrain engine shadow replay` replays the recording since the last run, deletes that recording and its
 copies, and seeds fresh copies for the next one. Run it once a night. It needs the Rust engine addon installed.
 
+The seed copies the brain in pieces: each piece is one short read of the brain (at most 55 seconds), and nothing is
+written to a copy while a read of the brain is open, so the seed never holds a long transaction on a live brain. A
+checkpoint after each piece records how far it got. If you press Ctrl-C, the process gets SIGTERM, or the database
+connection is lost and does not come back, the run stops with `seed_partial`: it exits 1, keeps the partial copies and
+the recording, and prints the step `run gbrain engine shadow replay again: it resumes the seed from its last
+checkpoint`. The next run resumes from that checkpoint instead of starting over. A second Ctrl-C quits at once (exit
+130); that is a hard stop, below.
+
+A run resumes only when the partial copies can be trusted. The next run seeds the copies again from empty (both, in
+pieces) when the last run was killed in the middle of a write to a copy, when the files that record the seed's progress
+are missing or damaged, when the copies were made by another addon build or for another brain, and after any other
+seed stop (a seed budget, a cancel the database did not confirm, an error). The recording is never lost in any of these
+cases. Known limit: a hard crash (SIGKILL, power loss, a second Ctrl-C) during a write to a copy makes the next run
+re-seed that night's copies from empty. A hard crash also leaves the replay lock behind: the next run stops with
+`shadow_replay_busy` and names the lock file. Check that no replay process is still running, remove that file, and run
+`gbrain engine shadow replay` again.
+
 The seed opens the brain itself. A PGLite brain can be open in only one process, so on a PGLite brain stop resident
 gbrain processes (`gbrain serve`, an MCP server) for the few minutes of the nightly run and start them again after. If
 the brain cannot be opened, the run stops with `shadow_replay_seed_failed` before it retires anything, and the
@@ -51,12 +68,17 @@ in this release") before anything runs.
 
 ## What the replay does and does not do
 
-- The arms are compared with each other, never with the live brain. They start from the same snapshot.
+- The arms are compared with each other, never with the live brain. Both copies are filled from the same reads, so
+  they start from the same rows. Those rows are not one frozen moment of the brain: each piece reads the brain as it
+  is when that piece runs, so a row changed while the seed runs can be copied before or after the change.
 - Ids (UUIDs) the seed copied, including ones inside JSON and lists, are compared as stored values; only ids and times the replay itself produced are
   matched one to one between arms.
 - Two replays of one brain cannot run at once; a lock a crashed replay left behind is never taken over
-  automatically, and the error names the file to remove.
-- Calls that finished before the snapshot are skipped (`pre_cut`); calls that overlap it are skipped (`boundary`).
+  automatically, and the error names the file to remove (check first that no replay process holds it).
+- Calls that finished before the seed started are skipped (`pre_cut`). Calls made while the seed ran are skipped
+  (`boundary`): for a resumed seed, that is from the start of the first run to the end of the run that finished it.
+  Because the copies are not one frozen moment, more of the calls after the seed can fail the same way on both copies
+  and be labeled `replay_diverged` (below).
 - Committed transactions replay as one group; rolled-back ones are skipped.
 - Only engine calls are recorded. Each call belongs to the recording that was current when it started, so a call
   caught by a purge never lands in the next recording.
@@ -69,7 +91,7 @@ in this release") before anything runs.
   A wrong stored id or a wrong date is still a difference.
 - When the seed could not copy everything into the Rust store, Rust differences are labeled `*_seed_loss`.
 - A call that succeeded on the live brain but fails the same way on every copy is labeled `replay_diverged`, never a
-  match. The usual cause is a conditional write whose expected revision was created after the snapshot: the replay
+  match. The usual cause is a conditional write whose expected revision was created while the seed ran: the replay
   passes the recorded revision as is, so such calls prove nothing either way.
 - Read-back sweeps read each written page in the source the write named, whether the source is an option or a plain
   argument. Batch writes are read back for every page their rows
@@ -131,7 +153,8 @@ Nothing here needs the brain's owner. Run these on the brain's host only.
    processes, run `gbrain engine shadow replay --json`, start them again; on a Postgres brain, run the command alone. Use the wrapper (the one that sets
    `GBRAIN_HOME`; see [cron-schedule.md](cron-schedule.md#calling-gbrain-unattended)). Keep stderr in the local log.
 4. After each run, read the JSON on stdout. `status` is `replayed`, `seeded_only`, `purged` or `off`; on an error it
-   is `error` with a `code` from the table below.
+   is `error` with a `code` from the table below. `seed_partial` (exit 1, code `shadow_replay_seed_partial`) means the
+   seed stopped at a checkpoint: run the same command again, now or at the next scheduled run, and it resumes.
 5. Send off the host only `summary.json` (its path is in `summary`). Never send `report.json` paths with run names,
    the recording, the copies, stderr or the log.
 6. Stop with `gbrain engine shadow capture off`; delete with `gbrain engine shadow capture delete --yes`.
@@ -147,5 +170,7 @@ Nothing here needs the brain's owner. Run these on the brain's host only.
 | `shadow_replay_postgres_unavailable` | postgres replay arm not in this release | unset `GBRAIN_SHADOW_REPLAY_POSTGRES_URL` | after fix |
 | `shadow_replay_key_invalid` | the per-brain hash key `capture/key` is empty, short or not hex; nothing was written | delete `capture/key` (a new one is written; earlier summaries become incomparable) | after fix |
 | `shadow_replay_budget` | the run passed `--budget-minutes` (default 120) | raise the budget | safe |
+| `shadow_replay_seed_partial` | the seed of tonight's copies stopped at a checkpoint (Ctrl-C, SIGTERM or a lost database connection); the partial copies and the recording are kept | run `gbrain engine shadow replay` again: it resumes the seed from its last checkpoint | safe |
+| `shadow_replay_settle_unsupported` | the replay seed was asked to settle an interrupted write to a copy; it seeds that night's copies from empty instead | nothing: rerun `gbrain engine shadow replay` | safe |
 
 The registry with every field is `src/shadow/replay-errors.ts`.
