@@ -95,21 +95,18 @@ export async function seedEpochPieces(deps: ReplaySeedDeps, cap: string, base: s
   const addonBuild = typeof (load.addon as { engineBuild?: unknown }).engineBuild === 'string' ? (load.addon as { engineBuild: string }).engineBuild : 'unknown';
   let state = inspectBase(base, deps.seedFaults);
   let start: SeedStart = state.kind === 'reset' ? { mode: 'reset', reset_reason: state.reason } : { mode: state.kind === 'resume' ? 'resumed' : 'fresh' };
-  for (let attempt = 0; ; attempt++) {
-    if (state.kind === 'reset') { resetBase(base); state = { kind: 'fresh' }; }
-    else mkdirSync(base, { recursive: true, mode: 0o700 });
-    try {
-      const manifest = await seedOnce(deps, cap, base, epoch, load.addon, addonBuild, state);
-      return { manifest, start };
-    } catch (e) {
-      if (attempt === 0 && state.kind === 'resume' && e instanceof SeedStop && BINDING_STOPS.has(e.code)) {
-        state = { kind: 'reset', reason: `binding_${e.reason ?? e.code}` };
-        start = { mode: 'reset', reset_reason: state.reason };
-        continue;
-      }
-      throw e;
-    }
+  if (state.kind === 'reset') { resetBase(base); state = { kind: 'fresh' }; }
+  else mkdirSync(base, { recursive: true, mode: 0o700 });
+  if (state.kind === 'fresh') return { manifest: await seedOnce(deps, cap, base, epoch, load.addon, addonBuild, state), start };
+  try {
+    return { manifest: await seedOnce(deps, cap, base, epoch, load.addon, addonBuild, state), start };
+  } catch (e) {
+    // A resume the copies no longer bind to (the plan, the addon or the primary changed) restarts once from empty.
+    if (!(e instanceof SeedStop && BINDING_STOPS.has(e.code))) throw e;
+    start = { mode: 'reset', reset_reason: `binding_${e.reason ?? e.code}` };
   }
+  resetBase(base);
+  return { manifest: await seedOnce(deps, cap, base, epoch, load.addon, addonBuild, { kind: 'fresh' }), start };
 }
 
 async function seedOnce(deps: ReplaySeedDeps, cap: string, base: string, epoch: EpochPointer, addon: object, addonBuild: string,
