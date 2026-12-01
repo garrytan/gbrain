@@ -245,7 +245,7 @@ test/engine-parity/lineage-fact-reads.test.ts	14	0
 test/engine-parity/link-read-options.test.ts	17	0
 test/engine-parity/link-reads.test.ts	16	0
 test/engine-parity/link-temporal.test.ts	22	0
-test/engine-parity/links.test.ts	38	0
+test/engine-parity/links.test.ts	41	0
 test/engine-parity/list-reads.test.ts	2	0
 test/engine-parity/loop-mutes.test.ts	5	0
 test/engine-parity/managed-claims-on-rust.test.ts	6	0
@@ -314,7 +314,7 @@ test/engine-parity/page-visibility.test.ts	8	0
 test/engine-parity/page-window-chunk-reads.test.ts	2	0
 test/engine-parity/page-withdrawal-overlay.test.ts	6	0
 test/engine-parity/page-write-readers.test.ts	5	1
-test/engine-parity/pages.test.ts	47	0
+test/engine-parity/pages.test.ts	48	0
 test/engine-parity/persistence-binding-reads.test.ts	3	0
 test/engine-parity/persistence-declaration.test.ts	13	0
 test/engine-parity/persistence.test.ts	72	0
@@ -428,7 +428,7 @@ test/engine-parity/shared-skill-members.test.ts	10	1
 test/engine-parity/skill-pack-roots.test.ts	2	0
 test/engine-parity/slot-ends-callers.test.ts	3	0
 test/engine-parity/slot-ends-refusal.test.ts	1	0
-test/engine-parity/slug-normalize.test.ts	4	12
+test/engine-parity/slug-normalize.test.ts	4	13
 test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/snapshot-body-generation.test.ts	3	0
 test/engine-parity/soak-counter-writes.test.ts	2	0
@@ -511,7 +511,7 @@ test/engine-parity/valid-time-member-reads.test.ts	3	0
 test/engine-parity/vector-candidate-window.test.ts	2	0
 test/engine-parity/vector-options.test.ts	4	0
 test/engine-parity/version-preimage.test.ts	4	0
-test/engine-parity/versions-raw.test.ts	23	0
+test/engine-parity/versions-raw.test.ts	24	0
 test/engine-parity/volunteer-events.test.ts	6	0
 test/engine-parity/wanted-links.test.ts	5	0
 test/engine-parity/wanted-markers.test.ts	4	0
