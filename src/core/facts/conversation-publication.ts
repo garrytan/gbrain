@@ -816,23 +816,27 @@ const log = (line: string) => process.stderr.write(`[extract-conversation-facts]
  * nothing, so a source whose owner is on another host is not reported failed.
  */
 export async function managedConversationPublisher(engine: BrainEngine, sourceId: string,
-  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; maintenanceAuthority?: MaintenanceAuthority }): Promise<ManagedConversationPublisher | null> {
-  if (opts.dryRun) return null;
+  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; maintenanceAuthority?: MaintenanceAuthority; deadlineAtMs?: number; noEmbed?: boolean }): Promise<ManagedConversationPublisher | null> {
   if (opts.maintenanceAuthority) {
     const { managedPersistenceEnabled } = await import('../persistence/ownership.ts');
     const { assertPersistenceAccepting } = await import('../persistence/service.ts');
     if (!await managedPersistenceEnabled(engine)) return null;
     assertPersistenceAccepting(engine);
     const active = (await engine.listAllSources({ includeArchived: false })).some(s => s.id === sourceId);
-    if (!active) return null;
+    if (!active) {
+      throw opError('source_changed', 'The maintenance source is not active.',
+        `Source '${sourceId}' is missing or archived, so maintenance submitted nothing and no model was called.`,
+        { fix: readFix('Lists registered sources, archived ones included.', { argv: ['gbrain', 'sources', 'list', '--json'] }) });
+    }
   } else if (!await maintenanceCallerPreflight(engine, sourceId)) {
     return null;
   }
+  if (opts.dryRun) return null;
   const config = loadConfig() ?? { engine: engine.kind };
   const prepare = async (): Promise<ManagedPublisherRun> => {
-    const authority = opts.maintenanceAuthority ?? (await maintenancePreflight(engine, sourceId))!;
+    const authority = opts.maintenanceAuthority ?? (await maintenancePreflight(engine, sourceId, undefined, { deadlineAtMs: opts.deadlineAtMs }))!;
     await assertConversationAdmissionHeadroom(engine, authority, await plannedAdmissions(engine, sourceId, opts));
-    return { authority, embedding: await resolveManagedFactsEmbedding(engine, config), index: await loadGenerationIndex(engine, authority) };
+    return { authority, embedding: opts.noEmbed ? null : await resolveManagedFactsEmbedding(engine, config), index: await loadGenerationIndex(engine, authority) };
   };
   return { engine, config, prepare, run: null, settled: new Map(), batch: [], bytes: 0 };
 }

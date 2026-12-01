@@ -19,7 +19,8 @@ import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
 import { ANCHOR_SLUG, CONVERSATION_FACTS_INTENT, CONVERSATION_FACTS_PROTOCOL, CONVERSATION_FACTS_SOURCE_PREFIX } from '../src/core/facts/conversation-publication.ts';
-import { extractIncrementalF6ForMutation, extractIncrementalF6ForSync } from '../src/core/facts/f6-incremental.ts';
+import { extractIncrementalF6ForMutation, extractIncrementalF6ForSync, resolveF6IncrementalMaxCostUsd } from '../src/core/facts/f6-incremental.ts';
+import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import type { WriteAuthority, WriteRequest } from '../src/core/persistence/model.ts';
 import { prepareMaintenanceMutation } from '../src/core/persistence/prepared-maintenance.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
@@ -797,5 +798,205 @@ for (const backend of testBackends()) {
         expect(counter.calls).toBe(1);
       });
     });
+  }, 60_000);
+
+  test(`${backend}: Astra security/correctness invariants (sidecar block, stale revision, guest source, malformed cap, CLI sync grant, noEmbed, budget cost, managed dry-run preflight)`, async () => {
+    // 1. Malformed GBRAIN_F6_EXTRACT_CAP_USD fails closed.
+    for (const bad of ['abc', '-1', '0.1usd', 'NaN', 'Infinity']) {
+      expect(resolveF6IncrementalMaxCostUsd({ GBRAIN_F6_EXTRACT_CAP_USD: bad })).toEqual({
+        cap: 0,
+        explicit: true,
+        invalid: true,
+      });
+    }
+
+    await withUnmanagedBrain(databaseUrl, async ({ engine, home, ctx }) => {
+      const counter = { calls: 0 };
+      installStubChat(() => 'Acme Example confirmed the security hardening checklist.', counter);
+
+      // 2. local_stdio put_page referencing a real raw_transcript sidecar in sync.repo_path never reads/extracts it.
+      const repoDir = join(home, 'sidecar-repo');
+      mkdirSync(repoDir, { recursive: true });
+      writeFileSync(
+        join(repoDir, 'restricted.md'),
+        '**Alice Example:** Secret sidecar token alpha-9999.\n**Bob Example:** Do not disclose alpha-9999.\n',
+      );
+      await engine.setConfig('sync.repo_path', repoDir);
+
+      const stdioReg = await registerLocalWriter(engine, 'stdio', {
+        sourceIds: ['*'],
+        operations: null,
+        scopes: ['read', 'write'],
+        slugPrefixes: null,
+      }, true);
+
+      await withEnv({ GBRAIN_F6: '1', GBRAIN_F6_EXTRACT_CAP_USD: '0.50' }, async () => {
+        await withVerifiedLocalRegistration(engine, stdioReg, () =>
+          operationsByName.put_page.handler(ctx({ remote: true, transport: 'stdio' }), {
+            slug: 'conversations/2026-10-12/sidecar-attempt',
+            content: [
+              '---',
+              'title: Sidecar probe',
+              'type: conversation',
+              'date: 2026-10-12',
+              'raw_transcript: restricted.md',
+              '---',
+              '**Alice Example:** Public summary line.',
+              '**Bob Example:** Public reply line.',
+              '',
+            ].join('\n'),
+            request_id: randomUUID(),
+          }),
+        );
+        expect(counter.calls).toBe(0);
+        const sidecarAudit = await engine.executeRaw<{ n: number }>(
+          `SELECT count(*)::int AS n FROM facts WHERE source_id='default' AND source_markdown_slug=$1`,
+          ['conversations/2026-10-12/sidecar-attempt'],
+        );
+        expect(Number(sidecarAudit[0]?.n ?? 0)).toBe(0);
+      });
+
+      // 3. Stale revision bound to WriteRequest skips under lock with 0 LLM calls.
+      await withEnv({ GBRAIN_F6: '0' }, async () => {
+        await operationsByName.put_page.handler(ctx(), {
+          slug: 'conversations/2026-10-12/rev-check',
+          content: CONVERSATION_BODY('rev-check'),
+          request_id: randomUUID(),
+        });
+      });
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        const snap = await engine.readPageSnapshot('conversations/2026-10-12/rev-check', { sourceId: 'default' });
+        const staleRow = {
+          operation: 'put_page',
+          state: 'committed',
+          page_id: snap!.page.id,
+          outcome: { status: 'created_or_updated', revision: 'stale-revision-does-not-match' },
+          source_id: 'default',
+          slug: 'conversations/2026-10-12/rev-check',
+          principal_kind: 'local_cli',
+          authority: {
+            version: 1,
+            principal: { kind: 'local_cli', id: 'cli' },
+            remote: false,
+            sourceId: 'default',
+            sourceIncarnation: 'inc-1',
+            scopes: ['read', 'write'],
+            operations: null,
+            slugPrefixes: null,
+          },
+          intent: {},
+        } as unknown as WriteRequest;
+        const revRes = await extractIncrementalF6ForMutation(ctx(), staleRow);
+        expect(revRes?.ran).toBe(false);
+        expect(counter.calls).toBe(0);
+      });
+
+      // 4. Malformed GBRAIN_F6_EXTRACT_CAP_USD skips with invalid_cap and 0 LLM calls.
+      await withEnv({ GBRAIN_F6: '1', GBRAIN_F6_EXTRACT_CAP_USD: '0.1usd' }, async () => {
+        const res = await extractIncrementalF6ForSync(engine, {
+          sourceId: 'default',
+          pagesAffected: ['conversations/2026-10-12/rev-check'],
+          since: null,
+          changedCount: 1,
+          firstSync: false,
+        });
+        expect(res).toEqual({ ran: false, skipped: 'invalid_cap' });
+        expect(counter.calls).toBe(0);
+      });
+
+      // 5. Canonical guest source (config.guest=true, not config.role='guest') is skipped on sync.
+      await engine.updateSourceConfig('default', { guest: true });
+      try {
+        await withEnv({ GBRAIN_F6: '1' }, async () => {
+          const res = await extractIncrementalF6ForSync(engine, {
+            sourceId: 'default',
+            pagesAffected: ['conversations/2026-10-12/rev-check'],
+            since: null,
+            changedCount: 1,
+            firstSync: false,
+          });
+          expect(res).toEqual({ ran: false, skipped: 'guest_source' });
+          expect(counter.calls).toBe(0);
+        });
+      } finally {
+        await engine.updateSourceConfig('default', { guest: false });
+      }
+
+      // 6. Operation-bound local_cli registration (missing extract_facts) is skipped on sync.
+      const opBoundCli = await registerLocalWriter(engine, 'cli', {
+        sourceIds: ['*'],
+        operations: ['submit_job'],
+        scopes: ['read', 'write'],
+        slugPrefixes: null,
+      }, true);
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        const res = await withVerifiedLocalRegistration(engine, opBoundCli, () =>
+          extractIncrementalF6ForSync(engine, {
+            sourceId: 'default',
+            pagesAffected: ['conversations/2026-10-12/rev-check'],
+            since: null,
+            changedCount: 1,
+            firstSync: false,
+          }),
+        );
+        expect(res).toEqual({ ran: false, skipped: 'operation_bound_client' });
+        expect(counter.calls).toBe(0);
+      });
+
+      // 7. External BudgetTracker records spend delta into result.spent_usd AND noEmbed leaves embeddings null.
+      const tracker = new BudgetTracker({ maxCostUsd: 1.0, label: 'test-external' });
+      const extRes = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slugs: ['conversations/2026-10-12/rev-check'],
+        sleepMs: 0,
+        budgetTracker: tracker,
+        skipReceiptPage: true,
+        noEmbed: true,
+      });
+      expect(extRes.facts_inserted).toBeGreaterThanOrEqual(1);
+      expect(extRes.spent_usd).toBeDefined();
+      expect(extRes.spent_usd!).toBeGreaterThanOrEqual(0);
+      const extFacts = await engine.executeRaw<{ has_emb: boolean }>(
+        `SELECT (embedding IS NOT NULL) AS has_emb FROM facts WHERE source_id='default' AND source_markdown_slug=$1 AND source LIKE $2`,
+        ['conversations/2026-10-12/rev-check', `${CONVERSATION_FACTS_SOURCE_PREFIX}%`],
+      );
+      expect(extFacts.length).toBeGreaterThanOrEqual(1);
+      expect(extFacts.every(r => r.has_emb === false)).toBe(true);
+    });
+
+    // 8. Managed dry-run preflight enforces active source even when GBRAIN_F6 is off,
+    //    AND managed sync fallback ignores non-sync HTTP writes (only extracts managed_sync_import rows).
+    await managedBrain(async ({ engine, ctx, root }) => {
+      initGitRepo(root);
+      commitFile(root, 'README.md', '# Managed dry-run preflight\n', 'init');
+      await withEnv({ GBRAIN_F6: '0' }, async () => {
+        await expect(
+          runExtractConversationFactsCore(engine, { sourceId: 'nonexistent-source', dryRun: true }),
+        ).rejects.toThrow(/not active|missing or archived/i);
+      });
+
+      const counter = { calls: 0 };
+      installStubChat(() => 'Acme Example isolated managed sync receipts.', counter);
+      const since = new Date(Date.now() - 5000).toISOString();
+      await withEnv({ GBRAIN_F6: '1' }, async () => {
+        // Put a conversation page as a remote HTTP caller (must NOT be extracted by HTTP hook or by managed sync fallback).
+        await operationsByName.put_page.handler({ ...ctx, remote: true, transport: 'http' }, {
+          slug: 'conversations/2026-10-12/http-concurrent',
+          content: CONVERSATION_BODY('http-concurrent'),
+          request_id: randomUUID(),
+        });
+        expect(counter.calls).toBe(0);
+        const syncRes = await extractIncrementalF6ForSync(engine, {
+          sourceId: 'default',
+          pagesAffected: [],
+          since,
+          changedCount: 1,
+          firstSync: false,
+        });
+        expect(syncRes).toEqual({ ran: false, skipped: 'no_changed_pages' });
+        expect(counter.calls).toBe(0);
+      });
+      await disposePersistenceConsumer(engine).catch(() => {});
+    }, { databaseUrl });
   }, 60_000);
 }

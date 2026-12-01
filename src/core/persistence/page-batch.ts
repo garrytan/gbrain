@@ -343,7 +343,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
   const wireWaitMs = parseWireWriteWaitMs(params.wait_ms);
   await extractIncrementalF6ForBatch(ctx, sourceId, newlySettled, {
     wireWaitMs,
-    remainingWaitMs: wireWaitMs !== undefined ? remaining() : undefined,
+    deadlineAtMs: wireWaitMs !== undefined ? Date.now() + remaining() : undefined,
   });
   repeats.repeatOf.forEach((firstIndex, index) => {
     if (firstIndex === undefined) return;
@@ -395,7 +395,7 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
     if (list) list.push(row); else bySource.set(row.source_id, [row]);
   }
   for (const [sourceId, sourceRows] of bySource) {
-    await extractIncrementalF6ForBatch(ctx, sourceId, sourceRows);
+    await extractIncrementalF6ForBatch(ctx, sourceId, sourceRows, { wireWaitMs: ctx.writeWaitMs });
   }
   return outcomes;
 }

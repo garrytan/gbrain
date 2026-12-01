@@ -264,10 +264,9 @@ export interface ExtractConversationFactsCoreOpts {
   budgetTracker?: BudgetTracker;
   /** Bypass `facts.extraction_enabled=false`. Power-user escape. */
   overrideDisabled?: boolean;
-  /** Skip creating an unmanaged `extracts/` receipt page (used by inline incremental writes). */
-  skipReceiptPage?: boolean;
-  /** Pre-authorized managed maintenance authority (used by verified local stdio incremental writes). */
+  skipReceiptPage?: boolean; disableSidecarRead?: boolean; noEmbed?: boolean; deadlineAtMs?: number;
   maintenanceAuthority?: import('../core/facts/conversation-publication.ts').MaintenanceAuthority;
+  lockPageGuard?: (page: Page, revision: string) => boolean;
   /**
    * v0.41.15.0 (D9 wrapper): in-process worker count for the per-page
    * fan-out. Default 1 (back-compat). Recommended 5-20 for LLM-bound
@@ -666,7 +665,7 @@ interface ExtractCoreState {
    * caller overrides; when undefined the production fail-hard
    * `extractFactsFromTurnWithOutcome` path runs.
    */
-  extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
+  extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>; noEmbed?: boolean; disableSidecarRead?: boolean;
   /**
    * v0.41.15.0 (D11): shared per-(sourceId, slug) checkpoint map mutated
    * in place from processPage callers. Map.set is atomic in JS's single-
@@ -748,12 +747,9 @@ function snapshotVersionToken(page: Page, input: { body: string; sidecar?: true 
     .digest('hex')}`;
 }
 
-async function preparePageSnapshot(
-  engine: BrainEngine,
-  page: Page,
-): Promise<ConversationPageSnapshot> {
+async function preparePageSnapshot(engine: BrainEngine, page: Page, opts: { allowSidecar?: boolean } = {}): Promise<ConversationPageSnapshot> {
   try {
-    const input = await readConversationInput(engine, page, { priorFacts: () => countConversationFacts(engine, page.source_id, page.slug) });
+    const input = await readConversationInput(engine, page, { priorFacts: () => countConversationFacts(engine, page.source_id, page.slug), allowSidecar: opts.allowSidecar });
     return { page, body: input.body, ...(input.window ? { window: input.window } : {}), versionToken: snapshotVersionToken(page, input) };
   } catch (error) {
     if (!(error instanceof ConversationBodyTooLargeError)) throw error;
@@ -1191,7 +1187,7 @@ export async function runExtractConversationFactsCore(
     types,
     factVisibility,
     signal,
-    extractor: opts.extractor,
+    extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,
     cpMap: new Map(),
     llmFallbackModel,
   };
@@ -1233,11 +1229,10 @@ export async function runExtractConversationFactsCore(
           async () => {
             // Re-fetch under the advisory lock. Batch enumeration is only a
             // candidate list; it must never become the snapshot we certify.
-            const currentPage = await engine.getPage(page.slug, { sourceId });
-            if (!currentPage) {
-              state.result.pages_skipped_disappeared++;
-              return { newEndIso: null };
-            }
+            const currentSnap = opts.lockPageGuard ? await engine.readPageSnapshot(page.slug, { sourceId }) : null;
+            const currentPage = opts.lockPageGuard ? (currentSnap?.page ?? null) : await engine.getPage(page.slug, { sourceId });
+            if (!currentPage || currentPage.deleted_at) { state.result.pages_skipped_disappeared++; return { newEndIso: null }; }
+            if ((opts.lockPageGuard && (!currentSnap || !opts.lockPageGuard(currentPage, currentSnap.revision))) || (state.disableSidecarRead && hasRawTranscriptSidecar(currentPage))) { state.result.pages_skipped++; return { newEndIso: null }; }
 
             // Close the race between batch selection and lock acquisition.
             if (!opts.force && opts.grammar === undefined) {
@@ -1259,7 +1254,7 @@ export async function runExtractConversationFactsCore(
               if (newestEnd) state.cpMap.set(cpMapKey(sourceId, currentPage.slug), newestEnd);
               return { newEndIso: newestEnd };
             }
-            const snapshot = await preparePageSnapshot(engine, currentPage);
+            const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
             return processPage(state, snapshot, opts.sinceIso);
           },
           { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES },
@@ -1398,11 +1393,11 @@ export async function runExtractConversationFactsCore(
   };
 
   let ownedTracker: BudgetTracker | null = null;
+  const externalStartSpent = opts.budgetTracker ? opts.budgetTracker.totalSpent : 0;
   try {
     if (opts.budgetTracker) {
-      // Caller-managed scope — use as-is, no wrap (nested wrap REPLACES
-      // tracker per gateway.ts AsyncLocalStorage semantics).
-      await body();
+      // Caller-managed scope — use as-is, no wrap (nested wrap REPLACES tracker per gateway.ts AsyncLocalStorage).
+      try { await body(); } finally { result.spent_usd = Math.max(0, opts.budgetTracker.totalSpent - externalStartSpent); }
     } else {
       const pricingOverrides = await loadPricingOverrides(engine);
       const tracker = new BudgetTracker({
@@ -1423,7 +1418,7 @@ export async function runExtractConversationFactsCore(
       Object.assign(result, { budget_exhausted: true, budget_reason: err.reason, budget_model: err.modelId });
       if (err.pricing) result.budget_pricing = err.pricing;
       if (opts.budgetTracker) {
-        result.spent_usd = opts.budgetTracker.totalSpent;
+        result.spent_usd = Math.max(0, opts.budgetTracker.totalSpent - externalStartSpent);
       }
       // Fall through to receipt+rollup write so the partial run is
       // still observable in extract_health doctor + extracts/ pages.
@@ -1475,13 +1470,7 @@ export async function runExtractConversationFactsCore(
  * carries that state in its frontmatter (round='full' regardless; the
  * halt is recorded as a halt_delta=1 in the rollup table).
  */
-async function writeRunReceiptAndRollup(
-  engine: BrainEngine,
-  sourceId: string,
-  result: ExtractConversationFactsResult,
-  halted: boolean,
-  skipReceiptPage = false,
-): Promise<void> {
+async function writeRunReceiptAndRollup(engine: BrainEngine, sourceId: string, result: ExtractConversationFactsResult, halted: boolean, skipReceiptPage = false): Promise<void> {
   const now = new Date().toISOString();
   // run_id: stable-ish identifier for this run. Includes day so multiple
   // runs of the same source on different days don't collide on the

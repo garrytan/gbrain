@@ -259,6 +259,7 @@ export async function submitPageMutation(ctx: OperationContext,
   assertPersistenceAccepting(ctx.engine);
   // #6007: wait_ms is a reply deadline from arrival, never part of the write's identity.
   const arrived = performance.now();
+  const arrivedEpochMs = Date.now();
   const { wait_ms: wireWait, ...params } = input.params;
   const wireWaitMs = parseWireWriteWaitMs(wireWait);
   const waitMs = () => wireWaitMs !== undefined ? Math.max(0, wireWaitMs - (performance.now() - arrived)) : input.waitMs ?? ctx.writeWaitMs;
@@ -289,7 +290,7 @@ export async function submitPageMutation(ctx: OperationContext,
   emitFenceNotice(ctx, response, row.slug);
   await extractIncrementalF6ForMutation(ctx, settled, {
     wireWaitMs,
-    remainingWaitMs: wireWaitMs !== undefined ? waitMs() : undefined,
+    deadlineAtMs: wireWaitMs !== undefined ? arrivedEpochMs + wireWaitMs : undefined,
   });
   return { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
     ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) };

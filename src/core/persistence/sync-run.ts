@@ -73,6 +73,7 @@ import { withSyncTail } from './sync-tail.ts';
 import { assertDrainLease, currentDrainLease, leaseHeldResult, readDrainHolder, withDrainLease } from './sync-lease.ts';
 import { LockUnavailableError, syncLockId } from '../db-lock.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
+import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { assertPassAdmission, isPassBatchKey, passBatchStep, passedOverBefore, passRequestId, readPassBatch, setPassBatch, type PassEntry } from './sync-pass-batch.ts';
 import type { PassStamp } from './sync-prepare.ts';
 import { runSyncPass } from './sync-pass-run.ts';
@@ -883,8 +884,7 @@ function cursorIntent(cursor: Cursor, key: string): Pick<SyncIntent, 'cursorKey'
 function countCommitted(counts: Cursor['counts'], pending: Pending, outcome: WriteRequest['outcome']): void {
   if (outcome?.noop !== true) {
     if (pending.intent.kind === 'managed_sync_delete') counts.deleted++;
-    else if (pending.intent.renameFrom) counts.renamed = (counts.renamed ?? 0) + 1;
-    else if (pending.pageId === null) counts.added++; else counts.modified++;
+    else { if (pending.intent.renameFrom) counts.renamed = (counts.renamed ?? 0) + 1; else if (pending.pageId === null) counts.added++; else counts.modified++; recordF6SyncCommitted(pending.slug, { pageId: pending.pageId, revision: typeof outcome?.revision === 'string' && outcome.revision ? outcome.revision : null }); }
   }
   counts.chunks += Number(outcome?.chunks ?? 0); if (outcome?.pass_stamp === 'folded') counts.folded = true;
   if ((outcome?.recovered_frontmatter || outcome?.comment_value) && pending.intent.path) counts.recovered = addRecovered(counts.recovered,

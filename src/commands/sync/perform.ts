@@ -31,7 +31,7 @@ import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
-import { extractIncrementalF6ForSync } from '../../core/facts/f6-incremental.ts';
+import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
 
 export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
   return performSyncWithRecursionFlag(engine, opts, false);
@@ -39,17 +39,37 @@ export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<
 
 async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts, fromLockRecursion: boolean): Promise<SyncResult> {
   const since = opts.dryRun ? null : await syncStartedAt(engine);
-  const result = await routeSync(engine, opts);
+  const trackF6 = !fromLockRecursion && !opts.dryRun && isF6IncrementalEnabled();
+  let result: SyncResult;
+  let f6Committed: Map<string, ExpectedPageRevision> | undefined;
+  if (trackF6) {
+    const tracked = await withF6SyncCommittedTracker(() => routeSync(engine, opts));
+    result = tracked.value;
+    f6Committed = tracked.committed;
+  } else {
+    result = await routeSync(engine, opts);
+  }
   const sourceId = opts.sourceId ?? 'default';
   if (!opts.dryRun && result.status !== 'dry_run') await syncIdentityDecisions(engine, sourceId, serr, result.status === 'first_sync' ? 'all' : await changedSlugs(engine, sourceId, result, since));
-  if (!fromLockRecursion && !opts.dryRun && !opts.noExtract && result.status !== 'dry_run' && result.status !== 'up_to_date' && result.status !== 'blocked_by_failures') {
+  const effectiveNoExtract = Boolean(opts.noExtract || result.inherited_options?.includes('noExtract') || currentCompanyBrainSync(sourceId));
+  const effectiveNoEmbed = Boolean(opts.noEmbed || result.inherited_options?.includes('noEmbed'));
+  if (
+    trackF6
+    && !effectiveNoExtract
+    && result.status !== 'dry_run'
+    && result.status !== 'up_to_date'
+    && result.status !== 'blocked_by_failures'
+    && !(await getCompanyBrainProfile(engine, sourceId))
+  ) {
     await extractIncrementalF6ForSync(engine, {
       sourceId,
       pagesAffected: result.pagesAffected ?? [],
+      committedPages: f6Committed,
       since,
       changedCount: (result.added ?? 0) + (result.modified ?? 0) + (result.renamed ?? 0),
       firstSync: result.status === 'first_sync',
-      noExtract: opts.noExtract,
+      noExtract: effectiveNoExtract,
+      noEmbed: effectiveNoEmbed,
       dryRun: opts.dryRun,
       signal: opts.signal,
     });
