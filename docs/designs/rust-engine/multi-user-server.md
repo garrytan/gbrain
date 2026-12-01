@@ -659,7 +659,12 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     of strings: a text, a binary value, a map or an object where a list is expected, or an entry that is not a string, is refused
     (`invalid_argument`) before any read, and only the checked copy (the distinct slugs, the two fields of a page row, the named
     fields of a name-variant or belief-history query) goes on to the store. The name-variant reads take at most 64 types, slug
-    patterns and probes (`too_many_types`, `too_many_patterns`).
+    patterns and probes (`too_many_types`, `too_many_patterns`). A query argument (the prefix candidate query, the name-variant
+    query, the belief history query) must be a plain record, as a decoded frame holds it: a binary view, a list, a map or an
+    instance of another class is refused (`invalid_argument`) before it is copied, because a spread of a view over bytes makes one
+    property for each byte. The source list of the alias and text-mention reads follows the same rule: omitted or null it is the
+    whole grant, and a text, a binary value, a map, an object, a number or an entry that is not a text is refused
+    (`invalid_argument`) and never widens to the grant.
   - `readEntityIdentityIdsForPages` sends no stored group id. The id of an automatic group is `dedupe-auto/` plus 16 hex digits of an
     unsalted SHA-256 over every member's source and slug, and `person-` ids hold the same kind of hash, so a caller that saw one next
     to a readable member could hash candidate pairs offline and confirm a member it may not read (a page of a source outside the

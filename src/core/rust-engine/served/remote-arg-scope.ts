@@ -145,7 +145,14 @@ export async function pageIdRefsInGrant<R extends Ref & { id: number | string }>
   return refs.filter(r => grant.has(r.source_id) || (extra.has(r.source_id) && core.has(Number(r.id))));
 }
 
-const obj = (given: unknown): Raw => (typeof given === 'object' && given !== null && !Array.isArray(given) ? { ...(given as Raw) } : {});
+/** A plain record: what a decoded frame holds for an object. A view over bytes, a list, a map and an instance of another class are not. */
+const isPlainRecord = (given: unknown): given is Raw => {
+  if (typeof given !== 'object' || given === null || Array.isArray(given)) return false;
+  const proto = Object.getPrototypeOf(given);
+  return proto === Object.prototype || proto === null;
+};
+/** A copy of a plain record, else an empty one: a spread of anything else would enumerate it (a view over bytes: one property for each byte). */
+const obj = (given: unknown): Raw => (isPlainRecord(given) ? { ...given } : {});
 const strings = (given: unknown): string[] => (Array.isArray(given) ? given.filter((x): x is string => typeof x === 'string') : []);
 const run = (...args: unknown[]): Verdict => ({ args });
 const empty = (answer: unknown): Verdict => ({ empty: answer });
@@ -394,6 +401,25 @@ function stringList(member: string, what: string, given: unknown, noun: string, 
   return [...given];
 }
 
+/**
+ * A query argument as a copy of a plain record. An omitted or null one is empty; a binary view, a list, a map or an instance of another
+ * class is refused before it is copied (a spread of a view over bytes makes one property for each byte).
+ */
+function recordArg(member: string, what: string, given: unknown, noun: string): Raw {
+  if (given === undefined || given === null) return {};
+  if (!isPlainRecord(given)) throw refusedForm(member, what, 'invalid_argument', `the ${noun} argument is not a plain record`);
+  return { ...given };
+}
+
+/**
+ * A source list argument narrowed to the grant, each source once. An omitted or null list is the whole grant; a text, a binary value, a
+ * map, an object or a list with an entry that is not a text is refused before any read, so a malformed list never widens to the grant.
+ */
+function sourceListArg(member: string, what: string, given: unknown, grant: Grant): string[] {
+  if (given === undefined || given === null) return [...grant];
+  return [...new Set(stringList(member, what, given, 'sourceIds').filter(id => grant.has(id)))];
+}
+
 /** A text argument: a string, or one of the other forms refused before any read. */
 function textArg(member: string, what: string, given: unknown, noun: string): string {
   if (typeof given !== 'string') throw refusedForm(member, what, 'invalid_argument', `the ${noun} argument is not a text`);
@@ -509,7 +535,7 @@ function boundedPatterns(member: string, what: string, noun: 'patterns' | 'types
  * MAX_PATTERNS strings and the limit is a finite number, else refused before any read.
  */
 function variantQuery(member: string, what: string, q: unknown): { types: string[]; slugPatterns: string[]; probes: string[]; limit: number } {
-  const asked = obj(q);
+  const asked = recordArg(member, what, q, 'query');
   if (typeof asked.limit !== 'number' || !Number.isFinite(asked.limit)) {
     throw refusedForm(member, what, 'invalid_argument', 'the limit argument is not a number');
   }
@@ -595,7 +621,7 @@ const sourceRows = (member: string, what: string, answer: unknown): ArgScope => 
  * longer pair list is refused before any read. The rows are bounded by the pages that exist.
  */
 const sourcesRows = (member: string, what: string): ArgScope => (engine, grant, [sourceIds, slugs, ...rest]) => {
-  const sources = [...new Set(narrowList(sourceIds ?? undefined, grant))];
+  const sources = sourceListArg(member, what, sourceIds, grant);
   if (sources.length === 0) return empty([]);
   const distinct = boundedListSlugs(member, what, slugs, sources.length, true);
   return { args: [sources, distinct, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) };
@@ -935,8 +961,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // be named, and the policy check and the data read are one snapshot.
   readPrefixCandidates: (_e, grant, [sourceId, q]) => {
     if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
-    const asked = obj(q);
     const what = 'The prefix candidate read';
+    const asked = recordArg('readPrefixCandidates', what, q, 'query');
     let patterns: Raw;
     if ('patterns' in asked) patterns = { patterns: boundedPatterns('readPrefixCandidates', what, 'patterns', asked.patterns) };
     else {
@@ -998,7 +1024,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // with no history does. The server forces `remote` and `takesHolders` whatever the client sent, and keeps the same rule over the
   // rows it gets back (defence in depth; it drops none).
   readBeliefHistoryRows: async (engine, grant, [spec]) => {
-    const asked = obj(spec);
+    const asked = recordArg('readBeliefHistoryRows', 'The belief history read', spec, 'query');
     if (typeof asked.sourceId !== 'string' || !grant.has(asked.sourceId)) return empty([]);
     if (asked.slug !== null && asked.slug !== undefined) {
       if (typeof asked.slug !== 'string' || Buffer.byteLength(asked.slug, 'utf8') > MAX_SLUG_BYTES) return empty([]);
