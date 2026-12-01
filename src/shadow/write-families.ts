@@ -20,6 +20,7 @@
  * `capability_missing` line it always had, until the capture covers these tables. A transaction is read as the pilot's is (write-capture.ts), at its commit.
  */
 import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/graduation-digest.ts';
@@ -86,7 +87,27 @@ export interface FamilyPre extends PreImage {
 /** What a family preimage read reports beside the preimage: the bytes it read, and `budget`, the most it may read. */
 export interface FamilyReadOut { budget?: number; bytes: number }
 
-const opts = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
+/** Marks an options argument that is not a plain record of values: its fields are never read (a getter there is caller code). */
+const UNREADABLE_OPTS: unique symbol = Symbol('unreadable_opts');
+/**
+ * A member's options as plain values, read without running caller code: only a plain object (or none) whose own string keys are all values is read,
+ * copied field by field from its property descriptors. Anything else (a typed array, an abort signal or a class instance carrying the fields, a
+ * Proxy, a getter) is UNREADABLE_OPTS: familyTarget then throws family_target_unreadable, and the seal and column checks answer true (fail closed).
+ */
+const opts = (v: unknown): Record<string | symbol, unknown> => {
+  if (!v || typeof v !== 'object') return {};
+  if (types.isProxy(v)) return { [UNREADABLE_OPTS]: true };
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return { [UNREADABLE_OPTS]: true };
+  const out: Record<string, unknown> = {};
+  for (const key of Reflect.ownKeys(v)) {
+    if (typeof key === 'symbol') continue;
+    const d = Object.getOwnPropertyDescriptor(v, key);
+    if (!d || !('value' in d)) return { [UNREADABLE_OPTS]: true };
+    out[key] = d.value;
+  }
+  return out;
+};
 /**
  * The slug a member writes, as the primary resolves it: upsertChunks and sealChunks run validateSlug (Unicode NFC and lower case, unless the caller
  * keeps a stored spelling), every other compared member looks the page up by the exact text it is given.
@@ -109,6 +130,7 @@ export function familyTarget(op: string, args: unknown[]): FamilyTarget {
     return { table, slug: slugOf(op, args[0]), source: sourceOf(args[1]), norms: [...new Set(norms as string[])].filter((n) => n.length > 0) };
   }
   const o = opts(args[op === 'deleteChunks' ? 1 : 2]);
+  if (UNREADABLE_OPTS in o) throw new Error('family_target_unreadable');
   return { table, slug: slugOf(op, args[0]), source: sourceOf(o.sourceId) };
 }
 
@@ -116,7 +138,7 @@ export function familyTarget(op: string, args: unknown[]): FamilyTarget {
  * True for an upsertChunks with `sealChunkerVersion`. The primary writes only the listed chunks and keeps the rest, and the Rust store refuses the
  * option: a sampled one is capability_missing (write-capture.ts), and one later in a sample's transaction is `chunk_seal_partial`.
  */
-export const sealedUpsert = (op: string, args: unknown[]): boolean => op === 'upsertChunks' && opts(args[2]).sealChunkerVersion !== undefined;
+export const sealedUpsert = (op: string, args: unknown[]): boolean => { if (op !== 'upsertChunks') return false; const o = opts(args[2]); return UNREADABLE_OPTS in o || o.sealChunkerVersion !== undefined; };
 
 /** The sample key of a family write in a transaction's log: its table and page, by slug or by id. */
 export function familyKey(op: string, args: unknown[]): string {
@@ -133,12 +155,14 @@ const UPSERT_DROPPED = ['pageId', 'signal', 'auditSite'];
  * descriptor's model ahead of the gateway and the config (engine-sql/chunks.ts): a sampled one is capability_missing (write-capture.ts), and one later
  * in a sample's transaction is `chunk_embedding_column` (familyArgs), never replayed without it.
  */
-export const columnUpsert = (op: string, args: unknown[]): boolean => op === 'upsertChunks' && opts(args[2]).embeddingColumn !== undefined;
+export const columnUpsert = (op: string, args: unknown[]): boolean => { if (op !== 'upsertChunks') return false; const o = opts(args[2]); return UNREADABLE_OPTS in o || o.embeddingColumn !== undefined; };
 /** The arguments the replay runs: upsertChunks without the options above. One with an embedding column descriptor throws `chunk_embedding_column` (uncomparable). */
 export function familyArgs(op: string, args: unknown[]): unknown[] {
   if (op !== 'upsertChunks' || !args[2]) return args;
-  if (columnUpsert(op, args)) throw new Error('chunk_embedding_column');
-  const o = { ...opts(args[2]) };
+  const read = opts(args[2]);
+  if (UNREADABLE_OPTS in read) throw new Error('family_target_unreadable');
+  if (read.embeddingColumn !== undefined) throw new Error('chunk_embedding_column');
+  const o = { ...read };
   for (const k of UPSERT_DROPPED) delete o[k];
   return [args[0], args[1], o, ...args.slice(3)];
 }
@@ -491,9 +515,10 @@ export interface FamilyWriteEvent extends WriteEvent { fam: string }
 export function configKeys(name: string, args: unknown[]): string[] | null | undefined {
   const spec = memberKind(name) === 'mapped' ? WRITE_MAP[name] : undefined;
   if (!spec?.tables.includes('config')) return undefined;
-  if (!plainArgs(args)) return null; // read before the primary write: never run a getter in the caller's arguments
   try {
-    const plan = spec.plan?.(args);
+    // Read before the primary write, so the plan sees the primitive arguments only: every config key a plan names comes from a constant or a
+    // primitive argument (setConfig's key), and an object argument, where a getter could run caller code, is never read.
+    const plan = spec.plan?.(args.map((v) => (v !== null && (typeof v === 'object' || typeof v === 'function') ? undefined : v)));
     if (!plan) return null;
     const keys = plan.filter((t) => t.relation === 'config').map((t) => t.sel?.key);
     return keys.length && keys.every((k) => typeof k === 'string') ? keys as string[] : null;

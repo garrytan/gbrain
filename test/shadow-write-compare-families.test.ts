@@ -989,6 +989,26 @@ describe('a Postgres-capable sampler engine keeps master\'s capability_missing l
     await sampler.settle(10_000);
     expect(viaShadow.box.reads).toBe(direct.box.reads);
   }, 60_000);
+  test('options that are a built-in object carrying a getter are not read either: the family key is unknown, and the getter runs only in the primary', async () => {
+    const counted = () => { const box = { reads: 0 }; return { box, opts: Object.defineProperty(new Uint8Array(0), 'sourceId', { get() { box.reads++; return 'default'; } }) }; };
+    const direct = counted();
+    await primary.addTag(ALICE, 'pg-view-getter', direct.opts as never);
+    await primary.removeTag(ALICE, 'pg-view-getter');
+    const sampler = createWriteSampler({ rate: 1, random: () => 1, send: () => true, active: () => true } as never);
+    const wrapped = wrapShadowEngine(pg(), { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
+    const viaShadow = counted();
+    await wrapped.transaction(async (tx) => { await tx.addTag(ALICE, 'pg-view-getter', viaShadow.opts as never); });
+    await sampler.settle(10_000);
+    expect({ reads: viaShadow.box.reads, tagged: (await primary.getTags(ALICE)).includes('pg-view-getter') }).toEqual({ reads: direct.box.reads, tagged: true });
+    await primary.removeTag(ALICE, 'pg-view-getter');
+    const { configKeys, familyKey } = await import('../src/shadow/write-families.ts');
+    const view = counted();
+    const signal = Object.defineProperty(new AbortController().signal, 'sourceId', { get() { view.box.reads++; return 'default'; } });
+    expect({
+      key: familyKey('addTag', [ALICE, 'x', view.opts]), signalKey: familyKey('addTag', [ALICE, 'x', signal]),
+      cfg: configKeys('putPage', [ALICE, {}, view.opts]), reads: view.box.reads,
+    }).toEqual({ key: '', signalKey: '', cfg: ['access.restrictions_present'], reads: 0 });
+  }, 60_000);
 });
 
 describe('the comparer admits a family sample only by its own rules', () => {
