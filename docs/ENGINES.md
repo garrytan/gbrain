@@ -2142,7 +2142,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   transaction from the rows the triggers captured and
   builds the before and after pictures from the side table. A sample that a transaction committed after the mark
   could have changed is `moved`; one whose transaction cannot be named is `capture_unowned` (a root `deletePage`,
-  `addLink`, `refreshPageBody` or `setPageEmbeddingSignature` returns nothing that names it) or `capture_ambiguous`.
+  `refreshPageBody` or `setPageEmbeddingSignature` returns nothing that names it; a root `addLink` is named by the
+  links image of its one row) or `capture_ambiguous`.
   A trigger disabled and enabled again between two reads changes its catalog row's `xmin`, so the reader sees it and
   books the window `capture_off`; what remains is a superuser's direct catalog edit and the microseconds between the
   catalog read and the snapshot.
@@ -2154,8 +2155,14 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `setPageEmbeddingSignature` (the soft-delete race) are not made on Postgres, since those writes are
   `capture_unowned`. `target_absent` cannot happen on Postgres; a competing transaction gives `capture_ambiguous`
   rather than `moved`, and `moved` shows only for a `putPage` whose page revision changed. The count-mismatch race
-  is tested only with a forged event. Measured at sample rate 1.0 on a clean brain (import, `put_page`, root
-  `putPage`/`addLink`/`deletePage`): 10.3% of samples `capture_unowned`, 75% of in-transaction writes compared.
+  is tested only with a forged event. A one-shot `gbrain put`, `gbrain link` or `gbrain unlink` is compared: the
+  capture reader starts as soon as the command connects (waiting at most 500 ms for its first mark), so its first
+  write has one. A put whose links step writes, changes or removes a link (to another page or to itself) is
+  `in_transaction_other_write`, because the comparison replays the page write alone; a put's links to other pages are
+  not compared yet. A repeat `gbrain link` that changes nothing is `nothing_to_compare`. On a managed brain a save
+  inside a transaction is still not compared. Measured at sample rate 1.0 on a clean brain (import, `put_page`, root
+  `putPage`/`addLink`/`deletePage`), before a root `addLink` compared: 10.3% of samples `capture_unowned`, 75% of
+  in-transaction writes compared.
 - **Eligibility.** The swap reads the evidence with one read-only query: `eligibility.writer_hosts_7d` counts the
   machines that claimed writes in the last 7 days (from the first start of the current seed at the earliest, with 10 minutes of slack; starting again keeps that
   start, `start` replaces the hooks in one transaction so writers are never unhooked in between, and `stop` records a gap row in
