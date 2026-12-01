@@ -3,7 +3,11 @@
 These nine cells are the BEAM lane of the ontology-sql preregistration
 ([docs/benchmarks/2026-11-29-ontology-sql-preregistration.md](../../../../docs/benchmarks/2026-11-29-ontology-sql-preregistration.md)):
 three memory systems, each read by the three models under test, at BEAM's 100K tier (all 20 conversations, 400
-questions), every arm filling the reader's context to the same 8,000-token target. None has run.
+questions), every arm filling the reader's context to the same 8,000-token target. All nine ran in the counted run; the
+results are in [docs/benchmarks/2026-11-29-ontology-sql.md](../../../../docs/benchmarks/2026-11-29-ontology-sql.md).
+The three gbrain cells set `trim_to_delivered`, so their rendered context is cut to `delivered_tokens` (8,100) before
+the reader sees it, and the judge check ran after the counted cells from their saved receipts, both under the
+preregistration's dated amendments.
 
 | Arm | Provider | What it retrieves |
 |---|---|---|
