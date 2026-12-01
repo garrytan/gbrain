@@ -9,6 +9,7 @@ import type { InvalidationBatch } from '../../src/shadow/invalidations.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import type { OwnWriteCredit, OwnWriteCreditRecord } from '../../src/shadow/own-write-credit.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
+import type { WriteSampler } from '../../src/shadow/write-capture.ts';
 
 export interface CreditedEngine<E extends BrainEngine> {
   engine: E;
@@ -18,8 +19,11 @@ export interface CreditedEngine<E extends BrainEngine> {
   batches: InvalidationBatch[];
 }
 
-/** `relations.has`: what the follower applies; the default is every relation, as when the follower's plan holds them all. */
-export function creditedEngine<E extends BrainEngine>(primary: E, ledger: OwnWriteLedger, relations: Pick<ReadonlySet<string>, 'has'> = { has: () => true }): CreditedEngine<E> {
+/**
+ * `relations.has`: what the follower applies; the default is every relation, as when the follower's plan holds them all.
+ * `writes`: a write sampler, as `attach.ts` passes it when write comparisons are on (on Postgres an outermost transaction then gets a capture scope).
+ */
+export function creditedEngine<E extends BrainEngine>(primary: E, ledger: OwnWriteLedger, relations: Pick<ReadonlySet<string>, 'has'> = { has: () => true }, writes?: WriteSampler): CreditedEngine<E> {
   const records: OwnWriteCreditRecord[] = [];
   const batches: InvalidationBatch[] = [];
   const credit: OwnWriteCredit = { ledger, relations, onCredit: (record) => { records.push(record); } };
@@ -27,6 +31,7 @@ export function creditedEngine<E extends BrainEngine>(primary: E, ledger: OwnWri
     sampleRate: 0,
     follow: { sink: { publish: (batch) => { batches.push(batch); } } },
     ownWrites: credit,
+    ...(writes ? { writes } : {}),
   });
   return { engine, records, batches };
 }

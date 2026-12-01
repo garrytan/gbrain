@@ -36,6 +36,7 @@ import { openReadSource, type ReadSource } from '../../src/shadow/read-pool.ts';
 import { installWriterHooks } from '../../src/shadow/writer-hooks.ts';
 import { installCaptureHooks } from '../../src/shadow/capture-hooks.ts';
 import { captureReader, closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
+import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { confirmSeal, quietSince, sealMark } from '../../src/shadow/seal.ts';
 import * as sealModule from '../../src/shadow/seal.ts';
 import { readSeedRecord, SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../../src/shadow/seed.ts';
@@ -268,6 +269,38 @@ d('the seal change token on Postgres', () => {
   const ownTotal = (c: Counted): bigint => [...c.own.ledger!.since(0).values()].reduce((sum, n) => sum + n[0] + n[1] + n[2], 0n);
   /** The page inserts the ledger holds. */
   const ownPageInserts = (c: Counted): bigint => c.own.ledger!.since(0).get('pages')?.[0] ?? 0n;
+
+  /**
+   * With write comparisons on, an outermost Postgres transaction gets a write-capture scope (write-capture.ts captureScope):
+   * the wrapper leaves it quiet (no drain, no last look) and the capture triggers note its writes in their own side tables.
+   * The followed transaction's own writes are still booked exactly once, after it commits, the nested savepoint's write included.
+   */
+  test('a followed transaction inside a write-capture scope books its own writes exactly once, and the seal holds over them', async () => {
+    await installCaptureHooks(engine, dir);
+    const sampler = createWriteSampler({ rate: 1, active: () => true, send: () => true });
+    await sampler.prepare(engine);
+    const scopes: Array<{ capture?: boolean } | undefined> = [];
+    const writes: typeof sampler = { ...sampler, captureScope: (e, o) => { const scope = sampler.captureScope!(e, o); scopes.push(scope); return scope; } };
+    try {
+      const c = await counted();
+      const basis = await readBasisNow(c);
+      expect(typeof basis).toBe('string');
+      const w = creditedEngine(engine, c.own.ledger!, { has: (relation) => c.own.copied!.includes(relation) }, writes);
+      await w.engine.transaction(async (tx) => {
+        await tx.putPage('notes/own-captured-outer', PAGE('own-captured-outer'));
+        await tx.transaction(async (inner) => { await inner.putPage('notes/own-captured-inner', PAGE('own-captured-inner')); });
+      });
+      expect(scopes.length).toBe(1);
+      expect(scopes[0]?.capture).toBe(true); // the transaction ran in a capture scope: the quiet path
+      expect(w.records.length).toBe(1);
+      expect(w.records[0]!.credited.get('pages')?.[0]).toBe(2n);
+      expect(ownPageInserts(c)).toBe(2n);
+      const mark = await sealOwn(c, basis);
+      expect(mark).toHaveProperty('token');
+    } finally {
+      await closeCaptureReaders();
+    }
+  }, 60_000);
 
   test('a write by this process after the verified point, outside a followed transaction (a reserved connection in autocommit), still refuses the seal', async () => {
     const c = await counted();
