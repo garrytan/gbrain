@@ -29,6 +29,7 @@ import { buildEpochInputs } from './epoch-inputs.ts';
 import { exactnessArm, qualifyMismatch } from './exactness.ts';
 import { FollowChild, type FollowEvent, type FollowStore } from './follow-child.ts';
 import { createEvidenceWriter } from './evidence-writer.ts';
+import { appendFailure } from './evidence-integrity.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
 import { appendFault, writeSummaryFile, type ShadowLedgerRow, type ShadowSummaryFile } from './ledger.ts';
 import { newMirrorCounters, type MirrorCounters } from './mirror.ts';
@@ -365,6 +366,13 @@ function privateRead(args: unknown): boolean {
 }
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
+/** A score line that cannot be written is lost evidence: the epoch reads missing, never a smaller sample with nothing to say so. */
+function recallWriter(shadowDir: string, now: () => number, lose: (epoch: string, reason: string) => void): RecallEnv['write'] {
+  return (score, epoch) => {
+    try { appendRecall(shadowDir, { ts: new Date(now()).toISOString(), epoch_id: epoch, ...score }, { currentEpochOnly: true }); } catch (error) { lose(epoch, `recall_${appendFailure(error)}`); }
+  };
+}
+
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? SHADOW_CHILD_CALL_TIMEOUT_MS;
@@ -561,7 +569,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const recallGate = new IntervalGate(RECALL_INTERVAL_MS, now);
   let recalling: Promise<void> | null = null;
   const recallEnv: RecallEnv = { ask, now, timeoutMs, curEpoch, pause: waiter.pause, random: deps.random, exclusive: async (stamp, fn) => { const out = await follow.exclusive(stamp, fn, { ms: timeoutMs, onTimeout: LOCK_WAIT_TIMEOUT }); if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); return out as never; }, callRust: (op, a, as, ms) => callRust(op, a, as, ms) as never,
-    write: (score, epoch) => appendRecall(shadowDir, { ts: new Date(now()).toISOString(), epoch_id: epoch, ...score }, { currentEpochOnly: true }) };
+    write: recallWriter(shadowDir, now, (epoch, reason) => ledger.lose(epoch, reason)) };
   const scoreRecallLater = (event: ReadEvent, args: unknown[], rust: unknown): void => {
     if (event.op !== 'searchVector' || !epochOf(event) || recalling || !recallEligible(args) || !recallGate.take()) return;
     recalling = scoreWithReruns(recallEnv, event, args, rust).finally(() => { recalling = null; });

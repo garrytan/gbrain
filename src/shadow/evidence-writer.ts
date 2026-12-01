@@ -56,6 +56,11 @@ export interface EvidenceWriter {
   push(row: ShadowLedgerRow): void;
   /** Appends the held rows: always when `force`, else once 50 are held or 2 s passed since the last flush. */
   flush(force: boolean): void;
+  /**
+   * Records that evidence of `epoch` written outside the ledger (a recall score line) was lost: the epoch then reads
+   * missing, as a lost ledger row makes it. A loss record that cannot be written ends the process, as in `flush`.
+   */
+  lose(epoch: string, reason: string): void;
   /** The final flush of a clean end: on success the day files are synced and every writer record is removed. */
   finish(): void;
 }
@@ -169,6 +174,9 @@ export function createEvidenceWriter(o: EvidenceWriterOptions): EvidenceWriter {
       rows.push(row);
     },
     flush,
+    lose(epoch, reason) {
+      if (existsSync(o.dir)) lose([epoch], reason); // `stop --delete` removed the shadow and every epoch with it: nothing is left to protect
+    },
     finish() {
       clearInterval(timer);
       flush(true);
