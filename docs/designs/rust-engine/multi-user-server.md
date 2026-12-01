@@ -653,7 +653,13 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     `readPrefixTitleMatches`) takes at most 64 patterns and `readSeedTitleSlugs` at most 64 types (`too_many_patterns`,
     `too_many_types`), because the read compares every pattern with every page and the resolver names two patterns for each
     directory; a lone `pattern` of `readPrefixCandidates` is at most 4096 bytes (`pattern_too_long`). A text outside a list (a phrase,
-    a title) is not bounded here, only by the size of the request. A call with no grant reads nothing and is not checked.
+    a title) is at most 64 KiB (`argument_too_long`) and all such texts of a call at most 16 MiB. A decoded binary value is one value:
+    its bytes count in the 16 MiB and none of it is walked; a call holds at most 262144 values in all (array entries, object keys,
+    map and set members; `probe_too_large`). The walk runs on every call, with a grant or without one. A list argument must be a list
+    of strings: a text, a binary value, a map or an object where a list is expected, or an entry that is not a string, is refused
+    (`invalid_argument`) before any read, and only the checked copy (the distinct slugs, the two fields of a page row, the named
+    fields of a name-variant or belief-history query) goes on to the store. The name-variant reads take at most 64 types, slug
+    patterns and probes (`too_many_types`, `too_many_patterns`).
   - `readEntityIdentityIdsForPages` sends no stored group id. The id of an automatic group is `dedupe-auto/` plus 16 hex digits of an
     unsalted SHA-256 over every member's source and slug, and `person-` ids hold the same kind of hash, so a caller that saw one next
     to a readable member could hash candidate pairs offline and confirm a member it may not read (a page of a source outside the

@@ -225,6 +225,10 @@ const MAX_LISTED_SLUG_BYTES = 16 << 20;
  * the read compares every pattern with every page, so a longer list is no call of the resolver and only costs the brain.
  */
 const MAX_PATTERNS = 64;
+/** The longest text outside a list (a phrase, a title, a pattern): no read takes a text this long. */
+const MAX_SCALAR_BYTES = 64 << 10;
+/** The most values (every array entry, object key, map and set member) one call may hold, so the walk of its arguments is bounded. */
+const MAX_CALL_NODES = 16 * MAX_LISTED_PAIRS;
 
 /**
  * The slugs among `slugs` with a page in one of `sources` that the caller may read, read a batch of pairs at a time (at
@@ -376,12 +380,33 @@ function refusedForm(member: string, what: string, reason: string, why: string):
 }
 
 /**
+ * A client list as a copy that holds only strings. A text, a binary value, a map, an object or a list with an entry that is not
+ * a string is refused before any read: a store member spreads what it gets, so a lone text would become one entry for every
+ * character. Only the copy goes on to the store.
+ */
+function stringList(member: string, what: string, given: unknown, noun: string, most?: number): string[] {
+  if (!Array.isArray(given) || given.some(entry => typeof entry !== 'string')) {
+    throw refusedForm(member, what, 'invalid_argument', `the ${noun} argument is not a list of strings`);
+  }
+  if (most !== undefined && given.length > most) {
+    throw refusedForm(member, what, `too_many_${noun}`, `the list names more than ${most} entries`);
+  }
+  return [...given];
+}
+
+/** A text argument: a string, or one of the other forms refused before any read. */
+function textArg(member: string, what: string, given: unknown, noun: string): string {
+  if (typeof given !== 'string') throw refusedForm(member, what, 'invalid_argument', `the ${noun} argument is not a text`);
+  return given;
+}
+
+/**
  * The distinct client slugs of a list read, each at most MAX_SLUG_BYTES, with `sources` copies of every slug (one for each
  * source the store reads them in) at most MAX_LISTED_SLUG_BYTES, and with `sources` times the distinct slugs at most
  * MAX_LISTED_PAIRS when the store reads every (source, slug) pair. A list that passes a bound is refused before any read.
  */
 function boundedListSlugs(member: string, what: string, slugs: unknown, sources: number, byPair: boolean): string[] {
-  const distinct = [...new Set(strings(slugs))];
+  const distinct = [...new Set(stringList(member, what, slugs, 'slugs'))];
   let bytes = 0;
   for (const slug of distinct) {
     const size = Buffer.byteLength(slug, 'utf8');
@@ -403,7 +428,8 @@ function boundedListSlugs(member: string, what: string, slugs: unknown, sources:
  * MAX_LISTED_PAIRS distinct entries (a repeated entry counts once, as in boundedListSlugs) or more than MAX_LISTED_SLUG_BYTES
  * entries, no string inside a list is longer than MAX_SLUG_BYTES bytes, and the strings of all the lists together are at
  * most MAX_LISTED_SLUG_BYTES bytes (every entry of an object list counts one byte too, so the walk is bounded as well).
- * A text outside a list (a phrase, a title) is not one of them. A list that passes a bound is refused.
+ * A text outside a list (a phrase, a title) is at most MAX_SCALAR_BYTES bytes and counts toward a byte total of its own; a binary value
+ * counts its bytes and is not walked; the call holds at most MAX_CALL_NODES values in all. A call that passes a bound is refused.
  */
 function boundedClientLists(member: string, args: readonly unknown[]): void {
   const tooLarge = (why: string) => refusedForm(member, 'The call', 'probe_too_large', why);
@@ -412,18 +438,38 @@ function boundedClientLists(member: string, args: readonly unknown[]): void {
     bytes += n;
     if (bytes > MAX_LISTED_SLUG_BYTES) throw tooLarge(`its lists pass ${MAX_LISTED_SLUG_BYTES} bytes`);
   };
-  const text = (value: string) => {
-    const size = Buffer.byteLength(value, 'utf8');
-    if (size > MAX_SLUG_BYTES) throw refusedForm(member, 'The call', 'slug_too_long', `a list entry is longer than ${MAX_SLUG_BYTES} bytes`);
-    charge(size);
+  let nodes = 0;
+  const count = (n: number) => {
+    nodes += n;
+    if (nodes > MAX_CALL_NODES) throw tooLarge(`it holds more than ${MAX_CALL_NODES} values`);
   };
-  const stack: Array<{ node: unknown; listed: boolean }> = args.map(node => ({ node, listed: false }));
+  // The texts outside a list have a total of their own, so they never take from the lists' budget.
+  let scalarBytes = 0;
+  const text = (value: string, listed: boolean) => {
+    const size = Buffer.byteLength(value, 'utf8');
+    if (listed && size > MAX_SLUG_BYTES) throw refusedForm(member, 'The call', 'slug_too_long', `a list entry is longer than ${MAX_SLUG_BYTES} bytes`);
+    if (size > MAX_SCALAR_BYTES) throw refusedForm(member, 'The call', 'argument_too_long', `a text is longer than ${MAX_SCALAR_BYTES} bytes`);
+    if (!listed) {
+      scalarBytes += size;
+      if (scalarBytes > MAX_LISTED_SLUG_BYTES) throw tooLarge(`its texts pass ${MAX_LISTED_SLUG_BYTES} bytes`);
+    } else charge(size);
+  };
+  const stack: Array<{ node: unknown; listed: boolean }> = [];
+  const visit = (node: unknown, listed: boolean) => {
+    count(1);
+    stack.push({ node, listed });
+  };
+  for (const arg of args) visit(arg, false);
   while (stack.length > 0) {
     const { node, listed } = stack.pop()!;
     if (typeof node === 'string') {
-      if (listed) text(node);
+      text(node, listed);
+    } else if (ArrayBuffer.isView(node) || node instanceof ArrayBuffer) {
+      // A decoded binary value is one value: its bytes are charged, and none of them is visited.
+      charge(node.byteLength);
     } else if (Array.isArray(node)) {
       if (node.length > MAX_LISTED_SLUG_BYTES) throw tooLarge(`a list names more than ${MAX_LISTED_SLUG_BYTES} entries`);
+      count(node.length);
       const distinct = new Set<unknown>();
       let objects = 0;
       for (const item of node) {
@@ -432,23 +478,68 @@ function boundedClientLists(member: string, args: readonly unknown[]): void {
           charge(1);
           stack.push({ node: item, listed: true });
         } else {
-          if (typeof item === 'string') text(item);
+          if (typeof item === 'string') text(item, true);
           else charge(8);
           distinct.add(item);
         }
         if (objects + distinct.size > MAX_LISTED_PAIRS) throw tooLarge(`a list names more than ${MAX_LISTED_PAIRS} entries`);
       }
+    } else if (node instanceof Map) {
+      count(2 * node.size);
+      for (const [key, value] of node) stack.push({ node: key, listed }, { node: value, listed });
+    } else if (node instanceof Set) {
+      count(node.size);
+      for (const value of node) stack.push({ node: value, listed });
     } else if (typeof node === 'object' && node !== null) {
-      for (const value of Object.values(node)) stack.push({ node: value, listed });
+      for (const key in node) {
+        if (!Object.hasOwn(node, key)) continue;
+        visit((node as Raw)[key], listed);
+      }
     }
   }
 }
 
-/** The patterns (or types) of a prefix read: at most MAX_PATTERNS. A list longer than that is refused before any read. */
-function boundedPatterns(member: string, what: string, noun: 'patterns' | 'types', given: unknown): void {
-  if (strings(given).length > MAX_PATTERNS) {
-    throw refusedForm(member, what, `too_many_${noun}`, `the list names more than ${MAX_PATTERNS} ${noun}`);
+/** The patterns (or types) of a prefix read as a checked copy: a list of at most MAX_PATTERNS strings, else refused before any read. */
+function boundedPatterns(member: string, what: string, noun: 'patterns' | 'types', given: unknown): string[] {
+  return stringList(member, what, given, noun, MAX_PATTERNS);
+}
+
+/**
+ * The query of a name-variant read as a checked copy: the page types, slug patterns and probes are lists of at most
+ * MAX_PATTERNS strings and the limit is a finite number, else refused before any read.
+ */
+function variantQuery(member: string, what: string, q: unknown): { types: string[]; slugPatterns: string[]; probes: string[]; limit: number } {
+  const asked = obj(q);
+  if (typeof asked.limit !== 'number' || !Number.isFinite(asked.limit)) {
+    throw refusedForm(member, what, 'invalid_argument', 'the limit argument is not a number');
   }
+  return {
+    types: boundedPatterns(member, what, 'types', asked.types),
+    slugPatterns: boundedPatterns(member, what, 'patterns', asked.slugPatterns),
+    probes: boundedPatterns(member, what, 'patterns', asked.probes),
+    limit: asked.limit,
+  };
+}
+
+/**
+ * The query of a belief history read as a checked copy: only the fields the read names go on to the store, the subject keys are a
+ * list of strings or null, and each other field is a text, a number, a flag or null, else refused before any read.
+ */
+function beliefQuery(asked: Raw): Raw {
+  const what = 'The belief history read';
+  const out: Raw = {};
+  for (const field of ['slug', 'subjectKey', 'recordedAfter', 'recordedUntil', 'afterId', 'beforeId', 'descending']) {
+    const value = asked[field];
+    if (value === undefined) continue;
+    if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) {
+      throw refusedForm('readBeliefHistoryRows', what, 'invalid_argument', `the ${field} argument is not a plain value`);
+    }
+    out[field] = value;
+  }
+  const keys = asked.subjectKeys;
+  if (keys !== undefined && keys !== null) out.subjectKeys = stringList('readBeliefHistoryRows', what, keys, 'subjectKeys');
+  else if (keys === null) out.subjectKeys = null;
+  return out;
 }
 
 /** A read keyed by one source `(sourceId, ...)`: a source outside the grant answers null and is not read. */
@@ -493,8 +584,8 @@ const slugOf = (row: unknown): string => (typeof row === 'string' ? row : String
  */
 const sourceRows = (member: string, what: string, answer: unknown): ArgScope => (engine, grant, [sourceId, slugs, ...rest]) => {
   if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty(answer);
-  boundedListSlugs(member, what, slugs, 1, false);
-  return { args: [sourceId, slugs, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: sourceId, slug: slugOf(row) })) };
+  const distinct = boundedListSlugs(member, what, slugs, 1, false);
+  return { args: [sourceId, distinct, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: sourceId, slug: slugOf(row) })) };
 };
 
 /**
@@ -506,8 +597,8 @@ const sourceRows = (member: string, what: string, answer: unknown): ArgScope => 
 const sourcesRows = (member: string, what: string): ArgScope => (engine, grant, [sourceIds, slugs, ...rest]) => {
   const sources = [...new Set(narrowList(sourceIds ?? undefined, grant))];
   if (sources.length === 0) return empty([]);
-  boundedListSlugs(member, what, slugs, sources.length, true);
-  return { args: [sources, slugs, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) };
+  const distinct = boundedListSlugs(member, what, slugs, sources.length, true);
+  return { args: [sources, distinct, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) };
 };
 
 /**
@@ -517,8 +608,7 @@ const sourcesRows = (member: string, what: string): ArgScope => (engine, grant, 
  */
 const slugProbe = (member: string, what: string): ArgScope => async (engine, grant, [sourceId, slugs, ...rest]) => {
   if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
-  const list = strings(slugs);
-  if (list.length > MAX_PRIVATE_SLUGS) throw refusedForm(member, what, 'too_many_slugs', `the list names more than ${MAX_PRIVATE_SLUGS} slugs`);
+  const list = stringList(member, what, slugs, 'slugs', MAX_PRIVATE_SLUGS);
   if (list.some(slug => Buffer.byteLength(slug, 'utf8') > MAX_SLUG_BYTES)) throw refusedForm(member, what, 'slug_too_long', `a slug is longer than ${MAX_SLUG_BYTES} bytes`);
   const readable = await readableRefKeys(engine, grant, [...new Set(list)].map(slug => ({ source_id: sourceId, slug })));
   const kept = list.filter(slug => readable.has(refKey({ source_id: sourceId, slug })));
@@ -779,7 +869,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     return sourceIds.length > 0 ? run({ ...o, sourceIds, remote: { excludePrivate: hidePrivate(obj(o.remote).excludePrivate, floor) } }, ...rest) : empty([]);
   },
   listNameVariantCardCandidates: (_e, grant, [sourceId, q, opts, ...rest], { floor }) =>
-    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, q, privateOff(opts, floor), ...rest) : empty([]),
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, variantQuery('listNameVariantCardCandidates', 'The name variant card read', q), privateOff(opts, floor), ...rest) : empty([]),
   // A backlinks target's source (ops/backlinks-paged.ts targetSource): only granted sources whose page the caller may read.
   // A slug longer than any page slug is refused before any read; each granted source is checked once, so the check
   // reads at most MAX_CLAIM_SOURCES (member-claim.ts) refs of at most MAX_SLUG_BYTES each, in bounded batches (readableRefKeys).
@@ -846,29 +936,38 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   readPrefixCandidates: (_e, grant, [sourceId, q]) => {
     if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
     const asked = obj(q);
-    if ('patterns' in asked) boundedPatterns('readPrefixCandidates', 'The prefix candidate read', 'patterns', asked.patterns);
-    else if (typeof asked.pattern === 'string' && Buffer.byteLength(asked.pattern, 'utf8') > MAX_SLUG_BYTES) {
-      throw refusedForm('readPrefixCandidates', 'The prefix candidate read', 'pattern_too_long', `the pattern is longer than ${MAX_SLUG_BYTES} bytes`);
+    const what = 'The prefix candidate read';
+    let patterns: Raw;
+    if ('patterns' in asked) patterns = { patterns: boundedPatterns('readPrefixCandidates', what, 'patterns', asked.patterns) };
+    else {
+      const pattern = textArg('readPrefixCandidates', what, asked.pattern, 'pattern');
+      if (Buffer.byteLength(pattern, 'utf8') > MAX_SLUG_BYTES) {
+        throw refusedForm('readPrefixCandidates', what, 'pattern_too_long', `the pattern is longer than ${MAX_SLUG_BYTES} bytes`);
+      }
+      patterns = { pattern };
     }
-    const patterns = 'patterns' in asked ? { patterns: asked.patterns } : { pattern: asked.pattern };
     return run(sourceId, { ...patterns, privacy: 'caller', countSources: [...grant] });
   },
   readPrefixTitleMatches: (_e, grant, [sourceId, patterns, title]) => {
     if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
-    boundedPatterns('readPrefixTitleMatches', 'The prefix title read', 'patterns', patterns);
-    return run(sourceId, patterns, title, 'caller');
+    const kept = boundedPatterns('readPrefixTitleMatches', 'The prefix title read', 'patterns', patterns);
+    return run(sourceId, kept, textArg('readPrefixTitleMatches', 'The prefix title read', title, 'title'), 'caller');
   },
   readSeedTitleSlugs: (_e, grant, [sourceId, types, title]) => {
     if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
-    boundedPatterns('readSeedTitleSlugs', 'The seed title read', 'types', types);
-    return run(sourceId, types, title, 'caller');
+    const kept = boundedPatterns('readSeedTitleSlugs', 'The seed title read', 'types', types);
+    return run(sourceId, kept, textArg('readSeedTitleSlugs', 'The seed title read', title, 'title'), 'caller');
   },
   readPageAliasRows: sourcesRows('readPageAliasRows', 'The page alias read'),
   readTextMentionPages: sourcesRows('readTextMentionPages', 'The text-mention read'),
   readPageTitle: policyPage,
   readPageReferenceDate: policyPage,
   readEntityIdentityIdsForPages: (engine, grant, [pages, ...rest]) => {
-    const kept = (Array.isArray(pages) ? pages : []).filter((p): p is Raw => typeof p === 'object' && p !== null && typeof (p as Raw).sourceId === 'string' && typeof (p as Raw).slug === 'string' && grant.has((p as Raw).sourceId as string));
+    if (!Array.isArray(pages)) throw refusedForm('readEntityIdentityIdsForPages', 'The identity read', 'invalid_argument', 'the pages argument is not a list');
+    // Only the two fields the read names go on to the store.
+    const kept = pages
+      .filter((p): p is Raw => typeof p === 'object' && p !== null && typeof (p as Raw).sourceId === 'string' && typeof (p as Raw).slug === 'string' && grant.has((p as Raw).sourceId as string))
+      .map(p => ({ sourceId: p.sourceId as string, slug: p.slug as string }));
     // The store reads every listed source with every listed slug, so the bounds of the alias read hold here too.
     const reads = new Set(kept.map(p => p.sourceId as string)).size;
     boundedListSlugs('readEntityIdentityIdsForPages', 'The identity read', kept.map(p => p.slug), reads, true);
@@ -887,12 +986,11 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // two directories it answers are never taken by private ones.
   readPrefixDirs: (_e, grant, [sourceId, patterns]) => {
     if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
-    boundedPatterns('readPrefixDirs', 'The prefix directory read', 'patterns', patterns);
-    return run(sourceId, patterns, 'caller');
+    return run(sourceId, boundedPatterns('readPrefixDirs', 'The prefix directory read', 'patterns', patterns), 'caller');
   },
   // The caller-scoped form of the same read (excludePrivate: the page policy the call is under).
   listNameVariantCandidates: async (engine, grant, [sourceId, q], { floor }) =>
-    (typeof sourceId === 'string' && grant.has(sourceId) ? empty(await engine.listVisibleNameVariantCandidates(sourceId, q as never, { excludePrivate: hidePrivate(undefined, floor) })) : empty([])),
+    (typeof sourceId === 'string' && grant.has(sourceId) ? empty(await engine.listVisibleNameVariantCandidates(sourceId, variantQuery('listNameVariantCandidates', 'The name variant read', q), { excludePrivate: hidePrivate(undefined, floor) })) : empty([])),
   // The store judges each event in the read itself (`remote`, take holders `world` only, and `grantedSources`: a link to or from a page of a source outside the grant is hidden: belief/history.ts remoteVisibleBeliefRows, in
   // engine-sql/trust-tier-reads.ts and the Rust store), before the limit and the cursor apply. A hidden event takes no place in the page,
   // moves no cursor and leaves no marker, so a subject key, key list, time window or cursor that holds only hidden events answers
@@ -908,7 +1006,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
       if (!(await readableRefKeys(engine, grant, [page])).has(refKey(page))) return empty([]);
     }
     const limit = typeof asked.limit === 'number' && Number.isFinite(asked.limit) ? Math.min(Math.max(Math.trunc(asked.limit), 1), 10_000) : 1000;
-    const rows = await engine.readBeliefHistoryRows({ ...asked, limit, remote: true, takesHolders: ['world'], grantedSources: [...grant] } as never) as unknown as Array<Raw & RemoteBeliefRowFields>;
+    const rows = await engine.readBeliefHistoryRows({ ...beliefQuery(asked), sourceId: asked.sourceId, limit, remote: true, takesHolders: ['world'], grantedSources: [...grant] } as never) as unknown as Array<Raw & RemoteBeliefRowFields>;
     return empty(await remoteVisibleBeliefRows(engine, rows, ['world']));
   },
   scanExactBatch: (_e, grant, [opts, ...rest], { floor }) => {
@@ -928,8 +1026,8 @@ export function remoteArgScope(engine: object, member: string, plain: Member, is
     if (!isRemote()) return plain(...args);
     // A call with no claim names no grant: every scope gives the closed answer for the empty grant.
     const grant = grantedSources() ?? new Set<string>();
-    // The lists of the call are bounded before any scope reads for it; a call with no grant reads nothing and answers closed.
-    if (grant.size > 0) boundedClientLists(member, args);
+    // The arguments of the call are bounded before any scope reads for it, with a grant or without one.
+    boundedClientLists(member, args);
     // The brain's remote read policy for the caller, resolved once per call (no page is read with no granted source).
     const floor = grant.size > 0 ? await resolveExcludePrivatePages(engine as BrainEngine, true) : true;
     const verdict = await scope(engine as BrainEngine, grant, args, { route, floor });

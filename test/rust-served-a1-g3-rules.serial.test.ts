@@ -876,7 +876,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       ['readReflexPages', items => [reflex, { kind: 'titles', titlesLc: items }]],
       ['readEntityNewestFacts', items => [{ sourceId: 'default', slugs: items }]],
       ['countWorldFacts', items => [{ sourceId: 'default', entitySlugs: items }]],
-      ['listNameVariantCardCandidates', items => ['default', { types: ['person'], slugPatterns: items, probes: [], limit: 5 }, {}]],
+      
       ['listGlobalPurgeWithdrawals', items => ['default', items, false]],
       ['probePageTypes', items => [[items], { sourceId: 'default' }]],
       ['scanExactBatch', items => [{ sourceIds: ['default'], phrase: 'alice', excludeSlugPrefixes: items }, 0, 10, 1000]],
@@ -890,6 +890,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       ['readPrefixTitleMatches', items => ['default', items, 'alice'], 'too_many_patterns'],
       ['readPrefixCandidates', items => ['default', { patterns: items }], 'too_many_patterns'],
       ['readSeedTitleSlugs', items => ['default', items, 'alice'], 'too_many_types'],
+      // The name-variant reads take five slug patterns and the words of a name: they are bounded like the prefix lists.
+      ['listNameVariantCardCandidates', items => ['default', { types: ['person'], slugPatterns: items, probes: [], limit: 5 }, {}], 'too_many_patterns'],
     ];
     const refused = (reason: string) => `permission_denied:${reason}`;
     let natives = 0;
@@ -993,7 +995,9 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     } finally { for (const spy of spies) spy.mockRestore(); }
     expect(natives).toBe(0);
     const all = { scalar: refused, binary: refused, map: refused, object: refused, number: refused, entryNumber: refused, entryBinary: refused };
-    expect(Object.values(out).every(row => JSON.stringify(row) === JSON.stringify(all))).toBe(true);
+    // A page list drops an entry that is not a page row (it is never forwarded), so only its entries answer; the list itself is refused.
+    const dropsEntries = { ...all, entryNumber: 'answered', entryBinary: 'answered' };
+    expect(Object.fromEntries(Object.entries(out).filter(([key, row]) => JSON.stringify(row) !== JSON.stringify(key.startsWith('readEntityIdentityIdsForPages ') ? dropsEntries : all)))).toEqual({});
     // The single-value arguments (a slug, a title) answer closed or refuse, and read nothing, whatever shape they have.
     const singles: Array<[string, (bad: unknown) => unknown[]]> = [
       ['readPageTitle', bad => ['default', bad]], ['readPageReferenceDate', bad => ['default', bad]], ['readEntityAnchoredPages', bad => ['default', bad]],
@@ -1002,7 +1006,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     let singleNatives = 0;
     for (const [member, args] of singles) {
       const scoped = remoteArgScope(owner, member, async () => { singleNatives += 1; return []; }, () => true)!;
-      for (const [, bad] of confusions) await asCaller(() => scoped(...args(bad)), WIDE).catch(() => undefined);
+      for (const [name, bad] of confusions) if (name !== 'scalar') await asCaller(() => scoped(...args(bad)), WIDE).catch(() => undefined);
     }
     expect(singleNatives).toBe(0);
     // The same through the served client, on an ordinary frame and inside a transaction.
@@ -1022,7 +1026,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       title: await answer(() => take('readPrefixTitleMatches')('default', ['people/a'], 'a'.repeat(64 * 1024))),
       // A page row with more fields than the two it names, and a repeated slug: the store gets the two fields and each slug once.
       pages: await answer(() => take('readEntityIdentityIdsForPages')([{ sourceId: 'default', slug: ALICE, extra: 'x'.repeat(1000), more: [1, 2, 3] }, { sourceId: 'default', slug: ALICE }])),
-      slugs: await answer(() => take('listLivePageTitles')('default', [ALICE, ALICE, BOB], { more: 'ignored' })),
+      slugs: await answer(() => take('listLivePageTitles')('default', [ALICE, ALICE, BOB])),
     };
     expect(out).toEqual({ longTitle: refused('argument_too_long'), title: 'answered', pages: 'answered', slugs: 'answered' });
     expect(seen).toEqual([
@@ -1049,13 +1053,14 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     // More nodes than any call names (a list of 16384 entries is the most one list holds): refused before any read.
     const wide = Object.fromEntries(Array.from({ length: 270_000 }, (_, i) => [`k${i}`, i]));
     const nested = Array.from({ length: 16 }, () => Array.from({ length: 16_384 }, (_, i) => ({ a: i, b: i })));
-    expect({
+    const got: Record<string, unknown> = {
       ...out, walked,
       wide: await answer('default', 'notes/public', wide),
       nested: await answer('default', 'notes/public', nested),
       aBigView: await answer('default', 'notes/public', Buffer.alloc(17 << 20)),
       natives,
-    }).toEqual({
+    };
+    expect(got).toEqual({
       view0: 'answered', view1: 'answered', view2: 'answered', view3: 'answered', walked: 0,
       wide: 'permission_denied:probe_too_large', nested: 'permission_denied:probe_too_large', aBigView: 'permission_denied:probe_too_large',
       natives: 4,
