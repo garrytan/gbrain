@@ -183,8 +183,8 @@ Rules:
   | 16 | `rust-engine/lineage-fact-reads-rust` (row 32e-b-4: a member's fact reads under `access.members_read_lineage`, the provenance judgment in `store-members/private-provenance.ts`), merged with `rust-engine/owner-fact-reads` (14) and the sync 21 gate head 34636529a1, and the remote owner's read floor (the owner's `sources_not_readable` test) served as a caller record with `owner_only` off, and the owner lineage flags sent only with the first fact form (the plain form keeps the owner read rule for its entity gate). It claimed a provisional 15 on its branch; `rust-engine/member-page-readable-rust` landed 15 first in batch 17, so the trunk renumbered it at intake |
   | 30 | Batch 17 (`rust-engine/main` after this batch): owner-fact-reads, lane 15, collate, ec05, lane 12's owner-only-once fact policy, 32e-b-4, the shared-skill pack row (PR 10527), the doctor raw reads, guest promotion and the OAuth fallback, folded over sync 21's 22; one number above every in-flight head (29) at the batch's final re-pin. Lane 14's doctor keyword index and lane 7 leave this batch and take a new number at their batch 18 re-merge |
   | 39 | `rust-engine/eval-scan-parity` (provisional: the typed `listReferrerTargetSources` member takes the caller's `excludePrivate`, so `get_backlinks` answers a hidden target like a missing one on Rust; `countPagesBy` serves the caller's `untrusted` read policy). The counted set (master, `rust-engine/main`, `rust-engine/multiuser` and open PRs) had 37 as its highest number on 2026-11-29, and 38 is reserved for another open PR, so this branch takes 39; the trunk renumbers at intake |
-  | 55 | Sync 22 (`rust-engine/main` after this sync): master c2c04a57e0 merged over batch 17, the managed-row port (rows 61a, 64, 74) and the nightly-red test fixes; the number is the counted-set maximum plus one (master, `rust-engine/main`, `rust-engine/multiuser`, open PRs and the numbers 46 to 54 fixed for master, open PRs and `rust-engine/multiuser`: 54 at 3:02 PM PST Nov 29) |
-  | 56 | B18 part 1 (`vorflux/trunk-b18-p1`): `vorflux/trunk-b18` (the b18 Rust init re-port and the undated-fact fence overflow fix), `vorflux/l5-main-ports` (the swap fence through a running owner, the constant-time token digest compare, the resumed swap's run-record re-read), PR 10656 (second-process saves to a Rust brain's owner) and PR 10670 (the Rust eval harness scan parity, which held a provisional 39), merged over sync 22's 55; the number is fixed by Ember's allocation (55 sync 22, 56 b18 part 1, 57 lane E) |
+  | 55 | Sync 22 (`rust-engine/main` after this sync): master c2c04a57e0 merged over batch 17, the managed-row port (rows 61a, 64, 74) and the nightly-red test fixes; the number is the counted-set maximum plus one (master, `rust-engine/main`, `rust-engine/multiuser`, open PRs and the numbers 46 to 54 fixed for master, open PRs and `rust-engine/multiuser`: 54 on Nov 29) |
+  | 56 | B18 part 1 (`vorflux/trunk-b18-p1`): `vorflux/trunk-b18` (the b18 Rust init re-port and the undated-fact fence overflow fix), `vorflux/l5-main-ports` (the swap fence through a running owner, the constant-time token digest compare, the resumed swap's run-record re-read), PR 10656 (second-process saves to a Rust brain's owner) and PR 10670 (the Rust eval harness scan parity, which held a provisional 39), merged over sync 22's 55; the number is fixed by the allocation (55 sync 22, 56 b18 part 1, 57 lane E) |
   | 30 | `rust-engine/memory-recall-dates-rust` (row 32e-b-7, which carries row 32e-b-4) and `rust-engine/labelled-only-floors-rust` (row 32e-b-5, which merges it and then batch 17) share number 30 with batch 17 above, provisional (the trunk assigns max(main, master, in-flight)+1 at intake and re-pins the digest): row 32e-b-7 serves the two reads of memory_recall that were raw SQL, `readFactWrittenDates` and `readOwnMemberFactIds`, in `store-members/facts-recall.ts`; and, on top of the lineage row, the member-page admission of `readOwnMemberFactIds` and of a fact list's widened visibility judged for a member under `access.members_read_lineage` (the caller reference of `private-provenance.ts`) and for the remote owner (`ownerMemberRecords` in `private-provenance.ts`, used by `fact-visibility.ts` and `facts-recall.ts`); `readOwnMemberFactIds` always sends the member page policy in the caller record's form, so a pending prefix that became live after the request captured the record does not hide the member's own page |
 
 Reserved tags:
@@ -281,7 +281,7 @@ branch, and the reserved ones, with the owner who claimed it. The rules:
 
 | Tag | Constant | Owner | Status |
 |---|---|---|---|
-| `x` | `ACCESS_MEMBERS` | interfaces lane (session a9fd5b22) | branch rust-engine/access-rules-rust (row 32a-1) and the access branches stacked on it |
+| `x` | `ACCESS_MEMBERS` | interfaces lane | branch rust-engine/access-rules-rust (row 32a-1) and the access branches stacked on it |
 | `y` | `SESSION_STATE` | not named on the branch; the trunk names it at intake | branch rust-engine/sync-checkpoint and the branches that contain 4601da37e0 |
 | `0` | `GUEST_SOURCE` | lane 6 (guest sources, row 32m-3) | branch rust-engine/guest-sources-rust (from rust-engine/collate-equal 4573663d7f) |
 | `3` | `SECRET_STORE` | lane 10 | reserved (the trunk holds it for the secret store) |
@@ -333,7 +333,7 @@ file, with an empty body. A family fills in only its own body, and never changes
 that is not on a list and needs the hook asks core for a one-line addition to the list.
 
 A family that needs a call from a chunk write (`chunks::write_chunk`) or a build once per brain open (`Store::open`
-and `seed`) asks Ember first. Those calls run on every chunk write and every open, for every family. After the yes,
+and `seed`) asks core first. Those calls run on every chunk write and every open, for every family. After the yes,
 the family adds the call in its own commit, apart from its family code, so the core change can be reviewed alone.
 
 All hooks are empty today, so they change no answer: every served member reads and writes exactly as before. The
@@ -1439,7 +1439,7 @@ Cross-source identity groups (migration v137): manual links, lookups, the canoni
 
 ### secret_store
 
-The secret store (GST-2988) and the page-store reads and writes of `gbrain repair secret-spans`. Detail: `rust/docs/store/secret-store.md`.
+The secret store and the page-store reads and writes of `gbrain repair secret-spans`. Detail: `rust/docs/store/secret-store.md`.
 
 - **Files:** `gbrain-store/src/secret_store.rs`, `gbrain-store/src/repair_secret_spans.rs`, `gbrain-store/src/timeline_queries/redaction.rs`, `gbrain-napi/src/families/secret_store.rs`, `store-members/secret-store.ts`.
 - **Tag:** `3` (`SECRET_STORE`). Cascade on page delete: yes (see the tag table).
