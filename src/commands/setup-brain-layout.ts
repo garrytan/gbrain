@@ -30,7 +30,7 @@
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import type { Decision, Notice } from '../core/agent-output.ts';
 import { gbrainPath } from '../core/config.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -248,7 +248,7 @@ export function parseLayoutFlags(value: (flag: string) => string | undefined, ha
     if (!needs(brain)) return `${flag} needs --shape ${shapes}`;
     if (raw === 'none') { out[key] = null; continue; }
     const abs = raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw;
-    if (!abs.startsWith('/')) return `${flag} needs an absolute path (or ~/...)`;
+    if (!isAbsolute(abs) && !win32.isAbsolute(abs)) return `${flag} needs an absolute path (or ~/...)`;
     try { if (!statSync(abs).isDirectory()) return `${flag} ${raw} is not a folder`; } catch { return `${flag} ${raw} does not exist`; }
     if (has('--remove')) return `${flag} and --remove do not go together`;
     out[key] = resolve(abs);
