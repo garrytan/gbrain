@@ -1,0 +1,18 @@
+{
+  "kind": "ontology-sql-spend",
+  "dataset": "wwi",
+  "arms": [
+    "GB"
+  ],
+  "model": "gpt-6.2-sol",
+  "evidence_condition": "with-evidence",
+  "variant": "matched",
+  "hermetic": false,
+  "usd": 0.8443022600000004,
+  "usd_by_label": {
+    "gbrain": 0.006624259999999997,
+    "agent": 0.8376779999999999
+  },
+  "requests": 302,
+  "ontology_build": null
+}

@@ -32,3 +32,14 @@
   never sent.
 - A metering-proxy error while a particle-1 request is held no longer leaves an identical request that is waiting on it
   hanging: the held body is released if it was never sent, or marked failed if it had already gone out.
+
+### ontology-sql: results
+
+- [docs/benchmarks/2026-11-29-ontology-sql.md](docs/benchmarks/2026-11-29-ontology-sql.md) publishes the result: a
+  frontier agent with the schema and SQL answers more business questions than NVIDIA's Auto-Ontology, gbrain over the
+  database's exported documentation matches that agent, and on BEAM Auto-Ontology's conversation graph shows no
+  measurable difference from gbrain. The scored rows, BEAM scores, gbrain call counts and judge check sit beside it.
+- `eval/runner/ontology-sql/beam-judge-check.ts` checks the BEAM lane's three judges against a blind model panel with
+  one vote per model family, seating Grok 4.7 through blind chunk files where a judge's own family drops out, and
+  re-asks each panel vote that breaks the reply format once. `labelRun` takes a `retries` setting for that.
+- The preregistration gains dated entries for how the cells were run on one machine and for the judge check.

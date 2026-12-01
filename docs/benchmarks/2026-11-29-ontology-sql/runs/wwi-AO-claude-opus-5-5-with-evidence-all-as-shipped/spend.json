@@ -1,0 +1,18 @@
+{
+  "kind": "ontology-sql-spend",
+  "dataset": "wwi",
+  "arms": [
+    "AO"
+  ],
+  "model": "claude-opus-5-5",
+  "evidence_condition": "with-evidence",
+  "variant": "as-shipped",
+  "hermetic": false,
+  "usd": 4.899152559999995,
+  "usd_by_label": {
+    "(unknown)": 0,
+    "ao": 4.899152559999995
+  },
+  "requests": 580,
+  "ontology_build": null
+}

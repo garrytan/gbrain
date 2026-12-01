@@ -1,0 +1,18 @@
+{
+  "kind": "ontology-sql-spend",
+  "dataset": "fdabench-lite",
+  "arms": [
+    "C1"
+  ],
+  "model": "gpt-6.2-sol",
+  "evidence_condition": "with-evidence",
+  "variant": "matched",
+  "hermetic": false,
+  "usd": 1.1797832,
+  "usd_by_label": {
+    "(unknown)": 0,
+    "ao": 1.1797832
+  },
+  "requests": 170,
+  "ontology_build": null
+}
