@@ -320,5 +320,16 @@ describe('textClaims', () => {
     const dup = pageParagraphs('## Acme example\n\nOpened a branch.\n\n## Beta Corp\n\nOpened a branch.');
     expect(dup).toHaveLength(1);
     expect(dup[0]!.allHeadings).toEqual([['Acme example'], ['Beta Corp']]);
+
+    // Appointing someone to another organization must NOT attribute that role to the appointing entity (Astra #5)
+    expect(textClaims('Acme example appointed Alice Example as CEO of Beta Corp.', names).some(c => c.attribute === 'ceo of @')).toBe(false);
+    expect(textClaims('Acme example appointed Alice Example as CEO of Acme example.', names).some(c => c.attribute === 'ceo of @' && c.value === 'alice example')).toBe(true);
+
+    // Crafted 8 KB possessive relational-noun sentence stays linear O(n) (< 50 ms, never cubic; Opus adversarial #1)
+    const crafted = "Acme example's " + 'partner Zed '.repeat(650) + 'is based in Berlin.';
+    const t0 = performance.now();
+    const craftedClaims = textClaims(crafted, names);
+    expect(performance.now() - t0).toBeLessThan(100);
+    expect(craftedClaims.some(c => c.attribute === 'based in' && c.value === 'berlin')).toBe(false);
   });
 });

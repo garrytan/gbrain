@@ -478,7 +478,9 @@ function extractStructuredClaims(
         if (person && (prep === 'as' || prep === 'to')) {
           const roleAt = skipModifiers(seq, person.end + 2);
           const r = matchRole(seq, roleAt);
-          if (r?.companyUnique) {
+          const rolePrep = r ? seq[r.end + 1]?.lower : undefined;
+          const otherOrg = (rolePrep === 'of' || rolePrep === 'at' || rolePrep === 'for') && !seq[r!.end + 2]?.entity;
+          if (r?.companyUnique && !otherOrg) {
             emit(`${r.canonical} of @`, person.value, person.display);
             mark(vIdx + 1, person.end);
             mark(roleAt, r.end);
@@ -676,24 +678,49 @@ export function hasCompetingSubject(text: string, names: readonly string[]): boo
   return false;
 }
 
-function hasCompetingInterveningSubject(seq: readonly Tok[], from: number, to: number, possessiveEntity = false): boolean {
-  for (let m = from; m < to; m++) {
+interface ClauseSubjectIndex {
+  /** Largest competing proper-noun run start index with runEnd < k (-1 if none). */
+  competingStartBefore: Int32Array;
+  /** Earliest token index at which a possessive relational noun + predicate verb blocks values (Infinity if none). */
+  possessiveBlockAt: Int32Array;
+}
+
+function buildClauseSubjectIndex(seq: readonly Tok[]): ClauseSubjectIndex {
+  const n = seq.length;
+  const competingStartBefore = new Int32Array(n + 1).fill(-1);
+  const possessiveBlockAt = new Int32Array(n + 1).fill(n + 1);
+  const runStartsAtEnd = new Int32Array(n).fill(-1);
+  for (let m = 0; m < n; m++) {
     const t = seq[m]!;
-    if (possessiveEntity && RELATIONAL_THIRD_PARTY.has(t.lower)) {
-      for (let v = m + 1; v < to; v++) {
-        const vw = seq[v]!.lower;
-        if (CLAUSE_PREDICATE_VERBS.has(vw) && (!COPULA_WORDS.has(vw) || to > v + 1)) return true;
-      }
-    }
     if (!t.value || t.entity || /\d/.test(t.raw) || ALL_ROLE_TOKENS.has(t.lower)) continue;
     let end = m;
-    while (end + 1 < to && seq[end + 1]!.value && !seq[end + 1]!.entity && !/\d/.test(seq[end + 1]!.raw) && !seq[end]!.breakAfter) end++;
+    while (end + 1 < n && seq[end + 1]!.value && !seq[end + 1]!.entity && !/\d/.test(seq[end + 1]!.raw) && !seq[end]!.breakAfter) end++;
     const before = m > 0 ? seq[m - 1]!.lower : '';
     const after = seq[end + 1]?.lower ?? '';
-    if (seq[end]!.breakAfter || RELATIVE_PRONOUNS.has(after) || REPORTING_WORDS.has(before) || CLAUSE_PREDICATE_VERBS.has(after)) return true;
+    if (seq[end]!.breakAfter || RELATIVE_PRONOUNS.has(after) || REPORTING_WORDS.has(before) || CLAUSE_PREDICATE_VERBS.has(after)) {
+      runStartsAtEnd[end] = m;
+    }
     m = end;
   }
-  return false;
+  let maxStart = -1;
+  for (let k = 0; k <= n; k++) {
+    if (k > 0 && runStartsAtEnd[k - 1]! > maxStart) maxStart = runStartsAtEnd[k - 1]!;
+    competingStartBefore[k] = maxStart;
+  }
+  let activeRel = false;
+  let blockAt = n + 1;
+  for (let i = 0; i < n; i++) {
+    possessiveBlockAt[i] = blockAt;
+    const t = seq[i]!;
+    if (t.entity) { activeRel = false; blockAt = n + 1; continue; }
+    if (RELATIONAL_THIRD_PARTY.has(t.lower)) { activeRel = true; continue; }
+    if (activeRel && CLAUSE_PREDICATE_VERBS.has(t.lower)) {
+      const candidate = COPULA_WORDS.has(t.lower) ? i + 2 : i + 1;
+      if (candidate < blockAt) blockAt = candidate;
+    }
+  }
+  possessiveBlockAt[n] = blockAt;
+  return { competingStartBefore, possessiveBlockAt };
 }
 
 function splitSentences(text: string): string[] {
@@ -741,19 +768,18 @@ export function textClaims(text: string, names: readonly string[], opts?: TextCl
         extractStructuredClaims(cSeq, headingActive && !clause.blockedHeading, emit, consumed);
       }
       if (!hasEntity) continue;
+      const subjectIdx = buildClauseSubjectIndex(cSeq);
+      let lastEntity = -1;
       for (let k = 0; k < cSeq.length; k++) {
+        if (cSeq[k]!.entity) { lastEntity = k; continue; }
         if (consumed.has(k) || !cSeq[k]!.value || cSeq[k - 1]?.value) continue;
         let end = k;
         while (end + 1 < cSeq.length && cSeq[end + 1]!.value && !cSeq[end]!.breakAfter && !consumed.has(end + 1)) end++;
         if (end - k + 1 > MAX_VALUE_TOKENS) continue;
-        let lastEntity = -1;
-        for (let eIdx = k - 1; eIdx >= 0; eIdx--) {
-          if (cSeq[eIdx]!.entity) { lastEntity = eIdx; break; }
-        }
         if (lastEntity < 0 && !clause.inheritedEntity) continue;
         const guardStart = lastEntity >= 0 ? lastEntity + 1 : 0;
         const possessiveEntity = lastEntity >= 0 && cSeq[lastEntity]!.possessive === true;
-        if (hasCompetingInterveningSubject(cSeq, guardStart, k, possessiveEntity)) continue;
+        if (subjectIdx.competingStartBefore[k]! >= guardStart || (possessiveEntity && k >= subjectIdx.possessiveBlockAt[k]!)) continue;
         if (hasNegation(cSeq.slice(Math.max(guardStart, k - 6), k))) continue;
         const ctx: Tok[] = [];
         let ctxStartIdx = k;

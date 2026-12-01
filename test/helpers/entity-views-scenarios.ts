@@ -273,6 +273,39 @@ export function registerEntityViewSuite(label: string, getEngine: () => BrainEng
       await putPage(engine, sourceId, 'notes/reused-slug', page('note', 'New Public Note', 'Fresh unrelated content.'));
       const afterReuse = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
       expect(afterReuse.events.some((e: any) => Number(e.citation.fact_id) === Number(oldFact[0]!.id))).toBe(false);
+
+      // 3. Superseded legacy extraction fact (source_markdown_slug IS NULL) must respect origin page privacy for remote callers (Astra #1)
+      await putPage(engine, sourceId, 'notes/origin-priv', page('note', 'Private Origin', 'Secret origin.', 'visibility: private\n'));
+      const legacySup = await engine.executeRaw<{ id: string }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, context, visibility, confidence, valid_from, expired_at, superseded_by, source_markdown_slug)
+         VALUES ($1, $2, 'Acme example secret origin-note claim.', 'fact', 'mcp:put_page', 'notes/origin-priv — extracted', 'world', 1, '2024-02-01T00:00:00Z', now(), $3, NULL) RETURNING id`,
+        [sourceId, ENTITY, Number(inFence[0]!.id)]);
+      const remoteOrigin = await mcp(engine, 'entity_timeline', { slug: ENTITY }, { scopes: ['read'], sourceId });
+      expect(remoteOrigin.text).not.toContain('secret origin-note claim');
+
+      // 4. Retention-purged page-less entity with ONLY superseded facts must NOT resolve as found (Astra #2)
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, expired_at, superseded_by, source_markdown_slug)
+         VALUES ($1, 'companies/purged-only', 'Purged only old claim.', 'fact', 'test', 'world', 1, '2024-01-01T00:00:00Z', now(), $2, NULL)`,
+        [sourceId, Number(inFence[0]!.id)]);
+      expect(await local(engine, sourceId, 'entity_timeline', { slug: 'companies/purged-only' })).toMatchObject({ found: false, events: [] });
+
+      // 5. Exact-fingerprint duplicate-facts supersession must NOT appear as a duplicate superseded row (Red-team #1)
+      const dupSup = await engine.executeRaw<{ id: string }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, expired_at, superseded_by, source_markdown_slug)
+         VALUES ($1, $2, 'Acme example opened Porto plant.', 'fact', 'test', 'world', 1, '2024-01-10T00:00:00Z', now(), $3, $2) RETURNING id`,
+        [sourceId, ENTITY, Number(inFence[0]!.id)]);
+      const afterDup = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(afterDup.events.some((e: any) => Number(e.citation.fact_id) === Number(dupSup[0]!.id))).toBe(false);
+      expect(Number(legacySup[0]!.id)).toBeGreaterThan(0);
+
+      // 6. Duplicate summary across compiled_truth (Acme) and timeline (Beta) columns must stay ambiguous (Astra #8)
+      await putPage(engine, sourceId, 'notes/split-cols', page('note', 'Split Cols', '## Acme example\n\nSplit col milestone.', 'date: 2026-05-05\n'));
+      const [splitRow] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'notes/split-cols']);
+      await engine.executeRaw('UPDATE pages SET timeline = $2 WHERE id = $1', [splitRow!.id, '## Beta Corp\n\nSplit col milestone.']);
+      await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2026-05-05', 'test', 'Split col milestone.', '')`, [splitRow!.id]);
+      const splitView = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(splitView.events.some((e: any) => e.text === 'Split col milestone.')).toBe(false);
     });
 
     run('a remote caller does not see a private fact on the timeline', async (engine) => {
