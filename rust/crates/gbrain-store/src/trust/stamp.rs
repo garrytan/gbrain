@@ -25,7 +25,7 @@
 //! store has no `guest_sources` table; see rust/docs/store/trust.md.
 
 use crate::error::{INVALID_ARGUMENT, StoreError};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// The store error code of a refused raise. It matches the TypeScript error code that
 /// `persistence/publication-failure.ts` maps the trigger's `trust_raise_refused:` message to.
@@ -147,8 +147,7 @@ impl TrustTable {
     }
 
     /// `TRUST_CONTENT_COLUMNS`: the columns whose change is a content rewrite. A page's
-    /// `frontmatter` counts without [`TRUST_EPHEMERAL_FRONTMATTER_KEYS`] (see
-    /// [`page_frontmatter_content`]).
+    /// `frontmatter` counts without [`TRUST_EPHEMERAL_FRONTMATTER_KEYS`].
     pub fn content_columns(self) -> &'static [&'static str] {
         match self {
             TrustTable::Facts => &[
@@ -203,15 +202,6 @@ pub const TRUST_EPHEMERAL_FRONTMATTER_KEYS: &[&str] = &[
     "atoms_scan_hash",
     "quarantine_override",
 ];
-
-/// A page's frontmatter as the content rule compares it: without the ephemeral keys.
-pub fn page_frontmatter_content(frontmatter: &Map<String, Value>) -> Map<String, Value> {
-    let mut content = frontmatter.clone();
-    for key in TRUST_EPHEMERAL_FRONTMATTER_KEYS {
-        content.shift_remove(*key);
-    }
-    content
-}
 
 /// The trust context of one write: PGLite's `gbrain.write_trust_tier`, `gbrain.write_origin`,
 /// `gbrain.write_trust_promotion`, `gbrain.write_trust_backfill` and `gbrain.write_trust_keep`,
@@ -362,7 +352,7 @@ mod tests {
     //! Each test copies a case of test/trust-tier-schema.test.ts ("trust tier trigger").
     use super::TrustTier::*;
     use super::*;
-    use serde_json::json;
+    use serde_json::{Map, json};
 
     fn trust(tier: TrustTier, channel: &str) -> WriteTrust {
         WriteTrust {
@@ -554,16 +544,17 @@ mod tests {
         new.insert("captured_at".into(), json!("2026-02-02"));
         new.insert("quarantine".into(), json!(true));
         new.insert("quarantine_override".into(), json!("ok"));
-        assert_eq!(
-            page_frontmatter_content(&old),
-            page_frontmatter_content(&new)
-        );
+        let same = |a: &Map<String, Value>, b: &Map<String, Value>| {
+            crate::frontmatter_text::same_value(
+                (None, a),
+                (None, b),
+                TRUST_EPHEMERAL_FRONTMATTER_KEYS,
+            )
+        };
+        assert!(same(&old, &new));
         // The lower-only trust_tier marker is content.
         new.insert("trust_tier".into(), json!("agent_written"));
-        assert_ne!(
-            page_frontmatter_content(&old),
-            page_frontmatter_content(&new)
-        );
+        assert!(!same(&old, &new));
     }
 
     #[test]

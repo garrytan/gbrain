@@ -772,7 +772,7 @@ fn stamp_page_trust(
     set: Option<(crate::trust::TrustTier, Option<Value>)>,
 ) -> Result<PageRecord> {
     use crate::trust::{
-        OriginStamp, StampRow, TrustTable, TrustTier, page_frontmatter_content, stamp,
+        OriginStamp, StampRow, TRUST_EPHEMERAL_FRONTMATTER_KEYS, TrustTable, TrustTier, stamp,
     };
     let context = crate::write_trust::stamp_context::current()?;
     // `gbrain_stamp_revision_attribution` casts the request on every row written to `pages`.
@@ -794,8 +794,11 @@ fn stamp_page_trust(
                 || old.compiled_truth != record.compiled_truth
                 || old.timeline != record.timeline
                 || old.deleted_at_us != record.deleted_at_us
-                || page_frontmatter_content(&old.frontmatter)
-                    != page_frontmatter_content(&record.frontmatter);
+                || !crate::frontmatter_text::same_value(
+                    (old.frontmatter_text.as_deref(), &old.frontmatter),
+                    (record.frontmatter_text.as_deref(), &record.frontmatter),
+                    TRUST_EPHEMERAL_FRONTMATTER_KEYS,
+                );
             match set {
                 None => (
                     StampRow::Update {
@@ -1324,7 +1327,11 @@ pub(crate) fn put_page_in(
                 || old.title != title
                 || old.compiled_truth != compiled_truth
                 || old.timeline != timeline
-                || old.frontmatter != frontmatter
+                || !crate::frontmatter_text::same_value(
+                    (old.frontmatter_text.as_deref(), &old.frontmatter),
+                    (None, &frontmatter),
+                    &[],
+                )
                 || old.deleted_at_us.is_some();
             let (knowledge_revision, projection) = if canonical_changed {
                 (env.new_uuid(), None)
@@ -2354,7 +2361,9 @@ pub(crate) fn snapshot_in(
         page_type: page.page_type.clone(),
         tags,
         frontmatter: page.frontmatter.clone(),
-        frontmatter_text: page.frontmatter_text.clone(),
+        // `createPageVersion` inserts `JSON.stringify(page.frontmatter)` of the page it read, so a
+        // new version holds the digits of the value, not the page's kept digits.
+        frontmatter_text: None,
         source_path: page.source_path.clone(),
         content_hash: page.content_hash.clone(),
         knowledge_revision: page.knowledge_revision.clone(),

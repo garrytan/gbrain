@@ -235,3 +235,176 @@ fn a_canonical_frontmatter_stores_the_record_as_before() {
     let version = serde_json::to_value(&versions[0]).unwrap();
     assert!(version.get("frontmatter_text").is_none(), "{version}");
 }
+
+fn revision(s: &Store, slug: &str) -> String {
+    let read = s.read().unwrap();
+    crate::pages::read_page(&*read, "default", slug)
+        .unwrap()
+        .unwrap()
+        .knowledge_revision
+}
+
+fn same_body_version(id: &str, page_id: &str, frontmatter: &str) -> SeedRow {
+    let mut version = version_row(id, page_id, frontmatter);
+    version.insert(
+        "compiled_truth".into(),
+        Some("Alice builds widgets.".into()),
+    );
+    version
+}
+
+fn put_frontmatter(s: &Store, slug: &str, frontmatter: Map<String, Value>) {
+    let input = PageInput {
+        page_type: "person".into(),
+        title: "Alice Example".into(),
+        compiled_truth: "Alice builds widgets.".into(),
+        frontmatter: Some(frontmatter),
+        ..PageInput::default()
+    };
+    s.put_page(slug, &input, &PutPageOptions::default())
+        .unwrap();
+}
+
+/// `1e20` is the `f64` that `100000000000000000001` rounds to, so only the kept digits tell the
+/// two apart; `numeric` equality does.
+#[test]
+fn a_write_of_a_number_that_rounds_alike_is_a_change() {
+    let s = store();
+    import(
+        &s,
+        "pages",
+        vec![
+            page_row("1", "people/a", r#"{"id": 100000000000000000001}"#),
+            page_row("2", "people/b", r#"{"id": 1.50}"#),
+        ],
+    );
+    let (a, b) = (revision(&s, "people/a"), revision(&s, "people/b"));
+    let mut rounded = Map::new();
+    rounded.insert("id".into(), Value::from(1e20));
+    put_frontmatter(&s, "people/a", rounded);
+    assert_ne!(revision(&s, "people/a"), a, "a different numeric value");
+    let mut unscaled = Map::new();
+    unscaled.insert("id".into(), Value::from(1.5));
+    put_frontmatter(&s, "people/b", unscaled);
+    assert_eq!(revision(&s, "people/b"), b, "1.5 is the numeric 1.50");
+}
+
+#[test]
+fn a_revert_to_a_number_that_rounds_alike_is_a_change() {
+    let s = store();
+    import(
+        &s,
+        "pages",
+        vec![
+            page_row("7", "people/a", r#"{"id": 100000000000000000001}"#),
+            page_row("8", "people/b", r#"{"id": 100000000000000000001}"#),
+        ],
+    );
+    import(
+        &s,
+        "page_versions",
+        vec![
+            same_body_version("31", "7", r#"{"id": 100000000000000000002}"#),
+            same_body_version("32", "8", r#"{"id": 100000000000000000001.00}"#),
+        ],
+    );
+    let (a, b) = (revision(&s, "people/a"), revision(&s, "people/b"));
+    s.revert_to_version("people/a", 31, &SourceOption::default())
+        .unwrap();
+    s.revert_to_version("people/b", 32, &SourceOption::default())
+        .unwrap();
+    assert_ne!(revision(&s, "people/a"), a, "a different numeric value");
+    assert_eq!(revision(&s, "people/b"), b, "the same numeric value");
+    let id = "100000000000000000002";
+    assert_eq!(holders(&s, id), one("people/a", id));
+}
+
+/// `createPageVersion` inserts `JSON.stringify` of the page it read, so the snapshot holds the
+/// `f64` digits, and a revert to it brings those back.
+#[test]
+fn a_new_version_holds_the_digits_of_the_value() {
+    let s = store();
+    import(
+        &s,
+        "pages",
+        vec![page_row("7", "people/a", r#"{"id": 1.50}"#)],
+    );
+    let version = s.create_version("people/a", None).unwrap();
+    let found = |needle: &str| {
+        s.list_purge_version_bodies(&PurgeVersionBodyQuery {
+            source_id: "default".into(),
+            page_ids: Vec::new(),
+            after: 0,
+            needle: needle.into(),
+            escaped: needle.into(),
+        })
+        .unwrap()
+        .len()
+    };
+    assert_eq!((found("1.50"), found("1.5}")), (0, 1));
+    let version_id = version["id"].as_i64().expect("version id");
+    s.revert_to_version("people/a", version_id, &SourceOption::default())
+        .unwrap();
+    assert_eq!(holders(&s, "1.5"), one("people/a", "1.5"));
+}
+
+#[test]
+fn a_duplicate_lookup_matches_the_kept_id() {
+    let s = store();
+    import(
+        &s,
+        "pages",
+        vec![page_row("1", "people/a", r#"{"id": 1.50}"#)],
+    );
+    let found = s
+        .find_duplicate_page(
+            "default",
+            &crate::page_ops::DuplicateQuery {
+                hash: "no-such-hash".into(),
+                frontmatter_id: Some("1.50".into()),
+                exclude_slug: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        found
+            .and_then(|v| v["slug"].as_str().map(str::to_owned))
+            .as_deref(),
+        Some("people/a")
+    );
+}
+
+/// `frontmatter - keys` and `frontmatter || entries` edit the stored `jsonb`, so the numbers they
+/// leave alone keep their digits.
+#[test]
+fn an_in_place_edit_keeps_the_untouched_digits() {
+    let s = store();
+    let mut atom = page_row("2", "atoms/b", r#"{"id": 2.50, "n": 1}"#);
+    atom.insert("type".into(), Some("atom".into()));
+    import(
+        &s,
+        "pages",
+        vec![
+            page_row("1", "people/a", r#"{"id": 1.50, "drop": "x"}"#),
+            atom,
+        ],
+    );
+    s.remove_page_frontmatter_keys("default", 1, &["drop".to_owned()])
+        .unwrap();
+    assert_eq!(holders(&s, "1.50"), one("people/a", "1.50"));
+    let mut entries = Map::new();
+    entries.insert("n".into(), Value::from(2));
+    s.stamp_page_frontmatter(&crate::trust::derivation::FrontmatterStampSpec {
+        match_kind: "atom_source_hash".into(),
+        source_id: "default".into(),
+        slugs: vec!["atoms/b".into()],
+        entries,
+    })
+    .unwrap();
+    assert_eq!(holders(&s, "2.50"), one("atoms/b", "2.50"));
+    let read = s.read().unwrap();
+    let page = crate::pages::read_page(&*read, "default", "atoms/b")
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.fm_text("n").as_deref(), Some("2"));
+}

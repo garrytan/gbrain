@@ -80,6 +80,16 @@ pub(crate) fn arrow(
     frontmatter: &Map<String, Value>,
     key: &str,
 ) -> Option<String> {
+    // A missing key, null, boolean or string reads the same from the value; only numbers and
+    // nested values need the kept digits.
+    if kept.is_none()
+        || matches!(
+            frontmatter.get(key),
+            None | Some(Value::Null | Value::Bool(_) | Value::String(_))
+        )
+    {
+        return fm_text(frontmatter, key);
+    }
     let Some(parsed) = live(kept, frontmatter) else {
         return fm_text(frontmatter, key);
     };
@@ -93,6 +103,92 @@ pub(crate) fn arrow(
 /// True when `kept` may be stored beside `frontmatter`: none, or text that still reads as it.
 pub(crate) fn kept_is_live(kept: Option<&str>, frontmatter: &Map<String, Value>) -> bool {
     kept.is_none() || live(kept, frontmatter).is_some()
+}
+
+/// True when two frontmatter objects are equal as Postgres compares `jsonb` (`IS DISTINCT FROM`,
+/// the change checks of a write): numbers by their exact value, so `1.50` equals `1.5` but two
+/// 21-digit integers that round to the same `f64` differ. Top-level `skip` keys are left out.
+/// When neither side keeps digits this is the plain value comparison it always was.
+pub(crate) fn same_value(
+    a: (Option<&str>, &Map<String, Value>),
+    b: (Option<&str>, &Map<String, Value>),
+    skip: &[&str],
+) -> bool {
+    let (live_a, live_b) = (live(a.0, a.1), live(b.0, b.1));
+    if live_a.is_none() && live_b.is_none() {
+        let without = |map: &Map<String, Value>| {
+            let mut map = map.clone();
+            for key in skip {
+                map.shift_remove(*key);
+            }
+            map
+        };
+        return if skip.is_empty() {
+            a.1 == b.1
+        } else {
+            without(a.1) == without(b.1)
+        };
+    }
+    let exact = |parsed: Option<Jsonb>, map: &Map<String, Value>| {
+        let parsed = parsed.or_else(|| pg_jsonb::parse(&object_text(map)));
+        match parsed {
+            Some(Jsonb::Object(entries)) => Some(Jsonb::Object(
+                entries
+                    .into_iter()
+                    .filter(|(k, _)| !skip.contains(&k.as_str()))
+                    .map(|(k, v)| (k, unscaled(v)))
+                    .collect(),
+            )),
+            _ => None,
+        }
+    };
+    let (x, y) = (exact(live_a, a.1), exact(live_b, b.1));
+    x.is_some() && x == y
+}
+
+/// A jsonb value with each number's trailing fraction zeros dropped: `numeric` equality ignores
+/// the scale (`1.50 = 1.5`, `0.0 = 0`).
+fn unscaled(value: Jsonb) -> Jsonb {
+    match value {
+        Jsonb::Number(n) if n.contains('.') => {
+            let n = n.trim_end_matches('0').trim_end_matches('.');
+            Jsonb::Number(if n == "-0" {
+                "0".to_owned()
+            } else {
+                n.to_owned()
+            })
+        }
+        Jsonb::Array(items) => Jsonb::Array(items.into_iter().map(unscaled).collect()),
+        Jsonb::Object(entries) => {
+            Jsonb::Object(entries.into_iter().map(|(k, v)| (k, unscaled(v))).collect())
+        }
+        other => other,
+    }
+}
+
+/// The kept text of `new` after an in-place edit of `old`: the kept entry for each key the edit
+/// did not write, the value's own text for the keys in `set`. None when that text is the value's
+/// own.
+fn patched(
+    kept: Option<&str>,
+    old: &Map<String, Value>,
+    new: &Map<String, Value>,
+    set: &[&str],
+) -> Option<String> {
+    let Jsonb::Object(entries) = live(kept, old)? else {
+        return None;
+    };
+    let mut out = Vec::with_capacity(new.len());
+    for (key, value) in new {
+        let entry = match entries.iter().find(|(k, _)| k == key) {
+            Some((_, entry)) if !set.contains(&key.as_str()) && same(entry, value) => entry.clone(),
+            _ => pg_jsonb::parse(&jsonb_text(value))?,
+        };
+        out.push((key.clone(), entry));
+    }
+    // Re-parse to put the keys in `jsonb` order.
+    let text = pg_jsonb::parse(&Jsonb::Object(out).text())?.text();
+    (text != object_text(new)).then_some(text)
 }
 
 impl PageRecord {
@@ -110,6 +206,19 @@ impl PageRecord {
     pub(crate) fn set_frontmatter(&mut self, frontmatter: Map<String, Value>) {
         self.frontmatter = frontmatter;
         self.frontmatter_text = None;
+    }
+
+    /// Sets the frontmatter of an in-place edit (`frontmatter - keys`, `frontmatter || entries`):
+    /// each entry the edit left as it was keeps its kept digits, as Postgres edits the stored
+    /// `jsonb` and never re-reads the untouched numbers. `set` are the keys the edit wrote.
+    pub(crate) fn patch_frontmatter(&mut self, frontmatter: Map<String, Value>, set: &[&str]) {
+        self.frontmatter_text = patched(
+            self.frontmatter_text.as_deref(),
+            &self.frontmatter,
+            &frontmatter,
+            set,
+        );
+        self.frontmatter = frontmatter;
     }
 }
 
@@ -151,6 +260,36 @@ mod tests {
         assert!(!kept_is_live(kept.as_deref(), &map));
         assert_eq!(text(kept.as_deref(), &map), r#"{"n": 2.5}"#);
         assert_eq!(arrow(kept.as_deref(), &map, "n").as_deref(), Some("2.5"));
+    }
+
+    #[test]
+    fn same_value_compares_numbers_as_numeric_does() {
+        let (a, a_kept) = seeded(r#"{"id": 100000000000000000001, "n": 1.50, "at": 1}"#);
+        let (b, b_kept) = seeded(r#"{"id": 100000000000000000002, "n": 1.5, "at": 2}"#);
+        assert_eq!(a.get("id"), b.get("id"), "the two ids round to one f64");
+        assert!(!same_value(
+            (a_kept.as_deref(), &a),
+            (b_kept.as_deref(), &b),
+            &["at"]
+        ));
+        let (c, c_kept) = seeded(r#"{"id": 100000000000000000001, "n": 1.5, "at": 3}"#);
+        assert!(same_value(
+            (a_kept.as_deref(), &a),
+            (c_kept.as_deref(), &c),
+            &["at"]
+        ));
+        assert!(!same_value(
+            (a_kept.as_deref(), &a),
+            (c_kept.as_deref(), &c),
+            &[]
+        ));
+        assert!(!same_value((a_kept.as_deref(), &a), (None, &a), &[]));
+        let (z, z_kept) = seeded(r#"{"z": -0.0}"#);
+        assert!(same_value(
+            (z_kept.as_deref(), &z),
+            (None, &serde_json::from_str(r#"{"z": 0}"#).unwrap()),
+            &[]
+        ));
     }
 
     #[test]

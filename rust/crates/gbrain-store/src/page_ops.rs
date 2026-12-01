@@ -654,13 +654,13 @@ fn find_duplicate_in(
         .iter()
         .filter(|p| p.source_id == source_id && p.deleted_at_us.is_none())
         .filter(|p| {
-            let id = fm_text(&p.frontmatter, "id");
+            let id = p.fm_text("id");
             p.content_hash.as_deref() == Some(query.hash.as_str())
                 || (fm_id.is_some() && id.as_deref() == fm_id)
         })
         .filter(|p| query.exclude_slug.as_deref() != Some(p.slug.as_str()))
         .min_by(|a, b| {
-            let same = |p: &PageRecord| fm_text(&p.frontmatter, "id").as_deref() == fm_id;
+            let same = |p: &PageRecord| p.fm_text("id").as_deref() == fm_id;
             same(b).cmp(&same(a)).then_with(|| a.id.cmp(&b.id))
         })
         .map(|p| json!({ "slug": p.slug, "id": p.id }))
@@ -1345,7 +1345,11 @@ impl Store {
             let now = self.env.now_micros();
             for (mut page, version) in found {
                 let changed = page.compiled_truth != version.compiled_truth
-                    || page.frontmatter != version.frontmatter;
+                    || !crate::frontmatter_text::same_value(
+                        (page.frontmatter_text.as_deref(), &page.frontmatter),
+                        (version.frontmatter_text.as_deref(), &version.frontmatter),
+                        &[],
+                    );
                 page.compiled_truth = version.compiled_truth;
                 page.frontmatter = version.frontmatter;
                 page.frontmatter_text = version.frontmatter_text;

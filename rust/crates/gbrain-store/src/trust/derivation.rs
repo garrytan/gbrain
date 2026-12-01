@@ -186,7 +186,8 @@ impl Store {
                 if frontmatter == before {
                     continue;
                 }
-                page.set_frontmatter(frontmatter);
+                let set: Vec<&str> = spec.entries.iter().map(|(k, _)| k.as_str()).collect();
+                page.patch_frontmatter(frontmatter, &set);
                 page.knowledge_revision = self.env.new_uuid();
                 page.text_projection_revision = None;
                 write_page(tx, &page)?;
