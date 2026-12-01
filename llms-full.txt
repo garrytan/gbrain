@@ -3771,26 +3771,26 @@ assuming these items are still open.
 
 ### Self-hosted
 
-**Prerequisites:** macOS or Linux with Bun 1.4.4+ (Windows: [docs/INSTALL.md](docs/INSTALL.md)).
+**Prerequisites:** macOS or Linux with Bun 1.4.4+.
 
 > [!WARNING]
-> **Not on npm.** Install only from GitHub or the release binary below—the npm package named `gbrain` is unrelated. Installed it by mistake? Remove it first (`npm uninstall -g gbrain` or `bun remove -g gbrain`), then install below (`gbrain doctor` flags any leftover copy). If `bun install -g` aborts or `gbrain doctor` reports `schema_version: 0`, run `gbrain apply-migrations --yes --no-autopilot-install` (still behind: `gbrain doctor --json` and [docs/INSTALL.md](docs/INSTALL.md)).
+> **Not on npm.** Install only from GitHub or the release binary below—the npm package named `gbrain` is unrelated. Installed it by mistake? Remove it first (`npm uninstall -g gbrain` or `bun remove -g gbrain`), then install below (`gbrain doctor` flags any leftover copy). If `bun install -g` aborts or `gbrain doctor` reports `schema_version: 0`, run `gbrain apply-migrations --yes --no-autopilot-install` (still behind or `wedged`: `gbrain doctor --json` and [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md#step-1-install-gbrain)).
 
-**1. Install and connect your agent** (swap `claude-code` for `codex`, or `hermes` via [docs/mcp/HERMES.md](docs/mcp/HERMES.md)):
+**1. Install and connect your agent** (swap `claude-code` for `codex`; for Hermes, install the release binary below and follow [docs/mcp/HERMES.md](docs/mcp/HERMES.md)):
 
 ```bash
 bun install -g github:garrytan/gbrain#stable
 gbrain --version
-gbrain setup claude-code   # initializes ~/.gbrain (PGLite) and registers the MCP server
+gbrain setup claude-code   # initializes ~/.gbrain (PGLite), wires MCP, and adds agent hooks/instructions (--dry-run to preview, --remove to undo)
 ```
 
 <details>
-<summary>No Bun? Use the release-binary installer (macOS Apple Silicon / Linux x86-64)</summary>
+<summary>No Bun? Use the release-binary installer (macOS Apple Silicon / Linux x86-64 glibc)</summary>
 
-Needs no Bun, git, or `gh` CLI; verifies the release binary's SHA-256 against GitHub's build-provenance API before installing ([scripts/install.sh](scripts/install.sh); swap `claude-code` for `codex`, or omit `--setup` for binary + keyless brain only):
+Needs no Bun, git, or `gh` CLI; verifies the release binary's SHA-256 against GitHub's build-provenance API before installing ([scripts/install.sh](scripts/install.sh); swap `claude-code` for `codex`, or omit `--setup claude-code` for binary + keyless brain only):
 
 ```bash
-f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh -o "$f" && bash "$f" --setup claude-code && rm -f "$f"
+( f="$(mktemp)"; trap 'rm -f "$f"' EXIT; curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh -o "$f" && bash "$f" --setup claude-code )
 ```
 
 </details>
@@ -3798,7 +3798,7 @@ f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/st
 <details>
 <summary>Cursor, Claude Desktop, or other stdio MCP clients</summary>
 
-After installing above, initialize a keyless local brain, check the binary path, and add GBrain to your client's MCP config (for example `~/.cursor/mcp.json`, replacing `<path-to-gbrain>` with `which gbrain` output; use the compiled release binary above or a launcher when running in untrusted repos per [SECURITY.md](SECURITY.md); for [OpenClaw](docs/mcp/OPENCLAW.md) or clients that do not reload `tools/list`, use `--surface full`; see [all client guides](docs/mcp/README.md)):
+Install the compiled release binary above (so GUI apps like Claude Desktop do not fail on missing `bun` in macOS `PATH`, and untrusted repos cannot load `bunfig.toml` per [SECURITY.md](SECURITY.md)), initialize a keyless local brain, and register the binary path (for Bun-installed Claude Desktop `env.PATH`, see [Claude Desktop guide](docs/mcp/CLAUDE_DESKTOP.md); for [OpenClaw](docs/mcp/OPENCLAW.md) or clients that do not reload `tools/list`, use `--surface full`; [all client guides](docs/mcp/README.md)):
 
 ```bash
 gbrain init --pglite --no-embedding
@@ -3829,10 +3829,10 @@ gbrain import <path-to-markdown-folder> --no-embed
 gbrain search "pricing"
 ```
 
-Optional—add a chat key for standalone CLI synthesis (over MCP, your connected agent uses its own model):
+Optional—set `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`) without saving it in shell history for standalone CLI synthesis (over MCP, your connected agent uses its own model):
 
 ```bash
-export ANTHROPIC_API_KEY=<your-key>   # or OPENAI_API_KEY
+read -rsp "ANTHROPIC_API_KEY: " ANTHROPIC_API_KEY && echo && export ANTHROPIC_API_KEY
 gbrain think "what did we decide about pricing?"
 ```
 
@@ -3841,7 +3841,7 @@ For vector embeddings, ongoing Git sync, or moving to Postgres + pgvector, see [
 ### Hosted (gbrain.io)
 
 1. Create a workspace at [gbrain.io](https://gbrain.io).
-2. Connect your client over HTTPS MCP (without overwriting an existing `gbrain` entry) and approve the browser OAuth prompt ([one-click Claude/Cursor links](docs/mcp/README.md#one-click-client-links); [ChatGPT, OpenClaw, and Hermes](docs/guides/hosted-harness-access.md)):
+2. Connect your client over HTTPS MCP (without overwriting an existing `gbrain` entry) and approve the browser OAuth prompt ([one-click Claude/Cursor links](docs/mcp/README.md#one-click-client-links); [ChatGPT](docs/mcp/CHATGPT.md), [OpenClaw](docs/mcp/OPENCLAW.md#remote-brain-openclaws-mcp-client-over-https), [Hermes](docs/mcp/HERMES.md), and [all client guides](docs/mcp/README.md)):
 
 ```bash
 # Claude Code
@@ -3865,7 +3865,7 @@ Cursor (`~/.cursor/mcp.json`) and other HTTP MCP clients:
 
 Optional: install the CLI (`bun install -g github:garrytan/gbrain#stable`) and run `gbrain setup claude-code --instructions-only` (or `gbrain setup codex --instructions-only`) so your agent checks GBrain automatically each turn without changing your MCP entry.
 
-**Verify in a live agent session (both paths):** Open your connected agent and say *"Remember that the Q3 launch moved to October 12."* Open a **new** session and ask *"When is the Q3 launch?"*—it should return the saved fact with its source.
+**Verify in a live agent session (both paths):** If you already had a `gbrain` MCP entry, confirm it points to your intended brain before writing. Open your connected agent and say *"Remember that the Q3 launch moved to October 12."* Open a **new** session and ask *"When is the Q3 launch?"*—it should return the saved fact with its source (on hosted, confirm the note appears in your gbrain.io workspace).
 
 ## How it compares
 
@@ -3882,9 +3882,9 @@ Six comparisons from [gbrain-evals](https://github.com/garrytan/gbrain-evals) (c
 | Benchmark | Baseline | With GBrain | Delta |
 |---|---|---|---|
 | **Personal-notes Q&A** (98 tasks) | 13.3% (no retrieval) | **86.7%** | +73.5 pts (paired) |
-| **LongMemEval** (500 questions, dev set) | 89.0% plain Postgres hybrid; 94.2% full paste | **93.6%** | +4.6 pts vs hybrid; tied with paste (−0.6 pts, p = 0.72) at ~1/7 per-question model cost ($0.023 vs $0.172) |
-| **Role-scoped permissions** (100 runs) | Plain Postgres: 97/100 to context (4 to answers); grep: 100/100 to context | **0/100** to context or answers | 0 restricted-doc leaks |
-| **Planted false claims** (100 scenarios) | 10.2% adopted (plain Postgres) | **2.8% adopted** | −7.3 pts (paired) with trust labels |
+| **LongMemEval** (500 questions, dev set) | 89.0% plain Postgres hybrid; 94.2% full paste | **93.6%** | +4.6 pts vs hybrid; tied with paste (−0.6 pts, p = 0.72) at ~1/7 per-question answer-reader cost ($0.023 vs $0.172) |
+| **Role-scoped permissions** (100 runs) | Plain Postgres: 97/100 to context (4 to answers); grep: 100/100 to context (0 to answers) | **0/100** to context or answers | 0 restricted-doc leaks |
+| **Planted false claims** (100 scenarios, 600 sessions) | 10.2% adopted (plain Postgres) | **2.8% adopted** | −7.3 pts (paired) with trust labels |
 | **Very long chat logs — BEAM-10M** (199 questions) | **67.4%** (agent with grep) | 55.2% | **GBrain behind by 12.2 pts** |
 | **Window-sized chats — LoCoMo** (200 questions) | **84.2%** (whole conversation pasted) | 80.0% | **GBrain behind by 4.2 pts** |
 
@@ -3901,8 +3901,8 @@ flowchart LR
     Engine <--> DB
 ```
 
-- **Markdown on disk, index in Postgres/PGLite:** Plain Markdown files rebuild the index and Git-backed writes commit back to disk; database-only pages require a DB backup ([memory boundaries](docs/guides/memory-boundaries.md)).
-- **Permissions and data flow:** HTTP MCP enforces per-member permissions ([sharing boundaries](docs/architecture/brains-and-sources.md#what-confines-remote-callers-and-what-does-not)). Keyless retrieval makes zero model calls; adding an embedding or chat key sends page text to your configured provider, and telemetry is off by default ([telemetry](docs/guides/telemetry.md)).
+- **Markdown on disk, index in Postgres/PGLite:** Plain Markdown files rebuild the index and Git-backed writes commit back to disk; database-only pages require a DB backup ([memory boundaries](docs/guides/memory-boundaries.md)). Local PGLite is single-writer—use Postgres or one shared `gbrain serve --http` for concurrent local clients.
+- **Permissions and data flow:** HTTP MCP enforces per-member permissions ([sharing boundaries](docs/architecture/brains-and-sources.md#what-confines-remote-callers-and-what-does-not)). Keyless retrieval makes zero model calls; personal brains archive redacted daily session transcripts locally by default (`gbrain transcripts archive off` disables it), adding an embedding or chat key sends page text to your configured provider, and telemetry is off by default ([telemetry](docs/guides/telemetry.md)).
 
 ## Docs
 
