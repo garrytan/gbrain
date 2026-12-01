@@ -26,7 +26,9 @@
  *   remote read hides the field and sends hashes over the value without it (belief/history.ts);
  * - `foreign`: a key or hash that names another subject than the event's own (an input of a retier), or the id or the time of another
  *   event of the stream (a reconcile's `prior_event` and `uncertified_from`, which name the newest event before it, a private fact's
- *   included): a remote read hides the whole event when the field is present;
+ *   included), or a bound or a count that the writer reached by reading rows the caller may not (a purge's `derived_walk`, set when
+ *   the walk over every descendant of the purged claim, readable or not, was cut short): a remote read hides the whole event when
+ *   the field is present;
  *
  * The rule of a remote read is that an event is returned only when it is a page or link event whose own recorded visibility is world,
  * whose pages are readable and granted now, and whose every slug (the event's own, and a label's) is the one its lifetime holds now: an
@@ -46,7 +48,7 @@ export interface EventShape { value: Map<string, FieldSpec>; cause: Map<string, 
 
 export const BELIEF_EVENT_TABLE = `
 # What a batch's cause may carry on any event it writes (the cause its caller gave, and the operation and publication).
-@BATCH op:own request:own proposal:own action:own refused:own hold:own guard:own purge_request:own derived_walk:own owner_decision.tier:own owner_decision.via:own owner_decision.action:own owner_decision.by:own
+@BATCH op:own request:own proposal:own action:own refused:own hold:own guard:own purge_request:own derived_walk:foreign owner_decision.tier:own owner_decision.via:own owner_decision.action:own owner_decision.by:own
 # The value of a link and of a transition, as its writer builds it.
 @LINK origin_field:own link_kind:own resolution_type:own assertion_tense:own context:own
 @TRANS date_precision:own line_hash:own

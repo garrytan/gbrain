@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 pub(super) const TABLE: &str = r##"
 # What a batch's cause may carry on any event it writes (the cause its caller gave, and the operation and publication).
-@BATCH op:own request:own proposal:own action:own refused:own hold:own guard:own purge_request:own derived_walk:own owner_decision.tier:own owner_decision.via:own owner_decision.action:own owner_decision.by:own
+@BATCH op:own request:own proposal:own action:own refused:own hold:own guard:own purge_request:own derived_walk:foreign owner_decision.tier:own owner_decision.via:own owner_decision.action:own owner_decision.by:own
 # The value of a link and of a transition, as its writer builds it.
 @LINK origin_field:own link_kind:own resolution_type:own assertion_tense:own context:own
 @TRANS date_precision:own line_hash:own
@@ -63,8 +63,8 @@ pub(super) enum Class {
     Pair,
     /// An aggregate over other subjects of the page: not read, and hidden from a remote caller by the served layer.
     Agg,
-    /// A key or hash that names another subject than the event's own, or the id or time of another event of the stream: the event is not
-    /// read by a remote caller when it is present.
+    /// A key or hash that names another subject than the event's own, the id or time of another event of the stream, or a bound or count
+    /// reached by reading rows the caller may not (a purge's `derived_walk`): the event is not read by a remote caller when it is present.
     Foreign,
 }
 

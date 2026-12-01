@@ -796,11 +796,34 @@ two texts equal). Each row lists, for one subject kind and one or more event typ
 the writers put there, and a class for it. A field with no class is refused when the table is read, and there is no default:
 plain content of the subject is written `own`. The classes are: plain content (`own`), a page lifetime (`lifetime`), a
 `[source, slug]` pair that must be the source and slug of the page its link key names at that place (`pair`), an aggregate (`agg`),
-and `foreign`. A `foreign` field names another subject (a key or a hash of a key) or copies the id or the time of another event of the stream (a
-reconcile's `prior_event` and `uncertified_from`, review pass 13: the newest event before a reconcile can be a private fact's): an event that
-carries one is never read by a remote caller. The other `own` fields name an operation, a count, a revision, a tier, a publication or purge
-request id, a trust proposal or hold id, or content of the event's own subject (a link's own context and a transition's line hash lie on
-the origin page the link label already requires readable); none copies a value, an id or a time from another event or subject. A rename is no longer read at all (review pass 11): its old slug is by definition not the slug its lifetime holds now,
+and `foreign`. A `foreign` field names another subject (a key or a hash of a key), copies the id or the time of another event of the
+stream (a reconcile's `prior_event` and `uncertified_from`, review pass 13: the newest event before a reconcile can be a private fact's),
+or is a bound or a count the writer reached by reading rows the caller may not (a purge's `derived_walk`, review pass 15: the walk over
+every descendant of the purged claim counts with no caller filter, so hidden descendants could flip the bit on a readable page's
+rewrite): an event that carries one is never read by a remote caller. A remote caller therefore no longer reads a readable page's
+purge rewrite, or a page's `derived.hidden` or `page.purged` event, when the purge's walk was cut short (a named loss).
+
+Every field still classed `own` was asked, in review pass 15, "can its value depend on a row the caller cannot read (a count, a bound,
+a truncation flag, a maximum, or a timestamp or id copied from elsewhere)?" There is no `bound` class left. The answers:
+
+| Field (kinds) | What it is | Depends on a row the caller cannot read? |
+|---|---|---|
+| `op`, `action`, `refused`, `guard` (batch cause; `op`, `run` on baseline and reconcile) | an operation, action or guard name the writer sets as a constant, and a backfill run label | no |
+| `request`, `purge_request` (batch cause), `request_id`, `outcome`, `cause` (`page.purged`) | the id of the write request or publication that made this event, and the constant names of its result and its cause | no row content; the id is minted from a counter the whole brain shares (see the ids note) |
+| `proposal` (`tp<id>`), `hold` (`wh<id>`) | the id of the trust proposal or hold behind this event | no row content; the same counter note |
+| `owner_decision.tier`, `.via`, `.action`, `.by` | the owner's own decision as typed | no |
+| `revision_before`, `revision_after`, `snapshot`, `deleted`, `hard`, `materialized`, `visible` (page events) | the page's own revision and flags; `snapshot` is whether the page's own text was small enough to keep | no, the event's own page, which must be readable |
+| `from`, `to` (`trust.retiered`) | the page's own tier before and after; an event that names its inputs is hidden (`foreign`) | no |
+| `full_set`, `drift`, `absent` (reconcile) | constants the writer sets (`true`) | the value, no; whether a first reconcile event exists follows drift in the whole stream of the page, private rows included (named residual: the event, not a field, carries it) |
+| `version`, `at_coverage_start` (backfill) | the backfill's own format number and a flag | no |
+| `origin_field`, `link_kind`, `resolution_type`, `assertion_tense`, `context` (link) | the link's own columns and its own text on the origin page, which the label already requires readable | no |
+| `date_precision`, `line_hash` (transition) | the transition's own precision and the hash of its own line on its origin page, which is the stream page the event is judged at | no |
+| `row` (`derived.hidden`) | `pages:<id>`, the row id of the event's own page (the fact and take forms are never read) | no |
+
+The ids note: an event id, a request id, and a proposal or hold id are minted from counters that the whole brain shares, so their gaps
+tell a remote caller how many rows were made, readable or not. The event's own `id` is returned by every read and has the same property,
+so classing the other ids would not close that; they stay `own` and are a named residual.
+A rename is no longer read at all (review pass 11): its old slug is by definition not the slug its lifetime holds now,
 so a check that a slug names a live readable page cannot tell the page that was renamed from another page that took the slug later,
 and a rename recorded `world` after a private page moved to a public slug would tie the formerly private old slug to that other
 page. The `page page.renamed` row is `!`, and the class that judged a rename's slugs (`live`) is gone. The `lifetime` class stays for

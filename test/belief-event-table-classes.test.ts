@@ -66,6 +66,10 @@ describe('the belief event table names the class of every field', () => {
       ['link_transition reconcile', 'prior_event'], ['link_transition reconcile', 'uncertified_from']] as const) {
       expect({ kind, path, cls: at(kind, 'cause', path) }).toEqual({ kind, path, cls: 'foreign' });
     }
+    // A purge's walk bit comes from counting descendants with no caller filter: every kind whose cause lists it hides the event.
+    const walks = [...shapes].filter(([, shape]) => shape.cause.has('derived_walk'));
+    expect(walks.length).toBeGreaterThan(0);
+    for (const [kind, shape] of walks) expect({ kind, cls: shape.cause.get('derived_walk')!.cls }).toEqual({ kind, cls: 'foreign' });
     expect(at('link link.asserted', 'cause', 'label.from')).toBe('pair');
     expect(at('page page.published', 'value', 'counts')).toBe('agg');
     // The classes that judged one named subject at a time are gone.
