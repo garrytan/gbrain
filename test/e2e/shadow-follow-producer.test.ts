@@ -13,14 +13,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import type { Invalidation } from '../../src/shadow/invalidations.ts';
 import { hasDatabase } from './helpers.ts';
-import { samplePostgresWritesForTests } from '../../src/shadow/write-capture.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { publicationConcurrency, tryAcquirePublicationCapacity } from '../../src/core/persistence/pool-capacity.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { busyPreReadIsRelationLevel, driverFragmentStaysAFragment, driverNativeExecutionWaitsForPreRead, driverQueriesKeepTheirContract, nestedBesideHeldOuterCallsMatchesShadowOff, driverHelpersKeepTheirProperties, driverStructuralWriteIsSeen, driverWriteSurvivesFailedPreRead, writesKeepOrderBesideNestedTransaction, nestedFollowedWritesStayInTheirSavepoint, finishedNestedIsNotBusy, heldCallKeepsItsContext, heldCallRollsBackWithItsTransaction, outerWriteSurvivesNestedRollback, sampledSiblingDoesNotWaitForItself, unawaitedFollowedWriteCommits, syncThrowRollsBackHeldWrite, failedPreReadKeepsSiblingWrites, failedPreReadKeepsTransaction, followHarness, PAGE, restoreFollowProbes } from '../helpers/follow-producer.ts';
-// These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
-beforeAll(() => samplePostgresWritesForTests(true));
-afterAll(() => samplePostgresWritesForTests(false));
 
 const d = hasDatabase() ? describe : describe.skip;
 
@@ -125,16 +121,16 @@ d('shadow follow producer on Postgres', () => {
     expect(rows(h.batches[0]!.items, 'pages').map((i) => i.selector.slug)).toEqual(['people/cara']);
   }, 60_000);
 
-  test('deletePage and removeTag carry the keys of the rows they removed', async () => {
+  test('deletePage and removeTag name what they remove as deletes, never reading the rows first', async () => {
     await engine.putPage('people/erin', PAGE('Erin'));
     await engine.addTag('people/erin', 'vip');
-    const erin = String((await engine.getPage('people/erin'))!.id);
-    const [tag] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM tags WHERE page_id = $1::bigint', [erin]);
     const h = followHarness(engine);
+    const id = String((await engine.executeRaw<{ id: unknown }>(`SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/erin'`))[0]!.id);
     await h.engine.removeTag('people/erin', 'vip');
     await h.engine.deletePage('people/erin');
-    expect(rows(h.batches[0]!.items, 'tags')[0]!.before_keys).toEqual([[tag!.id]]);
-    expect(rows(h.batches[1]!.items, 'pages')[0]!.before_keys).toEqual([[erin]]);
+    expect(await engine.getPage('people/erin')).toBeNull();
+    expect(rows(h.batches[0]!.items, 'tags')).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: id, tag: 'vip' }, before_keys: null, deletes: true }]);
+    expect(rows(h.batches[1]!.items, 'pages')).toEqual([{ kind: 'rows', relation: 'pages', selector: { source_id: 'default', slug: 'people/erin' }, before_keys: null, deletes: true }]);
   }, 60_000);
 
   test('raw SQL write targets reach the batch and a failed write publishes relation-level', async () => {
