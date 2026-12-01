@@ -70,6 +70,7 @@ const GUARDED_SITES: FactPurgeEntry[] = [
   ['noteProjectionRebuilds (page-state/projections.ts)', 'no query planner on Rust (D18): the page count is read only when lacksRawSql is false'],
   ['readManagedMode (persistence/managed-mode.ts)', 'a Rust brain reads readManagedModeRows (isRustBrain branch)'],
   ['sweepPeopleStores (people/purge.ts)', 'a Rust brain has no people stores (#9906): isRustEngineKind returns before the raw SQL'],
+  ['sweepable (persistence/capture-scrub.ts)', 'no shadow write capture on Rust: servesRawSql is false, so the sweep returns before the raw SQL'],
   ['overlayCanonicalBodies (page-state/snapshot.ts)', 'reached through a SQL engine\'s own readPageSnapshot; the Rust engine serves that member from its store'],
 ].map(([site, guarded]) => ({ site: site!, owner: ours, guarded: guarded! }));
 
