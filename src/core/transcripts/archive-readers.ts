@@ -30,7 +30,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
         if (floor !== undefined) {
           try { if (lstatSync(file.path).mtimeMs < floor) continue; } catch { continue; }
         }
-        for await (const session of parseFile(file.path, file.format)) {
+        for await (const session of parseFile(file.path, file.format, { strict: root.format === 'hermes' })) {
           const key = session.meta.harness + '\u0000' + session.meta.sessionId;
           const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
           found.set(key, seen);
@@ -55,7 +55,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
   };
 }
 
-export async function* parseFile(path: string, format: TranscriptFormat): AsyncGenerator<ParsedSession> {
+export async function* parseFile(path: string, format: TranscriptFormat, opts: { strict?: boolean } = {}): AsyncGenerator<ParsedSession> {
   const detected = detectAdapter(path, { explicitFormat: format });
   if (!detected.ok) return;
   const gen = detected.adapter.parse(path);
@@ -63,7 +63,8 @@ export async function* parseFile(path: string, format: TranscriptFormat): AsyncG
     for (let step = await gen.next(); !step.done; step = await gen.next()) {
       if (step.value.messages.length) yield step.value;
     }
-  } catch {
+  } catch (err) {
+    if (opts.strict) throw err;
     // One unreadable or oversized file never stops the harness; ingest's drift report names it.
   }
 }

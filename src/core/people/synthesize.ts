@@ -25,6 +25,8 @@ import { resolveModelDetailed } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
 import { chatCallUsd, dailyLedger, estimateChatCallUsd, meteredCall, type LedgerKey } from '../budget/daily-ledger.ts';
+import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { evidenceHash, listCandidates, readCandidateFacts, type PeopleCandidate } from './candidates.ts';
 
@@ -129,6 +131,7 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
   const capUsd = Number.parseFloat((await engine.getConfig(PEOPLE_LABELS_MAX_USD_KEY)) ?? '');
   const cap = Number.isFinite(capUsd) && capUsd >= 0 ? capUsd : DEFAULT_MAX_USD;
   const ledger = dailyLedger(engine, PEOPLE_LABELS_LEDGER);
+  const overrides = dryRun ? undefined : await loadPricingOverrides(engine);
   const counts = { sources: 0, candidates: 0, labelled: 0, would_label: 0, discarded: 0, unparsed: 0, spent_usd: 0 };
   let stop: string | null = null;
   for (const sourceId of await eligibleSources(engine, consent)) {
@@ -143,7 +146,7 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
       if (!(await eligibleSources(engine, consent)).includes(sourceId)) break;
       const live = await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id));
       if (evidenceHash(live) !== c.evidence_hash) { counts.discarded++; continue; }
-      const outcome = await labelOne(engine, ledger, { ...c, facts: live }, model, cap);
+      const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides);
       if (outcome.kind === 'stop') { stop = outcome.reason; break; }
       counts.spent_usd += outcome.spent;
       if (outcome.kind === 'unparsed') { counts.unparsed++; continue; }
@@ -171,15 +174,15 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
 
 type LabelOutcome = { kind: 'label'; label: string; aliases: string[]; spent: number } | { kind: 'unparsed'; spent: number } | { kind: 'stop'; reason: string };
 
-async function labelOne(engine: BrainEngine, ledger: ReturnType<typeof dailyLedger>, c: PeopleCandidate, model: string, cap: number): Promise<LabelOutcome> {
+async function labelOne(ledger: ReturnType<typeof dailyLedger>, c: PeopleCandidate, model: string, cap: number, overrides?: PricingOverrides): Promise<LabelOutcome> {
   const notes = c.facts.slice(-MAX_FACTS).map(f => `- ${f.fact}`).join('\n');
   const prompt = `Name: ${c.name || c.key}\nNotes:\n${notes}`;
-  const quote = estimateChatCallUsd({ model, inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3), maxOutputTokens: thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS), capSource: 'user' });
+  const quote = estimateChatCallUsd({ model, inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3), maxOutputTokens: thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS), capSource: 'user', overrides });
   if (!quote.ok) return { kind: 'stop', reason: 'no_pricing' };
   const metered = await meteredCall(ledger, { estimateUsd: quote.quote.usd, capUsd: cap }, async () => {
     const result = await chat({ model, system: SYSTEM, messages: [{ role: 'user', content: prompt }], maxTokens: MAX_OUTPUT_TOKENS, allowFallback: false,
       thinking: 'off', purpose: 'people_labels' });
-    return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }).usd };
+    return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }, overrides).usd };
   });
   if (!metered.ok) return { kind: 'stop', reason: metered.reason };
   const spent = metered.settle.settled ? metered.settle.actualUsd : quote.quote.usd;
