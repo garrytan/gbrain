@@ -260,8 +260,10 @@ export async function runNightlyReplay(deps: NightlyDeps, opts: { budgetMinutes?
         if (!(e instanceof SeedStop) || !RESUMABLE_SEED_STOPS.has(e.code)) {
           // A stop the next run cannot resume: the copies are deleted and the epoch keeps recording, so the next run
           // seeds that night's copies from empty. The recording is kept; its calls before that seed cannot be compared.
-          resetBase(basesDir(cap, next.id));
-          throw seedFailure(e);
+          // A reset that itself fails is named in the seed's error, never thrown in its place.
+          let resetFailed: unknown = null;
+          try { resetBase(basesDir(cap, next.id)); } catch (r) { resetFailed = r; }
+          throw seedFailure(e, resetFailed);
         }
         // A stop at a checkpoint: the epoch keeps recording and its partial copies stay for the next run.
         Object.assign(result, { status: 'seed_partial', seed_stop: seedStopView(e, 'kept'), fix: `${REPLAY_RESUME_STEP[0]!.toUpperCase()}${REPLAY_RESUME_STEP.slice(1)}.` });

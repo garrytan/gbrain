@@ -53,7 +53,8 @@ are missing or damaged, when the copies were made by another addon build or for 
 seed stop (a seed budget, a cancel the database did not confirm, an error). The recording is kept in all these cases,
 but after a seed from empty the calls recorded before that new seed cannot be compared: the copies already hold their
 effects, so the report counts them as `pre_cut`. They use none of the replay's read budget, so they cannot crowd the
-later calls out of the replay. Known limit: a hard crash (SIGKILL, power loss, a second Ctrl-C) during a write to a copy makes the next run
+later calls out of the replay. When the partial copies also cannot be deleted, the run still prints the seed's own
+error and fix, and adds which error stopped the deletion. Known limit: a hard crash (SIGKILL, power loss, a second Ctrl-C) during a write to a copy makes the next run
 re-seed that night's copies from empty. A hard crash also leaves the replay lock behind: the next run stops with
 `shadow_replay_busy` and names the lock file. Check that no replay process is still running, remove that file, and run
 `gbrain engine shadow replay` again.

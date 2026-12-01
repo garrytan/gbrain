@@ -183,13 +183,25 @@ export function redactedTrace(e: unknown): string[] {
   });
 }
 
-/** Maps a failed seed to the replay error the command prints. The copies were deleted; the recording stays. */
-export function seedFailure(e: unknown): ReplayError {
+/**
+ * Maps a failed seed to the replay error the command prints. The copies were deleted; the recording stays. When the
+ * deletion of the copies failed too (`resetFailed`), the error keeps its own code and fix text and names that failure.
+ */
+export function seedFailure(e: unknown, resetFailed: unknown = null): ReplayError {
+  const err = seedError(e);
+  if (resetFailed === null) return err;
+  return new ReplayError(err.code, `${err.detail}; the partial copies could not be deleted (${safeCode(resetFailed)})`, err.info);
+}
+
+const safeCode = (e: unknown): string => {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(code) ? code : (e as Error | null)?.name ?? 'Error';
+};
+
+function seedError(e: unknown): ReplayError {
   if (e instanceof ReplayError) return e;
   if (e instanceof SeedStop) {
     return new ReplayError('shadow_replay_seed_failed', `${e.code}${e.reason ? ` (${e.reason})` : ''}: ${e.message}`, { fix: replayFix(e, 'retired'), seed: seedStopView(e, 'retired') });
   }
-  const code = (e as { code?: unknown } | null)?.code;
-  const shown = typeof code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(code) ? code : (e as Error | null)?.name ?? 'Error';
-  return new ReplayError('shadow_replay_seed_failed', `error code ${shown}`, { trace: redactedTrace(e) });
+  return new ReplayError('shadow_replay_seed_failed', `error code ${safeCode(e)}`, { trace: redactedTrace(e) });
 }

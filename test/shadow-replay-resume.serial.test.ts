@@ -14,14 +14,16 @@
  *   keeps the recording epoch and its recorded files, deletes only the copies, and the next run seeds them from empty.
  * - A hard crash inside the copy reset (the base renamed aside, or already deleted and not yet recreated): the next
  *   run keeps the recording epoch and its recorded files and seeds that night's copies from empty.
+ * - A copy reset that itself fails (EACCES here) after a seed failure: the run still fails with the seed's own replay
+ *   error and fix text, and names the reset failure; the raw filesystem error never replaces them.
  * Every import call runs outside a primary transaction (`underTx` is 0) and `replaceInterval` is never called.
  * Serial because it sets GBRAIN_HOME. Synthetic data only. Needs the Rust addon (`bun run rust:build`); without it the
  * file skips (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes that an error).
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { basesDir, epochDir, readEpoch } from '../src/shadow/capture.ts';
@@ -311,6 +313,34 @@ describe('shadow replay piece seed: a failure it cannot resume', () => {
       expect(snap.pages).toEqual(primary.pages);
       expect(snap.tags).toEqual(primary.tags);
       expect(w.calls.underTx + w2.calls.underTx).toBe(0);
+    });
+  }, 240_000);
+});
+
+describe('shadow replay piece seed: a copy reset that fails after a seed failure', () => {
+  test.skipIf(!HAVE_ADDON)('keeps the replay error of the seed and its fix text, and names the reset failure', async () => {
+    await inBrain(async b => {
+      const w = newWatch();
+      let locked = '';
+      // The addon load fails (a seed failure the next run cannot resume); the copies' parent is read-only, so the reset
+      // of the copies fails with EACCES.
+      const loadAddon = async () => {
+        const base = basesDir(b.cap, readEpoch(b.cap)!.id);
+        locked = dirname(base);
+        mkdirSync(locked, { recursive: true });
+        chmodSync(locked, 0o500);
+        return { ok: false, code: 'addon_missing', reason: 'synthetic' } as never;
+      };
+      let failed: unknown = null;
+      try { await runNightlyReplay(replayDeps(b, w, { loadAddon })); } catch (e) { failed = e; }
+      finally { if (locked) chmodSync(locked, 0o700); }
+      expect((failed as { code?: unknown } | null)?.code).toBe('shadow_replay_addon_unavailable');
+      expect(failed instanceof ReplayError).toBe(true);
+      const err = failed as ReplayError;
+      expect(err.message).toContain('Fix: Install the addon for this release');
+      expect(err.message).toContain('the partial copies could not be deleted (EACCES)');
+      expect(err.json().fix).toBe('Install the addon for this release (or set GBRAIN_RUST_ENGINE_ADDON to a build), then rerun.');
+      expect(readEpoch(b.cap)!.state).toBe('recording');
     });
   }, 240_000);
 });
