@@ -60,10 +60,10 @@ async function counted(over: Record<string, unknown>) {
 describe('the work of a remote belief history read', () => {
   test('a reference is one slug whatever the text around it holds, so quotes and markers in a fact text cost no lookup', async () => {
     const hostile = `S:${inc}:notes/bw-open ${'"'.repeat(32_768)}${'S:'.repeat(2_000)}`;
-    const named = eventRefs({ subject_kind: 'fact', subject_key: fk('quotes'), value: { fact: hostile, entity: `S:${inc}:notes/bw-open` }, cause: { op: 'put_page', note: hostile, context: hostile } });
+    const named = eventRefs({ subject_kind: 'fact', event_type: 'fact.asserted', subject_key: fk('quotes'), value: { fact: hostile, context: hostile, entity: `S:${inc}:notes/bw-open` }, cause: { op: 'put_page' } });
     expect(named?.refs).toHaveLength(2);
     expect(parseRef(`S:${inc}:${'"'.repeat(32_768)}`)).toEqual({ incarnation: inc, slug: '"'.repeat(32_768) });
-    await engine.insertBeliefEvents([event('quotes', { value: JSON.stringify({ fact: hostile, entity: `S:${inc}:notes/bw-open` }), cause: JSON.stringify({ op: 'put_page', note: hostile }) })]);
+    await engine.insertBeliefEvents([event('quotes', { value: JSON.stringify({ fact: hostile, context: hostile, entity: `S:${inc}:notes/bw-open` }), cause: JSON.stringify({ op: 'put_page' }) })]);
     await engine.markBeliefCommits([PUB]);
     const one = await counted({ limit: 1, subjectKey: fk('quotes') });
     expect(one.got).toHaveLength(1);
@@ -75,7 +75,7 @@ describe('the work of a remote belief history read', () => {
   test('a reference of a slug as long as the text allows is one lookup, read whole', async () => {
     const long = `notes/bw-${'x'.repeat(200_000)}`;
     const key = fk('long', `S:${inc}:${long}`);
-    const named = eventRefs({ subject_kind: 'fact', subject_key: key, value: null, cause: { op: 'put_page' } });
+    const named = eventRefs({ subject_kind: 'fact', event_type: 'fact.asserted', subject_key: key, value: null, cause: { op: 'put_page' } });
     expect(named?.refs).toEqual([{ incarnation: inc, slug: long }]);
   });
 

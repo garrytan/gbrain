@@ -645,7 +645,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     const link = (n: number, key: Array<string | null>, label: Row) => ({
       event_key: `b${n}`, source_id: 'ring', source_incarnation: ring, page_lifetime: LT.open, slug: 'notes/ring-open', subject_kind: 'link', subject_key: JSON.stringify(['l', ...key]),
       event_type: 'link.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'world', publication_id: PUBLICATION, ord: n,
-      source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ link_type: 'mentions' }), value_hash: `lvh${n}`, prior_hash: null, state_hash: `lsh${n}`,
+      source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ link_kind: 'mentions' }), value_hash: `lvh${n}`, prior_hash: null, state_hash: `lsh${n}`,
       cause: JSON.stringify({ op: 'put_page', label: { from: ['ring', 'notes/ring-open'], ...label } }), claim_fp: null, purged: false, redacted_fields: null,
     }) as BeliefEventInsertRow;
     await owner.insertBeliefEvents([
@@ -703,7 +703,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       row(3, { cause: label('notes/orbit-hidden') }),
       row(4, { value: JSON.stringify({ fact: 'b', entity: `S:${inc}:notes/orbit-hidden` }) }),
       row(5, { page_lifetime: null, slug: 'notes/orbit-hidden' }),
-      row(6, { subject_kind: 'link', event_type: 'link.asserted', subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:notes/orbit-bare`, 'mentions', null, null]), value: JSON.stringify({ link_type: 'mentions' }), claim_fp: null }),
+      row(6, { subject_kind: 'link', event_type: 'link.asserted', subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:notes/orbit-bare`, 'mentions', null, null]), value: JSON.stringify({ link_kind: 'mentions' }), claim_fp: null }),
       row(7, { value: JSON.stringify({ fact: 'c', entity: `L:${LT.near}` }), cause: label('notes/orbit-near') }),
     ]);
     await owner.markBeliefCommits([PUBLICATION]);

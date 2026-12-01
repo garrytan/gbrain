@@ -60,12 +60,12 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const ids = (await b.engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id = $1 ORDER BY id`, [b.sourceId])).map(r => Number(r.id));
       expect(ids.length).toBeGreaterThanOrEqual(2);
       await b.engine.transaction(async tx => { await appendBulkRetier(tx, ids.map(id => ({ table: 'facts', id, from: 'owner', to: 'unknown' })), 'trust_backfill'); });
-      const summary = (rows: Array<{ event_type: string; value: Record<string, unknown> | null }>) => rows.filter(e => e.event_type === 'trust.retiered' && e.value?.summary === true);
+      const summary = <T extends { event_type: string; value: Record<string, unknown> | null }>(rows: T[]) => rows.filter(e => e.event_type === 'trust.retiered' && e.value?.summary === true);
       expect(summary(await local(b))).toHaveLength(1);
       expect(summary(await local(b))[0]!.value).toMatchObject({ summary: true, subjects: ids.length });
-      const read = summary(await remote(b)) as Array<{ value: Record<string, unknown>; value_hash: string; prior_hash: string | null; state_hash: string }>;
+      const read = summary(await remote(b));
       expect(read).toHaveLength(1);
-      expect(Object.keys(read[0]!.value)).toEqual(['summary']);
+      expect(Object.keys(read[0]!.value!)).toEqual(['summary']);
       expect(read[0]!.value_hash).toBe(valueHash(read[0]!.value));
       expect(read[0]!.prior_hash).toBeNull();
       expect(read[0]!.state_hash).toBe('');

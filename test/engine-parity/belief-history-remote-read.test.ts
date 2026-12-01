@@ -46,7 +46,7 @@ function event(incarnation: string, key: string, ord: number, over: Partial<Beli
 
 const link = (from: string, to: string) => ({
   subject_kind: 'link', event_type: 'link.asserted', subject_key: JSON.stringify(['l', `L:${from}`, `L:${to}`, 'mentions', null, null]),
-  value: JSON.stringify({ link_type: 'mentions' }),
+  value: JSON.stringify({ link_kind: 'mentions' }),
 });
 const take = (holder: string, key: string) => ({ subject_kind: 'take', event_type: 'take.asserted', subject_key: key, value: JSON.stringify({ holder, claim: 'a take' }) });
 
@@ -153,7 +153,7 @@ parityTest('a remote belief history read with a source grant hides a link whose 
   await engine.mintBeliefLifetime({ lifetime: LT.away, sourceId: 'other', incarnation: otherInc, slug: 'notes/bg-away', pageId: ids['notes/bg-away']! });
   const key = (...parts: Array<string | null>) => JSON.stringify(['l', ...parts]);
   const label = (to: [string, string], origin?: [string, string]) => JSON.stringify({ op: 'put_page', label: { from: ['default', 'notes/bg-open'], to, ...(origin ? { origin } : {}) } });
-  const away = (over: Partial<BeliefEventInsertRow>) => event(inc, '', 0, { subject_kind: 'link', event_type: 'link.asserted', slug: 'notes/bg-open', value: JSON.stringify({ link_type: 'mentions' }), ...over });
+  const away = (over: Partial<BeliefEventInsertRow>) => event(inc, '', 0, { subject_kind: 'link', event_type: 'link.asserted', slug: 'notes/bg-open', value: JSON.stringify({ link_kind: 'mentions' }), ...over });
   // Four links recorded in `default` that a default-only caller may not see lead: to a page of `other` by lifetime, to one by slug (a page with no
   // lifetime), with an origin page of `other`, and a transition of the first. Then a link to a page of `default` and a fact, which it may.
   const away1 = key(`L:${LT.open}`, `L:${LT.away}`, 'mentions', null, null);
@@ -161,7 +161,7 @@ parityTest('a remote belief history read with a source grant hides a link whose 
     { ...away({ subject_key: away1, cause: label(['other', 'notes/bg-away']) }), event_key: 'aa01', ord: 1 },
     { ...away({ subject_key: key(`L:${LT.open}`, `S:${otherInc}:notes/bg-nolife`, 'mentions', null, null), cause: label(['other', 'notes/bg-nolife']) }), event_key: 'aa02', ord: 2 },
     { ...away({ subject_key: key(`L:${LT.open}`, `L:${LT.other}`, 'mentions', null, `L:${LT.away}`), cause: label(['default', 'notes/bg-near'], ['other', 'notes/bg-away']) }), event_key: 'aa03', ord: 3 },
-    { ...away({ subject_kind: 'link_transition', event_type: 'link_transition.asserted', subject_key: JSON.stringify(['lt', JSON.parse(away1), 'start', '2020-01-01', 'p']), cause: label(['other', 'notes/bg-away']) }), event_key: 'aa04', ord: 4 },
+    { ...away({ subject_kind: 'link_transition', event_type: 'link.transition_added', value: JSON.stringify({ date_precision: 'day' }), subject_key: JSON.stringify(['lt', JSON.parse(away1), 'start', '2020-01-01', 'p']), cause: label(['other', 'notes/bg-away']) }), event_key: 'aa04', ord: 4 },
     { ...away({ subject_key: key(`L:${LT.open}`, `L:${LT.other}`, 'mentions', null, null), cause: label(['default', 'notes/bg-near']) }), event_key: 'aa05', ord: 5 },
     { ...event(inc, 'aa06', 6, { subject_key: fk('grant-seen') }), slug: 'notes/bg-open' },
   ].map(e => ({ ...e, publication_id: PUB_GRANT }));
@@ -316,8 +316,8 @@ parityTest('a remote belief history read hides an event that names a private pag
   await engine.insertBeliefEvents([
     event(inc, 'eb01', 1, { subject_key: fk('hide-q-value'), value: JSON.stringify({ fact: 'a', entity: `S:${inc}:${QUOTED}` }) }),
     event(inc, 'eb02', 2, { subject_key: fk('hide-q-from'), event_type: 'fact.adopted', cause: cause({ from_key: factKey(`S:${inc}:${QUOTED}`) }) }),
-    // Free text: the note holds the private slug but is no reference, so the event is read as it is written.
-    event(inc, 'eb03', 3, { subject_key: fk('seen-q-plain-cause'), cause: cause({ note: `S:${inc}:${QUOTED}` }) }),
+    // Free text: the note holds the private slug, and no table lists a `note` field of a cause, so the event is hidden unread.
+    event(inc, 'eb03', 3, { subject_key: fk('hide-q-plain-cause'), cause: cause({ note: `S:${inc}:${QUOTED}` }) }),
     { ...event(inc, 'eb04', 4, { ...link(LT.open, LT.other) }), subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:${QUOTED}`, 'mentions', null, null]), slug: 'notes/bh-open' },
     event(inc, 'eb05', 5, { subject_key: fk('hide-q-replaces'), cause: cause({ replaces: factKey(`S:${inc}:${QUOTED}`) }) }),
     event(inc, 'eb06', 6, { subject_key: fk('seen-q-page'), value: JSON.stringify({ fact: 'b', entity: `S:${inc}:notes/bh-q"seen` }) }),
@@ -338,8 +338,8 @@ parityTest('a remote belief history read hides an event that names a private pag
     cursor = Number(one[0]!.id);
   }
   const keys = all.map(r => r.key);
-  expect({ keys, walked: walked.filter(k => !k.startsWith('["p"')), named: all.filter(r => r.key !== fk('seen-q-plain-cause')).some(r => r.text.includes('bh-q\\"hidden') || r.text.includes('bh-q"hidden')) })
-    .toEqual({ keys: [fk('seen-q-plain-cause'), fk('seen-q-page'), fk('seen-q-absent'), fk('seen-plain')], walked: keys, named: false });
+  expect({ keys, walked: walked.filter(k => !k.startsWith('["p"')), named: all.some(r => r.text.includes('bh-q\\"hidden') || r.text.includes('bh-q"hidden')) })
+    .toEqual({ keys: [fk('seen-q-page'), fk('seen-q-absent'), fk('seen-plain')], walked: keys, named: false });
   expect((await read({ subjectKey: fk('hide-q-value') })).length).toBe(0);
   return { keys };
 });

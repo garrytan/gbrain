@@ -2,7 +2,8 @@
  * The belief events a remote caller may read, by an allowlist: for each kind of event (its subject kind and its event type) the table
  * below lists every field its value and its cause may carry, and what each field is. A remote read keeps an event only when its kind
  * is in the table and every value and cause field it carries is listed for that kind; any other event is hidden (fail closed). The
- * Rust store does not read it yet. A writer that emits a new kind or a new field adds it here first (docs/designs/rust-engine/multi-user-server.md,
+ * Rust store holds the same text (rust/crates/gbrain-store/src/trust/belief_history/table.rs) and test/belief-event-table-parity.test.ts
+ * pins the two equal. A writer that emits a new kind or a new field adds it here first (docs/designs/rust-engine/multi-user-server.md,
  * "The pages a belief event names"); test/belief-event-writers-guard.test.ts drives every writer and fails on one the table does not list.
  *
  * Syntax. A line is a comment (`#`), a set (`@NAME field...`, which later lines name as `@NAME`), or an event row
@@ -66,7 +67,7 @@ link_transition link.transition_removed | - | @BATCH label.from:pair label.to:pa
 
 page page.published | revision_before revision_after snapshot counts:agg deleted | @BATCH @BACKFILL
 page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before revision_after hard materialized visible | @BATCH
-page page.renamed | - | @BATCH
+page page.renamed | old_slug:slug new_slug:slug absorbed_lifetime:lifetime | @BATCH
 page page.purged | - | @BATCH @REPLAY
 page backfill | backfill_complete versions reasons coverage_start | op purge_epoch
 page baseline | revision_after snapshot counts:agg deleted | op run
@@ -85,6 +86,7 @@ link_transition reconcile | @TRANS | op drift prior_event uncertified_from absen
 page trust.retiered | from to | @BATCH @INPUTS
 fact trust.retiered | from to | @BATCH @INPUTS @LFACT
 take trust.retiered | from to | @BATCH @INPUTS @LTAKE
+page trust.retiered#summary | summary subjects:agg to:agg | op manifest
 page,fact,take trust.contested | - | @BATCH
 fact,take trust.held | value_hash | @BATCH
 page,fact,take,link,link_transition derived.hidden | - | @BATCH row

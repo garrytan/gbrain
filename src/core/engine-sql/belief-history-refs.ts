@@ -8,18 +8,19 @@
  *   text is the slug whole (it may be empty, may hold a quote, a colon or a backslash, and has no length limit).
  *
  * A reference is parsed from the one string that holds it, so it gives exactly one slug however long it is and whatever it holds, and
- * the work for an event is linear in its size. The fields an event carries references in are the fixed list below; any other field
- * holds free text and is not read. An event that does not parse by the grammar names pages that cannot be checked: `eventRefs` answers
- * null, and the caller hides it.
+ * the work for an event is linear in its size. Which fields an event may carry, and what each is, is the allowlist table in
+ * belief-event-table.ts, by the event's subject kind and event type: an event of a kind the table does not list, one that carries a
+ * field the table does not list for its kind, or one whose value or cause is not an object, names pages that cannot be checked:
+ * `eventRefs` answers null, and the caller hides it. Free text is therefore never read for a page, and never sent.
  *
  * - subject key (a JSON array, by its first element): `["p", ref]`, `["f", ref, version, fingerprint, visibility]`,
  *   `["t", ref, claim, ordinal]`, `["h", ref, kind, fingerprint]`, `["o", entity, dimension, value, origin|null, from|null]`,
  *   `["l", from, to, type, source|null, origin|null]`, `["lt", <an "l" array>, kind, occurred, producer]` and `["coverage"]`.
- * - value: an object or null; for a fact, `entity` is a reference or null.
- * - cause: `replaces`, `replaced_by` and `from_key` are subject keys, `inputs` is a list of objects whose `subject_key` is a subject
- *   key, `from_lifetime` is a uuid (a page lifetime), and `label` names pages by slug: `subject_slug`, `entity_slug` and `slug` in the
- *   event's own source, `from`, `to` and `origin` as `[source id, slug]`.
+ * - a value or cause field is read by its class in the table: a lifetime (a uuid), a reference, a subject key, a slug in the event's
+ *   own source (a fact label's `entity_slug` also as a bare entity name), a list of slugs, or a `[source id, slug]` pair.
  */
+
+import { beliefEventShape, type FieldClass, type FieldSpec } from './belief-event-table.ts';
 
 /** A page an event names by reference: a lifetime (lower-cased uuid), or an incarnation (lower-cased) and a slug. */
 export type PageRef = { lifetime: string } | { incarnation: string; slug: string };
@@ -90,59 +91,65 @@ export function keyRefs(key: unknown): PageRef[] | null {
   return arrayRefs(parsed(key), false, out) ? out : null;
 }
 
-/** A cause field that is present and not null. */
-const present = (cause: Record<string, unknown>, field: string): unknown => (cause[field] === null ? undefined : cause[field]);
-
-function causeRefs(causeColumn: unknown, named: NamedPages): boolean {
-  const cause = parsed(causeColumn);
-  if (!isRecord(cause)) return false;
-  for (const field of ['replaces', 'replaced_by', 'from_key']) {
-    const key = present(cause, field);
-    if (key === undefined) continue;
-    const refs = keyRefs(key);
-    if (refs === null) return false;
-    named.refs.push(...refs);
-  }
-  const inputs = present(cause, 'inputs');
-  if (inputs !== undefined) {
-    if (!Array.isArray(inputs)) return false;
-    for (const input of inputs) {
-      const refs = isRecord(input) ? keyRefs(input.subject_key) : null;
+/** One field of an event's value or cause by its class: false when it is not what its class says. A null field is absent. */
+function readField(cls: FieldClass, v: unknown, named: NamedPages): boolean {
+  switch (cls) {
+    case 'own': case 'agg': return true;
+    case 'ref': return refAt(v, false, named.refs);
+    case 'lifetime':
+      if (!isText(v) || !UUID.test(v)) return false;
+      named.refs.push({ lifetime: v.toLowerCase() });
+      return true;
+    case 'key': {
+      const refs = keyRefs(v);
       if (refs === null) return false;
       named.refs.push(...refs);
+      return true;
     }
+    case 'slug': case 'eslug':
+      if (!isText(v)) return false;
+      if (cls === 'eslug') named.entitySlug = v;
+      named.ownSlugs.push(v);
+      return true;
+    case 'slugs':
+      if (!Array.isArray(v) || !v.every(isText)) return false;
+      named.ownSlugs.push(...v);
+      return true;
+    case 'pair':
+      if (!Array.isArray(v) || v.length !== 2 || !isText(v[0]) || !isText(v[1])) return false;
+      named.labelPages.push([v[0], v[1]]);
+      return true;
   }
-  const lifetime = present(cause, 'from_lifetime');
-  if (lifetime !== undefined) {
-    if (!isText(lifetime) || !UUID.test(lifetime)) return false;
-    named.refs.push({ lifetime: lifetime.toLowerCase() });
-  }
-  const label = present(cause, 'label');
-  if (label === undefined) return true;
-  if (!isRecord(label)) return false;
-  for (const field of ['subject_slug', 'entity_slug', 'slug']) {
-    const slug = present(label, field);
-    if (slug === undefined) continue;
-    if (!isText(slug)) return false;
-    if (field === 'entity_slug') named.entitySlug = slug;
-    named.ownSlugs.push(slug);
-  }
-  for (const field of ['from', 'to', 'origin']) {
-    const pair = present(label, field);
-    if (pair === undefined) continue;
-    if (!Array.isArray(pair) || pair.length !== 2 || !isText(pair[0]) || !isText(pair[1])) return false;
-    named.labelPages.push([pair[0], pair[1]]);
+}
+
+/** The fields of one object, each listed in `spec` and read by its class; false when one is not listed or not as its class says. */
+function readFields(object: Record<string, unknown>, spec: ReadonlyMap<string, FieldSpec>, named: NamedPages): boolean {
+  for (const [name, v] of Object.entries(object)) {
+    const field = spec.get(name);
+    if (field === undefined) return false;
+    if (v === null) continue;
+    if (field.fields === null) {
+      if (!readField(field.cls!, v, named)) return false;
+      continue;
+    }
+    const items = field.list ? v : [v];
+    if (!Array.isArray(items) || !items.every(item => isRecord(item) && readFields(item, field.fields!, named))) return false;
   }
   return true;
 }
 
-/** Every page the event names, by the grammar; null when its key, value or cause does not parse by it. */
-export function eventRefs(row: { subject_kind: unknown; subject_key: unknown; value: unknown; cause: unknown }): NamedPages | null {
+/**
+ * Every page the event names, by the grammar and the table of its kind (belief-event-table.ts); null when the kind is not in the
+ * table, or its key, value or cause does not parse by it, or carries a field the table does not list for the kind.
+ */
+export function eventRefs(row: { subject_kind: unknown; subject_key: unknown; event_type: unknown; value?: unknown; cause: unknown }): NamedPages | null {
   const refs = keyRefs(row.subject_key);
   if (refs === null) return null;
-  const named: NamedPages = { refs, ownSlugs: [], entitySlug: null, labelPages: [] };
   const value = parsed(row.value ?? null);
-  if (value === undefined || (value !== null && !isRecord(value))) return null;
-  if (row.subject_kind === 'fact' && value !== null && value.entity != null && !refAt(value.entity, false, named.refs)) return null;
-  return causeRefs(row.cause, named) ? named : null;
+  const cause = parsed(row.cause);
+  if (value === undefined || (value !== null && !isRecord(value)) || !isRecord(cause)) return null;
+  const shape = beliefEventShape(row.subject_kind, row.event_type, value);
+  if (shape === null) return null;
+  const named: NamedPages = { refs, ownSlugs: [], entitySlug: null, labelPages: [] };
+  return (value === null || readFields(value, shape.value, named)) && readFields(cause, shape.cause, named) ? named : null;
 }

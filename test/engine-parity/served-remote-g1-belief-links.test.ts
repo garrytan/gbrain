@@ -55,7 +55,7 @@ const linkKey = (from: string, to: string) => JSON.stringify(['l', `L:${from}`, 
 const link = (from: string, to: string, fromSlug: string, toSlug: string) => ({
   subject_kind: 'link', event_type: 'link.asserted', page_lifetime: from === LT.hidden ? LT.hidden : LT.open, slug: fromSlug,
   subject_key: linkKey(from, to),
-  value: JSON.stringify({ link_type: 'mentions' }), cause: JSON.stringify({ op: 'put_page', label: { from: ['default', fromSlug], to: ['default', toSlug] } }),
+  value: JSON.stringify({ link_kind: 'mentions' }), cause: JSON.stringify({ op: 'put_page', label: { from: ['default', fromSlug], to: ['default', toSlug] } }),
 });
 
 parityTest('the belief history a remote delta pages through keeps the world fact and the link between readable pages, and none of a private event, page or link', {
