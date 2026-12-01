@@ -9,8 +9,8 @@
  *    primary connected and the next one came 250 ms later, after the process had already written. Red on 927179577e: each test below fails there.
  * 3. Existing coverage: test/e2e/shadow-write-compare.test.ts runs `gbrain serve` (a long-lived process) and checks only that no sample is lost;
  *    test/e2e/shadow-pg-capture.test.ts drives the wrapper in process. None runs a short CLI process per write and reads its verdict.
- * 4. No production seam: it uses only the CLI and the status JSON, on two fresh databases (shadow on, shadow off). The second describe drives
- *    the connect hook in process on a real Postgres clone, with a stand-in reader that never becomes ready.
+ * 4. No production seam: it uses only the CLI and the status JSON, on two fresh databases (shadow on, shadow off). The connect hook alone is
+ *    tested in test/e2e/shadow-capture-connect.test.ts and test/shadow-connect-hook.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -19,12 +19,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
-import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
-import { captureOnConnect } from '../../src/shadow/attach.ts';
-import { newMirrorCounters } from '../../src/shadow/mirror.ts';
-import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
-import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import { hasDatabase } from './helpers.ts';
@@ -32,23 +27,19 @@ import { hasDatabase } from './helpers.ts';
 const ROOT = join(import.meta.dir, '..', '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
 const TARGET = detectAddonTarget();
-const BUILT = join(ROOT, 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
-const ADDON = BUILT;
+const ADDON = join(ROOT, 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(ADDON);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${ADDON} does not exist; run bun run rust:build`);
-}
-if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !HAVE_ADDON) {
-  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${ADDON} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1')) {
+  throw new Error(`the Rust addon is required here (GBRAIN_TEST_RUST_ADDON_REQUIRED or GBRAIN_TEST_REQUIRE_RUST_ADDON is 1) but ${ADDON} does not exist; run bun run rust:build`);
 }
 if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !hasDatabase()) {
   throw new Error('GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but no test database is set; set DATABASE_URL (and GBRAIN_TEST_ALLOW_DATABASE_URL=1)');
 }
 
 type Counts = Record<string, number>;
-interface Tally { comparable: number; unexplained_difference: number; uncomparable: number; capability_missing: number; uncomparable_by_reason: Counts; capability_missing_by_family: Counts }
+interface Tally { comparable: number; unexplained_difference: number; uncomparable_by_reason: Counts }
 interface Brain { home: string; env: Record<string, string>; database: string; url: string }
-interface Run { rc: number | null; stdout: string; stderr: string; delta: Tally }
+interface Run { rc: number | null; stdout: string; delta: Tally }
 
 const page = (title: string, body: string): string => `---\ntitle: ${title}\n---\n# ${title}\n\n${body}\n`;
 const minus = (a: Counts = {}, b: Counts = {}): Counts => {
@@ -60,10 +51,7 @@ const minus = (a: Counts = {}, b: Counts = {}): Counts => {
 const diff = (after: Tally, before: Tally): Tally => ({
   comparable: after.comparable - before.comparable,
   unexplained_difference: after.unexplained_difference - before.unexplained_difference,
-  uncomparable: after.uncomparable - before.uncomparable,
-  capability_missing: after.capability_missing - before.capability_missing,
   uncomparable_by_reason: minus(after.uncomparable_by_reason, before.uncomparable_by_reason),
-  capability_missing_by_family: minus(after.capability_missing_by_family, before.capability_missing_by_family),
 });
 /** Output that differs run to run (ids, revisions, times), replaced so two runs can be compared. */
 const stable = (text: string): string => text
@@ -87,7 +75,7 @@ describeIf('one-shot CLI writes are compared on Postgres', () => {
   };
   const tally = (): Tally => {
     const w = (status().write_comparisons ?? {}) as Partial<Tally>;
-    return { comparable: w.comparable ?? 0, unexplained_difference: w.unexplained_difference ?? 0, uncomparable: w.uncomparable ?? 0, capability_missing: w.capability_missing ?? 0, uncomparable_by_reason: w.uncomparable_by_reason ?? {}, capability_missing_by_family: w.capability_missing_by_family ?? {} };
+    return { comparable: w.comparable ?? 0, unexplained_difference: w.unexplained_difference ?? 0, uncomparable_by_reason: w.uncomparable_by_reason ?? {} };
   };
   /** Waits (bounded) until the shadow child of the last command has settled every sample it owed. */
   const settled = async (): Promise<void> => {
@@ -104,7 +92,7 @@ describeIf('one-shot CLI writes are compared on Postgres', () => {
     const before = tally();
     const r = cli(on, args, input);
     await settled();
-    const run = { rc: r.status, stdout: r.stdout, stderr: r.stderr, delta: diff(tally(), before) };
+    const run = { rc: r.status, stdout: r.stdout, delta: diff(tally(), before) };
     const c = cli(off, args, input);
     return { run, control: { rc: c.status, stdout: c.stdout } };
   };
@@ -157,18 +145,17 @@ describeIf('one-shot CLI writes are compared on Postgres', () => {
       return { pages: [...pages], links: [...links] };
     } finally { await sql.end({ timeout: 5 }); }
   };
-  const none: Counts = {};
   const steps: Array<{ name: string; args: string[]; input?: string; comparable: number; reasons: Counts }> = [
-    { name: 'a new page with no links', args: ['put', 'notes/b'], input: page('Target B', 'Plain page.'), comparable: 1, reasons: none },
-    { name: 'a new page with [[links]]', args: ['put', 'notes/a'], input: page('Page A', 'See [[notes/b]] and [[notes/missing]].'), comparable: 1, reasons: none },
-    { name: 'an update that changes its links', args: ['put', 'notes/a', '--force'], input: page('Page A', 'Now see [[notes/b]] only.'), comparable: 1, reasons: none },
+    { name: 'a new page with no links', args: ['put', 'notes/b'], input: page('Target B', 'Plain page.'), comparable: 1, reasons: {} },
+    { name: 'a new page with [[links]]', args: ['put', 'notes/a'], input: page('Page A', 'See [[notes/b]] and [[notes/missing]].'), comparable: 1, reasons: {} },
+    { name: 'an update that changes its links', args: ['put', 'notes/a', '--force'], input: page('Page A', 'Now see [[notes/b]] only.'), comparable: 1, reasons: {} },
     // A [[link]] to the page itself: the links step writes no self-link, so the page write compares (test/e2e/shadow-pg-capture.test.ts covers a self-link one does write).
     { name: 'an update whose [[link]] names the page itself', args: ['put', 'notes/a', '--force'], input: page('Page A', 'See [[notes/b]] and [[notes/a]].'), comparable: 1, reasons: {} },
     { name: 'an update that drops the link to itself', args: ['put', 'notes/a', '--force'], input: page('Page A', 'See [[notes/b]].'), comparable: 1, reasons: {} },
-    { name: 'gbrain link', args: ['link', 'notes/b', 'notes/a'], comparable: 1, reasons: none },
+    { name: 'gbrain link', args: ['link', 'notes/b', 'notes/a'], comparable: 1, reasons: {} },
     // The repeat rewrites the same row on both sides (an upsert): nothing differs before and after, so there is nothing to compare.
     { name: 'the same gbrain link again', args: ['link', 'notes/b', 'notes/a'], comparable: 0, reasons: { nothing_to_compare: 1 } },
-    { name: 'gbrain unlink', args: ['unlink', 'notes/b', 'notes/a'], comparable: 1, reasons: none },
+    { name: 'gbrain unlink', args: ['unlink', 'notes/b', 'notes/a'], comparable: 1, reasons: {} },
     { name: 'gbrain unlink of a link that is not there', args: ['unlink', 'notes/b', 'notes/missing2'], comparable: 0, reasons: { zero_effect: 1 } },
   ];
 
@@ -183,36 +170,4 @@ describeIf('one-shot CLI writes are compared on Postgres', () => {
     expect(steps.map((s, i) => [s.name, (got[i] as { rc: number }).rc])).toEqual(steps.map((s) => [s.name, 0]));
     expect(await rows(on)).toEqual(await rows(off));
   }, 600_000);
-});
-
-/*
- * Where the capture reader starts (review finding F2): once, after the first public connect that succeeds, within a startup budget, and never again on a
- * write path's reconnect. In process, on a real Postgres clone; the reader itself is replaced by a stand-in that never becomes ready.
- */
-(hasDatabase() ? describe : describe.skip)('the capture reader starts after the primary connects', () => {
-  let template: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
-  let clone: { engine: PostgresEngine; close: () => Promise<void> } | undefined;
-  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-  beforeAll(async () => { assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!); template = await persistencePostgresTemplate(process.env.DATABASE_URL!, 1); clone = await template.clone(); }, 180_000);
-  afterAll(async () => { await clone?.close().catch(() => undefined); await template?.dispose().catch(() => undefined); }, 120_000);
-
-  test('the capture reader starts once, after the first successful public connect: a failed connect does not start it and a reconnect does not wait for a tick', async () => {
-    const e = clone!.engine;
-    const fresh = new PostgresEngine();
-    const calls: string[] = [];
-    const ready = captureOnConnect({ prepare: async () => { calls.push('prepare'); await sleep(5_000); } }, fresh, 300); // a reader stuck past the budget
-    const wrapped = wrapShadowEngine(fresh, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, afterConnect: ready }) as PostgresEngine;
-    try {
-      await expect(wrapped.connect({ engine: 'postgres', database_url: 'postgresql://postgres:postgres@127.0.0.1:1/none', poolSize: 1 } as never)).rejects.toBeDefined();
-      expect(calls).toEqual([]); // a connect that failed starts nothing
-      let t0 = performance.now();
-      await wrapped.connect({ engine: 'postgres', database_url: (e as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl, poolSize: 1 } as never);
-      const first = performance.now() - t0;
-      t0 = performance.now();
-      await (fresh as unknown as { reconnect(): Promise<void> }).reconnect();
-      const again = performance.now() - t0;
-      expect({ calls, budgeted: first >= 250 && first < 2_000, reconnectWaitsNoTick: again < 250 }).toEqual({ calls: ['prepare'], budgeted: true, reconnectWaitsNoTick: true });
-    } finally { await fresh.disconnect().catch(() => undefined); }
-  }, 60_000);
-
 });

@@ -14,7 +14,7 @@ import { isTemporalLinkType } from '../core/link-validity.ts';
 import { CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_MARKED_SQL, CAPTURE_STATE, CAPTURE_TRIGGERS, CAPTURED_RELATIONS, CAPTURE_FUNCTION, captureUncoveredSql, renewCaptureMarker } from './capture-hooks.ts';
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
-import { addLinkEnds, MAX_PRE_PAGES, movedOutsideFootprint, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
+import { addLinkEnds, MAX_PRE_PAGES, movedOutsideFootprint, namesNoTransaction, pageRefs, pageSet, readBack, temporalLinkWrite, WRITE_SAMPLE_FORMAT, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import type * as WriteCapture from './write-capture.ts';
 
 /** How often the ticker takes a snapshot: a write's mark is at most this old plus one tick's round trip (four snapshot reads a second). */
@@ -213,8 +213,7 @@ function newReader(primary: BrainEngine): CaptureReader {
     const woken = waiting; waiting = [];
     const wake = (): void => { for (const w of woken) w(); };
     return tick().then(() => { failures = 0; wake(); }, () => {
-      failures++;
-      if (failures <= FAST_RETRIES && !closed) waiting = [...woken, ...waiting]; else wake();
+      if (++failures <= FAST_RETRIES && !closed) waiting = [...woken, ...waiting]; else wake();
     });
   };
   const loop = (): void => {
@@ -347,8 +346,8 @@ export function untilLate(tx: BrainEngine, late: () => boolean): BrainEngine {
 }
 const uncomparable = (op: string, reason: string): WriteEvent => ({ t: 'write', op, outcome: 'uncomparable', reason });
 const pageAlt = (r: PageRef): string => `${r.source}${SEP}${r.slug}`;
-/** A write that returns nothing to name its transaction by: neither a putPage (its revision) nor addLink (its one row) nor a write that counts rows. */
-const VOID_OF_PROOF = (item: CapturedWrite): boolean => item.op !== 'putPage' && item.op !== 'addLink' && typeof item.kept.said.affected !== 'number';
+/** A write that returns nothing to name its transaction by (write-compare.ts `namesNoTransaction`). */
+const VOID_OF_PROOF = (item: CapturedWrite): boolean => namesNoTransaction(item.op, item.kept.said);
 
 /**
  * Why nothing in the job's window can be compared, or null: the capture must have been on, unchanged, from the mark to S (the same generation, its marker

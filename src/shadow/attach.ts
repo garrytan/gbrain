@@ -258,7 +258,7 @@ export function captureOnConnect(writes: { prepare(engine: BrainEngine): Promise
   let ready: Promise<void> | undefined;
   return () => (ready ??= Promise.race([
     writes.prepare(engine).catch(() => undefined),
-    new Promise<void>((resolve) => { const t = setTimeout(resolve, budgetMs); (t as { unref?: () => void }).unref?.(); }),
+    new Promise<void>((resolve) => { setTimeout(resolve, budgetMs).unref?.(); }),
   ]));
 }
 

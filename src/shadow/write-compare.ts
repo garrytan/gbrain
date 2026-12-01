@@ -66,6 +66,8 @@ const asWritten = (slug: unknown, source: unknown, orEmpty = false): PageRef | n
   (typeof slug === 'string' && slug ? { source: typeof source === 'string' && (source || !orEmpty) ? source : 'default', slug } : null);
 /** addLink's from, to and origin as its upsert looks them up (engine-sql/links.ts addLink): the exact slug, in the source each names or 'default'. */
 export const addLinkEnds = (args: any[]): [PageRef | null, PageRef | null, PageRef | null] => { const o = (args[OPTS_AT.addLink!] ?? {}) as Record<string, unknown>; return [asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId), asWritten(args[5], o.originSourceId)]; };
+/** Whether a write's return names no transaction for the capture to own it by: not a putPage (its revision), an addLink (its one row) or a write that counts rows. */
+export const namesNoTransaction = (op: string, said: { affected?: unknown }): boolean => op !== 'putPage' && op !== 'addLink' && typeof said.affected !== 'number';
 /** removeLink's two ends as its delete matches them (engine-sql/links.ts removeLink). */
 const removalEnds = (args: any[]): [PageRef | null, PageRef | null] => { const o = (args[OPTS_AT.removeLink!] ?? {}) as Record<string, unknown>; return [asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId)]; };
 const unique = (refs: PageRef[]): PageRef[] => [...new Map(refs.map((r) => [`${r.source}\0${r.slug}`, r])).values()];
@@ -214,8 +216,7 @@ export function nothingToCompare(op: string, args: any[], targets: PageRef[], pr
   // A link add writes a row only for a link whose two ends exist exactly as named (the SQL looks each end up by its exact slug and source and skips, or refuses, the rest):
   // a write none of whose links has both ends in the copy changes nothing on either side.
   if (op === 'addLink' || op === 'addLinksBatch') {
-    const o = (args[OPTS_AT.addLink!] ?? {}) as Record<string, unknown>;
-    const pairs = op === 'addLink' ? [[asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId)]] : items(args[0]).map((l) => [asWritten(l?.from_slug, l?.from_source_id, true), asWritten(l?.to_slug, l?.to_source_id, true)]);
+    const pairs = op === 'addLink' ? [addLinkEnds(args)] : items(args[0]).map((l) => [asWritten(l?.from_slug, l?.from_source_id, true), asWritten(l?.to_slug, l?.to_source_id, true)]);
     const held = (r: PageRef | null): boolean => r !== null && idOf(r) !== null;
     if (pairs.some(([from, to]) => held(from!) && held(to!))) return null;
     return pairs.some(([from, to]) => held(from!) || held(to!)) ? 'nothing_to_compare' : 'target_absent';

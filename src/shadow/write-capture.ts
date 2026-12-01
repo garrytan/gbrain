@@ -16,7 +16,7 @@ import { relationRead } from './seed.ts';
 import { capturedFrom } from './capture-hooks.ts';
 import { captureReader, type CaptureMark, type CaptureReader, type CaptureReads, type CapturedWrite } from './pg-capture.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
-import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
+import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, namesNoTransaction, PILOT_WRITES, pageRefs, pageSet, PURE_LOCK, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
@@ -469,7 +469,7 @@ function captureSampling(env: CaptureEnv) {
   const ruledOut = (name: string, out: { failed: boolean; kept?: Kept; changed: boolean }, root: boolean): string | null =>
     out.failed ? 'primary_write_failed' : out.changed ? 'args_changed' : !out.kept ? 'readback_failed'
       : name !== 'putPage' && out.kept.said.affected === 0 ? 'zero_effect'
-        : root && name !== 'putPage' && name !== 'addLink' && typeof out.kept.said.affected !== 'number' ? 'capture_unowned' : null;
+        : root && namesNoTransaction(name, out.kept.said) ? 'capture_unowned' : null;
   /** `tokens[i]`: the reservation of `job.items[i]` (none when it could not be reserved): each item's one event consumes it. */
   const run = (job: { mark: CaptureMark | undefined; startedAt: number; doneAt: number; inTransaction: boolean; items: CapturedWrite[]; bytes: number }, tokens: Array<number | undefined>, alive: () => boolean): Promise<void> => {
     const reader = shared.reader;
