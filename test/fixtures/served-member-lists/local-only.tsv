@@ -1324,7 +1324,6 @@ readReceiptBudget	ruling A default
 readReceiptCompactionWindow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readRecoveringHeadRow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readReextractOutcomeRow	ruling A default
-readReferrerTypes	ruling A default
 readRefreshTiming	ruling A default
 readReindexSpendInputs	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readRelinkSource	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
