@@ -25,6 +25,7 @@ import { resolveModelDetailed } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
 import { chatCallUsd, dailyLedger, estimateChatCallUsd, meteredCall, type LedgerKey } from '../budget/daily-ledger.ts';
+import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { evidenceHash, listCandidates, readCandidateFacts, type PeopleCandidate } from './candidates.ts';
 
@@ -174,12 +175,13 @@ type LabelOutcome = { kind: 'label'; label: string; aliases: string[]; spent: nu
 async function labelOne(engine: BrainEngine, ledger: ReturnType<typeof dailyLedger>, c: PeopleCandidate, model: string, cap: number): Promise<LabelOutcome> {
   const notes = c.facts.slice(-MAX_FACTS).map(f => `- ${f.fact}`).join('\n');
   const prompt = `Name: ${c.name || c.key}\nNotes:\n${notes}`;
-  const quote = estimateChatCallUsd({ model, inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3), maxOutputTokens: thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS), capSource: 'user' });
+  const overrides = await loadPricingOverrides(engine);
+  const quote = estimateChatCallUsd({ model, inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3), maxOutputTokens: thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS), capSource: 'user', overrides });
   if (!quote.ok) return { kind: 'stop', reason: 'no_pricing' };
   const metered = await meteredCall(ledger, { estimateUsd: quote.quote.usd, capUsd: cap }, async () => {
     const result = await chat({ model, system: SYSTEM, messages: [{ role: 'user', content: prompt }], maxTokens: MAX_OUTPUT_TOKENS, allowFallback: false,
       thinking: 'off', purpose: 'people_labels' });
-    return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }).usd };
+    return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }, overrides).usd };
   });
   if (!metered.ok) return { kind: 'stop', reason: metered.reason };
   const spent = metered.settle.settled ? metered.settle.actualUsd : quote.quote.usd;
