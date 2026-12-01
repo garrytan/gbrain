@@ -80,12 +80,13 @@ GB+ has C2's full prompt and gbrain's tools beside `run_sql`. Units with at leas
 | particle-1 | with | all three (710) | 710 | 2,330 | not run | |
 
 Opus used gbrain's `search` for all but two calls; Sol and particle-1 also used `get_page`, `query` and the link tools.
-On BIRD, Opus GB made no gbrain call in 488 of 500 questions and read the schema through `run_sql` instead, so GB's
-lead over Auto-Ontology on BIRD is not a gain from gbrain's reads. GB+ made no gbrain call on BIRD or FDABench, so its
+On BIRD, Opus GB made no gbrain call in 488 of 500 questions and read the schema through `run_sql` instead, so GB's lead
+over Auto-Ontology on BIRD is not a gain from gbrain's reads. GB+ made no gbrain call on BIRD or FDABench, so its
 receipts there fail the pilot's "gbrain called" check; under the ruling recorded during the run, those cells are
-results, not harness failures, and they are reported with their call counts. GB+ differs from C2 only by gbrain's tool
-definitions in its tool list, so its 2.3-point lead comes from that difference or from sampling variation between two
-runs of the same prompt.
+results, not harness failures, and they are reported with their call counts. GB+ also never passed its own pilot gate:
+the preregistration's amendment counts an arm's wiring as shown once a pilot dataset's trace has gbrain calls returning
+pages, and GB+'s pilot datasets made no gbrain call. GB+ differs from C2 only by gbrain's tool definitions in its tool
+list, so its 2.3-point lead comes from that difference or from sampling variation between two runs of the same prompt.
 
 ### Descriptive rows (unadjusted 95% intervals)
 
@@ -107,13 +108,14 @@ BIRD without evidence has n = 498, and every other row n = 686. particle-1 is th
 over the agent control, by 3.1 points, still 22 points below Opus's agent control. Auto-Ontology as NVIDIA ships it
 (Sonnet 5.5 for its helper calls; WWI and BIRD only, outside every contrast) answered 423 of 537 (78.8%).
 
-gpt-6.2-sol had less room to reason inside Auto-Ontology than the other readers. Auto-Ontology's policy call asks for
-at most 1,024 output tokens; the harness raised that to 4,096 for Opus and 16,000 for particle-1 so their thinking fits,
+gpt-6.2-sol had less room to reason inside Auto-Ontology than the other readers. Auto-Ontology's policy call asks for at
+most 1,024 output tokens; the harness raised that to 4,096 for Opus and 16,000 for particle-1 so their thinking fits,
 but sent 1,024 to Sol unchanged, and Sol's reasoning counts inside that limit. 21 of Sol's FDABench-Lite policy calls
 stopped at exactly 1,024 tokens (none on BIRD or WWI), against none for Opus or particle-1. That touches at most 21 of
-the 686 questions, so it could move Sol's AO rows by at most 3.1 points; read them as a lower bound. Sol's C1 rows have
-the opposite caveat: 22 of its 169 FDABench-Lite C1 replies (and 2 on WWI) gave no SQL that NVIDIA's extractor could
-parse, which Opus and particle-1 never hit, so Sol's AO − C1 lead may partly reflect the extractor.
+the 686 questions, so it could move Sol's AO rows by at most 3.1 points. Sol's AO rows aren't comparable with the other
+readers' and likely understate it. Sol's C1 rows have the opposite caveat: 22 of its 169 FDABench-Lite C1 replies (and 2
+on WWI) gave no SQL that NVIDIA's extractor could parse, which Opus and particle-1 never hit, so Sol's AO − C1 lead may
+partly reflect the extractor.
 
 On WWI's full 41 questions, including the 11 whose gold query nearly copies a saved analysis, Opus answered 13 (C1), 18
 (C2), 14 (AO), 17 (GB) and 18 (GB+) of 39 scored.
@@ -134,8 +136,9 @@ The protocol judge's score over 400 questions in 20 conversations, with a bootst
 
 Auto-Ontology's graph did not beat gbrain for any reader. By ability (40 questions each, descriptive), the graph led
 gbrain on knowledge updates for every reader (+8.1 points on Opus, +14.4 on Sol, +17.5 on particle-1) and trailed it on
-contradiction resolution for Opus (−12.5) and on summarization for Sol and particle-1 (−13.3 and −10.3). Those single
-abilities are leads for GBRA-108's statement-revision work, not results.
+contradiction resolution for Opus (−12.5), on multi-session reasoning for Sol (−14.2, with summarization next at −13.2)
+and on summarization for particle-1 (−10.4). Those single abilities are leads for GBRA-108's statement-revision work,
+not results.
 
 Five particle-1 replies came back without a usable structured answer (HTTP 200, finish reason stop) and are scored
 wrong over all 400, as ruled before the scores were read: `8_knowledge_update_0`, `11_knowledge_update_1`,
