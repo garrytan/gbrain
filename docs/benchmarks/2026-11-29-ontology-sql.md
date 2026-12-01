@@ -40,8 +40,8 @@ query failed), with cost per correct answer relative to claude-opus-5-5 on the a
 | claude-opus-5-5 | AO, Auto-Ontology | 511 of 697 | 73.3% | 1.70 |
 | claude-opus-5-5 | GB, gbrain over exported pages, SQL | 558 of 697 | 80.1% | 1.22 |
 | claude-opus-5-5 | GB+, C2 plus gbrain's tools | 566 of 697 | 81.2% | 1.36 |
-| particle-1 | C1 | 375 of 697 | 53.8% | 0.045 |
-| particle-1 | C2 | 376 of 697 | 53.9% | 0.054 |
+| particle-1 | C1 | 375 of 697 | 53.8% | 0.044 |
+| particle-1 | C2 | 376 of 697 | 53.9% | 0.055 |
 | particle-1 | AO (Opus-built ontology) | 395 of 697 | 56.7% | 0.25 |
 | particle-1 | GB | 390 of 697 | 56.0% | 0.10 |
 | gpt-6.2-sol | C1 | 367 of 697 | 52.7% | 0.22 |
