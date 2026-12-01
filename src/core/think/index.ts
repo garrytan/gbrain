@@ -28,7 +28,7 @@ import { fenceTranscriptText, neutralizeToolCalls, quoteLabel } from '../search/
 import { renderTakesBlock } from './sanitize.ts';
 import { buildThinkSystemPrompt, buildThinkUserMessage } from './prompt.ts';
 import { resolveCitations, type ParsedCitation } from './cite-render.ts';
-import { resolveOwnerHolder } from '../owner-holder.ts';
+import { resolveOwnerHolders } from '../owner-holder.ts';
 import { resolveModel } from '../model-config.ts';
 import { chat as gatewayChat, probeChatModel, isThinkingModel, type ChatResult } from '../ai/gateway.ts';
 import { withDefaultChatPhase } from '../ai/chat-usage.ts';
@@ -715,11 +715,14 @@ export async function runThink(
   if (opts.withCalibration) {
     try {
       const { getLatestProfile } = await import('../../commands/calibration.ts');
+      const resolvedOwner = await resolveOwnerHolders(engine, {
+        override: opts.calibrationHolder,
+        configValue: await engine.getConfig('emotional_weight.user_holder'),
+        remote: false,
+      });
       const profile = await getLatestProfile(engine, {
-        holder: resolveOwnerHolder({
-          override: opts.calibrationHolder,
-          configValue: await engine.getConfig('emotional_weight.user_holder'),
-        }),
+        holder: resolvedOwner.canonical,
+        holders: resolvedOwner.holders,
       });
       if (profile) {
         calibrationBlockOpts = {

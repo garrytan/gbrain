@@ -1114,7 +1114,11 @@ impl Store {
                 }
             })
             .filter(|p| types.is_none_or(|t| t.contains(&p.page_type)))
-            .filter(|p| !hidden.iter().any(|h| p.slug.starts_with(h.as_str())))
+            .filter(|p| {
+                !hidden
+                    .iter()
+                    .any(|h| crate::search::slug_matches_hard_exclude(&p.slug, h.as_str()))
+            })
             .collect();
         if let Some(scope) = &query.untrusted {
             let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;

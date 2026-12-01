@@ -40,6 +40,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { DomainBankRow } from '../types.ts';
 import { INJECTION_PATTERNS } from '../think/sanitize.ts';
+import { isHardExcludedSlug, resolveHardExcludes, RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
+import { buildHardExcludeClause, escapeLikePattern } from '../search/sql-ranking.ts';
 
 /** Default 1-hour TTL for the prefix-enumeration cache (D3). */
 export const PREFIX_CACHE_TTL_MS = 60 * 60 * 1000;
@@ -154,15 +156,20 @@ export function _resetPrefixCacheForTests(): void {
  */
 async function cachedPrefixes(
   engine: BrainEngine,
-  opts: { sourceId?: string; sourceIds?: string[] },
+  opts: { sourceId?: string; sourceIds?: string[]; hardExcludes?: string[] },
   ttlMs: number
 ): Promise<string[]> {
-  const scope = JSON.stringify([opts.sourceIds ? [...opts.sourceIds].sort() : null, opts.sourceId ?? null]);
+  const hardExcludes = opts.hardExcludes ?? resolveHardExcludes();
+  const scope = JSON.stringify([
+    opts.sourceIds ? [...opts.sourceIds].sort() : null,
+    opts.sourceId ?? null,
+    [...hardExcludes].sort(),
+  ]);
   let entries = prefixCache.get(engine);
   if (!entries) prefixCache.set(engine, entries = new Map());
   const hit = entries.get(scope);
   if (hit && Date.now() - hit.cached_at <= ttlMs) return hit.prefixes;
-  const prefixes = await enumeratePrefixes(engine, opts);
+  const prefixes = await enumeratePrefixes(engine, { ...opts, hardExcludes });
   entries.set(scope, { prefixes, cached_at: Date.now() });
   try {
     await engine.unsetConfig(`brainstorm.domain_bank.prefixes:${opts.sourceId ?? 'default'}`);
@@ -183,15 +190,18 @@ async function cachedPrefixes(
  */
 export async function enumeratePrefixes(
   engine: BrainEngine,
-  opts: { sourceId?: string; sourceIds?: string[] }
+  opts: { sourceId?: string; sourceIds?: string[]; hardExcludes?: string[] }
 ): Promise<string[]> {
   const sourceIds = opts.sourceIds ?? null;
   const sourceId = opts.sourceId ?? null;
+  const hardExcludes = opts.hardExcludes ?? resolveHardExcludes();
+  const hardExcludeClause = buildHardExcludeClause('slug', hardExcludes);
   const rows = await engine.executeRaw<{ prefix: string | null }>(
     `SELECT DISTINCT substring(slug from '^[^/]+/[^/]+') AS prefix
        FROM pages
        WHERE deleted_at IS NULL
          AND substring(slug from '^[^/]+/[^/]+') IS NOT NULL
+         ${hardExcludeClause}
          AND (
            ($1::text[] IS NOT NULL AND source_id = ANY($1::text[]))
            OR ($1::text[] IS NULL AND $2::text IS NOT NULL AND source_id = $2)
@@ -202,7 +212,67 @@ export async function enumeratePrefixes(
   );
   return rows
     .map((r) => r.prefix)
-    .filter((p): p is string => typeof p === 'string' && p.length > 0);
+    .filter((p): p is string => typeof p === 'string' && p.length > 0 && !isHardExcludedSlug(p, hardExcludes));
+}
+
+async function sampleHardExcludedCorpus(
+  engine: BrainEngine,
+  opts: { n: number; excludeSlugs: string[]; sourceId?: string; sourceIds?: string[]; hardExcludes: string[] },
+): Promise<DomainBankRow[]> {
+  if (opts.n <= 0) return [];
+  const sourceIds = opts.sourceIds ?? null;
+  const sourceId = opts.sourceId ?? null;
+  const hardExcludeClause = buildHardExcludeClause('p.slug', opts.hardExcludes);
+  const rows = await engine.executeRaw<{
+    page_id: number | string; slug: string; source_id: string; title: string | null;
+    compiled_truth: string | null; last_retrieved_at: Date | string | null;
+    prefix: string | null; connection_count: number | string; representative_chunk_id: number | string | null;
+  }>(
+    `WITH sampled AS (
+       SELECT
+         p.id AS page_id,
+         p.slug,
+         p.source_id,
+         p.title,
+         p.compiled_truth,
+         GREATEST(p.last_retrieved_at, r.last_retrieved_at) AS last_retrieved_at,
+         substring(p.slug from '^[^/]+/[^/]+') AS prefix,
+         (SELECT COUNT(*) FROM page_links pl WHERE pl.to_page_id = p.id) AS connection_count
+       FROM pages p
+       LEFT JOIN page_retrievals r ON r.page_id = p.id
+       WHERE p.deleted_at IS NULL AND p.body_storage = 'inline'
+         ${hardExcludeClause}
+         AND (cardinality($1::text[]) = 0 OR NOT (p.slug = ANY($1::text[])))
+         AND (
+           ($2::text[] IS NOT NULL AND p.source_id = ANY($2::text[]))
+           OR ($2::text[] IS NULL AND $3::text IS NOT NULL AND p.source_id = $3)
+           OR ($2::text[] IS NULL AND $3::text IS NULL)
+         )
+       ORDER BY RANDOM()
+       LIMIT $4
+     )
+     SELECT
+       s.*,
+       (
+         SELECT cc.id FROM content_chunks cc
+         WHERE cc.page_id = s.page_id AND cc.embedding IS NOT NULL
+         ORDER BY cc.chunk_index ASC
+         LIMIT 1
+       ) AS representative_chunk_id
+     FROM sampled s`,
+    [opts.excludeSlugs, sourceIds, sourceId, opts.n],
+  );
+  return rows.map((r) => ({
+    slug: r.slug,
+    source_id: r.source_id,
+    prefix: r.prefix,
+    page_id: Number(r.page_id),
+    title: r.title,
+    compiled_truth: r.compiled_truth ?? '',
+    connection_count: Number(r.connection_count),
+    last_retrieved_at: r.last_retrieved_at == null ? null : r.last_retrieved_at instanceof Date ? r.last_retrieved_at : new Date(r.last_retrieved_at),
+    representative_chunk_id: r.representative_chunk_id == null ? null : Number(r.representative_chunk_id),
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -315,13 +385,14 @@ export async function fetchFar(
   }
   const ttlMs = opts.prefixCacheTtlMs ?? PREFIX_CACHE_TTL_MS;
   const embeddingColumn = opts.embeddingColumn;
+  const hardExcludes = resolveHardExcludes();
 
   // ---- Step 1: prefix enumeration (cache → DB) ----
   let allPrefixes: string[];
   if (opts.prefixListOverride) {
-    allPrefixes = opts.prefixListOverride;
+    allPrefixes = opts.prefixListOverride.filter((p) => !isHardExcludedSlug(p, hardExcludes));
   } else {
-    allPrefixes = await cachedPrefixes(engine, { sourceId: opts.sourceId, sourceIds: opts.sourceIds }, ttlMs);
+    allPrefixes = await cachedPrefixes(engine, { sourceId: opts.sourceId, sourceIds: opts.sourceIds, hardExcludes }, ttlMs);
   }
   const totalPrefixes = allPrefixes.length;
 
@@ -358,14 +429,37 @@ export async function fetchFar(
   // ---- Step 3: primary path — listPrefixSampledPages ----
   let primaryRows: DomainBankRow[] = [];
   if (candidatePrefixes.length > 0) {
-    primaryRows = await engine.listPrefixSampledPages({
+    let primaryExcludeSlugs = closeSlugs;
+    if (
+      hardExcludes.includes(RETIRED_ATOMS_EXCLUDE_PREFIX)
+      && candidatePrefixes.some((p) => p.startsWith('atoms/'))
+      && typeof engine.executeRaw === 'function'
+    ) {
+      const atomPrefixes = candidatePrefixes.filter((p) => p.startsWith('atoms/'));
+      const nestedRetired = await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages
+          WHERE deleted_at IS NULL
+            AND slug LIKE 'atoms/%/${escapeLikePattern('_')}%'
+            AND substring(slug from '^[^/]+/[^/]+') = ANY($1::text[])
+            AND (
+              ($2::text[] IS NOT NULL AND source_id = ANY($2::text[]))
+              OR ($2::text[] IS NULL AND $3::text IS NOT NULL AND source_id = $3)
+              OR ($2::text[] IS NULL AND $3::text IS NULL)
+            )`,
+        [atomPrefixes, opts.sourceIds ?? null, opts.sourceId ?? null],
+      );
+      if (nestedRetired.length > 0) {
+        primaryExcludeSlugs = [...closeSlugs, ...nestedRetired.map((r) => r.slug)];
+      }
+    }
+    primaryRows = (await engine.listPrefixSampledPages({
       prefixes: candidatePrefixes,
-      excludeSlugs: closeSlugs,
+      excludeSlugs: primaryExcludeSlugs,
       staleBias: opts.staleBias,
       staleThresholdDays: opts.staleThresholdDays,
       sourceId: opts.sourceId,
       sourceIds: opts.sourceIds,
-    });
+    })).filter((r) => !isHardExcludedSlug(r.slug, hardExcludes));
   }
 
   // ---- Step 4: fallback if primary didn't fill M ----
@@ -377,12 +471,22 @@ export async function fetchFar(
       ...closeSlugs,
       ...primaryRows.map((r) => r.slug),
     ];
-    fallbackRows = await engine.listCorpusSample({
-      n: need,
-      excludeSlugs: excludeForFallback,
-      sourceId: opts.sourceId,
-      sourceIds: opts.sourceIds,
-    });
+    if (hardExcludes.length > 0 && typeof engine.executeRaw === 'function') {
+      fallbackRows = await sampleHardExcludedCorpus(engine, {
+        n: need,
+        excludeSlugs: excludeForFallback,
+        sourceId: opts.sourceId,
+        sourceIds: opts.sourceIds,
+        hardExcludes,
+      });
+    } else {
+      fallbackRows = (await engine.listCorpusSample({
+        n: need,
+        excludeSlugs: excludeForFallback,
+        sourceId: opts.sourceId,
+        sourceIds: opts.sourceIds,
+      })).filter((r) => !isHardExcludedSlug(r.slug, hardExcludes));
+    }
     usedFallback = fallbackRows.length > 0;
   }
 

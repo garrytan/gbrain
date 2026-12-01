@@ -87,7 +87,7 @@ import {
   type BrainstormCheckpoint,
   type CheckpointCross,
 } from './checkpoint.ts';
-import { resolveOwnerHolder } from '../owner-holder.ts';
+import { resolveOwnerHolders } from '../owner-holder.ts';
 
 export { BudgetExhausted };
 
@@ -389,20 +389,22 @@ export async function previewCostAndWait(opts: {
  */
 export async function loadCalibrationContext(
   engine: BrainEngine,
-  opts: { holder: string; sourceId?: string }
+  opts: { holder: string; holders?: string[]; sourceId?: string }
 ): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
-  const sourceClause = opts.sourceId
-    ? `AND source_id = '${opts.sourceId.replace(/'/g, "''")}'`
-    : '';
+  const useList = Boolean(opts.holders && opts.holders.length > 1);
+  const holderClause = useList ? 'holder = ANY($1::text[])' : 'holder = $1';
+  const params: unknown[] = [useList ? opts.holders : opts.holder];
+  const sourceClause = opts.sourceId ? 'AND source_id = $2' : '';
+  if (opts.sourceId) params.push(opts.sourceId);
   let rows: Array<{ active_bias_tags: string[]; pattern_statements: string[] }>;
   try {
     rows = await engine.executeRaw(
       `SELECT active_bias_tags, pattern_statements
          FROM calibration_profiles
-         WHERE holder = $1 ${sourceClause}
+         WHERE ${holderClause} ${sourceClause}
          ORDER BY generated_at DESC
          LIMIT 1`,
-      [opts.holder]
+      params
     ) as Array<{ active_bias_tags: string[]; pattern_statements: string[] }>;
   } catch {
     // Pre-v0.36.1 brains: calibration_profiles table doesn't exist.
@@ -750,9 +752,17 @@ async function _runBrainstormInner(
   }
 
   // ---- Phase 3: calibration context (cold-start fallback) ----
-  const holder = resolveOwnerHolder({ override: opts.holderOverride, configValue: config.emotional_weight?.user_holder });
+  const dbUserHolder = typeof engine.getConfig === 'function'
+    ? await engine.getConfig('emotional_weight.user_holder').catch(() => null)
+    : null;
+  const resolvedOwner = await resolveOwnerHolders(engine, {
+    override: opts.holderOverride,
+    configValue: dbUserHolder ?? config.emotional_weight?.user_holder ?? null,
+    remote: false,
+  });
   const calibContext = await loadCalibrationContext(engine, {
-    holder,
+    holder: resolvedOwner.canonical,
+    holders: resolvedOwner.holders,
     sourceId: opts.sourceId,
   });
   const activeBiasTags = calibContext?.active_bias_tags ?? null;

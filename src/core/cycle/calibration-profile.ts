@@ -26,7 +26,7 @@
  */
 
 import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
-import { resolveOwnerHolder } from '../owner-holder.ts';
+import { resolveOwnerHolders } from '../owner-holder.ts';
 import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
 import { gateVoice, type VoiceGateGenerator, type VoiceGateJudge } from '../calibration/voice-gate.ts';
 import { patternStatementTemplate, type PatternStatementSlots } from '../calibration/templates.ts';
@@ -226,13 +226,16 @@ class CalibrationProfilePhase extends BaseCyclePhase {
   protected async process(
     engine: BrainEngine,
     scope: ScopedReadOpts,
-    _ctx: OperationContext,
+    ctx: OperationContext,
     opts: CalibrationProfileOpts,
   ): Promise<{ summary: string; details: Record<string, unknown>; status?: PhaseStatus }> {
-    const holder = resolveOwnerHolder({
+    const resolvedOwner = await resolveOwnerHolders(engine, {
       override: opts.holder,
       configValue: await engine.getConfig('emotional_weight.user_holder'),
+      remote: ctx.remote,
     });
+    const holder = resolvedOwner.canonical;
+    const holders = resolvedOwner.holders;
     const promptVersion = opts.promptVersion ?? CALIBRATION_PROFILE_PROMPT_VERSION;
     // Follow the gateway's configured chat model, matching propose_takes
     // (v0.42.62) and grade_takes: previously the generator stayed pinned to
@@ -275,16 +278,96 @@ class CalibrationProfilePhase extends BaseCyclePhase {
       };
     }
 
-    // Load the holder's scorecard.
-    const scorecard = await engine.getScorecard({ holder }, undefined);
+    // Load the holder's scorecard (aggregating owner aliases when resolving owner).
+    const scorecard = holders.length > 1
+      ? await engine.getScorecard({}, holders)
+      : await engine.getScorecard({ holder }, undefined);
     result.total_resolved = scorecard.resolved;
     result.brier = scorecard.brier;
 
-    // Cold-brain branch: not enough resolved takes for a profile yet.
+    // Cold-brain branch: distinguish unresolved/undated bets from an unmapped holder.
     if (scorecard.resolved < 5) {
+      if (scorecard.total_bets > 0) {
+        const unresolvedBets = Math.max(0, scorecard.total_bets - scorecard.resolved - (scorecard.unresolvable_count ?? 0));
+        let undatedBets = 0;
+        try {
+          const holderPred = holders.length > 1 ? 't.holder = ANY($1::text[])' : 't.holder = $1';
+          const [row] = await engine.executeRaw<{ undated: number }>(
+            `SELECT COUNT(*)::int AS undated
+               FROM takes t
+               JOIN pages p ON p.id = t.page_id
+               LEFT JOIN take_horizons h ON h.take_id = t.id
+              WHERE p.deleted_at IS NULL
+                AND t.active = TRUE
+                AND t.kind <> 'fact'
+                AND ${holderPred}
+                AND t.resolved_quality IS NULL
+                AND h.take_id IS NULL`,
+            [holders.length > 1 ? holders : holder],
+          );
+          undatedBets = Number(row?.undated ?? 0);
+        } catch {
+          // Mock engine or pre-horizon schema — report unresolved count without undated breakdown.
+        }
+        const undatedNote = undatedBets > 0 ? `, including ${undatedBets} undated` : '';
+        return {
+          summary:
+            `calibration_profile: holder=${holder} has only ${scorecard.resolved} resolved takes (need >=5 for a profile; ` +
+            `${unresolvedBets} unresolved bet(s) remain${undatedNote} — resolve bets with \`gbrain takes resolve\` or \`gbrain takes grade\`)`,
+          details: {
+            ...result,
+            skipped: 'insufficient_data',
+            reason: 'unresolved_bets',
+            total_bets: scorecard.total_bets,
+            unresolved_bets: unresolvedBets,
+            undated_bets: undatedBets,
+            matched_holders: holders,
+          },
+          status: 'ok',
+        };
+      }
+
+      let existingHolders: Array<{ holder: string; total: number; resolved: number }> = [];
+      try {
+        existingHolders = (await engine.executeRaw<{ holder: string; total: number; resolved: number }>(
+          `SELECT t.holder,
+                  COUNT(*)::int AS total,
+                  COUNT(*) FILTER (WHERE t.resolved_quality IN ('correct','incorrect','partial'))::int AS resolved
+             FROM takes t
+             JOIN pages p ON p.id = t.page_id
+            WHERE p.deleted_at IS NULL AND t.active = TRUE AND t.kind <> 'fact'
+            GROUP BY t.holder
+            ORDER BY resolved DESC, total DESC, t.holder ASC
+            LIMIT 5`,
+        )).map(r => ({ holder: r.holder, total: Number(r.total), resolved: Number(r.resolved) }));
+      } catch {
+        // Mock engine — fall back to neutral no_takes summary.
+      }
+      if (existingHolders.length > 0) {
+        const listed = existingHolders.map(h => `${h.holder} (${h.resolved} resolved / ${h.total} total)`).join(', ');
+        return {
+          summary:
+            `calibration_profile: holder=${holder} has only 0 resolved takes (need >=5 for a profile; ` +
+            `no takes found for ${holders.join(', ')} — unmapped holder? Existing take holders: ${listed}. ` +
+            `Set \`gbrain config set emotional_weight.user_holder <holder>\` or pass \`--holder <holder>\`)`,
+          details: {
+            ...result,
+            skipped: 'insufficient_data',
+            reason: 'unmapped_holder',
+            existing_holders: existingHolders,
+            matched_holders: holders,
+          },
+          status: 'ok',
+        };
+      }
       return {
-        summary: `calibration_profile: holder=${holder} has only ${scorecard.resolved} resolved takes (need >=5 for a profile)`,
-        details: { ...result, skipped: 'insufficient_data' },
+        summary: `calibration_profile: holder=${holder} has only 0 resolved takes (need >=5 for a profile; brain has no active takes yet)`,
+        details: {
+          ...result,
+          skipped: 'insufficient_data',
+          reason: 'no_takes',
+          matched_holders: holders,
+        },
         status: 'ok',
       };
     }
@@ -384,7 +467,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
       if (domains.length > 0) {
         domainScorecards = await aggregateDomainScorecards(
           engine,
-          holder,
+          holders,
           domains,
           sourceId,
         );

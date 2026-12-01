@@ -464,11 +464,24 @@ export function pruneDir(name: string, parentDir?: string): boolean {
  * git-listing fast path this function guards, so the gap is scoped to
  * importing a bare (non-git) directory.
  */
+/**
+ * True when `path` is under an underscore-prefixed retired/staging folder or
+ * stub inside `atoms/` (`atoms/_culled/...`, `atoms/_merged/...`,
+ * `atoms/_review/...`, `atoms/_extraction-2026-04-01.md`,
+ * `atoms/2026-04-01/_culled/...`). Non-leading underscores (`atoms/my_atom.md`)
+ * and underscore paths outside `atoms/` (`people/_draft.md`) are unaffected.
+ */
+export function isRetiredAtomPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalized.startsWith('atoms/')) return false;
+  return normalized.slice('atoms/'.length).split('/').some((seg) => seg.startsWith('_'));
+}
+
 export function isPathPruned(path: string, includeHidden?: string[]): boolean {
   const segments = path.split('/');
   if (segments.some((seg) => PRUNE_DIR_NAMES.has(seg) || seg === OWNED_FOLDER_ROOT || seg.endsWith('.raw'))) return true;
-  const dotPruned = segments.some((seg) => seg.startsWith('.'));
-  if (!dotPruned) return false;
+  const hiddenPruned = segments.some((seg) => seg.startsWith('.')) || isRetiredAtomPath(path);
+  if (!hiddenPruned) return false;
   return !(includeHidden && includeHidden.length > 0 && matchesAnyGlob(path, includeHidden));
 }
 

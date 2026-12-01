@@ -285,7 +285,14 @@ fn sources_scope_search_and_archived_sources_are_hidden() {
 fn test_attachments_and_raw_slugs_are_hidden_unless_asked_for() {
     let dir = TempDir::new("search-excludes");
     let store = open(&dir);
-    for slug in ["test/fixture", "attachments/pdf", ".raw/blob", "notes/real"] {
+    for slug in [
+        "test/fixture",
+        "attachments/pdf",
+        ".raw/blob",
+        "atoms/_retired/old",
+        "atoms/topic/_staging/draft",
+        "notes/real",
+    ] {
         put(&store, slug, "needle");
     }
     assert_eq!(slugs(&find(&store, "needle")), ["notes/real"]);
