@@ -634,7 +634,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     granted source and readable, so a link to or from a hidden page, a link a hidden page authored, or a page outside
     the grant moves neither a count nor the order. For `readEntityAnchoredPages` an
     entity the caller may not read answers `{ entity: null, pages: [] }`, exactly like a missing one (a design
-    choice: no entity, no pages). The local default (`none`) keeps its statements.
+    choice: no entity, no pages), and a link anchors a page only when the page that authored it (its origin) is
+    absent, or is live, readable and in the granted sources (a new trailing `grantedSources` argument that the
+    server sets from the claim), so a link a hidden page authored does not bring its page into the answer. The local default (`none`) keeps its statements.
   - Filter the rows after the read, for `listLivePageTitles`, `listPageAliasNames`, `readEntityIdentityIdsForPages`,
     `readPageAliasRows` and `readTextMentionPages`: a row whose page the caller may not read is dropped. None has a
     limit, so a dropped row never displaces a readable one, and no pair is built from the arguments, so the list reads

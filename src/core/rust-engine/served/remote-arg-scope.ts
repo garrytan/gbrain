@@ -752,10 +752,11 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
       : empty([]);
   },
   // The entity page must be one the caller may read, else its title and the pages that name it stay unsaid; the anchored
-  // pages are then the ones it may read, taken before the order and the limit.
+  // pages are then the ones it may read, taken before the order and the limit; a link anchors a page only when the page that
+  // authored it is one the caller may read in its grant (the grant goes with the call).
   readEntityAnchoredPages: (_e, grant, [sourceId, entitySlug]) =>
     (typeof sourceId === 'string' && grant.has(sourceId) && typeof entitySlug === 'string' && Buffer.byteLength(entitySlug, 'utf8') <= MAX_SLUG_BYTES
-      ? run(sourceId, entitySlug, 'caller')
+      ? run(sourceId, entitySlug, 'caller', [...grant])
       : empty({ entity: null, pages: [] })),
   // A prefix directory is named only by a page the caller may read: the page policy runs in the read itself, so the
   // two directories it answers are never taken by private ones.

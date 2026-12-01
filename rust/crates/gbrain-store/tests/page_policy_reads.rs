@@ -344,7 +344,7 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
     );
     let read = |slug: &str, policy: Option<&PrivacyPolicy>| {
         store
-            .read_entity_anchored_pages("default", slug, policy)
+            .read_entity_anchored_pages("default", slug, policy, None)
             .unwrap()
     };
     let readable = read("people/bob-example", Some(&policy()));
@@ -367,7 +367,7 @@ fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden
 #[test]
 fn the_anchored_page_read_skips_a_link_whose_origin_page_the_caller_may_not_read() {
     let dir = TempDir::new("pp-anchored-origins");
-    let store = open(&dir);
+    let store = open_with_other(&dir);
     put(
         &store,
         "default",
@@ -379,28 +379,50 @@ fn the_anchored_page_read_skips_a_link_whose_origin_page_the_caller_may_not_read
         ("notes/bob-example-open", json!({})),
         ("notes/carol-example-via-eve", json!({})),
         ("notes/dana-member-open", json!({})),
+        ("notes/dana-member-via-away", json!({})),
         ("notes/eve", hidden()),
     ] {
         // None of these names the entity, so a link is the only thing that anchors them.
         put(&store, "default", slug, page("note", slug, "A note.", fm));
     }
+    put(
+        &store,
+        "other",
+        "notes/carol-example-away",
+        page(
+            "note",
+            "Carol Example Away",
+            "A page of another source.",
+            json!({}),
+        ),
+    );
     for (from, origin) in [
         ("notes/alice-example-open", None),
-        ("notes/bob-example-open", Some("notes/dana-member-open")),
-        ("notes/carol-example-via-eve", Some("notes/eve")),
+        (
+            "notes/bob-example-open",
+            Some(("default", "notes/dana-member-open")),
+        ),
+        (
+            "notes/carol-example-via-eve",
+            Some(("default", "notes/eve")),
+        ),
+        (
+            "notes/dana-member-via-away",
+            Some(("other", "notes/carol-example-away")),
+        ),
     ] {
         let options: AddLinkOptions = serde_json::from_value(json!({
             "linkType": "mentions", "linkSource": "markdown", "context": "c",
-            "originSlug": origin, "originSourceId": origin.map(|_| "default"),
+            "originSlug": origin.map(|o| o.1), "originSourceId": origin.map(|o| o.0),
         }))
         .unwrap();
         store
             .add_link(from, "companies/acme-example", &options)
             .unwrap();
     }
-    let slugs = |policy: Option<&PrivacyPolicy>| -> Vec<String> {
+    let slugs = |policy: Option<&PrivacyPolicy>, grant: Option<&[String]>| -> Vec<String> {
         let mut found: Vec<String> = store
-            .read_entity_anchored_pages("default", "companies/acme-example", policy)
+            .read_entity_anchored_pages("default", "companies/acme-example", policy, grant)
             .unwrap()
             .pages
             .into_iter()
@@ -409,19 +431,39 @@ fn the_anchored_page_read_skips_a_link_whose_origin_page_the_caller_may_not_read
         found.sort();
         found
     };
+    let default_only = strings(&["default"]);
+    let both = strings(&["default", "other"]);
     assert_eq!(
-        slugs(None),
+        slugs(None, None),
         strings(&[
             "notes/alice-example-open",
             "notes/bob-example-open",
-            "notes/carol-example-via-eve"
+            "notes/carol-example-via-eve",
+            "notes/dana-member-via-away"
         ]),
         "a local read keeps every anchor"
     );
     assert_eq!(
-        slugs(Some(&policy())),
-        strings(&["notes/alice-example-open", "notes/bob-example-open"]),
+        slugs(Some(&policy()), None),
+        strings(&[
+            "notes/alice-example-open",
+            "notes/bob-example-open",
+            "notes/dana-member-via-away"
+        ]),
         "a link a private page authored anchors nothing for a caller"
+    );
+    assert_eq!(
+        slugs(Some(&policy()), Some(&default_only)),
+        strings(&["notes/alice-example-open", "notes/bob-example-open"]),
+        "a link a page outside the granted sources authored anchors nothing"
+    );
+    assert_eq!(
+        slugs(Some(&policy()), Some(&both)),
+        strings(&[
+            "notes/alice-example-open",
+            "notes/bob-example-open",
+            "notes/dana-member-via-away"
+        ])
     );
 }
 

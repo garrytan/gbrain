@@ -139,6 +139,20 @@ interface Pin {
   texts: string[] | (() => string[]);
 }
 
+/** The one statement of the anchored-pages read under the caller's page policy; `granted` is the source filter of a link's origin page. */
+const anchoredCallerText = (granted: string) => `WITH e AS (
+         SELECT p.id, p.title FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}
+       ), a AS (
+         SELECT q.id, q.slug, COALESCE(q.effective_date, q.updated_at) AS anchored_at FROM pages q, e
+          WHERE q.source_id = $3 AND q.deleted_at IS NULL AND q.slug <> $4
+            AND q.type NOT IN ('question', 'synthesis') AND NOT (q.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${privatePagesFilterForCaller('q')}
+            AND (q.compiled_truth ~* ($5::text || concat_ws('|', $6::text, CASE WHEN char_length(e.title) >= 3 THEN regexp_replace(e.title, $7::text, $8::text, 'g') END) || $9::text)
+                 OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND ${rankingLinkSql('l')}
+                   AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND og.deleted_at IS NULL ${granted} AND ${privatePagesFilterForCaller('og')}))))
+          ORDER BY anchored_at DESC, q.id DESC LIMIT ${MAX_ANCHORED})
+       SELECT e.id AS entity_id, e.title AS entity_title, a.id AS page_id, a.slug AS page_slug
+         FROM e LEFT JOIN a ON true ORDER BY a.anchored_at DESC NULLS LAST, a.id DESC`;
+
 const PINS: Pin[] = [
   {
     from: 'src/core/guests/sources.ts:96 initGuestSource, at dded7edc51',
@@ -2898,19 +2912,14 @@ const PINS: Pin[] = [
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${MAX_ANCHORED}`],
   },
   {
-    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy: ONE statement, so the entity check and the anchored read share a snapshot; the entity must be readable, the policy applies before the order and the limit; slice g3 round 2)',
+    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy: ONE statement, so the entity check and the anchored read share a snapshot; the entity must be readable, the policy applies before the order and the limit, and a link anchors a page only when its origin page is absent, or readable and in the granted sources; slice g3 round 2)',
     case: { method: 'readEntityAnchoredPages', variant: 'caller', run: e => e.readEntityAnchoredPages('default', 'people/alice-example', 'caller') },
-    texts: () => [`WITH e AS (
-         SELECT p.id, p.title FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}
-       ), a AS (
-         SELECT q.id, q.slug, COALESCE(q.effective_date, q.updated_at) AS anchored_at FROM pages q, e
-          WHERE q.source_id = $3 AND q.deleted_at IS NULL AND q.slug <> $4
-            AND q.type NOT IN ('question', 'synthesis') AND NOT (q.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${privatePagesFilterForCaller('q')}
-            AND (q.compiled_truth ~* ($5::text || concat_ws('|', $6::text, CASE WHEN char_length(e.title) >= 3 THEN regexp_replace(e.title, $7::text, $8::text, 'g') END) || $9::text)
-                 OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND ${rankingLinkSql('l')}))
-          ORDER BY anchored_at DESC, q.id DESC LIMIT ${MAX_ANCHORED})
-       SELECT e.id AS entity_id, e.title AS entity_title, a.id AS page_id, a.slug AS page_slug
-         FROM e LEFT JOIN a ON true ORDER BY a.anchored_at DESC NULLS LAST, a.id DESC`],
+    texts: () => [anchoredCallerText('')],
+  },
+  {
+    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy and a claim\'s granted sources: the origin of a link must lie in them too; slice g3 pass 2)',
+    case: { method: 'readEntityAnchoredPages', variant: 'caller-granted', run: e => e.readEntityAnchoredPages('default', 'people/alice-example', 'caller', ['default']) },
+    texts: () => [anchoredCallerText('AND og.source_id = ANY($10::text[])')],
   },
   {
     from: 'src/commands/doctor/checks/foreign-writers.ts:135 repositories (the host\'s bound roots; at a597e7a6c6)',

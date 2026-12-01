@@ -17,7 +17,7 @@ use crate::links::out_links;
 use crate::pages::{PageRecord, all_pages, read_page_by_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The frontmatter keys whose values gbrain reads as privacy labels (`PRIVACY_LABEL_KEYS`).
 const PRIVACY_LABEL_KEYS: &[&str] = &["access", "confidentiality"];
@@ -847,15 +847,20 @@ impl Store {
     /// [`names_as_word`]) or that link to the entity page by a ranking link, by
     /// `COALESCE(effective_date, updated_at)` newest first, then by id descending. Under a page
     /// policy an entity page the policy hides is no entity (no entity, no pages; a missing entity answers the same), and a hidden page
-    /// is dropped before the order and the limit, so it never takes one of the ten places.
+    /// is dropped before the order and the limit, so it never takes one of the ten places. Under a policy a ranking link
+    /// anchors a page only when the page that authored it (its origin), if it has one, is live, not hidden by the policy and, when
+    /// `granted_sources` is given, in one of those sources (the engine statement does the same; neither reads the grant without a
+    /// policy).
     pub fn read_entity_anchored_pages(
         &self,
         source_id: &str,
         entity_slug: &str,
         policy: Option<&PrivacyPolicy>,
+        granted_sources: Option<&[String]>,
     ) -> Result<EntityAnchoredPages> {
         let read = self.read()?;
         let mut owner_only = OwnerOnlyCache::default();
+        let mut origin_ok: BTreeMap<u64, bool> = BTreeMap::new();
         let pages = all_pages(&*read)?;
         let mut entity = pages.iter().find(|p| {
             p.source_id == source_id && p.slug == entity_slug && p.deleted_at_us.is_none()
@@ -897,12 +902,40 @@ impl Store {
                 .compiled_truth
                 .as_deref()
                 .is_some_and(|text| names_as_word(text, &names));
-            let linked = match entity {
-                Some(e) if !named => out_links(&*read, p.id)?
-                    .iter()
-                    .any(|l| l.to_page_id == e.id && ranks(l)),
-                _ => false,
-            };
+            let mut linked = false;
+            if let (Some(e), false) = (entity, named) {
+                for l in out_links(&*read, p.id)? {
+                    if l.to_page_id != e.id || !ranks(&l) {
+                        continue;
+                    }
+                    // A link whose origin the caller may not read is evidence it may not see.
+                    let admitted = match (policy, l.origin_page_id) {
+                        (Some(policy), Some(origin)) => {
+                            if let Some(known) = origin_ok.get(&origin) {
+                                *known
+                            } else {
+                                let known = match read_page_by_id(&*read, origin)? {
+                                    Some(o)
+                                        if o.deleted_at_us.is_none()
+                                            && granted_sources
+                                                .is_none_or(|s| s.contains(&o.source_id)) =>
+                                    {
+                                        !owner_only.page_hidden(&*read, &o, policy)?
+                                    }
+                                    _ => false,
+                                };
+                                origin_ok.insert(origin, known);
+                                known
+                            }
+                        }
+                        _ => true,
+                    };
+                    if admitted {
+                        linked = true;
+                        break;
+                    }
+                }
+            }
             if named || linked {
                 if let Some(policy) = policy
                     && owner_only.page_hidden(&*read, p, policy)?

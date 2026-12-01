@@ -168,20 +168,29 @@ describe('engine parity: page policy inside the limited reads', () => {
       }).toEqual({ none: ['notes/names-hush-entity'], callerEntity: null, callerPages: [], missing: { entity: null, pages: [] } });
     });
 
-  parityTest('readEntityAnchoredPages: a link anchors a page only when its origin page is absent or one the policy admits',
-    { methods: ['readEntityAnchoredPages', 'addLink'] }, async engine => {
+  parityTest('readEntityAnchoredPages: a link anchors a page only when its origin page is absent, or readable and in a granted source',
+    { methods: ['readEntityAnchoredPages', 'addLink'] }, async (engine, backend) => {
+      await createSource(engine, backend, 'other');
       await put(engine, 'companies/acme-example', page('company', 'Acme Example'));
       // None of these names the entity, so a link is the only thing that anchors them.
-      for (const slug of ['notes/alice-example-open', 'notes/bob-example-open', 'notes/carol-example-via-eve', 'notes/dana-member-open']) await put(engine, slug, page('note', slug, {}, 'A note.'));
+      for (const slug of ['notes/alice-example-open', 'notes/bob-example-open', 'notes/carol-example-via-eve', 'notes/dana-member-open', 'notes/dana-member-via-away']) await put(engine, slug, page('note', slug, {}, 'A note.'));
       await put(engine, 'notes/eve', page('note', 'Eve', hush, 'A private note.'));
+      await put(engine, 'notes/carol-example-away', page('note', 'Carol Example Away', {}, 'A note of another source.'), 'other');
       await engine.addLink('notes/alice-example-open', 'companies/acme-example', '', 'mentions', 'markdown');
       await engine.addLink('notes/bob-example-open', 'companies/acme-example', '', 'mentions', 'markdown', 'notes/dana-member-open');
       await engine.addLink('notes/carol-example-via-eve', 'companies/acme-example', '', 'mentions', 'markdown', 'notes/eve');
-      const slugs = async (privacy: 'none' | 'caller' | 'floor') => (await engine.readEntityAnchoredPages('default', 'companies/acme-example', privacy)).pages.map(p => p.slug).sort();
-      expect({ none: await slugs('none'), caller: await slugs('caller'), floor: await slugs('floor') }).toEqual({
-        none: ['notes/alice-example-open', 'notes/bob-example-open', 'notes/carol-example-via-eve'],
-        caller: ['notes/alice-example-open', 'notes/bob-example-open'],
-        floor: ['notes/alice-example-open', 'notes/bob-example-open'],
+      await engine.addLink('notes/dana-member-via-away', 'companies/acme-example', '', 'mentions', 'markdown', 'notes/carol-example-away', undefined, { originSourceId: 'other' });
+      const slugs = async (privacy: 'none' | 'caller' | 'floor', granted?: string[]) => (await engine.readEntityAnchoredPages('default', 'companies/acme-example', privacy, granted)).pages.map(p => p.slug).sort();
+      const open = ['notes/alice-example-open', 'notes/bob-example-open'];
+      expect({
+        none: await slugs('none'), caller: await slugs('caller'), floor: await slugs('floor'),
+        callerDefaultOnly: await slugs('caller', ['default']), callerBothSources: await slugs('caller', ['default', 'other']),
+      }).toEqual({
+        none: [...open, 'notes/carol-example-via-eve', 'notes/dana-member-via-away'],
+        caller: [...open, 'notes/dana-member-via-away'],
+        floor: [...open, 'notes/dana-member-via-away'],
+        callerDefaultOnly: open,
+        callerBothSources: [...open, 'notes/dana-member-via-away'],
       });
     });
 

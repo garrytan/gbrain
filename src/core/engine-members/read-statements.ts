@@ -244,7 +244,7 @@ export interface ReadStatementMembers {
   /** The type and frontmatter of the live page at `slug` in the source, or null; `timeoutMs` bounds Postgres (default 1 s). */
   readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<IgnoredLabelPageRow | null>;
   /** The live entity page, then up to 10 newest live pages that name it as a word or link to it (search/entity-anchor.ts). */
-  readEntityAnchoredPages(sourceId: string, entitySlug: string, privacy?: ResolverPrivacy): Promise<EntityAnchoredPages>;
+  readEntityAnchoredPages(sourceId: string, entitySlug: string, privacy?: ResolverPrivacy, grantedSources?: readonly string[]): Promise<EntityAnchoredPages>;
   /** The title of each page id, deleted or not, in no set order. */
   readPageTitlesById(ids: readonly number[]): Promise<Array<{ id: number; title: string }>>;
   /** `{ has_visual }` of the image page row at `slug` when it is sealed past the safe-chunk fence, else null (importImageFile). */

@@ -494,8 +494,10 @@ impl Brain {
         })
     }
 
-    /// `readEntityAnchoredPages(sourceId, entitySlug, policy)`: the live entity page and its
-    /// anchored pages, under the policy when given (a hidden entity answers as a missing one).
+    /// `readEntityAnchoredPages(sourceId, entitySlug, policy, grantedSources)`: the live entity
+    /// page and its anchored pages, under the policy when given (a hidden entity answers as a
+    /// missing one; a link whose origin page the policy hides, or that lies outside
+    /// `grantedSources` when given, anchors nothing).
     #[napi]
     pub fn read_entity_anchored_pages<'env>(
         &self,
@@ -503,6 +505,7 @@ impl Brain {
         source_id: String,
         entity_slug: String,
         policy: Option<Value>,
+        granted_sources: Option<Vec<String>>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
             let policy = policy
@@ -513,7 +516,12 @@ impl Brain {
                     )
                 })
                 .transpose()?;
-            s.read_entity_anchored_pages(&source_id, &entity_slug, policy.as_ref())
+            s.read_entity_anchored_pages(
+                &source_id,
+                &entity_slug,
+                policy.as_ref(),
+                granted_sources.as_deref(),
+            )
         })
     }
 

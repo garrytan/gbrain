@@ -517,9 +517,12 @@ const WORD_CLOSE = ')\\M';
  * The pinned-question marker and the ranking link types are written out: the dynamic-SQL guard allows `$4` twice
  * only in a static statement, and the caller raw-SQL pins rebuild both texts from their constants. Under a page policy
  * (`privacy` other than `none`) the entity must be a page the policy admits, else the answer is no entity and no pages
- * (as for a missing one), and the policy applies to the anchored pages before the order and the limit of ten.
+ * (as for a missing one), and the policy applies to the anchored pages before the order and the limit of ten. A ranking link
+ * anchors a page under a policy only when the page that authored it (its origin), if it has one, is live, admitted by the policy
+ * and, when `grantedSources` is given, in one of those sources: the link is evidence the caller may not see otherwise.
  */
-export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: string, entitySlug: string, privacy: ResolverPrivacy = 'none'): Promise<EntityAnchoredPages> {
+export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: string, entitySlug: string, privacy: ResolverPrivacy = 'none',
+  grantedSources?: readonly string[]): Promise<EntityAnchoredPages> {
   if (privacy !== 'none') {
     // Under a page policy (see the doc above) the entity page and every anchored page must be one `privacy` admits, and the policy
     // applies before the order and the limit, so a hidden page never takes one of the places. It is one statement: the entity check
@@ -527,6 +530,7 @@ export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: stri
     // entity the policy hides (or that is missing) is no entity and names no page. The word pattern is built in the statement from
     // the entity's own title (the last slug segment is escaped here); an entity with no name of three characters matches no text.
     const tail = entitySlug.split('/').pop()!;
+    const originSources = grantedSources === undefined ? sqlFragment`` : sqlFragment`AND og.source_id = ANY(${[...grantedSources]}::text[])`;
     const { text, params } = renderFragment(sqlFragment`WITH e AS (
          SELECT p.id, p.title FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${entitySlug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}
        ), a AS (
@@ -534,7 +538,8 @@ export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: stri
           WHERE q.source_id = ${sourceId} AND q.deleted_at IS NULL AND q.slug <> ${entitySlug}
             AND q.type NOT IN ('question', 'synthesis') AND NOT (q.frontmatter ? 'pinned_question') ${retirementPrivacySql(privacy, 'q')}
             AND (q.compiled_truth ~* (${WORD_OPEN}::text || concat_ws('|', ${tail.length >= 3 ? escapeRegex(tail) : null}::text, CASE WHEN char_length(e.title) >= 3 THEN regexp_replace(e.title, ${REGEX_SPECIALS}::text, ${REGEX_ESCAPED}::text, 'g') END) || ${WORD_CLOSE}::text)
-                 OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND l.link_type <> ALL(ARRAY['amends']::text[])))
+                 OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND l.link_type <> ALL(ARRAY['amends']::text[])
+                   AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND og.deleted_at IS NULL ${originSources} ${retirementPrivacySql(privacy, 'og')}))))
           ORDER BY anchored_at DESC, q.id DESC LIMIT 10)
        SELECT e.id AS entity_id, e.title AS entity_title, a.id AS page_id, a.slug AS page_slug
          FROM e LEFT JOIN a ON true ORDER BY a.anchored_at DESC NULLS LAST, a.id DESC`);

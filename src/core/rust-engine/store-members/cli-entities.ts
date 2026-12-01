@@ -156,10 +156,11 @@ export const readLivePageFrontmatter: StoreMember<[sourceId: string, slug: strin
   };
 
 /** The live entity page and the pages that name or link to it; the store matches the word pattern itself. */
-export const readEntityAnchoredPages: StoreMember<[sourceId: string, entitySlug: string, privacy?: ResolverPrivacy], EntityAnchoredPages> =
-  (brain, sourceId, entitySlug, privacy = 'none') => {
+export const readEntityAnchoredPages: StoreMember<[sourceId: string, entitySlug: string, privacy?: ResolverPrivacy, grantedSources?: readonly string[]], EntityAnchoredPages> =
+  (brain, sourceId, entitySlug, privacy = 'none', grantedSources) => {
     const policy = retirementHopPolicy(privacy, 'readEntityAnchoredPages');
-    return storeCall({ member: 'readEntityAnchoredPages', sourceId }, () => brain.readEntityAnchoredPages(sourceId, entitySlug, policy ?? null)) as Promise<EntityAnchoredPages>;
+    const granted = grantedSources === undefined ? null : [...grantedSources];
+    return storeCall({ member: 'readEntityAnchoredPages', sourceId }, () => brain.readEntityAnchoredPages(sourceId, entitySlug, policy ?? null, granted)) as Promise<EntityAnchoredPages>;
   };
 
 /** The title of each page id, deleted or not. */

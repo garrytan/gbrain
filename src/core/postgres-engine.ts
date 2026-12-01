@@ -2754,7 +2754,7 @@ export class PostgresEngine implements BrainEngine {
   listNameVariantCardCandidates(sourceId: string, q: entityReadsImpl.NameVariantCandidateQuery, opts?: { excludePrivate?: boolean }) { return this.preparationRead(exec => entityReadsImpl.listNameVariantCardCandidates(unscopedExecutor(exec, 'entities: name variant card candidates ran unscoped through executeRaw'), sourceId, q, opts)); }
   countDistinctInboundLinkers(sourceIds: readonly string[], slugs: readonly string[]) { return this.preparationRead(exec => entityReadsImpl.countDistinctInboundLinkers(unscopedExecutor(exec, 'entities: inbound linkers ran unscoped through executeRaw'), sourceIds, slugs)); }
   readExtractionLagCounts(q: entityReadsImpl.ExtractionLagQuery) { return entityReadsImpl.readExtractionLagCounts(this, q); }
-  readEntityAnchoredPages(sourceId: string, entitySlug: string, privacy?: entityReadsImpl.ResolverPrivacy) { return entityReadsImpl.readEntityAnchoredPages(this, sourceId, entitySlug, privacy); }
+  readEntityAnchoredPages(sourceId: string, entitySlug: string, privacy?: entityReadsImpl.ResolverPrivacy, grantedSources?: readonly string[]) { return entityReadsImpl.readEntityAnchoredPages(this, sourceId, entitySlug, privacy, grantedSources); }
   readPageTitlesById(ids: readonly number[]) { return entityReadsImpl.readPageTitlesById(this, ids); }
   readImageSealProbe(sourceId: string, slug: string) { return this.ownRawRead(exec => entityReadsImpl.readImageSealProbe(exec, sourceId, slug)); }
   readPageChunkerVersion(pageId: number) { return this.ownRawRead(exec => entityReadsImpl.readPageChunkerVersion(exec, pageId)); }

@@ -3002,7 +3002,7 @@ export class PGLiteEngine implements BrainEngine {
   // field: a transaction engine is Object.create(this), and must run on its own executeRaw.
   private get untimedRead(): entityReadsImpl.TimedRawRead { return { executeRaw: (sql, params) => this.executeRaw(sql, params) }; }
   readExtractionLagCounts(q: entityReadsImpl.ExtractionLagQuery) { return entityReadsImpl.readExtractionLagCounts(this.untimedRead, q); }
-  readEntityAnchoredPages(sourceId: string, entitySlug: string, privacy?: entityReadsImpl.ResolverPrivacy) { return entityReadsImpl.readEntityAnchoredPages(this.untimedRead, sourceId, entitySlug, privacy); }
+  readEntityAnchoredPages(sourceId: string, entitySlug: string, privacy?: entityReadsImpl.ResolverPrivacy, grantedSources?: readonly string[]) { return entityReadsImpl.readEntityAnchoredPages(this.untimedRead, sourceId, entitySlug, privacy, grantedSources); }
   readPageTitlesById(ids: readonly number[]) { return entityReadsImpl.readPageTitlesById(this.untimedRead, ids); }
   readImageSealProbe(sourceId: string, slug: string) { return entityReadsImpl.readImageSealProbe(this.untimedRead, sourceId, slug); }
   readPageChunkerVersion(pageId: number) { return entityReadsImpl.readPageChunkerVersion(this.untimedRead, pageId); }
