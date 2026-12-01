@@ -84,7 +84,8 @@ export interface RemoteBeliefRowFields {
 /**
  * The rows of `rows` a remote caller may read (the rule in the header), in their order: the one filter of the remote
  * history reader here and of the brain server's answer to a remote `readBeliefHistoryRows` (served/remote-arg-scope.ts).
- * `holders` are the take holders the caller may read.
+ * `holders` are the take holders the caller may read. A page event keeps its own fields but not its `counts`: those are totals
+ * over every subject of the page, the ones the caller may not read included.
  */
 export async function remoteVisibleBeliefRows<R extends RemoteBeliefRowFields>(engine: Pick<BrainEngine, 'listVisibleBeliefLifetimes'>, rows: readonly R[], holders: readonly string[]): Promise<R[]> {
   const linkIds = [...new Set(rows.filter(r => r.subject_kind === 'link' || r.subject_kind === 'link_transition').flatMap(r => linkLifetimes(r.subject_key)))];
@@ -93,5 +94,14 @@ export async function remoteVisibleBeliefRows<R extends RemoteBeliefRowFields>(e
   return rows.filter(r => r.visibility === 'world' && r.later_private !== true
     && (r.subject_kind !== 'take' || typeof r.take_holder === 'string' && readable.has(r.take_holder))
     && (r.page_lifetime == null ? r.subject_kind === 'fact' : r.stream_visible === true)
-    && (r.subject_kind !== 'link' && r.subject_kind !== 'link_transition' || linkLifetimes(r.subject_key).every(id => visibleLifetimes.has(id))));
+    && (r.subject_kind !== 'link' && r.subject_kind !== 'link_transition' || linkLifetimes(r.subject_key).every(id => visibleLifetimes.has(id)))).map(withoutPageTotals);
+}
+
+/** A page event without the `counts` of its value (the value arrives parsed, or as JSON text from a store that returns it so). */
+function withoutPageTotals<R extends RemoteBeliefRowFields & { value?: unknown }>(row: R): R {
+  if (row.subject_kind !== 'page') return row;
+  const parsed = typeof row.value === 'string' ? JSON.parse(row.value) as unknown : row.value;
+  if (parsed === null || typeof parsed !== 'object' || !('counts' in parsed)) return row;
+  const { counts: _, ...rest } = parsed as Record<string, unknown>;
+  return { ...row, value: typeof row.value === 'string' ? JSON.stringify(rest) : rest };
 }

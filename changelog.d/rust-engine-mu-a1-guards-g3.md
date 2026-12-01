@@ -8,6 +8,7 @@
 - A remote belief history read is judged by the store in the read itself, before the limit and the cursor: no row, id, stub or marker of an event the caller may not read is sent, and a page the caller may not read, or a subject key, key list, time window or cursor that holds only such events, answers as one that matches nothing, however many of them lead the history. A link recorded in a source the caller may read, to or from a page of a source it may not, is one of those events: its page's lifetime id, source and slug are never sent.
 
 ### Changed
+- A remote belief history read sends a page's baseline and published events without their `counts`, which are totals over every subject of the page, private ones included. The owner's own history keeps them.
 - A remote belief history read that finds nothing readable now does work that grows with the length of the history, not with its square: the newest private event of a claim and the take holders of a key are each found once per read, and a private event is dropped before its facts are read.
 - On a brain whose operator lets remote callers read private pages, the prefix directory read and the six reads above keep the caller's own page policy, so they can answer less than `get_page` does (a private page's title answers null). Only ever less, never more.
 - Belief history still shows the gaps between the ids of the readable rows, and the time the read takes.

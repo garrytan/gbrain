@@ -654,7 +654,8 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     window or cursor that holds only hidden events answers `[]`, exactly as one that matches nothing does, however many
     hidden events lead the history (`test/engine-parity/belief-history-remote-read.test.ts` on all eight arms, and the
     600-event case of the g3 rules test). The server forces both arguments on a client's call and keeps the same rule
-    over the rows it gets back as defence in depth. A slug of a page the caller may not read, or outside the grant,
+    over the rows it gets back as defence in depth. A page event is sent without the `counts` of its value (totals over every subject of the page, private ones
+    included; `remoteVisibleBeliefRows` drops them for the server and for the in-process remote reader alike). A slug of a page the caller may not read, or outside the grant,
     answers `[]` as a missing page does, and so does a soft-deleted page. What stays disclosed: the gaps between the ids
     of the readable rows, and the time the read takes. The take holder fixed to `world` means a caller with a wider
     takes allow-list sees fewer take events. A link key that is no JSON list names no lifetime to check and hides its
