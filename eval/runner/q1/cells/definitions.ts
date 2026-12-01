@@ -833,7 +833,7 @@ export const runsF6 = (def: Pick<CellDefinition, 'launch'>) => def.launch?.env.G
 export function ingestRate(def: Pick<CellDefinition, 'system' | 'configuration' | 'benchmark'>): number {
   const family = def.benchmark.startsWith('beam') ? 'beam' : def.benchmark;
   const key = `${def.system}:${def.configuration}`;
-  if (isBg1Benchmark(def.benchmark)) return bg1Rates(def.benchmark).ingest_usd_per_mtok[key] ?? 0;
+  if (isBg1Benchmark(def.benchmark)) return bg1Rates(def.benchmark).ingest_usd_per_mtok[key] ?? (key === 'gbrain-defaults:f6-extract' ? 3.5 : 0);
   return ASSUMPTIONS.ingest_usd_per_mtok[`${key}:${family}`] ?? ASSUMPTIONS.ingest_usd_per_mtok[key] ?? F6_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? RS1_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? BN10_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? SOTA_ASSUMPTIONS.ingest_usd_per_mtok[key] ?? 0;
 }
 

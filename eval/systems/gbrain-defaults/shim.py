@@ -1315,17 +1315,38 @@ class GbrainDefaultsAdapter(Adapter):
         on_degraded = (policy.get("settings") or {}).get("on_degraded", self.record["retrieval_policies"]["on_degraded"])
         with self.lock:
             self.activate(ns)
-            sources = {v["slug"]: sid for sid, v in self.state()["sessions"].items()}
+            st = self.state()
+            sources = {v["slug"]: sid for sid, v in st["sessions"].items()}
+            index = st.get("fact_index") or {}
+            known = len(index)
             rows, meta, notices, ms, args, dropped = self.query_on_surface(args)
             retrieval = meta.get("retrieval") or {}
-            verdict = classify_query_meta(retrieval, self.require_reference()["resolved"]["search"])
+            row_list = rows if isinstance(rows, list) else []
+            top_fact = bool(F6 and row_list and isinstance(row_list[0], dict) and row_list[0].get("result_type") == "fact")
+            verdict = classify_query_meta(retrieval, self.require_reference()["resolved"]["search"], top_fact=top_fact)
             if dropped:
                 verdict = {**verdict, "outcome": "harness_invalid", "reasons": [*verdict["reasons"], f"settings_not_on_surface:{','.join(sorted(dropped))}"]}
             for r in verdict["recorded"]:
                 if r.startswith("delivery_fallback:"):
                     self.shipped_counts[r] = self.shipped_counts.get(r, 0) + 1
             items = []
-            for rank, row in enumerate(rows if isinstance(rows, list) else [], start=1):
+            for rank, row in enumerate(row_list, start=1):
+                if F6 and isinstance(row, dict) and row.get("result_type") == "fact":
+                    raw_fid = row.get("fact_id") if row.get("fact_id") is not None else row.get("id")
+                    fid = str(raw_fid) if raw_fid not in (None, "") else f"rank-{rank}"
+                    entry = self.fact_source(fid, row, index)
+                    sid = sources.get((entry or {}).get("slug") or "")
+                    items.append({
+                        "id": f"fact:{fid}",
+                        "rank": rank,
+                        "type": "fact",
+                        "text": str(row.get("chunk_text") or ""),
+                        "source_ids": [sid] if sid else [],
+                        "valid_from": (entry or {}).get("valid_from"),
+                        "valid_to": (entry or {}).get("valid_until"),
+                        "provenance_status": "exact" if sid else "unavailable",
+                    })
+                    continue
                 slug = str(row.get("slug") or "")
                 sid = sources.get(slug)
                 items.append({
@@ -1337,6 +1358,10 @@ class GbrainDefaultsAdapter(Adapter):
                     "valid_from": None, "valid_to": None,
                     "provenance_status": "exact" if sid else "unavailable",
                 })
+            if F6 and len(index) != known:
+                st = self.state()
+                st["fact_index"] = index
+                self.save_state(st)
             raw = {"tool": "query", "args": args, "gbrain_ms": ms, "meta": retrieval, "notices": notices, "classification": verdict,
                    "serve_session": self.serve_session, "query_time": "not sent: query takes no as-of date", "rows": len(items),
                    **({"not_on_surface": dropped} if dropped else {})}

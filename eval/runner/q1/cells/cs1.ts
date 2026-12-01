@@ -58,6 +58,7 @@ import {
   type ArmSpec, type BlockId, type CellDefinition, type CellEstimate, type CS1BlockId, type CS1SetId, type Manifest,
 } from './definitions.ts';
 import { listPrice, OPUS, PARTICLE } from './bg1.ts';
+import { F6_ARMS } from './f6.ts';
 
 export const CS1_MANIFEST_PATH = resolve(import.meta.dir, 'cs1-cells.json');
 export const CS1_PREREGISTRATION = 'docs/benchmarks/2026-11-24-cost-speed-preregistration.md';
@@ -78,6 +79,8 @@ export const CS1_EFFORT = 'medium';
  * cell re-pins here by a dated amendment; the build freezes once it starts.
  */
 export const CS1_GBRAIN_BUILD = { release: 'v0.60.776.0', commit: '3a360389f152e62ccb627ab96eccfad8a9204e75' } as const;
+/** gbrain's newest release at launch for the GBRAIN_F6=1 Arm P follow-up cells (read with git ls-remote --tags on 2026-12-01). */
+export const CS1_F6_GBRAIN_BUILD = { release: 'v0.60.791.0', commit: '13e70cb42366a43d1911a395679742c2de8dcbb7' } as const;
 
 /**
  * Hosting's price ladders (preregistration, "Hosting"): the primary is one public cloud's general-purpose family, the
@@ -110,6 +113,13 @@ export const CS1_PRICE_LADDERS = {
  * upkeep on (GBRAIN_IDLE_UPKEEP unset), as gbrain ships them.
  */
 export const CS1_GBRAIN_LAUNCH: NonNullable<CellDefinition['launch']> = { env: { GBRAIN_BUN_IMAGE: F6_ASSUMPTIONS.bun_image, GBRAIN_SHA: CS1_GBRAIN_BUILD.commit }, config: 'recipe' };
+/** The GBRAIN_F6=1 follow-up row's launch: newest gbrain release at launch, conversation fact extraction on under a $2/world cap, idle upkeep kept on as shipped. */
+export const CS1_F6_GBRAIN_LAUNCH: NonNullable<CellDefinition['launch']> = {
+  env: { GBRAIN_BUN_IMAGE: F6_ASSUMPTIONS.bun_image, GBRAIN_SHA: CS1_F6_GBRAIN_BUILD.commit, GBRAIN_F6: '1', GBRAIN_F6_EXTRACT_CAP_USD: '2' },
+  config: 'recipe',
+};
+/** Planned rates for the GBRAIN_F6=1 Arm P row (conversation fact extraction + 8,000-token packed reads). */
+export const CS1_F6_PLAN = { write_usd_per_mtok: 3.5, answer_input_tokens: 9_000, hours_per_world: 3 } as const;
 /** The memory-bank server with observations on: its own bundle (docs/comparison-systems/ext-memory-bank/observations), so the pinned bundle's files and hash stay as they are. */
 export const CS1_MEMORY_BANK_LAUNCH: NonNullable<CellDefinition['launch']> = { env: {}, config: 'observations' };
 /**
@@ -232,8 +242,11 @@ const fitsWhole = (reader: string, cl100k: number) => cl100k * readerTokens('rea
  * per cl100k token, plus its prompt overhead and mean output), the file agent's turns, or the whole world written to
  * the prompt cache once and read from it by the world's later questions, priced only where it fits.
  */
-export function cs1Estimate(def: Pick<CellDefinition, 'set' | 'system'>): CellEstimate {
-  const s = ALL_SETS[def.set], plan = CS1_PLAN[def.system];
+const planOf = (def: Pick<CellDefinition, 'system'> & { configuration?: string }) =>
+  def.system === 'gbrain-defaults' && def.configuration === 'f6-extract' ? CS1_F6_PLAN : CS1_PLAN[def.system];
+
+export function cs1Estimate(def: Pick<CellDefinition, 'set' | 'system'> & { configuration?: string }): CellEstimate {
+  const s = ALL_SETS[def.set], plan = planOf(def);
   if (!plan) throw new Error(`cost and speed has no planned rate for ${def.system} (CS1_PLAN)`);
   if (def.set === 'CS1-capacity') return estimateOf({});
   const tokens = def.set === 'CS1-pilot' ? CS1_PILOT_TOKENS : s.corpus_tokens;
@@ -256,8 +269,8 @@ export function cs1Estimate(def: Pick<CellDefinition, 'set' | 'system'>): CellEs
  * the file agent's first turns (one per reader at once), or a read of the largest world whole at the cache-write rate,
  * beside the system's own extraction call where it makes one.
  */
-export function cs1PeakReservation(c: Pick<CellDefinition, 'set' | 'system'>): { usd: number; by: string } {
-  const L = F6_ASSUMPTIONS.lease, s = ALL_SETS[c.set], plan = CS1_PLAN[c.system];
+export function cs1PeakReservation(c: Pick<CellDefinition, 'set' | 'system'> & { configuration?: string }): { usd: number; by: string } {
+  const L = F6_ASSUMPTIONS.lease, s = ALL_SETS[c.set], plan = planOf(c);
   const one = (model: string, inputBytes: number, maxOut: number, cacheWritePremium = false) =>
     reservationUsd({ provider: model.split(':')[0], model: model.slice(model.indexOf(':') + 1), kind: 'chat', ...(CHAT_PRICE_OVERRIDES[model] ?? priceOf(model)), inputTokens: inputBytes + 64, maxOutputTokens: maxOut, cacheWritePremium });
   const largest = c.set === 'CS1' ? CS1_LARGEST_WORLD_TOKENS : s.corpus_tokens / s.conversations;
@@ -278,8 +291,8 @@ export function cs1PeakReservation(c: Pick<CellDefinition, 'set' | 'system'>): {
  * cell takes the most worlds a unit can hold while its VM (cellVmHours) stays within CELL_VM_MAX_HOURS, both idle worlds
  * counted in it; the runner deals worlds to units round-robin (--shard i/n).
  */
-export function cs1Units(def: Pick<CellDefinition, 'set' | 'system' | 'probes' | 'idle_window'>): { shards: number; hours: number; worlds: number } {
-  const s = ALL_SETS[def.set], plan = CS1_PLAN[def.system];
+export function cs1Units(def: Pick<CellDefinition, 'set' | 'system' | 'probes' | 'idle_window'> & { configuration?: string }): { shards: number; hours: number; worlds: number } {
+  const s = ALL_SETS[def.set], plan = planOf(def);
   const share = def.set === 'CS1-pilot' && !CS1_WRITES_NOTHING.includes(def.system) ? CS1_PILOT_SESSIONS / s.sessions! : 1;
   const perWorld = plan.hours_per_world * share + (def.probes.held_back ?? 0) * CS1_PROBE_HOURS;
   const idle = def.idle_window ? def.idle_window.ms / 3_600_000 : 0;
@@ -298,7 +311,7 @@ export function cs1Units(def: Pick<CellDefinition, 'set' | 'system' | 'probes' |
  */
 export function cs1Lease(c: CellDefinition, worlds: number): CellDefinition {
   const L = F6_ASSUMPTIONS.lease, capacity = c.set === 'CS1-capacity';
-  const priced = capacity ? { set: 'CS1' as const, system: c.system } : c;
+  const priced = capacity ? { set: 'CS1' as const, system: c.system, configuration: c.configuration } : c;
   const n = capacity ? 1 : worlds, s = ALL_SETS[priced.set];
   const peak = cs1PeakReservation(priced);
   const ratio = priced.set === 'CS1' ? CS1_LARGEST_WORLD_TOKENS / (s.corpus_tokens / s.conversations) : 1;
@@ -335,12 +348,34 @@ function cell(set: CS1SetId, row: (typeof CS1_ROWS)[number]): CellDefinition {
   return cs1Lease({ ...def, shards: units.shards, expected_hours: units.hours, estimate: cs1Estimate(def) }, units.worlds);
 }
 
+/** The GBRAIN_F6=1 Arm P follow-up cell on one of cost and speed's sets (same probes, idle window and hosting samples as gbrain-defaults). */
+function f6Cell(set: CS1SetId): CellDefinition {
+  const arm: ArmSpec = { id: 'p', mode: 'packed', budget: 8000, label: F6_ARMS.p.label, retrieval: F6_ARMS.p.retrieval, readers: [...CS1_READERS] };
+  const made = makeCell(set, 'gbrain-defaults', 'f6-extract', [arm], {
+    probes: { sample: PROBES[set].sample, seed: CS1_SEED, held_back: PROBES[set].held_back },
+    descriptiveView: false,
+    launch: CS1_F6_GBRAIN_LAUNCH,
+  });
+  const def: CellDefinition = {
+    ...made, effort: CS1_EFFORT, scoring: 'key-match',
+    ...(set === 'CS1-pilot' ? { ingest_sessions: CS1_PILOT_SESSIONS } : {}),
+    ...(set === 'CS1' ? { idle_window: cs1IdleWindow('gbrain-defaults') } : {}),
+    ...(set === 'CS1-pilot' ? { idle_window: { ...cs1IdleWindow('gbrain-defaults'), worlds: [...ALL_SETS['CS1-pilot'].only_conversations!] } } : {}),
+    hosting_samples: true,
+    gbrain_build: { ...CS1_F6_GBRAIN_BUILD },
+  };
+  const units = cs1Units(def);
+  return cs1Lease({ ...def, shards: units.shards, expected_hours: units.hours, estimate: cs1Estimate(def) }, units.worlds);
+}
+
 /** The counted cells: the eight run rows on the ten counted worlds. */
 export const generateCS1Cells = (): CellDefinition[] => CS1_ROWS.map(r => cell('CS1', r));
 /** The pilot (R111): the eight rows on bg1-dev-11. */
 export const generateCS1PilotCells = (): CellDefinition[] => CS1_ROWS.map(r => cell('CS1-pilot', r));
 /** The keyless capacity check: every row that writes, on bg1-dev-12 written whole. */
 export const generateCS1CapacityCells = (): CellDefinition[] => CS1_ROWS.filter(r => !CS1_WRITES_NOTHING.includes(r.system)).map(r => cell('CS1-capacity', r));
+/** The GBRAIN_F6=1 Arm P follow-up addon cells (counted, pilot and keyless capacity check). */
+export const generateCS1F6AddonCells = (): CellDefinition[] => [f6Cell('CS1'), f6Cell('CS1-pilot'), f6Cell('CS1-capacity')];
 
 /** A reading profile ("Workload profile"): messages written and questions asked a month, and the one-year history the month is priced against. */
 export const CS1_PROFILES = {
@@ -413,18 +448,18 @@ export interface CS1Manifest extends Manifest {
  * estimate and its units' leases; the pilot and capacity blocks at their units' leases.
  */
 export function buildCS1Manifest(): CS1Manifest {
-  const cells = generateCS1Cells(), pilot = generateCS1PilotCells(), capacity = generateCS1CapacityCells();
-  const all = [...cells, ...pilot, ...capacity];
+  const cells = generateCS1Cells(), pilot = generateCS1PilotCells(), capacity = generateCS1CapacityCells(), f6 = generateCS1F6AddonCells();
+  const base = [...cells, ...pilot, ...capacity];
   const unitIds = (cs: CellDefinition[]) => cs.flatMap(c => (c.shards > 1 ? Array.from({ length: c.shards }, (_, i) => `${c.id}.c${i}`) : [c.id]));
-  const leases = (id: CS1BlockId) => round(all.filter(c => c.block === id).reduce((s, c) => s + c.lease!.usd * c.shards, 0));
-  const estimate = (id: CS1BlockId) => round(all.filter(c => c.block === id).reduce((s, c) => s + c.estimate.usd, 0));
+  const leases = (id: CS1BlockId) => round(base.filter(c => c.block === id).reduce((s, c) => s + c.lease!.usd * c.shards, 0));
+  const estimate = (id: CS1BlockId) => round(base.filter(c => c.block === id).reduce((s, c) => s + c.estimate.usd, 0));
   const blocks = (Object.keys(CS1_BLOCKS) as CS1BlockId[]).map(id => ({ id: id as BlockId, label: CS1_BLOCKS[id], plan_usd: estimate(id), estimate_usd: estimate(id), cap_usd: id === 'CS1' ? round(Math.max(1.5 * estimate(id), leases(id))) : leases(id) }));
   const counted = blocks.find(b => b.id === 'CS1')!;
   const chat = CS1_MODELS.map(m => m.model).filter(m => !/embedding|^voyage:/.test(m)).sort();
   return {
     schema: MANIFEST_SCHEMA, generated_by: 'bun eval/runner/q1/cells/cs1.ts', preregistration: CS1_PREREGISTRATION, readers: [...CS1_READERS], effort: CS1_EFFORT,
     prices: Object.fromEntries(chat.map(m => { const { input, output, cache_read, cache_write } = listPrice(m); return [m, { input, output, ...(cache_read !== undefined ? { cache_read } : {}), ...(cache_write !== undefined ? { cache_write } : {}) }]; })),
-    assumptions: ASSUMPTIONS, sets: Object.values(CS1_SETS), blocks, cells, smoke_cells: [], addon_cells: [...pilot, ...capacity],
+    assumptions: ASSUMPTIONS, sets: Object.values(CS1_SETS), blocks, cells, smoke_cells: [], addon_cells: [...pilot, ...capacity, ...f6],
     total_usd: counted.estimate_usd, plan_total_usd: counted.plan_usd, cap_usd: counted.cap_usd,
     campaign_id: CS1_CAMPAIGN, registry: CS1_REGISTRY, gbrain_build: { ...CS1_GBRAIN_BUILD }, seed: CS1_SEED,
     models: CS1_MODELS.map(m => ({ ...m })), plan: CS1_PLAN, profiles: CS1_PROFILES, idle_worlds: [...CS1_IDLE_WORLDS],

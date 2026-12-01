@@ -17,13 +17,16 @@
  * names. History growth prices the bulk import's first and last quarter of sessions from each write's wall-clock window
  * (writes.ndjson): a quarter's write and background lines arriving from its first write until the next quarter's first.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import type { UsageLine } from './metering-proxy.ts';
 import type { Cs1FullContextReader, Cs1FullContextWorld, Cs1Hosted, Cs1Input, Cs1PriceLadder, Cs1Profile, Cs1System, Cs1World } from './cost-speed.ts';
 import { CS1_READERS } from './cost-speed.ts';
 import { matchAnswer, type MatchClass } from './bg1/match.ts';
 import type { MemoryQuestion } from './memory-qa/corpus.ts';
+import { bg1JudgePrompt } from './memory-qa/instruments.ts';
 import type { ProbeRecord } from './memory-qa/cost-speed-probes.ts';
 import type { HostingSample } from './memory-qa/hosting-samples.ts';
 import { priceOf } from './q1/cells/definitions.ts';
@@ -34,11 +37,23 @@ export type Cs1Bucket = 'write' | 'background' | 'probe' | 'read' | 'idle' | 'tr
 /** One cell unit's output: its `--out` directory and the usage log of the proxy it ran behind. */
 export interface Cs1Unit { dir: string; usage: readonly UsageLine[] }
 
+export interface Cs1VerdictEntry {
+  verdict: 0 | 1;
+  prompt_sha256: string;
+  judge_model?: string;
+  judge_config_sha256?: string;
+  instrument_sha256?: string;
+}
+
+/** Maps a CS1 cell definition to its reported system key (isolating the GBRAIN_F6=1 addon from shipped defaults). */
+export const cs1CellSystem = (c: { id: string; system: string; configuration?: string }): string =>
+  c.configuration === 'f6-extract' || c.id.endsWith('.f6-extract') ? 'gbrain-defaults-f6' : c.system;
+
 export interface Cs1LoadOptions {
   /** Cell id to system, for every cell a unit may hold (cs1-cells.json cells). */
   cells: ReadonlyMap<string, string>;
   /** Each question's key-match fields (bg1), by question id. */
-  questions: ReadonlyMap<string, Pick<MemoryQuestion, 'id' | 'bg1'>>;
+  questions: ReadonlyMap<string, Pick<MemoryQuestion, 'id' | 'bg1'> & Partial<Pick<MemoryQuestion, 'question' | 'answer'>>>;
   ladder: Cs1PriceLadder;
   /** A docker system's compose project name, whose containers and volumes its hosting samples count; absent for an in-process system. */
   stacks?: Readonly<Record<string, string>>;
@@ -46,6 +61,63 @@ export interface Cs1LoadOptions {
   fullContextFit?: Readonly<Record<string, Record<Cs1Profile, { fits: boolean; prompt_tokens?: number }>>>;
   readers?: readonly string[];
   fullContextSystem?: string;
+  /** Optional judge verdicts by answer_id; when supplied, replaces key-match scoring and fails closed on missing or mismatched verdicts. */
+  verdicts?: ReadonlyMap<string, Cs1VerdictEntry>;
+}
+
+/** Loads counted frontier judge verdicts from NDJSON/NDJSON.GZ, failing closed on missing integrity fields, keyless rows, non-STOP finishes or mixed judges. */
+export function loadCs1Verdicts(path: string, expected?: { judge_model?: string; judge_config_sha256?: string; instrument_sha256?: string }): Map<string, Cs1VerdictEntry> {
+  const raw = path.endsWith('.gz') ? gunzipSync(readFileSync(path)).toString('utf8') : readFileSync(path, 'utf8');
+  const out = new Map<string, Cs1VerdictEntry>();
+  let seenJudge: string | null = expected?.judge_model ?? null;
+  let seenConfig: string | null = expected?.judge_config_sha256 ?? null;
+  let seenInstrument: string | null = expected?.instrument_sha256 ?? null;
+  for (const line of raw.split('\n').filter(Boolean)) {
+    const r = JSON.parse(line) as {
+      schema?: string; answer_id?: string; verdict?: unknown; prompt_sha256?: string;
+      instrument_sha256?: string; judge_model?: string; judge_config_sha256?: string;
+      finish?: string | null; execution_mode?: string;
+    };
+    if (!r.answer_id || (r.verdict !== 0 && r.verdict !== 1)) {
+      throw new Error(`${path}: invalid verdict row for ${r.answer_id ?? '<missing>'}`);
+    }
+    if (r.schema !== 'gbrain-evals/cs1-frontier-verdict/v1') {
+      throw new Error(`${path}: invalid schema for ${r.answer_id}: ${String(r.schema)}`);
+    }
+    if (!r.prompt_sha256 || !r.instrument_sha256 || !r.judge_model || !r.judge_config_sha256) {
+      throw new Error(`${path}: verdict row for ${r.answer_id} is missing required integrity hashes or judge metadata`);
+    }
+    if (r.finish !== 'STOP') {
+      throw new Error(`${path}: verdict row for ${r.answer_id} has non-STOP finish (${String(r.finish)})`);
+    }
+    if (r.execution_mode === 'keyless') {
+      throw new Error(`${path}: verdict row for ${r.answer_id} came from a keyless dry run`);
+    }
+    if (seenJudge && r.judge_model !== seenJudge) {
+      throw new Error(`${path}: mixed judge_model (${r.judge_model} vs ${seenJudge}) at ${r.answer_id}`);
+    }
+    if (seenConfig && r.judge_config_sha256 !== seenConfig) {
+      throw new Error(`${path}: mixed judge_config_sha256 (${r.judge_config_sha256} vs ${seenConfig}) at ${r.answer_id}`);
+    }
+    if (seenInstrument && r.instrument_sha256 !== seenInstrument) {
+      throw new Error(`${path}: mixed instrument_sha256 (${r.instrument_sha256} vs ${seenInstrument}) at ${r.answer_id}`);
+    }
+    seenJudge = r.judge_model;
+    seenConfig = r.judge_config_sha256;
+    seenInstrument = r.instrument_sha256;
+    const prev = out.get(r.answer_id);
+    if (prev && (prev.verdict !== r.verdict || prev.prompt_sha256 !== r.prompt_sha256)) {
+      throw new Error(`${path}: conflicting duplicate verdict for ${r.answer_id}`);
+    }
+    out.set(r.answer_id, {
+      verdict: r.verdict,
+      prompt_sha256: r.prompt_sha256,
+      judge_model: r.judge_model,
+      judge_config_sha256: r.judge_config_sha256,
+      instrument_sha256: r.instrument_sha256,
+    });
+  }
+  return out;
 }
 
 const lines = <T>(path: string): T[] => existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as T) : [];
@@ -130,6 +202,7 @@ export function cs1Load(units: readonly Cs1Unit[], opts: Cs1LoadOptions) {
   const hosted = new Map<string, Cs1Hosted | null>();
   const failedTriggers: string[] = [];
   const missingIdle: string[] = [];
+  const missingVerdicts: string[] = [];
   const fc = new Map<string, Cs1FullContextWorld[]>();
   const unattributedKeys = new Map<string, number>();
 
@@ -172,9 +245,35 @@ export function cs1Load(units: readonly Cs1Unit[], opts: Cs1LoadOptions) {
         for (const row of lines<{ conversation: string; realization_id: string }>(join(armDir, arm, 'rows.ndjson'))) if (rid.has(row.realization_id)) rows.set(row.conversation, (rows.get(row.conversation) ?? 0) + 1);
       }
       const classOf = (a: Answer): MatchClass => {
+        if (a.outcome !== 'scored' && a.outcome !== 'ingest_degraded') return 'other';
         const q = opts.questions.get(a.question_id);
+        if (opts.verdicts) {
+          const v = opts.verdicts.get(a.answer_id);
+          if (!v) {
+            problems.push(`${a.answer_id} (${a.question_id}): missing frontier verdict`);
+            missingVerdicts.push(a.answer_id);
+            return 'other';
+          }
+          if (!v.prompt_sha256) {
+            problems.push(`${a.answer_id} (${a.question_id}): frontier verdict missing prompt_sha256`);
+            missingVerdicts.push(a.answer_id);
+            return 'other';
+          }
+          if (!q?.bg1 || q.question === undefined) {
+            problems.push(`${a.answer_id} (${a.question_id}): cannot verify verdict prompt_sha256 without question fields`);
+            missingVerdicts.push(a.answer_id);
+            return 'other';
+          }
+          const actual = createHash('sha256').update(bg1JudgePrompt(q as MemoryQuestion, a.text)).digest('hex');
+          if (actual !== v.prompt_sha256) {
+            problems.push(`${a.answer_id} (${a.question_id}): frontier verdict prompt_sha256 mismatch`);
+            missingVerdicts.push(a.answer_id);
+            return 'other';
+          }
+          return v.verdict === 1 ? 'correct' : 'other';
+        }
         if (!q) { problems.push(`${a.question_id}: no key-match fields`); return 'unclear'; }
-        return a.outcome === 'scored' || a.outcome === 'ingest_degraded' ? matchAnswer(q, a.text) : 'other';
+        return matchAnswer(q, a.text);
       };
       for (const r of rs) {
         const b = by.get(r.conv);
@@ -250,7 +349,7 @@ export function cs1Load(units: readonly Cs1Unit[], opts: Cs1LoadOptions) {
   for (const s of unhosted) problems.push(`${s}: no usable hosting sample in any cell, so its server can't be priced`);
   const input: Cs1Input = { systems, ladder: opts.ladder, full_context, readers };
   return {
-    input, problems, unhosted, failed_triggers: failedTriggers, missing_idle: missingIdle,
+    input, problems, unhosted, failed_triggers: failedTriggers, missing_idle: missingIdle, missing_verdicts: missingVerdicts,
     checks: { sum_back: { billed_usd: billed, attributed_usd: inWorlds, unattributed_usd: totals.unattributed, difference_usd: dropped }, by_bucket: totals, unattributed_keys: Object.fromEntries(unattributedKeys) },
   };
 }
@@ -296,16 +395,17 @@ if (import.meta.main) {
   });
   const m = loadCS1Manifest();
   const defs = [...m.cells, ...(m.smoke_cells ?? []), ...(m.addon_cells ?? [])];
-  const cells = new Map(defs.map(c => [c.id, c.system]));
+  const cells = new Map(defs.map(c => [c.id, cs1CellSystem(c)]));
   const stacks: Record<string, string> = {};
   for (const c of defs) {
-    if (c.runner !== 'shim' || stacks[c.system]) continue;
+    const sysKey = cs1CellSystem(c);
+    if (c.runner !== 'shim' || stacks[sysKey]) continue;
     const base = [`eval/systems/${c.system}`, `docs/comparison-systems/${c.system}`].find(d => existsSync(join(d, 'docker-compose.yml')));
     if (!base) continue;
     const cfg = c.launch?.config;
     const file = cfg && existsSync(join(base, cfg, 'docker-compose.yml')) ? join(base, cfg, 'docker-compose.yml') : join(base, 'docker-compose.yml');
     const name = /^name:\s*(\S+)/m.exec(readFileSync(file, 'utf8'))?.[1];
-    if (name) stacks[c.system] = name;
+    if (name) stacks[sysKey] = name;
   }
   const convs = new Set(units.flatMap(u => { const runs = join(u.dir, 'runs'); return existsSync(runs) ? readdirSync(runs).sort().filter(id => cells.has(id)).flatMap(id => realizations(join(runs, id)).map(r => r.conv)) : []; }));
   const corpus = loadCorpus('bg1-dev', undefined, convs, { keyless: argv.includes('--keyless') });
@@ -316,13 +416,15 @@ if (import.meta.main) {
   const which = (one('--ladder') ?? 'primary') as keyof typeof CS1_PRICE_LADDERS;
   const ladder = CS1_PRICE_LADDERS[which];
   if (!ladder) { console.error(`--ladder must be one of ${Object.keys(CS1_PRICE_LADDERS).join(', ')}`); process.exit(2); }
-  const rowsFile = one('--rows'), table = one('--table');
+  const rowsFile = one('--rows'), table = one('--table'), verdictsFile = one('--verdicts');
   const rows: Record<string, { build: string; date: string; not_run?: string }> = rowsFile ? JSON.parse(readFileSync(rowsFile, 'utf8')) : {};
-  const loaded = cs1Load(units, { cells, questions, ladder, stacks, fullContextFit });
+  const verdicts = verdictsFile ? loadCs1Verdicts(verdictsFile) : undefined;
+  const loaded = cs1Load(units, { cells, questions, ladder, stacks, fullContextFit, verdicts });
   if (loaded.failed_triggers.length) { console.error(`cs1-load: a scheduled job's trigger failed (${loaded.failed_triggers.join('; ')}); its world's monthly idle cost can't be priced without it`); process.exit(2); }
   if (loaded.missing_idle.length) { console.error(`cs1-load: ${loaded.missing_idle.join('; ')} declared an idle window but wrote no idle record; a world priced without its idle window would understate its cost`); process.exit(2); }
   if (loaded.unhosted.length) { console.error(`cs1-load: ${loaded.unhosted.join(', ')} had no usable hosting sample in any cell; a hosted row priced without its server would understate its cost`); process.exit(2); }
-  const order = (s: string) => defs.findIndex(c => c.system === s);
+  if (loaded.missing_verdicts.length) { console.error(`cs1-load: ${loaded.missing_verdicts.length} answers lacked a valid frontier verdict (first: ${loaded.missing_verdicts[0]})`); process.exit(2); }
+  const order = (s: string) => defs.findIndex(c => cs1CellSystem(c) === s);
   const result = cs1Aggregate({ ...loaded.input, systems: [...loaded.input.systems].sort((x, y) => order(x.system) - order(y.system)), not_run: Object.entries(rows).flatMap(([system, r]) => r.not_run ? [{ system, reason: r.not_run }] : []) });
   writeFileSync(out, JSON.stringify({ checks: loaded.checks, problems: loaded.problems, ladder, result }, null, 2) + '\n');
   if (rowsFile && table) writeFileSync(table, renderCs1Table(result, rows, (one('--profile') ?? 'heavy') as Cs1Profile));

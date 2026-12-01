@@ -2052,6 +2052,358 @@
         "usd": 21.09,
         "basis": "keyless capacity check, leased as one counted world because its lease proxy prices the fake upstream's usage fields: the largest unit's share ($7.10, 1 world at 1.0085 times the mean world) x 1.25 plus twice the peak reservation ($6.1, file agent: one first turn per reader at once (2))"
       }
+    },
+    {
+      "schema": "gbrain-evals/q1-cell/v1",
+      "id": "cs1.gbrain-defaults.f6-extract",
+      "set": "CS1",
+      "block": "CS1",
+      "benchmark": "bg1-dev",
+      "split": "dev",
+      "selection": {
+        "kind": "per-conversation",
+        "per_conversation": 20,
+        "seed": "cost-speed-1"
+      },
+      "exclusions": [],
+      "system": "gbrain-defaults",
+      "configuration": "f6-extract",
+      "runner": "shim",
+      "ingest_replicate": 1,
+      "effort": "medium",
+      "canonical_instrument": "bg1-dev",
+      "descriptive_view": false,
+      "probes": {
+        "sample": 19,
+        "seed": "cost-speed-1",
+        "held_back": 21
+      },
+      "only_conversations": [
+        "bg1-dev-01",
+        "bg1-dev-02",
+        "bg1-dev-03",
+        "bg1-dev-04",
+        "bg1-dev-05",
+        "bg1-dev-06",
+        "bg1-dev-07",
+        "bg1-dev-08",
+        "bg1-dev-09",
+        "bg1-dev-10"
+      ],
+      "shards": 3,
+      "expected_hours": 44,
+      "launch": {
+        "env": {
+          "GBRAIN_BUN_IMAGE": "oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4",
+          "GBRAIN_SHA": "13e70cb42366a43d1911a395679742c2de8dcbb7",
+          "GBRAIN_F6": "1",
+          "GBRAIN_F6_EXTRACT_CAP_USD": "2"
+        },
+        "config": "recipe"
+      },
+      "snapshot_command": "GBRAIN_BUN_IMAGE=oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 GBRAIN_F6=1 GBRAIN_F6_EXTRACT_CAP_USD=2 GBRAIN_SHA=13e70cb42366a43d1911a395679742c2de8dcbb7 bash eval/systems/bootstrap.sh snapshot --system gbrain-defaults --out \"$SHOOTOUT_SNAPSHOT_DIR/gbrain-defaults.tar\"",
+      "restore_command": "GBRAIN_BUN_IMAGE=oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 GBRAIN_F6=1 GBRAIN_F6_EXTRACT_CAP_USD=2 GBRAIN_SHA=13e70cb42366a43d1911a395679742c2de8dcbb7 bash eval/systems/bootstrap.sh restore --system gbrain-defaults --config recipe --from \"$SHOOTOUT_RESTORE_DIR/gbrain-defaults.tar\"",
+      "arms": [
+        {
+          "id": "p",
+          "cell_id": "cs1.gbrain-defaults.f6-extract.p",
+          "set": "CS1",
+          "arm": "component",
+          "mode": "packed",
+          "policy": "fixed-evidence",
+          "retrieval": {
+            "op": "query",
+            "args": {
+              "limit": 50,
+              "token_budget": 5500
+            },
+            "overlay": {
+              "search.evidence_date_header": false,
+              "search.evidence_titles": false,
+              "search.fact_source_pages": false,
+              "search.query_budget_unit": "chunk",
+              "search.query_facts_block": true,
+              "search.saved_facts_supersede": true
+            }
+          },
+          "budget": 8000,
+          "questions": null,
+          "readers": [
+            "anthropic:claude-opus-5-5",
+            "particle:particle-1"
+          ],
+          "reader_replicates": {},
+          "frontier": null,
+          "judge_repeats": null,
+          "label": "P: A with the facts block"
+        }
+      ],
+      "estimate": {
+        "usd": 20.68,
+        "lines": {
+          "readers": 14.36,
+          "write_background": 6.33
+        }
+      },
+      "scoring": "key-match",
+      "idle_window": {
+        "worlds": [
+          "bg1-dev-02",
+          "bg1-dev-03"
+        ],
+        "ms": 7200000,
+        "min_ms": 1800000,
+        "max_ms": 7200000,
+        "jobs": [
+          {
+            "job": "serve idle tick: idle sweep, then idle upkeep when due (a stdio serve with no input for a full tick)",
+            "cadence_minutes": 10,
+            "source": "gbrain v0.60.776.0 src/commands/serve.ts IDLE_SWEEP_INTERVAL_MS, src/core/maintenance/idle.ts; eval/systems/gbrain-defaults/shim.py docstring"
+          },
+          {
+            "job": "idle upkeep round (link and timeline extraction, repair lanes, bookkeeping GC, the capped embedding step), due a day after the last round finished, run in 3-second slices on the idle tick; priced per run through gbrain maintain --unattended",
+            "cadence_minutes": 1440,
+            "source": "gbrain v0.60.776.0 src/core/maintenance/run.ts UPKEEP_INTERVAL_MS, src/core/maintenance/idle.ts IDLE_UPKEEP_BUDGET_MS, src/commands/maintain-schedule.ts SCHEDULED_RUN_ARGS",
+            "trigger": "maintain"
+          },
+          {
+            "job": "facts drain timer: queued facts-absorb extraction jobs",
+            "cadence_minutes": 10,
+            "source": "gbrain v0.60.776.0 src/core/facts/drain-scheduler.ts FACTS_DRAIN_TICK_MS"
+          },
+          {
+            "job": "autopilot daemon cycle (every 5 minutes when installed): not started, because the shim installs with --no-autopilot-install and gbrain documents autopilot for a Postgres brain with a repo, while this brain is PGLite",
+            "cadence_minutes": null,
+            "source": "gbrain v0.60.776.0 src/commands/autopilot.ts (default --interval 300), docs/guides/cron-schedule.md; eval/systems/gbrain-defaults/shim.py apply-migrations"
+          }
+        ]
+      },
+      "hosting_samples": true,
+      "gbrain_build": {
+        "release": "v0.60.791.0",
+        "commit": "13e70cb42366a43d1911a395679742c2de8dcbb7"
+      },
+      "lease": {
+        "usd": 10.85,
+        "basis": "cost and speed: the largest unit's share ($8.34, 4 worlds at 1.0085 times the mean world) x 1.25 plus twice the peak reservation ($0.2084, reader anthropic:claude-opus-5-5)"
+      }
+    },
+    {
+      "schema": "gbrain-evals/q1-cell/v1",
+      "id": "cs1-pilot.gbrain-defaults.f6-extract",
+      "set": "CS1-pilot",
+      "block": "CS1-pilot",
+      "benchmark": "bg1-dev",
+      "split": "dev",
+      "selection": {
+        "kind": "per-conversation",
+        "per_conversation": 4,
+        "seed": "cost-speed-1"
+      },
+      "exclusions": [],
+      "system": "gbrain-defaults",
+      "configuration": "f6-extract",
+      "runner": "shim",
+      "ingest_replicate": 1,
+      "effort": "medium",
+      "canonical_instrument": "bg1-dev",
+      "descriptive_view": false,
+      "probes": {
+        "sample": 19,
+        "seed": "cost-speed-1",
+        "held_back": 20
+      },
+      "only_conversations": [
+        "bg1-dev-11"
+      ],
+      "shards": 1,
+      "expected_hours": 10,
+      "launch": {
+        "env": {
+          "GBRAIN_BUN_IMAGE": "oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4",
+          "GBRAIN_SHA": "13e70cb42366a43d1911a395679742c2de8dcbb7",
+          "GBRAIN_F6": "1",
+          "GBRAIN_F6_EXTRACT_CAP_USD": "2"
+        },
+        "config": "recipe"
+      },
+      "snapshot_command": "GBRAIN_BUN_IMAGE=oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 GBRAIN_F6=1 GBRAIN_F6_EXTRACT_CAP_USD=2 GBRAIN_SHA=13e70cb42366a43d1911a395679742c2de8dcbb7 bash eval/systems/bootstrap.sh snapshot --system gbrain-defaults --out \"$SHOOTOUT_SNAPSHOT_DIR/gbrain-defaults.tar\"",
+      "restore_command": "GBRAIN_BUN_IMAGE=oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 GBRAIN_F6=1 GBRAIN_F6_EXTRACT_CAP_USD=2 GBRAIN_SHA=13e70cb42366a43d1911a395679742c2de8dcbb7 bash eval/systems/bootstrap.sh restore --system gbrain-defaults --config recipe --from \"$SHOOTOUT_RESTORE_DIR/gbrain-defaults.tar\"",
+      "arms": [
+        {
+          "id": "p",
+          "cell_id": "cs1-pilot.gbrain-defaults.f6-extract.p",
+          "set": "CS1-pilot",
+          "arm": "component",
+          "mode": "packed",
+          "policy": "fixed-evidence",
+          "retrieval": {
+            "op": "query",
+            "args": {
+              "limit": 50,
+              "token_budget": 5500
+            },
+            "overlay": {
+              "search.evidence_date_header": false,
+              "search.evidence_titles": false,
+              "search.fact_source_pages": false,
+              "search.query_budget_unit": "chunk",
+              "search.query_facts_block": true,
+              "search.saved_facts_supersede": true
+            }
+          },
+          "budget": 8000,
+          "questions": null,
+          "readers": [
+            "anthropic:claude-opus-5-5",
+            "particle:particle-1"
+          ],
+          "reader_replicates": {},
+          "frontier": null,
+          "judge_repeats": null,
+          "label": "P: A with the facts block"
+        }
+      ],
+      "estimate": {
+        "usd": 0.55,
+        "lines": {
+          "readers": 0.29,
+          "write_background": 0.27
+        }
+      },
+      "scoring": "key-match",
+      "ingest_sessions": 60,
+      "idle_window": {
+        "worlds": [
+          "bg1-dev-11"
+        ],
+        "ms": 7200000,
+        "min_ms": 1800000,
+        "max_ms": 7200000,
+        "jobs": [
+          {
+            "job": "serve idle tick: idle sweep, then idle upkeep when due (a stdio serve with no input for a full tick)",
+            "cadence_minutes": 10,
+            "source": "gbrain v0.60.776.0 src/commands/serve.ts IDLE_SWEEP_INTERVAL_MS, src/core/maintenance/idle.ts; eval/systems/gbrain-defaults/shim.py docstring"
+          },
+          {
+            "job": "idle upkeep round (link and timeline extraction, repair lanes, bookkeeping GC, the capped embedding step), due a day after the last round finished, run in 3-second slices on the idle tick; priced per run through gbrain maintain --unattended",
+            "cadence_minutes": 1440,
+            "source": "gbrain v0.60.776.0 src/core/maintenance/run.ts UPKEEP_INTERVAL_MS, src/core/maintenance/idle.ts IDLE_UPKEEP_BUDGET_MS, src/commands/maintain-schedule.ts SCHEDULED_RUN_ARGS",
+            "trigger": "maintain"
+          },
+          {
+            "job": "facts drain timer: queued facts-absorb extraction jobs",
+            "cadence_minutes": 10,
+            "source": "gbrain v0.60.776.0 src/core/facts/drain-scheduler.ts FACTS_DRAIN_TICK_MS"
+          },
+          {
+            "job": "autopilot daemon cycle (every 5 minutes when installed): not started, because the shim installs with --no-autopilot-install and gbrain documents autopilot for a Postgres brain with a repo, while this brain is PGLite",
+            "cadence_minutes": null,
+            "source": "gbrain v0.60.776.0 src/commands/autopilot.ts (default --interval 300), docs/guides/cron-schedule.md; eval/systems/gbrain-defaults/shim.py apply-migrations"
+          }
+        ]
+      },
+      "hosting_samples": true,
+      "gbrain_build": {
+        "release": "v0.60.791.0",
+        "commit": "13e70cb42366a43d1911a395679742c2de8dcbb7"
+      },
+      "lease": {
+        "usd": 1.11,
+        "basis": "cost and speed: the largest unit's share ($0.55, 1 world) x 1.25 plus twice the peak reservation ($0.2084, reader anthropic:claude-opus-5-5)"
+      }
+    },
+    {
+      "schema": "gbrain-evals/q1-cell/v1",
+      "id": "cs1-capacity.gbrain-defaults.f6-extract",
+      "set": "CS1-capacity",
+      "block": "CS1-capacity",
+      "benchmark": "bg1-dev",
+      "split": "dev",
+      "selection": {
+        "kind": "per-conversation",
+        "per_conversation": 20,
+        "seed": "cost-speed-1"
+      },
+      "exclusions": [],
+      "system": "gbrain-defaults",
+      "configuration": "f6-extract",
+      "runner": "shim",
+      "ingest_replicate": 1,
+      "effort": "medium",
+      "canonical_instrument": "bg1-dev",
+      "descriptive_view": false,
+      "probes": {
+        "sample": 19,
+        "seed": "cost-speed-1",
+        "held_back": 21
+      },
+      "only_conversations": [
+        "bg1-dev-12"
+      ],
+      "shards": 1,
+      "expected_hours": 10,
+      "launch": {
+        "env": {
+          "GBRAIN_BUN_IMAGE": "oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4",
+          "GBRAIN_SHA": "13e70cb42366a43d1911a395679742c2de8dcbb7",
+          "GBRAIN_F6": "1",
+          "GBRAIN_F6_EXTRACT_CAP_USD": "2"
+        },
+        "config": "recipe"
+      },
+      "snapshot_command": "GBRAIN_BUN_IMAGE=oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 GBRAIN_F6=1 GBRAIN_F6_EXTRACT_CAP_USD=2 GBRAIN_SHA=13e70cb42366a43d1911a395679742c2de8dcbb7 bash eval/systems/bootstrap.sh snapshot --system gbrain-defaults --out \"$SHOOTOUT_SNAPSHOT_DIR/gbrain-defaults.tar\"",
+      "restore_command": "GBRAIN_BUN_IMAGE=oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 GBRAIN_F6=1 GBRAIN_F6_EXTRACT_CAP_USD=2 GBRAIN_SHA=13e70cb42366a43d1911a395679742c2de8dcbb7 bash eval/systems/bootstrap.sh restore --system gbrain-defaults --config recipe --from \"$SHOOTOUT_RESTORE_DIR/gbrain-defaults.tar\"",
+      "arms": [
+        {
+          "id": "p",
+          "cell_id": "cs1-capacity.gbrain-defaults.f6-extract.p",
+          "set": "CS1-capacity",
+          "arm": "component",
+          "mode": "packed",
+          "policy": "fixed-evidence",
+          "retrieval": {
+            "op": "query",
+            "args": {
+              "limit": 50,
+              "token_budget": 5500
+            },
+            "overlay": {
+              "search.evidence_date_header": false,
+              "search.evidence_titles": false,
+              "search.fact_source_pages": false,
+              "search.query_budget_unit": "chunk",
+              "search.query_facts_block": true,
+              "search.saved_facts_supersede": true
+            }
+          },
+          "budget": 8000,
+          "questions": null,
+          "readers": [
+            "anthropic:claude-opus-5-5",
+            "particle:particle-1"
+          ],
+          "reader_replicates": {},
+          "frontier": null,
+          "judge_repeats": null,
+          "label": "P: A with the facts block"
+        }
+      ],
+      "estimate": {
+        "usd": 0,
+        "lines": {}
+      },
+      "scoring": "key-match",
+      "hosting_samples": true,
+      "gbrain_build": {
+        "release": "v0.60.791.0",
+        "commit": "13e70cb42366a43d1911a395679742c2de8dcbb7"
+      },
+      "lease": {
+        "usd": 3.03,
+        "basis": "keyless capacity check, leased as one counted world because its lease proxy prices the fake upstream's usage fields: the largest unit's share ($2.09, 1 world at 1.0085 times the mean world) x 1.25 plus twice the peak reservation ($0.2084, reader anthropic:claude-opus-5-5)"
+      }
     }
   ],
   "total_usd": 318.91,

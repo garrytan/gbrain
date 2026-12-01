@@ -17,8 +17,9 @@ import { keylessUpstream, MeteringProxy } from '../../eval/runner/metering-proxy
 import { ScoreboardError } from '../../eval/runner/q1/scoreboard-errors.ts';
 import { ALL_SETS, CELL_VM_MAX_HOURS, cellVmHours, CS1_SETS, definitionProblems, type CellDefinition } from '../../eval/runner/q1/cells/definitions.ts';
 import {
-  buildCS1Manifest, CS1_CAMPAIGN, CS1_GBRAIN_BUILD, CS1_IDLE_WORLDS, CS1_MANIFEST_PATH, CS1_MODELS, CS1_PILOT_SESSIONS, CS1_REGISTRY, CS1_ROWS, CS1_WRITES_NOTHING, cs1FullContextFit, cs1ManifestText,
+  buildCS1Manifest, CS1_CAMPAIGN, CS1_F6_GBRAIN_BUILD, CS1_GBRAIN_BUILD, CS1_IDLE_WORLDS, CS1_MANIFEST_PATH, CS1_MODELS, CS1_PILOT_SESSIONS, CS1_REGISTRY, CS1_ROWS, CS1_WRITES_NOTHING, cs1FullContextFit, cs1ManifestText,
 } from '../../eval/runner/q1/cells/cs1.ts';
+import { F6_ARMS } from '../../eval/runner/q1/cells/f6.ts';
 import { OPUS, PARTICLE } from '../../eval/runner/q1/cells/bg1.ts';
 import { bg1LaunchProblems } from '../../eval/runner/bg1/launch.ts';
 import { DEV_WORLD_END } from '../../eval/runner/bg1/dev-loop.ts';
@@ -31,7 +32,9 @@ import { closeLedgers } from '../../eval/runner/budget-ledger.ts';
 const ROOT = resolve(import.meta.dir, '../..');
 const KINDS = new Set((JSON.parse(readFileSync(join(ROOT, 'eval/systems/kinds.json'), 'utf8')) as { kinds: Array<{ id: string }> }).kinds.map(k => k.id));
 const m = buildCS1Manifest();
-const pilot = m.addon_cells!.filter(c => c.set === 'CS1-pilot'), capacity = m.addon_cells!.filter(c => c.set === 'CS1-capacity');
+const f6Addons = m.addon_cells!.filter(c => c.configuration === 'f6-extract');
+const pilot = m.addon_cells!.filter(c => c.set === 'CS1-pilot' && c.configuration !== 'f6-extract');
+const capacity = m.addon_cells!.filter(c => c.set === 'CS1-capacity' && c.configuration !== 'f6-extract');
 const all = [...m.cells, ...m.addon_cells!];
 const writes = (c: CellDefinition) => !CS1_WRITES_NOTHING.includes(c.system);
 const tmp = mkdtempSync(join(tmpdir(), 'cs1-cells-'));
@@ -72,12 +75,20 @@ describe('cs1-cells.json', () => {
     expect(m.units['CS1']).toHaveLength(m.cells.reduce((n, c) => n + c.shards, 0));
   });
 
-  test('gbrain runs its newest release with shipped defaults; the memory-bank server starts from its observations bundle', () => {
-    for (const c of all.filter(c => c.system === 'gbrain-defaults')) {
+  test('gbrain runs its newest release with shipped defaults; f6-extract addon enables GBRAIN_F6=1 Arm P on v0.60.791.0; memory-bank uses observations', () => {
+    for (const c of all.filter(c => c.system === 'gbrain-defaults' && c.configuration !== 'f6-extract')) {
       expect([c.configuration, c.runner, c.gbrain_build]).toEqual(['shipped-defaults', 'shim', CS1_GBRAIN_BUILD]);
       expect(c.launch!.env.GBRAIN_SHA).toBe(CS1_GBRAIN_BUILD.commit);
       expect(c.launch!.env.GBRAIN_F6).toBeUndefined();
       expect(c.launch!.env.GBRAIN_IDLE_UPKEEP).toBeUndefined();
+    }
+    expect(f6Addons.map(c => c.id)).toEqual(['cs1.gbrain-defaults.f6-extract', 'cs1-pilot.gbrain-defaults.f6-extract', 'cs1-capacity.gbrain-defaults.f6-extract']);
+    for (const c of f6Addons) {
+      expect([c.system, c.configuration, c.runner, c.gbrain_build]).toEqual(['gbrain-defaults', 'f6-extract', 'shim', CS1_F6_GBRAIN_BUILD]);
+      expect(c.launch!.env).toMatchObject({ GBRAIN_SHA: CS1_F6_GBRAIN_BUILD.commit, GBRAIN_F6: '1', GBRAIN_F6_EXTRACT_CAP_USD: '2' });
+      expect(c.launch!.env.GBRAIN_IDLE_UPKEEP).toBeUndefined();
+      expect(c.arms).toHaveLength(1);
+      expect(c.arms[0]).toMatchObject({ id: 'p', mode: 'packed', budget: 8000, retrieval: F6_ARMS.p.retrieval });
     }
     for (const c of all.filter(c => c.system === 'ext-memory-bank')) {
       expect([c.configuration, c.launch]).toEqual(['recipe', { env: {}, config: 'observations' }]);
@@ -149,6 +160,11 @@ describe('cs1-cells.json', () => {
   test('every unit fits a VM, and each pilot cell plans at most a tenth of its counted row', () => {
     for (const c of all) expect(cellVmHours(c.expected_hours)).toBeLessThanOrEqual(CELL_VM_MAX_HOURS);
     for (const p of pilot) expect(p.estimate.usd).toBeLessThanOrEqual(m.cells.find(c => c.system === p.system)!.estimate.usd / 10);
+    const f6Counted = f6Addons.find(c => c.set === 'CS1')!;
+    const f6Pilot = f6Addons.find(c => c.set === 'CS1-pilot')!;
+    const f6Capacity = f6Addons.find(c => c.set === 'CS1-capacity')!;
+    expect(f6Pilot.estimate.usd).toBeLessThanOrEqual(f6Counted.estimate.usd / 10);
+    expect(f6Capacity.estimate.usd).toBe(0);
     for (const c of capacity) expect(c.estimate.usd).toBe(0);
   });
 });

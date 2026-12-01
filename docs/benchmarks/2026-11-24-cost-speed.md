@@ -137,7 +137,9 @@ nothing and so names nothing earlier, has the lowest cost per correct answer.
 The last two columns are not preregistered and are a looser count, not a bound on what a judge would accept: they
 divide the total by answers that were correct or unclear. An unclear answer can still end on the wrong value, and the
 changing-facts confirmation's judges accepted many answers this matcher calls stale, which neither count includes. No
-judge ran here.
+judge ran in this November 24 run; all 3,200 saved answers were re-judged on 2026-12-01 with the human-calibrated
+frontier judge `gemini-4-neon` alongside a new `GBRAIN_F6=1` Arm P row on `gbrain v0.60.791.0` in
+[2026-12-01-cost-speed-frontier-rejudge.md](2026-12-01-cost-speed-frontier-rejudge.md).
 
 | System | Key-matched correct, claude-opus-5-5 | Unclear, claude-opus-5-5 | Key-matched correct, particle-1 | Unclear, particle-1 | Cost per correct-or-unclear answer, claude-opus-5-5 | Same, particle-1 |
 |---|---|---|---|---|---|---|

@@ -255,6 +255,22 @@ result = {"a": a["items"][0], "recall": f.mcp_calls[1], "indexed": f.st["fact_in
   test('fact_entry reads the source page from source_session, else from the context line', () => {
     expect(f6('result = shim.fact_entry({"context": "from conversations/x/src-9 segment 2026-01-01T00:00:00Z..2026-01-01T00:00:00Z"})').ok.slug).toBe('conversations/x/src-9');
   });
+  test('vendor-default retrieve under GBRAIN_F6=1 passes top_fact when a saved fact leads and maps its source session', () => {
+    const meta = { retrieval: { returned_count: 2, crag: { confidence: 'weak', reason: 'weak_semantic_top' } } };
+    const setup = `f.record["retrieval_policies"]["vendor-default"] = {"settings": {}}; f.reference["resolved"]["search"]["reranker_enabled"] = True; f.st["fact_index"] = {"4": ${J(indexed)}}`;
+    const r = f6(`f = Fake(results=[mcp_result([${J(factRow)}, ${J(pageRow)}], ${J(meta)})]); ${setup}
+result = f.retrieve("ns-a", "q?", None, {"mode": "vendor-default", "settings": {}})`).ok;
+    expect(r.raw.classification).toEqual({ outcome: 'scored', reasons: [], recorded: ['crag_top_fact_row'] });
+    expect(r.items[0]).toEqual({
+      id: 'fact:4', rank: 1, type: 'fact', text: factRow.chunk_text, source_ids: ['src-1'],
+      valid_from: '2026-04-10T09:30:00.000Z', valid_to: null, provenance_status: 'exact',
+    });
+    expect(r.items[1]).toMatchObject({ id: 'conversations/2026-06-15/src-2#7', rank: 2, source_ids: ['src-2'] });
+    const pageFirst = f6(`f = Fake(results=[mcp_result([${J(pageRow)}, ${J(factRow)}], ${J(meta)})]); ${setup}
+result = f.retrieve("ns-a", "q?", None, {"mode": "vendor-default", "settings": {}})`);
+    expect(pageFirst.error).toMatchObject({ kind: 'invalid_request', status: 503 });
+    expect(pageFirst.error.message).toContain('rerank_missing');
+  });
 });
 
 // Value: protects=RS1's gbrain realizations record gbrain's own safety-filter stops and unparsed pages instead of failing, while every other F6 build problem still fails them; fails_when=record mode fails on a content_filter or refusal page or an unparsed page, lets through a cap stop, an unpriced model, a pass without JSON, a provider_error page, an unlisted failed page, a first-pass 'failed' status or pending pages, or the default mode stops failing on safety-filter or unparsed pages; why_new=wave A's gbrain builds failed on Anthropic content_filter stops and unparsed pages (amendment of 2026-11-19); seam=the fake adapter's scripted extraction passes; no_claim=that gbrain's JSON envelope keeps this shape at the pin (the Docker smoke checks the switch reaches the container)
@@ -356,5 +372,23 @@ describe('idle upkeep switch (GBRAIN_IDLE_UPKEEP=off, RS1 cells)', () => {
     const r = f6('result = Fake().install_brain()', { GBRAIN_IDLE_UPKEEP: 'on' });
     expect(r.error).toMatchObject({ kind: 'invalid_request' });
     expect(r.error.message).toContain('GBRAIN_IDLE_UPKEEP');
+  });
+});
+
+describe('F6 fact rows in retrieve()', () => {
+  test('rows missing both fact_id and id receive distinct rank-based ids instead of colliding on fact:None', () => {
+    const body = `
+f = Fake()
+f.record["retrieval_policies"]["vendor-default"] = {"settings": {}}
+f.activate = lambda ns: None
+f.query_on_surface = lambda args: (
+    [{"result_type": "fact", "chunk_text": "first fact"}, {"result_type": "fact", "chunk_text": "second fact"}],
+    {"retrieval": {"returned_count": 2, "crag": {"confidence": "weak", "reason": "weak_semantic_top"}}},
+    [], 5, args, []
+)
+f.fact_source = lambda fid, row, index: None
+result = [it["id"] for it in f.retrieve("ns-a", "q?", None, {"mode": "vendor-default", "settings": {}})["items"]]
+`;
+    expect(f6(body).ok).toEqual(['fact:rank-1', 'fact:rank-2']);
   });
 });
