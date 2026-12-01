@@ -1,0 +1,10 @@
+**The Rust engine's shadow check can now compare a page save together with the link rewrite that follows it, in tests only.**
+
+### Added
+- When a page is saved, gbrain rewrites the links that page's text creates. The shadow check runs the same writes on a scratch Rust copy and compares the results. Until now it could not compare a save and its link rewrite as one step, so it skipped both. A test-only switch now lets it compare them together: the page, its links, its wanted-link rows, its dated link evidence and the counts of links the rewrite reports as added and removed.
+- No live comparison happens yet. Two things must land first. The switch that captures writes inside a transaction must be on outside tests, and the Rust engine must write dated link evidence when it saves a page (today it does not). Until then nothing here counts toward the bar the Rust engine must pass before it can replace the default engine.
+- The check refuses, and does not compare, a save it cannot judge fairly. These are a page whose text states dated changes, a page with dated links (including link types an installed schema pack marks as dated), a later write to wanted-link rows in the same transaction, link options the Rust engine does not support yet, a rewrite whose options change after the call, and a copy too large to make. Each refusal is counted with its reason.
+- The check does not change what gbrain writes. When the caller has already loaded the link-type rules from a schema pack, the check uses those rules and does not load them again.
+- Another write to wanted-link rows that lands while the check reads the results back now marks that sample as moved. Before, it showed as a real difference.
+- Relationship date ranges now read the same under any database date setting (DateStyle). Before, a non-ISO setting made matching ranges look different.
+- Two things are not compared yet. The time gbrain will next recheck a wanted link is not checked, because each side stamps its own clock. Link provenance (how a link was resolved, its kind and its tense) is not compared either.
