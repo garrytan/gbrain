@@ -314,9 +314,10 @@ export interface RelationshipNoteRow {
 
 /**
  * The state relations of `subjects` with live targets. `excludePrivate` reads the world-scope state and hides private
- * targets and private-origin links. A remote caller's read (`excludePrivate` inside a remote caller's scope) returns no date and
- * does not read the stored relationship projection: it admits a link by its target and its origin page alone, both live and
- * readable under the caller's page policy, and every temporal column of its row is empty. So no row exists because of stored
+ * targets and private-origin links. A remote caller's read, whatever its `excludePrivate` (a relaxed brain forwards false),
+ * returns no date and does not read the stored relationship projection: it admits a link by its target and its origin page
+ * alone, both live and readable under the caller's page policy (none when `excludePrivate` is false), and every temporal
+ * column of its row is empty. So no row exists because of stored
  * state and no date moves with a page the caller may not read; a link of any type is admitted, because the stored state is what
  * names a state relationship. An in-process read (a CLI command, the ambient context, a compiled view) is as it was.
  * `targetSources`, when given, keeps only relations whose target lives in one of those sources; left out, a target in any
@@ -334,7 +335,9 @@ export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArr
         AND (${targets}::text[] IS NULL OR t.source_id = ANY(${targets}::text[]))
         AND (${origins}::text[] IS NULL OR l.origin_page_id IS NULL
              OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL AND lo.source_id = ANY(${origins}::text[])))`;
-  if (opts.excludePrivate && isRemoteCaller()) {
+  if (isRemoteCaller()) {
+    const callerPolicy = opts.excludePrivate
+      ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;
     return rows<RelationshipNoteRow>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type,
         NULL::text AS last_end, false AS end_upper_bound, NULL::text AS temporal_ranges, NULL::text AS temporal_semantics, NULL::boolean AS temporal_disputed,
         NULL::int AS temporal_undated_past, NULL::text AS temporal_first_start, NULL::text AS temporal_recorded_at, NULL::text AS temporal_retired_at
@@ -342,8 +345,7 @@ export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArr
        JOIN pages f ON f.id = l.from_page_id
        JOIN pages t ON t.id = l.to_page_id
       WHERE ${where}
-        AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL))
-        AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}`);
+        AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL))${callerPolicy}`);
   }
   const privacy = opts.excludePrivate
     ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;

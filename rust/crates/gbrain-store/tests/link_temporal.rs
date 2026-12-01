@@ -297,6 +297,14 @@ fn state_rows_round_trip_and_are_removed() {
         assert_eq!(remote_rows[0][column], Value::Null, "{column}");
     }
     assert_eq!(remote_rows[0]["end_upper_bound"], false);
+    // A relaxed-privacy brain sends no page policy: a remote caller's read is the same read, with no date.
+    let relaxed: NoteRowsInput = de(json!({
+        "subjects": [{"slug": "alice", "source_id": "default"}],
+        "remote": true,
+    }));
+    let relaxed_rows =
+        serde_json::to_value(b.store.list_relationship_note_rows(&relaxed).unwrap()).unwrap();
+    assert_eq!(relaxed_rows, remote_rows);
     // Edge validity: the link still states the ended relationship.
     let counts = b
         .store

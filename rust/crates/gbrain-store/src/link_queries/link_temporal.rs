@@ -407,8 +407,8 @@ pub struct NoteRowsInput {
     /// stays); left out, an origin in any source is read. A second assertion of a relationship from a page outside the
     /// list adds no row, so the row count cannot tell a caller that page exists.
     pub origin_sources: Option<Vec<String>>,
-    /// A remote caller's read (with `exclude_private`): a link is admitted by its target and origin page alone, the stored
-    /// relationship state is not read, and every temporal column of the row is null.
+    /// A remote caller's read (with or without `exclude_private`): a link is admitted by its target and origin page alone
+    /// (under the policy when there is one), the stored relationship state is not read, and every temporal column of the row is null.
     pub remote: bool,
 }
 
@@ -2022,9 +2022,10 @@ impl Store {
     }
 
     /// `listRelationshipNoteRows`: the state relationships the subjects start, with their
-    /// temporal columns, for the relationship note. A remote caller's read (`remote`, with a page
-    /// policy) admits a link by its target and its origin page, both live and readable under that
-    /// policy, and the row carries no date: the stored relationship state is not read.
+    /// temporal columns, for the relationship note. A remote caller's read (`remote`, whether or
+    /// not it carries a page policy) admits a link by its target and its origin page, both live and
+    /// readable under that policy when there is one, and the row carries no date: the stored
+    /// relationship state is not read.
     pub fn list_relationship_note_rows(&self, input: &NoteRowsInput) -> Result<Vec<NoteRow>> {
         let read = self.read()?;
         let read = &*read;
@@ -2075,16 +2076,17 @@ impl Store {
                     temporal_recorded_at: None,
                     temporal_retired_at: None,
                 };
-                if input.remote
-                    && let Some(policy) = &input.exclude_private
-                {
+                if input.remote {
                     let origin_gone = match link.origin_page_id {
                         None => false,
                         Some(id) => !pages.get(id)?.is_some_and(|origin| live(&origin)),
                     };
-                    if origin_gone
-                        || page_hidden(read, &to, policy)?
-                        || !link_origin_shown(&mut pages, &link, policy)?
+                    if origin_gone {
+                        continue;
+                    }
+                    if let Some(policy) = &input.exclude_private
+                        && (page_hidden(read, &to, policy)?
+                            || !link_origin_shown(&mut pages, &link, policy)?)
                     {
                         continue;
                     }

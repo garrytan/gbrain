@@ -82,7 +82,7 @@ export const listRelationshipNoteRows: StoreMember<[subjects: ReadonlyArray<Page
       subjects: subjects.map(s => ({ slug: s.slug, source_id: s.source_id })), excludePrivate,
       targetSources: opts?.targetSources ? [...opts.targetSources] : null,
       originSources: opts?.originSources ? [...opts.originSources] : null,
-      remote: excludePrivate !== null && isRemoteCaller() }));
+      remote: isRemoteCaller() }));
   };
 
 export const edgeValidityCounts: StoreMember<[opts: { sourceIds?: readonly string[]; staleLimit: number }], LinkTemporalSql.EdgeValidityCounts | null> =
