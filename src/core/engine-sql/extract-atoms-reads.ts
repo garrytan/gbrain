@@ -18,6 +18,13 @@
 import { CONNECTOR_KIND_LIST_SQL } from '../persistence/connector-kinds.ts'; // the one connector-kind list (SQL spliced after `IN`)
 import { RENAMED_REOFFER_SLOT } from './atom-backlog.ts'; // the backlog count's re-offer slot, shared so the two cannot drift
 
+/** The connector-kind slot: each connectors-out statement takes the one list once, at load, so its `$n` stays static text. */
+const CONNECTOR_KINDS_SLOT = '/*connector-kinds*/';
+function withConnectorKinds(sql: string): string {
+  if (sql.split(CONNECTOR_KINDS_SLOT).length !== 2) throw new Error('extract-atoms-reads: connector-kind slot must appear exactly once');
+  return sql.replace(CONNECTOR_KINDS_SLOT, () => CONNECTOR_KIND_LIST_SQL);
+}
+
 type Raw = { executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]> };
 
 /** Discovery's inputs, all resolved by the caller. */
@@ -182,7 +189,7 @@ export const EXTRACTABLE_PAGES_FILTERED_SQL = `
     LIMIT $4
   `;
 
-export const EXTRACTABLE_PAGES_CONNECTORS_OUT_SQL = `
+export const EXTRACTABLE_PAGES_CONNECTORS_OUT_SQL = withConnectorKinds(`
     SELECT p.id, p.knowledge_revision,
            (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
            p.slug,
@@ -236,7 +243,7 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_SQL = `
       AND done.page_id=p.id AND done.content_hash=p.content_hash
   ))) OR FALSE /*renamed-reoffer*/)
       AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type IN ('email','meeting') AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ${CONNECTOR_KIND_LIST_SQL}))
+        WHERE cs.id = p.source_id AND cs.config->>'kind' IN /*connector-kinds*/))
       AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
       AND NOT EXISTS (SELECT 1 FROM derived_generations dg
         WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
@@ -245,9 +252,9 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_SQL = `
       
     ORDER BY p.updated_at DESC
     LIMIT $4
-  `;
+  `);
 
-export const EXTRACTABLE_PAGES_CONNECTORS_OUT_FILTERED_SQL = `
+export const EXTRACTABLE_PAGES_CONNECTORS_OUT_FILTERED_SQL = withConnectorKinds(`
     SELECT p.id, p.knowledge_revision,
            (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
            p.slug,
@@ -301,7 +308,7 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_FILTERED_SQL = `
       AND done.page_id=p.id AND done.content_hash=p.content_hash
   ))) OR FALSE /*renamed-reoffer*/)
       AND COALESCE(p.frontmatter->>'extract_atoms', '') <> 'false' AND NOT (p.type IN ('email','meeting') AND EXISTS (SELECT 1 FROM sources cs
-        WHERE cs.id = p.source_id AND cs.config->>'kind' IN ${CONNECTOR_KIND_LIST_SQL}))
+        WHERE cs.id = p.source_id AND cs.config->>'kind' IN /*connector-kinds*/))
       AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')
       AND NOT EXISTS (SELECT 1 FROM derived_generations dg
         WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
@@ -310,7 +317,7 @@ export const EXTRACTABLE_PAGES_CONNECTORS_OUT_FILTERED_SQL = `
       AND p.slug = ANY($6::text[])
     ORDER BY p.updated_at DESC
     LIMIT $4
-  `;
+  `);
 
 export const ATOM_SOURCE_HASHES_SQL = `SELECT frontmatter->>'source_hash' AS h
          FROM pages
