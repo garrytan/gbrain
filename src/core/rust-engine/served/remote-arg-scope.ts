@@ -46,7 +46,7 @@
  * read; a version's writer is never answered (no member maps a version id to its page), so the caller quotes every remote
  * `replaced_because`; a private-only slug read also names each slug with no page row in a granted source; and a write
  * visibility probe refuses a source outside the grant and answers its two brain-wide bits as true.
- * Slice g3 adds the sixteen reads of group D (fifteen rows lifted; `readBeliefHistoryRows` keeps its row until the store-side read is proven), which answer by a slug, a prefix, a title or a page list the client named:
+ * Slice g3 adds the sixteen reads of group D , which answer by a slug, a prefix, a title or a page list the client named:
  * a read of a source outside the grant answers nothing, and every other answers only pages the caller may read (the
  * page check of the grant's sources, as get_page does). Six of them take the caller's page policy inside the read, so
  * the policy applies before their ranking and their limit and in the one snapshot that reads the page: the prefix
@@ -721,7 +721,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     }
     return { args: [sourceId, ...rest], mapAnswer: (answer: unknown) => (answer && typeof answer === 'object' ? { ...(answer as Raw), any_labelled: true, owner_only_any: true } : answer) };
   },
-  // Slice g3 (the sixteen reads that were pending rows, group D; `readBeliefHistoryRows` keeps its pin row for now): a read by a slug, a prefix or a title answers only pages
+  // Slice g3 (the sixteen reads that were pending rows, group D): a read by a slug, a prefix or a title answers only pages
   // the caller may read in a granted source. A limited slug read checks its slugs first (slugProbe); the unlimited list reads
   // drop the rows of unreadable pages after the read, so none displaces a readable one; six take the policy in the read.
   findExactBasenameCandidates: slugProbe('findExactBasenameCandidates', 'The basename check'),

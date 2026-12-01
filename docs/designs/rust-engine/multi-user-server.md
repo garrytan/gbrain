@@ -616,8 +616,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     (`test/rust-served-federated-claims.serial.test.ts`, both routes). No code change was needed.
   - Residual: the guest ref pages' re-derive marks and the second page read run after the member's read, as a check,
     not in one store snapshot with it.
-- Slice g3 (group D, sixteen rows of a1-arg-guards.tsv, fifteen of them lifted: `readBeliefHistoryRows` keeps its row, see
-  below; `test/rust-served-a1-g3-rules.serial.test.ts`, both routes and
+- Slice g3 (group D, sixteen rows of a1-arg-guards.tsv; `test/rust-served-a1-g3-rules.serial.test.ts`, both routes and
   both call paths) guards the reads that answer by a slug, a prefix, a title or a page list the client named. A remote
   caller reads only pages it may read, in the sources of its claim's grant; a source outside the grant, or no claim,
   gets the closed answer (no rows, null, or no entity). By kind:
@@ -642,20 +641,22 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   - Run the member under the caller's page policy, for `readPrefixDirs` (a `privacy` argument that the engine SQL
     applies; the server now runs it under `caller` whatever the client sent, `floor` included) and
     `listNameVariantCandidates` (answered by `listVisibleNameVariantCandidates` under the page policy of the call).
-  - `readBeliefHistoryRows` (`served/remote-belief-history.ts`): the server skips the events the caller may not read
-    inside the read, by the rule the caller's own reader applies (`remoteVisibleBeliefRows` in belief/history.ts, with
-    the take holder fixed to `world`). No row, id or stub of one crosses. A slug or subject key of a page the caller may
-    not read, or outside the grant, answers exactly like a missing page (`[]`), and so does a soft-deleted page. The
-    cursor stays the server's: after at least 500 raw rows (or one batch when larger) with fewer than `limit` readable
-    rows, the answer ends with one marker `{ id, continuation: true }` that carries only the last raw id scanned, and
-    `readBeliefHistoryPage` strips it. What stays disclosed: the gaps between the ids of the readable rows, that marker
-    id, and the time the read takes. The take holder fixed to `world` means a caller with a wider takes allow-list
-    sees fewer take events. The in-process reader never sends `scanned` or `lastScannedId`, so this answer is stricter
-    than the old stub answer. This member keeps its row in a1-arg-guards.tsv, so fifteen of the sixteen rows are lifted:
-    the marker is an oracle. With a limit of 1 and 500 or more events the caller may not read, a subject key, time window
-    or cursor that holds only hidden events answers a marker, while one that matches nothing answers `[]`. Visibility
-    must apply before pagination in the store, with cursors only from readable events and no marker; until then the
-    guard stays as defence in depth and the lock stays on.
+  - `readBeliefHistoryRows` (store-side visibility): the store judges each event in the read itself, before the limit and
+    the cursor apply (`remote` and `takesHolders` on the query, in engine-sql/trust-tier-reads.ts and the Rust store's
+    `read_belief_history_rows`), by the rule the caller's own reader applies (`remoteVisibleBeliefRows` in
+    belief/history.ts, with the take holder fixed to `world`): world visibility, no later private event of the claim, a
+    take holder the caller may read, a visible stream, and every lifetime a link key names open with a visible page. A
+    hidden event takes no place under the limit, moves no cursor and leaves no marker, so a subject key, key list, time
+    window or cursor that holds only hidden events answers `[]`, exactly as one that matches nothing does, however many
+    hidden events lead the history (`test/engine-parity/belief-history-remote-read.test.ts` on all eight arms, and the
+    600-event case of the g3 rules test). The server forces both arguments on a client's call and keeps the same rule
+    over the rows it gets back as defence in depth. A slug of a page the caller may not read, or outside the grant,
+    answers `[]` as a missing page does, and so does a soft-deleted page. What stays disclosed: the gaps between the ids
+    of the readable rows, and the time the read takes. The take holder fixed to `world` means a caller with a wider
+    takes allow-list sees fewer take events. A link key that is no JSON list names no lifetime to check and hides its
+    event. The first version of this member scanned raw rows on the server and ended a long run of hidden ones with a
+    continuation marker; the marker told a hidden-only subject or window from an absent one, so the row stayed in
+    a1-arg-guards.tsv until the store applied visibility before pagination.
   - Two losses fail closed (never wider than in process). First, on a brain whose operator relaxed privacy for remote
     reads, the six natively filtered members and `readPrefixDirs` keep the caller's own page policy, which the relaxed
     brain does not lift, so they answer less than `get_page` does (a private page's title answers null there); the
