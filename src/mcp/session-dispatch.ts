@@ -56,7 +56,8 @@ export function sessionHeaderRefusal(opts: DispatchOpts, args?: Record<string, u
   }
   const named = [opts.actor?.header, opts.actor?.audience, (opts.onBehalfOf as { header?: unknown } | undefined)?.header,
     (opts.guest as { header?: unknown } | undefined)?.header, (opts.room as { header?: unknown } | undefined)?.header];
-  if (!named.some(v => typeof v === 'string' && v !== '') && !opts.enforcedMember) return null;
+  // A header sent empty is present, as parseAudience reads it: refused, never read as no header (an absent one is undefined).
+  if (!named.some(v => typeof v === 'string') && !opts.enforcedMember) return null;
   return opError('permission_denied', 'A multi-user session on this brain runs each call as its own key\'s member only, so a request that names another person, audience, guest or room is refused.',
     'Send the request without x-qm-actor, audience, on-behalf-of, guest or room headers.', { detail: 'reason=session_identity_header' });
 }
