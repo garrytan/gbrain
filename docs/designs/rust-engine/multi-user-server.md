@@ -809,13 +809,14 @@ a truncation flag, a maximum, or a timestamp or id copied from elsewhere)?" Ther
 | Field (kinds) | What it is | Depends on a row the caller cannot read? |
 |---|---|---|
 | `op`, `action`, `refused`, `guard` (batch cause; `op`, `run` on baseline and reconcile) | an operation, action or guard name the writer sets as a constant, and a backfill run label | no |
-| `request`, `purge_request` (batch cause), `request_id`, `outcome`, `cause` (`page.purged`) | the id of the write request or publication that made this event, and the constant names of its result and its cause | no row content; the id is minted from a counter the whole brain shares (see the ids note) |
+| `request`, `purge_request` (batch cause), `request_id`, `cause` (`page.purged`) | the id of the write request or publication that made this event, and the constant name of its cause (`restore_replay`) | no row content; the id is minted from a counter the whole brain shares (see the ids note) |
+| `outcome` (`page.purged`) | `complete` or `partial`, which the restore replay computes from the claims, whether the page is walkable and whether the unfiltered walk over its descendants was truncated, and copies into the cause | the value, yes; it is never returned, because the page-scope replay deletes the page before the event is appended and a remote read of the history requires a live matching page |
 | `proposal` (`tp<id>`), `hold` (`wh<id>`) | the id of the trust proposal or hold behind this event | no row content; the same counter note |
 | `owner_decision.tier`, `.via`, `.action`, `.by` | the owner's own decision as typed | no |
 | `revision_before`, `revision_after`, `snapshot`, `deleted`, `hard`, `materialized`, `visible` (page events) | the page's own revision and flags; `snapshot` is whether the page's own text was small enough to keep | no, the event's own page, which must be readable |
 | `from`, `to` (`trust.retiered`) | the page's own tier before and after; an event that names its inputs is hidden (`foreign`) | no |
 | `full_set`, `drift`, `absent` (reconcile) | constants the writer sets (`true`) | the value, no; whether a first reconcile event exists follows drift in the whole stream of the page, private rows included (named residual: the event, not a field, carries it) |
-| `version`, `at_coverage_start` (backfill) | the backfill's own format number and a flag | no |
+| `version`, `at_coverage_start` (backfill) | `version` is the id of a retained snapshot row of the page (the closing version's id for the final body), or null; `at_coverage_start` is a flag | no row content; the id is minted from a counter the whole brain shares (the same counter note) |
 | `origin_field`, `link_kind`, `resolution_type`, `assertion_tense`, `context` (link) | the link's own columns and its own text on the origin page, which the label already requires readable | no |
 | `date_precision`, `line_hash` (transition) | the transition's own precision and the hash of its own line on its origin page, which is the stream page the event is judged at | no |
 | `row` (`derived.hidden`) | `pages:<id>`, the row id of the event's own page (the fact and take forms are never read) | no |
