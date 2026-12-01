@@ -1,1 +1,0 @@
-CI installs ripgrep 14.1.1 from its GitHub release, checked against a pinned sha256, instead of from Ubuntu's package archive, so an archive outage no longer fails every test job. A failed download or a hash mismatch fails the step, with no fallback to apt, and `test/eval/ci-workflow.test.ts` fails if CI installs ripgrep through apt again.

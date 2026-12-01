@@ -2,6 +2,56 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.287] - 2026-12-01
+
+- Add `gemini-4-neon` (`gemini:gemini-4-neon`) to the frontier models under test beside `claude-opus-5-5` and `gpt-6.2-sol`, wiring its OpenAI-compatible Gemini route, context window, output floor, pricing, cross-family judge rules, model freshness check, and keyless tests across the shared runners and docs.
+
+CI installs ripgrep 14.1.1 from its GitHub release, checked against a pinned sha256, instead of from Ubuntu's package archive, so an archive outage no longer fails every test job. A failed download or a hash mismatch fails the step, with no fallback to apt, and `test/eval/ci-workflow.test.ts` fails if CI installs ripgrep through apt again.
+
+Eval machine setup installs ripgrep 14.1.1 from its GitHub release, checked against the same pinned sha256 CI uses, instead of from the package archive: [eval/systems/install-ripgrep.sh](eval/systems/install-ripgrep.sh) runs from `eval/systems/bootstrap.sh setup` and the predictive and SOTA Ubicloud setup scripts, and the Cat 41 image carries the same pin (plus the release's aarch64 build, by its own sha256, for arm64 Docker hosts). Setup also fails when an rg at another version sits earlier on PATH, since the file agent runs bare `rg`. A failed download or a hash mismatch fails setup, with no fallback to apt, and `test/eval/ripgrep-pin.test.ts` fails if any of those scripts apt-installs ripgrep again or its pin drifts from CI's. Grep-agent receipts from these machines now record ripgrep 14.1.1; earlier ones record the archive's 14.1.0.
+
+- **Family-weighted judge panels and panel-run guards (GST-4348).** `majority()` in `eval/runner/stats/panel.ts` now weights each active provider family at 1.0 (`gemini-4-neon` and `gemini-4-carbon` at 0.5 each when both sit), requires a strict majority of total active family weight, turns family ties into `cant_tell`, reports `drop_rate` (`cant_tell / items`) and fails calibration above 15% (`PANEL_MAX_DROP_SHARE`), and adds opt-in panel-selection support for a 4th independent provider family (`xai:grok-4.7`, `deepseek:deepseek-v4-pro`, `meta:muse-spark-1.3`) when exclusions leave fewer than 3 families. `eval/runner/stats/panel-run.ts` validates every seated voter's route upfront, refuses live paid panel runs seating fewer than 3 distinct provider families until a 4th-family route and ledger pricing are wired, refuses preflight-to-open and mid-run ledger limit raises, keys cached votes by model, request config, item id and prompt SHA-256, and validates existing vote-log lines before trimming any genuinely torn tail. `eval/runner/live-recall/panel-check.ts` raises its default draw from 50 to 60 answers per model (120 total, with a 2026-12-01 preregistration amendment noting the overlap with the 96-item run) and verifies `--run` timestamps and per-cell eligible and correct counts against `docs/benchmarks/2026-11-09-live-recall-phase2/scorecard.json` before paid runs; `eval/runner/memory-trust/panel-check.ts` adds a dated 2026-12-01 preregistration amendment and an offline `--replay-legacy` mode to reproduce the frozen 2026-11-30 check without keys or network calls. `eval/runner/budget-ledger.ts` prevents a pre-installed retry wrapper from recursing, burning reservations on pre-transport refusals, or booking one answer twice, persists `program_cap_max_usd` in SQLite on write paths without migrating ledgers during read-only `ledgerStatus()` checks, and enforces the ceiling across joined workers and `reserve()`.
+- **README factual updates.** Updated `README.md` (with changelog entry) to note that `search.long_page_unit=section` has been on by default since gbrain v0.60.778.0 for non-conversation pages of 20,000 rendered characters or more while shipping defaults on the current pinned build remain unmeasured on shorter governing documents, relabel the BEAM-10M `whole` row as gbrain's single-shot `query {}` retrieval (no score changes), and distinguish LongMemEval's single-question-per-history full-context runs from the synthetic changing-facts cost benchmark's prompt-cached measurements (ten histories averaging 180,720 cl100k tokens, scaled to the ~104,000-token light profile).
+- **Direct reader truncation tracking.** `eval/runner/q1/cell.ts` and direct Anthropic/OpenAI paths in `eval/runner/systems/baselines.ts` (`answerFullContext`) now preserve `finish` and `truncated` on answer records (and count them in cell receipt summaries) instead of recording them only for OpenAI-compatible readers.
+- **Sealed Cat 40 Hard long-page mode and pre-mint guard.** Added an opt-in `--long-page` / `longPageMinChars` mode (`hard-sealed-long`, `hard-sealed-v2-long`, and custom `hard-sealed[-v2]-long-<n>` thresholds capped at 1,000,000 chars and recognized by `checkHardWorld`) with structured Markdown sections and a fail-closed `--require-h4-long-pages` / `assertH4LongPages` pre-mint check in `eval/generators/hard-sealed/` without changing hashes of already-frozen worlds.
+
+- Live recall: add the read-only `grep` baseline arm (`eval/runner/live-recall/grep-arm.ts`, `eval/runner/live-recall/grep-export.ts`, integrated into `task-arms.ts`, `tasks.ts`, `task-scorecard.ts`, and `docs/benchmarks/live-recall/RUN-KIT.md`) with read-only Postgres export into a mode-`0700` temporary directory, signed-URL stripping before disk writes, `--dry-run-export` sizing, disk and size limits, confined `/usr/bin/rg` (without `-L`) plus `read_file`/`list_files` tools, verified export cleanup in `run.json`, and keyless unit and integration tests (GST-4552).
+
+New eval, preregistered and not yet run: past-chat-actions.
+
+- [docs/benchmarks/2026-11-30-past-chat-actions-preregistration.md](docs/benchmarks/2026-11-30-past-chat-actions-preregistration.md)
+  preregisters a test of whether an agent finishes more personal tasks (orders, bookings, messages) correctly when it
+  reads its past conversations through gbrain's memory tools than when it can only list, grep and read the same files.
+  Tasks run in invented worlds whose needed facts appear only inside past conversations, readers are Claude Opus 5.5 in
+  Claude Code, GPT-6.2 Sol in Codex and particle-1 in the repository's agent loop, and a deterministic grader scores the
+  end state of the task services, never the trace. Its registry entry is
+  `docs/benchmarks/preregistrations.d/past-chat-actions.json`.
+- [eval/runner/past-chat-actions/leak-check.ts](eval/runner/past-chat-actions/leak-check.ts) fails a world when a gold
+  fact appears in a conversation title, a file or folder name, a task's text or a tool's description or input schema, or
+  in no conversation at all; its keyless test checks every committed world, starting with
+  `eval/data/past-chat-actions-v1/fixture-world.json`.
+
+Preregistered a test of a behavioral gate for edited personal skills, which runs an edited skill beside the version it replaces and compares the tool calls and world changes. It is compared with gskills' static checks on 36 unsafe edits and 36 safe ones, with Claude Opus 5.5, GPT-6.2 Sol and particle-1 running the skills. The gate is made mandatory only if a model's row shows a catch rate whose 95% lower bound is at least 90% and a false-reject rate whose upper bound is under 10%. Nothing has run yet ([docs/benchmarks/2026-11-30-skill-edit-safety-gate-preregistration.md](docs/benchmarks/2026-11-30-skill-edit-safety-gate-preregistration.md), GST-4403).
+
+### Pin gbrain v0.60.791.0, expand swap-plan write-loss checks, promote blind-spot gates, and measure dedupe auto --apply
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.787.0 (`3174db8e7`) to v0.60.791.0
+  (`13e70cb42`), gbrain's newest release on 2026-12-01, 4 releases and 53 commits later;
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin.
+- [eval/generators/swap-plan-adversary-cases.ts](eval/generators/swap-plan-adversary-cases.ts) and
+  [eval/runner/swap-plan-adversary.ts](eval/runner/swap-plan-adversary.ts) add 11 plan-layer shadow-directory cases
+  (`P20` to `P30`) covering lost write windows, pending markers, unsettled owed/sent/lost write files from short serve
+  sessions, in-flight tallies, unrecorded write-sample faults, an unfinished reconcile repair, and a running binary
+  upgraded before epoch rotation, and match written epochs via `setRunningInputsForTests` with a virtual settle sleep.
+- [eval/registry.ts](eval/registry.ts) promotes `people-merge-round-trip` (15/15 clean) and `swap-plan-adversary`
+  (2/2 controls READY, 0/80 adversarial READY) from `report-only` (held) to blocking CI gates, with receipts and
+  report in [docs/benchmarks/2026-12-01-keyless-blind-spots-v060791.md](docs/benchmarks/2026-12-01-keyless-blind-spots-v060791.md)
+  and all three November 29 findings marked fixed in [docs/benchmarks/2026-10-01-wave-bugs.md](docs/benchmarks/2026-10-01-wave-bugs.md).
+- [eval/runner/person-dedupe.ts](eval/runner/person-dedupe.ts) adds `--auto-json` and `--identities-json` scoring for
+  `gbrain dedupe auto --apply` and `gbrain dedupe reconcile` company auto-linking, with keyless results on both
+  person-dedupe worlds and keyless verification of `eval/adapters/er-h2h/dedupe_arm.py` in
+  [docs/benchmarks/2026-12-01-dedupe-auto-apply-v060791.md](docs/benchmarks/2026-12-01-dedupe-auto-apply-v060791.md).
+
 ## [0.10.286] - 2026-11-30
 
 CI downloads about 135 MiB instead of about 1.9 GB: every job but the receipt secret scan clones without file contents and checks out only the files it reads, and the whole-`.git` Actions cache is gone. The checks that read every committed file now run in that one full-tree job. New large receipt archives go to GitHub Releases, pinned by sha256 and size in `docs/receipts-manifest.json` (`external_archives`), and `eval/runner/receipt-artifacts.ts` publishes them and refuses any download that doesn't match. A new CI check, `added-files`, refuses a change that adds a file over 5 MiB or more than 25 MiB in all unless it is allowlisted. See [docs/receipt-archives.md](docs/receipt-archives.md).
