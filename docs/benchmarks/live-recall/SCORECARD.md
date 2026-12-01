@@ -221,7 +221,8 @@ Top level:
   each with `n_tasks`, `by_type` and `comparisons`, the four primaries computed on that group alone, in the same shape
   with `primary` and `p_holm` null and the reading taken from the interval. Descriptive only.
 - `judge_agreement`: `second_judge_correct` (`n`, `agree`, `kappa` between the counted judge and claude-opus-5-5 on
-  particle-1's paraphrase rows of B, C and D) and `audit` (Wintermute's `n` and `agree`, or null).
+  particle-1's paraphrase rows of B, C, D and `grep`, whichever the run evaluated) and `audit` (the owner audit's `n` and
+  `agree`, or null).
 - `judges`: each judge model's `rows`, how many of them were `truncated` at the output-token cap (each a judge error),
   and the `versions` its provider reported serving.
 - `judge_check`: the judge check the counted run started from (`judge_check_sha256`, `passed`, GBEV-3's `waiver` note

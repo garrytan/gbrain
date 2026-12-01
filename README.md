@@ -88,14 +88,14 @@ longer separate systems.
 <tbody>
 <tr><th valign="top" align="left" colspan="3">Agents answering with and without gbrain</th></tr>
 <tr>
-<td valign="top">Right answers to questions about one person's own notes, asked in other words (99 tasks on Garry Tan's own brain), Opus 5.5<br><sub>gbrain <code>98dda48fb9fd</code> (v0.60.613.0) · reported 2026-11-09 · <a href="docs/benchmarks/2026-11-09-live-recall-phase2.md">Live recall</a></sub></td>
-<td valign="top">13.3% with no retrieval</td>
-<td valign="top"><h3>+73.5 points</h3><b>86.7%</b> with gbrain's tools; the gain's 95% interval is 63.9 to 82.5¹</td>
+<td valign="top">Right answers to questions about one person's own notes, asked in other words (99 tasks on Garry Tan's own brain), Opus 5.5<br><sub>gbrain <code>98dda48fb9fd</code> (v0.60.613.0) · reported 2026-11-09 · <a href="docs/benchmarks/2026-11-09-live-recall-phase2.md">Live recall</a> · <a href="docs/benchmarks/2026-12-01-live-recall-grep-baseline.md">grep+read baseline</a> (2026-12-01, <code>13e70cb42</code>)</sub></td>
+<td valign="top">13.3% with no retrieval; 73.5% with <code>grep</code>+<code>read</code> on a later snapshot (60.2% grounded, $0.1948/correct, n=98, cross-date)¹</td>
+<td valign="top"><h3>+73.5 points vs no retrieval</h3><b>86.7%</b> with gbrain's tools (68.4% grounded, $0.1284/correct); paired gain over no retrieval is 63.9 to 82.5¹</td>
 </tr>
 <tr>
-<td valign="top">The same questions, particle-1<br><sub>gbrain <code>98dda48fb9fd</code> (v0.60.613.0) · reported 2026-11-09 · <a href="docs/benchmarks/2026-11-09-live-recall-phase2.md">Live recall</a></sub></td>
-<td valign="top">9.3% with no retrieval</td>
-<td valign="top"><h3>+58.8 points</h3><b>68.0%</b> with gbrain's tools; the gain's 95% interval is 48.5 to 68.8¹ ²</td>
+<td valign="top">The same questions, particle-1<br><sub>gbrain <code>98dda48fb9fd</code> (v0.60.613.0) · reported 2026-11-09 · <a href="docs/benchmarks/2026-11-09-live-recall-phase2.md">Live recall</a> · <a href="docs/benchmarks/2026-12-01-live-recall-grep-baseline.md">grep+read baseline</a> (2026-12-01, <code>13e70cb42</code>)</sub></td>
+<td valign="top">9.3% with no retrieval; 52.0% with <code>grep</code>+<code>read</code> on a later snapshot (36.7% grounded, $0.0374/correct, n=98, cross-date)¹</td>
+<td valign="top"><h3>+58.8 points vs no retrieval</h3><b>68.0%</b> with gbrain's tools (54.6% grounded, $0.0515/correct); paired gain over no retrieval is 48.5 to 68.8¹ ²</td>
 </tr>
 <tr>
 <td valign="top">Hard questions about a large, messy company, answered correctly by agents (two new worlds of about 55,000 documents; Opus 5.5 and GPT-6.2 Sol)<br><sub>gbrain <code>ae8201041</code> (v0.60.742.0) · reported 2026-11-19 · <a href="docs/benchmarks/2026-11-19-cat40-hard-newest.md">Hard company questions, newest build</a></sub></td>
@@ -250,7 +250,11 @@ canaries.
 1. Paired on the tasks both setups completed (98 for Opus, 97 for particle-1); one run on one brain, with tasks written
    by one agent from pages a remote agent may open. A blind model panel agreed with the GPT-6 Astra judge on 94 of the
    96 answers it decided (kappa 0.958), but that [judge check](docs/benchmarks/2026-11-30-r131-live-recall-panel-check.md) can't settle: it
-   needed 100 decided answers and 4 of its 100 were undecided.
+   needed 100 decided answers and 4 of its 100 were undecided. The separate December 1
+   [grep+read baseline](docs/benchmarks/2026-12-01-live-recall-grep-baseline.md) ran three weeks later on gbrain
+   `v0.60.791.0` (`13e70cb42`, 98 of 99 frozen tasks kept; 1 gold page lost to a remote caller since November 9) using
+   the frozen 40-label two-labeller judge check (54/52 labels, kappa 1.0/0.957; second judge Opus 55/55, kappa 1.0), so
+   comparisons to November 9's Arm B are descriptive cross-date comparisons rather than same-snapshot paired tests.
 2. particle-1 with gbrain's tools answers 68.0% (95% interval 58.5 to 77.5) against Opus's 86.7% (78.8 to 93.8), 18.7
    points lower, at $0.0515 of answer cost per correct answer against Opus's $0.1284.
 3. Paired over 200 tasks and two readers; the interval uses z 1.98, the final bound after the one planned look at half
@@ -376,7 +380,7 @@ them ([CLAUDE.md](CLAUDE.md#choose-the-gbrain-build)).
 
 | Comparison | gbrain build (measured) | gbrain result | Compared systems and baselines | Verdict and caveats | Report |
 |---|---|---|---|---|---|
-| Personal agent monthly cost and write-to-queryable speed (10 synthetic histories; 2,000 saves and 300 questions/mo) | `3a360389f` (v0.60.776.0), 2026-11-26 | **$86.33/mo** with server ($12.70 without server, claude-opus-5-5; $0.55 reader with particle-1); write to queryable **1.2 s** p50 (1.7 s p95, 210 of 210 found) | `baseline-file-agent` $80.67/mo (33 ms p50); `ext-extract-first` $86.67/mo (2.1 min p50); `ext-memory-bank` $94.42/mo (17.8 s p50); `baseline-hybrid` $99.28/mo (476 ms p50); `ext-verbatim-session` $103/mo (462 ms p50, 38 of 210 missed); 4 systems not run | Cheaper than memory-bank, verbatim-session and hybrid search; level with extract-first; costlier than file agent. Shipped defaults embed chats without fact extraction; exact-key cost per correct answer does not rank systems | [Cost and speed](docs/benchmarks/2026-11-24-cost-speed.md) |
+| Personal agent monthly cost, frontier-judged cost per correct answer and write-to-queryable speed (10 synthetic histories; 2,000 saves and 300 questions/mo) | `13e70cb42` (v0.60.791.0, `GBRAIN_F6=1` + Arm P), 2026-12-01; shipped defaults `3a360389f` (v0.60.776.0), 2026-11-26 | `gbrain-defaults-f6`: **94.0%** Opus / **93.0%** particle-1; **$0.31** / **$0.27** heavy cost per correct (**$0.048** / **$0.0032** server-free); **$87.29/mo** with server; write to queryable **1.3 s** p50 (1.8 s p95, 210/210 found). Shipped defaults (`v0.60.776.0`): 73.5% / 70.5%, $0.39 / $0.35 ($86.33/mo, 1.2 s p50) | Frontier-judged heavy cost/correct (Opus / particle-1): `baseline-file-agent` $0.27 / $0.26 (97.5% / 95.5%, 33 ms p50); `ext-extract-first` $0.30 / $0.32 (97.0% / 83.5%, 2.1 min p50); `ext-memory-bank` $0.33 / $0.27 (95.5% / 93.0%, 17.8 s p50); `baseline-hybrid` $0.88 / $0.68; `ext-verbatim-session` $3.28 / $2.38; 4 systems not run | `gbrain-defaults-f6` lifts accuracy +20.5 pts Opus and +22.5 pts particle-1 over `v0.60.776.0` shipped defaults for +$0.12/mo system cost, matching memory-bank and beating extract-first on particle-1 while achieving the lowest server-free particle-1 cost per correct ($0.0032); new row changes build, retrieval block and F6 together with no same-build no-F6 control | [Frontier re-judge + F6](docs/benchmarks/2026-12-01-cost-speed-frontier-rejudge.md) · [Nov 26/27 baseline](docs/benchmarks/2026-11-24-cost-speed.md) |
 | Changing facts, sealed (BG1-C: 40 unseen ~200k-token histories, 2,560 questions, 8,000-token budget) | `fbf608cf` (v0.60.753.0), 2026-11-21 to 2026-11-23 | 92.9% claude-opus-5-5 ($0.0538/correct), 90.2% particle-1 ($0.0076), 93.4% gpt-6.2-sol ($0.0207) | vs `ext-memory-bank` (3-reader paired mean): **+1.2 pts** (+0.2 to +2.2) current, **-4.5 pts** (-6.5 to -2.6) past; vs `ext-extract-first`: +0.6 pts (-0.8 to +2.0) current, **-3.0 pts** (-5.2 to -0.8) past | Ahead of memory-bank and level (within 3 pts) with extract-first on what is true now (180-answer human check cannot rule out judge error shifting extract-first current facts on withdrawn facts); **behind both on questions about the past**. Model-labelled cross-family judges plus human check | [BG1-C results](docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md) · [Human check](docs/benchmarks/2026-11-29-human-labelled-judge-check.md) |
 | BEAM-10M, sealed (10 ~10M-token histories, 199 questions, descriptive) | `7f162344` (v0.60.748.0), 2026-11-20 (other systems Oct 2026; `ext-temporal-graph` F6 rerun Nov 3, 2026) | 8k budget (arm P): **55.8%** 3-reader mean (59.1% Opus 5.5, 54.8% GPT-6.2 Sol, 53.6% particle-1, frontier judges); single-shot `query {}` (`whole`): **55.2%** Opus 5.5 (50.6% 3-reader mean) | `baseline-file-agent` (40-turn grep+read, Oct 2026): **67.4%** Opus 5.5 under same frontier judge; archived Oct 2026 8k rows (different readers and `gpt-4.1-mini` judge): `ext-extract-first` 58.9%, `ext-memory-bank` 55.4%, `baseline-hybrid` 51.6%, `ext-verbatim-session` 50.8%, `ext-temporal-graph` 45.1% (Oct 2026, 8 of 10 convs; 48.7% on 10 in Nov 3 F6 rerun), `baseline-none` 25.8% | 8k row level with v0.60.493.0 on Opus 5.5 (-0.1 pts, -3.2 to +3.1); single-shot `query {}` **behind** 40-turn file agent by **12.2 pts** (-18.4 to -6.4). 10 conversations cannot rank servers; 3 of 10 gbrain ingests degraded; readers and judges differ from Oct 2026 external rows | [BEAM-10M newest](docs/benchmarks/2026-11-19-beam10m-newest/results/README.md) · [Archived Oct 2026 scoreboard](docs/benchmarks/2026-10-06-scoreboard/scoreboard.md) |
 | New sealed BEAM-1M (Narrowed RS1: 20 unseen ~1M-token histories, 397 common questions, 8,000-token budget) | `82fdd000` (v0.60.740.0), 2026-11-18 to 2026-11-20 | 78.75% Opus 5.5 ($0.1530/correct), 73.75% particle-1 ($0.0912), 72.87% GPT-6.1 Sol ($0.1121) (frontier judges) | 3-reader paired mean vs `ext-memory-bank` (76.12% Opus, $0.1758): **+1.00 pts** (-1.7 to +3.7); vs `ext-extract-first` (75.67% Opus, $0.2743): **+2.83 pts** (+0.7 to +5.0) | Passes non-inferiority (within 3.5 pts) against both servers; **ahead** of extract-first (+1.07 lower bound), not ahead of memory-bank (-1.21 lower bound); cheapest per correct answer on all three readers | [Narrowed RS1 results](docs/benchmarks/2026-11-08-rs1-narrow-results.md) |
@@ -427,9 +431,12 @@ at the 95th percentile, and all 210 timed saves were found. With claude-opus-5-5
 the memory-bank and verbatim-session servers' and hybrid search's, can't be told apart from the extract-first server's,
 and costs more than the file agent's. Run without a rented server, the totals at claude-opus-5-5 are $12.70 for gbrain,
 $7.08 for the file agent, $12.77 for extract-first, $20.79 for memory-bank, $25.70 for hybrid search and $29.69 for
-verbatim-session. Cost per correct answer uses an exact key match that counts an answer naming an earlier value as not
-correct, and most answers from systems that find the history do, so that column doesn't rank these systems: the
-no-memory floor has the lowest.
+verbatim-session. The November 26 table below kept exact-key cost per correct answer, which did not rank systems; the
+[December 1 frontier re-judge and `GBRAIN_F6=1` report](docs/benchmarks/2026-12-01-cost-speed-frontier-rejudge.md)
+re-judges all 3,200 saved answers with calibrated `gemini-4-neon` and adds a counted `gbrain v0.60.791.0`
+(`13e70cb42`, `GBRAIN_F6=1` + Arm P `search.query_facts_block`) row scoring 94.0% Opus / 93.0% `particle-1` at
+$0.31 / $0.27 heavy cost per correct answer ($0.048 / $0.0032 without a server) and 1.3 s p50 write-to-queryable
+speed.
 
 | System | System cost a month | Answer model a month, claude-opus-5-5 | Answer model a month, particle-1 | Total a month, claude-opus-5-5 | Cost per correct answer, claude-opus-5-5 | Cost per correct answer, particle-1 | Write to queryable, p50 | Write to queryable, p95 | Build | Measured |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -749,6 +756,18 @@ Garry Tan runs Y Combinator.
 [Disclosures](docs/disclosures.md) lists every relationship and where each line goes.
 
 ## Changelog
+
+### 2026-12-01: Link live-recall grep+read baseline and cost-and-speed frontier re-judge
+
+The live-recall rows and footnote 1 now link the December 1
+[grep+read baseline](docs/benchmarks/2026-12-01-live-recall-grep-baseline.md) on gbrain `v0.60.791.0` (`13e70cb42`,
+n=98 paraphrase tasks: 73.5% correct / 60.2% grounded at $0.1948/correct for Opus 5.5 and 52.0% / 36.7% at $0.0374 for
+`particle-1`, descriptive cross-date comparison against November 9 Arm B). The Current cross-system summary and
+Detailed comparisons now link the December 1
+[cost-and-speed frontier re-judge and `GBRAIN_F6=1` report](docs/benchmarks/2026-12-01-cost-speed-frontier-rejudge.md)
+(#710), replacing the superseded exact-key caveat with the calibrated `gemini-4-neon` rankings and the counted
+`gbrain-defaults-f6` row (94.0% Opus / 93.0% `particle-1`, $0.31 / $0.27 heavy cost per correct, $0.048 / $0.0032
+server-free, 1.3 s p50).
 
 ### 2026-12-01: Update dedupe auto --apply write-path rows to v0.60.793.0 (`e463caf11`)
 

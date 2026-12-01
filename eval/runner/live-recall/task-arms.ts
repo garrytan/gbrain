@@ -31,6 +31,8 @@ export { GREP_PROMPT, GREP_TOOLS, GrepArm, type GrepArmOptions };
 export const ARMS = ['A', 'B', 'C', 'D'] as const;
 export const ALL_ARMS = ['A', 'B', 'C', 'D', 'grep'] as const;
 export type TaskArm = (typeof ALL_ARMS)[number];
+/** The descriptive second judge reads particle-1's paraphrase rows of these arms. */
+export const SECOND_JUDGE_ARMS: readonly TaskArm[] = ['B', 'C', 'D', 'grep'];
 export const FORMS = ['paraphrase', 'exact'] as const;
 export type TaskForm = (typeof FORMS)[number];
 export const TOOL_NAMES = ['query', 'search', 'get_page'] as const;

@@ -200,8 +200,9 @@ addition of `gemini-4-neon`.
   day as LongMemEval's and LoCoMo's official judge `gpt-4o-2024-08-06` (Azure OpenAI serves both until 2027-04-14), so
   their instruments in `eval/runner/memory-qa/instruments.ts` are marked `historical`: published scores keep the judge
   that produced them, `judge-repeat` and `judgeAnswer` never fall back to either, and re-scoring a frozen run names its
-  judge with `--judge`. The Q1 cell runners and `run-systems` still pick these judges by name, so after 2027-01-14 they
-  fail at the judge step until they move to a successor. A successor canonical judge needs an agreement check against the old one (100 labelled outputs, kappa at
+  judge with `--judge`. The Q1 cell runners still pick these judges by name (while `run-systems` now defaults to the
+  calibrated cross-family frontier pair via `defaultJudgeFor`), so after 2027-01-14 those Q1 cell runners fail at the
+  judge step until they move to a successor. A successor canonical judge needs an agreement check against the old one (100 labelled outputs, kappa at
   least 0.6) before its numbers count.
 - **Do not run gpt-5.4-mini.** Never base a product change, gate or release decision on a gpt-5.4-mini-only finding.
 - **gpt-4o and gpt-4o-mini are suspended (Garry, 2026-11-21).** A campaign registered on or after 2026-11-21 uses no
@@ -256,6 +257,11 @@ Maintain the dated source list in [comparison-systems.md](docs/comparison-system
 When a claim changes, keep the old result identifiable and explain the new evidence. Keep changelog dates, attribution, audit identifiers and unfinished work intact while making their descriptions easier to read.
 
 ## Changelog
+
+### 2026-12-01: Update run-systems judge default note
+
+"Choose models" notes that `run-systems` now defaults to the calibrated cross-family frontier pair via
+`defaultJudgeFor` (#707), leaving only the Q1 cell runners picking the retiring OpenAI judges by name.
 
 ### 2026-12-01: Add gemini-4-neon to the frontier models under test
 
