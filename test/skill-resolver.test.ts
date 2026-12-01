@@ -1514,7 +1514,9 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     skillDir(root, 'deploy-app', { name: 'deploy-app', description: 'Deploy service to production' });
     skillDir(root, 'owner-ops', { name: 'owner-ops', description: 'Owner-only maintenance', audience: 'owner' });
     await buildSkillIndex({ catalog: 'v1meta', dirs: [root], harness: 'openclaw' }, { home });
-    writePins(readResolverConfig(home), 'v1meta', [{ name: 'deploy-app', line: 'deploy production' }]);
+    const cfg = readResolverConfig(home);
+    if (cfg.state === 'unreadable') throw new Error(cfg.why);
+    writePins(cfg, 'v1meta', [{ name: 'deploy-app', line: 'deploy production' }]);
 
     // Rewrite index.bin to a valid-checksum v1 ranker header (INDEX_FORMAT=1, identical SkillMeta layout).
     const ip = catalogFile(home, 'v1meta', 'index.bin');
