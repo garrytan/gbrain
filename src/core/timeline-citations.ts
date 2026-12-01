@@ -115,6 +115,10 @@ function startsMarkdownBlock(line: string): boolean {
   return /^#{1,6}\s/.test(line) || /^\s*(?:[-*+]|\d+\.)\s+/.test(line);
 }
 
+function isQuoteLine(line: string): boolean {
+  return /^\s*>/.test(line);
+}
+
 function citationParagraphs(
   content: string,
   opts: { skipLine?: (line: string) => boolean } = {},
@@ -149,6 +153,8 @@ function citationParagraphs(
     if (skippedBlock && /^\s/.test(line)) { flush(); continue; }
     skippedBlock = false;
     if (lines.length > 0 && startsMarkdownBlock(line)) flush();
+    // A quoted/callout line is its own paragraph: the summary is that line, not the whole block.
+    if (lines.length > 0 && (isQuoteLine(line) || isQuoteLine(lines[lines.length - 1]!))) flush();
     lines.push(line);
     if (keepCode) codeLines.push(placeInlineCode(rawLines[index] ?? line, line, codes));
   }
