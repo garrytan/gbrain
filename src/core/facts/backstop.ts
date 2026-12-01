@@ -92,6 +92,11 @@ export function asAgentSpoken<F extends { attributed_to?: FactAttribution | null
   return f.attributed_to === 'assistant' ? f : { ...f, attributed_to: 'other' };
 }
 
+/** A page body has no speaker turns, so the model's `user` guess is not the owner's word: the speaker is unclear (null). */
+export function asDocumentText<F extends { attributed_to?: FactAttribution | null }>(f: F): F {
+  return f.attributed_to === 'user' ? { ...f, attributed_to: null } : f;
+}
+
 export interface FactsBackstopCtx {
   engine: BrainEngine;
   config?: GBrainConfig;
@@ -880,7 +885,7 @@ async function runPipelineBodyInner(
   const { resolveDefaultVisibility } = await import('./visibility.ts');
   const visibility = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
   // #5888: one exact-duplicate check for the capture lanes, before either writer.
-  const { facts, dropped } = await dedupCapturedFacts(ctx, await inferMissingSubjects(ctx, ctx.speaker ? outcome.facts.map(f => asAgentSpoken(f)) : outcome.facts, visibility, input.pageSlug, managed), visibility, resolveEntitySlugWithSource);
+  const { facts, dropped } = await dedupCapturedFacts(ctx, await inferMissingSubjects(ctx, ctx.speaker ? outcome.facts.map(f => asAgentSpoken(f)) : input.pageSlug ? outcome.facts.map(f => asDocumentText(f)) : outcome.facts, visibility, input.pageSlug, managed), visibility, resolveEntitySlugWithSource);
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts, visibility, input.pageSlug, { withdrawn: 'skip' }) : null);
 
