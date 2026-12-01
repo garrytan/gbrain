@@ -61,8 +61,9 @@ export function writesWal(sql: string): boolean {
  * under a savepoint, so a long transaction, COMMIT AND CHAIN or ROLLBACK still checkpoints; the probe after the others runs
  * only when no transaction is open after it (not after AND CHAIN or ROLLBACK TO, nor after a NOTIFY inside a BEGIN). It
  * covers a transaction whose last statement was not a write, such as one that only took an ACCESS EXCLUSIVE lock (a WAL
- * record of its own), and an autocommit NOTIFY, whose transaction commits with a WAL record. Known limit: a run of
- * lock-only transactions joined by COMMIT AND CHAIN takes no probe until a statement ends with no transaction open.
+ * record of its own), and an autocommit NOTIFY, whose transaction commits with a WAL record. Known limit: lock-only work
+ * that stays inside one open transaction (LOCK then COMMIT AND CHAIN, or LOCK then ROLLBACK TO SAVEPOINT, repeated) takes
+ * no probe until a statement ends with no transaction open; each cycle writes about one lock and one commit or abort record.
  */
 export function takesStatementGuard(sql: string): boolean {
   return writesWal(sql) || /^(commit|end|rollback|abort|notify)\b/i.test(leadingStatement(sql));
