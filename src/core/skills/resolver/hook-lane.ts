@@ -115,7 +115,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, unlinkSync } from 'node:fs';
 import { mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import { spawn } from '../../spawn.ts';
 import { claudeManagedSettingsPaths, claudeUserSettingsPath, codexHooksPath } from '../../bootstrap/host-specs.ts';
@@ -126,6 +126,7 @@ import { WARM_DEADLINE_MS, warmDeadlineMs } from './limits.ts';
 import { routerTimeoutMs } from './router.ts';
 import { VECTOR_WAIT_MS } from './vectors.ts';
 import { appendDailyLog, appendDailyLogSync, LANE_LOG } from './daily-log.ts';
+import { noteSurfaced } from '../surfaced.ts';
 import { HOOK_FIELD_CAP, readHookFields } from './hook-input.ts';
 import { assertCatalogName, catalogFile, CLAUDE_PLUGINS_CATALOG, logsDir, resolverHome } from './paths.ts';
 import { type CommitHold, commitSessionAsync, historyShrank, LANE_GC_FILES, sessionGcSettled, sessionKey, type TurnDelta } from './session.ts';
@@ -474,6 +475,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     const gc = { files: LANE_GC_FILES, until: performance.now() + turnLeft() - GC_RESERVE_MS };
     await commitSessionAsync(home, posted.pending.key, { ...posted.pending.delta, ...(hookEvent.history !== undefined ? { history: hookEvent.history } : {}) }, ctl.commit, gc);
   }
+  if (out.block && !ctl.expired) await noteSurfaced(home, out.suggestions.flatMap(s => [s.name, ...(s.path ? [basename(dirname(s.path))] : [])]), harness).catch(() => { /* the surfaced record never fails a turn, and runs after the session commit */ });
   return { outcome, catalogs, router: routerLog, vectors };
 }
 

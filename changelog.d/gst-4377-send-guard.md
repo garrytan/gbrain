@@ -10,4 +10,4 @@
 - Doctor warns with `skill_resolver_send_guard_outdated` when a guard is set but the plugin code in the gateway predates it.
 
 ### Changed
-- The OpenClaw skill-resolver plugin code is now version 12. Rerun the `gbrain setup openclaw` command you installed with and restart the gateway to load it.
+- The OpenClaw skill-resolver plugin code is now version 13. Rerun the `gbrain setup openclaw` command you installed with and restart the gateway to load it.

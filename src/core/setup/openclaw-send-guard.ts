@@ -31,7 +31,7 @@ export type SendGuardMode = (typeof SEND_GUARD_MODES)[number];
 export type SendGuardClass = 'send' | 'spend' | 'delete' | 'publish';
 
 /** The first plugin code version that enforces the send guard; an older plugin ignores the setting. */
-export const SEND_GUARD_PLUGIN_VERSION = 12;
+export const SEND_GUARD_PLUGIN_VERSION = 13;
 export const SEND_GUARD_OPTIN_FILE = 'openclaw-send-guard.json';
 /** The value of --send-guard-allow that clears the agent's allow list. */
 export const SEND_GUARD_ALLOW_NONE = 'none';

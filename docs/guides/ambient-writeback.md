@@ -310,7 +310,7 @@ on the worker's process:
 GBRAIN_SESSION_AGENT=fleet-worker claude -p "$(render-brief task-42)"
 ```
 
-`GBRAIN_HOOKS=0` turns off every gbrain hook, context injection included;
+`GBRAIN_HOOKS=0` turns off every gbrain memory hook, context injection included (not the agent policy hook);
 `GBRAIN_SESSION_AGENT=off` turns off only saving.
 
 **Automatic detection.** With the variable unset, the hook treats a session

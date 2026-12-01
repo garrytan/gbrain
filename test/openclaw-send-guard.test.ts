@@ -132,23 +132,23 @@ describe('the pinned action list', () => {
     expect(recordSendGuardOptin(b.home, { main: { send_guard: 'off' } })).toEqual([]);
     expect([...(readSendGuardOptin(b.home) as Set<string>)]).toEqual(['main']);
     writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST } }));
-    const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 });
-    expect(live.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST }, enforced: true, summary: 'locked (ask)', plugin_code_version: 12 })]);
+    const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: 13 });
+    expect(live.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST }, enforced: true, summary: 'locked (ask)', plugin_code_version: 13 })]);
     expect(live.send_guard_list).toMatchObject({ version: 1, digest: SEND_GUARD_LIST_DIGEST });
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 11, running: 11, registered: true, codeVersion: 12 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: null, registered: true, codeVersion: 12 }).agents[0]!.enforced).toBe(false);
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: false, codeVersion: 12 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 13 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: null, registered: true, codeVersion: 13 }).agents[0]!.enforced).toBe(false);
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: false, codeVersion: 13 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
     rmSync(b.statePath);
-    const cold = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 });
+    const cold = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: 13 });
     expect(cold.state).toBe('missing');
     expect(cold.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: null, effective: 'ask', effective_reason: 'send_guard_state_missing', summary: 'locked (ask)' })]);
     writeFileSync(b.optinPath, 'not json');
     expect(recordSendGuardOptin(b.home, { other: { send_guard: 'ask' } })).toEqual([]);
     expect(readFileSync(b.optinPath, 'utf8')).toBe('not json');
     writeFileSync(b.statePath, agentState({}));
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 }).agents[0]).toMatchObject({ effective: 'ask', opted_in: true });
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: 13 }).agents[0]).toMatchObject({ effective: 'ask', opted_in: true });
     rmSync(b.optinPath);
-    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 12 }).agents[0]).toMatchObject({ effective: 'off', summary: 'reminder only' });
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: 13 }).agents[0]).toMatchObject({ effective: 'off', summary: 'reminder only' });
     expect(recordSendGuardOptin(root(), { constructor: { send_guard: 'ask' as const }, toString: { send_guard: 'owner-direct' as const } })).toEqual(['constructor', 'toString']);
   });
 
@@ -230,7 +230,7 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     ]);
     const text = JSON.stringify(got.logs);
     for (const leak of [OWNER, 'alice-example', 'Hello', 'quarterly', secret, '49.99']) expect(text).not.toContain(leak);
-    expect(got.logs[0]).toEqual(expect.objectContaining({ guard: 'send', agent: 'main', owner_sender: true, list: 1, plugin: '12' }));
+    expect(got.logs[0]).toEqual(expect.objectContaining({ guard: 'send', agent: 'main', owner_sender: true, list: 1, plugin: '13' }));
   });
 
   test('owner-direct: only a user turn from a verified owner sender goes straight through, by host-derived fields alone', () => {

@@ -440,7 +440,7 @@ gbrain setup openclaw --status --json                                           
 - `--status` only reads. Each agent's `enforced` is true (`summary: locked (<mode>)`)
   only when OpenClaw's config loads the plugin (`plugin.registered`) and both the
   installed code and a turn logged since the plugin files were written run
-  version 12 or newer; otherwise it reads `reminder only`.
+  version 13 or newer; otherwise it reads `reminder only`.
 - `--send-guard ask`: every call of a listed tool pauses the run and asks
   through OpenClaw's plugin approvals (`requireApproval`): allow once or
   deny, for 2 minutes. A deny, a timeout, a cancelled run, no approval route
@@ -495,7 +495,7 @@ gbrain setup openclaw --status --json                                           
 - The guard runs in the same `before_tool_call` as the
   [agent policy](agent-policy.md): a policy block wins, and when both ask,
   OpenClaw shows one card with the stricter severity, decisions and timeout.
-- It needs plugin code version 12. Doctor warns
+- It needs plugin code version 13. Doctor warns
   ([skill_resolver_send_guard_outdated](#skill_resolver_send_guard_outdated))
   while an agent has a guard set and the installed code, or the code the
   gateway last ran, is older.
@@ -1132,6 +1132,11 @@ machine; see [Skill vectors](#skill-vectors) and
 | `logs/lane-<date>.jsonl`, `logs/resolver-<date>.log` | one line per lane turn, and scrubbed stack traces of unexpected failures; never turn text; one file per day, kept 14 days |
 | `logs/session-gc.stamp` | empty; its mtime is the last session GC |
 
+The hook lane also writes `$GBRAIN_HOME/.gbrain/skill-surfaced.json`, outside
+`skill-index/`: the names of the skills it surfaced and the UTC day, plus the
+days it ran for each harness; never turn text. `gbrain skills candidates`
+reads it ([skill-development.md](skill-development.md#check-a-skill-before-it-goes-live)).
+
 The block never echoes the user's text. Summaries (each skill's description
 cut at 120 characters, the `summary` field) are catalog text, so they are
 JSON-quoted inside a block that labels them data, with `<`, `>` and `&`
@@ -1444,7 +1449,7 @@ pins are not delivered.
 
 An agent has `--send-guard ask` or `owner-direct` set, but the plugin code
 installed in OpenClaw, or the code the gateway ran on its newest logged turn,
-is older than version 12, so no send, spend, delete or publish asks yet.
+is older than version 13, so no send, spend, delete or publish asks yet.
 `--skills-index-only` saves the setting without rewriting the plugin. Rerun
 the `gbrain setup openclaw` command you installed with, keeping its
 `--workspace`, `--name`, `--agent` and `--skill-loading` flags (the warning

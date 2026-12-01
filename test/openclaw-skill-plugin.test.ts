@@ -2281,7 +2281,7 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
     expect((statSync(optin).mode & 0o777).toString(8)).toBe('600');
     const status = async () => { const r = await runCli(['setup', 'openclaw', '--status', '--json'], { env: b.env }); expectExit(r, 0); return JSON.parse(r.stdout); };
     const first = await status();
-    expect(first.plugin).toMatchObject({ installed_code_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running_code_version: null, send_guard_min_code_version: 12 });
+    expect(first.plugin).toMatchObject({ installed_code_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running_code_version: null, send_guard_min_code_version: 13 });
     expect(first.send_guard_list).toMatchObject({ version: 1, digest: SEND_GUARD_LIST_DIGEST });
     expect(first.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], plugin_code_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, enforced: false, summary: 'reminder only' })]);
     const human = await runCli(['setup', 'openclaw', '--status'], { env: b.env });
@@ -2308,7 +2308,7 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
 
     expectExit(await runCli(['setup', 'openclaw', '--skills-index-only', '--agent', 'main', '--send-guard', 'ask', '--send-guard-allow', 'message', '--json'], { env: b.env, timeoutMs: 110_000 }), 0);
     const index = join(pluginDir(b), 'index.js');
-    writeFileSync(index, readFileSync(index, 'utf8').replace(/const PLUGIN_VERSION = "\d+";/, 'const PLUGIN_VERSION = "11";'));
+    writeFileSync(index, readFileSync(index, 'utf8').replace(/const PLUGIN_VERSION = "\d+";/, 'const PLUGIN_VERSION = "12";'));
     const refresh = await runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: b.env, timeoutMs: 110_000 });
     expect(refresh.stdout).toContain('skill_resolver_send_guard_outdated');
     const doctor = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
@@ -2319,7 +2319,7 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
     expect(doctor.fix.argv).toBeUndefined();
     expect(doctor.fix.user_message).toContain('run gbrain setup openclaw --skill-loading resolve --agent main (keep the --workspace and --name flags');
     expect(doctor.fix.user_message).toContain('restart the OpenClaw gateway');
-    expect((await status()).agents[0]).toMatchObject({ plugin_code_version: 11, enforced: false, summary: 'reminder only' });
+    expect((await status()).agents[0]).toMatchObject({ plugin_code_version: 12, enforced: false, summary: 'reminder only' });
 
     const before = readFileSync(statePath(b), 'utf8');
     const off = await setup(b, ['--skill-loading', 'off']);

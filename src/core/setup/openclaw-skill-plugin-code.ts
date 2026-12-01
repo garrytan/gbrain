@@ -12,7 +12,7 @@ import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 12;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 13;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -728,27 +728,40 @@ const POLICY_DEFAULT_MAP = __POLICY_DEFAULT_MAP__;
 const POLICY_TIMEOUT_MS = 4500;
 const policyCalls = new Map();
 
+// A first line #silent-until<tab><epoch second> (nothing enforced) keeps the gate silent until then; past it the copy is
+// stale and the map below it gates, as in the shell prefilter.
 function policyMap() {
   let text = POLICY_DEFAULT_MAP;
-  let enforced = false;
-  try { text = readFileSync(POLICY_MAP_PATH, 'utf8'); enforced = text.trim() !== ''; } catch { if (!existsSync(POLICY_SERVED_PATH)) text = ''; }
-  return { enforced, lines: text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(9))).filter((p) => p[0]) };
+  let read = false;
+  try { text = readFileSync(POLICY_MAP_PATH, 'utf8'); read = true; } catch { if (!existsSync(POLICY_SERVED_PATH)) text = ''; }
+  const rows = text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(9))).filter((p) => p[0]);
+  if (rows[0] && rows[0][0] === '#silent-until' && Date.now() / 1000 < Number(rows[0][1])) return { enforced: false, lines: [] };
+  const lines = rows.filter((p) => p[0][0] !== '#');
+  return { enforced: read && lines.length > 0, lines };
 }
 
 function globMatch(glob, name) {
   return new RegExp('^' + glob.split('*').map((s) => s.replace(/[.]/g, '[.]')).join('.*') + '$').test(name);
 }
 
+// A dispatched call whose id names its server (server:tool) is that server's MCP tool: its first name is
+// mcp__<server>__<tool>, so the map's MCP globs see it, and the bare tool name stays a second candidate (tool_names).
 function toolCallOf(event, ctx) {
   let name = String((event && (event.toolName || event.name)) || '');
   let params = (event && (event.params || event.input || event.args)) || {};
+  let names = [name];
   if (DISPATCHERS.has(name) && params && typeof params === 'object') {
-    const inner = typeof params.id === 'string' ? params.id.split(':').pop() : typeof params.name === 'string' ? params.name : '';
-    if (inner) { name = inner; params = params.args && typeof params.args === 'object' ? params.args : params.arguments && typeof params.arguments === 'object' ? params.arguments : {}; }
+    const parts = typeof params.id === 'string' ? params.id.split(':').filter(Boolean) : [];
+    const inner = parts.length ? parts[parts.length - 1] : typeof params.name === 'string' ? params.name : '';
+    if (inner) {
+      names = parts.length >= 2 ? ['mcp__' + parts[parts.length - 2] + '__' + inner, inner] : [inner];
+      name = names[0];
+      params = params.args && typeof params.args === 'object' ? params.args : params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+    }
   }
   const id = String((event && event.toolCallId) || (ctx && ctx.toolCallId) || '');
   const session = String((ctx && (ctx.sessionId || ctx.sessionKey)) || (event && event.sessionId) || '');
-  return { tool_name: name, tool_input: params, ...(id ? { tool_use_id: id } : {}), ...(session ? { session_id: session } : {}) };
+  return { tool_name: name, ...(names.length > 1 ? { tool_names: names } : {}), tool_input: params, ...(id ? { tool_use_id: id } : {}), ...(session ? { session_id: session } : {}) };
 }
 
 function askGbrain(sub, payload) {
@@ -770,9 +783,11 @@ function askGbrain(sub, payload) {
 async function policyGuard(call) {
   const map = policyMap();
   const raw = JSON.stringify(call);
-  if (!call.tool_name || !map.lines.some((p) => globMatch(p[0], call.tool_name) && (!p[1] || raw.includes(p[1])))) return undefined;
-  if (call.tool_use_id) remember(policyCalls, call.tool_use_id, call, MEMO_MAX);
-  const answer = await askGbrain('pre-tool', { hook_event_name: 'PreToolUse', ...call });
+  const name = (call.tool_names || [call.tool_name]).find((n) => n && map.lines.some((p) => globMatch(p[0], n) && (!p[1] || raw.includes(p[1]))));
+  if (!name) return undefined;
+  const { tool_names: _names, ...asked } = { ...call, tool_name: name };
+  if (asked.tool_use_id) remember(policyCalls, asked.tool_use_id, asked, MEMO_MAX);
+  const answer = await askGbrain('pre-tool', { hook_event_name: 'PreToolUse', ...asked });
   if (answer && answer.decision === 'deny') return { block: true, blockReason: String(answer.reason || answer.code || 'blocked by the agent policy') };
   if (answer && answer.decision === 'ask') return { requireApproval: { title: 'GBrain agent policy', description: String(answer.reason || answer.code || 'the agent policy asks before this action'), severity: 'warning' } };
   if (answer && answer.failed && map.enforced) return { block: true, blockReason: 'policy_hook_timeout: gbrain did not answer for this action, so the agent policy blocks it. Fix: run gbrain doctor, then retry.' };

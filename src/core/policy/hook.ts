@@ -41,8 +41,8 @@ export interface HookAnswer {
   verb?: AgentVerb;
   /** The ledger action the serve reserved, settled or recorded. */
   action_id?: string;
-  /** Answered by serve (authoritative) or from served.json. */
-  via?: 'serve' | 'file' | 'deadline';
+  /** Answered by serve (authoritative) or from served.json; a post serve could not take is spooled for it (post-spool.ts). */
+  via?: 'serve' | 'file' | 'deadline' | 'spool';
 }
 
 const str = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v ? v.slice(0, max) : undefined);

@@ -42,6 +42,7 @@ const LEDGER: Record<string, string> = {
   memory_propose: 'test/qm-memory-propose.test.ts',
   policy_check: 'test/agent-policy.test.ts',
   agent_policy: 'test/agent-policy.test.ts',
+  policy_snapshot: 'test/policy-hooks-b2.test.ts',
   capabilities: 'test/agent-policy.test.ts',
   log_action: 'test/action-ledger.test.ts',
   get_action: 'test/ledger-minutes-readback.test.ts',
