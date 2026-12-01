@@ -97,6 +97,15 @@ function contentToText(content: unknown): string {
   return t;
 }
 
+const SKILL_SCAFFOLDING = /^\[IMPORTANT: The user has invoked the "[^"\n]*" skill\b/;
+const SKILL_USER_INSTRUCTION = /\n\nThe user has provided the following instruction alongside the skill invocation:\s*([\s\S]*)$/;
+
+/** Text the user actually typed in a skill-invocation row ('' when none). */
+function userInstructionFromSkillRow(text: string): string {
+  const m = SKILL_USER_INSTRUCTION.exec(text);
+  return m ? m[1].trim() : '';
+}
+
 interface SessionRow {
   id: string;
   title: string | null;
@@ -262,7 +271,12 @@ export const hermesAdapter: TranscriptAdapter = {
             if (!role) continue;
             const text = contentToText(m.content);
             if (!text) continue;
-            messages.push({ role, timestamp: epochToIso(m.timestamp), text });
+            // Hermes stores a skill invocation as a user row: scaffolding line plus the whole SKILL.md.
+            // Keep only what the user typed alongside it; the skill body is not user speech.
+            let outText = text;
+            if (role === 'user' && SKILL_SCAFFOLDING.test(text)) outText = userInstructionFromSkillRow(text);
+            if (!outText) continue;
+            messages.push({ role, timestamp: epochToIso(m.timestamp), text: outText });
           }
           if (!messages.length) continue;
           sessions++;
