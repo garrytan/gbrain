@@ -219,7 +219,10 @@
           "const": "bm25f-a5"
         },
         "version": {
-          "const": 1
+          "enum": [
+            1,
+            2
+          ]
         },
         "variant": {
           "enum": [
@@ -277,7 +280,10 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "tokenizer": {
-          "const": "gbrain-skill-lex-v1"
+          "enum": [
+            "gbrain-skill-lex-v1",
+            "gbrain-skill-lex-v2"
+          ]
         },
         "k": {
           "type": "integer"
