@@ -151,7 +151,11 @@ export async function backlinkTypeFilter(ctx: OperationContext, p: Record<string
   if (resolved) await assertKnownType(ctx, resolved.scope, type);
   const aliasSources: string[] = [];
   const aliases: string[] = [];
-  for (const id of await ctx.engine.listSourceIds()) {
+  // A remote read's link rows come only from referrers in its read scope (the all-endpoints branch of getBacklinks), so
+  // only those sources' aliases can match: they are read instead of every source of the brain, which a brain server
+  // does not list to a remote caller. A trusted local read may span sources and keeps the whole list.
+  const aliasScope = ctx.remote !== false && policy.sourceIds?.length ? policy.sourceIds : await ctx.engine.listSourceIds();
+  for (const id of aliasScope) {
     const pairs = typeAliasPairs(await loadSourcePack(ctx.engine, id));
     pairs.stored.forEach((stored, i) => {
       if (pairs.canonical[i] !== type) return;
