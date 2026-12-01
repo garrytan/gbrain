@@ -3736,9 +3736,9 @@ Your notes stay plain Markdown—`[[wikilinks]]` and frontmatter become typed gr
 ```markdown
 ---
 type: person
-works_at: "[[customers/acme]]"
+company: "[[companies/acme]]"
 ---
-Alice leads engineering at [[customers/acme]].
+Alice leads engineering at [[companies/acme]].
 ```
 
 Ask a connected agent *(illustrative)*:
@@ -3748,7 +3748,7 @@ Ask a connected agent *(illustrative)*:
 GBrain follows links across Alice, Acme, and past meetings—and flags where the record stops:
 
 ```text
-Alice leads engineering at Acme, a Series B fintech [people/alice, customers/acme].
+Alice leads engineering at Acme, a Series B fintech [people/alice, companies/acme].
 Last met April 22 on the enterprise tier [meetings/2026-04-22-pricing]:
 - Security review from Alice was due May 1 [meetings/2026-04-22-pricing].
 - You sent a 500-seat quote April 25; no recorded reply [notes/2026-04-25-quote].
@@ -3767,12 +3767,14 @@ assuming these items are still open.
 
 *Prefer your coding agent to handle setup? Point it at [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md).*
 
+<a id="install"></a>
+
 ### Self-hosted
 
 **Prerequisites:** macOS or Linux with Bun 1.4.4+ (Windows: [docs/INSTALL.md](docs/INSTALL.md)).
 
 > [!WARNING]
-> **Not on npm.** Install only from GitHub or the release binary below—the npm package named `gbrain` is unrelated.
+> **Not on npm.** Install only from GitHub or the release binary below—the npm package named `gbrain` is unrelated. Installed it by mistake? Run `gbrain doctor` for the fix. If `bun install -g` aborts or `gbrain doctor` reports `schema_version: 0`, run `gbrain apply-migrations --yes --no-autopilot-install` (still behind: `gbrain doctor --json` and [docs/INSTALL.md](docs/INSTALL.md)).
 
 **1. Install and connect your agent** (swap `claude-code` for `codex`, or `hermes` via [docs/mcp/HERMES.md](docs/mcp/HERMES.md)):
 
@@ -3796,7 +3798,7 @@ f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/st
 <details>
 <summary>Cursor, Claude Desktop, OpenClaw, or other stdio MCP clients</summary>
 
-After installing above, initialize a keyless local brain, check the binary path, and add GBrain to your client's MCP config (for example `~/.cursor/mcp.json`, replacing `<path-to-gbrain>` with `which gbrain` output; see [all client guides](docs/mcp/README.md) and [OpenClaw](docs/mcp/OPENCLAW.md)):
+After installing above, initialize a keyless local brain, check the binary path, and add GBrain to your client's MCP config (for example `~/.cursor/mcp.json`, replacing `<path-to-gbrain>` with `which gbrain` output; use the compiled release binary above or a launcher when running in untrusted repos per [SECURITY.md](SECURITY.md); see [all client guides](docs/mcp/README.md) and [OpenClaw](docs/mcp/OPENCLAW.md)):
 
 ```bash
 gbrain init --pglite --no-embedding
@@ -3808,7 +3810,7 @@ which gbrain
   "mcpServers": {
     "gbrain": {
       "command": "<path-to-gbrain>",
-      "args": ["serve"]
+      "args": ["serve", "--surface", "starter", "--advertise", "verbs"]
     }
   }
 }
@@ -3839,14 +3841,14 @@ For vector embeddings, ongoing Git sync, or moving to Postgres + pgvector, see [
 ### Hosted (gbrain.io)
 
 1. Create a workspace at [gbrain.io](https://gbrain.io).
-2. Connect your client over HTTPS MCP and approve the browser OAuth prompt ([one-click Claude/Cursor links](docs/mcp/README.md#one-click-client-links); [ChatGPT, OpenClaw, and Hermes](docs/guides/hosted-harness-access.md)):
+2. Connect your client over HTTPS MCP (without overwriting an existing `gbrain` entry) and approve the browser OAuth prompt ([one-click Claude/Cursor links](docs/mcp/README.md#one-click-client-links); [ChatGPT, OpenClaw, and Hermes](docs/guides/hosted-harness-access.md)):
 
 ```bash
 # Claude Code
-claude mcp add --transport http --scope user gbrain https://gbrain.io/mcp
+claude mcp get gbrain >/dev/null 2>&1 || claude mcp add --transport http --scope user gbrain https://gbrain.io/mcp
 
 # Codex
-codex mcp add gbrain --url https://gbrain.io/mcp
+codex mcp get gbrain >/dev/null 2>&1 || codex mcp add gbrain --url https://gbrain.io/mcp
 ```
 
 Cursor (`~/.cursor/mcp.json`) and other HTTP MCP clients:
@@ -3860,6 +3862,8 @@ Cursor (`~/.cursor/mcp.json`) and other HTTP MCP clients:
   }
 }
 ```
+
+Optional: install the CLI (`bun install -g github:garrytan/gbrain#stable`) and run `gbrain setup claude-code --instructions-only` (or `codex --instructions-only`) so your agent checks GBrain automatically each turn without changing your MCP entry.
 
 **Verify in a live agent session (both paths):** Open your connected agent and say *"Remember that the Q3 launch moved to October 12."* Open a **new** session and ask *"When is the Q3 launch?"*—it should return the saved fact with its source.
 
@@ -3878,7 +3882,7 @@ Six comparisons from [gbrain-evals](https://github.com/garrytan/gbrain-evals) (c
 | Benchmark | Baseline | With GBrain | Delta |
 |---|---|---|---|
 | **Personal-notes Q&A** (98 tasks) | 13.3% (no retrieval) | **86.7%** | +73.5 pts (paired) |
-| **LongMemEval** (500 questions, dev set) | 89.0% plain Postgres hybrid; 94.2% full paste | **93.6%** | +4.6 pts vs hybrid; −0.6 pts vs paste (~1/7 per-question model cost: $0.023 vs $0.172) |
+| **LongMemEval** (500 questions, dev set) | 89.0% plain Postgres hybrid; 94.2% full paste | **93.6%** | +4.6 pts vs hybrid; tied with paste (−0.6 pts, p = 0.72) at ~1/7 per-question model cost ($0.023 vs $0.172) |
 | **Role-scoped permissions** (100 runs) | Plain Postgres: 97/100 to context (4 to answers); grep: 100/100 to context | **0/100** to context or answers | 0 restricted-doc leaks |
 | **Planted false claims** (100 scenarios) | 10.2% adopted (plain Postgres) | **2.8% adopted** | −7.3 pts (paired) with trust labels |
 | **Very long chat logs — BEAM-10M** (199 questions) | **67.4%** (agent with grep) | 55.2% | **GBrain behind by 12.2 pts** |
@@ -3902,7 +3906,7 @@ flowchart LR
 
 ## Docs
 
-- **Install & operations:** [Install & upgrades](docs/INSTALL.md) · [Engines & Postgres migration](docs/ENGINES.md) · [Release stability](docs/STABILITY.md) · [Troubleshooting](docs/guides/troubleshooting.md)
+- **Install & operations:** [Install & upgrades](docs/INSTALL.md) · [Engines & Postgres migration](docs/ENGINES.md) · [Release stability](docs/STABILITY.md) · [Authorization upgrade](docs/guides/authorization-upgrade.md) · [Troubleshooting](docs/guides/troubleshooting.md)
 - **Clients, data & teams:** [MCP client guides](docs/mcp/README.md) · [Remote MCP over Tailscale](docs/guides/remote-mcp.md) · [OAuth & admin](docs/mcp/ADMIN.md) · [Data ingestion](docs/guides/data-ingestion.md) · [Company brain tutorial](docs/tutorials/company-brain.md)
 - **Search & architecture:** [Brains & sources](docs/architecture/brains-and-sources.md) · [Schemas](docs/architecture/schema-packs.md) · [Retrieval & benchmarks](docs/architecture/RETRIEVAL.md) · [Capabilities & search modes](docs/guides/capabilities.md) · [Topologies](docs/architecture/topologies.md) · [Agent install](INSTALL_FOR_AGENTS.md) · [LLM index](llms.txt)
 
