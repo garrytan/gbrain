@@ -735,6 +735,31 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     });
   });
 
+  test('the alias and text-mention reads refuse a source list and slug list whose pairs pass 16384, counting the distinct sources of the grant and the distinct slugs, on both routes', async () => {
+    const slugsOf = (n: number) => Array.from({ length: n }, (_, i) => `notes/pair-${i}`);
+    const LIMIT = 16_384;
+    const out: Record<string, unknown> = {};
+    for (const member of ['readPageAliasRows', 'readTextMentionPages']) {
+      out[member] = {
+        'one source, at the limit': await both(member, [['default'], slugsOf(LIMIT)], WIDE, same),
+        'one source, over': await both(member, [['default'], slugsOf(LIMIT + 1)], WIDE, same),
+        'two sources, at the limit': await both(member, [['default', 'team'], slugsOf(LIMIT / 2)], WIDE, same),
+        'two sources, over': await both(member, [['default', 'team'], slugsOf(LIMIT / 2 + 1)], WIDE, same),
+        'repeated slugs count once': await both(member, [['default', 'default'], Array.from({ length: LIMIT * 2 }, () => 'notes/pair-0')], WIDE, same),
+        'a source outside the grant counts for nothing': await both(member, [['default', 'no-such-source', 'another-one'], slugsOf(LIMIT)], BOUND_DEFAULT, same),
+      };
+    }
+    const expected = {
+      'one source, at the limit': twice([]),
+      'one source, over': twice('permission_denied:probe_too_large'),
+      'two sources, at the limit': twice([]),
+      'two sources, over': twice('permission_denied:probe_too_large'),
+      'repeated slugs count once': twice([]),
+      'a source outside the grant counts for nothing': twice([]),
+    };
+    expect(out).toEqual({ readPageAliasRows: expected, readTextMentionPages: expected });
+  });
+
   test('a cancelled slug read stops before it reads a batch of pages for the caller', async () => {
     const ctrl = new AbortController();
     let calls = 0;
