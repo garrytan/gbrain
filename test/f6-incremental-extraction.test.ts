@@ -55,6 +55,7 @@ function installStubChat(
 ) {
   configureGateway({
     chat_model: 'anthropic:claude-haiku-4-5',
+    embedding_dimensions: 1536,
     env: { ANTHROPIC_API_KEY: 'test-key-placeholder' },
   });
   __setChatTransportForTests(async (req) => {
@@ -784,6 +785,7 @@ for (const backend of testBackends()) {
         '**Alice Example:** Secret sidecar token alpha-9999.\n**Bob Example:** Do not disclose alpha-9999.\n',
       );
       await engine.setConfig('sync.repo_path', repoDir);
+      await engine.setConfig('persistence.unbound_write', 'database_only');
 
       const stdioReg = await registerLocalWriter(engine, 'stdio', {
         sourceIds: ['*'],
