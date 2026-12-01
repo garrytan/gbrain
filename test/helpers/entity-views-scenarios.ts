@@ -1,0 +1,163 @@
+/**
+ * Deterministic Timeline and Conflict views (GST-4444), registered once per engine: test/entity-views.test.ts
+ * (PGLite) and test/e2e/entity-views-postgres.test.ts (live Postgres). Zero LLM; no network.
+ *
+ * Protects: find_conflicts lists every value disagreeing notes and facts give one attribute of an entity, newest first,
+ * each with page#paragraph or fact citations, and lists nothing when sources agree; entity_timeline orders the
+ * entity's timeline rows and dated facts by event time with citations; a remote caller never sees a private page's
+ * or a private fact's value in either view; both work on a brain with no git repository (pages written with put_page).
+ */
+import { describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { operationsByName } from '../../src/core/operations.ts';
+import { localCtx, mcp, newSource, page, putPage } from './pinned-questions-fixture.ts';
+
+const ENTITY = 'companies/acme-example';
+
+async function seed(engine: BrainEngine): Promise<string> {
+  const sourceId = await newSource(engine);
+  await putPage(engine, sourceId, ENTITY, page('company', 'Acme example', 'Acme example builds widgets in Lisbon.\n\nAcme example employs 120 people.', 'date: 2024-01-10\n'));
+  await putPage(engine, sourceId, 'notes/acme-example-press', page('note', 'Press note', 'A press note says [Acme example](../companies/acme-example.md) moved all production of its widgets to Porto, and Acme example builds widgets in Porto from this month.', 'date: 2026-03-01\n'));
+  await putPage(engine, sourceId, 'notes/acme-example-tour', page('note', 'Tour', 'A visitor confirmed that Acme example employs 120 people.'));
+  return sourceId;
+}
+
+async function fact(engine: BrainEngine, sourceId: string, text: string, opts: { visibility?: string; validFrom?: string; dimension?: string; value?: string } = {}): Promise<number> {
+  const [row] = await engine.executeRaw<{ id: string }>(
+    `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value)
+     VALUES ($1, $2, $3, 'fact', 'test', $4, 1, $5::timestamptz, $6, $7) RETURNING id`,
+    [sourceId, ENTITY, text, opts.visibility ?? 'world', opts.validFrom ?? null, opts.dimension ?? null, opts.value ?? null]);
+  return Number(row!.id);
+}
+
+const local = async (engine: BrainEngine, sourceId: string, op: string, params: Record<string, unknown>) =>
+  operationsByName[op]!.handler(localCtx(engine, sourceId), params) as Promise<Record<string, any>>;
+
+export function registerEntityViewSuite(label: string, getEngine: () => BrainEngine): void {
+  const run = (name: string, fn: (engine: BrainEngine) => Promise<void>) => test(name, () => fn(getEngine()), 60_000);
+
+  describe(`${label}: find_conflicts`, () => {
+    run('lists both values of a disputed attribute, newest first, with paragraph citations', async (engine) => {
+      const sourceId = await seed(engine);
+      const view = await local(engine, sourceId, 'find_conflicts', { slug: ENTITY });
+      expect(view).toMatchObject({ protocol_version: 1, found: true, entity: { slug: ENTITY, source_id: sourceId, page: true } });
+      expect(view.conflicts.map((c: { attribute: string }) => c.attribute)).toEqual(['builds widgets in']);
+      const [c] = view.conflicts;
+      expect(c).toMatchObject({ kind: 'text', newest_value: 'Porto' });
+      expect(c.values.map((v: { value: string }) => v.value)).toEqual(['Porto', 'Lisbon']);
+      expect(c.values[0]).toMatchObject({ change_cue: true });
+      expect(c.values[0].citations[0]).toMatchObject({ page_slug: 'notes/acme-example-press', fact_id: null });
+      expect(c.values[0].citations[0].anchor).toMatch(/^notes\/acme-example-press#p-[0-9a-f]{12}$/);
+      expect(c.values[1].citations[0]).toMatchObject({ page_slug: ENTITY });
+      expect(c.values[0].newest_event_ts.slice(0, 10)).toBe('2026-03-01');
+      expect(c.values[1].newest_event_ts.slice(0, 10)).toBe('2024-01-10');
+      expect(view.scanned.pages).toBe(3);
+    });
+
+    run('agreeing sources and an unknown entity list nothing', async (engine) => {
+      const sourceId = await seed(engine);
+      const view = await local(engine, sourceId, 'find_conflicts', { slug: ENTITY });
+      expect(view.conflicts.some((c: { attribute: string }) => c.attribute.includes('employs'))).toBe(false);
+      expect(await local(engine, sourceId, 'find_conflicts', { slug: 'companies/nobody-example' })).toMatchObject({ found: false, conflicts: [] });
+    });
+
+    run('a value restated with more words joins the value it restates', async (engine) => {
+      const sourceId = await seed(engine);
+      await putPage(engine, sourceId, 'notes/acme-example-recap', page('note', 'Recap', 'A recap says Acme example builds widgets in Lisbon, Portugal.'));
+      const view = await local(engine, sourceId, 'find_conflicts', { slug: ENTITY });
+      const city = view.conflicts.find((c: { attribute: string }) => c.attribute === 'builds widgets in');
+      expect(city.values).toHaveLength(2);
+      const lisbon = city.values.find((v: { value: string }) => v.value !== 'Porto');
+      expect(lisbon.citations.map((c: { page_slug: string }) => c.page_slug).sort()).toEqual([ENTITY, 'notes/acme-example-recap']);
+    });
+
+    run('a slug-fenced caller sees no entity or citation outside its prefixes', async (engine) => {
+      const sourceId = await seed(engine);
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, source_markdown_slug)
+        VALUES ($1, $2, 'Acme example builds widgets in Faro.', 'fact', 'test', 'world', 1, now(), 'notes/acme-example-board')`, [sourceId, ENTITY]);
+      const fenced = (prefixes: string[]) => ({ ...localCtx(engine, sourceId), auth: { boundSlugPrefixes: prefixes } }) as never;
+      const view = await operationsByName.find_conflicts!.handler(fenced(['companies/']), { slug: ENTITY }) as Record<string, any>;
+      expect(view.found).toBe(true);
+      expect(JSON.stringify(view)).not.toContain('notes/');
+      expect(view.conflicts).toEqual([]);
+      expect(JSON.stringify(view)).not.toContain('Faro');
+      expect(view.scanned.facts).toBe(0);
+      const timeline = await operationsByName.entity_timeline!.handler(fenced(['companies/']), { slug: ENTITY }) as Record<string, any>;
+      expect(JSON.stringify(timeline)).not.toContain('notes/');
+      expect(JSON.stringify(timeline)).not.toContain('Faro');
+      expect(await operationsByName.find_conflicts!.handler(fenced(['notes/']), { slug: ENTITY })).toMatchObject({ found: false });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, source_markdown_slug)
+        VALUES ($1, 'people/zed-example', 'Zed example lives in Faro.', 'fact', 'test', 'world', 1, now(), 'notes/acme-example-board')`, [sourceId]);
+      expect(await operationsByName.find_conflicts!.handler(fenced(['people/']), { slug: 'people/zed-example' })).toMatchObject({ found: false });
+      expect(await operationsByName.find_conflicts!.handler(localCtx(engine, sourceId), { slug: 'people/zed-example' })).toMatchObject({ found: true });
+    });
+
+    run('facts join the view: a text fact and a typed slot each disagree with the notes', async (engine) => {
+      const sourceId = await seed(engine);
+      const id = await fact(engine, sourceId, 'Acme example builds widgets in Faro.');
+      await fact(engine, sourceId, 'Acme example is based in Lisbon.', { dimension: 'location', value: 'Lisbon' });
+      await fact(engine, sourceId, 'Acme example moved its head office to Porto.', { dimension: 'location', value: 'Porto' });
+      const view = await local(engine, sourceId, 'find_conflicts', { slug: ENTITY });
+      const city = view.conflicts.find((c: { attribute: string }) => c.attribute === 'builds widgets in');
+      expect(city.values.map((v: { value: string }) => v.value).sort()).toEqual(['Faro', 'Lisbon', 'Porto']);
+      expect(city.values.find((v: { value: string }) => v.value === 'Faro').citations[0]).toMatchObject({ fact_id: id, anchor: null });
+      const slot = view.conflicts.find((c: { attribute: string }) => c.attribute === 'dimension:location');
+      expect(slot).toMatchObject({ kind: 'dimension' });
+      expect(slot.values.map((v: { value: string }) => v.value).sort()).toEqual(['Lisbon', 'Porto']);
+    });
+
+    run('a remote caller never sees a private page or a private fact in the view', async (engine) => {
+      const sourceId = await seed(engine);
+      await putPage(engine, sourceId, 'notes/acme-example-board', page('note', 'Board memo', 'Acme example builds widgets in Braga.', 'visibility: private\n'));
+      await fact(engine, sourceId, 'Acme example builds widgets in Evora.', { visibility: 'private' });
+      const owner = await local(engine, sourceId, 'find_conflicts', { slug: ENTITY });
+      const ownerValues = owner.conflicts[0].values.map((v: { value: string }) => v.value);
+      expect(ownerValues).toContain('Braga');
+      expect(ownerValues).toContain('Evora');
+      const remote = await mcp(engine, 'find_conflicts', { slug: ENTITY }, { scopes: ['read'], sourceId });
+      expect(remote.result.isError).toBeFalsy();
+      expect(remote.text).not.toContain('Braga');
+      expect(remote.text).not.toContain('Evora');
+      expect(remote.text).not.toContain('acme-example-board');
+      expect(remote.text).toContain('Porto');
+    });
+  });
+
+  describe(`${label}: entity_timeline`, () => {
+    run('orders timeline rows and dated facts by event time with citations', async (engine) => {
+      const sourceId = await seed(engine);
+      const [p] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, ENTITY]);
+      await engine.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2025-06-01', 'test', 'Acme example opened the Lisbon plant', '')`, [p!.id]);
+      const late = await fact(engine, sourceId, 'Acme example builds widgets in Porto.', { validFrom: '2026-03-01T00:00:00Z' });
+      const early = await fact(engine, sourceId, 'Acme example was founded.', { validFrom: '2020-01-15T00:00:00Z' });
+      await engine.executeRaw('UPDATE facts SET superseded_by = $2 WHERE id = $1', [early, late]);
+      const view = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY });
+      expect(view).toMatchObject({ found: true, truncated: false });
+      expect(view.events.map((e: { kind: string; status: string }) => `${e.kind}:${e.status}`)).toEqual(['fact:superseded', 'timeline:active', 'fact:active']);
+      expect(view.events[0].citation).toMatchObject({ fact_id: early });
+      expect(view.events[1].citation).toMatchObject({ page_slug: ENTITY });
+      expect(view.events[1].citation.timeline_id).toBeGreaterThan(0);
+      const windowed = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY, after: '2025-01-01', before: '2025-12-31' });
+      expect(windowed.events.map((e: { kind: string }) => e.kind)).toEqual(['timeline']);
+      const limited = await local(engine, sourceId, 'entity_timeline', { slug: ENTITY, limit: 1 });
+      expect(limited).toMatchObject({ truncated: true });
+      expect(limited.events[0].citation).toMatchObject({ fact_id: late });
+    });
+
+    run('a remote caller does not see a private fact on the timeline', async (engine) => {
+      const sourceId = await seed(engine);
+      await fact(engine, sourceId, 'Acme example signed a secret lease.', { visibility: 'private', validFrom: '2026-01-01T00:00:00Z' });
+      await fact(engine, sourceId, 'Acme example hired a chef.', { validFrom: '2026-01-02T00:00:00Z' });
+      const remote = await mcp(engine, 'entity_timeline', { slug: ENTITY }, { scopes: ['read'], sourceId });
+      expect(remote.text).not.toContain('secret lease');
+      expect(remote.text).toContain('hired a chef');
+    });
+
+    run('rejects a malformed date or limit as the caller\'s input', async (engine) => {
+      const sourceId = await seed(engine);
+      await expect(local(engine, sourceId, 'entity_timeline', { slug: ENTITY, after: '2026-02-30' })).rejects.toThrow(/YYYY-MM-DD/);
+      await expect(local(engine, sourceId, 'find_conflicts', { slug: ENTITY, limit: 0 })).rejects.toThrow(/whole number/);
+      await expect(local(engine, sourceId, 'find_conflicts', {})).rejects.toThrow(/slug is required/);
+    });
+  });
+}
