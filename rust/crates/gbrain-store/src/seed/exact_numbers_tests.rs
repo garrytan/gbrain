@@ -357,3 +357,99 @@ fn the_rename_identity_reads_agree_on_a_seeded_integer_id() {
     assert_eq!(holders.len(), 1);
     assert_eq!(holders[0].fm_id.as_deref(), Some("98765432109876543210"));
 }
+
+#[test]
+fn a_lower_tier_write_that_changes_only_kept_digits_lowers_the_trust_tier() {
+    use crate::pages::{PageInput, PutPageOptions, read_page};
+    use crate::write_trust::WRITE_TRUST_TIER;
+    let s = store();
+    let page = row(&[
+        ("id", "8"),
+        ("source_id", "default"),
+        ("slug", "notes/big-id"),
+        ("type", "note"),
+        ("title", "Big id"),
+        ("compiled_truth", "x"),
+        ("timeline", ""),
+        ("frontmatter", r#"{"id": 98765432109876543210}"#),
+        ("trust_tier", "operator_curated"),
+        ("created_at", "2026-01-02 03:04:05+00"),
+        ("updated_at", "2026-02-03 04:05:06+00"),
+        ("knowledge_revision", REV),
+        ("text_projection_revision", REV),
+    ]);
+    assert_eq!(
+        s.import_relation(SEED, "pages", vec![page])
+            .unwrap()
+            .imported,
+        1
+    );
+    s.apply_write_trust(&[WRITE_TRUST_TIER.into()], &["agent_written".into()])
+        .unwrap();
+    // The writer's number is the f64 nearest the kept integer: jsonb `=` tells them apart.
+    let mut fm = serde_json::Map::new();
+    fm.insert("id".into(), serde_json::json!(98765432109876543210_f64));
+    let input = PageInput {
+        page_type: "note".into(),
+        title: "Big id".into(),
+        compiled_truth: "x".into(),
+        timeline: Some(String::new()),
+        frontmatter: Some(fm),
+        ..PageInput::default()
+    };
+    let options = PutPageOptions {
+        index: Some(false),
+        ..PutPageOptions::default()
+    };
+    s.put_page("notes/big-id", &input, &options).unwrap();
+    let stored = read_page(&*s.read().unwrap(), "default", "notes/big-id")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.frontmatter.pg_text(),
+        r#"{"id": 98765432109876540000}"#
+    );
+    assert_eq!(stored.trust_tier.as_deref(), Some("agent_written"));
+}
+
+#[test]
+fn an_atom_whose_seeded_origin_slug_is_a_kept_integer_is_hidden_when_the_origin_is_private() {
+    let s = store();
+    let page = |id: &str, slug: &str, page_type: &str, frontmatter: &str| {
+        row(&[
+            ("id", id),
+            ("source_id", "default"),
+            ("slug", slug),
+            ("type", page_type),
+            ("title", slug),
+            ("compiled_truth", "x"),
+            ("timeline", ""),
+            ("frontmatter", frontmatter),
+            ("created_at", "2026-01-02 03:04:05+00"),
+            ("updated_at", "2026-02-03 04:05:06+00"),
+            ("knowledge_revision", REV),
+            ("text_projection_revision", REV),
+        ])
+    };
+    let rows = vec![
+        page(
+            "21",
+            "98765432109876543210",
+            "note",
+            r#"{"visibility": "private"}"#,
+        ),
+        page(
+            "22",
+            "atoms/derived",
+            "atom",
+            r#"{"source_slug": 98765432109876543210, "visibility": "world"}"#,
+        ),
+    ];
+    assert_eq!(s.import_relation(SEED, "pages", rows).unwrap().imported, 2);
+    let read = s.read().unwrap();
+    let atom = crate::pages::read_page(&*read, "default", "atoms/derived")
+        .unwrap()
+        .unwrap();
+    // `frontmatter ->> 'source_slug'` names the private page, so the atom is not served.
+    assert!(!crate::facts::privacy::privacy_allows(&*read, &atom, true).unwrap());
+}

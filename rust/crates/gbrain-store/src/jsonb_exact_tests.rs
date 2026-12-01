@@ -250,3 +250,18 @@ fn equality_counts_kept_digits_but_not_scale() {
     assert_eq!(exact_map(r#"{"p": 1.50}"#), plain.clone().into_inner());
     assert_ne!(a, a.clone().into_inner());
 }
+
+#[test]
+fn a_kept_scale_equals_the_integer_it_reads_as() {
+    // jsonb `=`: `1.00 = 1`, though serde holds one as a float and the other as an integer.
+    let scaled = exact_map(r#"{"n": 1.00, "big": 98765432109876543210}"#);
+    let whole = exact_map(r#"{"n": 1, "big": 98765432109876543210}"#);
+    assert_eq!(scaled, whole);
+    let plain = exact_map(r#"{"n": 1}"#);
+    assert_eq!(exact_map(r#"{"n": 1.00}"#), plain);
+    assert_eq!(exact_map(r#"{"n": 1.00}"#), plain.into_inner());
+    assert_ne!(
+        scaled,
+        exact_map(r#"{"n": 1, "big": 98765432109876543211}"#)
+    );
+}

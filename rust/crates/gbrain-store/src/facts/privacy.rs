@@ -696,7 +696,7 @@ fn origin_restricted(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
     let fm = &page.frontmatter;
     let source = page.source_id.as_str();
     let restricted = if page.page_type == "atom" {
-        origin_where(read, source, text(fm, "source_slug").as_deref(), |p| {
+        origin_where(read, source, fm.field_text("source_slug").as_deref(), |p| {
             origin_closed(read, p)
         })?
     } else if page.page_type == "question"
@@ -704,7 +704,7 @@ fn origin_restricted(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
     {
         let mut any = false;
         for input in concept_inputs(read, page)? {
-            let origin = text(&input.frontmatter, "source_slug");
+            let origin = input.frontmatter.field_text("source_slug");
             if origin_closed(read, &input)?
                 || origin_where(read, &input.source_id, origin.as_deref(), |p| {
                     origin_closed(read, p)
@@ -840,7 +840,8 @@ fn derived_origin_private(
 /// `slug_rename_history` moved it to (`atomMovedOriginPrivateSql`, #8920).
 fn atom_origin_private(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
     let source = page.source_id.as_str();
-    let Some(slug) = text(&page.frontmatter, "source_slug") else {
+    // The kept digits, as `frontmatter ->> 'source_slug'` reads them (the doctor's lookup).
+    let Some(slug) = page.frontmatter.field_text("source_slug") else {
         return Ok(false);
     };
     let mut slugs = vec![slug.clone()];

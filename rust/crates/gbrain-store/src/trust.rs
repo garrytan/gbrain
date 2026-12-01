@@ -71,7 +71,7 @@ pub(crate) use write_gate::activation_suppressed;
 
 pub(crate) use stamp::{
     OriginStamp, StampRow, TrustTable, TrustTier, WriteTrust, page_frontmatter_content,
-    snapshot_version, stamp,
+    page_frontmatter_content_exact, snapshot_version, stamp,
 };
 
 /// Removes the family's rows of a deleted source (`cascade::remove_source_rows`).

@@ -282,6 +282,12 @@ impl Exact<Map<String, Value>> {
         self.value.insert(key, value);
     }
 
+    /// `column - key`: the column without `key`; every other key keeps Postgres's digits.
+    pub(crate) fn remove(&mut self, key: &str) -> Option<Value> {
+        self.forget_key(key);
+        self.value.shift_remove(key)
+    }
+
     /// `column ->> key`: the string itself, jsonb's text of any other value, None for a missing
     /// key or JSON null. The digits are the kept text's when there is one.
     pub(crate) fn field_text(&self, key: &str) -> Option<String> {
@@ -356,25 +362,36 @@ impl<T: JsonbColumn + PartialEq> PartialEq for Exact<T> {
     /// every kept digit does (`98765432109876543210 != 98765432109876543211`, though both read
     /// as one f64).
     fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
-            && (self.text.is_none() && other.text.is_none()
-                || same_jsonb(self.kept(), other.kept(), &self.value))
+        if self.text.is_none() && other.text.is_none() {
+            return self.value == other.value;
+        }
+        same_jsonb(self.kept(), &self.value, other.kept(), &other.value)
+            .unwrap_or_else(|| self.value == other.value)
     }
 }
 
 impl<T: JsonbColumn + PartialEq> PartialEq<T> for Exact<T> {
     fn eq(&self, other: &T) -> bool {
-        self.value == *other && (self.text.is_none() || same_jsonb(self.kept(), None, other))
+        if self.text.is_none() {
+            return self.value == *other;
+        }
+        same_jsonb(self.kept(), &self.value, None, other).unwrap_or_else(|| self.value == *other)
     }
 }
 
-/// Whether two kept texts are jsonb-equal; a side with no kept text is `value` as it prints.
-fn same_jsonb<T: JsonbColumn>(a: Option<Jsonb>, b: Option<Jsonb>, value: &T) -> bool {
-    let text = |kept: Option<Jsonb>| {
+/// Whether two sides are jsonb-equal, by their least-scale texts (`1.00 = 1`); a side with no
+/// kept text is its value as it prints. `None` when a side does not reparse as jsonb.
+fn same_jsonb<T: JsonbColumn>(
+    a: Option<Jsonb>,
+    a_value: &T,
+    b: Option<Jsonb>,
+    b_value: &T,
+) -> Option<bool> {
+    let text = |kept: Option<Jsonb>, value: &T| {
         kept.or_else(|| pg_jsonb::parse(&value.render()))
             .map(least_scale)
     };
-    text(a) == text(b)
+    Some(text(a, a_value)? == text(b, b_value)?)
 }
 
 impl<T: JsonbColumn> Serialize for Exact<T> {

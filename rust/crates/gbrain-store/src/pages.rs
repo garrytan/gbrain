@@ -754,7 +754,7 @@ fn stamp_page_trust(
     set: Option<(crate::trust::TrustTier, Option<Value>)>,
 ) -> Result<PageRecord> {
     use crate::trust::{
-        OriginStamp, StampRow, TrustTable, TrustTier, page_frontmatter_content, stamp,
+        OriginStamp, StampRow, TrustTable, TrustTier, page_frontmatter_content_exact, stamp,
     };
     let context = crate::write_trust::stamp_context::current()?;
     // `gbrain_stamp_revision_attribution` casts the request on every row written to `pages`.
@@ -776,8 +776,8 @@ fn stamp_page_trust(
                 || old.compiled_truth != record.compiled_truth
                 || old.timeline != record.timeline
                 || old.deleted_at_us != record.deleted_at_us
-                || page_frontmatter_content(&old.frontmatter)
-                    != page_frontmatter_content(&record.frontmatter);
+                || page_frontmatter_content_exact(&old.frontmatter)
+                    != page_frontmatter_content_exact(&record.frontmatter);
             match set {
                 None => (
                     StampRow::Update {
