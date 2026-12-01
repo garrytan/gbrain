@@ -1,0 +1,174 @@
+/**
+ * The belief events a remote caller may read, by an allowlist: for each kind of event (its subject kind and its event type) the table
+ * below lists every field its value and its cause may carry, and what each field is. A remote read keeps an event only when its kind
+ * is in the table and every value and cause field it carries is listed for that kind; any other event is hidden (fail closed). The
+ * Rust store does not read it yet. A writer that emits a new kind or a new field adds it here first (docs/designs/rust-engine/multi-user-server.md,
+ * "The pages a belief event names"); test/belief-event-writers-guard.test.ts drives every writer and fails on one the table does not list.
+ *
+ * Syntax. A line is a comment (`#`), a set (`@NAME field...`, which later lines name as `@NAME`), or an event row
+ * `subject_kind event_type[,event_type...] | value fields | cause fields`. A list of `-` is no field: the value is null. A field is
+ * `name` or `name:class`; `a.b` is the field `b` of the object `a`, and `a[].b` the field `b` of each object of the list `a`. An event
+ * type that ends in `#summary` is the variant of the event whose value carries `summary: true`. The classes:
+ *
+ * - (none) plain content of the subject itself, read as it is;
+ * - `lifetime`: a page lifetime (a uuid), a page the event names;
+ * - `ref`: a page reference (`L:<uuid>` or `S:<incarnation>:<slug>`), a page the event names;
+ * - `key`: a subject key, the pages its grammar names (belief-history-refs.ts);
+ * - `slug`: a slug in the event's own source, a page the event names; `eslug`: the same, read also as a bare entity name;
+ * - `slugs`: a list of such slugs;
+ * - `pair`: `[source id, slug]`, a page the event names;
+ * - `agg`: an aggregate over other subjects of the page (totals, counts of rows), which commits to rows the caller may not read: a
+ *   remote read hides the field and sends hashes over the value without it (belief/history.ts).
+ */
+
+export type FieldClass = 'own' | 'lifetime' | 'ref' | 'key' | 'slug' | 'eslug' | 'slugs' | 'pair' | 'agg';
+const CLASSES: ReadonlySet<string> = new Set(['own', 'lifetime', 'ref', 'key', 'slug', 'eslug', 'slugs', 'pair', 'agg']);
+
+/** One field of a value or a cause: a leaf of a class, or an object (a list of objects when `list`) with fields of its own. */
+export interface FieldSpec { cls: FieldClass | null; list: boolean; fields: Map<string, FieldSpec> | null }
+
+/** The fields an event of one kind may carry. */
+export interface EventShape { value: Map<string, FieldSpec>; cause: Map<string, FieldSpec> }
+
+export const BELIEF_EVENT_TABLE = `
+# What a batch's cause may carry on any event it writes (the cause its caller gave, and the operation and publication).
+@BATCH op request proposal action refused hold guard purge_request derived_walk owner_decision.tier owner_decision.via owner_decision.action owner_decision.by
+# The value of a subject, as its writer builds it.
+@FACT claim_metric claim_period claim_unit claim_value confidence context count entity:ref event_type fact kind notability valid_from valid_until value
+@TAKE active claim holder kind resolved_at resolved_by resolved_outcome resolved_quality resolved_source resolved_unit resolved_value since_date source until_date weight
+@LINK origin_field link_kind resolution_type assertion_tense context
+@TRANS date_precision line_hash
+# The pages a subject's label names, and the keys and lifetimes a move or a replacement names.
+@LFACT row label.subject_slug:slug label.entity_slug:eslug
+@LTAKE row label.slug:slug
+@LLINK label.from:pair label.to:pair label.origin:pair
+@FROM from_key:key from_lifetime:lifetime
+@REPLACES replaces:key
+@REPLACED replaced_by:key
+@INPUTS inputs[].subject_key:key inputs[].event_key
+@REPLAY cause request_id outcome
+@RUN op run row
+@BACKFILL version at_coverage_start
+
+fact fact.asserted | @FACT | @BATCH @LFACT @REPLACES @BACKFILL
+fact fact.revised | @FACT | @BATCH @LFACT @BACKFILL
+fact fact.adopted,fact.transferred | @FACT | @BATCH @LFACT @FROM
+fact fact.retracted,fact.superseded,fact.withdrawn,fact.purged | - | @BATCH @LFACT @REPLACED @REPLAY @BACKFILL
+take take.asserted | @TAKE | @BATCH @LTAKE @REPLACES @BACKFILL
+take take.revised,take.resolved,take.unresolved | @TAKE | @BATCH @LTAKE @BACKFILL
+take take.transferred | @TAKE | @BATCH @LTAKE @FROM
+take take.retracted,take.purged | - | @BATCH @LTAKE @REPLACED @REPLAY @BACKFILL
+link link.asserted,link.revised | @LINK | @BATCH @LLINK
+link link.transferred | @LINK | @BATCH @LLINK @FROM
+link link.retracted | - | @BATCH @LLINK
+link_transition link.transition_added,link.transition_revised | @TRANS | @BATCH label.from:pair label.to:pair
+link_transition link.transition_removed | - | @BATCH label.from:pair label.to:pair
+
+page page.published | revision_before revision_after snapshot counts:agg deleted | @BATCH @BACKFILL
+page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before revision_after hard materialized visible | @BATCH
+page page.renamed | - | @BATCH
+page page.purged | - | @BATCH @REPLAY
+page backfill | backfill_complete versions reasons coverage_start | op purge_epoch
+page baseline | revision_after snapshot counts:agg deleted | op run
+page reconcile | revision_after full_set counts:agg deleted absent | op drift prior_event uncertified_from absent
+
+fact baseline | @FACT | @RUN label.subject_slug:slug label.entity_slug:eslug
+take baseline | @TAKE | @RUN label.slug:slug
+link baseline | @LINK | op run @LLINK
+link_transition baseline | @TRANS | op run label.from:pair label.to:pair
+fact reconcile | @FACT | op drift prior_event uncertified_from absent @LFACT
+take reconcile | @TAKE | op drift prior_event uncertified_from absent @LTAKE
+link reconcile | @LINK | op drift prior_event uncertified_from absent @LLINK
+link_transition reconcile | @TRANS | op drift prior_event uncertified_from absent label.from:pair label.to:pair
+
+# A tier change of one subject, or of a stream's subjects at once (the summary counts every subject of the stream, hidden ones too).
+page trust.retiered | from to | @BATCH @INPUTS
+fact trust.retiered | from to | @BATCH @INPUTS @LFACT
+take trust.retiered | from to | @BATCH @INPUTS @LTAKE
+page,fact,take trust.contested | - | @BATCH
+fact,take trust.held | value_hash | @BATCH
+page,fact,take,link,link_transition derived.hidden | - | @BATCH row
+page,fact,take,link,link_transition redaction.released | releases[].field releases[].purge_request releases[].released_hash | op released_by
+
+coverage coverage.started,coverage.stopped | - | op run
+coverage coverage.complete | - | op run certified pages unkeyable_slugs:slugs unbaselined_slugs:slugs
+coverage coverage.restored | - | op restore_id archived_at purge_replay replays
+`;
+
+const SUBJECT_KINDS = ['page', 'fact', 'take', 'link', 'link_transition', 'coverage'] as const;
+
+/** Adds one field path (`a`, `a.b`, `a[].b`) to a field map. */
+function addField(map: Map<string, FieldSpec>, token: string): void {
+  const [path, cls = 'own'] = token.split(':') as [string, string?];
+  if (!CLASSES.has(cls)) throw new Error(`belief event table: unknown class ${cls} in ${token}`);
+  const parts = path.split('.');
+  let at = map;
+  parts.forEach((part, i) => {
+    const list = part.endsWith('[]');
+    const name = list ? part.slice(0, -2) : part;
+    const last = i === parts.length - 1;
+    const have = at.get(name);
+    if (last) {
+      if (have) throw new Error(`belief event table: ${path} listed twice`);
+      at.set(name, { cls: cls as FieldClass, list: false, fields: null });
+      return;
+    }
+    if (have && (have.fields === null || have.list !== list)) throw new Error(`belief event table: ${path} is both a field and an object`);
+    const next = have ?? { cls: null, list, fields: new Map<string, FieldSpec>() };
+    at.set(name, next);
+    at = next.fields!;
+  });
+}
+
+function fieldsOf(list: string, sets: ReadonlyMap<string, string[]>): Map<string, FieldSpec> {
+  const out = new Map<string, FieldSpec>();
+  for (const token of list.trim().split(/\s+/)) {
+    if (token === '-') continue;
+    if (!token.startsWith('@')) { addField(out, token); continue; }
+    const set = sets.get(token);
+    if (!set) throw new Error(`belief event table: unknown set ${token}`);
+    for (const t of set) addField(out, t);
+  }
+  return out;
+}
+
+/** The table text as one shape for each `subject_kind event_type` (with `#summary` on the type of a summary variant). */
+export function parseBeliefEventTable(text: string): Map<string, EventShape> {
+  const sets = new Map<string, string[]>();
+  const shapes = new Map<string, EventShape>();
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#')) continue;
+    if (line.startsWith('@')) {
+      const [name, ...tokens] = line.split(/\s+/) as [string, ...string[]];
+      sets.set(name, tokens.flatMap(t => t.startsWith('@') ? sets.get(t) ?? [t] : [t]));
+      continue;
+    }
+    const [head, value, cause, ...extra] = line.split('|').map(s => s.trim()) as [string, string?, string?, ...string[]];
+    const [kinds, types, ...more] = head.split(/\s+/) as [string, string?, ...string[]];
+    if (!types || value === undefined || cause === undefined || extra.length || more.length) throw new Error(`belief event table: malformed row ${line}`);
+    for (const kind of kinds.split(',')) {
+      if (!(SUBJECT_KINDS as readonly string[]).includes(kind)) throw new Error(`belief event table: unknown subject kind ${kind}`);
+      for (const type of types.split(',')) {
+        if (shapes.has(`${kind} ${type}`)) throw new Error(`belief event table: ${kind} ${type} listed twice`);
+        shapes.set(`${kind} ${type}`, { value: fieldsOf(value, sets), cause: fieldsOf(cause, sets) });
+      }
+    }
+  }
+  return shapes;
+}
+
+let parsedTable: Map<string, EventShape> | null = null;
+
+/** The fields an event of this kind may carry, or null when the kind is not in the table. A bulk summary is the `#summary` variant. */
+export function beliefEventShape(subjectKind: unknown, eventType: unknown, value: unknown): EventShape | null {
+  if (typeof subjectKind !== 'string' || typeof eventType !== 'string') return null;
+  parsedTable ??= parseBeliefEventTable(BELIEF_EVENT_TABLE);
+  const summary = typeof value === 'object' && value !== null && !Array.isArray(value) && (value as Record<string, unknown>).summary === true;
+  return parsedTable.get(`${subjectKind} ${eventType}${summary ? '#summary' : ''}`) ?? null;
+}
+
+/** The top-level fields of a value that the shape marks as aggregates. */
+export function aggregateFields(shape: EventShape): string[] {
+  return [...shape.value].filter(([, field]) => field.cls === 'agg').map(([name]) => name);
+}
