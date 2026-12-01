@@ -2,5 +2,4 @@
 
 ### Fixed
 - When the shadow child could not append a vector recall score (a disk error, or a file standing where the recall folder belongs), the score was dropped and the epoch's recall@10 was read from the scores that remained, with nothing to say one was lost. The child now writes a loss record for that epoch (`recall_append_failed`, followed by the error code when there is one), so `gbrain engine shadow status` reads `evidence missing (<reason>)` and the swap plan reads criteria 2 to 6 as missing until a reseed opens a new evidence epoch.
-
-<!-- behavior-change: shadow_evidence_missing -->
+- A privacy violation from a read that started while the shadow child was a client, and that the child served itself after taking over the store, counted toward no evidence epoch, so the swap plan could still read READY for the build that returned the forbidden row. The pause now counts against the epoch current at the pause, and either pause record (the child's or the serving process's) fails criterion 6. A violation by the old owner can now count against the new build's epoch, which then reads NOT READY and needs a reseed.

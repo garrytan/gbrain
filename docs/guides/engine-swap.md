@@ -211,7 +211,10 @@ privacy question it would have left open, is lost. A day file the child wrote th
 next append, that another file has replaced, or that is shorter than the child left it, writes a loss record too
 (`ledger_file_missing`). A read the child began while it was a client of another process's store is recorded under
 no epoch, even when the child becomes the owner before the answer returns; a privacy pause such a read causes stops
-mirroring at once but counts toward no epoch. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
+mirroring at once and counts against the epoch current at the pause, because after a takeover the child's own build
+served the read. Both pause records count: the child's own and the serving process's, so either one fails criterion 6.
+A violation by the old owner can therefore count against the new build's epoch, which then shows NOT READY and needs a
+reseed. If the child dies first (a crash, an out-of-memory kill, a power cut), the record stays and
 names a process that is gone. An append that fails or stops short writes a loss record,
 `evidence/evidence-missing.<epoch>.json`; if that record cannot be written either, the child exits at once and leaves
 its writer record. A vector recall score the child cannot append writes a loss record the same way
