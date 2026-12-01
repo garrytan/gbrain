@@ -6,7 +6,9 @@
  * and keeps it: it renews every `everyMs` (default 10 s) well inside the 60 s lease; when a renewal finds the lease lost
  * (this host slept past it, or another process took it over) it takes the lease again under a new epoch, so the writes
  * it began under the old epoch stay refused; while another live process holds the name it retries each tick, never
- * waiting on a lock and never raising a busy error. `stop` releases the lease and clears the registration.
+ * waiting on a lock and never raising a busy error. Until it registers again the lost fence stays registered, so every
+ * protected call carries a fence the store refuses with lease_lost and none goes out unfenced. `stop` releases the
+ * lease and clears the registration.
  *
  * On any other engine, and on a Rust brain with multi-user mode off, it does nothing and `fenceFor` answers null.
  */
@@ -86,6 +88,8 @@ export function startHostRegistration(engine: BrainEngine | object, opts: HostRe
   const name = opts.leaseName ?? hostLeaseName(opts.hostId, opts.forcedNonce);
   const ttlMs = opts.ttlMs ?? HOST_FENCE_TTL_MS;
   let current: HostRegistration | null = null;
+  // The registration whose lease was lost, kept registered until a new one replaces it or `stop` clears it.
+  let lost: HostRegistration | null = null;
   let stopped = false;
   let streak = 0;
   let inFlight: Promise<void> | undefined;
@@ -109,9 +113,10 @@ export function startHostRegistration(engine: BrainEngine | object, opts: HostRe
     if (stopped) { if (fence) await leases.release(fence).catch(() => undefined); return; }
     if (!fence) return; // another live process holds the name: retry next tick
     const next: HostRegistration = { hostId: opts.hostId, origin: opts.origin, fence };
-    if (current) clearHostRegistration(engine, current);
-    current = next;
     setHostRegistration(engine, next);
+    for (const old of [current, lost]) if (old) clearHostRegistration(engine, old);
+    current = next;
+    lost = null;
   };
   const once = async (): Promise<void> => {
     try {
@@ -120,8 +125,9 @@ export function startHostRegistration(engine: BrainEngine | object, opts: HostRe
         await leases.renew(current.fence, ttlMs);
       } catch (error) {
         if ((error as { code?: unknown }).code !== 'lease_lost') throw error;
-        // Lost (expired while away, or taken over): drop the old fence at once, then register under a new epoch.
-        clearHostRegistration(engine, current);
+        // Lost (expired while away, or taken over): register under a new epoch. The old fence stays registered until
+        // then, so a protected call in the meantime carries it and is refused lease_lost instead of going out unfenced.
+        lost = current;
         current = null;
         await register();
         if (!current && !stopped) opts.onLost?.();
@@ -152,6 +158,8 @@ export function startHostRegistration(engine: BrainEngine | object, opts: HostRe
       await inFlight;
       const held = current;
       current = null;
+      if (lost) clearHostRegistration(engine, lost);
+      lost = null;
       if (held) {
         clearHostRegistration(engine, held);
         await leases.release(held.fence).catch(() => undefined);

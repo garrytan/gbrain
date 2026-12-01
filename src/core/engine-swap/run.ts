@@ -10,9 +10,9 @@
  *                            turns `accepted`, then the primary is marked cut over.
  *
  * A plan with a served destination also checks the brain server after the switch. For that check the run mints one
- * short-lived probe token in the Rust store after the final check and before the store fence goes up (probe-token.ts; the
- * fence refuses every store write, a mint included), keeps it in memory only, and removes it once the store fence is
- * lifted, or at once when the probe fails (the token's short expiry is the backstop while the fence still stands).
+ * short-lived probe token in the Rust store after the final check and before the store fence goes up (probe-token.ts;
+ * the mint and the removal run as the swap run, the one writer its fence lets through), keeps it in memory only, and
+ * removes it once the store fence is lifted, or at once when the probe fails (the token's short expiry is the backstop).
  *
  * Every step re-checks what the step before it left (the checkpoint hash, the fence) before it goes on. A failure
  * leaves the run at its last state with a sanitized diagnostic, and authority on the old engine: the switch is undone
@@ -66,6 +66,8 @@ export interface SwapRunDeps {
   prober: RouteProber;
   /** A plan with a served destination: the probe token the brain server check presents (probe-token.ts). */
   probeCredential?: ProbeCredential;
+  /** The brain server the plan bound for the probe; `startRecord` writes it into the record, which a resume reads back. */
+  probeTarget?: { listen: string; expectedBrainId: string } | null;
   /** Re-checked right before the switch: a refusal when anything still selects the old engine. */
   routeCheck: () => OperationError | null;
   recordPath: string;
@@ -140,6 +142,7 @@ export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: str
     brain: { key: deps.brainKey, engine: String(deps.primary.kind), database_path: String(deps.config.database_path ?? '') },
     rust_store: deps.rustStore, shadow_dir: deps.shadowDir, state: 'planned', started_at: at, updated_at: at, managed, error: null,
     ...(seedPlanDigest ? { seed_plan_digest: seedPlanDigest } : {}),
+    probe_target: deps.probeTarget ? { listen: deps.probeTarget.listen, expectedBrainId: deps.probeTarget.expectedBrainId, plan_hash: planHash } : null,
   };
   writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS);
   return record;
@@ -199,6 +202,16 @@ function isManagedRefusal(error: unknown): boolean {
 /** The typed `storage_error` of a missing or malformed persistence state (readManagedMode): kept as it is, with its fix. */
 function isStorageRefusal(error: unknown): boolean {
   return error instanceof OperationError && error.code === 'storage_error';
+}
+
+/** A copy of `value` with the probe token value cut out of every string in it (keys and values alike). */
+function scrubbedDeep<T>(value: T, token: string): T {
+  if (typeof value === 'string') return value.split(token).join('[token]') as T;
+  if (Array.isArray(value)) return value.map(v => scrubbedDeep(v, token)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [scrubbedDeep(k, token), scrubbedDeep(v, token)])) as T;
+  }
+  return value;
 }
 
 /** Runs (or resumes) `record` to `succeeded`. Throws a typed error at the first state that cannot finish. */
@@ -281,8 +294,8 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     if (state === 'verified') {
       const override = deps.routeCheck();
       if (override) { fail(record, deps, state, 'route_override', 'route_override'); throw override; }
-      // The probe token is minted before the store fence goes up: the fence refuses every write to the Rust store, a token
-      // mint included (swap_fence.rs). A run resumed with the store already fenced cannot mint, so it stops with the typed
+      // The probe token is minted before the store fence goes up. The mint runs as the swap run (probe-token.ts), so a
+      // run resumed with the store already fenced by this run mints too; a mint that fails stops with the typed
       // probe_token_failed refusal (run --resume: the old engine keeps authority).
       const minted = await mintProbeToken();
       if (minted !== null) {
@@ -299,20 +312,26 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
           'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
       }
       deps.onStep?.('store_fenced');
-      const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
-      const at = (deps.now?.() ?? new Date()).toISOString();
-      if (configNamesStore(deps.rustStore)) {
-        // A kill after the config was published and before `switched` was recorded: the switch already happened.
-        record.switch = { previous: recordedPrevious(record, deps), at: record.switch?.at ?? at };
-      } else {
-        switchAuthority(deps.rustStore, saved, (previous) => {
-          record.switch = { previous, at };
-          record.updated_at = at;
-          writeSwapRecord(deps.recordPath, record, fs);
-        });
-        deps.onStep?.('config_published');
+      try {
+        const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
+        const at = (deps.now?.() ?? new Date()).toISOString();
+        if (configNamesStore(deps.rustStore)) {
+          // A kill after the config was published and before `switched` was recorded: the switch already happened.
+          record.switch = { previous: recordedPrevious(record, deps), at: record.switch?.at ?? at };
+        } else {
+          switchAuthority(deps.rustStore, saved, (previous) => {
+            record.switch = { previous, at };
+            record.updated_at = at;
+            writeSwapRecord(deps.recordPath, record, fs);
+          });
+          deps.onStep?.('config_published');
+        }
+        advance(record, deps, 'switched');
+      } catch (error) {
+        // The switch could not be recorded (a full disk, say): the token just minted goes now, as the run under its fence.
+        await dropProbeToken();
+        throw error;
       }
-      advance(record, deps, 'switched');
       continue;
     }
     if (state === 'switched') {
@@ -331,13 +350,14 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
           marker = await storeFence(deps, 'install', record.run_id);
         }
       } catch (error) {
+        await dropProbeToken();
         fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
         throw swapRefusal('verification_incomplete', `the Rust store fence could not be read or set (${message(error)}).`,
           'The probe did not run and the run stays switched with the old engine fenced. Fix what the error names, then run --resume.');
       }
       if (marker?.state !== 'accepted') {
-        // A resumed run has no token in memory: mint a fresh one (the mint removes any a killed attempt left). A store this
-        // run already fenced refuses the mint (swap_fence.rs), which is the probe_token_failed refusal below.
+        // A resumed run has no token in memory: mint a fresh one (the mint removes any a killed attempt left). It runs as
+        // the swap run, so this run's own store fence lets it through; another run's fence refuses it (probe_token_failed).
         const minted = await mintProbeToken();
         if (minted !== null) {
           const what = `the run could not create its brain server probe token in the Rust store (${minted}).`;
@@ -353,12 +373,18 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
             'The switch was undone at once, so the old engine keeps authority; both engines stay fenced, so nothing written is lost. Fix what the message names, then run --resume.');
         }
         const presented = credential?.token;
-        let result: Awaited<ReturnType<RouteProber>> = await deps.prober(credential);
-        // The served detail comes from the server's answer; cut the token out in case a server echoes it back.
-        if (presented && result.served?.detail) result = { ...result, served: { ...result.served, detail: scrubbed(new Error(result.served.detail), presented) } };
+        let result: Awaited<ReturnType<RouteProber>>;
+        try { result = await deps.prober(credential); } catch (error) {
+          // A probe that throws leaves no answer to judge: the token goes now, before the error leaves the run.
+          await dropProbeToken();
+          throw presented ? Object.assign(new Error(scrubbed(error, presented)), { code: (error as { code?: unknown })?.code }) : error;
+        }
+        // The probe's answer carries what the server and the fresh process said (detail, url, ids): cut the token out of
+        // every part of it, in case either echoes it back, before it reaches the record, a message or a progress line.
+        if (presented) result = scrubbedDeep(result, presented);
         record.probe = { ...result, at: (deps.now?.() ?? new Date()).toISOString() };
-        // The store fence refuses the token's removal while it stands, so a passed probe removes the token after the fence
-        // is lifted (below); a failed one tries now, and the token's expiry is the backstop when the fenced store refuses it.
+        // A passed probe removes the token after the fence is lifted (below); a failed one removes it now, as the swap run
+        // under its fence, and the token's expiry is the backstop when the removal fails.
         if (!probePassed(result, deps.rustStore)) await dropProbeToken();
         // A served check runs only after the route probe passed, so a failed one names the brain server's typed reason.
         const served = result.served && !result.served.ok

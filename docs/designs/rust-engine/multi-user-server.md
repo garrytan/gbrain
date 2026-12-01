@@ -243,6 +243,19 @@ trusted local view (`Scope::trusted_local`, I-6). A frame's caller access record
 a remote caller reads through the remote read allow-list and sends no writes or whole operations, on both sides.
 `remote: false` refuses for a principal whose floor is remote (none exists before M2).
 
+The mint writes the token row and the owner list in one transaction, so two mints at once never drop each other's
+id. A second process on a served brain cannot open a transaction over the owner socket: there the mint writes step
+by step, reads the list again, and revokes and fails a token whose id is missing (create it again). Known loss: a
+second mint that rewrites the list after that read can still drop the first token's id; that token is then refused
+`token_not_owner` until it is created again. An expiring owner token is minted only where a transaction runs.
+
+One narrower token gets in: the engine swap's probe token, a legacy token with only the `read` scope and none of the
+restrictions above, listed with its expiry in `rust_server.probe_token_ids` (principal `probe_token`). It may send the
+hello and calls to one member, `readPersistenceBrainId`, with no caller access record and no transaction; every other call,
+whole operation and transaction begin refuses `permission_denied` (`probe_only`) before it runs. It is rechecked like
+an owner token and stops at the earlier of its own expiry and the listed one. A server older than this rule refuses it
+`token_not_owner`.
+
 ### Request ids, positions and busy owners
 
 | Case | Server answer |

@@ -33,7 +33,7 @@ import { localHostId } from '../core/persistence/identity.ts';
 import { blockerRefusal } from '../core/engine-swap/gates.ts';
 import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapRecord } from '../core/engine-swap/record.ts';
 import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber, withServedCheck, type RouteProber } from '../core/engine-swap/route.ts';
-import { storeProbeCredential } from '../core/engine-swap/probe-token.ts';
+import { storeProbeCredential, type ProbeTokenCall } from '../core/engine-swap/probe-token.ts';
 import { plannedProbeTarget, probeServedUntil, probeUrl, SERVED_PROBE_WINDOW_MS, type ProbeWindow, type ServedProbeInput, type ServedProbeVerdict } from '../core/engine-swap/served-probe.ts';
 import { RUST_SERVER_TLS_CERT_ENV } from '../core/rust-engine/served/listener.ts';
 import { RUST_SERVER_TOKEN_ENV } from '../core/rust-engine/served/engine.ts';
@@ -120,6 +120,7 @@ export function renderPlanText(p: SwapPlan): string {
     `Expected write pause: about ${p.write_pause.seconds} s (${p.write_pause.basis})`,
     ...p.blockers.map(b => `Blocked: ${b.reason} (${b.detail}): ${SWAP_RECOVERY[b.reason].blocker}`),
     ...(p.managed_known_losses ?? []).map(loss => `Managed mode on a Rust brain, known loss: ${loss}`),
+    ...(p.served_probe_known_losses ?? []).map(loss => `Brain server check, known loss: ${loss}`),
     p.reason ? `A run would refuse with engine_swap_refused (${p.reason}): ${SWAP_RECOVERY[p.reason].blocker}` : 'READY is evidence, not permission: the swap needs its own approval.',
     `Way back: ${p.way_back.statement}`,
     ...p.way_back.known_limits.map(l => `Known limit: ${l}`),
@@ -298,6 +299,25 @@ async function defaultAddonCheck(): Promise<OperationError | null> {
   return load.ok ? null : opError(load.code, load.message, 'Install the Rust engine addon for this gbrain release, then run the plan again.', { reason: load.reason });
 }
 
+/** The Rust store as an engine (the probe token's mint and removal): its owner, or a client of the owner that serves
+ * it. Always this machine's store: never a brain server client, even when the environment names one (a mint routed to
+ * a server would land in a different store, or fail). */
+export async function openRustStoreEngine(store: string): Promise<BrainEngine> {
+  const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
+  const { openRustEngine } = await import('../core/rust-engine.ts');
+  const loaded = await loadRustEngineAddon();
+  if (!loaded.ok) {
+    const { addonMismatch, addonMissing } = await import('../core/rust-engine/addon-errors.ts');
+    throw loaded.code === 'rust_engine_addon_mismatch'
+      ? addonMismatch(loaded.reason as Parameters<typeof addonMismatch>[0], loaded.message)
+      : addonMissing(loaded.reason as Parameters<typeof addonMissing>[0], loaded.message);
+  }
+  // Never creates a store: the final check just read this one, so a missing store is an error.
+  const engine = openRustEngine({ addon: loaded.addon, databasePath: store, createStore: false });
+  await engine.connect({ engine: 'rust', database_path: store, create_store: false });
+  return engine;
+}
+
 /** How many times a fence call is tried when the store's owner went away under it (a shadow child that is exiting). */
 const STORE_FENCE_ATTEMPTS = 3;
 
@@ -344,15 +364,17 @@ async function defaultGapEvidence(engine: BrainEngine): ReturnType<GapEvidenceRe
   return freshGapEvidence(engine, () => readSeedPlanWithoutStore(load.addon));
 }
 
-/** The Rust store as an engine (the probe token's mint and removal): its owner, or a client of the owner that serves it. */
-async function openRustStoreEngine(store: string): Promise<BrainEngine> {
-  const { createEngine } = await import('../core/engine-factory.ts');
-  // Never creates a store: the final check just read this one, so a missing store is an error.
-  const engineConfig = { engine: 'rust' as const, database_path: store, create_store: false };
-  const engine = await createEngine(engineConfig);
-  await engine.connect(engineConfig);
-  return engine;
-}
+/**
+ * Production probe token call (rust-engine/swap-probe-token-op.ts): a client of the Rust store's owner sends it whole,
+ * so the owner mints or removes the token as the swap run; with no owner it runs on this process's own engine.
+ */
+export const defaultProbeTokenCall: ProbeTokenCall = async (engine, op, runId, expiresAt) => {
+  const [{ forwardWholeOperation }, { engineSwapProbeToken }] = await Promise.all([
+    import('../core/rust-engine/owner-ipc/whole-op.ts'), import('../core/rust-engine/swap-probe-token-op.ts'),
+  ]);
+  const args = expiresAt === undefined ? [op, runId] : [op, runId, expiresAt];
+  return await (forwardWholeOperation<{ token: string } | null>(engine, 'engineSwapProbeToken', args) ?? engineSwapProbeToken(engine, op, runId, expiresAt));
+};
 
 /** Production Rust side of state 3: the shadow child owns the store, the read source reads the primary. */
 function defaultOpenRust(primary: BrainEngine, dir: string): () => Promise<RustSide> {
@@ -379,7 +401,12 @@ function defaultOpenRust(primary: BrainEngine, dir: string): () => Promise<RustS
  */
 export function runProber(base: RouteProber, evidence: Parameters<typeof plannedProbeTarget>[0], env: Readonly<Record<string, string | undefined>>,
   probe: (input: ServedProbeInput, window: ProbeWindow) => Promise<ServedProbeVerdict>, progress: (line: string) => void): RouteProber {
-  const target = plannedProbeTarget(evidence);
+  return runProberFor(base, plannedProbeTarget(evidence), env, probe, progress);
+}
+
+/** `runProber` for a target already chosen: the plan's, or (on --resume) the one the run record carries. */
+export function runProberFor(base: RouteProber, target: ReturnType<typeof plannedProbeTarget>, env: Readonly<Record<string, string | undefined>>,
+  probe: (input: ServedProbeInput, window: ProbeWindow) => Promise<ServedProbeVerdict>, progress: (line: string) => void): RouteProber {
   if (!target) return base;
   return withServedCheck(base, (credential) => {
     // The run's probe token (probe-token.ts) when it minted one, else this host's owner server token by name.
@@ -399,6 +426,26 @@ export function runProber(base: RouteProber, evidence: Parameters<typeof planned
     };
     return probe({ ...target, token, ca }, { onRetry });
   });
+}
+
+/**
+ * The brain server a resumed run probes: the target its record carries, which `startRecord` wrote from the approved
+ * plan, never the destination this host's config names now (removing the served switch after the plan must not let a
+ * served plan pass on the fresh-process probe alone). A target recorded for another plan is refused. A record written
+ * before the field existed has no target, so the config decides, as it did when that run started; the run says so.
+ */
+export function resumedProbeTarget(record: SwapRecord, evidence: Parameters<typeof plannedProbeTarget>[0], progress: (line: string) => void): ReturnType<typeof plannedProbeTarget> {
+  if (!Object.hasOwn(record, 'probe_target')) {
+    progress('engine swap: this run record has no recorded brain server target (an older gbrain started the run), so the probe follows this host\'s config.');
+    return plannedProbeTarget(evidence);
+  }
+  const recorded = record.probe_target;
+  if (!recorded) return null;
+  if (recorded.plan_hash !== record.plan_hash) {
+    throw swapRefusal('verification_incomplete', `the run record's brain server probe target belongs to plan ${recorded.plan_hash}, not to the run's plan ${record.plan_hash}.`,
+      'Nothing was probed or changed. The run record was edited or mixed up: read it with gbrain engine swap --to rust --status and report it.');
+  }
+  return { listen: recorded.listen, expectedBrainId: recorded.expectedBrainId };
 }
 
 function renderStatus(r: SwapRecord | null): string {
@@ -610,14 +657,17 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
     }
     if (!brainKey || !config) throw noBrainError();
     const recordPath = resumed ? resumed.path : swapRecordPath(brainKey);
+    // A resumed run probes the target its record carries; a new run, the one its plan bound.
+    const probeTarget = parsed.resume && recorded ? resumedProbeTarget(recorded, evidence, line => err(line)) : plannedProbeTarget(evidence);
     const runDeps: SwapRunDeps = {
       primary: engine, config, brainKey, shadowDir, rustStore: resumed ? resumed.record.rust_store : join(shadowDir, 'store'), hostId: localHostId(),
       ...(postgresSource && config?.database_url ? { postgres: { url: config.database_url, tools: deps.run?.pgTools } } : {}),
       openRust: deps.run?.openRust ?? defaultOpenRust(engine, shadowDir),
       storeFence: deps.run?.storeFence ?? (defaultStoreFence(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))),
-      prober: runProber(deps.run?.prober ?? subprocessProber(), evidence, env, deps.run?.servedProbe ?? probeServedUntil, line => err(line)),
+      prober: runProberFor(deps.run?.prober ?? subprocessProber(), probeTarget, env, deps.run?.servedProbe ?? probeServedUntil, line => err(line)),
+      probeTarget,
       // Only a plan with a served destination checks the brain server, so only it mints a probe token.
-      ...(plannedProbeTarget(evidence) ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))) } : {}),
+      ...(probeTarget ? { probeCredential: deps.run?.probeCredential ?? storeProbeCredential(() => openRustStoreEngine(resumed ? resumed.record.rust_store : join(shadowDir, 'store')), defaultProbeTokenCall) } : {}),
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
       progress: line => err(line), beforeState: deps.run?.beforeState, onStep: deps.run?.onStep, intervalRows: deps.run?.intervalRows,

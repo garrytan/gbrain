@@ -57,6 +57,13 @@ export function probeUrl(listen: string): string {
   return `gbrain+tls://${host.includes(':') ? `[${host}]` : host}:${port}`;
 }
 
+/**
+ * The named loss of the read-only probe token (engine-swap/probe-token.ts): a brain server from before it admits only
+ * owner server tokens, refuses the probe at its hello with `token_not_owner`, and the run restores (fails closed). The
+ * swap plan names it for a served destination, and the refused verdict carries it.
+ */
+export const OLDER_SERVER_PROBE_LOSS = 'A brain server older than this release refuses the engine swap probe token (token_not_owner), so the server check fails, the run restores the old engine and writes stay on it; upgrade the brain server, then run the swap again.';
+
 interface ErrorLike { code?: unknown; reason?: unknown; detail?: unknown; message?: unknown }
 
 /** Sorts a failed connect into a verdict reason by the served client's typed error (served/errors.ts, routes.ts). */
@@ -67,6 +74,7 @@ function connectFailure(error: unknown): { reason: ServedProbeReason; detail: st
   const detail = typeof e.detail === 'string' ? e.detail : '';
   const facts = `code=${code}${reason ? ` reason=${reason}` : ''}${detail ? ` ${detail}` : ''}`;
   if (reason === 'tls_untrusted') return { reason: 'tls_failed', detail: `the server certificate was not trusted, so no token was sent (${facts})` };
+  if (code === 'permission_denied' && reason === 'token_not_owner') return { reason: 'refused', detail: `the server refused the probe's credential (${facts}). ${OLDER_SERVER_PROBE_LOSS}` };
   if (code === 'permission_denied') return { reason: 'refused', detail: `the server refused the probe's credential (${facts})` };
   // The transport opened but no v3 brain server hello came back: another service, or an owner that speaks only v2.
   if (reason === 'version_mismatch' || /phase=hello/.test(detail)) return { reason: 'not_served', detail: `the address answered, but not as a brain server (${facts})` };

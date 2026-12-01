@@ -1,8 +1,8 @@
 /**
  * Owner server token expiry (src/core/rust-engine/served/auth.ts `rust_server.owner_token_expires`).
  *
- * Authoring gate (docs/TESTING.md): (1) protects a multi-user Rust brain from a short-lived owner token (the engine
- * swap's probe token, engine-swap/probe-token.ts) that keeps working after its time. (2) Fails when a listed expiry is
+ * Authoring gate (docs/TESTING.md): (1) protects a multi-user Rust brain from a short-lived owner token (one minted
+ * with an expiry by gbrain auth create --rust-server-owner) that keeps working after its time. (2) Fails when a listed expiry is
  * ignored, when an unreadable expiry list lets owner tokens in, or when a token with no listed expiry stops working.
  * (3) The served wire tests cover the bearer check itself; none covers the config expiry. (4) Seams: the bearer check,
  * the owner list, the expiry list and the clock are injected; the decision code is real.

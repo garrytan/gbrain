@@ -37,7 +37,8 @@ import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { PROBE_TOKEN_TTL_MS, probeTokenName, storeProbeCredential } from '../src/core/engine-swap/probe-token.ts';
-import { authenticateToken, OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
+import { defaultProbeTokenCall } from '../src/commands/engine-swap.ts';
+import { authenticateToken, OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY, PROBE_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -259,7 +260,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   /** The probe credential on the rig's store engine; the rig owns that engine, so the credential never disconnects it. */
   const rigCredential = (w: World) => storeProbeCredential(async () => new Proxy(w.rig.rust, {
     get: (target, key) => (key === 'disconnect' ? async () => undefined : Reflect.get(target, key, target)),
-  }));
+  }), defaultProbeTokenCall);
   const probeRows = async (w: World, runId: string) =>
     (await w.rig.rust.listAccessTokens()).filter(r => r.name === probeTokenName(runId));
 
@@ -272,7 +273,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     w.deps.probeCredential = rigCredential(w);
     w.deps.prober = async (credential) => {
       seen = credential;
-      // While the probe runs the token is an owner server token of the Rust store, with its expiry backstop.
+      // While the probe runs the token is a read-only probe token of the Rust store, with its expiry backstop.
       const principal = await authenticateToken(w.rig.rust, credential!.token);
       liveAtProbe = principal;
       return { effective_engine: 'rust', database_path: join(w.deps.shadowDir, 'store'), ok: true, served: { ok: true, url: 'gbrain+tls://127.0.0.1:1', reason: null, detail: null } };
@@ -280,14 +281,16 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
     expect(done.state).toBe('succeeded');
     expect(seen?.token).toMatch(/^gbrain_/);
-    expect(liveAtProbe).toMatchObject({ kind: 'owner_token' });
+    expect(liveAtProbe).toMatchObject({ kind: 'probe_token' });
     const expiresAt = (liveAtProbe as { expiresAt?: number }).expiresAt!;
     expect(expiresAt).toBeGreaterThan(Date.now());
     expect(expiresAt).toBeLessThanOrEqual(Date.now() + PROBE_TOKEN_TTL_MS);
-    // Removed on the success path: the row is revoked, both owner keys are gone, and the token no longer opens a session.
+    // Removed on the success path: the row is revoked, the probe key is gone, no owner key was written, and the token
+    // no longer opens a session.
     const rows = await probeRows(w, done.run_id);
     expect(rows.length).toBe(1);
     expect(rows[0]!.revoked_at).not.toBeNull();
+    expect(await w.rig.rust.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
     expect(await w.rig.rust.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
     expect(await w.rig.rust.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
     expect(await authenticateToken(w.rig.rust, seen!.token).then(() => 'accepted', (e: { reason?: string }) => e.reason)).toBe('token_invalid');
@@ -299,6 +302,32 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     // Never in the record, the progress lines or the printed status.
     expect(readFileSync(w.deps.recordPath, 'utf8')).not.toContain(seen!.token);
     expect(lines.join('\n')).not.toContain(seen!.token);
+  }, 120_000);
+
+  test('a served run killed after its store fence went up mints its probe token as the run on --resume, and finishes', async () => {
+    let armed = true;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'switched') { armed = false; throw new Error('killed'); } } });
+    w.deps.probeCredential = rigCredential(w);
+    let liveAtProbe: unknown = null;
+    let seen: { token: string } | undefined;
+    w.deps.prober = async (credential) => {
+      seen = credential;
+      liveAtProbe = await authenticateToken(w.rig.rust, credential!.token);
+      return { effective_engine: 'rust', database_path: join(w.deps.shadowDir, 'store'), ok: true, served: { ok: true, url: 'gbrain+tls://127.0.0.1:1', reason: null, detail: null } };
+    };
+    const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+    expect(String((first as Error).message)).toBe('killed');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('switched');
+    // The store is fenced for this run when the resumed run mints: the fence lets the run's own mint through.
+    const done = await inHome(w, async () => runSwapStates(stopped, w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(liveAtProbe).toMatchObject({ kind: 'probe_token' });
+    // The killed attempt's token and the resumed run's token are both revoked.
+    const rows = await probeRows(w, done.run_id);
+    expect(rows.length).toBeGreaterThanOrEqual(1);
+    expect(rows.every(r => r.revoked_at !== null)).toBe(true);
+    expect(await authenticateToken(w.rig.rust, seen!.token).then(() => 'accepted', (e: { reason?: string }) => e.reason)).toBe('token_invalid');
   }, 120_000);
 
   test('a served check that fails removes the probe token on the restore path, and its detail never carries the token', async () => {
@@ -324,23 +353,83 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(configEngine(w)).toBe('pglite');
     const rows = await probeRows(w, stopped.run_id);
     expect(rows.map(r => r.revoked_at !== null)).toEqual([true]);
+    expect(await w.rig.rust.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
     expect(await w.rig.rust.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
     expect(await w.rig.rust.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
     // The restore never wrote the old engine: no token row and no owner key reached it.
     expect((await w.primary.listAccessTokens()).filter(r => r.name.startsWith('engine-swap-probe-'))).toEqual([]);
     expect(await w.primary.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
+    expect(await w.primary.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
   }, 120_000);
 
-  test('failback never carries a probe token row or the owner token keys back to the old engine', async () => {
+  test('N1: a probe answer that echoes the token in its url, ids or note never puts it in the record or a message', async () => {
+    const w = await open();
+    let presented = '';
+    const lines: string[] = [];
+    w.deps.progress = line => { lines.push(line); };
+    w.deps.probeCredential = rigCredential(w);
+    w.deps.prober = async (credential) => {
+      presented = credential!.token;
+      return { effective_engine: 'rust', database_path: join(w.deps.shadowDir, 'store'), ok: true, note: `seen ${presented}`,
+        served: { ok: false, url: `gbrain+tls://${presented}@127.0.0.1:1`, reason: 'refused', detail: 'no', server_id: `srv-${presented}` } } as never;
+    };
+    const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, (e: unknown) => e));
+    expect((error as OperationError).reason).toBe('verification_incomplete');
+    expect(presented).toMatch(/^gbrain_/);
+    expect(JSON.stringify({ message: (error as Error).message, ...(error as object) })).not.toContain(presented);
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.probe?.served?.url).toBe('gbrain+tls://[token]@127.0.0.1:1');
+    expect(readFileSync(w.deps.recordPath, 'utf8')).not.toContain(presented);
+    expect(lines.join('\n')).not.toContain(presented);
+  }, 180_000);
+
+  test('N1: a prober that throws with the token in its message: the run throws [token] instead and removes the token', async () => {
+    const v = await open();
+    let thrownWith = '';
+    v.deps.probeCredential = rigCredential(v);
+    v.deps.prober = async (credential) => { thrownWith = credential!.token; throw Object.assign(new Error(`probe broke near ${thrownWith}`), { code: 'probe_broke' }); };
+    const thrown = await inHome(v, async () => runSwapStates(startRecord(v.deps, 'planhash', 'policyhash'), v.deps).then(() => null, (e: unknown) => e));
+    expect(thrownWith).toMatch(/^gbrain_/);
+    expect((thrown as Error).message).toBe('probe broke near [token]');
+    expect((thrown as { code?: string }).code).toBe('probe_broke');
+    expect(readFileSync(v.deps.recordPath, 'utf8')).not.toContain(thrownWith);
+    expect((await probeRows(v, readSwapRecord(v.deps.recordPath)!.run_id)).map(r => r.revoked_at !== null)).toEqual([true]);
+  }, 180_000);
+
+  test('A2: a record write that fails as the run records its switch removes the probe token it just minted', async () => {
+    let fail = true;
+    const fs: SwapFs = { ...REAL_FS, rename: (from, to) => { if (fail && to.endsWith('run.json') && readFileSync(from, 'utf8').includes('"state": "switched"')) { fail = false; throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); } REAL_FS.rename(from, to); } };
+    const w = await open({ fs });
+    w.deps.probeCredential = rigCredential(w);
+    let probed = false;
+    w.deps.prober = async () => { probed = true; return { effective_engine: 'rust', database_path: w.deps.rustStore, ok: true }; };
+    const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+    expect((error as { code?: string }).code).toBe('ENOSPC');
+    expect(probed).toBe(false);
+    const runId = readSwapRecord(w.deps.recordPath)!.run_id;
+    // The token was minted, then removed: its row is revoked and the probe key is gone.
+    const rows = await probeRows(w, runId);
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.revoked_at).not.toBeNull();
+    expect(await w.rig.rust.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
+    expect(await w.rig.rust.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
+    expect(await w.rig.rust.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
+  }, 120_000);
+
+  test('failback never carries a probe token row, the probe key or the owner token keys back to the old engine', async () => {
     const w = await open();
     w.deps.probeCredential = rigCredential(w);
     w.deps.prober = async () => ({ effective_engine: 'rust', database_path: join(w.deps.shadowDir, 'store'), ok: true, served: { ok: true, url: 'gbrain+tls://127.0.0.1:1', reason: null, detail: null } });
     const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
     expect(done.state).toBe('succeeded');
     const rust = w.rig.rust;
-    // The worst case: a probe token the run could not remove (a kill between mint and removal) is still listed.
+    // The worst case: a probe token the run could not remove (a kill between mint and removal) is still listed, and so
+    // is an owner-token probe an older release left behind.
     const { mintOwnerServerToken } = await import('../src/core/rust-engine/served/owner-token.ts');
-    await mintOwnerServerToken(rust, probeTokenName(done.run_id), { expiresAt: Date.now() + PROBE_TOKEN_TTL_MS });
+    const { mintProbeToken } = await import('../src/core/engine-swap/probe-token.ts');
+    await mintProbeToken(rust, probeTokenName(done.run_id), Date.now() + PROBE_TOKEN_TTL_MS);
+    await mintOwnerServerToken(rust, probeTokenName('older-run'), { expiresAt: Date.now() + PROBE_TOKEN_TTL_MS });
+    expect(await rust.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).not.toBeNull();
     await rust.putPage('notes/after-swap-example', { type: 'note', title: 'After', compiled_truth: 'Written on Rust.', timeline: '' });
     const failback = {
       primary: w.primary, rust, recordPath: w.deps.recordPath, brainKey: 'pglite-test', runDir: join(w.home, '.gbrain', 'engine-swap', 'pglite-test'),
@@ -353,6 +442,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect((await w.primary.getPage('notes/after-swap-example'))!.title).toBe('After');
     expect(await w.primary.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
     expect(await w.primary.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
+    expect(await w.primary.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
     expect((await w.primary.listAccessTokens()).filter(r => r.name.startsWith('engine-swap-probe-'))).toEqual([]);
   }, 180_000);
 

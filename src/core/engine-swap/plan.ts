@@ -19,7 +19,7 @@ import { connectorKindLabel, unservedManagedConnectorKinds } from '../persistenc
 import { CONNECTOR_SOURCE_KINDS, type ConnectorKind } from '../persistence/connector-kinds.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
 import { usableDestination, type DestinationOptions } from './destination.ts';
-import { plannedProbeTarget, probeUrl, SERVED_PROBE_WINDOW_MS } from './served-probe.ts';
+import { OLDER_SERVER_PROBE_LOSS, plannedProbeTarget, probeUrl, SERVED_PROBE_WINDOW_MS } from './served-probe.ts';
 import { evaluateReadiness, type GapEvidence, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
 import { seedBlock, type GapEvidenceReader, type SwapSeedBlock } from './seed-gap-recheck.ts';
 import { servedCapabilities, storeCapabilities } from '../rust-engine/store-capabilities.ts';
@@ -76,6 +76,8 @@ export interface SwapPlan {
   /** Seed completion, the plan's own gap count (fresh, or the seed's numbers when that count failed) and the named
    * losses the seed brings (seed-gap-recheck.ts). Not bound by the plan hash: criterion 1's state carries the gap verdict. */
   seed: SwapSeedBlock;
+  /** Present only when the run will check a brain server, not bound by the plan hash: what that check cannot do. */
+  served_probe_known_losses?: string[];
   plan_hash: string;
 }
 
@@ -375,6 +377,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     way_back,
     collation: collationReport(String(engine.kind), status?.fingerprints?.probe ?? null),
     ...(managedNow ? { managed_known_losses: [...MANAGED_RUST_LOSSES] } : {}),
+    ...(plannedProbeTarget(usableDestination(deps.destination)) ? { served_probe_known_losses: [OLDER_SERVER_PROBE_LOSS] } : {}),
   };
   return { ...base, seed, plan_hash: planHash(base, destination) };
 }
