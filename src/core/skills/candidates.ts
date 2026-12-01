@@ -10,11 +10,14 @@
  * dismissed candidate is kept under <home>/skill-candidates/ and never
  * offered again. Offers only; nothing here writes a skill.
  */
-import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { claudeUserSkillsDir, codexConfigPath } from '../bootstrap/host-specs.ts';
+import { acquireNativeLockSync } from '../persistence/native-lock.ts';
+import { SkillCheckError } from './check.ts';
 import { configuredSkillDirs } from './resolver/config.ts';
+import { writeFileDurable } from './resolver/fsutil.ts';
 import { parseSkillDoc } from './resolver/frontmatter.ts';
 import { parsePins } from './resolver/pinned-block.ts';
 import { resolverHome } from './resolver/paths.ts';
@@ -41,15 +44,17 @@ function readDismissed(env: NodeJS.ProcessEnv): Record<string, string> {
   } catch { return {}; /* silent-read-ok: no dismissals file, or a damaged one, means nothing was dismissed; listing can only offer more */ }
 }
 
-/** Never offer this candidate again (kept for the newest DISMISSED_MAX dismissals). */
+/** Never offer this candidate again (kept for the newest DISMISSED_MAX dismissals). The file is rewritten under its lock, so two dismissals at once both land; a holder past 2 s refuses with skill_busy. */
 export function dismissCandidate(id: string, env: NodeJS.ProcessEnv, now = new Date()): void {
   const file = dismissedFile(env);
   mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-  const ids = { ...readDismissed(env), [id]: now.toISOString() };
-  const kept = Object.fromEntries(Object.entries(ids).sort((a, b) => b[1].localeCompare(a[1])).slice(0, DISMISSED_MAX));
-  const tmp = file + '.tmp-' + randomBytes(4).toString('hex');
-  writeFileSync(tmp, JSON.stringify({ skill_candidates_dismissed: 1, ids: kept }) + '\n', { mode: 0o600, flag: 'wx' });
-  renameSync(tmp, file);
+  const lock = acquireNativeLockSync(file + '.lock', { timeoutMs: 2000 });
+  if (!lock) throw new SkillCheckError('skill_busy', 'Another gbrain is dismissing a skill candidate right now.', 'Run the command again in a few seconds.');
+  try {
+    const ids = { ...readDismissed(env), [id]: now.toISOString() };
+    const kept = Object.fromEntries(Object.entries(ids).sort((a, b) => b[1].localeCompare(a[1])).slice(0, DISMISSED_MAX));
+    writeFileDurable(file, JSON.stringify({ skill_candidates_dismissed: 1, ids: kept }) + '\n');
+  } finally { lock.release(); }
 }
 
 /** Skill names the lane never ranks because the settings put them in front of the agent another way: skills.resolver pinned (per harness too) and pins. */
@@ -89,7 +94,7 @@ function laneConfig(home: string, harness: string | null, env: NodeJS.ProcessEnv
 }
 
 /** The user-level skill folders the harness loads natively, as harnessSkillDirs in setup/skill-resolver-setup.ts names them. */
-const ownSkillDirs = (harness: string, env: NodeJS.ProcessEnv) => harness === 'claude-code' ? [claudeUserSkillsDir()] : [join(env.HOME?.trim() || '', '.agents', 'skills'), join(dirname(codexConfigPath()), 'skills')];
+export const ownSkillDirs = (harness: string, env: NodeJS.ProcessEnv) => harness === 'claude-code' ? [claudeUserSkillsDir()] : [join(env.HOME?.trim() || '', '.agents', 'skills'), join(dirname(codexConfigPath()), 'skills')];
 
 const real = (d: string) => { try { return realpathSync(d); } catch { return resolve(d); /* silent-read-ok: a folder that does not exist compares by its path */ } };
 

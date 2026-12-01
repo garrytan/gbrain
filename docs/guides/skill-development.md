@@ -145,10 +145,11 @@ name a folder and exits 0 (`--json`: `skillsDir: null` and
 `folder_unresolved`); a scaffold that writes still needs a folder.
 
 **The save log** (`GBRAIN_HOME/.gbrain/skill-saves/`, owner-only) holds one line
-per save: the folder, the skill's name, a SHA-256 of SKILL.md and the file
-list, never file contents. Only GBrain's own savers write it, so skills written
-by hand or by other tools are not in it; diff the folder when you need every
-change.
+per save: the folder, the skill's name, a SHA-256 of SKILL.md, the file list
+and, on a finished save, `tree_sha256` (one SHA-256 over every file's path,
+execute bit and bytes, so a helper-file change moves it), never file contents.
+GBrain's own savers write it, and so does observed capture (below), so skills
+written by hand or by another tool get lines too.
 
 - `gbrain skills save-dir --skill <name> --saver skill-creator` also records a
   `pending` save of `<folder>/<name>`: if no `created` or `updated` line for
@@ -161,6 +162,39 @@ change.
   and pass it next time. `gap: true` means some saves may be missing (the log
   keeps about 10 MB, or a line was damaged); `next.dirs` names the folders to
   rescan. Probe for the feature with `gbrain skills saves --json --limit 0`.
+
+**Observed capture.** `gbrain skills saves --refresh [--harness claude-code|codex]`
+first records skills created, changed or deleted by hand or by another tool in
+the folders the harness loads (its own user skills folders plus
+`skills.resolver.per_harness.<harness>.dirs`), with saver `observed`. The skill
+loading hook starts it in the background at every Claude Code or Codex session
+start (at most once a minute). Each real skill folder holding a SKILL.md is
+compared with the newest line for that folder (`tree_sha256`), so a save GBrain
+recorded is never recorded again, and each change gets one line: a net change
+seen at that moment, not every edit. The first look at a folder records
+nothing (what is there is the starting point), a folder whose newest line is a
+`pending` save from the last hour is left alone, and a symlinked skill folder
+(installed by another tool) is skipped. Only metadata is kept, in the log and
+in `GBRAIN_HOME/.gbrain/skill-observe/state.json`; no brain or key is needed.
+
+### Skill-saved hooks
+
+A tool that wants each save the moment it happens (instead of reading the log
+at session start) puts one executable in
+`GBRAIN_HOME/.gbrain/hooks/skill-saved.d/`, for example `50-gskills`, mode
+`0700`. After each finished save (`created`, `updated`, `restored`, `deleted`,
+observed ones included), GBrain runs every hook there once, in the background:
+stdin is the save line plus a newline, the environment is only `PATH`, `HOME`,
+`GBRAIN_HOME` and `GBRAIN_SKILL_SAVE_CURSOR`, and the hook's process group is
+killed after 5 seconds. A hook never fails or delays the save, and a save's
+hooks are never run again. Nothing runs until a file is placed there; remove it
+to stop. A hook runs only on macOS and Linux, only when it and the two folders
+above it are owned by you and not writable by group or others, and only when it
+is a regular file (not a symlink) with the owner execute bit. Only the local
+CLI records saves, so a remote (MCP) caller never starts a hook.
+`gbrain skills hooks [--json]` lists the hooks, whether each runs and its last
+outcome (`ok`, `failed`, `timeout`, `spawn_failed`); `gbrain doctor` reports the
+same as `skill_save_hooks` and warns on an unsafe hook or a failed last run.
 
 Readers ignore unknown `event`, `saver` and `target.kind` values and unknown
 fields; `schema_version` changes only on a breaking change. Schemas:
