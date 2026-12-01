@@ -56,14 +56,16 @@ export function writesWal(sql: string): boolean {
 }
 
 /**
- * Whether a statement sent on the root handle takes the guard's probe after it: an autocommit write (`writesWal`), and
- * the COMMIT, END, ROLLBACK or ABORT of a caller's own BEGIN. The probe after a write inside that BEGIN runs in it under a
- * savepoint, so a long transaction, COMMIT AND CHAIN or ROLLBACK still checkpoints; the probe after COMMIT, END, ROLLBACK or
- * ABORT runs only when no transaction is open after it (not after AND CHAIN or ROLLBACK TO) and covers a transaction whose
- * last statement was not a write, such as one that only took an ACCESS EXCLUSIVE lock (a WAL record of its own).
+ * Whether a statement sent on the root handle takes the guard's probe after it: an autocommit write (`writesWal`), the
+ * COMMIT, END, ROLLBACK or ABORT of a caller's own BEGIN, and NOTIFY. The probe after a write inside that BEGIN runs in it
+ * under a savepoint, so a long transaction, COMMIT AND CHAIN or ROLLBACK still checkpoints; the probe after the others runs
+ * only when no transaction is open after it (not after AND CHAIN or ROLLBACK TO, nor after a NOTIFY inside a BEGIN). It
+ * covers a transaction whose last statement was not a write, such as one that only took an ACCESS EXCLUSIVE lock (a WAL
+ * record of its own), and an autocommit NOTIFY, whose transaction commits with a WAL record. Known limit: a run of
+ * lock-only transactions joined by COMMIT AND CHAIN takes no probe until a statement ends with no transaction open.
  */
 export function takesStatementGuard(sql: string): boolean {
-  return writesWal(sql) || /^(commit|end|rollback|abort)\b/i.test(leadingStatement(sql));
+  return writesWal(sql) || /^(commit|end|rollback|abort|notify)\b/i.test(leadingStatement(sql));
 }
 
 /** Resolves undefined when the statement was skipped because a transaction was open on the connection. */

@@ -542,6 +542,21 @@ describe('autocommit write statements take the guard', () => {
       expect(await redo()).not.toBe(before);
     });
 
+    test('a run of autocommit NOTIFY statements checkpoints, and a NOTIFY inside a BEGIN still leaves the isolation level settable', async () => {
+      await engine.executeRaw('LISTEN gbrain_guard_channel');
+      try {
+        const before = await arm();
+        for (let i = 0; i < 3; i++) await engine.executeRaw("NOTIFY gbrain_guard_channel, 'ping'");
+        expect(await redo()).not.toBe(before);
+        await engine.executeRaw('BEGIN');
+        try {
+          await engine.executeRaw("NOTIFY gbrain_guard_channel, 'inside'");
+          await engine.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+          expect((await engine.executeRaw<{ transaction_isolation: string }>('SHOW transaction_isolation'))[0]!.transaction_isolation).toBe('repeatable read');
+        } finally { await engine.executeRaw('ROLLBACK'); }
+      } finally { await engine.executeRaw('UNLISTEN gbrain_guard_channel'); }
+    });
+
     test('SET TRANSACTION ISOLATION LEVEL right after BEGIN still works with the guard armed', async () => {
       await arm();
       await engine.executeRaw('BEGIN');

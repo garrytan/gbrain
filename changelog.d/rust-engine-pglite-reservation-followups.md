@@ -34,3 +34,4 @@
 - On PGLite, the WAL checkpoint check now waits for both of its reads when one fails, so closing the database can no longer start while the other read still runs, and a custom `query` that throws at once no longer leaves its statement held until the database closes.
 - On PGLite, a row-locking query keeps its WAL checkpoint check when a comment sits between `FOR` and `UPDATE`, and the reserved-connection check no longer refuses a `DO` block that sets the quoted custom setting `"transaction_read_only.note"`.
 - On PGLite, a caller's own `ROLLBACK` or `ABORT` now takes the WAL checkpoint check, like its `COMMIT`, so a run of transactions that only lock a table and roll back can no longer reach the automatic checkpoint that hangs PGLite.
+- On PGLite, a `NOTIFY` run on its own now takes the WAL checkpoint check, so a long run of notifications can no longer reach the automatic checkpoint that hangs PGLite.
