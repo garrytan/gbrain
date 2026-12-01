@@ -247,6 +247,44 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ deleted: { slug, status: 'soft_deleted', noop: false }, restored: { slug, status: 'restored' }, live: true, body: 'Body.' });
     return result;
   });
+  parityTest('two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one', { methods: ['readPageSnapshot', 'getPage'] }, async (engine, backend) => {
+    // One lowercase decomposed row and one composed row with a capital accent: both normalize to the asked slug, and the
+    // caller's spelling matches neither exactly.
+    const nfd = 'notes/pair-cafe\u0301';
+    const capital = 'notes/pair-caf\u00c9';
+    const asked = 'Notes/pair-caf\u00e9';
+    if (backend === 'rust') {
+      // A Rust put stores the slug in normal form; a seed keeps a primary's stored spelling (seed/core.rs), and a seed
+      // needs an empty store, so both rows go in first, in one seed.
+      const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+      const now = new Date().toISOString();
+      const row = (id: string, slug: string, title: string) => ({ id, source_id: 'default', slug, type: 'note', title, compiled_truth: `${title}.`,
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now });
+      await store.brain.importRelation('seed-pair-spellings', 'pages', [row('90061', nfd, 'Decomposed'), row('90062', capital, 'Capital')], null);
+    } else {
+      for (const [slug, title] of [[nfd, 'Decomposed'], [capital, 'Capital']] as const) {
+        await engine.putPage('notes/pair-seed', { type: 'note', title, compiled_truth: `${title}.`, timeline: '' });
+        await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [slug, 'notes/pair-seed']);
+      }
+    }
+    let answer: { code: unknown; detail: unknown; message: string };
+    try {
+      const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string };
+      answer = { code: null, detail: null, message: `read ${page.slug}` };
+    } catch (e) {
+      answer = { code: (e as { code?: unknown }).code, detail: (e as { detail?: unknown }).detail ?? null, message: (e as Error).message };
+      if (backend === 'rust') {
+        // The store cannot open the capital row by its exact spelling, so it cannot tell whether the read is ambiguous: that
+        // refusal is the answer, never the other spelling's page and never page_not_found (PR 10748 review, finding 3).
+        expect({ code: answer.code, message: answer.message }).toEqual({ code: 'engine_capability_missing',
+          message: "This brain's engine does not support getPage (a page stored under a spelling with capitals) yet (it needs the pages capability), so nothing ran." });
+        throw e;
+      }
+    }
+    expect({ code: answer.code, detail: answer.detail, namesBoth: answer.message.includes(nfd) && answer.message.includes(capital) })
+      .toEqual({ code: 'invalid_params', detail: 'ambiguous_slug', namesBoth: true });
+    return answer;
+  });
   parityTest('a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written', { methods: ['readPageSnapshot', 'listPages'] }, async (engine, backend) => {
     const stored = 'Notes/Seed-Cap';
     const lower = 'notes/seed-cap';
