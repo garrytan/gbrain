@@ -320,6 +320,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   propose_jobs: 'error', // propose_owner_only: the sweep's remote caller is not the install's owner
   propose_decide: 'error', // propose_owner_only, as above
   agent_policy: 'ok',
+  policy_snapshot: 'ok',
   capabilities: 'ok',
   ledger: 'ok',
   get_action: 'error', // ledger_action_not_found: the sweep's caller passes an action_id that names no action

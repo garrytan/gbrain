@@ -58,7 +58,6 @@ const ALLOWLIST = new Map([
 // string in a reviewer-visible edit. Modules reached from `scripts/**` carry
 // reason 'script-reachable', which the guard verifies.
 const PERMITTED_TEST_ONLY = [
-  { path: 'src/core/setup/policy-hook.ts', reason: 'held: the Claude Code and Codex policy hook writers (GST-4183 3c-B part 1) land ahead of gbrain policy setup --harness, part 2 of the same approved plan, which wires them and removes this entry' },
   { path: 'src/core/engine-sql/persistence-admission.ts', reason: 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry' },
   { path: 'src/core/bootstrap/template-repo.ts', reason: 'script-reachable' },
   { path: 'src/core/google/provenance.ts', reason: 'held: Google provenance lister (GST-3849 PR 1) lands ahead of its callers, the per-account purge and eval suppression in the approved Google Workspace plan; the PR that wires the first caller removes this entry' },
