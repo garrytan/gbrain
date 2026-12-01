@@ -2897,9 +2897,19 @@ const PINS: Pin[] = [
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${MAX_ANCHORED}`],
   },
   {
-    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy: the entity page must be readable, the policy applies before the order and the limit, and the entity id is bound by hand; slice g3)',
+    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy: ONE statement, so the entity check and the anchored read share a snapshot; the entity must be readable, the policy applies before the order and the limit; slice g3 round 2)',
     case: { method: 'readEntityAnchoredPages', variant: 'caller', run: e => e.readEntityAnchoredPages('default', 'people/alice-example', 'caller') },
-    texts: () => [`SELECT p.id, p.title FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
+    texts: () => [`WITH e AS (
+         SELECT p.id, p.title FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}
+       ), a AS (
+         SELECT q.id, q.slug, COALESCE(q.effective_date, q.updated_at) AS anchored_at FROM pages q, e
+          WHERE q.source_id = $3 AND q.deleted_at IS NULL AND q.slug <> $4
+            AND q.type NOT IN ('question', 'synthesis') AND NOT (q.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${privatePagesFilterForCaller('q')}
+            AND (q.compiled_truth ~* ($5::text || concat_ws('|', $6::text, CASE WHEN char_length(e.title) >= 3 THEN regexp_replace(e.title, $7::text, $8::text, 'g') END) || $9::text)
+                 OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND ${rankingLinkSql('l')}))
+          ORDER BY anchored_at DESC, q.id DESC LIMIT ${MAX_ANCHORED})
+       SELECT e.id AS entity_id, e.title AS entity_title, a.id AS page_id, a.slug AS page_slug
+         FROM e LEFT JOIN a ON true ORDER BY a.anchored_at DESC NULLS LAST, a.id DESC`],
   },
   {
     from: 'src/commands/doctor/checks/foreign-writers.ts:135 repositories (the host\'s bound roots; at a597e7a6c6)',

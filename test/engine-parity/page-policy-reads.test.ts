@@ -143,6 +143,21 @@ describe('engine parity: page policy inside the limited reads', () => {
       }).toEqual({ none: ['notes/names-hush-entity'], callerEntity: null, callerPages: [], missing: { entity: null, pages: [] } });
     });
 
+  parityTest('readEntityAnchoredPages: a title with regular-expression characters names a page only as written, with and without a policy',
+    { methods: ['readEntityAnchoredPages'] }, async (engine) => {
+      // The statement under a policy builds the word pattern from the stored title, so every special character must be escaped there.
+      const title = 'Acme+ [Example] (Co) \\ end';
+      await put(engine, 'people/acme-plus', page('person', title));
+      await put(engine, 'notes/acme-plus-literal', page('note', 'Literal', {}, `We met ${title} today.`));
+      await put(engine, 'notes/acme-plus-wild', page('note', 'Wild', {}, 'We met Acmeee E (Co) \\ end today.'));
+      await put(engine, 'notes/acme-plus-hush', page('note', 'Hush', hush, `A private note about ${title}.`));
+      const read = (privacy: 'none' | 'caller') => engine.readEntityAnchoredPages('default', 'people/acme-plus', privacy);
+      expect({
+        none: (await read('none')).pages.map(p => p.slug).sort(),
+        caller: (await read('caller')).pages.map(p => p.slug),
+      }).toEqual({ none: ['notes/acme-plus-hush', 'notes/acme-plus-literal'], caller: ['notes/acme-plus-literal'] });
+    });
+
   parityTest('readPageTitle and readPageReferenceDate answer only a live page the policy admits, in the read itself',
     { methods: ['readPageTitle', 'readPageReferenceDate'] }, async (engine) => {
       await put(engine, 'people/alice-example', page('person', 'Alice Example'));
