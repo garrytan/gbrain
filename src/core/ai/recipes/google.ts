@@ -82,7 +82,15 @@ export const google: Recipe = {
       // (#9776). gemini-2.5-flash-lite is not deprecated and stays. Default-slot
       // guard tests validate hardcoded defaults against this list, so
       // re-adding a dead model here masks dead defaults.
-      models: ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'],
+      models: [
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash-lite',
+        'gemini-4-neon',
+        'gemini-4-carbon',
+        'gemini-4-argon',
+        'gemini-4-hydrogen',
+        'gemini-3.8-flash',
+      ],
       supports_tools: true,
       supports_subagent_loop: true,
       // Per-model: implicit caching is a 2.5+ capability, and this recipe
