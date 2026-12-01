@@ -13,7 +13,10 @@
  * best skill scores below it over maxIdf.
  */
 import { FIELDS, type IndexReader } from './index-format.ts';
-import { lexTerms } from './tokenize.ts';
+import { queryTerms } from './tokenize.ts';
+
+/** Per-field b multipliers (name, description, triggers, routing, body): list-like trigger/routing fields normalize gently so large multi-workflow hubs are not crushed. */
+const FIELD_B_SCALE = [1.0, 0.75, 0.4, 0.4, 0.85] as const;
 
 export interface Ranked { doc: number; score: number; norm: number }
 export interface RankResult {
@@ -46,10 +49,9 @@ export function isAcknowledgement(message: string): boolean {
  * one-word name written as $name, @name, a leading /name (a slash command,
  * not a path such as "look at /reports") or next to the word "skill".
  */
-export function mentionsSkill(message: string, id: string, name: string): boolean {
-  const text = message.normalize('NFKC').toLowerCase();
+export function mentionsSkillNormalized(text: string, id: string, name: string): boolean {
   const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_-]/u.test(c);
-  for (const form of new Set([id.toLowerCase(), name.toLowerCase()])) {
+  for (const form of new Set([id.normalize('NFKC').toLowerCase(), name.normalize('NFKC').toLowerCase()])) {
     if (form.length < 2) continue;
     const compound = /[-_:]/.test(form);
     for (let at = text.indexOf(form); at >= 0; at = text.indexOf(form, at + 1)) {
@@ -65,6 +67,37 @@ export function mentionsSkill(message: string, id: string, name: string): boolea
   return false;
 }
 
+export function mentionsSkill(message: string, id: string, name: string): boolean {
+  return mentionsSkillNormalized(message.normalize('NFKC').toLowerCase(), id, name);
+}
+
+const MAX_SELECTOR_CANDIDATES = 64;
+/** Extract candidate skill selector tokens from a pre-normalized lowercased message for O(log V) exact-name lookup. */
+export function extractSelectorCandidates(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (tok: string | undefined) => {
+    if (!tok || tok.length < 2 || seen.has(tok) || out.length >= MAX_SELECTOR_CANDIDATES) return;
+    seen.add(tok);
+    out.push(tok);
+  };
+  const lead = /^\s*\/([\p{L}\p{N}_:-]{2,})/u.exec(text);
+  if (lead) add(lead[1]);
+  let prev = '';
+  let prevWasSkill = false;
+  for (const m of text.matchAll(/[\p{L}\p{N}_:-]+/gu)) {
+    const tok = m[0];
+    const before = m.index > 0 ? text[m.index - 1] : undefined;
+    if (before === '$' || before === '@') add(tok);
+    if (tok.length >= 2 && /[-_:]/.test(tok)) add(tok);
+    if (prevWasSkill) add(tok);
+    if (/^skills?(?:$|[-_:])/.test(tok) && prev) add(prev);
+    prev = tok;
+    prevWasSkill = /(?:^|[-_:])skills?$/.test(tok);
+  }
+  return out;
+}
+
 /** The idf of a term only one of n skills holds: the most one query word can weigh in a catalog of n, so a score over it reads the same at any catalog size. */
 export const maxIdf = (n: number) => Math.log(1 + (n - 0.5) / 1.5);
 
@@ -78,16 +111,17 @@ const byName = (ix: IndexReader) => (a: Ranked, b: Ranked) => {
 export function rankIndex(ix: IndexReader, message: string, check: () => void = () => {}): RankResult {
   const p = ix.header.ranker.params;
   const w = FIELDS.map(f => p.w[f]);
+  const bf = FIELD_B_SCALE.map(s => p.b * s);
   const scores = new Float64Array(ix.n);
   const nameHits = new Set<number>();
   const seenTerms: { term: string; docs: Uint32Array; tfs: Uint16Array }[] = [];
   let idfSum = 0;
-  for (const q of new Set(lexTerms(message))) {
+  for (const { term: q, weight: qw, direct } of queryTerms(message)) {
     const ti = ix.termIndex(q);
     if (ti < 0) continue;
     const df = ix.df(ti);
     const idf = Math.log(1 + (ix.n - df + 0.5) / (df + 0.5));
-    idfSum += idf;
+    idfSum += qw * idf;
     const { docs, tfs } = ix.postings(ti);
     seenTerms.push({ term: q, docs, tfs });
     for (let k = 0; k < docs.length; k++) {
@@ -97,10 +131,12 @@ export function rankIndex(ix: IndexReader, message: string, check: () => void = 
       for (let f = 0; f < 5; f++) {
         const tf = tfs[k * 5 + f]!;
         if (!tf) continue;
-        t += (w[f]! * tf) / (1 - p.b + (p.b * ix.lens[doc * 5 + f]!) / ix.avg[f]!);
+        const ratio = ix.lens[doc * 5 + f]! / ix.avg[f]!;
+        const dampRatio = ratio > 1 ? 1 + Math.log(ratio) : ratio;
+        t += (w[f]! * tf) / (1 - bf[f]! + bf[f]! * dampRatio);
       }
-      scores[doc] += (idf * t) / (p.k1 + t);
-      if (tfs[k * 5]! > 0) nameHits.add(doc);
+      scores[doc] += (qw * idf * t) / (p.k1 + t);
+      if (direct && tfs[k * 5]! > 0) nameHits.add(doc);
     }
     check();
   }

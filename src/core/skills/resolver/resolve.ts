@@ -66,9 +66,9 @@ import { ResolverError } from './errors.ts';
 import { appendDailyLogSync, RESOLVER_LOG } from './daily-log.ts';
 import { ensureDir, writeFileAtomic } from './fsutil.ts';
 import { EXCLUDE_MAX, MATCH_STRENGTHS, type MatchStrength, STRENGTH_FIELDS, TOP_GATE_DEFAULT, TOP_GATE_MAX, TOP_K_DEFAULT, TOP_K_MAX } from './limits.ts';
-import { IndexReader, RANKER_ID, RANKER_VERSION } from './index-format.ts';
+import { EXACT_NAME_PREFIX, IndexReader, RANKER_ID, RANKER_VERSION } from './index-format.ts';
 import { assertCatalogName, catalogFile, logsDir, resolverHome } from './paths.ts';
-import { isAcknowledgement, maxIdf, mentionsSkill, rankIndex, reasonText, type Ranked, type RankResult } from './rank.ts';
+import { extractSelectorCandidates, isAcknowledgement, maxIdf, mentionsSkillNormalized, rankIndex, reasonText, type Ranked, type RankResult } from './rank.ts';
 import { commitSession, freshState, loadSession, sessionKey, type SessionState, type TurnDelta } from './session.ts';
 import { PICKER_FULL_CATALOG_MAX, PICKER_SHORTLIST, pickSkills, routerTimeoutMs, type PickerSkill, type PickOutcome, type RouterFallbackCode } from './router.ts';
 import { readBounded } from './fsutil.ts';
@@ -513,7 +513,20 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
     await awaitVectors();
     const order = loaded.map((_, c) => fused(c, floorFor));
     const nearHit = cos.some(a => a?.some(x => x >= floorFor));
-    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
+    const normMsg = input.message.normalize('NFKC').toLowerCase();
+    const selectorCands = extractSelectorCandidates(normMsg);
+    const exactDocs: number[][] = loaded.map(l => {
+      if (selectorCands.length === 0) return [];
+      const docs: number[] = [];
+      const hitDocs = new Set<number>();
+      for (const tok of selectorCands) {
+        const ti = l.ix.termIndex(`${EXACT_NAME_PREFIX}${tok}`);
+        if (ti < 0) continue;
+        for (const d of l.ix.postings(ti).docs) if (!hitDocs.has(d)) { hitDocs.add(d); docs.push(d); }
+      }
+      return docs;
+    });
+    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit && exactDocs.every(d => d.length === 0)) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
 
     interface Cand { c: number; doc: number; score: number; id: string; explicit: boolean; picked?: boolean }
     const near = (x: { c: number; doc: number }) => (cos[x.c] ? cos[x.c]![x.doc]! >= floorFor : false);
@@ -532,12 +545,22 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       if (window.length < kEff && !excluded.has(x.id) && (x.explicit || !metaOf(x.c, x.doc).dep) && !(others && metaOf(x.c, x.doc).aud) && MATCH_STRENGTHS.indexOf(strengthOf(x)) <= floor) window.push(x);
     };
     loaded.forEach((_, c) => {
+      let checked = 0;
       for (const r of ranks[c]!.ranked) {
+        if (window.length >= kEff) break;
         if (!ranks[c]!.nameHits.has(r.doc)) continue;
+        if ((++checked & 63) === 0) check();
         const m = metaOf(c, r.doc);
-        if (!seen.has(m.id) && mentionsSkill(input.message, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
+        if (!seen.has(m.id) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
+      }
+      for (const d of exactDocs[c]!) {
+        if (window.length >= kEff) break;
+        if ((++checked & 63) === 0) check();
+        const m = metaOf(c, d);
+        if (!seen.has(m.id) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: d, score: 0, id: m.id, explicit: true });
       }
     });
+    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit && window.length === 0) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
     for (const id of pick?.ids ?? []) {
       const at = offered.get(id)!;
       if (!seen.has(id)) admit({ ...at, score: ranks[at.c]!.ranked.find(r => r.doc === at.doc)?.score ?? 0, id, explicit: false, picked: true });
