@@ -19,6 +19,7 @@ import { planReconcileDeletes } from '../src/core/sync-reconcile.ts';
 import { selectionEligible } from '../src/core/persistence/sync-pass-episode.ts';
 import { checkHiddenBySearchPolicy } from '../src/commands/doctor/checks/calibration.ts';
 import { absentRecordedFile } from '../src/core/persistence/detached-pages.ts';
+import { buildRelationalArm } from '../src/core/search/relational-recall.ts';
 import { collectSyncableFiles } from '../src/commands/import.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -371,5 +372,25 @@ describe('retired/staging underscore atom exclusion (GST-4658)', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  test('relational recall excludes retired atoms without starving live neighbors and honors includeSlugPrefixes', async () => {
+    await seedPage('companies/acme-example', { type: 'company', title: 'Acme Example' });
+    await seedPage('people/alice-example', { type: 'person', title: 'Alice Example' });
+    for (let i = 0; i < 10; i++) {
+      const slug = `atoms/_culled/ret-${String(i).padStart(2, '0')}`;
+      await seedPage(slug, { type: 'atom', title: `Retired ${i}` });
+      await engine.addLink(slug, 'companies/acme-example', '', 'works_at', 'manual');
+    }
+    await engine.addLink('people/alice-example', 'companies/acme-example', '', 'works_at', 'manual');
+
+    const live = await buildRelationalArm(engine, 'Who works at Acme Example?', { limit: 5 });
+    expect(live.map(r => r.slug)).toEqual(['people/alice-example']);
+
+    const included = await buildRelationalArm(engine, 'Who works at Acme Example?', {
+      limit: 5,
+      includeSlugPrefixes: ['atoms/_'],
+    });
+    expect(included.some(r => r.slug.startsWith('atoms/_culled/'))).toBe(true);
   });
 });

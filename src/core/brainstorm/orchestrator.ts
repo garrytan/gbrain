@@ -39,6 +39,8 @@ import { hybridSearch, hybridSearchCached } from '../search/hybrid.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { fetchFar, type CloseRef, type FarPage } from './domain-bank.ts';
 import { StructuredAgentError } from '../errors.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { classifyBrainstormError } from './error-classify.ts';
 import {
   runJudge,
@@ -423,9 +425,16 @@ async function resolveBrainstormCalibrationContext(
   config: { emotional_weight?: { user_holder?: string } },
   opts: { holderOverride?: string; sourceId?: string },
 ): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
-  const dbUserHolder = typeof engine.getConfig === 'function'
-    ? await engine.getConfig('emotional_weight.user_holder')
-    : null;
+  let dbUserHolder: string | null = null;
+  if (typeof engine.getConfig === 'function') {
+    try {
+      dbUserHolder = await engine.getConfig('emotional_weight.user_holder');
+    } catch (err) {
+      // silent-read-ok: pre-config schema lacks config table; fall back to file config and rethrow real errors
+      rethrowCapabilityRefusal(err);
+      if (!isMissingSchemaObject(err, 'table', 'config')) throw err;
+    }
+  }
   const resolvedOwner = await resolveOwnerHolders(engine, {
     override: opts.holderOverride,
     configValue: dbUserHolder ?? config.emotional_weight?.user_holder ?? null,

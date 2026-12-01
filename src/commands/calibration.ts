@@ -258,9 +258,9 @@ export async function runCalibration(
  */
 export async function getCalibrationProfileOp(
   ctx: OperationContext,
-  params: { holder?: string },
+  params: { holder?: string | null },
 ): Promise<CalibrationProfileRow | null> {
-  if (params.holder !== undefined && (typeof params.holder !== 'string' || params.holder.trim().length === 0)) {
+  if (params.holder !== undefined && params.holder !== null && (typeof params.holder !== 'string' || params.holder.trim().length === 0)) {
     throw new GBrainError(
       'INVALID_HOLDER',
       'get_calibration_profile.holder must be a non-empty string',
@@ -268,7 +268,7 @@ export async function getCalibrationProfileOp(
     );
   }
   const resolvedOwner = await resolveOwnerHolders(ctx.engine, {
-    override: params.holder,
+    override: params.holder ?? undefined,
     configValue: await ctx.engine.getConfig('emotional_weight.user_holder'),
     remote: ctx.remote !== false,
   });

@@ -434,7 +434,7 @@ async function reconcileFullSyncDeletes(
     const metafilePage = metafilePagePredicate(metafilePages,
       firstMetafileHead(diskMetafileHeads(rowRoot), path => lastSynced.read(slugRoot || !scopeGitPath ? path : `${scopeGitPath}/${path}`)),
       scopeRel);
-    const reconcileSyncOpts = { ...(opts.strategy ? { strategy: opts.strategy } : {}), ...(slugRoot && scopeGitPath ? { scopeRel } : {}), metafilePage };
+    const reconcileSyncOpts = { ...(opts.strategy ? { strategy: opts.strategy } : {}), ...(opts.includeHidden ? { includeHidden: opts.includeHidden } : {}), ...(slugRoot && scopeGitPath ? { scopeRel } : {}), metafilePage };
     // collectSyncableFiles returns ABSOLUTE paths; source_path is stored
     // repo-relative (importFile uses `relative(dir, filePath)`), so relativize
     // to the same form before membership-testing — otherwise every page looks

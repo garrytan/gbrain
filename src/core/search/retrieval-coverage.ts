@@ -104,7 +104,7 @@ export function coverageScopeFilters(scope: ProjectionReadinessScope, params: un
     params.push(scope.types);
     filters.push(`p.type = ANY($${params.length}::text[])`);
   }
-  for (const prefix of scope.excludeSlugPrefixes ?? []) {
+  for (const prefix of (scope.excludeSlugPrefixes ?? []).filter(Boolean)) {
     if (prefix === RETIRED_ATOMS_EXCLUDE_PREFIX) {
       filters.push("NOT (starts_with(p.slug, 'atoms/') AND strpos(p.slug, '/_') > 0)");
     } else {

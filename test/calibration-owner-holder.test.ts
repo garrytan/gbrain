@@ -557,4 +557,36 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
     expect(rustResolved.canonical).toBe('people/alice-example');
     expect(rustResolved.holders).toContain('self');
   });
+
+  test('rejects slash-shaped aliases on owner page, allows holder: null in MCP op, and omits existing_holders on remote cold-start', async () => {
+    await engine.putPage('people/alice-example', {
+      type: 'person',
+      title: 'Alice Example',
+      compiled_truth: 'Owner profile',
+      timeline: '',
+      frontmatter: { aliases: ['people/bob-example', 'alice-unique'] },
+    }, { sourceId: 'default' });
+    await engine.putPage('people/bob-example', {
+      type: 'person',
+      title: 'Bob Example',
+      compiled_truth: 'Other person',
+      timeline: '',
+    }, { sourceId: 'default' });
+
+    const resolved = await resolveOwnerHolders(engine, { remote: false, configValue: 'people/alice-example' });
+    expect(resolved.holders).toContain('alice-unique');
+    expect(resolved.holders).not.toContain('people/bob-example');
+
+    const nullHolderResult = await getCalibrationProfileOp(makeCtx(false), { holder: null });
+    expect(nullHolderResult).toBeNull();
+
+    await seedTake({
+      slug: 'people/bob-example',
+      holder: 'people/bob-example',
+      claim: 'Bob bet',
+    });
+    const remoteCold = await runPhaseCalibrationProfile(makeCtx(true), {});
+    expect((remoteCold.details as Record<string, unknown>).reason).toBe('no_takes');
+    expect((remoteCold.details as Record<string, unknown>).existing_holders).toBeUndefined();
+  });
 });

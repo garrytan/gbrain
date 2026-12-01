@@ -89,7 +89,7 @@ async function readUniqueOwnerAliases(
     const seenAliases = new Set<string>();
     for (const row of candidateRows) {
       const alias = typeof row.alias === 'string' ? row.alias.trim() : '';
-      if (!alias || NON_OWNER_ALIAS_DENYLIST.has(alias.toLowerCase()) || seenAliases.has(alias)) continue;
+      if (!alias || alias.includes('/') || NON_OWNER_ALIAS_DENYLIST.has(alias.toLowerCase()) || seenAliases.has(alias)) continue;
       seenAliases.add(alias);
       const lower = alias.toLowerCase();
       const canonicalNorm = normalizeAlias(alias) || lower;

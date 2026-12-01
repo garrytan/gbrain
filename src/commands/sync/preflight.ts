@@ -959,7 +959,8 @@ async function resolveWorkingTreeScope(
   // or, gone from it, by its last committed blob, at its depth below the source root.
   const metafilePage = metafilePagePredicate(metafilePages,
     firstMetafileHead(diskMetafileHeads(gitContextRoot), gitMetafileHeads(gitContextRoot, commits).read), scopeRel);
-  const syncOpts = { strategy: opts.strategy, includeHidden: opts.includeHidden, metafilePage, ...(scoped ? { scopeRel } : {}) };
+  const syncOpts = { strategy: opts.strategy, includeHidden: opts.includeHidden, metafilePage };
+  if (scoped) Object.assign(syncOpts, { scopeRel });
 
   // Filtered working-tree counts. Renames decompose as add(to) + delete(from)
   // — the same decomposition the import path applies — so a rename-only dirty

@@ -220,9 +220,10 @@ async function buildColdStartCalibrationResult(
     scope: ScopedReadOpts;
     scorecard: { total_bets: number; resolved: number; unresolvable_count?: number };
     result: CalibrationProfileResult;
+    remote?: boolean;
   },
 ): Promise<{ summary: string; details: Record<string, unknown>; status: PhaseStatus }> {
-  const { holder, holders, scope, scorecard, result } = opts;
+  const { holder, holders, scope, scorecard, result, remote = false } = opts;
   const diagParams: unknown[] = [];
   let sourcePred = '';
   if (scope.sourceIds && scope.sourceIds.length > 0) {
@@ -285,23 +286,25 @@ async function buildColdStartCalibrationResult(
   }
 
   let existingHolders: Array<{ holder: string; total: number; resolved: number }> = [];
-  try {
-    existingHolders = (await engine.executeRaw<{ holder: string; total: number; resolved: number }>(
-      `SELECT t.holder,
-              COUNT(*)::int AS total,
-              COUNT(*) FILTER (WHERE t.resolved_quality IN ('correct','incorrect','partial'))::int AS resolved
-         FROM takes t
-         JOIN pages p ON p.id = t.page_id
-        WHERE p.deleted_at IS NULL AND t.active = TRUE AND t.kind <> 'fact'${sourcePred}
-        GROUP BY t.holder
-        ORDER BY resolved DESC, total DESC, t.holder ASC
-        LIMIT 5`,
-      diagParams,
-    )).map(r => ({ holder: r.holder, total: Number(r.total), resolved: Number(r.resolved) }));
-  } catch (err) {
-    // silent-read-ok: pre-takes schema falls back to neutral no_takes summary; real errors rethrow
-    rethrowCapabilityRefusal(err);
-    if (!isMissingSchemaObject(err, 'table', ['takes', 'pages'])) throw err;
+  if (!remote) {
+    try {
+      existingHolders = (await engine.executeRaw<{ holder: string; total: number; resolved: number }>(
+        `SELECT t.holder,
+                COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE t.resolved_quality IN ('correct','incorrect','partial'))::int AS resolved
+           FROM takes t
+           JOIN pages p ON p.id = t.page_id
+          WHERE p.deleted_at IS NULL AND t.active = TRUE AND t.kind <> 'fact'${sourcePred}
+          GROUP BY t.holder
+          ORDER BY resolved DESC, total DESC, t.holder ASC
+          LIMIT 5`,
+        diagParams,
+      )).map(r => ({ holder: r.holder, total: Number(r.total), resolved: Number(r.resolved) }));
+    } catch (err) {
+      // silent-read-ok: pre-takes schema falls back to neutral no_takes summary; real errors rethrow
+      rethrowCapabilityRefusal(err);
+      if (!isMissingSchemaObject(err, 'table', ['takes', 'pages'])) throw err;
+    }
   }
   if (existingHolders.length > 0) {
     const listed = existingHolders.map(h => `${h.holder} (${h.resolved} resolved / ${h.total} total)`).join(', ');
@@ -409,7 +412,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
 
     // Cold-brain branch: distinguish unresolved/undated takes from an unmapped holder.
     if (scorecard.resolved < 5) {
-      return buildColdStartCalibrationResult(engine, { holder, holders, scope, scorecard, result });
+      return buildColdStartCalibrationResult(engine, { holder, holders, scope, scorecard, result, remote: ctx.remote !== false });
     }
 
     // The profile is a function of the scorecard and the model: when neither
