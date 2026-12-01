@@ -238,8 +238,10 @@ impl<T: JsonbColumn> Exact<T> {
     }
 
     /// Drops the kept digits of top-level `key`, so the value's own number text prints there.
+    /// It edits the kept text itself, not its overlay: a number the value changed keeps its old
+    /// text, which only a later equal number takes back (as a change in place does).
     fn forget_key(&mut self, key: &str) {
-        if let Some(Jsonb::Object(mut entries)) = self.kept() {
+        if let Some(Jsonb::Object(mut entries)) = self.text.as_deref().and_then(pg_jsonb::parse) {
             entries.retain(|(k, _)| k != key);
             self.text = Some(Jsonb::Object(entries).text().into_boxed_str());
         }
