@@ -216,7 +216,19 @@ function settingNameAt(sql: string, from: number): [string, number] {
 const READ_ONLY_SETTINGS = new Set(['TRANSACTION_READ_ONLY', 'DEFAULT_TRANSACTION_READ_ONLY']);
 /** The same names as set_config compares a constant one (case ignored). */
 const READ_ONLY_SETTING_NAMES = new Set(['transaction_read_only', 'default_transaction_read_only']);
-type SqlToken = { kind: 'word' | 'quoted' | 'string' | 'other'; text: string; end: number; plain?: boolean };
+type SqlToken = { kind: 'word' | 'quoted' | 'string' | 'other'; text: string; end: number; plain?: boolean; unicode?: boolean };
+
+/** The value of an E'' string's body as PostgreSQL decodes it: \b \f \n \r \t, octal, \x hex, \u and \U code points, `''`. */
+function escapedString(raw: string): string {
+  const named: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+  return raw.replace(/''|\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([\s\S]))/g,
+    (whole, octal?: string, hex?: string, u4?: string, u8?: string, other?: string) => {
+      if (whole === "''") return "'";
+      const code = octal !== undefined ? parseInt(octal, 8) : hex !== undefined ? parseInt(hex, 16) : u4 ?? u8 ? parseInt((u4 ?? u8)!, 16) : undefined;
+      if (code !== undefined) return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      return named[other!] ?? other!;
+    });
+}
 const WORD = /[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/uy;
 const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*)?\$/uy;
 
@@ -254,13 +266,14 @@ function sqlTokens(sql: string): SqlToken[] | undefined {
       const escape = adjacent && /^[Ee]$/.test(prefix!.text);
       const end = quoted("'", i + 1, escape);
       if (end < 0) return undefined;
-      // The string's value: a doubled quote (and, in an E'' string, a backslash-escaped quote or backslash) is one character,
-      // so a DO body is read as the SQL PostgreSQL runs.
-      const raw = sql.slice(i + 1, end - 1).replaceAll("''", "'");
-      const text = escape ? raw.replace(/\\(['\\])/g, '$1') : raw;
+      // The string's value, so a DO body is read as the SQL PostgreSQL runs: a doubled quote is one quote, and an E''
+      // string's backslash escapes are decoded (escapedString). A U&'' string keeps its escapes (`unicode`).
+      const raw = sql.slice(i + 1, end - 1);
+      const text = escape ? escapedString(raw) : raw.replaceAll("''", "'");
+      const unicode = !adjacent && sql[i - 1] === '&';
       // PostgreSQL joins string constants separated only by whitespace that holds a newline; join any two in a row.
-      if (prefix?.kind === 'string' && !adjacent) { prefix.text += text; prefix.end = end; }
-      else tokens.push({ kind: 'string', text, end, plain: !adjacent && sql[i - 1] !== '&' });
+      if (prefix?.kind === 'string' && !adjacent) { prefix.text += text; prefix.end = end; prefix.unicode ||= unicode; }
+      else tokens.push({ kind: 'string', text, end, plain: !adjacent && !unicode, unicode });
       i = end;
       continue;
     }
@@ -304,7 +317,7 @@ const nameOf = (token: SqlToken | undefined) => token?.kind === 'word' ? token.t
 function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
   const tokens = depth > 4 ? undefined : sqlTokens(sql);
   if (!tokens) return /transaction_read_only/i.test(sql);
-  const body = inBody || nameOf(tokens[0]) === 'do';
+  const body = inBody || nameOf(tokens.find(token => token.text !== ';')) === 'do';
   const constant = (at: number) => tokens[at]?.kind === 'string' && tokens[at]!.plain === true;
   const skipped = new Set<number>();
   tokens.forEach((token, at) => {
@@ -323,7 +336,8 @@ function namesReadOnlySetting(sql: string, inBody = false, depth = 0): boolean {
     }
   });
   return tokens.some((token, at) => token.kind !== 'other' && !skipped.has(at)
-    && (body && token.kind === 'string' ? namesReadOnlySetting(token.text, true, depth + 1) : /transaction_read_only/i.test(token.text)));
+    // A U&'' string in a DO body keeps its escapes (one could end a comment), so any mention there counts.
+    && (body && token.kind === 'string' && !token.unicode ? namesReadOnlySetting(token.text, true, depth + 1) : /transaction_read_only/i.test(token.text)));
 }
 
 /**
@@ -339,7 +353,7 @@ function callsSetConfig(sql: string): boolean {
 
 /**
  * A statement that could switch the open transaction between read-only and read-write, after any leading trivia:
- * SET TRANSACTION, SET SESSION CHARACTERISTICS, SET or RESET of `transaction_read_only` or `default_transaction_read_only`
+ * SET [LOCAL | SESSION] TRANSACTION, SET [LOCAL | SESSION] SESSION CHARACTERISTICS, SET or RESET of `transaction_read_only` or `default_transaction_read_only`
  * (plain or quoted, any case), a statement naming either setting that calls set_config, and a DO block naming either
  * (it can SET one inside its body), and RESET ALL. A SET whose name cannot be read, such as a Unicode-escaped `U&"..."` name, is refused too. Other settings
  * (statement_timeout, row_security, custom `gbrain.*` settings) are not mode changes, and a name in a comment, or in a
@@ -348,18 +362,25 @@ function callsSetConfig(sql: string): boolean {
 function changesTransactionMode(sql: string): boolean {
   const [first, afterFirst] = keywordAt(sql, 0);
   if (first === 'SET' || first === 'RESET') {
+    // A dotted name (transaction.note, "all".note, transaction_read_only.note) is a custom setting, and a quoted name
+    // ("session".note) is never the keyword it spells.
+    const dotted = (at: number) => sql[skipTrivia(sql, at)] === '.';
+    const keyword = (at: number) => sql[skipTrivia(sql, at)] === '"' ? '' : settingNameAt(sql, at)[0];
     let [name, afterName] = settingNameAt(sql, afterFirst);
-    // A quoted name ("session".note) is never the keyword it spells.
-    if (first === 'SET' && sql[skipTrivia(sql, afterFirst)] !== '"') {
-      if (name === 'TRANSACTION') return true;
-      if (name === 'LOCAL' || name === 'SESSION') {
-        const [next, afterNext] = settingNameAt(sql, afterName);
-        if (name === 'SESSION' && next === 'CHARACTERISTICS') return true;
-        [name, afterName] = [next, afterNext];
+    if (dotted(afterName)) return false;
+    if (first === 'SET') {
+      // TRANSACTION ... or SESSION CHARACTERISTICS ..., unquoted and undotted, right after SET or after SET LOCAL | SESSION.
+      const word = (at: number): [string, number] => { const [, after] = settingNameAt(sql, at); return [dotted(after) ? '' : keyword(at), after]; };
+      const clause = (at: number) => { const [text, after] = word(at); return text === 'TRANSACTION' || (text === 'SESSION' && word(after)[0] === 'CHARACTERISTICS'); };
+      if (clause(afterFirst)) return true;
+      if (word(afterFirst)[0] === 'LOCAL' || word(afterFirst)[0] === 'SESSION') {
+        if (clause(afterName)) return true;
+        [name, afterName] = settingNameAt(sql, afterName);
+        if (dotted(afterName)) return false;
       }
     }
-    // RESET ALL resets default_transaction_read_only too. A dotted name (transaction_read_only.note) is a custom setting.
-    return name === '' || (READ_ONLY_SETTINGS.has(name) && sql[skipTrivia(sql, afterName)] !== '.') || (first === 'RESET' && name === 'ALL');
+    // RESET ALL resets default_transaction_read_only too.
+    return name === '' || READ_ONLY_SETTINGS.has(name) || (first === 'RESET' && keyword(afterFirst) === 'ALL');
   }
   // Any ASCII-folded spelling of either name contains this; PostgreSQL folds only ASCII letters. A comment, or a
   // current_setting read of a constant name, never changes the mode, so set_config of another setting beside it still runs.
@@ -475,7 +496,7 @@ export class PgliteStatementCache {
   private retired: string[] = [];
   private next = 0;
   /** Guarded statements a wrapper or override owns (statementThen), waiting for it to pass them on to the root handle. */
-  private readonly passedOn: Array<{ sql: string; inTransaction: boolean; after: (run: ProbeQuery) => Promise<void>; taken: boolean }> = [];
+  private readonly passedOn: Array<{ sql: string; params: unknown[]; inTransaction: boolean; after: (run: ProbeQuery) => Promise<void>; taken: boolean }> = [];
 
   constructor(private readonly db: PGlite, private readonly capacity = 256) {
     recheckBrokenUnderMutex(db as GuardedDatabase);
@@ -508,7 +529,8 @@ export class PgliteStatementCache {
     }
     if (key === 'query') return (sql: string, params?: unknown[], options?: unknown) => {
       if (options !== undefined || (inTransaction && (target as Transaction).closed)) return this.observe(sql, () => query(sql, params as never[], options as never));
-      const passed = inTransaction ? undefined : this.passedOn.find(entry => !entry.taken && entry.sql === sql);
+      // The same call passed on: its text and its very parameter array, so another caller's same text never takes the probe.
+      const passed = inTransaction ? undefined : this.passedOn.find(entry => !entry.taken && entry.sql === sql && entry.params === params);
       if (!passed) return this.query(sql, params ?? [], inTransaction, () => query(sql, params as never[]));
       passed.taken = true;
       return this.runThen(sql, params ?? [], passed.inTransaction, passed.after);
@@ -543,8 +565,9 @@ export class PgliteStatementCache {
    * set its isolation level. `after` runs only when the statement succeeded and must not throw. Same cached path, stale-plan
    * retry and refusals as the root handle's query. When the caller passes another handle than the root one (`handle`: a
    * wrapper or recorder in front of `engine.db`), or the root handle carries an instance override of `query` (a test
-   * seam), that `query` owns the statement, as it would on the root handle; when it passes the same text on to the root
-   * handle's `query`, that call runs the statement and the probe in one turn as above (`passedOn`). A wrapper that answers
+   * seam), that `query` owns the statement, as it would on the root handle; when it passes the same text and the same
+   * parameter array on to the root handle's `query`, that call runs the statement and the probe in one turn as above
+   * (`passedOn`). A wrapper that answers
    * without the root handle gets the probe in the next turn, inside an open transaction only when the statement wrote
    * and one was open when it was sent; a failure to take that turn does not fail the statement, which already ran.
    */
@@ -555,7 +578,7 @@ export class PgliteStatementCache {
     const owner = handle ?? (Object.hasOwn(db, 'query') ? db : undefined);
     if (owner) {
       const openWhenSent = db.isInTransaction();
-      const entry = { sql, inTransaction, after, taken: false };
+      const entry = { sql, params, inTransaction, after, taken: false };
       this.passedOn.push(entry);
       const done = () => { this.passedOn.splice(this.passedOn.indexOf(entry), 1); };
       return (owner.query(sql, params) as Promise<Results>).then(result => {

@@ -147,6 +147,15 @@ const READ_WRITE_FLIPS: Statement[] = [
   [String.raw`SELECT U&"set\005Fconfig"('transaction_read_only', 'on', true)`],
   ["DO 'BEGIN RAISE NOTICE ''--''; PERFORM set_config(''transaction_read_only'', ''on'', true); END'"],
   [String.raw`DO E'BEGIN RAISE NOTICE \'--\'; PERFORM set_config(\'transaction_read_only\', \'on\', true); END'`],
+  [String.raw`DO E'BEGIN -- explanation\nSET LOCAL transaction_read_only = on; END'`],
+  [String.raw`DO E'BEGIN -- explanation\012SET LOCAL transaction_read_only = on; END'`],
+  [String.raw`DO E'BEGIN -- explanation\x0aSET LOCAL transaction_read_only = on; END'`],
+  [String.raw`DO E'BEGIN -- explanation\u000ASET LOCAL transaction_read_only = on; END'`],
+  [String.raw`DO U&'BEGIN -- explanation\000ASET LOCAL transaction_read_only = on; END'`],
+  [String.raw`SELECT set_config(E'transaction\x5Fread_only', 'on', true)`],
+  ['SET LOCAL TRANSACTION READ ONLY'],
+  ['SET SESSION TRANSACTION READ ONLY'],
+  ['SET LOCAL SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'],
 ];
 
 describe('a withReservedConnection callback cannot change the read-only mode of its caller\'s transaction', () => {
@@ -248,6 +257,12 @@ describe('a withReservedConnection callback cannot change the read-only mode of 
         ["SELECT set_config('application_name', 'ordinary', true), current_setting(('transaction_read_only')) AS mode"],
         ["SELECT current_setting('statement_timeout') AS timeout /* set_config is not called here */, 'transaction_read_only' AS name"],
         ['SHOW transaction_read_only'],
+        ["SET transaction.note TO 'keep'"],
+        ["SET LOCAL transaction.note TO 'keep'"],
+        ["SET SESSION \"characteristics\".note TO 'keep'"],
+        ["SET SESSION characteristics.note TO 'keep'"],
+        ['RESET "all".note'],
+        ["; DO $$ BEGIN -- transaction_read_only stays as it is\n PERFORM set_config('statement_timeout', '2s', true); END $$"],
       ];
       const { conn, write, rows } = await attempt(mode, allowed);
       expect(conn).toEqual(allowed.map(() => 'resolved'));
