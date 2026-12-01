@@ -126,6 +126,16 @@ describe('recall scoring of stale vector reads', () => {
     expect((await run([vectorRead()], hits(['a', 'b', 'c']), undefined, clean.dir)).recallAsks).toBe(1);
   });
 
+  test('a loss before the first full pass (the startup doubt still showing) survives a restart: no recall sample until a full pass', async () => {
+    const first = await run([JSON.stringify({ t: 'watermark', valid: false, reason: 'apply_failed:busy' }) + '\n'], hits(['a', 'b', 'c'])); // no full pass yet: the saved reason stays not_reconciled
+    const restarted = await run([vectorRead()], hits(['a', 'b', 'c']), undefined, first.dir);
+    expect(restarted.rows).toHaveLength(1);
+    expect(restarted.recallAsks).toBe(0); // before the fix: 1, the saved startup reason hid the loss behind it
+    const pass = JSON.stringify({ t: 'rpc', id: 7, method: 'watermark', args: { valid: true, since: Date.now() + 1_000 } }) + '\n';
+    const repaired = await run([pass], hits(['a', 'b', 'c']), undefined, first.dir); // control: a full pass that restores coverage clears it
+    expect((await run([vectorRead()], hits(['a', 'b', 'c']), undefined, repaired.dir)).recallAsks).toBe(1);
+  });
+
   test('control: after a full pass restores coverage, a fresh vector read asks again', async () => {
     const pass = JSON.stringify({ t: 'rpc', id: 7, method: 'watermark', args: { valid: true, since: Date.now() + 1_000 } }) + '\n';
     const r = await run([JSON.stringify({ t: 'watermark', valid: false, reason: 'apply_failed:busy' }) + '\n', pass, vectorRead()], hits(['a', 'b', 'c']));

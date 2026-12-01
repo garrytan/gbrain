@@ -222,7 +222,7 @@ export class FollowChild {
     };
     delete this.file.seal; // only the owner start below may use it, and never twice
     const saved = keep?.watermark;
-    this.carriedLoss = saved !== undefined && !saved.valid && !CARRIED_DOUBT.has(saved.invalidated_reason ?? '');
+    this.carriedLoss = saved !== undefined && !saved.valid && (keep?.coverage_lost === true || !CARRIED_DOUBT.has(saved.invalidated_reason ?? ''));
     if (!o.owner()) { delete this.file.continuity; return; }
     this.wasOwner = true;
     // Why no seal is taken over, named in status: a close that would not seal left its own reason.
@@ -537,6 +537,7 @@ export class FollowChild {
       if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
       if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
     } else { this.fullAt = Math.max(this.fullAt ?? 0, until); this.fullInvalidationCount++; }
+    if (!CARRIED_DOUBT.has(reason)) this.file!.coverage_lost = true; // saved apart from the reason, which may stay a start doubt
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
     if (!w.valid && w.invalidated_reason !== SEAL_CONFIRM_PENDING) return;
     w.valid = false; w.through = null; w.invalidated_reason = reason;
@@ -606,6 +607,7 @@ export class FollowChild {
     if (this.fullAt === null && this.provisionalAt === null && this.dirty.size === 0 && !file.watermark.valid) {
       file.watermark = { valid: true, through: new Date(since).toISOString(), invalidated_reason: null };
       this.carriedLoss = false;
+      delete file.coverage_lost;
     }
   }
 

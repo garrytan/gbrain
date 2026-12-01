@@ -8,7 +8,7 @@
  * epoch id, never its integrity. (4) A real PGLite brain and the real command; the loss record is written by the shadow's
  * own writer (evidence-integrity.ts), inside the status reader, so it lands after the status was built.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,7 @@ import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, t
 import { readConfiguredEpochId, readConfiguredShadowStatus } from '../src/shadow/status-document.ts';
 import { capabilitySetHash, ensureEpoch } from '../src/shadow/evidence-epoch.ts';
 import { markEvidenceMissing } from '../src/shadow/evidence-integrity.ts';
+import * as ledgerModule from '../src/shadow/ledger.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
 
@@ -76,6 +77,28 @@ describe('the swap plan re-checks the evidence integrity after its last wait', (
       expect(env.reason).toBe('evidence_epoch_changed');
       expect(env.class).toBe('retryable');
       expect(String(env.detail)).toContain(`epoch before: ${epoch}; epoch after: ${epoch}:evidence_missing`);
+    });
+  });
+
+  test('a loss record that lands while the re-check reads the ledger refuses evidence_epoch_changed, never a plan on the lost rows', async () => {
+    await withEnv({ GBRAIN_HOME: home() }, async () => {
+      const now = new Date();
+      const { dir, epoch } = shadowWithEpoch(now);
+      const original = ledgerModule.eachLedgerDay;
+      let scans = 0;
+      let spy: { mockRestore(): void } | null = null;
+      try {
+        // Armed after the status read, so only the re-check's ledger scan sees it: a shadow child marks the loss mid-scan.
+        const run = await plan(now, () => {
+          spy = spyOn(ledgerModule, 'eachLedgerDay').mockImplementation((d, first, each) => { scans++; markEvidenceMissing(dir, epoch, 'append_failed:enospc'); return original(d, first, each); });
+        });
+        expect(scans).toBe(1); // the loss landed inside the re-check's scan, after its first integrity read
+        expect(run.stdout).toBe(''); // before the fix: a plan, judged on a status that counted the lost rows
+        expect(run.code).toBe(1);
+        const env = JSON.parse(run.error);
+        expect(env.reason).toBe('evidence_epoch_changed');
+        expect(String(env.detail)).toContain(`epoch before: ${epoch}; epoch after: ${epoch}:evidence_missing`);
+      } finally { (spy as { mockRestore(): void } | null)?.mockRestore(); }
     });
   });
 

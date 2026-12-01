@@ -97,7 +97,8 @@ export function finishedSeedState(dir: string, record: SeedRecord | null = readS
  * `:ledger_unreadable` when a day file or the ledger folder cannot be read (the status then has no reads), read
  * synchronously from files alone (no database, no wait); null when no shadow runs for the brain or no readable manifest exists. The swap plan re-checks it after its
  * last wait against the token of the status it judges (plan.ts `evidenceToken`), so a loss record, or a day file left cut off
- * or unreadable, that lands during that wait refuses. A day file deleted or cut back at a line end during that wait
+ * or unreadable, that lands during that wait refuses; the loss records are read before and after the ledger scan, so one
+ * published during the scan refuses too. A day file deleted or cut back at a line end during that wait
  * changes no token: such a hand edit is not seen there (a running evidence writer records it when it next appends or ends). */
 export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
   const c = config();
@@ -109,6 +110,8 @@ export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' 
   if (!epoch) return null;
   if (!readEvidenceIntegrity(dir, epoch.epoch_id).intact) return `${epoch.epoch_id}:evidence_missing`;
   const ledger = eachLedgerDay(dir, firstLedgerDay(epoch.started_at), () => {});
+  // Read again after the scan: a loss record published while the day files were read still makes the token missing.
+  if (!readEvidenceIntegrity(dir, epoch.epoch_id).intact) return `${epoch.epoch_id}:evidence_missing`;
   return ledger === 'tail_cut' ? `${epoch.epoch_id}:ledger_not_whole` : ledger === 'unreadable' ? `${epoch.epoch_id}:ledger_unreadable` : epoch.epoch_id;
 }
 

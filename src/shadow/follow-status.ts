@@ -71,6 +71,12 @@ export interface FollowerFile {
   seal?: FollowerSeal;
   /** The last seal decision and its reason code (status `follower.seal`): every refusal is named, none is silent. */
   seal_outcome?: SealOutcome;
+  /**
+   * Coverage was lost (a failed apply, a sequence gap, a dirty relation) since the watermark was last valid, whatever reason
+   * the watermark shows: a loss behind a session's start doubt keeps that doubt as its reason. Cleared only when a pass
+   * restores the watermark (follow-child.ts `carriedLoss`); absent: no loss recorded.
+   */
+  coverage_lost?: true;
 }
 
 /** The reason PGLite never takes a seal over: it has no proof of database continuity between sessions (seal.ts). */
