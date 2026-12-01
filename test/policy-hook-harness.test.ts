@@ -211,6 +211,31 @@ describe.skipIf(!NODE)('OpenClaw before_tool_call', () => {
     expect(ask.out).toEqual([{ requireApproval: { title: 'GBrain agent policy', description: 'policy_ask: ask first', severity: 'warning' } }]);
   });
 
+  test('a silent-until line keeps the gate quiet until it passes; then the stale copy gates', () => {
+    const quiet = root();
+    publish(quiet, '#silent-until\t' + (Math.floor(Date.now() / 1000) + 3600) + '\nexec\tgbrain\n');
+    expect(drive(quiet, '{"gbrain_policy":1,"decision":"deny"}', [['before', exec('gbrain delete x --purge')]]).log).toEqual([]);
+    const stale = root();
+    publish(stale, '#silent-until\t' + (Math.floor(Date.now() / 1000) - 60) + '\nexec\tgbrain\n');
+    const got = drive(stale, null, [['before', exec('gbrain delete x --purge')]]);
+    expect(got.log).toHaveLength(1);
+    expect((got.out[0] as { block: boolean }).block).toBe(true);
+  });
+
+  test('a dispatched server:tool call is matched and asked about as mcp__server__tool', () => {
+    const r = root();
+    publish(r, 'mcp__*__send_*\t\n');
+    const call = { toolName: 'tool_call', params: { id: 'mail:send_email', args: { to: 'alice@example.com' } }, toolCallId: 'call-9' };
+    const got = drive(r, '{"gbrain_policy":1,"decision":"ask","code":"policy_ask","reason":"policy_ask: ask first"}', [['before', call]]);
+    expect(got.out).toEqual([{ requireApproval: { title: 'GBrain agent policy', description: 'policy_ask: ask first', severity: 'warning' } }]);
+    const asked = JSON.parse(got.log[0]!.slice('hook pre-tool --harness openclaw '.length));
+    expect(asked).toMatchObject({ tool_name: 'mcp__mail__send_email', tool_input: { to: 'alice@example.com' } });
+    expect(asked.tool_names).toBeUndefined();
+    const bare = root();
+    publish(bare, 'send_*\t\n');
+    expect(drive(bare, '{"gbrain_policy":1,"decision":"deny","reason":"no"}', [['before', call]]).out).toEqual([{ block: true, blockReason: 'no' }]);
+  });
+
   test('gbrain failing on an enforced brain blocks; an empty map (enforcement off) starts nothing', () => {
     const r = root();
     publish(r, 'exec\tgbrain\n');

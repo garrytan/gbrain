@@ -10,19 +10,24 @@
  * for a tool the published map does not name. Heartbeat lines carry the event, the code and the duration, never the
  * tool input.
  */
-import { loadConfig, type GBrainConfig } from '../core/config.ts';
+import { isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestPolicyHook } from '../core/context/resolve-ipc.ts';
+import { boundHookInput } from '../core/context/policy-hook-ipc.ts';
 import { writeHeartbeat } from '../core/context/hook-heartbeat.ts';
 import { decideFromFile, HOOK_DEADLINE_MS, isHookHarness, renderHookOutput, timeoutAnswer, toolCallOf, type HookAnswer, type HookCode, type HookHarness, type ToolCall } from '../core/policy/hook.ts';
 import { readServedFile } from '../core/policy/served.ts';
+import { spoolPost } from '../core/policy/post-spool.ts';
+import { fetchHostedPolicy, refreshHostedPolicySoon } from '../core/policy/hosted.ts';
 
 export interface PolicyHookIo {
   stdin?: string;
   write?: (s: string) => void;
   /** undefined: the real config; null: none (no serve to ask). */
   configOverride?: GBrainConfig | null;
-  /** The gbrain home served.json is read from (default: this install's). */
+  /** The gbrain home served.json is read from and the post spool written to (default: this install's). */
   home?: string;
+  /** Test seam for the thin-client fetch (gbrain hook policy-fetch). */
+  spawnFn?: (argv: string[]) => void;
   deadlineMs?: number;
   disableTelemetry?: boolean;
 }
@@ -44,26 +49,46 @@ async function readStdin(io: PolicyHookIo, ms: number): Promise<Record<string, u
   } catch { return null; }
 }
 
-/** Serve's answer, or null when serve cannot give one (not running, older, refused). */
-async function askServe(io: PolicyHookIo, phase: 'pre' | 'post', call: ToolCall): Promise<HookAnswer | null> {
-  const cfg = io.configOverride !== undefined ? io.configOverride : loadConfig();
+const configOf = (io: PolicyHookIo): GBrainConfig | null => io.configOverride !== undefined ? io.configOverride : loadConfig();
+
+/** Serve's answer, or null when serve cannot give one (not running, older, refused). The input goes bounded (boundHookInput). */
+async function askServe(cfg: GBrainConfig | null, phase: 'pre' | 'post', call: ToolCall): Promise<HookAnswer | null> {
   const socket = await hookResolveSocketForConfig(cfg, undefined, { delegation: true }).catch(() => null);
   const secret = socket ? readIpcSecretForConfig(cfg) : null;
   if (!socket || !secret) return null;
-  const res = await requestPolicyHook(socket, { secret, phase, harness: call.harness, tool: call.tool, input: call.input,
+  const res = await requestPolicyHook(socket, { secret, phase, harness: call.harness, tool: call.tool, ...boundHookInput(call.input),
     ...(call.tool_use_id ? { tool_use_id: call.tool_use_id } : {}), ...(call.session ? { session: call.session } : {}), ...(call.failed ? { failed: true } : {}) });
   if (res === IPC_UNAVAILABLE || 'degraded' in res || !res.ok || !res.decision) return null;
   return { decision: res.decision, via: 'serve', ...(res.code ? { code: res.code as HookCode } : {}), ...(res.reason ? { reason: res.reason } : {}), ...(res.action_id ? { action_id: res.action_id } : {}) };
 }
 
 export async function decidePolicyHook(io: PolicyHookIo, phase: 'pre' | 'post', call: ToolCall): Promise<HookAnswer> {
-  const served = await askServe(io, phase, call).catch(() => null);
+  const cfg = configOf(io);
+  const served = await askServe(cfg, phase, call).catch(() => null);
   if (served) return served;
-  // Without serve a post hook has nothing to settle; a pre hook decides from the file, which only tightens.
-  return phase === 'post' ? { decision: 'none', via: 'file' } : decideFromFile(readServedFile(io.home), call);
+  refreshHostedPolicySoon(cfg, { ...(io.home ? { home: io.home } : {}), ...(io.spawnFn ? { spawnFn: io.spawnFn } : {}) });
+  if (phase === 'post') {
+    // Serve settles it when it is back (post-spool.ts), so the spend is neither dropped nor left to age out. A thin client
+    // has no local serve to replay a spool, so it keeps nothing.
+    const kept = call.tool_use_id && !isThinClient(cfg) ? spoolPost({ at: new Date().toISOString(), harness: call.harness, tool: call.tool, ...boundHookInput(call.input), tool_use_id: call.tool_use_id,
+      ...(call.session ? { session: call.session } : {}), ...(call.failed ? { failed: true } : {}) }, io.home) : false;
+    return { decision: 'none', via: kept ? 'spool' : 'file' };
+  }
+  // A pre hook decides from the file, which only tightens.
+  return decideFromFile(readServedFile(io.home), call);
 }
 
-export async function runPolicyHook(event: 'pre-tool' | 'post-tool', args: string[], io: PolicyHookIo = {}): Promise<number> {
+/** gbrain hook policy-fetch: a thin client refreshes served.json from its brain host (hosted.ts); elsewhere a no-op. */
+async function runPolicyFetch(io: PolicyHookIo): Promise<number> {
+  const cfg = configOf(io);
+  if (!cfg || !isThinClient(cfg)) return 0;
+  const fetched = await fetchHostedPolicy(cfg, io.home ? { home: io.home } : {});
+  if (!fetched.ok) process.stderr.write(`${fetched.code}: ${fetched.message}\n`);
+  return fetched.ok ? 0 : 1;
+}
+
+export async function runPolicyHook(event: 'pre-tool' | 'post-tool' | 'policy-fetch', args: string[], io: PolicyHookIo = {}): Promise<number> {
+  if (event === 'policy-fetch') return runPolicyFetch(io);
   const t0 = Date.now();
   const i = args.indexOf('--harness');
   const harness: HookHarness = i >= 0 && isHookHarness(args[i + 1]) ? args[i + 1] as HookHarness : 'claude-code';

@@ -30,6 +30,7 @@ import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { sampleTransactionWritesForTests } from '../src/shadow/write-capture.ts';
 import { plainArgs } from '../src/shadow/statement-hold.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
@@ -1135,6 +1136,30 @@ describe('worker engines opened beside a shadowed primary (sync and import worke
     expect(owed).toEqual([5]); // owed through the same supervisor option the primary uses, never left only in the worker's memory
   });
 
+  test('more than 10,000 samples abandoned at the settle bound are recorded in batches of at most 10,000, not one flushed append per sample', async () => {
+    const calls: Array<{ reason: string; n: number }> = []; const lines: string[] = [];
+    const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, preimageTimeoutMs: 60_000, send: (line) => { lines.push(line); return true; },
+      lost: (reason, n = 1) => { calls.push({ reason, n }); return n <= 10_000; } }); // the recorder takes at most 10,000 samples in one call (recordLost) and refuses more
+    const engine = { capabilities: new Set<string>(), transaction: () => new Promise<never>(() => {}) }; // a preimage read that never ends keeps each sample waiting, at no cost
+    const put = (slug: string, page: unknown): Promise<unknown> => (sampler.wrap('putPage', async () => ({}), { engine: { ...engine }, inTransaction: false, mayWrite: () => true }) as (slug: string, page: unknown) => Promise<unknown>)(slug, page); // one engine per write: a write begun while another's statement hold is still closed on the same engine is not sampled (hold_overtaken)
+    for (let i = 0; i < 10_001; i++) void put(`people/batch-cap-${i}`, { type: 'person', title: `Batch Cap ${i}`, compiled_truth: 'x' });
+    await sampler.settle(50);
+    expect(calls.length).toBe(2); // was 10,002: the whole batch was refused, then each sample was recorded alone (one append and two syncs each)
+    expect(calls).toEqual([{ reason: 'readback_abandoned', n: 10_000 }, { reason: 'readback_abandoned', n: 1 }]);
+    expect(lines).toHaveLength(0);
+  });
+
+  test('a batch the recorder refuses is carried whole and recorded once: the samples of the batches before it are not counted again', async () => {
+    const calls: number[] = []; let down = true;
+    const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, preimageTimeoutMs: 60_000, send: () => true,
+      lost: (_reason, n = 1) => { calls.push(n); if (n === 10_000) return true; if (down) { down = false; return false; } return true; } }); // the first batch is recorded, the second fails once
+    const engine = { capabilities: new Set<string>(), transaction: () => new Promise<never>(() => {}) };
+    const put = (slug: string, page: unknown): Promise<unknown> => (sampler.wrap('putPage', async () => ({}), { engine: { ...engine }, inTransaction: false, mayWrite: () => true }) as (slug: string, page: unknown) => Promise<unknown>)(slug, page); // one engine per write: a write begun while another's statement hold is still closed on the same engine is not sampled (hold_overtaken)
+    for (let i = 0; i < 10_001; i++) void put(`people/batch-carry-${i}`, { type: 'person', title: `Batch Carry ${i}`, compiled_truth: 'x' });
+    await sampler.settle(50);
+    expect(calls).toEqual([10_000, 1, 1]); // the batch of 10,000, the refused batch of 1, and the one carried sample recorded by the final handoff: 10,001 samples, each once
+  });
+
   test('a loss a worker\'s sampler could not record is carried by the next line its primary sends, after the worker is gone', async () => {
     const lines: string[] = []; let accept = false;
     const sampler = createWriteSampler({ rate: 1, send: (line) => { if (!accept) return false; lines.push(line); return true; }, active: () => true, lost: () => false });
@@ -2142,5 +2167,45 @@ describe('the child counts only the writes this build compares', () => {
     expect(counts).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 2 });
     const families: Record<string, number> = {}; for (const op of ['softDeletePages', 'stripStaleFrontmatterKeys']) families[writeFamily(op)] = (families[writeFamily(op)] ?? 0) + 1;
     expect(counts.capability_missing_by_family).toEqual(families);
+  });
+});
+
+describe('a write made inside a transaction ships unsampled; only the tests-only transaction switch samples it', () => {
+  /** A postgres-kind stub that records each statement; the real wrapShadowEngine and createWriteSampler (rate 1) run around it. */
+  const inTransaction = async (caps: string[]): Promise<{ log: string[]; events: Array<{ outcome?: string; reason?: string }> }> => {
+    const log: string[] = []; const events: Array<{ outcome?: string; reason?: string }> = [];
+    const engine: Record<string, unknown> = {
+      kind: 'postgres', capabilities: new Set(caps),
+      async executeRaw(sql: string) { log.push(sql); return []; },
+      async setPageEmbeddingSignature(slug: string) { log.push(`write ${slug}`); },
+      async transaction<T>(run: (tx: unknown) => Promise<T>) { log.push('BEGIN'); const r = await run(engine); log.push('COMMIT'); return r; },
+    };
+    const sampler = createWriteSampler({ rate: 1, active: () => true, send: (line) => { events.push(JSON.parse(line)); return true; } });
+    const wrapped = wrapShadowEngine(engine as never, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as unknown as {
+      transaction<T>(run: (tx: { setPageEmbeddingSignature(slug: string, o: unknown): Promise<void> }) => Promise<T>): Promise<T>;
+    };
+    await wrapped.transaction((tx) => tx.setPageEmbeddingSignature('notes/in-tx', { signature: 's' }));
+    await sampler.settle(1_000);
+    return { log, events };
+  };
+  const preimageReads = (log: string[]): string[] => log.filter((q) => q.startsWith('SET LOCAL statement_timeout') || q.includes('FROM pg_attribute') || q.includes('shadow write preimage'));
+
+  // On an engine without `postgres_admin` (PGLite's path): a Postgres brain's in-transaction writes go through the write capture instead (test/e2e/shadow-pg-capture.test.ts).
+  test('with the switch absent (default off), an in-transaction write is booked in_transaction, with no preimage read and no comparison', async () => {
+    try {
+      const { log, events } = await inTransaction([]); // the transaction switch is not touched: this is its module default
+      expect(log.filter((s) => s.startsWith('write '))).toEqual(['write notes/in-tx']); // the write ran, at its call
+      expect(preimageReads(log)).toEqual([]);
+      expect(events.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
+    } finally { sampleTransactionWritesForTests(false); }
+  });
+
+  test('the same write is sampled once the tests-only switch is on (the switch is live, so the case above proves the rule)', async () => {
+    try {
+      sampleTransactionWritesForTests(true);
+      const { log, events } = await inTransaction([]);
+      expect(preimageReads(log).length).toBeGreaterThan(0); // the preimage read ran, on the transaction
+      expect(events.some((e) => e.reason === 'in_transaction')).toBe(false);
+    } finally { sampleTransactionWritesForTests(false); }
   });
 });

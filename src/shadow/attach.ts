@@ -29,9 +29,11 @@ import { appendUsage } from './usage.ts';
 import { wrapShadowEngine } from './wrapper.ts';
 import type { OwnWriteCredit, OwnWriteCreditRecord } from './own-write-credit.ts';
 import { createWriteSampler } from './write-capture.ts';
-import { recordLost } from './write-compare.ts';
+import { recordSampleLost } from './write-compare.ts';
 import { WRITE_PROTOCOL, WriterObserver, type WriterIdentity } from './writer-observations.ts';
 import { ensureWriterHooks, primaryTakesWriterHooks } from './writer-hooks.ts';
+import { ensureCaptureHooks } from './capture-hooks.ts';
+import { closeCaptureReader } from './pg-capture.ts';
 import { claimOwner } from '../core/persistence/claim-phase.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { VERSION } from '../version.ts';
@@ -98,6 +100,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     onAsk: (ask) => asks(ask),
     // Each new child is asked once whether the last session's seal holds; deferred, as start() runs inside a send.
     onStart: () => { confirm = undefined; revoking = null; basis = null; setImmediate(() => { if (sealDeps) askConfirm(); }); },
+    settle: (): Promise<void> => writes?.settle(2_000) ?? Promise.resolve(), // a disable (shadow stop, a pause, the restart budget) ends the child's input only after this, like a disconnect
     ...deps.supervisor,
   });
   let confirm: Promise<SealConfirmOutcome> | undefined; // the running child's seal confirmation (seal.ts), once asked
@@ -207,7 +210,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     primary: engine, dir, identity: () => writerIdentity(engine),
     // A process opened while shadow mode was on outlives `stop`: it notes and repairs hooks only while state.json still says on.
     enabled: () => readShadowState(dir)?.enabled === true,
-    ...(primaryTakesWriterHooks(state.primary_engine) ? { beforeFirstNote: () => ensureWriterHooks(engine, dir) } : {}),
+    ...(primaryTakesWriterHooks(state.primary_engine) ? { beforeFirstNote: async () => { await ensureWriterHooks(engine, dir); await ensureCaptureHooks(engine, dir).catch(() => false); /* a capture that cannot be repaired leaves its samples capture_off, never a failed write */ } } : {}),
   });
   let closing = false;
   engine.registerBeforeDisconnect(async () => {
@@ -222,6 +225,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // Let the follower finish reading what was just committed; a slow read is shed rather than waited on.
       if (follower) settled = await Promise.race([follower.settle().then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), 2_000).unref?.(); })]);
       await writes?.settle(2_000); // a read-back still running then is recorded as lost (`readback_abandoned`), not dropped
+      await closeCaptureReader(engine); // the capture reader's own connection (pg-capture.ts)
       // The exit step, only while shadow mode is still on (below): repair the relations still marked dirty, bounded (reconcile.ts drainThenStop).
       drain = readShadowState(dir)?.enabled === true;
     } finally {
@@ -274,10 +278,19 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // Write comparisons need the seeded store's epoch to count under (a brain that was never seeded samples no writes), a recorder for their outcomes (the child's locked tally) and a read the
   // serving process can bound: Postgres stops it with a server-side statement timeout; PGLite has one connection and a running statement cannot be cancelled, so a PGLite brain samples no writes.
   // A sample the pipe refuses, or a read-back left running at disconnect, is recorded for the owner child to count `uncomparable`: one line appended without a lock to this process's own file (this process never
-  // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
+  // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is no lost line to write: the count is owed in a record of its own instead (samplerLossHooks).
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
-  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpochRaw(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
+  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line, token) => supervisor.send(line, token), reserve: () => supervisor.reserve(), release: (token) => supervisor.release(token), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), ...samplerLossHooks(dir, supervisor) }) : undefined;
+  void writes?.prepare(engine).catch(() => undefined); // the capture reader's first tick: a write before it is capture_unbounded
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes, ownWrites: credit }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
+}
+
+/**
+ * The sampler's two ways to write down a sample it could not send: a lost line under the current epoch (`lost`), or else an owed record (`refuse`, supervisor.ts `oweRefused`). The owed record needs no epoch and no running worker, so a sample
+ * refused before the first worker opened an epoch, or as its send found shadow mode turned off, is owed durably and the next owner worker books it (`receipt_orphaned`); it never waits in memory for a line that may not come.
+ */
+export function samplerLossHooks(dir: string, supervisor: Pick<ShadowSupervisor, 'oweRefused'>): { refuse: (n: number) => boolean; lost: (reason: string, n?: number) => boolean } {
+  return { refuse: (n) => supervisor.oweRefused(n), lost: (reason, n = 1) => { const epoch = readEpochRaw(dir)?.epoch_id; return epoch !== undefined && recordSampleLost(dir, epoch, reason, n); } };
 }
 
 /** The write sampler's count of this process's writes that can change a compared row (follower.pageLinkWrites, not every batch: `published` stays what the stable rerun in checks.ts reads). */

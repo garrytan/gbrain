@@ -644,6 +644,8 @@ src/core/setup/policy-hook.ts	fs_import	1	W7: harness hook files and the prefilt
 src/core/skills/check.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
 src/core/skills/drafts.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
 src/core/skills/versions.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill undo history is files under GBRAIN_HOME)
+src/core/skills/candidates.ts	fs_import	1	W7: filesystem boundary moves to the local app (retire offers read the skills folder and the dismissals under GBRAIN_HOME)
+src/core/skills/surfaced.ts	fs_import	2	W7: filesystem boundary moves to the local app (the surfaced record is one file under GBRAIN_HOME)
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core
@@ -1097,10 +1099,12 @@ src/core/skillopt/bootstrap-benchmark.ts	fs_import	1	W7: filesystem boundary mov
 src/core/skillopt/bundled-skill-gate.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skillopt/checkpoint.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skillopt/cycle-phase.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/skillopt/efficient-skill.ts	fs_import	1	W7: filesystem boundary moves to the local app, beside the other skillopt artifacts
 src/core/skillopt/held-out.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skillopt/models-plan.ts	load_config	1	W6: settings plane out of the core
 src/core/skillopt/models-plan.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/skillopt/models-plan.ts	process_env	1	W6: settings plane out of the core
+src/core/skillopt/opt-memory.ts	fs_import	1	W7: filesystem boundary moves to the local app, beside the other skillopt artifacts
 src/core/skillopt/orchestrator.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skillopt/output-cap.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/skillopt/rejected-buffer.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1297,6 +1301,7 @@ src/core/setup/cursor-skill-pins.ts	spawn_import	1	GBRA-435 Cursor pinned skills
 src/core/entities/identity-decisions.ts	fs_import	1	W7: filesystem boundary moves to the local app (decision files under .gbrain/identity/, same door as access/policy-git.ts)
 src/core/entities/identity-decisions.ts	process_env	4	W7: the commit-lock marker (COMMIT_LOCK_ENV) exported to commitAndPush while the lock is held, as in access/policy-git.ts; it moves with the filesystem boundary
 src/core/entities/identity-decisions.ts	spawn_import	1	W7: process-wide effects move to src/cli (git show of the committed decision file)
+src/core/ledger/store.ts	als_store	1	W6: per-call context (GST-4183 3c-B part 2: withHookWrite marks the policy hook's own ledger writes, so only the hook may use the reserved hook request ids)
 src/core/owned-folder/destination.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks the default source checkout exists and resolves its real top level before any file is written there
 src/core/owned-folder/paths.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: realpath of a sync root, import target or uploaded file, so a symlink cannot reach .gbrain-owned/
 src/core/owned-folder/remove.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks OWNER.json and prunes the directories a source removal leaves empty, never following a symlink
@@ -1304,6 +1309,10 @@ src/core/owned-folder/writer.ts	fs_import	1	W7: filesystem boundary moves to the
 src/core/remote-caller.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context; marks an MCP handler's caller remote so the Rust owner client keeps its writes off the owner socket
 src/core/policy/authority.ts	process_env	1	W6: settings plane out of the core (GST-3824 L1: terminalAuthorityProblem reads the agent markers of this process)
 src/core/policy/authority.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3824 L1: the owner proof of the running policy command)
+src/core/policy/hosted.ts	fs_import	1	W7: filesystem boundary moves to the local app (served.json and the fetch stamp on a thin client)
+src/core/policy/hosted.ts	process_env	1	W7: thin-client hook refresh spawns gbrain hook policy-fetch with the hook's own environment (GST-4183 3c-B part 2)
+src/core/policy/hosted.ts	spawn_import	1	W7: the detached policy fetch is a local-app concern
+src/core/policy/post-spool.ts	fs_import	1	W7: filesystem boundary moves to the local app (the hook's post spool)
 src/core/policy/store.ts	load_config	1	W6: settings plane out of the core (GST-3824 L1: the trusted local write context of a policy command)
 src/core/rules/admission.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3827 C2: the rule-writer scope of the correct verb and gbrain rules)
 src/core/rules/correct.ts	load_config	1	W6: settings plane out of the core (GST-3827 C2: the trusted local write context of gbrain rules approve and retire, as in policy/store.ts)

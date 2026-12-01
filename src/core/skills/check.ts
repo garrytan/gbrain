@@ -108,7 +108,10 @@ export function skillInventory(dir: string, opts: { live?: boolean } = {}): { fi
 export const inventoryHash = (files: readonly InventoryFile[]) => sha256(files.map(f => f.path + '\0' + f.sha256).join('\n'));
 /** skillopt/ holds the optimizer's own history: activate and undo never write it, so a live skill's version leaves it out. */
 export const isOptimizerPath = (p: string) => p.split(sep)[0].toLowerCase() === 'skillopt';
-export const versionHash = (files: readonly InventoryFile[]) => inventoryHash(files.filter(f => !isOptimizerPath(f.path)));
+/** A live version's identity: each file's path, bytes and execute bits, skillopt/ left out. A file with no mode counts as not executable, so a version without scripts hashes as its inventory does. */
+export const versionHash = (files: readonly (InventoryFile & { mode?: number })[]) => sha256(files.filter(f => !isOptimizerPath(f.path)).map(f => f.path + '\0' + f.sha256 + ((f.mode ?? 0) & 0o111 ? '\0x' + ((f.mode ?? 0) & 0o111).toString(8) : '')).join('\n'));
+/** A folder's inventory files with their modes as they are now on disk. */
+export const withModes = (dir: string, files: readonly InventoryFile[]) => files.map(f => ({ ...f, mode: statSync(join(dir, f.path)).mode & 0o777 }));
 
 function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<string, Buffer>): { lint: LintFinding[]; name: string | null; triggers: string[]; text: string } {
   const lint: LintFinding[] = [];

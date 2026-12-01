@@ -22,12 +22,12 @@ import { registerEngineView } from '../core/persistence/switches.ts';
 import { query as renderPgliteTemplate } from '@electric-sql/pglite/template';
 import { callerAccessRecord, scopedSchemaVersion } from '../core/search/private-visibility.ts';
 import { CAPTURE_BUDGET_BYTES, CaptureTooLargeError, encodeArgs, encodeValue } from './codec.ts';
-import { followRaw, followScope, followWrite, type FollowContext, type FollowOptions, type Frame } from './follow.ts';
+import { followRaw, followReservedTransaction, followScope, followWrite, type FollowContext, type FollowOptions, type Frame } from './follow.ts';
 import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
-import { type TxScope, type WriteSampler } from './write-capture.ts';
+import { transactionWritesSampledForTests, type TxScope, type WriteSampler } from './write-capture.ts';
 import { holdFacade, holdIdle, rootHoldOf, whenIdle } from './statement-hold.ts';
 import { types } from 'node:util';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
@@ -327,7 +327,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
    * hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) use `engine` itself, which nothing holds. Inside a transaction,
    * and with sampling off, `engine` itself: write sampling is off inside transactions, so nothing there is held.
    */
-  const self: E = opts.writes?.samples() && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
+  const self: E = opts.writes?.holds(engine as unknown as BrainEngine) && !inTransaction ? holdFacade(engine, rootHoldOf(engine), true) : engine;
 
   const use = (op: string, field: UsageField): void => { try { sink.use?.(op, field); } catch { /* fail open */ } };
 
@@ -388,18 +388,24 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     // A nested transaction (a savepoint) keeps its own mark and hands it to the enclosing one only when it succeeds, so a write
     // that a caught inner rollback undid does not make the outer transaction look like it wrote.
     const outer = txWrites;
-    // Write sampling is off inside transactions: no sampler scope is opened, so nothing a transaction sends is held, noted or read by the sampler, and the sampler
-    // adds no statement (savepoint, preimage read, pin) to it. A pilot write made in one is counted uncomparable (`in_transaction`) and runs as with sampling off.
-    const scope = undefined as TxScope | undefined;
+    // On Postgres the outermost transaction gets a capture scope (write-capture.ts captureScope): it notes the writes and keeps the samples, and adds nothing to the
+    // transaction (no statement, no wait, no hold). On PGLite write sampling is off inside transactions: a pilot write made in one is counted uncomparable (`in_transaction`).
+    // On PGLite a sampler scope opens only after the tests-only switch (write-capture.ts transactionWritesSampledForTests); nothing in src/ turns it on.
+    const scope = outer ? outer.scope : opts.writes?.captureScope?.(engine as unknown as BrainEngine, { followed: !!follow }) ?? (transactionWritesSampledForTests() ? opts.writes?.scope(engine) : undefined);
     const writes: TxWrites = { wrote: false, scope, nested: !!outer, path: outer && scope ? [...outer.path, scope.open()] : [] };
     // Own-write credit (own-write-credit.ts): only an outermost transaction whose follow frame is published by itself asks the engine for its count.
+    // It books once, after the transaction's own outcome, whether or not a scope drains it (a capture scope's transaction is quiet).
     const credit = !outer && follow && !frame ? opts.ownWrites : undefined, ledger = credit?.ledger;
     const req: OwnWriteRequest | null = ledger && credit!.relations ? { counts: null } : null;
     const bucket = ledger?.open() ?? 0;
     let published: Frame | null = null;
     const args = req ? [{ ...(rest[0] as object | undefined), [OWN_WRITE_COUNT]: req }, ...rest.slice(1)] : rest;
-    const call = (scope: Frame | null) => { published = scope; return fn.apply(self, [
-      (tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, scope, writes) : tx), writes.scope, !outer), tx, outer ? undefined : writes.scope),
+    const quiet = !scope || scope.capture === true; // a capture scope's transaction is never drained or given a last look: the callback's own outcome ends it
+    const call = (frame: Frame | null) => { published = frame; return fn.apply(self, [
+      (tx: BrainEngine) => {
+        const body = (): unknown => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, frame, writes) : tx);
+        return quiet ? body() : beforeCommit(drained(body, writes.scope, !outer), tx, outer ? undefined : writes.scope);
+      },
       ...args,
     ]); };
     let out = follow ? followScope(followCtx(self, frame, inTransaction), false, call) : call(null);
@@ -423,7 +429,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
    * Runs a transaction callback and holds its outcome, resolved, rejected or thrown at once, until the transaction's statement hold is idle (statement-hold.ts:
    * every held statement sent; not bounded, since every hold is bounded by the preimage timeout) and, in the outermost transaction, every call the callback
    * started and did not await has been sent: a call that takes no callback is waited for until it settles (at most DRAIN_MS). So a held statement reaches the
-   * connection before the transaction's COMMIT or ROLLBACK (or its savepoint's), as it would without the shadow, never after it. Without a sampler scope there
+   * connection before the transaction's COMMIT or ROLLBACK (or its savepoint's), as it would without the shadow, never after it. A followed write sends its statement
+   * in the same tick (follow.ts), so the follower never makes a call wait. Without a sampler scope there
    * is nothing to hold: the callback runs as it would without the shadow.
    */
   const drained = (callback: () => unknown, scope: TxScope | undefined, outermost: boolean): unknown => {
@@ -456,8 +463,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   const committed = (out: unknown, scope: TxScope | undefined): unknown => {
     if (!scope) return out;
     const done = (): void => { try { scope.commit(); } catch { /* the shadow never fails a call */ } };
+    const undone = (error: unknown): never => { try { scope.rollback?.(); scope.release?.(); } catch { /* the shadow never fails a call */ } throw error; };
     if (!isThenable(out)) { done(); return out; }
-    return out.then((value: unknown) => { done(); return value; });
+    return out.then((value: unknown) => { done(); return value; }, undone);
   };
 
   /** Tells the sampler's scope each write member the transaction makes (before it runs); an ignored member (locks, logs, caches) changes nothing the comparison reads. */
@@ -490,13 +498,18 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     return afterCommit(fn.apply(this, args), () => true);
   };
 
-  /** `withReservedConnection`: the callback's connection gets a raw-SQL wrapper whose writes publish when the callback ends. */
+  /**
+   * `withReservedConnection`: the callback's connection gets a raw-SQL wrapper whose writes publish when the callback ends, and its transactions are watched for
+   * renames (`followReservedTransaction`) so a page ref read beside one is not trusted.
+   */
   const wrapReserved = (fn: Function): Function => function shadowReserved(this: unknown, callback: unknown, ...rest: unknown[]) {
     if (typeof callback !== 'function') return fn.apply(self, [callback, ...rest]);
     return followScope(followCtx(self, frame, inTransaction), true, (scope) => fn.apply(self, [
       (conn: any) => (callback as (conn: unknown) => unknown)(
         scope && conn && typeof conn.executeRaw === 'function'
-          ? new Proxy(conn, { get: (target, prop) => (prop === 'executeRaw' ? followRaw(followCtx(target, scope, false), target.executeRaw) : Reflect.get(target, prop, target)) })
+          ? new Proxy(conn, { get: (target, prop) => (prop === 'executeRaw' ? followRaw(followCtx(target, scope, false), target.executeRaw)
+            : (prop === 'transaction' || prop === 'transactionDirect') && typeof target[prop] === 'function' ? followReservedTransaction(followCtx(target, scope, false), target[prop])
+              : Reflect.get(target, prop, target)) })
           : conn),
       ...rest,
     ]));
@@ -514,9 +527,10 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const quietSink: ShadowSink = { ...sink, active: () => false };
     return new Proxy(conn, { get: (target, prop) => (prop !== 'transaction' ? Reflect.get(target, prop, target) : function laneTransaction(callback: unknown, ...rest: unknown[]) {
       if (typeof callback !== 'function') return target.transaction(callback, ...rest);
-      // No sampler scope (write sampling is off inside transactions): its pilot writes are counted uncomparable (`in_transaction`), and nothing in it is held.
-      const writes: TxWrites = { wrote: false, nested: false, path: [] };
-      return target.transaction((tx: BrainEngine) => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, quietSink, quiet, true, null, writes) : tx), ...rest);
+      // A capture scope on Postgres, as for `transaction` (nothing is added to the transaction); none on PGLite, where its pilot writes are counted uncomparable (`in_transaction`).
+      const scope = opts.writes!.captureScope?.(engine as unknown as BrainEngine, { followed: false });
+      const writes: TxWrites = { wrote: false, scope, nested: false, path: [] };
+      return committed(target.transaction((tx: BrainEngine) => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, quietSink, quiet, true, null, writes) : tx), ...rest), scope);
     }) });
   };
 
@@ -538,9 +552,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     else wrapped = value.bind(target);
     const scope = txWrites?.scope;
     if (scope && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = noted(prop, wrapped, scope, txWrites!.path);
-    if (opts.writes && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = opts.writes.wrap(prop, wrapped, { engine, inTransaction, mayWrite, scope, nested: txWrites?.nested });
+    if (opts.writes && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = opts.writes.wrap(prop, wrapped, { engine, inTransaction, mayWrite, scope, nested: txWrites?.nested, path: txWrites?.path });
     if (opts.onCommittedWrite && typeof prop === 'string' && !isShadowReadMember(prop) && !TX_MEMBERS.has(prop)) wrapped = wrapObserved(prop, wrapped);
-    if (scope) wrapped = counted(prop, wrapped, scope);
+    if (scope && !scope.capture) wrapped = counted(prop, wrapped, scope);
     if (prop === 'withReservedConnection' && opts.writes && !inTransaction) { const reserved = wrapped; wrapped = function laneReserved(this: unknown, callback: unknown, ...rest: unknown[]) { return reserved.call(this, typeof callback === 'function' ? (conn: unknown) => (callback as (conn: unknown) => unknown)(laneConnection(conn)) : callback, ...rest); }; }
     return wrapped;
   };

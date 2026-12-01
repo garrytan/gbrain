@@ -4,7 +4,8 @@
  * A pilot covers ONLY the members in PILOT_WRITES: putPage, deletePage, addLink, addLinksBatch and removeLink, and refreshPageBody, setEmotionalWeightBatch,
  * removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature. The soft deletes (softDeletePage,
  * softDeletePages) and stripStaleFrontmatterKeys are not compared: they are `capability_missing` like any other non-pilot write. For a sampled one the serving process copies the
- * rows the write touches from the primary (the preimage) and sends them with the write; the shadow child seeds a SCRATCH Rust store
+ * rows the write touches from the primary (the preimage; on Postgres, read from the write capture as they were just before the write's
+ * transaction, once it has committed: pg-capture.ts) and sends them with the write; the shadow child seeds a SCRATCH Rust store
  * with them, applies the same write there (never to the live shadow store, never to the primary) and compares typed read-backs
  * of the changed rows. Every sampled write of another family is `capability_missing`, by family. Fail closed: a write
  * whose preimage could not be read or loaded, that failed on one side, whose pages cannot be named (`target_unresolved`) or that had nothing to
@@ -47,8 +48,9 @@ export interface PreImage { sources: Array<Record<string, string | null>>; pages
 /**
  * The format of a full write sample (`WriteEvent.v`). A sample from a serving process that wrote another format (an older build's read-back lacks fields the child
  * now reads back, so an identical write would read as a difference) is `uncomparable` / `sample_format`, never compared. Bump it with any change to what a sample carries or how its read-back is made.
+ * 2: Postgres samples are made from the write capture (pg-capture.ts), inside transactions too.
  */
-export const WRITE_SAMPLE_FORMAT = 1;
+export const WRITE_SAMPLE_FORMAT = 2;
 export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** The adapter version (adapter-identity.ts `shadowAdapterVersion()`; a number from a build of the last hand-numbered adapter) of the build that made a full sample. The child compares only samples of its own build's version: a serving process that outlived an upgrade sends its old build's, and a line with none is an older producer's; both are `uncomparable` / `producer_version`. */ producer_adapter_version?: number | string; /** How many rows the primary write changed (writeReturn): the replay must return the same, and 0 is never comparable. */ affected?: number; /** What a soft delete returned to its caller (writeReturn): the replay must return the same. */ returned?: unknown; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
 
 const ref = (slug: unknown, source: unknown): PageRef | null =>
@@ -645,6 +647,31 @@ function flushLostFile(dir: string): void { flushFile(lostPath(dir, process.pid)
 export function recordLost(dir: string, epoch: string, reason: string, n = 1, session = ''): boolean {
   if (!Number.isInteger(n) || n < 1 || n > MAX_LOST_PER_RECORD) return false; // one append stands for exactly n samples: a larger count is `recordLostCount`'s (it splits it), never cut here
   try { appendLostLines(dir, epoch, reason, n, session); flushLostFile(dir); return true; } catch { return false; } // silent-read-ok: false is the answer, never a pass: the sampler then carries the count on its next line
+}
+/** Lost-line files whose append landed but whose flush failed: each is flushed again on a backoff timer (0.1 s doubling to 5 s) until it takes or its directory is gone. */
+const unflushedLost = new Set<string>(); let lostFlushTimer: ReturnType<typeof setTimeout> | null = null; let lostFlushDelay = 100;
+function retryLostFlush(): void {
+  if (lostFlushTimer || unflushedLost.size === 0) return;
+  lostFlushTimer = setTimeout(() => {
+    lostFlushTimer = null;
+    for (const dir of [...unflushedLost]) {
+      try { flushLostFile(dir); unflushedLost.delete(dir); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') unflushedLost.delete(dir); } // silent-read-ok: a failed flush stays queued and is tried again; a removed shadow directory has nothing left to flush
+    }
+    lostFlushDelay = unflushedLost.size ? Math.min(lostFlushDelay * 2, 5_000) : 100;
+    retryLostFlush();
+  }, lostFlushDelay);
+  (lostFlushTimer as { unref?: () => void }).unref?.();
+}
+/**
+ * The serving process's lost line for `n` samples (one by default; a settle's batch) it could not send (the write sampler's `lost`). As `recordLost`, except once the append has put the line in the file it is the sample's record: true even when the flush that follows fails,
+ * because the owner folds the line from the file either way, and handing the sample to another route (the next line's count, an owed record, a second append) would count it twice. The failed flush is retried until it takes; a machine
+ * crash before then can drop the line (counted too low, never twice). False only when the append failed: the line is not in the file.
+ */
+export function recordSampleLost(dir: string, epoch: string, reason: string, n = 1): boolean {
+  if (!Number.isInteger(n) || n < 1 || n > MAX_LOST_PER_RECORD) return false; // one append stands for exactly n samples (a settle's batch is at most MAX_DROPPED)
+  try { appendLostLines(dir, epoch, reason, n, ''); } catch { return false; } // silent-read-ok: false is the answer, never a pass: the sampler then owes the sample another way
+  try { flushLostFile(dir); } catch { unflushedLost.add(dir); retryLostFlush(); } // silent-read-ok: the line is in the file and is retried for durability; it is never written twice
+  return true;
 }
 /** Records `n` lost samples in appends of at most `MAX_LOST_PER_RECORD`; returns how many were recorded (all of them, or the ones before the first append that failed), so a caller keeps exactly the remainder. */
 export function recordLostCount(dir: string, epoch: string, reason: string, n: number, session = ''): number {
