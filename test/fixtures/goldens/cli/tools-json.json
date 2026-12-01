@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 349068,
-    "stdoutSha256": "594edda4ea6ad7c536dd2e96c2e790ef61de95cf9d9fbad59edb818485b4d6a3",
+    "stdoutBytes": 348870,
+    "stdoutSha256": "b9543447a3e114f000d24e96390ac93231e20a982ca776e6a05fe14ac8f5b685",
     "toolNames": [
       "remember",
       "entity",
@@ -3076,7 +3076,7 @@
         "scope": "read"
       },
       {
-        "description": "Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for, such as a city, a role or a metric, each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.",
+        "description": "Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. Call before stating a disputed fact. Paid judge: find_contradictions.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -3110,7 +3110,7 @@
         "scope": "read"
       },
       {
-        "description": "Timeline view of one entity, zero LLM: its timeline entries, entries on other pages that name it, and its dated facts (superseded and ended marked), oldest first, each with a citation (page#paragraph, fact or timeline id). One page's own rows: get_timeline.",
+        "description": "Zero-LLM dated history of one entity: timeline entries, mentions on other pages, and dated facts (superseded/ended marked), oldest first with citations. One page only: get_timeline.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -3126,11 +3126,11 @@
         "schema": {
           "properties": {
             "after": {
-              "description": "Events on or after this date (YYYY-MM-DD).",
+              "description": "Events on or after YYYY-MM-DD.",
               "type": "string"
             },
             "before": {
-              "description": "Events on or before this date (YYYY-MM-DD).",
+              "description": "Events on or before YYYY-MM-DD.",
               "type": "string"
             },
             "limit": {

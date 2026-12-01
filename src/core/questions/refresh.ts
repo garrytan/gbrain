@@ -74,7 +74,7 @@ export type RefreshOutcome =
 
 export const EST_INPUT_TOKENS = 8_000;
 /** The output cap of one refresh call; `cycle.standing_questions.max_output_tokens` overrides it. */
-export const DEFAULT_MAX_OUTPUT_TOKENS = 2_000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
 export const MAX_OUTPUT_TOKENS_KEY = 'cycle.standing_questions.max_output_tokens';
 /** #7306: `refresh_failed:answer_too_long:<cap>` records an answer that did not fit the cap; the same cap fails the same way. */
 export const ANSWER_TOO_LONG_ERROR = 'refresh_failed:answer_too_long';
