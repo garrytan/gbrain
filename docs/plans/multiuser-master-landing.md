@@ -7,7 +7,7 @@ This is the second recut. The earlier cuts (against 83143fbb16 and e3f4861b49) a
 
 - The branch differs from master in 4,685 files. 3,735 of them (+333,876/-31,371, 29.80 MB of diff) are trunk content: they are byte-identical to `rust-engine/main` at the trunk base. They land with the trunk landings (rust-engine/main to master), not with this plan.
 - The multi-user work is 950 files, plus 133 files that equal master 89b355cf51 but are not on `rust-engine/main` yet (the branch merged that master directly). Those files carry no line against master; they ride in the parts only so that each part compiles on the real trunk base.
-- This plan cuts the work into 12 parts: 3 Rust parts, 5 TS parts, 2 test parts, one registry/fixture part and one docs/CI part. Each part was applied cumulatively on the trunk base and compiled by itself (`cargo check --locked --tests` for the Rust parts, `tsc --noEmit` for the TS parts). The trunk base compiles by itself (cargo and tsc both clean). With every part applied, the tree equals the head (apart from the exec bit on two scripts).
+- This plan cuts the work into 12 parts: 3 Rust parts, 5 TS parts, 2 test parts, one registry/fixture part and one docs/CI part. Each part was applied cumulatively on the trunk base and compiled by itself (`cargo check --locked --tests` for the Rust parts, `tsc --noEmit` for the TS parts). The trunk base compiles by itself (cargo and tsc both clean). With every part applied, the tree equals the head in bytes and in file modes: the tree ids match and the apply-all check shows zero mode changes (Method step 7).
 - Every part is at most 1.61 MB post-trunk, under the 2 MB single-review limit, so each takes one ship receipt at its final head. There is no file or line cap.
 - S0 is now 153 files (150 source, 1.06 MB post-trunk, +10,990/-474 against the trunk base). It holds the `BrainEngine` interface, its member fragments, the PGLite, Postgres and Rust engines, the error registry, and the files they need to compile. With the real base it carries no trunk-sync lines; 16 of its files equal master and add no line against master.
 - No Rust-only part is stable at this head, so part (b) has no receipt. R1 and R2 hold files that lanes L5 (`vorflux/l5-swap-fence-mu`, `vorflux/l5-followups`), LM (`rust-engine/row70a-connectors`) and L4 (`rust-engine/mu-access-lift`) still edit. R1 and R3 also hold test files that the unmerged branch `rust-engine/mu-l2-twins` edits, and R3 builds on R1. All three Rust parts compile on the real trunk base.
@@ -35,6 +35,30 @@ The next recut reruns the same scripts against the new head and these bases, so 
 4. Parts: TS files by depth band in that graph; tests after the latest part they need. Then a fix pass: apply the parts cumulatively on a worktree at 196d139ffc, run `tsc`, defer each file that fails to the next part and pull each needed later file forward, until every part compiles. Type-level dependencies (an interface that gains members) are found only by this pass.
 5. Line counts per part come from the same numstat. Categories: Rust = `rust/**` source; Rust tests = `rust/**/tests` and `*_tests.rs`; shared TS = `src/**` outside `src/core/rust-engine*`; Rust-engine TS = `src/core/rust-engine*`; tests = `test/**` code; fixtures = `test/fixtures/**` and non-code test data.
 6. Bytes = size of `git diff` for the part paths, against the merge-base (MB) and against the trunk base (post-trunk).
+7. Apply-all check (bytes and modes): on a worktree at the trunk base, apply each part in order with `git checkout <head> -- <part paths>`, which writes the head's blob and the head's git mode (100755 stays 100755). After each part, the index entries of its files must equal `git ls-tree <head>` (mode and blob) and `git diff --summary` must show no mode change. After the last part, `git add -A && git write-tree` must equal the head's tree id, `git diff --summary <applied> <head>` must show zero `mode change` lines, and the `ls-tree -r` modes must match. Script: `/memory/scripts/muland/recut3/applyall.sh`. Output at this head:
+
+```
+R1 files=166 put=166 del=0 index-vs-head modes+blobs=ok (166/166 entries) worktree-mode-changes=0
+R2 files=25 put=25 del=0 index-vs-head modes+blobs=ok (25/25 entries) worktree-mode-changes=0
+R3 files=34 put=34 del=0 index-vs-head modes+blobs=ok (34/34 entries) worktree-mode-changes=0
+S0 files=153 put=153 del=0 index-vs-head modes+blobs=ok (153/153 entries) worktree-mode-changes=0
+L0 files=96 put=96 del=0 index-vs-head modes+blobs=ok (96/96 entries) worktree-mode-changes=0
+L1 files=47 put=47 del=0 index-vs-head modes+blobs=ok (47/47 entries) worktree-mode-changes=0
+L2 files=118 put=118 del=0 index-vs-head modes+blobs=ok (118/118 entries) worktree-mode-changes=0
+L3 files=119 put=119 del=0 index-vs-head modes+blobs=ok (119/119 entries) worktree-mode-changes=0
+T1 files=59 put=59 del=0 index-vs-head modes+blobs=ok (59/59 entries) worktree-mode-changes=0
+T2 files=108 put=108 del=0 index-vs-head modes+blobs=ok (108/108 entries) worktree-mode-changes=0
+X files=51 put=51 del=0 index-vs-head modes+blobs=ok (51/51 entries) worktree-mode-changes=0
+D files=107 put=107 del=0 index-vs-head modes+blobs=ok (107/107 entries) worktree-mode-changes=0
+applied tree 7f7842c4b29a7489eae01d65b4f3716a99bb936c
+head tree    7f7842c4b29a7489eae01d65b4f3716a99bb936c
+tree ids equal: yes
+git diff --summary <applied> <head> | grep -c 'mode change': 0
+git diff --stat <applied> <head> files: 0
+ls-tree modes differing: 0
+scripts/ci-rust-multiuser-selfcheck.sh: applied 100755 head 100755 disk 755
+scripts/run-rust-served-set.sh: applied 100755 head 100755 disk 755
+```
 
 ## Landing size
 
@@ -268,6 +292,12 @@ Against the merge-base, files the multi-user work changed also carry trunk chang
 5. **Each part must pass full CI by itself.** The compile checks above prove types and Rust builds only, not test results.
 6. **Late lanes.** Files that active lanes still edit change the part digests. A receipt pinned to a head goes stale when a later Rust part it builds on changes (R2 and R3 build on R1).
 7. **Shared code is not behind the switch.** Shared TS in S0 and the L parts runs on master's default engines. Its default-off proof is the golden and parity gates, not a switch.
+
+## Accepted losses (named)
+
+1. **Master residue.** 133 files equal master 89b355cf51 but are not on `rust-engine/main` yet (the branch merged that master directly). They add zero lines against master and ride in the parts only so that each part compiles on the real trunk base.
+2. **Main moved past the trunk base.** At the recut, `rust-engine/main` (41f515bcc3) is 104 commits past the trunk base 196d139ffc, in 96 files. Part files that main changed after the base are marked late; the next sync rewrites them.
+3. **`src/core/error-registry.ts` moved to S0.** The first fix pass left S0 with 5 files that failed `tsc`: the error-code union lives in the error registry, which S0 reaches through `src/core/ops/contract.ts`, and the fix pass does not pull transitive imports. Moving the registry to S0 made every part compile in one pass.
 
 ## (b) Ship receipts for stable Rust-only parts
 
