@@ -302,7 +302,8 @@ jobs:
     needs: scope
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    # 55 minutes: up to 10 for setup and an uncached addon build, 40 for the pool step, and the steps after it.
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -448,7 +449,9 @@ jobs:
       #     gate does not stress them where no addon exists; the steps after the pool fail a lane that ran no test.
       # Every lane's log is printed in its own group after the pool ends; any failed lane fails the step.
       - name: Engine tests against the built addon (store, holds, swap, parity suite Rust arm, install, migrations, shadow, transactions, CLI parity, tokens, MCP)
-        timeout-minutes: 28
+        # 40 minutes, not 28: the macOS pool needs about 31.5 minutes (run 46601416764: 458 of 561 lanes in 28 minutes, 3 at
+        # once). A slower limit is a named speed loss; running the small parity files in fewer Bun processes lowers it again.
+        timeout-minutes: 40
         shell: bash
         env:
           # Read only by the receipt-lane files; the stress gate finds each file's owner by this key on this step.

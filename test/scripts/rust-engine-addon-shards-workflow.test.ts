@@ -93,9 +93,9 @@ describe('Rust engine addon job: one cell per target, one pool of test lanes', (
     expect(text).not.toContain('matrix.label');
   });
 
-  test('the cell has the 40 minute cap, the pool step has 28, and one failing cell does not cancel the other', () => {
-    expect(addon['timeout-minutes']).toBe(40);
-    expect(pool['timeout-minutes']).toBe(28);
+  test('the cell has the 55 minute cap, the pool step has 40, and one failing cell does not cancel the other', () => {
+    expect(addon['timeout-minutes']).toBe(55);
+    expect(pool['timeout-minutes']).toBe(40);
     expect(addon.strategy?.['fail-fast']).toBe(false);
     expect(addon.strategy?.matrix?.include).toBe('${{ fromJSON(needs.scope.outputs.targets) }}');
   });
