@@ -1053,6 +1053,11 @@ machine; see [Skill vectors](#skill-vectors) and
 | `logs/lane-<date>.jsonl`, `logs/resolver-<date>.log` | one line per lane turn, and scrubbed stack traces of unexpected failures; never turn text; one file per day, kept 14 days |
 | `logs/session-gc.stamp` | empty; its mtime is the last session GC |
 
+The hook lane also writes `$GBRAIN_HOME/.gbrain/skill-surfaced.json`, outside
+`skill-index/`: the names of the skills it surfaced and the UTC day, plus the
+days it ran for each harness; never turn text. `gbrain skills candidates`
+reads it ([skill-development.md](skill-development.md#check-a-skill-before-it-goes-live)).
+
 The block never echoes the user's text. Summaries (each skill's description
 cut at 120 characters, the `summary` field) are catalog text, so they are
 JSON-quoted inside a block that labels them data, with `<`, `>` and `&`

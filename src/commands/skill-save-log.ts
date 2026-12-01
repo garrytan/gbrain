@@ -32,7 +32,7 @@ const LOCK_WAIT_MS = 5000;
 const LIST_DEPTH = 4, LIST_VISIT = 512, LIST_MAX = 64;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 
-export type SaveEvent = 'created' | 'updated' | 'pending' | 'restored';
+export type SaveEvent = 'created' | 'updated' | 'pending' | 'restored' | 'deleted';
 
 /** One record as the log stores it; readers keep unknown fields. */
 export interface SaveRecord {
@@ -50,7 +50,7 @@ export interface SaveRecord {
   save_dir_source: string | null;
   harness: string | null;
   agent: string | null;
-  /** gbrain skills activate and undo: the live SKILL.md they replaced, the check that passed, the live version an undo replaced. */
+  /** gbrain skills activate, undo and retire: the live SKILL.md they replaced or removed, the check that passed, the live version an undo replaced. */
   prev_skill_md_sha256?: string | null;
   check?: { verdict: string; receipt_sha256: string };
   restored_from?: string;
@@ -58,8 +58,8 @@ export interface SaveRecord {
 
 export interface RecordSaveInput {
   saver: string;
-  /** 'saved' records a finished save (created or updated, decided from finished lines); 'restored' a finished undo; 'pending' names a folder a save is about to fill. */
-  event: 'saved' | 'pending' | 'restored';
+  /** 'saved' records a finished save (created or updated, decided from finished lines); 'restored' a finished undo; 'deleted' a skill folder gbrain skills retire removed; 'pending' names a folder a save is about to fill. */
+  event: 'saved' | 'pending' | 'restored' | 'deleted';
   /** The skill folder. */
   dir: string;
   extra?: { skill?: string; save_dir_source?: string | null; harness?: string | null; agent?: string | null } & Pick<SaveRecord, 'prev_skill_md_sha256' | 'check' | 'restored_from'>;
@@ -133,7 +133,7 @@ function parseRecord(line: string): SaveRecord | null {
   } catch { return null; }
 }
 
-const FINISHED = new Set(['created', 'updated', 'restored']);
+const FINISHED = new Set(['created', 'updated', 'restored', 'deleted']);
 
 /** Regular files under the skill folder (depth 4, 512 visited, 64 listed, sorted, symlinks not followed). */
 function listFiles(root: string): { files: string[]; truncated: boolean } {
@@ -170,7 +170,7 @@ function prepare(input: RecordSaveInput, now: Date): SaveRecord {
   let sha: string | null = null;
   let files: string[] | null = null;
   let truncated = false;
-  if (input.event !== 'pending') {
+  if (input.event !== 'pending' && input.event !== 'deleted') {
     if (!real) throw invalid(named, 'the folder does not exist');
     const md = join(real, 'SKILL.md');
     let st: Stats;
@@ -247,7 +247,8 @@ export function recordSkillSave(input: RecordSaveInput): SaveRecord & { cursor: 
       cur = readLogFile(curPath);
     }
     const finished = [...(prev?.lines ?? []), ...(cur?.lines ?? [])].map(parseRecord).filter((r) => r && FINISHED.has(String(r.event)) && r.dir === base.dir);
-    const event: SaveEvent = input.event === 'pending' || input.event === 'restored' ? input.event : finished.length ? 'updated' : 'created';
+    const last = finished.at(-1);
+    const event: SaveEvent = input.event !== 'saved' ? input.event : last && last.event !== 'deleted' ? 'updated' : 'created';
     const line = encode({ ...base, event } as SaveRecord);
     let generation: string;
     let ordinal: number;
