@@ -55,7 +55,7 @@ import { withRequestSignal } from '../../request-signal.ts';
 import { withReadDeadline } from '../../read-deadline.ts';
 import { withNativeCallDeadline } from '../native-call-deadline.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
-import { parseMemberClaim, withMemberClaim } from '../../member-claim.ts';
+import { withMemberClaim, type MemberClaim } from '../../member-claim.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';
 import { peerCredSupport, peerUid, type PeerCredSupport } from '../../peer-cred.ts';
 import { decodeValue, encodeError, encodeValue, type Wire } from './codec.ts';
@@ -64,7 +64,7 @@ import {
   OWNER_IPC_VERSION, OWNER_IPC_VERSION_V3, frameLine, readFrames, type OwnerHello,
 } from './protocol.ts';
 import {
-  OWNER_IPC_ROUTES, ownerBusy, ownerCallTimeout, ownerEarlierCallRunning, ownerIpcProtocol, ownerIpcRefusal, ownerMemberOnlyReads,
+  OWNER_IPC_ROUTES, frameMemberClaim, ownerBusy, ownerCallTimeout, ownerEarlierCallRunning, ownerIpcProtocol, ownerIpcRefusal, ownerMemberOnlyReads,
   ownerPeerRefused, ownerResponseTooLarge, ownerHandoff,
 } from './routes.ts';
 import { ownerHelloCapabilities, ownerRemoteRefusal } from './remote-check.ts';
@@ -766,7 +766,7 @@ export async function serveOwnerEngine(
       const route = (OWNER_IPC_ROUTES as Record<string, string>)[member];
       const method = (engine as unknown as Record<string, unknown>)[member];
       if (route !== 'forward' || typeof method !== 'function') { refuse(ownerIpcRefusal(member, 'it is not sent across the owner socket')); return; }
-      target = remoteMemberPolicy(engine, member, method as (...a: unknown[]) => Promise<unknown>);
+      target = remoteMemberPolicy(engine, member, method as (...a: unknown[]) => Promise<unknown>, served ? 'served' : 'socket');
     }
     let args: unknown[];
     try {
@@ -782,14 +782,14 @@ export async function serveOwnerEngine(
     } catch (error) { refuse(error); return; }
     const deadlineAt = typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined;
     const readDeadlineAt = typeof frame.read_deadline_at === 'number' ? frame.read_deadline_at : undefined;
-    let access: CallerAccess | null;
-    try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); } catch (error) { refuse(error); return; }
+    let access: CallerAccess | null, claim: MemberClaim | null;
+    try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); claim = frameMemberClaim(member, frame.claim); } catch (error) { refuse(error); return; }
     // The store work runs under the caller's deadline too (native-call-deadline.ts): a multi-user key wait ends at it.
     const invoke = () => runAsOwnerClientCall(() => withNativeCallDeadline(deadlineAt,
       () => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args))));
     // The call runs under the caller's access record (re-checked by withCallerAccess) or none, its claim (member-claim.ts, never inherited),
     // exempt from the owner's host-fence refusal (fence-dispatch.ts), and a v3 call inside its session's scope (served/session.ts).
-    const scoped = () => withMemberClaim(parseMemberClaim(frame.claim), () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
+    const scoped = () => withMemberClaim(claim, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
     call.run = () => withRequestSignal(controller.signal, () => runInCallerScope(served, frame.remote, scoped));
     if (deadlineAt !== undefined) {
       call.deadlineAt = deadlineAt;

@@ -114,7 +114,9 @@ function day(v: Date | string): string | null {
 /**
  * The guest marks of `pageIds` in one batched read, with whether each was promoted. A page with no readable mark is
  * absent from the map, and a failed read returns an empty map: callers mark those rows unattributed. An engine that
- * refuses the read (`engine_capability_missing`) refuses the caller.
+ * refuses the read (`engine_capability_missing`), or refuses it to this caller (`permission_denied`: a served brain
+ * refuses the whole read when one id names a page the caller may not read), refuses the caller, so guest words never
+ * read unmarked because the marks were refused.
  */
 export async function loadGuestMarks(engine: Pick<BrainEngine, 'readGuestMarks'>, pageIds: readonly number[]): Promise<Map<number, GuestStamp>> {
   const out = new Map<number, GuestStamp>();
@@ -127,7 +129,9 @@ export async function loadGuestMarks(engine: Pick<BrainEngine, 'readGuestMarks'>
         promoted: r.promoted === true, writer: `${r.writer_kind}:${r.writer_id}` });
     }
   } catch (err) {
-    rethrowCapabilityRefusal(err); /* otherwise every guest row reads unattributed */
+    rethrowCapabilityRefusal(err);
+    if ((err as { code?: unknown } | null)?.code === 'permission_denied') throw err;
+    /* otherwise every guest row reads unattributed */
   }
   return out;
 }

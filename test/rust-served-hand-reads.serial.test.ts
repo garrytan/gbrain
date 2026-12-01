@@ -17,13 +17,15 @@
  *    - getAllConfig (the whole config table, across every caller) is refused for a remote caller;
  *    - the hand reads that read across every caller with no scope a server can narrow, and that no remote operation
  *      reaches, are refused for a remote caller (UNSCOPED_UNREACHED);
+ *    - the hand reads no src file outside the engine implementations calls (getPageTimestamps, getTakeEmbeddings,
+ *      resolveSlugWithAliasDetailed, searchKeywordChunks) are refused for a remote caller (EXCLUDED_UNREACHED);
  *    - a remote request's config snapshot on the served client never asks for the whole table (the client would refuse
  *      it), so the request reads config per key with no refusal on its way; a local caller's snapshot still takes it;
  *    - a remote request still reads the brain's decide settings (search mode and decide config), the same as a local one.
  * 2. Fails on: a server that runs getPage with the privacy flag or sources the client sent, that reads every source for
  *    a scalar grant or for a call with no claim, a client whose remote operation sends no claim or drops its federated
  *    sources, an owner-socket client that sends no claim, a remote request that drops the decide settings, or a server that serves getAllConfig or an
- *    UNSCOPED_UNREACHED member to a remote caller; a config snapshot that sends getAllConfig for a remote caller.
+ *    UNSCOPED_UNREACHED or EXCLUDED_UNREACHED member to a remote caller; a config snapshot that sends getAllConfig for a remote caller.
  * 3. Seam: none below the engine: a real owner, a real v3 listener, a real served client, a real owner-socket client,
  *    raw frames through the served client.
  */
@@ -125,6 +127,18 @@ const UNSCOPED_UNREACHED: ReadonlyArray<[string, unknown[]]> = [
   ['listStalePagesForExtraction', [{ batchSize: 10 }]],
   ['listStaleTakes', [{}]],
   ['sumStaleChunkChars', [{}]],
+];
+
+/**
+ * Hand reads that no src file outside the engine implementations calls, so no remote operation reaches them (coordinator
+ * ruling EMBER-L3-excl-candidates, 2026-11-29: the served proof inventory's exclusion candidates). Each is refused for a
+ * remote caller by name instead of a guard.
+ */
+const EXCLUDED_UNREACHED: ReadonlyArray<[string, unknown[]]> = [
+  ['getPageTimestamps', [['notes/secret']]],
+  ['getTakeEmbeddings', [[1]]],
+  ['resolveSlugWithAliasDetailed', ['notes/secret', 'default', { excludePrivate: false }]],
+  ['searchKeywordChunks', ['Private', {}]],
 ];
 
 describeAddon('served hand reads with hostile scope arguments', () => {
@@ -244,6 +258,15 @@ describeAddon('served hand reads with hostile scope arguments', () => {
       got[member] = `${plain.code} ${held.code}`;
     }
     expect(got).toEqual(Object.fromEntries(UNSCOPED_UNREACHED.map(([m]) => [m, 'engine_capability_missing engine_capability_missing'])));
+  });
+
+  test('each hand read no remote operation reaches (the proof inventory\'s exclusion candidates) is refused for a remote caller on both routes', async () => {
+    const got: Record<string, string> = {};
+    for (const [member, args] of EXCLUDED_UNREACHED) {
+      const { plain, held } = await sendMember(member, args);
+      got[member] = `${plain.code} ${held.code}`;
+    }
+    expect(got).toEqual(Object.fromEntries(EXCLUDED_UNREACHED.map(([m]) => [m, 'engine_capability_missing engine_capability_missing'])));
   });
 
   test('a remote config snapshot on the served client reads per key and never asks for the whole table', async () => {

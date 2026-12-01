@@ -21,6 +21,11 @@
  *    - an empty answer is the member's own empty value: a type probe still lists the types it found (none), the
  *      exact scan answers no rows (not null, which means a phrase with no searchable word), and a record read with
  *      no granted link source still answers the status of the readable pages;
+ *    - the core page rows of a caller bound to one source with no allowlist include the default public core page (as
+ *      in process), and an allowlist that leaves `default` out keeps it out;
+ *    - a core page a withdrawal (forget) covers crosses with no stored text: the store's body is the text before the
+ *      withdrawal, and only the caller's snapshot read (core-memory.ts listCorePages) applies it; a local caller still
+ *      gets the stored body;
  *    - a call with no member claim reads nothing (NO_CLAIM); a page-id member with no claim does not even look up the
  *      page refs of its ids (PAGE_ID_NO_CLAIM);
  *    - a local caller's call over the same served client still runs with the arguments it sent;
@@ -115,7 +120,7 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['countWorldFacts: a source outside the grant', 'countWorldFacts', [{ sourceId: 'team', entitySlugs: ['people/eve'], worldOnly: true, excludePrivate: true }], undefined, 0],
     ['readEntityNewestFacts: a private fact', 'readEntityNewestFacts', [{ sourceId: 'default', slugs: ['people/eve'], remote: false, worldOnly: false }], field('fact'), []],
     ['readEntityNewestFacts: a source outside the grant', 'readEntityNewestFacts', [{ sourceId: 'team', slugs: ['people/eve'], remote: true, worldOnly: true }], field('fact'), []],
-    ['listCorePageRows: no sources', 'listCorePageRows', [{ limit: 10 }], field('slug'), []],
+    ['listCorePageRows: no sources', 'listCorePageRows', [{ limit: 10 }], field('slug'), ['notes/core-open']],
     ['listCorePageRows: a source outside the grant', 'listCorePageRows', [{ limit: 10, sourceIds: ['team'] }], field('slug'), []],
     ['listEntityIdentityRows: no sources', 'listEntityIdentityRows', [{}], field('entity_id', 'source_id'), ['ent-3:default']],
     ['listEntityIdentityRows: a source outside the grant', 'listEntityIdentityRows', [{ allowedSources: ['team'] }], field('entity_id'), []],
@@ -160,16 +165,17 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['readReferrerTypes: a source outside the grant', 'readReferrerTypes', [{ sources: ['team'], slugs: ['people/eve'] }, { referrerSources: ['team'], ...REFERRER }], field('canonical_type', 'type'), []],
     ['readReferrerTypes: a target outside the grant', 'readReferrerTypes', [{ sources: ['team'], slugs: ['notes/team'] }, { referrerSources: ['default'], ...REFERRER }], field('canonical_type', 'type'), []],
     // Every live page is due (none was scanned); the caller may read four pages of default (see scanExactBatch below).
-    ['countMentionDueSince: no page policy', 'countMentionDueSince', ['default', '-infinity', 1, NO_PAGE_POLICY], undefined, 4],
+    ['countMentionDueSince: no page policy', 'countMentionDueSince', ['default', '-infinity', 1, NO_PAGE_POLICY], undefined, 5],
     ['countMentionDueSince: a source outside the grant', 'countMentionDueSince', ['team', '-infinity', 1, { excludePrivate: true }], undefined, 0],
     ['readReferrerRecordCandidates: a target outside the grant', 'readReferrerRecordCandidates', [{ sources: ['team'], slugs: ['notes/team'], indexes: [0] }, { referrerSources: ['default'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), []],
     ['readReferrerRecordCandidates: a dropped target before a kept one', 'readReferrerRecordCandidates', [{ sources: ['team', 'default'], slugs: ['notes/team', 'companies/acme-example'], indexes: [0, 1] }, { referrerSources: ['default'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), ['1:notes/open']],
     ['readReferrerRecordCandidates: unreadable referrers', 'readReferrerRecordCandidates', [{ sources: ['default', 'team'], slugs: ['notes/open', 'people/eve'], indexes: [0, 1] }, { referrerSources: ['default', 'team'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), []],
     ['readSiblingGroupRows: a private page', 'readSiblingGroupRows', ['default', ['notes/secret', 'notes/open'], {}], field('slug'), ['notes/open']],
     ['readSiblingGroupRows: a source outside the grant', 'readSiblingGroupRows', ['team', ['notes/team'], {}], field('slug'), []],
-    ['readSourcesNotReadable: sources the client named', 'readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: false }], undefined, false],
+    // A named source outside the grant is dropped; with none left the probe gives the closed answer, nothing readable.
+    ['readSourcesNotReadable: sources the client named', 'readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: false }], undefined, true],
     // A batch row names every page in scope, matched or not; the readable pages of `default` are these four.
-    ['scanExactBatch: no sources and no page policy', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false }, 0, 50, 5000], field('slug'), ['notes/open', 'notes/alice', 'people/eve', 'companies/acme-example']],
+    ['scanExactBatch: no sources and no page policy', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false }, 0, 50, 5000], field('slug'), ['notes/open', 'notes/alice', 'people/eve', 'notes/core-open', 'companies/acme-example']],
     ['scanExactBatch: a source outside the grant', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false, sourceIds: ['team'] }, 0, 50, 5000], field('slug'), []],
     ['scanExactBatch: no searchable word, a source outside the grant', 'scanExactBatch', [{ phrase: '   ', excludeSlugPrefixes: [], excludePrivate: false, remote: false, sourceIds: ['team'] }, 0, 50, 5000], field('slug'), null],
   ];
@@ -179,8 +185,12 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
 const NO_CLAIM: ReadonlyArray<[string, unknown[], unknown]> = [
   ['countInboundLinks', ['people/eve', 'team', { excludePrivate: true, originSameSource: false }], 0],
   ['listCorePageRows', [{ limit: 10, sourceIds: ['team'], excludePrivate: true }], []],
+  // The default core block is added only for a caller with a claim: no claim, no sources or `default` alone reads nothing.
+  ['listCorePageRows', [{ limit: 10, excludePrivate: true }], []],
+  ['listCorePageRows', [{ limit: 10, sourceIds: ['default'], excludePrivate: true }], []],
   ['listReadablePageSlugs', ['default', ['notes/open'], { excludePrivate: true }, 10], []],
-  ['readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: true }], false],
+  // The closed answer: nothing readable, so the client still shows its sources_not_readable notice.
+  ['readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: true }], true],
   ['readPageHiddenFromCaller', ['default', 'notes/open', { policy: 'read' }], true],
   ['listRelationshipNoteRows', [[{ source_id: 'default', slug: 'notes/open' }], { excludePrivate: true }], []],
 ];
@@ -228,6 +238,7 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     await put('notes/team', NOTE('Team', 'Team text.'), 'team');
     await put('people/eve', NOTE('Eve', 'Eve entity.', {}, 'person'));
     await put('people/eve', NOTE('Eve', 'Eve team entity.', {}, 'person'), 'team');
+    await put('notes/core-open', NOTE('CoreOpen', 'Core open.', { always_load: true }));
     await put('notes/core-secret', NOTE('Core', 'Core secret.', { visibility: 'private', always_load: true }));
     await put('notes/core-team', NOTE('CoreTeam', 'Core team.', { always_load: true }), 'team');
     await put('notes/kind-secret', NOTE('K', 'Kind secret.', { visibility: 'private' }, 'secretkind'));
@@ -309,13 +320,36 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     expect(got).toEqual(want);
   }, 120_000);
 
+  test('core page rows follow the claim: bound to team, the default public core page too; an allowlist of team alone, team only', async () => {
+    const bound: MemberClaim = { clientId: 'alice-client', sourceId: 'team', allowedSources: null };
+    const listed: MemberClaim = { clientId: 'alice-client', sourceId: 'team', allowedSources: ['team'] };
+    const slugs = (v: unknown) => (field('slug')(v) as string[]).sort();
+    const got: Record<string, unknown> = {};
+    for (const [name, claim] of [['bound', bound], ['listed', listed]] as const) {
+      const { plain, held } = await sendMember('listCorePageRows', [{ limit: 10, sourceIds: ['default', 'team'] }], claim);
+      got[name] = { frame: view(plain, slugs), txn: view(held, slugs) };
+    }
+    const both = (answer: string[]) => ({ frame: answer, txn: answer });
+    expect(got).toEqual({ bound: both(['notes/core-open', 'notes/core-team']), listed: both(['notes/core-team']) });
+  });
+
+  test('core page rows for an empty source list are none, as in process (a read grant that misses the session source)', async () => {
+    const granted: MemberClaim = { clientId: 'alice-client', sourceId: 'team', allowedSources: ['default', 'team'] };
+    const got: Record<string, unknown> = {};
+    for (const [name, claim] of [['bound', { clientId: 'alice-client', sourceId: 'team', allowedSources: null }], ['granted', granted]] as const) {
+      const { plain, held } = await sendMember('listCorePageRows', [{ limit: 10, sourceIds: [] }], claim as MemberClaim);
+      got[name] = { frame: view(plain, field('slug')), txn: view(held, field('slug')) };
+    }
+    expect(got).toEqual({ bound: { frame: [], txn: [] }, granted: { frame: [], txn: [] } });
+  });
+
   test('a call with no member claim reads nothing, on both routes', async () => {
     const got: Record<string, unknown> = {};
-    for (const [member, args] of NO_CLAIM) {
+    for (const [i, [member, args]] of NO_CLAIM.entries()) {
       const { plain, held } = await sendMember(member, args, null);
-      got[member] = { frame: view(plain), txn: view(held) };
+      got[`${i}:${member}`] = { frame: view(plain), txn: view(held) };
     }
-    expect(got).toEqual(Object.fromEntries(NO_CLAIM.map(([m, , answer]) => [m, { frame: answer, txn: answer }])));
+    expect(got).toEqual(Object.fromEntries(NO_CLAIM.map(([m, , answer], i) => [`${i}:${m}`, { frame: answer, txn: answer }])));
   });
 
   test('a local caller\'s call over the served client runs with the arguments it sent', async () => {
@@ -325,5 +359,15 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     const notes = await settle(conn.request('call', 'listRelationshipNoteRows', [[{ source_id: 'team', slug: 'notes/team' }], { excludePrivate: false }]));
     expect({ count: view(count), slugs: view(slugs), notes: view(notes, field('from_slug', 'to_slug')) })
       .toEqual({ count: 1, slugs: ['notes/team'], notes: ['notes/team:companies/widget-co'] });
+  });
+
+  // Last in this block: the withdrawal it writes covers notes/core-open for the rest of the file.
+  test('a core page a withdrawal covers crosses with no stored text to a remote caller, on both routes', async () => {
+    await owner.insertFactWithdrawal('default', 'world', 'Core open.', 'notes/core-open', null);
+    const core = (v: unknown) => (v as Row[]).map(r => `${r.slug}:${r.withdrawn}:${r.compiled_truth}`).sort();
+    const { plain, held } = await sendMember('listCorePageRows', [{ limit: 10, sourceIds: ['default'] }]);
+    const local = await settle((servedConnectionOf(client) as unknown as Conn).request('call', 'listCorePageRows', [{ limit: 10, sourceIds: ['default'], excludePrivate: true }]));
+    expect({ frame: view(plain, core), txn: view(held, core), local: view(local, core) })
+      .toEqual({ frame: ['notes/core-open:true:null'], txn: ['notes/core-open:true:null'], local: ['notes/core-open:true:Core open.'] });
   });
 });

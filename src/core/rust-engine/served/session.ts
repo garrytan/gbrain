@@ -25,7 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { BrainEngine } from '../../engine.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
-import { parseMemberClaim } from '../../member-claim.ts';
+import type { MemberClaim } from '../../member-claim.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { ENGINE_ROOT } from '../../engine-root.ts';
 import { noteSchemaVersion } from '../../migrate-pending.ts';
@@ -33,7 +33,7 @@ import { encodeError, encodeValue, type Wire } from '../owner-ipc/codec.ts';
 import {
   OWNER_IPC_VERSION_V3, SERVED_SERVER_CAPS, parsePositionToken, positionToken, type OwnerHello,
 } from '../owner-ipc/protocol.ts';
-import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_TXN_SETTINGS, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
+import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_TXN_SETTINGS, frameMemberClaim, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { OWNER_RUN_OPERATION } from '../owner-ipc/whole-op.ts';
 import { frameAccessWire } from '../owner-ipc/frame-access.ts';
 import { remoteWholeOperationCall, replayableWholeCall } from './remote-whole-ops.ts';
@@ -199,11 +199,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   let authenticating = false;
   let preauthCounted = false;
   let closed = false;
-  // Frames are handled in arrival order: a call whose preparation waits (a position, nothing else) holds back later
-  // frames of the same connection, as one FIFO lane does on the owner.
+  // Call frames prepare in arrival order (a position wait holds back later calls, as one FIFO lane on the owner).
   let chain: Promise<void> = Promise.resolve();
   // Calls whose preparation has not reached the dispatcher yet, so a cancel can still stop them.
   const preparing = new Map<number, AbortController>();
+  const queued = new Map<number, number>(); // call frames in the chain by id, from arrival: a transaction frame checks them
   let follower: PrimaryFollowerSession | null = null;
   let recheckTimer: ReturnType<typeof setInterval> | null = null;
   let helloTimer: ReturnType<typeof setTimeout> | null = null;
@@ -234,8 +234,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   const refuseConnection = (error: unknown) => {
     if (socket.destroyed) return;
     const frame = { t: 'refused', error: encodeErr(error) };
-    const drain = setTimeout(() => socket.destroy(), 1000);
-    drain.unref();
+    const drain = setTimeout(() => socket.destroy(), 1000).unref();
     socket.once('close', () => clearTimeout(drain));
     if (network) socket.end(encodeLengthFrame(frame)!);
     else { ctx.send!(frame); socket.end(); }
@@ -327,6 +326,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
     const member = String(kind === 'fn' ? frame.name : frame.member);
+    if (refusedReusedId(id, member)) return; // before every answer by id (a replay too); frames prepare one at a time
     const stale = staleCredential();
     if (stale) { replyDirect(id, member, stale); return; }
     let remote: boolean;
@@ -345,9 +345,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     // call that holds the transaction already holds a permit (a borrowed handle) or the writer (a client's own).
     // Not awaited: such a call may call back into the client, whose own calls on the transaction arrive behind it.
     if (frame.txn !== undefined) {
+      let claim: MemberClaim | null;
+      try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; }
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
       void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
-        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim: parseMemberClaim(frame.claim) });
+        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim });
       return;
     }
     // Request ids (decision 6).
@@ -433,8 +435,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   };
 
   // Returning callbacks and transactions over the wire (session-calls.ts).
-  const { rebuildFunction, onCallbackResult, runInTransaction, onTxnFrame, closeCalls } = sessionCalls({
-    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential,
+  const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls } = sessionCalls({
+    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
     afterCommit: position => replica.afterCommit(position),
   });
 
@@ -451,20 +453,20 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     }
     switch (frame.t) {
       case 'call': case 'fn': {
-        const id = Number(frame.id);
+        const id = Number(frame.id); queued.set(id, (queued.get(id) ?? 0) + 1);
         chain = chain.then(() => prepareCall(frame, tail, bytes)).catch(error => {
           replyDirect(id, String(frame.t === 'fn' ? frame.name : frame.member), error);
-        });
+        }).finally(() => { const left = queued.get(id)! - 1; if (left > 0) queued.set(id, left); else queued.delete(id); });
         return;
       }
       case 'cancel': {
         const id = Number(frame.id);
         preparing.get(id)?.abort();
-        side.cancel(calls, id);
+        side.cancel(calls, id); cancelInTransaction(id); // and a call in a transaction the client holds
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': onTxnFrame(frame); return;
+      case 'txn': onTxnFrame(frame); return; // at once: a call frame sent before it holds its id from arrival (queued)
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)

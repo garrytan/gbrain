@@ -438,7 +438,8 @@ weights of the pages they may read and store their retrieval event for the claim
     and the detail names no page. A snapshot keeps its own privacy: `readBriefPageVersions` answers only the newest
     snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
     a private draft of a page made public later does not cross.
-  - `ARG_NARROWINGS`: `readReflexPages` and `readReflexLiveKeys` serve a remote `privacy: none` as `caller`.
+  - `ARG_SCOPES` (served/remote-arg-scope.ts): the members whose page policy, sources or row locks come from arguments
+    the client chose run with the server's page policy and the claim's source grant (slices g0, g1 and g2, below).
   - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
     deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
     refuses the list and email forms (`member_directory_out_of_scope`).
@@ -446,14 +447,12 @@ weights of the pages they may read and store their retrieval event for the claim
   (for example `excludePrivate`, `sourceIds`, page or fact ids). Each such member is a row of
   `test/fixtures/served-member-lists/a1-arg-guards.tsv` with its hazard in one line.
 - Denied: an entry of `OWNER_IPC_REMOTE_DENY` with a one-line reason (a member that reads across all callers with no
-  scope argument, for example `listSourceRecords`, `readSharedSourceRows`, `getJob`, `readOauthClient`). Two denies are
-  caught on the way of an answer:
-  - `readOwnerOnlySourcesPresent`: the caller counts the refusal as an owner-only source, so it fails closed. On a served
-    route a remote caller on a relaxed brain then takes the caller-scoped reads (no pinned-question list, caller-scoped
-    name variants).
-  - `findFuzzyEntityCandidates`: the refusal ends the remote entity resolution that reached the fuzzy step, so a
-    relational question skips its seed by title.
-  Their cases, whose answers stay the same, are pinned in `test/rust-stop-pins/l3-served-denies.tsv`; the harness checks
+  scope argument, for example `listSourceRecords`, `readSharedSourceRows`, `getJob`, `readOauthClient`). One deny is
+  caught on the way of an answer: `readOwnerOnlySourcesPresent`. The caller counts the refusal as an owner-only source,
+  so it fails closed. On a served route a remote caller on a relaxed brain then takes the caller-scoped reads (no
+  pinned-question list, caller-scoped name variants). `findFuzzyEntityCandidates` is never sent for a remote caller:
+  entity resolution sees the refusal first and skips its fuzzy step, as on a brain with no fuzzy index.
+  Caught denies, whose answers stay the same, are pinned in `test/rust-stop-pins/l3-served-denies.tsv`; the harness checks
   a remote-deny pin on served routes only, and a case lists in `servedSkips` the members its pinned refusal skips there.
   A remote `open_loops` reads its Google source freshness through `listAllSources`, which is served. Its withheld senders
   and held coverage still read `listSourceRecords`, `readSourceIncarnation` and the managed connector cursor, which stay
@@ -476,7 +475,14 @@ answers nothing. It narrows the sources to the claim's
 grant, leaves out a source, ref or target outside the grant, and drops a page id or relationship-note subject the caller
 may not read. A call that names no granted source, or no ref or id that is left, answers the member's empty answer (not
 an error) and reads nothing: that answer is the value the store gives for a scope that reads no page, so a member never
-runs with an empty source list, which some members read as every source. The one exception is the link-target list of a
+runs with an empty source list, which some members read as every source. The core-page read (`listCorePageRows`)
+also adds the `default` source when the claim names no source allowlist (a caller bound to one source), as
+`sessionCoreSources` does in process; private core pages stay out. A core page that a withdrawal (forget) covers
+crosses with no stored text, as its stored body is the text before the withdrawal and only the caller's snapshot read
+applies it (core-memory.ts `listCorePages`; `test/rust-served-arg-scope.serial.test.ts`). That snapshot read
+(`readPageSnapshot`) keeps its row in `a1-arg-guards.tsv`. A core-page read with no claim, or with an empty
+source list, reads nothing. Residual, fail-closed: a claim whose allowlist comes from federation or a connection binding
+looks like a token grant, so a list without `default` leaves the default core block out, where in process it is in. The one exception is the link-target list of a
 record read (`referrerSources`): both stores read an empty list as no source, so its readable pages still answer their
 status. The page check and the member's own read are two reads: a page whose readers change between them is answered as
 the check saw it. `listRelationshipNoteRows` keeps its row: the server keeps only granted and readable subjects and sets
@@ -487,13 +493,141 @@ prefix scan). `readPageHiddenFromCaller` keeps the policy part the client chose 
 answers hidden for a source outside the grant; within the grant it still tells its caller whether a page it may not read
 exists, as it does in process.
 
+Slice g1 took the 9 group-B rows out the same way (`test/rust-served-arg-scope-b.serial.test.ts` on both served
+routes). A source list left out (or null) reads the grant, not every source. `listOpenLoops`, `readVolunteerUsage` and
+the reflex reads narrow their sources; a reflex read's page policy is `caller` unless the client sent `floor`.
+`readNotifierStatusRows` hides the owner's pid and trace path and shows the fixed host id `remote-host` (as
+`readNotifierBlock` shows a remote caller), so a remote freshness check still sees a live owner.
+`readScopeSourceConfigs` answers only a source's scope mark (`{ qm_scope: true }` or `{}`) and refuses its locked forms
+`permission_denied` (`scope_source_lock_refused`): a remote caller takes no row lock on the brain. `listPinnedQuestions`
+is refused (`question_owner_only`) while the brain hides private pages from remote callers, unless the caller's
+credential is bound to the brain owner, as in process (questions/service.ts `requireOwnerCapable`). A caller it admits
+lists only the pins of granted sources, whatever sources the filter names; the owner read's question-page filter runs
+in the caller's process (`test/rust-served-pinned-sources.serial.test.ts`, both routes).
+`readBeliefCoverageEvents` answers a granted source's coverage marks, as in process (a remote delta places its window
+with them), and nothing for a source outside the grant. `readFactCacheWatermark` answers the empty watermark for a
+source outside the grant. Residuals: the server cannot see a slug fence or a delegation, which also refuse pinned
+questions in process; a granted source's watermark digest still covers the access rules of every source; the volunteer
+counts include pages the caller may not read in a granted source (no slug crosses); a granted source's coverage
+completion lists the slugs its run could not key or baseline (`unkeyable_slugs`, `unbaselined_slugs`), as in process;
+and a scope source outside the read grant reads as unmarked, so a remote `memory_write` to it is refused
+`source_not_attested`.
+
+Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1-cap:1313-PST):
+- The claim bound. A member claim names at most 4096 sources (`MAX_CLAIM_SOURCES`, member-claim.ts). A source id is at
+  most 32 characters (`SOURCE_ID_RE`), so the widest claim is about 143 KB of JSON, far under the 128 MiB frame cap. The
+  claim rides on each call frame, not on the hello. Measured on one machine with the env route: a claim of 4096 ids
+  of 32 characters is 143,426 bytes (4096 `wide-N` ids: 48,101 bytes), the hello takes about 1.3 ms whatever the claim
+  size, and a `listOpenLoops` call takes a median of 3.1 ms under 4096 sources against 0.5 ms under 2. A claim over
+  the bound, or not the claim shape, is refused `owner_ipc_protocol` (reason `claim_invalid`) and never read as no
+  claim. `test/rust-served-claim-sources.serial.test.ts` pins 4096 and 4097 on both served routes.
+- Guest notes. `readGuestMarks` admits a soft-deleted page the caller may read (the guest-promote path reads the marks
+  of a page it is about to restore). `readGuestRefPages` is served for a remote caller with the caller's page policy
+  forced and the claim's grant applied to its ids and refs (`ARG_SCOPES`), so another member's private page and a page
+  labelled for another reader do not cross (`test/rust-served-guest-refs.serial.test.ts`, both routes). A page awaiting
+  re-derivation (a purge hid it, or marked it) does not cross either, and its guest marks are refused, as get_page
+  answers it as missing even with include_deleted. The server reads the marks one page at a time after the read, then
+  reads the pages again, so a page deleted while the read runs does not cross. A guest marks
+  read the brain refuses to the caller (`permission_denied`) now fails `loadGuestMarks` instead of answering no marks,
+  so guest words never read unmarked (`test/guest-marks-refused-read.test.ts`).
+- `readGuestMarks` stays unscoped in process: the engine member reads the marks of the ids it is given. Its callers
+  (eligibility/stamp.ts, eligibility/activation.ts) pass only ids of rows they already read under the caller's policy,
+  and on a served route a page id the caller may not read refuses the whole call, which now fails loudly.
+- Fuzzy entity resolution. `findFuzzyEntityCandidates` stays denied for remote callers; a remote entity resolution
+  checks the refusal before it reaches the fuzzy step (`refusesMember`, entities/resolve.ts), so a fact read never
+  names a private page's title through a fuzzy match (`test/entity-resolve-fuzzy-refused.test.ts`).
+- Open loop evidence. A served `listOpenLoops` for a remote caller answers each loop with empty evidence, no mail
+  thread id and a blank dedup key (a mail loop's key carries the thread id), as the remote `open_loops` op shows none
+  of them (ops/loops.ts keeps the quote and the deep link for a trusted local caller), so a loop's verbatim quote,
+  message id and thread id do not cross (`test/rust-served-arg-scope-b.serial.test.ts`, both routes).
+- Typed reads of the remote write path (coordinator rulings EMBER-L3-a1-hazards:1722-PST and
+  EMBER-L3-g1-split:1727-PST). For a remote caller, `ARG_SCOPES` now guards nine reads that named a source or a
+  principal the client chose. `getWorktreeBinding`, `readAdmissionSource` and `readSourceMembership` answer null for a
+  source outside the claim's grant. `listSharedSkillPackRoots` keeps only the packs of granted sources.
+  `readOwnerOnlySourceConfig` refuses a source outside the grant (`source_not_granted`; access/owner-only.ts
+  `sourceIsOwnerOnly` reads the refusal as owner-only, so it fails closed) and answers only the owner-only mark for a
+  granted source. `readAccessTokenWriteGrant`, `readOAuthClientWriteGrant`, `readWriterSlugFence` and
+  `readWriteRequestsByRequestIds` refuse any principal but the caller's own remote credential (`principal_not_caller`).
+  One exception holds on the owner socket only: a stdio MCP process, whose claim names no credential (client id
+  `local`), reads its own write receipts as a `local_stdio` principal whose id is a live stdio registration of the
+  brain, checked before and after the read so a registration revoked during the read gets no answer. `put_pages`
+  batch reads and receipt polls keep working there
+  (`test/rust-owner-socket-write-receipts.serial.test.ts`). The served wire refuses every local principal, and the
+  other three reads refuse one on both routes. A call with no claim reads nothing (`test/rust-served-a1-hazards.serial.test.ts`, both routes). `readSourcesNotReadable`
+  was already pinned to the grant (`test/rust-served-arg-scope.serial.test.ts`). Each of the ten keeps its
+  a1-arg-guards.tsv row by ruling.
+- `readJournalLimitRows` needs no row: it takes no argument, and its one brain-wide number (the largest segmented page)
+  is always null on the Rust store, which keeps no segmented pages.
+- Six typed reads of the identity and write paths have server guards (served/remote-arg-scope.ts, both routes;
+  `test/rust-served-a1-pending.serial.test.ts`). `listExactIdentityCandidates` reads only granted sources under the
+  caller's page policy, and `listNameVariantCardCandidates` answers nothing outside the grant and reads under that
+  policy. `listReferrerTargetSources` answers only granted sources whose target page the caller may read. It refuses a
+  slug of more than 4096 bytes (`slug_too_long`), checks each granted source once, and reads the pages at most 1024
+  refs and 1 MiB of slugs at a time, stopping when the call is cancelled.
+  `listVersionReasonWriters` answers no writer, because no member maps a version id to its page: the caller then quotes
+  every remote `replaced_because`, which is stricter than in process. `readPrivateOnlySlugs` names every slug it was given
+  when no granted source is left (nothing is readable), and otherwise adds each slug that has no page the caller may read in a granted source (a private page in the
+  trash answers as a missing slug), so get_page suggests no such slug. Before any read it refuses a list of more than 64 slugs (`too_many_slugs`; in process the
+  list is get_page's few fuzzy candidates) and a slug of more than 4096 bytes (`slug_too_long`). It checks the (source,
+  slug) pairs at most 1024 pairs and 1 MiB of slugs at a time, so a wide grant never makes the owner build every pair
+  at once or copy one long slug across a whole batch. A source named twice is read once (each narrowed source list
+  names a source once), a probe whose pairs pass 64 MiB of slugs in all is refused (`probe_too_large`), and a cancelled
+  call stops before its next batch. A call in a transaction the client holds runs under its own request signal
+  (served/session-calls.ts), which a cancel frame, the call's deadline and the connection's close abort, as on an
+  ordinary call frame. The signal is registered before the server resolves the call's store, so a cancel that arrives
+  meanwhile ends the call before it runs, and its deadline timer keeps a delay past 2^31 - 1 ms (owner-ipc/timer.ts).
+  A deadline that passed while the store resolved is caught on the clock before the call starts. A frame that reuses
+  the id of a running held-transaction call (a call in a held transaction or on an ordinary frame, a replay of a stored
+  request, or a transaction frame) is refused (`duplicate_id`) before any answer by that id, so the running call keeps
+  its cancel, its abort and its own answer. A call frame holds its id from arrival until its preparation ends, so a
+  transaction frame sent after it in the same write is refused too; a transaction frame runs at arrival and never waits
+  behind a call's position wait, so a commit or a rollback releases the writer when the client asks. A call in a held
+  transaction or a transaction frame that reuses the id of a running ordinary call is refused too.
+  `readWriteVisibilityProbe` refuses a source outside the grant (`source_not_granted`) and answers its two brain-wide
+  bits (`any_labelled`, `owner_only_any`) as true, so the write path runs its full page check. Residuals: the identity
+  candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
+  forced bits make the write path run extra page lookups over the wire. No pending row is left; the lock machinery in
+  `test/rust-served-a1-lock.test.ts` still refuses one if it comes back.
+- Slice g2 (coordinator rulings EMBER-L3-noclaim and EMBER-L3-served-findings) sets four rules for every member of
+  `ARG_SCOPES` (`test/rust-served-a1-g2-rules.serial.test.ts`, both routes):
+  - The closed answer. A call with no member claim, or whose argument ∩ grant is empty, reads nothing and gets the
+    answer of a scope with no readable source, which never says a page exists or is readable. `readSourcesNotReadable`
+    answers true ("nothing readable") with no read, `getPage` no page, `readPageHiddenFromCaller` hidden, and the other
+    members no rows, a zero count or every probe false. The principal reads, the write visibility probe and the
+    owner-only source config refuse instead.
+  - Argument ∩ grant. The grant narrows the sources the caller named and never replaces them. An empty source list
+    stays empty (the closed answer), and only a list left out (or null) is the grant. `readSourcesNotReadable` judges
+    the caller's readable sources ∩ grant. The store reads an empty open-loop source list as every source; the
+    `open_loops` op never sends one, and a served caller that does reads no loop.
+  - Page ids in the grant. `PAGE_ID_GUARDS` also refuse a page outside the claim's source grant
+    (served/remote-arg-scope.ts `pageIdRefsInGrant`), even when the page policy lets the caller read it. A claim with
+    no allowlist also reads the default core pages (`always_load`, the pages its core block lists, as core-memory.ts
+    sessionCoreSources does in process), and no other page of the default source. The check reads only the named pages
+    (`filterPageIdsByFrontmatter`), never the core list, so its cost follows the call and a readable core page after
+    many private ones still reads; the caller's page check then applies. A frontmatter `always_load: [true]` list
+    counts too, which the core list does not. A call with no claim reads no page id.
+  - The brain's remote read policy. A member's page privacy flag is true when the client sent true, else
+    `resolveExcludePrivatePages(engine, true)` for the caller, resolved once per call. A call is never looser than the
+    brain's policy or the client's own flag. On a brain whose operator relaxed privacy for remote reads (and that holds
+    no member-access restriction), a private page reads as in process, not less.
+  - The claim on a brain with federated sources. A caller with no source grant claims its source plus the federated
+    set its unqualified reads span; a caller with an empty grant claims its own source only, even when the transport
+    threads the federated set. Each claim admits exactly the sources the caller's operations read in process
+    (`federatedSearchScope`), and the served `get_page` and `list_pages` answers equal the in-process ones
+    (`test/rust-served-federated-claims.serial.test.ts`, both routes). No code change was needed.
+  - Residual: the guest ref pages' re-derive marks and the second page read run after the member's read, as a check,
+    not in one store snapshot with it.
+
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
-- `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's own privacy flag and the
-  source grant of the call's claim (its allowlist, else its scalar source; a call with no claim reads nothing), whatever
-  the client sent (served/remote-arg-scope.ts).
+- `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's remote read policy (or
+  stricter when the client asks) and the sources the caller named ∩ the source grant of the call's claim (its allowlist,
+  else its scalar source; a call with no claim reads nothing) (served/remote-arg-scope.ts).
 - `denied`: the member left the hand list for `OWNER_IPC_REMOTE_DENY`. `getAllConfig` (the whole config table, owner
-  token keys included) and nine reads across every caller that no remote operation reaches are denied. A remote
+  token keys included) and thirteen other hand reads that no remote operation reaches are denied, among them
+  `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`
+  (`test/rust-served-hand-reads.serial.test.ts`). A local caller still treats all fourteen as reads
+  (`OWNER_IPC_LOCAL_ONLY_READS`, `test/rust-owner-ipc-local-only-reads.test.ts`). A remote
   request's config snapshot on a client of the owner then reads config per key (`src/core/member-refusal.ts`), and its
   decide readers take the decide keys in one keyed read (`loadDecideSnapshot` and `readDecideKeys`, `src/core/ai/decide/config.ts`).
 - `store-guarded`: a test reads the member with `excludePrivate: false` and the store still applies the caller's

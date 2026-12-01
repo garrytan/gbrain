@@ -202,6 +202,7 @@ test/engine-parity/served-remote-feedback-record.test.ts	served
 test/engine-parity/served-remote-g1-belief-links.test.ts	served	
 test/engine-parity/served-remote-g1-body.test.ts	served	
 test/engine-parity/served-remote-g1-brief.test.ts	served	
+test/engine-parity/served-remote-g1-core-block.test.ts	served	
 test/engine-parity/served-remote-g1-exact-scan.test.ts	served	
 test/engine-parity/served-remote-g1-facts-recall.test.ts	served	
 test/engine-parity/served-remote-g1-household-members.test.ts	served	

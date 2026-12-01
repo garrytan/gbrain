@@ -19,6 +19,10 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   ...OWNER_IPC_TYPED_READS,
   'readStoredBodyBytes', 'readPageBodySizes', 'readFieldUsageSamples', 'listFiles', 'getCodeTraversalCache',
   'listSegmentedPages', 'hasWithdrawnFenceClaim',
+  // Hand reads refused for a remote caller (routes.ts OWNER_IPC_REMOTE_DENY): they still only read for a local caller.
+  'getAllConfig', 'batchLoadEmotionalInputs', 'getChunkReuseRows', 'getContradictionCacheEntry', 'getDreamVerdict', 'getFile',
+  'listEvalCandidates', 'listStalePagesForExtraction', 'listStaleTakes', 'sumStaleChunkChars',
+  'getPageTimestamps', 'getTakeEmbeddings', 'resolveSlugWithAliasDetailed', 'searchKeywordChunks',
   // The decide store: SELECTs only (getDecideProposal and getDecideReviewProposal may lock the row, released when
   // the call ends).
   'readDecideState', 'dailyDecideSpend', 'listDecideSpendBySlot', 'listDecideReceiptStats', 'decideSlotUsage',

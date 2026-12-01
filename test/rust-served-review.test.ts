@@ -6,7 +6,7 @@
  *    and access rules, shutdown with idle clients, and client-file imports that pass only data.
  * 2. Fails on: a frame run while a hello is still being verified; a commit after revocation; outcome_unknown for a
  *    write still running; a cached read replayed to a narrower caller; a retry that hangs after a failed position
- *    read; unbounded retry waiters; a transaction call naming a lifecycle member; a transaction begun after its
+ *    read; a commit or a rollback held back by a read that waits for its position; unbounded retry waiters; a transaction call naming a lifecycle member; a transaction begun after its
  *    connection closed; a listener close that waits for idle clients; internal options or an unnormalised path in a
  *    client-file import; a FIFO or an oversized file read in full; the listen variable acting with the switch off.
  * 3. Existing coverage: rust-served-wire.test.ts covers the happy paths and the first credential, retry and position
@@ -211,6 +211,30 @@ describe('G5: a failed position read does not strand the request', () => {
     expect((out as Record<string, unknown>).ok).toBe(true);
     p.socket.destroy();
   });
+});
+
+describe('G5: a read that waits for its position does not hold back a commit or a rollback', () => {
+  test('a commit and a rollback sent after a waiting read with another id answer before the read', async () => {
+    const p = await helloed();
+    const ends: Record<string, string> = {};
+    for (const [n, op] of [[0, 'commit'], [1, 'rollback']] as const) {
+      // The second begin reuses the id of the first read, which has ended: an ended call frees its id.
+      p.send({ t: 'txn', id: n === 0 ? 1 : 2, op: 'begin' });
+      const begun = await p.next();
+      expect(begun.ok).toBe(true);
+      const ref = begun.value as string;
+      // The published position is 5: this read waits until its deadline.
+      p.send({ t: 'call', id: 10 * n + 2, member: 'getPage', args: encodeValue(['g5b']), min_position: 'cp1:9.0', deadline_at: Date.now() + 1500 });
+      p.send({ t: 'txn', id: 10 * n + 3, op, txn: ref });
+      const first = await withTimeout(p.next(), 700);
+      ends[op] = typeof first === 'string' ? first : `${first.id}:${first.ok}`;
+      const read = await withTimeout(p.next(), 5000);
+      ends[`${op} read`] = typeof read === 'string' ? read : `${read.id}:${read.ok === false ? errorOf(read).reason : 'ok'}`;
+    }
+    expect(ends).toEqual({ commit: '3:true', 'commit read': '2:position_not_reached', rollback: '13:true', 'rollback read': '12:position_not_reached' });
+    expect(ran).toEqual(['transaction:begin', 'transaction:commit', 'transaction:begin', 'transaction:rollback']);
+    p.socket.destroy();
+  }, 15_000);
 });
 
 describe('G6: retry waiters are bounded', () => {

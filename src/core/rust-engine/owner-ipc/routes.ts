@@ -24,6 +24,7 @@
 import type { Capability } from '../../engine-capabilities.ts';
 import { OperationError, opError } from '../../ops/contract.ts';
 import { CODES } from '../../error-registry.ts';
+import { MAX_CLAIM_SOURCES, parseMemberClaim, type MemberClaim } from '../../member-claim.ts';
 import { RUST_ENGINE_MEMBERS, type RustEngineMember } from '../members.ts';
 import {
   OWNER_IPC_CONFIRMING_NOTES, OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS, OWNER_IPC_WHOLE_OP_CONFIRMING_READS,
@@ -72,9 +73,9 @@ export const OWNER_IPC_REMOTE_HAND_READS: ReadonlySet<string> = new Set([
   'getCalibrationCurve', 'getCalleesOf', 'getCallersOf', 'getChunkPage', 'getChunkWindows', 'getChunks',
   'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'getContentFlagsByPageIds', 'getEdgesByChunk',
   'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getHealth', 'getIngestLog', 'getLastSeen',
-  'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps', 'getRawData',
+  'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getRawData',
   'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource', 'getSourceStrictness',
-  'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds',
+  'getStats', 'getTags', 'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds',
   'getVersions', 'hasNonOwnerAccessHolder', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages', 'isFolderRestricted',
   'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources', 'listChunklessPagesWithContent', 'listConfigKeys',
   'listCorpusSample', 'listEmbeddingStateRows', 'listEnrichCandidates', 'listEntityKeyRows',
@@ -86,8 +87,8 @@ export const OWNER_IPC_REMOTE_HAND_READS: ReadonlySet<string> = new Set([
   'readLedgerSource', 'readLocalWriterRow', 'readManagedModeRows', 'readManifest', 'readPageSnapshot',
   'readPageSnapshotsBatch', 'readPersistenceBrainId', 'readProjectionReadiness', 'readProjectionReadinessGeneration',
   'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
-  'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed',
-  'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes',
+  'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias',
+  'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordPages', 'searchTakes',
   'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn', 'supersedingPageSlugs', 'traverseGraph',
   'traversePaths', 'traversePathsDetailed',
 ]);
@@ -208,10 +209,11 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'listPageAliasNames', 'listPendingCoreEditNotices', 'listPinnedQuestions',
   // served-remote-search-reads, served-remote-context-reads (both routes): the reads a remote search, query, exact search,
   // context pack, write attribution, recall, guest read and household mark make. readPageDateFieldsByIds and
-  // readGuestMarks also pass the page-id guard (served/remote-member-policy.ts).
+  // readGuestMarks also pass the page-id guard (served/remote-member-policy.ts). readGuestRefPages (served,
+  // test/rust-served-guest-refs.serial.test.ts) runs under its server guard (served/remote-arg-scope.ts ARG_SCOPES).
   'readEntityAnchoredPages', 'readEntityIdentityIdsForPages', 'readEntityInboundEdges',
   'readEntityNewestFacts', 'readExactSnippetChunks', 'readFactCacheWatermark', 'readFactsEmbeddingColumn',
-  'readFolderAccess', 'readGuestMarks', 'readHeldHitRows', 'readLiveSlugs', 'readLongPageSizes',
+  'readFolderAccess', 'readGuestMarks', 'readGuestRefPages', 'readHeldHitRows', 'readLiveSlugs', 'readLongPageSizes',
   'readNotifierStatusRows', 'readPageAliasRows', 'readPageDateFieldsByIds', 'readPageHiddenFromCaller',
   'readPageReferenceDate', 'readPageRevisionAttribution', 'readPageSynopses',
 ];
@@ -268,6 +270,12 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   listStalePagesForExtraction: 'the extraction backlog across every page, private ones included; no remote operation reads it',
   listStaleTakes: 'the stale takes across every page, private ones included; no remote operation reads them',
   sumStaleChunkChars: 'a maintenance sum over every stale chunk, private pages included; no remote operation reads it',
+  // Hand reads that no src file outside the engine implementations calls, so no remote operation reaches them (ruling
+  // EMBER-L3-excl-candidates: the served proof inventory's exclusion candidates). Refused by name instead of guarded.
+  getPageTimestamps: 'the timestamps of any slug the client names, with no source or privacy filter; no remote operation reads them',
+  getTakeEmbeddings: 'the embeddings of any take id the client names, with no page binding; no remote operation reads them',
+  resolveSlugWithAliasDetailed: 'resolves any slug or alias, private pages included unless the client asks otherwise; no remote operation reads it',
+  searchKeywordChunks: 'a chunk keyword search whose privacy and sources come from the client; only the shadow compare names it, and no remote operation reads it',
 };
 
 /**
@@ -437,7 +445,7 @@ export function ownerResponseTooLarge(member: string, maxBytes: number): Operati
     { detail: `member=${member} via=owner_ipc max_bytes=${maxBytes}` });
 }
 
-export type OwnerIpcProtocolReason = 'version_mismatch' | 'hello_missing' | 'duplicate_id' | 'args_not_array' | 'result_undecodable';
+export type OwnerIpcProtocolReason = 'version_mismatch' | 'hello_missing' | 'duplicate_id' | 'args_not_array' | 'result_undecodable' | 'claim_invalid';
 
 /**
  * A frame broke the owner protocol (`owner_ipc_protocol`). `member` is the call it refused, or null for the
@@ -451,6 +459,7 @@ export function ownerIpcProtocol(reason: OwnerIpcProtocolReason, member: string 
     hello_missing: `${what} came before the connection's hello, so the owner did not run it.`,
     duplicate_id: `${what} reused the id of a call still running on this connection, so the owner did not run it.`,
     args_not_array: `${what} sent arguments that are not a list, so the owner did not run it.`,
+    claim_invalid: `${what} carried a member claim the owner cannot read (not the claim shape, or more than ${MAX_CLAIM_SOURCES} sources), so the owner did not run it.`,
     result_undecodable: `The brain owner's answer to ${what} could not be read in this process; the owner may have run it.`,
   };
   return opError('owner_ipc_protocol', messages[reason],
@@ -458,9 +467,26 @@ export function ownerIpcProtocol(reason: OwnerIpcProtocolReason, member: string 
       ? 'Run the same gbrain version in every process on this brain: upgrade, then restart the older process or gbrain serve.'
       : reason === 'result_undecodable'
         ? 'Read the data again before you retry a write, and report this as a gbrain bug with the code, reason and detail.'
+        : reason === 'claim_invalid'
+          ? `Narrow the caller's source grant to at most ${MAX_CLAIM_SOURCES} sources and run it again; for any other claim, report this as a gbrain bug with the code, reason and detail.`
         : 'Report this as a gbrain bug with the code, reason and detail; the call did not run.',
     { reason, retryable: false, fix: CODES.owner_ipc_protocol.fix,
       detail: `${member === null ? '' : `member=${member} `}via=owner_ipc reason=${reason} ${detail}`.trim() });
+}
+
+/**
+ * The member claim (member-claim.ts) a call frame carries, or null when it carries none. A claim `parseMemberClaim`
+ * does not read (not the claim shape, or more than MAX_CLAIM_SOURCES sources) throws `claim_invalid`, so the call is
+ * refused by name before it runs: read as no claim, every guarded read would answer empty and the caller would lose
+ * its data with no error.
+ */
+export function frameMemberClaim(member: string, raw: unknown): MemberClaim | null {
+  if (raw === undefined || raw === null) return null;
+  const claim = parseMemberClaim(raw);
+  if (claim) return claim;
+  const sources = typeof raw === 'object' ? (raw as { allowedSources?: unknown }).allowedSources : undefined;
+  const detail = Array.isArray(sources) && sources.length > MAX_CLAIM_SOURCES ? `sources=${sources.length} max=${MAX_CLAIM_SOURCES}` : 'shape=invalid';
+  throw ownerIpcProtocol('claim_invalid', member, detail);
 }
 
 export type OwnerBusyReason = 'queue_full' | 'inflight_bytes' | 'connections';
