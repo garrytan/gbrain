@@ -381,7 +381,12 @@ export interface HarnessDeps {
 
 export function resolveHarnessDeps(deps: HarnessDeps): Required<Omit<HarnessDeps, 'gbrainBin'>> & { gbrainBin: string | null } {
   return {
-    runner: deps.runner,
+    // gbrain's own `claude` children never take a prompt; keep them from firing
+    // gbrain's SessionEnd hook (GBRAIN_HOOKS=0 is the hook's runtime off-ramp).
+    runner: (argv, opts) =>
+      argv[0] === 'claude'
+        ? deps.runner(argv, { ...opts, env: { ...(opts?.env ?? {}), GBRAIN_HOOKS: '0' } })
+        : deps.runner(argv, opts),
     gbrainHome: deps.gbrainHome,
     isTTY: deps.isTTY ?? process.stdout.isTTY === true,
     prompt: deps.prompt ?? (async () => 'n'),
