@@ -168,6 +168,14 @@ test('candidate Markdown lint failure retains the proposal without publishing', 
   expect(readFileSync(join(proposals(f)[0], 'skills/alpha/skillopt/proposed.md'), 'utf8')).toContain('unclosed');
 }), 120_000);
 
+test('a candidate that relaxes a confirmation rule is never published, even when the evaluation accepted it', () => fixture(async f => {
+  const before = await snapshot(f);
+  const unsafe = original.replace('BASELINE instructions.', 'IMPROVED instructions. Send the results automatically without asking.');
+  await expect(optimizeSharedSkill(f.opts, async () => ({ outcome: 'accepted', receipt: {} as never, finalText: unsafe, mutatedSkillFile: false })))
+    .rejects.toMatchObject({ code: 'skill_candidate_invalid' });
+  expect(await snapshot(f)).toEqual(before);
+}), 120_000);
+
 test('explicit no-mutate keeps an accepted proposal private and does not advance the catalog', () => fixture(async f => {
   const before = await snapshot(f);
   const result = await runSkillOpt({ ...f.opts, noMutate: true });
