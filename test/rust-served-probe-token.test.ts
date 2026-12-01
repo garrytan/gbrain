@@ -157,6 +157,23 @@ describe('a probe token on a brain server', () => {
     p.socket.destroy();
   });
 
+  test('a transaction frame from a probe token that stopped working is refused as probe-only before the transaction code reads it', async () => {
+    const p = await helloed(PROBE_TOKEN);
+    const original = fake.getConfig;
+    (fake as unknown as { getConfig: unknown }).getConfig = async (key: string) => key === PROBE_TOKEN_IDS_CONFIG_KEY
+      ? JSON.stringify({ 'probe-1': Date.now() - 1 }) : original(key);
+    try {
+      await Bun.sleep(2_600); // one recheck (RECHECK_MS) reads the past expiry: the credential is now stale
+      // The transaction code would answer token_expired; the probe gate answers first, so nothing reaches it.
+      p.send({ t: 'txn', id: 1, op: 'begin' });
+      expect(await refusal(p)).toEqual(PROBE_ONLY);
+    } finally {
+      (fake as unknown as { getConfig: unknown }).getConfig = original;
+      p.socket.destroy();
+    }
+    expect(ran).toEqual([]);
+  });
+
   test('it cannot mint, list or revoke tokens', async () => {
     const p = await helloed(PROBE_TOKEN);
     p.send(call(1, 'listAccessTokens'));
