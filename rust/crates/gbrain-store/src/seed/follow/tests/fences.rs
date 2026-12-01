@@ -257,3 +257,208 @@ fn a_failed_call_leaves_no_tombstone_or_fence() {
     assert_eq!(err.code, INVALID_ARGUMENT);
     assert_eq!((tombstones(&s), fences(&s)), (0, 0));
 }
+
+// ---- the cost of raising a fence -------------------------------------------------------------
+
+use crate::error::Result;
+use crate::kv::{KvRead, KvWrite};
+use crate::seed::follow::fences::Fences;
+use std::collections::BTreeMap;
+
+/// An in-memory write transaction that counts its puts and deletes.
+#[derive(Default)]
+struct CountingKv {
+    map: BTreeMap<Vec<u8>, Vec<u8>>,
+    writes: usize,
+}
+
+impl KvRead for CountingKv {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(self.map.get(key).cloned())
+    }
+
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<()> {
+        if start >= end {
+            return Ok(());
+        }
+        let range = self.map.range(start.to_vec()..end.to_vec());
+        if reverse {
+            for (k, v) in range.rev() {
+                if !f(k, v) {
+                    break;
+                }
+            }
+        } else {
+            for (k, v) in range {
+                if !f(k, v) {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl KvWrite for CountingKv {
+    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.writes += 1;
+        self.map.insert(key.to_vec(), value.to_vec());
+        Ok(())
+    }
+
+    fn delete(&mut self, key: &[u8]) -> Result<()> {
+        self.writes += 1;
+        self.map.remove(key);
+        Ok(())
+    }
+
+    fn commit(self: Box<Self>) -> Result<u64> {
+        Ok(0)
+    }
+}
+
+fn fence_key(lo: &[u8]) -> Vec<u8> {
+    let mut key = crate::keys::meta("shadow_fence/config/");
+    key.extend_from_slice(lo);
+    key
+}
+
+/// The stored form of the fence piece `generation` over `[lo, hi)`: the generation, then a flag
+/// and the bytes of `hi`, or a zero flag for an unbounded piece.
+fn fence_value(generation: u64, hi: Option<&[u8]>) -> Vec<u8> {
+    let mut value = generation.to_be_bytes().to_vec();
+    match hi {
+        Some(hi) => {
+            value.push(1);
+            value.extend_from_slice(hi);
+        }
+        None => value.push(0),
+    }
+    value
+}
+
+#[test]
+fn raising_one_more_fence_writes_a_few_keys_however_many_pieces_the_relation_holds() {
+    // A long run of passes leaves one piece per interval it read: 20,000 adjacent pieces, each at
+    // a generation of its own so none merge.
+    let mut kv = CountingKv::default();
+    for i in 0..20_000u32 {
+        let (lo, hi) = (i.to_be_bytes(), (i + 1).to_be_bytes());
+        kv.map
+            .insert(fence_key(&lo), fence_value(u64::from(i) + 1, Some(&hi)));
+    }
+    let mut fences = Fences::load(&kv, "config").unwrap();
+    assert_eq!(fences.covering(&19_999u32.to_be_bytes()), 20_000);
+
+    let (lo, hi) = (20_000u32.to_be_bytes(), 20_001u32.to_be_bytes());
+    fences.raise(&mut kv, Some(&lo), Some(&hi), 20_001).unwrap();
+
+    // The new piece is one put. The pieces it does not touch are neither deleted nor rewritten.
+    assert!(kv.writes <= 4, "one raise wrote {} keys", kv.writes);
+    assert_eq!(kv.map.len(), 20_001);
+    assert_eq!(fences.covering(&lo), 20_001);
+    assert_eq!(fences.covering(&19_999u32.to_be_bytes()), 20_000);
+
+    // A raise that covers three pieces replaces those three, and only them.
+    kv.writes = 0;
+    let (lo, hi) = (100u32.to_be_bytes(), 103u32.to_be_bytes());
+    fences.raise(&mut kv, Some(&lo), Some(&hi), 99_999).unwrap();
+    assert!(
+        kv.writes <= 4,
+        "a three-piece raise wrote {} keys",
+        kv.writes
+    );
+    assert_eq!(kv.map.len(), 20_001 - 2);
+    assert_eq!(
+        kv.map[&fence_key(&lo)],
+        fence_value(99_999, Some(&103u32.to_be_bytes()))
+    );
+}
+
+/// The fence as it was first written, over one-byte sort keys: the highest generation that read
+/// each key, kept as an array with one slot per byte value and a last slot for "past every key".
+struct Model([u64; 257]);
+
+impl Model {
+    fn raise(&mut self, lo: Option<u8>, hi: Option<u8>, generation: u64) {
+        let from = usize::from(lo.unwrap_or(0));
+        let to = hi.map_or(256, usize::from);
+        if generation == 0 || from >= to {
+            return;
+        }
+        for slot in &mut self.0[from..to] {
+            *slot = (*slot).max(generation);
+        }
+    }
+
+    /// The stored fence: maximal runs of one generation, nothing for generation 0.
+    fn stored(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        let mut at = 0;
+        while at < 256 {
+            let generation = self.0[at];
+            let mut end = at + 1;
+            while end < 256 && self.0[end] == generation {
+                end += 1;
+            }
+            if generation != 0 {
+                let hi = [end as u8];
+                // Only an unbounded `lo` starts a piece at slot 0, and its key is empty.
+                let lo = if at == 0 { vec![] } else { vec![at as u8] };
+                out.insert(
+                    fence_key(&lo),
+                    fence_value(generation, (end < 256).then_some(&hi[..])),
+                );
+            }
+            at = end;
+        }
+        out
+    }
+}
+
+#[test]
+fn many_random_raises_leave_the_fence_the_slot_by_slot_model_gives() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % bound
+    };
+    let mut kv = CountingKv::default();
+    let mut fences = Fences::empty("config");
+    let mut model = Model([0; 257]);
+    for step in 0..3_000 {
+        // Bounds are never zero, so slot 0 is only ever reached by an unbounded `lo`.
+        let bound = |n: u64| (n < 40).then_some((n * 6 + 6) as u8);
+        let (lo, hi) = (bound(next(48)), bound(next(48)));
+        let generation = next(9);
+        fences
+            .raise(
+                &mut kv,
+                lo.as_ref().map(std::slice::from_ref),
+                hi.as_ref().map(std::slice::from_ref),
+                generation,
+            )
+            .unwrap();
+        model.raise(lo, hi, generation);
+        assert_eq!(kv.map, model.stored(), "stored fence after raise {step}");
+        // A fence loaded from the store and the one the call keeps agree on every key.
+        let loaded = Fences::load(&kv, "config").unwrap();
+        for byte in 0..=255u8 {
+            let want = model.0[usize::from(byte)];
+            assert_eq!(fences.covering(&[byte]), want, "raise {step}, key {byte}");
+            assert_eq!(
+                loaded.covering(&[byte, 7]),
+                want,
+                "raise {step}, key {byte}"
+            );
+        }
+    }
+}

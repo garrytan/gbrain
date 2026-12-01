@@ -87,7 +87,8 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
     return { rig, rows: await rig.finish() };
   }
   /** A positive outcome (a violation found, a row cleared) asked again from a new capture when an unrelated commit moved the first (harness `untilNotMoved`). */
-  const unmoved = <R extends { rows: Array<Record<string, unknown>> }>(run: () => Promise<R>): Promise<R> => untilNotMoved(run, (r) => r.rows[0]?.reason === 'privacy_check_moved' || r.rows[0]?.rerun === 'skipped:moved');
+  const movedElsewhere = (r: { rows: Array<Record<string, unknown>> }): boolean => r.rows[0]?.reason === 'privacy_check_moved' || r.rows[0]?.rerun === 'skipped:moved';
+  const unmoved = <R extends { rows: Array<Record<string, unknown>> }>(run: () => Promise<R>): Promise<R> => untilNotMoved(run, movedElsewhere);
 
   describe('the per-item privacy check', () => {
     for (const [name, slug] of [['a same-source private page', 'priv/a'], ['a member-restricted page', 'mem/a'], ['a folder-restricted page', 'partners/x'], ['a page derived from private content', 'summary/x']] as const) {
@@ -579,9 +580,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
 
       /** A noisy neighbour on a virtual clock: every wait the child makes moves the clock, and the position moves on each check made before `quietAt`. */
       const noisy = (quietAt: number) => {
-        const t = { clock: 0, waits: [] as number[] };
+        const t = { clock: 0, waits: [] as number[], moves: 0 };
         const child: Partial<ShadowChildDeps> = { random: () => 0.5, sleep: async (ms) => { t.waits.push(ms); t.clock += ms; } };
-        const onPrivacyAsk = async (): Promise<void> => { if (t.clock < quietAt) await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (1)`); };
+        const onPrivacyAsk = async (): Promise<void> => { if (t.clock < quietAt) { t.moves++; await ctx.primary().executeRaw(`INSERT INTO ${probe} VALUES (1)`); } };
         return { t, run: () => ranked(clearing, { settle: true, child, onPrivacyAsk, noRecall: true }) };
       };
       for (const [name, quietAt, cleared] of [['a burst that ends within the waits clears the sample', 1_000, true], ['noise that never ends leaves it unresolved and unexplained', Infinity, false]] as const) {
@@ -590,7 +591,9 @@ export function defineCheckScenarios(ctx: { primary: () => BrainEngine; dialect:
           await ctx.primary().executeRaw(`CREATE TABLE ${probe} (x int)`);
           try {
             let n = noisy(quietAt);
-            const r = cleared ? await unmoved(() => { n = noisy(quietAt); return n.run(); }) : await n.run(); // a sample that is to clear is asked again when an unrelated commit moved it
+            // A sample that is to clear is asked again when an unrelated commit moved it: a check this test did not move
+            // that still waited (another writer's WAL record on a shared primary) is such a move, not a slower clearance.
+            const r = cleared ? await untilNotMoved(() => { n = noisy(quietAt); return n.run(); }, (r) => movedElsewhere(r) || n.t.waits.length > n.t.moves) : await n.run();
             if (cleared) {
               expect(r.rows[0]).toMatchObject({ outcome: 'diff', reason: 'extra_rows_cleared', rerun: 'differed' });
               expect(r.reads.diverged_unexplained_7d).toBe(0);

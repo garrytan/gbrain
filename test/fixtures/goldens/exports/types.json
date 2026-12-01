@@ -277,6 +277,7 @@
           "countPagesByTypeAndOwner: (sourceIds?: string[]) => Promise<PageTypeOwnerRow[]>",
           "countPagesByTypeForSource: (sourceId: string, limit: number) => Promise<PageTypeCount[]>",
           "countPagesDueForMentions: (q: MentionDueQuery) => Promise<number>",
+          "countPagesDueForMentionsAt: (q: MentionDueQuery) => Promise<MentionDueCountAt>",
           "countPagesHiddenByPrefix: (pattern: string, sourceIds: string[] | null) => Promise<number>",
           "countPagesWithMentionLinks: () => Promise<number>",
           "countParkedEffects: (sourceIds: string[] | null) => Promise<number>",
@@ -627,6 +628,7 @@
           "hasMcpLogRowsPastWindow: (days: number, keepOperations: readonly string[]) => Promise<boolean>",
           "hasNewQuestionFacts: (sourceId: string, factId: number, entitySlug: string | null) => Promise<boolean>",
           "hasNewQuestionPages: (sourceId: string, generation: number, prefix: string | null) => Promise<boolean>",
+          "hasNonOwnerAccessHolder: (ownerMemberId: string) => Promise<boolean>",
           "hasNotifierCoverage: () => Promise<boolean>",
           "hasOAuthBoundSourceColumn: () => Promise<boolean>",
           "hasOverdueWatchdogSuspect: (queue: string, names: readonly string[], waitMs: number) => Promise<boolean>",
@@ -3721,6 +3723,7 @@
           "countPagesByTypeAndOwner: (sourceIds?: string[]) => Promise<PageTypeOwnerRow[]>",
           "countPagesByTypeForSource: (sourceId: string, limit: number) => Promise<PageTypeCount[]>",
           "countPagesDueForMentions: (q: MentionDueQuery) => Promise<number>",
+          "countPagesDueForMentionsAt: (q: MentionDueQuery) => Promise<MentionDueCountAt>",
           "countPagesHiddenByPrefix: (pattern: string, sourceIds: string[] | null) => Promise<number>",
           "countPagesWithMentionLinks: () => Promise<number>",
           "countParkedEffects: (sourceIds: string[] | null) => Promise<number>",
@@ -4073,6 +4076,7 @@
           "hasMcpLogRowsPastWindow: (days: number, keepOperations: readonly string[]) => Promise<boolean>",
           "hasNewQuestionFacts: (sourceId: string, factId: number, entitySlug: string | null) => Promise<boolean>",
           "hasNewQuestionPages: (sourceId: string, generation: number, prefix: string | null) => Promise<boolean>",
+          "hasNonOwnerAccessHolder: (ownerMemberId: string) => Promise<boolean>",
           "hasNotifierCoverage: () => Promise<boolean>",
           "hasOAuthBoundSourceColumn: () => Promise<boolean>",
           "hasOverdueWatchdogSuspect: (queue: string, names: readonly string[], waitMs: number) => Promise<boolean>",
@@ -8770,6 +8774,7 @@
           "countPagesByTypeAndOwner: (sourceIds?: string[]) => Promise<DoctorDerivedSql.PageTypeOwnerRow[]>",
           "countPagesByTypeForSource: (sourceId: string, limit: number) => Promise<PageTypeCount[]>",
           "countPagesDueForMentions: (q: MentionDueQuery) => Promise<number>",
+          "countPagesDueForMentionsAt: (q: MentionDueQuery) => Promise<MentionDueCountAt>",
           "countPagesHiddenByPrefix: (pattern: string, sourceIds: string[] | null) => Promise<number>",
           "countPagesWithMentionLinks: () => Promise<number>",
           "countParkedEffects: (sourceIds: string[] | null) => Promise<number>",
@@ -9120,6 +9125,7 @@
           "hasMcpLogRowsPastWindow: (days: number, keepOperations: readonly string[]) => Promise<boolean>",
           "hasNewQuestionFacts: (sourceId: string, factId: number, entitySlug: string | null) => Promise<boolean>",
           "hasNewQuestionPages: (sourceId: string, generation: number, prefix: string | null) => Promise<boolean>",
+          "hasNonOwnerAccessHolder: (ownerMemberId: string) => Promise<boolean>",
           "hasNotifierCoverage: () => Promise<boolean>",
           "hasOAuthBoundSourceColumn: () => Promise<boolean>",
           "hasOverdueWatchdogSuspect: (queue: string, names: readonly string[], waitMs: number) => Promise<boolean>",
@@ -12615,7 +12621,7 @@
           "error?: string | undefined",
           "fence_issues?: FenceIssueWire[] | undefined",
           "fences_normalized?: FenceFix[] | undefined",
-          "flag_reason?: \"markup_heavy\" | \"oversized\" | \"instruction_like\" | undefined",
+          "flag_reason?: \"oversized\" | \"markup_heavy\" | \"instruction_like\" | undefined",
           "flagged?: boolean | undefined",
           "frontmatter_recovery?: { quoted: boolean; comment_value: boolean; } | undefined",
           "gate?: WriteGateAssessment | undefined",
@@ -14928,6 +14934,7 @@
           "countPagesByTypeAndOwner: (sourceIds?: string[]) => Promise<doctorDerivedImpl.PageTypeOwnerRow[]>",
           "countPagesByTypeForSource: (sourceId: string, limit: number) => Promise<schemaDetectImpl.PageTypeCount[]>",
           "countPagesDueForMentions: (q: entityReadsImpl.MentionDueQuery) => Promise<number>",
+          "countPagesDueForMentionsAt: (q: entityReadsImpl.MentionDueQuery) => Promise<entityReadsImpl.MentionDueCountAt>",
           "countPagesHiddenByPrefix: (pattern: string, sourceIds: string[] | null) => Promise<number>",
           "countPagesWithMentionLinks: () => Promise<number>",
           "countParkedEffects: (sourceIds: string[] | null) => Promise<number>",
@@ -15279,6 +15286,7 @@
           "hasMcpLogRowsPastWindow: (days: number, keepOperations: readonly string[]) => Promise<boolean>",
           "hasNewQuestionFacts: (sourceId: string, factId: number, entitySlug: string | null) => Promise<boolean>",
           "hasNewQuestionPages: (sourceId: string, generation: number, prefix: string | null) => Promise<boolean>",
+          "hasNonOwnerAccessHolder: (ownerMemberId: string) => Promise<boolean>",
           "hasNotifierCoverage: () => Promise<boolean>",
           "hasOAuthBoundSourceColumn: () => Promise<boolean>",
           "hasOverdueWatchdogSuspect: (queue: string, names: readonly string[], waitMs: number) => Promise<boolean>",
@@ -18815,7 +18823,7 @@
         "members": [
           "block: { token_cap: number; tokenizer: string; }",
           "build: { args: string[]; rebuild_argv: string[] | null; ms: number; built_at: string; generation: number; }",
-          "catalog: { name: string; catalog_hash: string; source: { kind: \"dir\" | \"bundled\" | \"json\" | \"claude_plugins\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"user\" | \"project\"; hints: \"shown\" | \"names_only\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; }",
+          "catalog: { name: string; catalog_hash: string; source: { kind: \"dir\" | \"bundled\" | \"json\" | \"claude_plugins\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"user\" | \"project\"; hints: \"shown\" | \"names_only\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; declared_jobs?: number; }",
           "gbrain_commit: string | null",
           "gbrain_version: string",
           "index: { file: \"index.bin\"; index_hash: string; size: number; n_terms: number; n_postings: number; truncated_skills: number; }",
@@ -18859,6 +18867,19 @@
         "signature": [
           "{ audience?: \"owner\" | \"others\" | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | undefined; offline?: boolean | undefined; now?: (() => number) | undefined; }"
         ]
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "catalog: string",
+          "est_minutes_per_unit?: number | undefined",
+          "id: string",
+          "job: string",
+          "name: string",
+          "requires: (\"transcripts\" | \"gmail\" | \"calendar\")[]",
+          "signal: string"
+        ],
+        "name": "DeclaredJob"
       },
       {
         "kind": "variable",
@@ -19120,6 +19141,13 @@
         "name": "openCatalog",
         "signature": [
           "(catalogs: string[], opts?: CatalogHandleOptions) => CatalogHandle"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "readDeclaredJobs",
+        "signature": [
+          "(opts?: { home?: string; env?: NodeJS.ProcessEnv; catalogs?: string[]; audience?: \"owner\" | \"others\"; }) => { jobs: DeclaredJob[]; errors: string[]; }"
         ]
       },
       {

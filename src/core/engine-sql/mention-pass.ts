@@ -22,6 +22,14 @@ export const MENTION_GENERATIONS_FOR_SHARE_SQL = "SELECT source_id, generation::
 /** listMentionDuePages: the due predicate (`DUE_PREDICATE` of pass.ts) spelled into the statement. */
 export const MENTION_DUE_PAGES_SQL = "SELECT p.id, p.slug, p.source_id, p.knowledge_revision::text AS revision, p.title, p.type, p.compiled_truth, p.timeline,\n              p.frontmatter->'mention_ignore' AS mention_ignore, p.body_storage\n         FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id\n        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.id > $3 AND (s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $2)\n        ORDER BY p.id LIMIT $4";
 
+/**
+ * How far before its count's own statement time a status row saves `counted_at` (seconds). Coverage adds the due
+ * pages written at or after `counted_at` to the saved count. Defined here, where the status write applies it, and
+ * re-exported by `src/core/mentions/pass.ts` with the reasoning. The Rust store's `MENTION_COUNT_MARGIN_US`
+ * (mention_state.rs) holds the same value.
+ */
+export const MENTION_COUNT_MARGIN_SECONDS = 5;
+
 export type MentionStatusState = 'complete' | 'pending' | 'disabled' | 'failed';
 
 /** One status write: the columns `writeStatus` set (null keeps the stored value, except `error`). */
@@ -34,6 +42,11 @@ export interface MentionStatusPatch {
   /** The policy fingerprint to store; `setFingerprint` false keeps the stored one. */
   fingerprint: string | null;
   setFingerprint: boolean;
+  /**
+   * The clock reading taken with `pending` (`countPagesDueForMentionsAt`, microsecond ISO text); the row saves it
+   * less `MENTION_COUNT_MARGIN_SECONDS` as `counted_at`. Unset: the write's own time less the margin.
+   */
+  countedAt?: string | null;
 }
 
 /** A page the alias refresh or the reconcile reads: its content and its revision at the read. */
@@ -57,18 +70,18 @@ export function listMentionSourceIds(raw: MentionRaw): Promise<Array<{ id: strin
 export async function writeMentionIndexStatus(raw: MentionRaw, sourceId: string, patch: MentionStatusPatch): Promise<void> {
   await raw.executeRaw(
     `INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, last_pass_at, policy_fingerprint, error, updated_at)
-     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), now(), $4::timestamptz, $7, $5, now())
+     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second'), $4::timestamptz, $7, $5, now())
      ON CONFLICT (source_id) DO UPDATE SET
        state = EXCLUDED.state,
        pending = COALESCE($3::int, mention_index_status.pending),
-       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE now() END,
+       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second') END,
        last_pass_at = COALESCE($4::timestamptz, mention_index_status.last_pass_at),
        error = $5,
        generation = mention_index_status.generation + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
        policy_fingerprint = CASE WHEN $8::boolean THEN $7 ELSE mention_index_status.policy_fingerprint END,
        updated_at = now()`,
     [sourceId, patch.state, patch.pending ?? null, patch.lastPassAt ?? null, patch.error ?? null, patch.bumpGeneration === true,
-      patch.fingerprint ?? null, patch.setFingerprint]);
+      patch.fingerprint ?? null, patch.setFingerprint, patch.countedAt ?? null, MENTION_COUNT_MARGIN_SECONDS]);
 }
 
 /** #9548: the per-source publish lock, exclusive or shared, for the caller's transaction (pass.ts lockMentionSources). */

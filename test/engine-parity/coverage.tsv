@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2567/2604
+# covered: 2568/2606
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -37,7 +37,7 @@
 # label_door: 6/6
 # page_purge: 46/46
 # mention_pass: 40/40
-# entity_reads: 34/35
+# entity_reads: 35/36
 # cycle_locks: 10/10
 # minion_jobs: 10/10
 # minion_queue: 140/143
@@ -81,7 +81,7 @@
 # cli_reads_import: 26/26
 # wanted_links: 2/2
 # content_setup: 1/2
-# write_misc: 137/154
+# write_misc: 137/155
 # repair_bookkeeping: 59/59
 # write_attribution: 5/5
 # telemetry: 14/14
@@ -1231,7 +1231,8 @@ readMentionIndexStatus	entity_reads	yes	10	no	yes	yes	serves
 countLivePagesInSource	entity_reads	yes	5	no	yes	yes	serves
 countMentionDueSince	entity_reads	yes	5	no	yes	yes	serves
 recountMentionIndexStatus	entity_reads	yes	2	no	yes	yes	serves
-countPagesDueForMentions	entity_reads	yes	3	no	yes	yes	serves
+countPagesDueForMentions	entity_reads	yes	4	no	yes	yes	serves
+countPagesDueForMentionsAt	entity_reads	yes	1	no	yes	yes	serves
 readIdentitySiblingCandidates	entity_reads	yes	5	no	yes	yes	serves
 readSiblingGroupRows	entity_reads	yes	1	no	yes	yes	serves
 findExactSlug	entity_reads	yes	1	no	yes	yes	serves
@@ -2127,6 +2128,7 @@ readSlugFolderRules	write_misc	yes	3	no	yes	yes	serves
 readHiddenPageSlugs	write_misc	yes	4	no	yes	yes	serves
 listActiveAccessMembers	write_misc	yes	7	no	yes	yes	serves
 hasLabelledOnlyMember	write_misc	yes	1	no	yes	yes	serves
+hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	yes	8	no	yes	yes	serves
 readOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves
 writeOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves

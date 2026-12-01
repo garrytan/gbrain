@@ -21,7 +21,7 @@
  * Adding a transcript (Lane H journey goldens): append a TRANSCRIPTS entry
  * naming its golden file, transport, expected `next` and narration. Journey
  * goldens (`journey/*.json`) are recorded by test/agent-journey.serial.test.ts
- * from real runs; their placeholders render as fixed example values.
+ * and its -silent-stdin, -mcp and -missing-brain siblings from real runs; their placeholders render as fixed example values.
  * Drift test: test/agent-protocol-doc.test.ts.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';

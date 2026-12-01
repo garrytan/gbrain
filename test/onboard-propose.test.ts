@@ -20,7 +20,7 @@ import { addMember } from '../src/core/access/members.ts';
 import { ARCHIVE_TIMEZONE_KEY } from '../src/core/transcripts/archive.ts';
 import * as archive from '../src/core/transcripts/archive.ts';
 import { SyncLockBusyError } from '../src/core/sync-lock.ts';
-import { LockUnavailableError } from '../src/core/db-lock.ts';
+import { LockUnavailableError, syncLockId } from '../src/core/db-lock.ts';
 import { ARCHIVE_BACKFILL_CAP_KEY } from '../src/core/transcripts/archive.ts';
 import { ONBOARD_IMPORT_KEY } from '../src/core/onboard/history-import.ts';
 import * as historyImport from '../src/core/onboard/history-import.ts';
@@ -149,7 +149,7 @@ describe('gbrain onboard --propose', () => {
     expect(calls[0]).toMatchObject({ sourceId: 'mail', noEmbed: true });
     expect(stage(ok, 'google').status).toBe('done');
     expect(ok.coverage).toEqual([{ source_id: 'mail', gmail: { state: 'not_started' }, calendar: { state: 'not_started' }, threads_active: 0 }]);
-    const busy = await run(await opts(empty, { sync: async () => { throw new SyncLockBusyError('busy', 'sync:mail'); } }));
+    const busy = await run(await opts(empty, { sync: async () => { throw new SyncLockBusyError('busy', syncLockId('mail')); } }));
     expect(stage(busy, 'google')).toMatchObject({ status: 'skipped', reason: 'sync_running', next: { argv: ['gbrain', 'sync', 'status', '--source', 'mail', '--json'] } });
     expect(busy.exit).toBe(0);
     const failed = await run(await opts(empty, { sync: async () => { throw new Error('Quota exceeded (429)'); } }));
@@ -165,7 +165,7 @@ describe('gbrain onboard --propose', () => {
     const empty = tmp('onboard-propose-none-');
     await addGoogle(tmp('onboard-propose-google-'));
     await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('mail-b', 'mail-b', $1, $2::jsonb)`, [tmp('onboard-propose-google-b-'), JSON.stringify({ kind: 'google' })]);
-    const busyOne = await run(await opts(empty, { sync: async (_e, o) => { if ((o as { sourceId: string }).sourceId === 'mail') throw new SyncLockBusyError('busy', 'sync:mail'); return { status: 'synced', added: 1, modified: 0 } as never; } }));
+    const busyOne = await run(await opts(empty, { sync: async (_e, o) => { if ((o as { sourceId: string }).sourceId === 'mail') throw new SyncLockBusyError('busy', syncLockId('mail')); return { status: 'synced', added: 1, modified: 0 } as never; } }));
     expect(stage(busyOne, 'google')).toMatchObject({ status: 'partial', reason: 'sync_running', next: { argv: ['gbrain', 'sync', '--source', 'mail'] } });
     expect(busyOne.degraded).toContain('google_partial');
     const raw = engine.executeRaw.bind(engine);
@@ -196,6 +196,15 @@ describe('gbrain onboard --propose', () => {
     const r = await run(await opts(tmp('onboard-propose-none-'), { sync: async () => { throw new LockUnavailableError('gbrain-sync:mail'); } }));
     expect(stage(r, 'google')).toMatchObject({ status: 'skipped', reason: 'sync_running' });
     expect(r.exit).toBe(0);
+  }, 120_000);
+
+  test('a held lock other than the source\'s own sync lease is a failure, not sync_running', async () => {
+    await fresh();
+    await addGoogle(tmp('onboard-propose-google-'));
+    const r = await run(await opts(tmp('onboard-propose-none-'), { sync: async () => { throw new LockUnavailableError('gbrain-cycle'); } }));
+    expect(stage(r, 'google')).toMatchObject({ status: 'failed' });
+    const wrapped = await run(await opts(tmp('onboard-propose-none-'), { sync: async () => { throw new SyncLockBusyError('busy', 'gbrain-cycle'); } }));
+    expect(stage(wrapped, 'google')).toMatchObject({ status: 'failed' });
   }, 120_000);
 
   test('a partial import from a decision names a retry with the decision\'s own window and history folder', async () => {
