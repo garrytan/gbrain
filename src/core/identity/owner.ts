@@ -9,9 +9,10 @@
  * claim counts for neither: two people are never merged.
  *
  * The owner's entity is the one live person page whose frontmatter email or emails names an owner identifier, matched
- * exactly (never by name); otherwise the member's own page (memory/members/<member>), or memory/owner on a brain with no
- * owner member. With several matching pages (a network or cohort directory entry beside a contact card) the entity falls
- * back the same way and every one of them is listed in `pages` as the owner too, so no one has to pick a page.
+ * exactly (never by name). A connector rebuilds its own copy of the owner's card in its source (a Google or Apple
+ * contact), so when several pages match and exactly one of them lives outside a connector source, that one is the
+ * owner page (#10816). Otherwise the entity is the member's own page (memory/members/<member>), or memory/owner on a
+ * brain with no owner member. Every matching page is listed in `pages` as the owner too, so no one has to pick a page.
  *
  * Trusted local callers only: identifiers are personal data and no MCP operation reads this.
  */
@@ -21,6 +22,7 @@ import { listMembers } from '../access/members.ts';
 import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts';
 import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { resolvePersonTypes } from '../schema-pack/entity-types.ts';
+import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 
 export { RESERVED_OWNER_SLUG };
 
@@ -37,8 +39,9 @@ export interface OwnerIdentity {
   entity: OwnerEntity;
   /**
    * Every live person page that carries an owner identifier (a network or cohort directory entry, a contact card).
-   * Each counts as the owner. With exactly one it is the owner page; with several, the owner page is the fallback
-   * (the member page, else memory/owner), so nobody has to pick one, and none of them is merged or edited.
+   * Each counts as the owner. With exactly one, or exactly one outside a connector source, it is the owner page;
+   * otherwise the owner page is the fallback (the member page, else memory/owner), so nobody has to pick one, and none
+   * of them is merged or edited.
    */
   pages: Array<{ slug: string; source_id: string }>;
   conflicts: OwnerIdentityConflict[];
@@ -126,7 +129,10 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
   let pages: Array<{ slug: string; source_id: string }> = [];
   let degraded: OwnerIdentity['degraded'];
   if (emails.length) {
-    const sourceIds = (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(r => r.id);
+    const liveSources = await engine.executeRaw<{ id: string; kind: string | null }>(
+      "SELECT id, config->>'kind' AS kind FROM sources WHERE archived IS NOT TRUE ORDER BY id");
+    const sourceIds = liveSources.map(r => r.id);
+    const connectorSources = new Set(liveSources.filter(r => isConnectorSourceKind(r.kind)).map(r => r.id));
     const resolved = await resolvePersonTypes(engine, sourceIds);
     if (resolved.status === 'pack_unavailable') degraded = 'person_types_unavailable';
     const { text, params } = exactIdentityStatement({
@@ -137,7 +143,8 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     pages = (await engine.executeRaw<ExactIdentityRow>(text, params))
       .filter(r => frontmatterEmails(r).some(e => wanted.has(e)))
       .map(r => ({ slug: r.slug, source_id: r.source_id }));
-    if (pages.length === 1) entity = { ...pages[0]!, basis: 'identifier_page' };
+    const own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));
+    if (own.length === 1) entity = { ...own[0]!, basis: 'identifier_page' };
   }
   return { member, identifiers, entity, pages, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
 }

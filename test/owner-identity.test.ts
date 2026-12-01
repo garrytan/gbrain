@@ -128,6 +128,36 @@ for (const kind of testBackends()) {
       expect(id.conflicts).toEqual([]);
     });
 
+    test('connector-built copies of the owner card beside a curated page: the curated page is the owner page', async () => {
+      await addMember(engine, 'owner-example', { email: OWNER_MAIL });
+      await setOwner(engine, 'owner-example');
+      await googleSource(engine, 'mail-a', OWNER_MAIL);
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('contacts-a', 'contacts-a', '{\"kind\":\"apple-contacts\"}'::jsonb)");
+      await person(engine, 'people/alice-example', 'Alice Example', { email: OWNER_MAIL });
+      const card = { type: 'person' as const, title: 'Alice Example', compiled_truth: 'Alice Example is a person.', frontmatter: { email: OWNER_MAIL } };
+      await engine.putPage('people/alice-example', card, { sourceId: 'mail-a' });
+      await engine.putPage('contacts/alice-example', card, { sourceId: 'contacts-a' });
+      const before = await engine.executeRaw<{ source_id: string; content_hash: string }>('SELECT source_id, content_hash FROM pages ORDER BY source_id');
+      const id = await ownerIdentity(engine);
+      expect(id.entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+      expect(id.pages.map(p => `${p.source_id}:${p.slug}`).sort()).toEqual(['contacts-a:contacts/alice-example', 'default:people/alice-example', 'mail-a:people/alice-example']);
+      expect(id.conflicts).toEqual([]);
+      expect(await engine.executeRaw('SELECT source_id, content_hash FROM pages ORDER BY source_id')).toEqual(before);
+    });
+
+    test('only connector-built copies carry the owner email: the member page, no one picks', async () => {
+      await addMember(engine, 'owner-example', { email: OWNER_MAIL });
+      await setOwner(engine, 'owner-example');
+      await googleSource(engine, 'mail-a', OWNER_MAIL);
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('contacts-a', 'contacts-a', '{\"kind\":\"apple-contacts\"}'::jsonb)");
+      const card = { type: 'person' as const, title: 'Alice Example', compiled_truth: 'Alice Example is a person.', frontmatter: { email: OWNER_MAIL } };
+      await engine.putPage('people/alice-example', card, { sourceId: 'mail-a' });
+      await engine.putPage('contacts/alice-example', card, { sourceId: 'contacts-a' });
+      const id = await ownerIdentity(engine);
+      expect(id.entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+      expect(id.pages).toHaveLength(2);
+    });
+
     test('the owner picture follows edits at once (no cache)', async () => {
       await googleSource(engine, 'mail-a', OWNER_MAIL);
       expect((await ownerIdentity(engine)).entity.basis).toBe('reserved_page');
