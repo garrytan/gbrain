@@ -115,7 +115,7 @@ import { DEFAULT_JUDGE, DEFAULT_READER, factsReaderPrompt, latestDate, packSessi
 import { anthropicMaxTokens, ChatClient, chatWithReceipts, checkEffort, hasChatRoute, isCompatModel, judgeResponse, sendsTemperature, tailVerdicts, VERDICT_RULE, type ChatLike, type VerdictPath } from './qa-v2.ts';
 import { runnerQaCacheRoot } from './qa-cache.ts';
 import { noQaDefault } from '../suspended-models.ts';
-import { COMPAT_PROVIDERS, compatRequest, modelsNotRun } from '../providers/openai-compatible.ts';
+import { COMPAT_PROVIDERS, compatProviderRow, compatRequest, modelsNotRun } from '../providers/openai-compatible.ts';
 import { normalizeUsage, receipt, sumUsage, thinkFinish, USAGE_RECEIPT_SCHEMA, type UsageReceipt } from '../usage-receipt.ts';
 import { devConversations, loadSplit } from '../decisions/splits.ts';
 import * as systems from './run-systems.ts';
@@ -524,9 +524,16 @@ export async function runArm(a: RunArgs): Promise<{ receipt: Record<string, unkn
   if ((a.qa.context === 'none' || a.qa.context === 'oracle') && a.qa.mode !== 'reader') throw new Error(`--qa-context ${a.qa.context} needs --qa reader`);
   if ((a.retrievedFrom || a.qa.context === 'none' || a.qa.context === 'oracle') && (a.qa.mode === 'think' || a.facts !== 'none')) throw new Error('--retrieved-from and --qa-context none|oracle build no brain, so they cannot run think or the facts lane');
   if (a.qa.effort !== undefined && a.qa.mode !== 'reader') throw new Error('--reader-effort sets the reader\'s effort, so it needs --qa reader');
-  if (a.qa.mode === 'reader' && isCompatModel(a.qa.reader)) compatRequest(a.qa.reader, [], { effort: a.qa.effort, maxOutputTokens: a.qa.maxTokens });
-  else if (a.qa.effort !== undefined) checkEffort(a.qa.reader, a.qa.effort);
-  if (a.qa.mode !== 'none' && isCompatModel(a.qa.judge)) compatRequest(a.qa.judge, [], {});
+  if (a.qa.mode === 'reader') {
+    if (!hasChatRoute(a.qa.reader)) throw new Error(`${a.qa.reader}: no chat route (not a registered Anthropic, OpenAI, or COMPAT_PROVIDERS reader model)`);
+    if (isCompatModel(a.qa.reader)) compatRequest(a.qa.reader, [], { effort: a.qa.effort, maxOutputTokens: a.qa.maxTokens });
+    else if (a.qa.effort !== undefined) checkEffort(a.qa.reader, a.qa.effort);
+  } else if (a.qa.effort !== undefined) {
+    checkEffort(a.qa.reader, a.qa.effort);
+  }
+  if (a.qa.mode !== 'none' && a.qa.judge.includes(':') && compatProviderRow(a.qa.judge.slice(0, a.qa.judge.indexOf(':'))) !== undefined) {
+    compatRequest(a.qa.judge, [], {});
+  }
   const frozen = a.retrievedFrom ? loadFrozenRetrieval(a.retrievedFrom) : null;
   // No brain is built when the evidence is replayed, empty or the gold sessions themselves.
   const brainless = !!frozen || a.qa.context === 'none' || a.qa.context === 'oracle';

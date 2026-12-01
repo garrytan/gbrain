@@ -59,7 +59,7 @@ export const AGENT_ARM_PARITY = {
   max_turns: FILE_AGENT_MAX_TURNS,
   effort: FILE_AGENT_EFFORT,
   max_tool_chars: null,
-  output_tokens: { anthropic: 8192, openai: 16_000, particle: 16_000 },
+  output_tokens: { anthropic: 8192, openai: 16_000, gemini: 16_000, particle: 16_000 },
   submit_tool: PROSE_ANSWER_TOOL.name,
   user_turn: 'Current Date: <query time>\nQuestion: <question>',
   readers: [...FRONTIER_READERS, 'particle:particle-1'],

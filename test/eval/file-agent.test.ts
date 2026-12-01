@@ -748,3 +748,59 @@ describe('file agent with particle-1 (plan GST-605 Phase 3)', () => {
     await sys.close();
   });
 });
+
+describe('gemini-4-neon reader and file agent (keyless local mock server)', () => {
+  const corpus = loadFixture();
+  const conv = corpus.conversations[0];
+  const q = corpus.questions.find(x => x.conversation === conv.id)!;
+  const prompt = readerPrompt(q, conv.sessions, '2026-04-01');
+
+  test('gemini:gemini-4-neon is in FRONTIER_READERS with window, price, parseReader, and proxiedFetch support while judge-only Gemini is refused', () => {
+    expect(FRONTIER_READERS).toContain('gemini:gemini-4-neon');
+    expect(READER_WINDOWS['gemini:gemini-4-neon']).toMatchObject({ context_window: 1_048_576, max_input_tokens: 1_048_576, max_output_tokens: 65_536 });
+    expect(CHAT_PRICE_OVERRIDES['gemini:gemini-4-neon']).toMatchObject({ input: 3, output: 15, cache_read: 0.15, max_output: 65_536 });
+    expect(parseReader('gemini:gemini-4-neon')).toEqual({ provider: 'gemini', model: 'gemini-4-neon' });
+    expect(() => parseReader('gemini:gemini-4-argon')).toThrow(DecideError);
+    expect(() => parseReader('gemini:gemini-3.8-flash')).toThrow(DecideError);
+    const seen: string[] = [];
+    const f = proxiedFetch({ GEMINI_OPENAI_BASE_URL: 'http://127.0.0.1:8787/slot/gemini/v1beta/openai/' }, (async (u: string | URL | Request) => { seen.push(String(u)); return new Response('{}'); }) as typeof fetch);
+    void f('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+    expect(seen).toEqual(['http://127.0.0.1:8787/slot/gemini/v1beta/openai/chat/completions']);
+  });
+
+  test('answerFullContext completes a gemini:gemini-4-neon reading turn against a local keyless mock server with medium effort, 16,000 floor, and no prompt_cache_key', async () => {
+    const savedKey = process.env.GEMINI_API_KEY;
+    const savedBase = process.env.GEMINI_OPENAI_BASE_URL;
+    const seen: Array<{ path: string; auth: string | null; body: Record<string, any> }> = [];
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const body = await req.json() as Record<string, any>;
+        seen.push({ path: new URL(req.url).pathname, auth: req.headers.get('authorization'), body });
+        return Response.json({
+          id: 'gem-fc-1',
+          model: 'gemini-4-neon',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Rex' } }],
+          usage: { prompt_tokens: 500, completion_tokens: 20, total_tokens: 560, prompt_tokens_details: { cached_tokens: 100 } },
+        });
+      },
+    });
+    try {
+      process.env.GEMINI_API_KEY = 'dummy-gemini-key';
+      process.env.GEMINI_OPENAI_BASE_URL = `http://127.0.0.1:${server.port}/v1beta/openai`;
+      const ans = await answerFullContext({ reader: 'gemini:gemini-4-neon', prompt, conversation: conv.id });
+      expect(ans).toMatchObject({ text: 'Rex', outcome: 'scored', finish: 'stop', truncated: false });
+      expect(ans.fit).toMatchObject({ fits: true, output_tokens: 16_000, context_window: 1_048_576, max_input_tokens: 1_048_576 });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.path).toBe('/v1beta/openai/chat/completions');
+      expect(seen[0]!.auth).toBe('Bearer dummy-gemini-key');
+      expect(seen[0]!.body).toMatchObject({ model: 'gemini-4-neon', reasoning_effort: 'medium', max_completion_tokens: 16_000 });
+      expect(seen[0]!.body.prompt_cache_key).toBeUndefined();
+    } finally {
+      server.stop(true);
+      if (savedKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedKey;
+      if (savedBase === undefined) delete process.env.GEMINI_OPENAI_BASE_URL; else process.env.GEMINI_OPENAI_BASE_URL = savedBase;
+    }
+  });
+});

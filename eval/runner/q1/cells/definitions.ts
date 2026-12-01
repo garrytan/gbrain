@@ -845,8 +845,8 @@ export function ingestRate(def: Pick<CellDefinition, 'system' | 'configuration' 
 export function frontierJudgeOf(reader: string): string {
   const family = reader.split(':')[0];
   if (family === 'anthropic' || family === 'particle') return 'openai:gpt-6.1-sol';
-  if (family === 'openai') return 'anthropic:claude-opus-5-5';
-  throw new Error(`no per-reader frontier judge is preregistered for ${reader} (anthropic and particle readers: openai:gpt-6.1-sol; openai readers: anthropic:claude-opus-5-5)`);
+  if (family === 'openai' || family === 'gemini') return 'anthropic:claude-opus-5-5';
+  throw new Error(`no per-reader frontier judge is preregistered for ${reader} (anthropic and particle readers: openai:gpt-6.1-sol; openai and gemini readers: anthropic:claude-opus-5-5)`);
 }
 
 /** The request settings every per-reader judge is pinned to (GBEV-3, 2026-11-08, gate reply e1): medium effort, an 8,000-token output cap. */
@@ -1182,7 +1182,7 @@ const perReader = (readers: string[]): NonNullable<ArmDefinition['frontier']> =>
  * per reader, so a stale leader row re-buys one reader only. Judged like the dev test.
  */
 export function generateSotaLeaderCells(): CellDefinition[] {
-  const short: Record<string, string> = { 'anthropic:claude-opus-5-5': 'opus', 'openai:gpt-6.2-sol': 'sol' };
+  const short: Record<string, string> = { 'anthropic:claude-opus-5-5': 'opus', 'openai:gpt-6.2-sol': 'sol', 'gemini:gemini-4-neon': 'neon' };
   const arms = (id: string, mode: ArmMode, label: string): ArmSpec[] => FRONTIER_READERS.map(r => ({ id: `${id}-${short[r]}`, mode, label: `${label} (${r})`, readers: [r], frontier: perReader([r]) }));
   const extra = { block: 'SOTA-leader' as const, probes: { sample: 0, seed: 'sota-probes-leader', conversations: 0 }, runner: 'in-process' as const, descriptiveView: false as const };
   return [

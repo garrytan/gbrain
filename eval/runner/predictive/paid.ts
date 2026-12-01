@@ -23,7 +23,7 @@ import { provider } from '../cat40/loop.ts';
 import { normalizeUsage } from '../q1/usage.ts';
 import { isCapStop } from '../refresh-barrier/ledger.ts';
 
-export const KEY_ENV = { anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', particle: 'PARTICLE_API_KEY' } as const;
+export const KEY_ENV = { anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', particle: 'PARTICLE_API_KEY', gemini: 'GEMINI_API_KEY' } as const;
 /** Loop stops that are not a model outcome: provider or harness errors, written uncounted and never resent on their own. */
 export const ERRORED_STOPS: ReadonlySet<string> = new Set(['error', 'harness_error']);
 export const EPISODE_LOG_SCHEMA = 'gbrain-evals/predictive-episode-log/v1';

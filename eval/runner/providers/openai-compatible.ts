@@ -1,7 +1,7 @@
 /**
  * Transport facts for OpenAI-compatible providers other than OpenAI itself: the first piece of one provider client
- * (audit R1, plan GST-605 Phase 1). One row per reader provider in COMPAT_PROVIDERS, today Particle AI, and one per
- * judge-only provider in JUDGE_PROVIDERS, today Google's Gemini API on its OpenAI-compatible endpoint (GST-1365's referee).
+ * (audit R1, plan GST-605 Phase 1). Reader models live in COMPAT_PROVIDERS (today Particle's particle-1 and Google's
+ * Gemini 4 Neon) and judge-only models in JUDGE_PROVIDERS (today Gemini 4 Argon and Gemini 3.8 Flash).
  *
  * The module builds a request (`compatRequest`), sends it exactly once (`compatSend`), parses the response
  * (`parseCompatResponse`) and classifies an error (`classifyCompatError`, `compatError`). It never retries and
@@ -63,6 +63,8 @@ export interface CompatProvider {
   output_limit_field: 'max_completion_tokens';
   /** Usage follows OpenAI Chat Completions (`openai-chat` in usage-receipt.ts). */
   usage: 'openai';
+  /** Whether the endpoint accepts OpenAI's `prompt_cache_key` field; Google's /v1beta/openai endpoint rejects unknown fields with HTTP 400. */
+  supports_prompt_cache_key: boolean;
   /** Where these facts come from, and when they were checked. */
   source: string;
   models: Readonly<Record<string, CompatModel>>;
@@ -77,6 +79,7 @@ export const COMPAT_PROVIDERS: Readonly<Record<string, CompatProvider>> = {
     key_env: 'PARTICLE_API_KEY',
     output_limit_field: 'max_completion_tokens',
     usage: 'openai',
+    supports_prompt_cache_key: true,
     source: 'docs.particle.ai and GET /v1/models, checked 2026-10-31',
     models: {
       'particle-1': {
@@ -90,12 +93,34 @@ export const COMPAT_PROVIDERS: Readonly<Record<string, CompatProvider>> = {
       },
     },
   },
+  gemini: {
+    label: 'Gemini',
+    base_url_env: 'GEMINI_OPENAI_BASE_URL',
+    base_url_default: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    base_url_alternates: [],
+    key_env: 'GEMINI_API_KEY',
+    output_limit_field: 'max_completion_tokens',
+    usage: 'openai',
+    supports_prompt_cache_key: false,
+    source: 'ai.google.dev/gemini-api/docs/openai and aistudio.google.com/docs/long-context (gemini-4-neon: 1,048,576 context, 65,536 default output, thinking levels minimal->low/low/medium/high/xhigh), checked 2026-12-01',
+    models: {
+      'gemini-4-neon': {
+        request_id: 'gemini-4-neon',
+        response_model: 'gemini-4-neon',
+        context_tokens: 1_048_576,
+        output_ceiling: 65_536,
+        default_effort: 'high',
+        output_floor: 16_000,
+        efforts: { minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
+      },
+    },
+  },
 };
 
 /**
- * OpenAI-compatible providers that only judge: built and sent by the same pieces as COMPAT_PROVIDERS, but never a reader,
+ * OpenAI-compatible models that only judge: built and sent by the same pieces as COMPAT_PROVIDERS, but never a reader,
  * agent or answer model, so nothing that routes readers (qa-v2's hasChatRoute, the workload suites, baselines) sees them.
- * Today Gemini, GST-1365's third-family referee.
+ * Today Gemini 4 Argon (GST-1365's third-family referee) and Gemini 3.8 Flash (BG1's canonical judge).
  */
 export const JUDGE_PROVIDERS: Readonly<Record<string, CompatProvider>> = {
   gemini: {
@@ -106,6 +131,7 @@ export const JUDGE_PROVIDERS: Readonly<Record<string, CompatProvider>> = {
     key_env: 'GEMINI_API_KEY',
     output_limit_field: 'max_completion_tokens',
     usage: 'openai',
+    supports_prompt_cache_key: false,
     source: 'ai.google.dev/gemini-api/docs/openai and GET /v1beta/models (gemini-4-argon listed), checked 2026-11-04; gemini-3.8-flash from aistudio.google.com/docs/models/gemini-3.8-flash and /docs/thinking, checked 2026-11-09',
     models: {
       'gemini-4-argon': {
@@ -133,6 +159,16 @@ export const JUDGE_PROVIDERS: Readonly<Record<string, CompatProvider>> = {
 /** The row of an OpenAI-compatible provider, reader or judge-only. */
 export const compatProviderRow = (provider: string): CompatProvider | undefined => own(COMPAT_PROVIDERS, provider) ?? own(JUDGE_PROVIDERS, provider);
 
+/** One OpenAI-compatible model's provider and model rows, checking reader models first, then judge-only ones. */
+export function compatModelRow(providerName: string, modelName: string): { provider: CompatProvider; row: CompatModel } | undefined {
+  for (const table of [COMPAT_PROVIDERS, JUDGE_PROVIDERS]) {
+    const provider = own(table, providerName);
+    const row = provider ? own(provider.models, modelName) : undefined;
+    if (provider && row) return { provider, row };
+  }
+  return undefined;
+}
+
 /** The models every model-comparison run includes (plan GST-605, decision B). A runner lists any it cannot route under `models_not_run`. */
 export const PRIMARY_MODELS = ['anthropic:claude-opus-5-5', 'particle:particle-1'] as const;
 
@@ -155,7 +191,7 @@ export function compatBaseUrl(provider: string, env: Record<string, string | und
   return (env[row.base_url_env] || row.base_url_default).replace(/\/+$/, '');
 }
 
-export interface CompatToolCall { id: string; type: 'function'; function: { name: string; arguments: string } }
+export interface CompatToolCall { id: string; type: 'function'; function: { name: string; arguments: string }; extra_content?: Record<string, unknown> }
 export interface CompatTool { type: 'function'; function: { name: string; description?: string; parameters: Record<string, unknown> } }
 export interface CompatMessage { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: CompatToolCall[]; tool_call_id?: string }
 
@@ -199,10 +235,11 @@ export interface CompatRequest {
 export function compatRequest(model: string, messages: CompatMessage[], opts: CompatOptions = {}, env: Record<string, string | undefined> = process.env): CompatRequest {
   const at = model.indexOf(':');
   const providerName = at > 0 ? model.slice(0, at) : '';
-  const provider = compatProviderRow(providerName);
-  if (!provider) throw new Error(`${model}: no OpenAI-compatible provider ${JSON.stringify(providerName)} in COMPAT_PROVIDERS or JUDGE_PROVIDERS (eval/runner/providers/openai-compatible.ts)`);
-  const row = own(provider.models, model.slice(at + 1));
-  if (!row) throw new Error(`${model}: not a ${provider.label} model in COMPAT_PROVIDERS; add its row (context, output ceiling, efforts) from the provider's model list first`);
+  const providerMeta = compatProviderRow(providerName);
+  if (!providerMeta) throw new Error(`${model}: no OpenAI-compatible provider ${JSON.stringify(providerName)} in COMPAT_PROVIDERS or JUDGE_PROVIDERS (eval/runner/providers/openai-compatible.ts)`);
+  const found = compatModelRow(providerName, model.slice(at + 1));
+  if (!found) throw new Error(`${model}: not a ${providerMeta.label} model in COMPAT_PROVIDERS; add its row (context, output ceiling, efforts) from the provider's model list first`);
+  const { provider, row } = found;
   const key = env[provider.key_env];
   if (!key) throw new Error(`${model}: ${provider.key_env} is not set`);
   const effort = opts.effort ?? row.default_effort;
@@ -217,7 +254,7 @@ export function compatRequest(model: string, messages: CompatMessage[], opts: Co
     model: row.request_id, messages,
     ...(opts.tools ? { tools: opts.tools, tool_choice: opts.toolChoice ?? 'auto' } : {}),
     reasoning_effort: effort, [provider.output_limit_field]: limit,
-    ...(opts.promptCacheKey !== undefined ? { prompt_cache_key: opts.promptCacheKey } : {}),
+    ...(opts.promptCacheKey !== undefined && provider.supports_prompt_cache_key ? { prompt_cache_key: opts.promptCacheKey } : {}),
     ...(canary ? { temperature: canary.temperature, seed: canary.seed, logprobs: true, top_logprobs: canary.top_logprobs } : {}),
   };
   return {
@@ -387,8 +424,10 @@ export function compatConnectionLost(e: unknown): boolean {
  * metering proxies answer a particle request that failed this way 504, never the 502 a client sends again.
  */
 export function compatMayHaveBilled(e: unknown): boolean {
-  const status = (e as { status?: unknown } | null)?.status;
-  return compatTimedOut(e) || compatConnectionLost(e) || (typeof status === 'number' && status >= 200 && status < 300);
+  const err = e as { status?: unknown; usage?: unknown } | null;
+  const status = err?.status;
+  const hasBilledUsage = isObject(err?.usage) && Object.values(err.usage).some(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  return compatTimedOut(e) || compatConnectionLost(e) || (typeof status === 'number' && status >= 200 && status < 300) || hasBilledUsage;
 }
 
 /**
@@ -405,10 +444,10 @@ export class ParticleCreditExhausted extends BudgetExceededError {
 }
 
 /** The error to throw for a classified answer: the credit stop, a proxy's budget stop, or a CompatHttpError. */
-export function compatError(info: CompatErrorInfo): Error {
+export function compatError(info: CompatErrorInfo, usage: Record<string, unknown> | null = null): Error {
   if (info.kind === 'credit_exhausted') return new ParticleCreditExhausted(info.body, info.provider);
   if (info.kind === 'proxy_budget') return Object.assign(new BudgetExceededError(`budget: the metering proxy refused the ${info.provider} request (HTTP ${info.status}): ${info.body.slice(0, 300)}`), { status: info.status, body: info.body });
-  return new CompatHttpError(info);
+  return new CompatHttpError(info, usage);
 }
 
 /** A loopback host: a metering proxy slot or the keyless fake. */
@@ -445,7 +484,16 @@ export async function compatSend(req: CompatRequest, opts: { fetchImpl?: typeof 
   assertMetered(req);
   const res = await (opts.fetchImpl ?? fetch)(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body), signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000), timeout: false } as RequestInit);
   const text = await res.text();
-  if (!res.ok) throw compatError(classifyCompatError(req.provider, res.status, text, res.headers));
+  if (!res.ok) {
+    let errUsage: Record<string, unknown> | null = null;
+    try {
+      const errJson: unknown = JSON.parse(text);
+      if (isObject(errJson) && isObject(errJson.usage)) errUsage = errJson.usage;
+    } catch {
+      errUsage = null;
+    }
+    throw compatError(classifyCompatError(req.provider, res.status, text, res.headers), errUsage);
+  }
   let json: unknown;
   try { json = JSON.parse(text); }
   catch { throw new CompatHttpError({ provider: req.provider, status: res.status, kind: 'server', retryable: false, retryAfterMs: null, body: `response body is not JSON: ${text.slice(0, 200)}` }); }

@@ -388,6 +388,74 @@ describe('a workload-suite question read by particle-1', () => {
     expect(await scored(false)).toEqual(['particle:particle-1']);
     expect(await scored(true)).toEqual(['particle:particle-1', fable]);
   });
+
+  test('gemini:gemini-4-neon callModel returns thinking-inclusive output_tokens matching its receipt', async () => {
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch() {
+        return Response.json({
+          id: 'gem-wl-1',
+          model: 'gemini-4-neon',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Answer: 42' } }],
+          usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 280 },
+        });
+      },
+    });
+    try {
+      const seen: UsageReceipt[] = [];
+      const env = { GEMINI_OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1beta/openai`, GEMINI_API_KEY: 'placeholder-gemini-key' };
+      const reply = await callModel(env, 'gemini:gemini-4-neon', 'What is it?', 'beliefs/gbrain-combined/reader/q-neon', 16_000, r => seen.push(r));
+      expect(reply.error).toBeUndefined();
+      expect(reply.input_tokens).toBe(200);
+      expect(reply.output_tokens).toBe(80);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.usage).toEqual({ convention: 'openai-chat', input_total: 200, input_uncached: 200, cache_read: 0, cache_write: 0, output_total: 80, reasoning: 60 });
+    } finally {
+      server.stop(true);
+    }
+
+    let billedHits = 0;
+    const billed503 = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch() {
+        billedHits++;
+        return new Response(JSON.stringify({
+          error: { message: 'overloaded after thinking' },
+          usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 280 },
+        }), { status: 503, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const noPrompt = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch() {
+        return Response.json({
+          id: 'gem-wl-noprompt',
+          model: 'gemini-4-neon',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Answer: 7' } }],
+          usage: { completion_tokens: 20, total_tokens: 220 },
+        });
+      },
+    });
+    try {
+      const seenErr: UsageReceipt[] = [];
+      const errReply = await callModel({ GEMINI_OPENAI_BASE_URL: `http://127.0.0.1:${billed503.port}/v1beta/openai`, GEMINI_API_KEY: 'placeholder-gemini-key' }, 'gemini:gemini-4-neon', 'Q?', 'beliefs/gbrain-combined/reader/q-neon-503', 16_000, r => seenErr.push(r));
+      expect(billedHits).toBe(1);
+      expect(errReply.error).toContain('HTTP 503');
+      expect(seenErr).toHaveLength(1);
+      expect(seenErr[0]!.status).toBe('error');
+      expect(seenErr[0]!.usage).toEqual({ convention: 'openai-chat', input_total: 200, input_uncached: 200, cache_read: 0, cache_write: 0, output_total: 80, reasoning: 60 });
+
+      const noPromptReply = await callModel({ GEMINI_OPENAI_BASE_URL: `http://127.0.0.1:${noPrompt.port}/v1beta/openai`, GEMINI_API_KEY: 'placeholder-gemini-key' }, 'gemini:gemini-4-neon', 'Q?', 'beliefs/gbrain-combined/reader/q-neon-np', 16_000, () => {});
+      expect(noPromptReply.input_tokens).toBeNull();
+      expect(noPromptReply.output_tokens).toBe(20);
+    } finally {
+      billed503.stop(true);
+      noPrompt.stop(true);
+    }
+  });
 });
 
 describe('the existing reader routes', () => {
@@ -455,8 +523,9 @@ describe('the existing reader routes', () => {
     expect(fakeLines().length - before).toBe(1);
   });
 
-  test('the reader output limit: particle-1 gets its 16,000-token floor, OpenAI 4,000, Anthropic the shared 400', () => {
+  test('the reader output limit: particle-1 and gemini-4-neon get their 16,000-token floor, OpenAI 4,000, Anthropic the shared 400', () => {
     expect(maxTokensFor('particle:particle-1')).toBe(16_000);
+    expect(maxTokensFor('gemini:gemini-4-neon')).toBe(16_000);
     expect(maxTokensFor('openai:gpt-6.1-sol')).toBe(4000);
     expect(maxTokensFor('anthropic:claude-sonnet-5-5')).toBe(MODEL_CONFIG.reader.max_output_tokens);
   });
@@ -467,7 +536,7 @@ describe('the run config', () => {
     expect(MODEL_CONFIG.frontier_sweep).toContainEqual({ id: 'particle:particle-1', family: 'particle' });
     expect(modelRuleViolations()).toEqual([]);
     expect(modelRuleViolations({ ...MODEL_CONFIG, judge: { id: 'particle:particle-1', family: 'particle' } })).toEqual(['particle:particle-1 never judges a counted cell']);
-    expect(ROUTED_PROVIDERS).toEqual(['anthropic', 'openai', 'particle']);
+    expect(ROUTED_PROVIDERS).toEqual(['anthropic', 'openai', 'particle', 'gemini']);
     expect(MODEL_CONFIG.models_not_run).toEqual([]);
     expect(workloadModelsNotRun(['anthropic', 'openai'])).toEqual([{ model: 'particle:particle-1', reason: 'workload-suites has no particle: route' }]);
     const out = mkdtempSync(join(tmpdir(), 'wl-check-')); dirs.push(out);

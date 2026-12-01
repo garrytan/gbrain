@@ -39,7 +39,7 @@ export type StubProvider = 'openai' | 'anthropic' | 'gemini' | 'groq' | 'voyage'
 export type StubRoute =
   | 'openai.chat' | 'openai.responses' | 'openai.embeddings'
   | 'anthropic.messages'
-  | 'gemini.generateContent' | 'gemini.embedContent' | 'gemini.batchEmbedContents' | 'gemini.countTokens'
+  | 'gemini.generateContent' | 'gemini.embedContent' | 'gemini.batchEmbedContents' | 'gemini.countTokens' | 'gemini.chat'
   | 'groq.chat'
   | 'voyage.embeddings' | 'voyage.rerank'
   | 'particle.chat';
@@ -394,6 +394,7 @@ export async function startStubUpstream(options: { port?: number } = {}): Promis
     [/^\/openai\/v1\/responses$/, 'openai', () => 'openai.responses'],
     [/^\/openai\/v1\/embeddings$/, 'openai', () => 'openai.embeddings'],
     [/^\/anthropic\/v1\/messages$/, 'anthropic', () => 'anthropic.messages'],
+    [/^\/gemini\/v1beta\/openai\/chat\/completions$/, 'gemini', () => 'gemini.chat'],
     [/^\/gemini\/v1(?:beta|alpha)?\/models\/([^/:]+):(generateContent|streamGenerateContent|embedContent|batchEmbedContents|countTokens)$/, 'gemini',
       m => (m[2] === 'streamGenerateContent' ? 'gemini.generateContent' : `gemini.${m[2]}`) as StubRoute],
     [/^\/groq\/openai\/v1\/chat\/completions$/, 'groq', () => 'groq.chat'],
@@ -418,11 +419,12 @@ export async function startStubUpstream(options: { port?: number } = {}): Promis
         const m = url.pathname.match(pattern);
         if (!m) continue;
         const route = routeOf(m);
-        const model = provider === 'gemini' ? m[1] : String(body.model ?? '');
+        const model = provider === 'gemini' && route !== 'gemini.chat' ? m[1] : String(body.model ?? '');
         const request: StubRequest = { route, provider, path: url.pathname, model, body, headers: req.headers };
         requests.push(request);
         switch (route) {
           case 'openai.chat': return openaiChat(request, false);
+          case 'gemini.chat': return openaiChat(request, false);
           case 'groq.chat': return openaiChat(request, true);
           case 'particle.chat': return particleChat(request);
           case 'openai.responses': return openaiResponses(request);
@@ -433,7 +435,7 @@ export async function startStubUpstream(options: { port?: number } = {}): Promis
           default: return gemini(request, m[2], url);
         }
       }
-      if (req.method === 'GET' && /^\/(openai|groq\/openai|particle)\/v1\/models\/?$/.test(url.pathname)) return json({ object: 'list', data: [] });
+      if (req.method === 'GET' && /^\/(?:(?:openai|groq\/openai|particle)\/v1|gemini\/v1beta\/openai)\/models\/?$/.test(url.pathname)) return json({ object: 'list', data: [] });
       return json({ error: { message: `stub upstream has no route for ${req.method} ${url.pathname}` } }, 404);
     },
   });

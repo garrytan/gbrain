@@ -104,8 +104,8 @@ function submitAtOnce(bodies: Array<{ url: string; body: any }>): typeof fetch {
     bodies.push({ url: String(url), body });
     const u = String(url);
     return Response.json(u.includes('anthropic') ? { content: [{ type: 'tool_use', id: 't1', name: 'submit_answer', input: { answer: 'done' } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 2 } }
-      : u.includes('openai') ? { id: 'r1', status: 'completed', output: [{ type: 'function_call', call_id: 'c1', name: 'submit_answer', arguments: JSON.stringify({ answer: 'done' }) }], usage: { input_tokens: 10, output_tokens: 2 } }
-      : { id: 'c', model: 'particle-ai/particle-1', choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'submit_answer', arguments: JSON.stringify({ answer: 'done' }) } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 2 } });
+      : u.includes('api.openai.com') ? { id: 'r1', status: 'completed', output: [{ type: 'function_call', call_id: 'c1', name: 'submit_answer', arguments: JSON.stringify({ answer: 'done' }) }], usage: { input_tokens: 10, output_tokens: 2 } }
+      : { id: 'c', model: u.includes('googleapis.com') ? 'gemini-4-neon' : 'particle-ai/particle-1', choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'submit_answer', arguments: JSON.stringify({ answer: 'done' }) } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 2 } });
   }) as unknown as typeof fetch;
 }
 
@@ -113,9 +113,16 @@ describe('parity with the file agent (AGENT_ARM_PARITY)', () => {
   const ns = 'ns-00000000000000a1';
   const session = { source_id: 'src-00000000000000a1', turns: [{ role: 'user' as const, speaker: 'User', content: 'my dog is called Rex' }] };
   const question = { text: 'What is my dog called?', query_time: '2026/01/03' };
-  let saved: string | undefined;
-  beforeAll(() => { saved = process.env.PARTICLE_API_KEY; process.env.PARTICLE_API_KEY = 'test-key'; });
-  afterAll(() => { if (saved === undefined) delete process.env.PARTICLE_API_KEY; else process.env.PARTICLE_API_KEY = saved; });
+  let saved: { particle?: string; gemini?: string } = {};
+  beforeAll(() => {
+    saved = { particle: process.env.PARTICLE_API_KEY, gemini: process.env.GEMINI_API_KEY };
+    process.env.PARTICLE_API_KEY = 'test-key';
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+  });
+  afterAll(() => {
+    if (saved.particle === undefined) delete process.env.PARTICLE_API_KEY; else process.env.PARTICLE_API_KEY = saved.particle;
+    if (saved.gemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = saved.gemini;
+  });
 
   test('the spec states the code\'s settings and the dev cells\' readers', async () => {
     expect(AGENT_ARM_PARITY).toMatchObject({ max_turns: FILE_AGENT_MAX_TURNS, effort: FILE_AGENT_EFFORT, max_tool_chars: null, submit_tool: PROSE_ANSWER_TOOL.name });
@@ -160,11 +167,13 @@ describe('parity with the file agent (AGENT_ARM_PARITY)', () => {
         expect([text(f.system), text(g.system)]).toEqual([FILE_AGENT_SYSTEM, GBRAIN_AGENT_SYSTEM]);
         expect(text(f.messages[0].content)).toBe(`Current Date: ${question.query_time}\nQuestion: ${question.text}`);
         expect(g.tools.slice(0, 3)).toEqual(own.map(t => ({ name: t.name, description: t.description, input_schema: t.inputSchema })));
-      } else if (url.includes('openai')) {
+      } else if (url.includes('api.openai.com')) {
         expect(f).toMatchObject({ max_output_tokens: AGENT_ARM_PARITY.output_tokens.openai, reasoning: { effort: 'medium' }, instructions: FILE_AGENT_SYSTEM });
         expect(g.instructions).toBe(GBRAIN_AGENT_SYSTEM);
       } else {
-        expect(f).toMatchObject({ max_completion_tokens: AGENT_ARM_PARITY.output_tokens.particle, reasoning_effort: 'medium' });
+        const expectedOut = url.includes('googleapis.com') ? AGENT_ARM_PARITY.output_tokens.gemini : AGENT_ARM_PARITY.output_tokens.particle;
+        expect(f).toMatchObject({ max_completion_tokens: expectedOut, reasoning_effort: 'medium' });
+        if (url.includes('googleapis.com')) expect(f.prompt_cache_key).toBeUndefined();
         expect(g.messages[0]).toEqual({ role: 'system', content: GBRAIN_AGENT_SYSTEM });
       }
     }
@@ -193,7 +202,7 @@ describe('SOTA dev cells', () => {
       expect(definitionProblems(c, kinds)).toEqual([]);
       expect(c).toMatchObject({ runner: 'in-process', set: 'SOTA-dev', block: 'SOTA-dev', benchmark: 'beam-1m', split: 'dev', only_conversations: SOTA_DEV_CONVERSATIONS, selection: { kind: 'ids', ids: SOTA_DEV_IDS } });
       expect(c.arms.map(a => [a.id, a.mode, a.readers, a.frontier?.judges])).toEqual([
-        ['whole-agent', 'agent', ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol'], ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-astra']],
+        ['whole-agent', 'agent', ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol', 'gemini:gemini-4-neon'], ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-astra']],
         ['whole-agent-particle', 'agent', ['particle:particle-1'], ['anthropic:claude-opus-5-5']],
       ]);
       expect(frontierJudgesFor(c.arms[1]!, 'particle:particle-1')).toEqual(['anthropic:claude-opus-5-5']);

@@ -63,6 +63,8 @@ test('the agent loop (file agent) sums normalized usage per call on both APIs', 
 test('OpenAI Chat Completions reports cache writes inside prompt_tokens_details; they are a subset of prompt_tokens', () => {
   expect(normalizeUsage('openai', { prompt_tokens: 12374, completion_tokens: 88, prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 12371 } }))
     .toEqual({ uncached_input: 3, cache_read: 0, cache_write: 12371, output: 88, total_input: 12374 });
+  expect(normalizeUsage('openai', { prompt_tokens: 200, completion_tokens: 20, total_tokens: 280 }))
+    .toEqual({ uncached_input: 200, cache_read: 0, cache_write: 0, output: 80, total_input: 200 });
 });
 
 test('real provider usage from the 2026-11-08 live recall capture: the loop prices each response as the budget ledger does, and the totals match the ledger', () => {

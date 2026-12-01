@@ -10,9 +10,10 @@ records what each run cost; findings it surfaces are published through the usual
 
 ## What a row measures
 
-A row is gbrain's score minus the leader's on the same questions, in points, as the mean over the three readers under
-test (Claude Opus 5.5, GPT-6.2 Sol and particle-1). RS1's rows count only with the readers its frozen plan names (GPT-6.1
-Sol in place of GPT-6.2 Sol); an RS1 re-read with any other reader is descriptive unless a dated amendment to RS1's plan
+A row is gbrain's score minus the leader's on the same questions, in points, as the mean over the four readers under
+test (Claude Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon and particle-1). RS1's rows count only with the readers its frozen plan
+names (Claude Opus 5.5, GPT-6.1 Sol and particle-1); an RS1 re-read with any other reader is descriptive unless a dated
+amendment to RS1's plan
 registers it. Each row comes with a 95% interval from a bootstrap that resamples whole
 conversations, so questions from one conversation don't count as independent evidence. Only answerable questions
 count: those whose cited turns support the answer, or whose answer a reader given only the gold evidence gets right
@@ -65,6 +66,12 @@ gain in the targeted buckets is below the detectable difference of that sum whil
 it, the fix-list step gets one "Why null?" review and then a keep, fix-the-method or cut-candidate verdict.
 
 ## Changelog
+
+### 2026-12-01: Add Gemini 4 Neon to the scorecard readers
+
+A row's four readers are now Claude Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon and particle-1. RS1's rows still count only
+with its frozen three-reader roster (Claude Opus 5.5, GPT-6.1 Sol and particle-1), and earlier three-reader monthly rows
+stay descriptive with no month-over-month change shown against four-reader rows.
 
 ### 2026-11-23: RS1 rows count only with RS1's frozen readers
 

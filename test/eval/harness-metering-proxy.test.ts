@@ -240,7 +240,7 @@ describe('metering proxy', () => {
     const proxy = await startMeteringProxy({ run, cellId: 'cell-keys', requestLogPath: join(dir, 'log.jsonl'), bodiesDir: join(dir, 'bodies'), labels: ['harness'], upstreams: { openai: stub.upstreams.openai, anthropic: stub.upstreams.anthropic, gemini: stub.upstreams.gemini }, realKeys });
     try {
       const env = proxy.envFor('harness');
-      expect(Object.keys(env).sort()).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_GENERATIVE_AI_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']);
+      expect(Object.keys(env).sort()).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'GEMINI_API_KEY', 'GEMINI_OPENAI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_GENERATIVE_AI_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']);
       const token = proxy.tokens.harness;
       expect(token).toMatch(/^mpwp-harness-[0-9a-f]{48}$/);
       const body = { model: 'gpt-6.1-sol', max_tokens: 200, messages: [{ role: 'user', content: 'hello' }] };
@@ -248,21 +248,28 @@ describe('metering proxy', () => {
       expect(r.status).toBe(200);
       await post(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { 'x-api-key': token }, { model: 'claude-sonnet-5-5', max_tokens: 10, messages: [{ role: 'user', content: 'x' }] });
       await post(`${env.GOOGLE_GEMINI_BASE_URL}/v1beta/models/gemini-3.5-flash:generateContent?key=${token}`, {}, { contents: [{ parts: [{ text: 'x' }] }] });
-      const [o, a, g] = stub.requests;
+      const gn = await post(`${env.GEMINI_OPENAI_BASE_URL}/chat/completions`, { authorization: `Bearer ${token}`, 'x-mpw-tag': 'reader:neon' }, { model: 'gemini-4-neon', reasoning_effort: 'minimal', max_completion_tokens: 16_000, messages: [{ role: 'user', content: 'hello neon' }] });
+      expect(gn.status).toBe(200);
+      const [o, a, g, gCompat] = stub.requests;
       expect(o.headers.get('authorization')).toBe('Bearer sk-test-openai');
       expect(o.headers.get('x-mpw-tag')).toBeNull();
       expect(a.headers.get('x-api-key')).toBe('sk-test-anthropic');
       expect(g.headers.get('x-goog-api-key')).toBe('test-gemini');
+      expect(gCompat.headers.get('authorization')).toBe('Bearer test-gemini');
+      expect(gCompat.headers.get('x-goog-api-key')).toBeNull();
       for (const req of stub.requests) for (const [, v] of req.headers) expect(v).not.toContain(token);
       const log = readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as RequestLogLine);
       expect(log[0]).toMatchObject({ cell_id: 'cell-keys', label: 'harness', tag: 'answer:q1', provider: 'openai', model: 'gpt-6.1-sol', kind: 'chat', path: '/v1/chat/completions', status: 200, refused: false, settlement: 'reconciled' });
       expect(log[0].reserved_usd).toBeGreaterThan(log[0].actual_usd!);
       expect(log[2]).toMatchObject({ provider: 'gemini', model: 'gemini-3.5-flash', path: '/v1beta/models/gemini-3.5-flash:generateContent', settlement: 'reconciled' });
+      expect(log[3]).toMatchObject({ provider: 'gemini', model: 'gemini-4-neon', path: '/v1beta/openai/chat/completions', tag: 'reader:neon', settlement: 'reconciled' });
+      const joined = readRequestLog(join(dir, 'log.jsonl'), join(dir, 'bodies'));
+      expect(joined[3]!.request).toMatchObject({ effort_sent: 'minimal', effort_effective: 'low', output_limit_field: 'max_completion_tokens', output_limit: 16_000 });
       expect(JSON.parse(readFileSync(join(dir, 'bodies', `${log[0].body_sha256}.json`), 'utf8'))).toEqual(body);
       const committed = ledgerStatus({ ledgerPath, runId: run.runId }).run!.committed_usd;
       expect(committed).toBeCloseTo(log.reduce((s, l) => s + (l.actual_usd ?? 0), 0), 12);
-      expect(proxy.stats().byProvider.gemini.requests).toBe(1);
-      expect(proxy.stats().byLabel.harness).toMatchObject({ requests: 3, refused: 0 });
+      expect(proxy.stats().byProvider.gemini.requests).toBe(2);
+      expect(proxy.stats().byLabel.harness).toMatchObject({ requests: 4, refused: 0 });
     } finally { await proxy.close(); stub.close(); }
   });
 
@@ -342,6 +349,49 @@ describe('metering proxy', () => {
     expect(gem).toMatchObject({ stream: true, provider: 'gemini', settlement: 'reconciled', response_model: 'gemini-3.5-flash', reasoning_tokens: 0 });
     expect(resp).toMatchObject({ stream: true, provider: 'openai', settlement: 'reconciled', response_model: 'gpt-6.1-sol', reasoning_tokens: 0 });
     expect(resp.request).toEqual({ effort_sent: 'low', effort_effective: null, effort_effective_source: null, output_limit_field: 'max_output_tokens', output_limit: 50 });
+  });
+
+  test('OpenAI-compatible Gemini chat completions log reasoning_tokens from usage on non-streamed and streamed responses', async () => {
+    const enc = new TextEncoder();
+    const upstream = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const body = await req.json() as { stream?: boolean };
+        if (body.stream) {
+          return new Response(new ReadableStream({
+            start(ctl) {
+              ctl.enqueue(enc.encode('data: {"id":"g-s","model":"gemini-4-neon","choices":[{"delta":{"content":"ok"}}]}\n\n'));
+              ctl.enqueue(enc.encode('data: {"id":"g-s","model":"gemini-4-neon","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":300,"completion_tokens":30,"total_tokens":450}}\n\n'));
+              ctl.enqueue(enc.encode('data: [DONE]\n\n'));
+              ctl.close();
+            },
+          }), { headers: { 'content-type': 'text/event-stream' } });
+        }
+        return Response.json({
+          id: 'g-1',
+          model: 'gemini-4-neon',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+          usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 280 },
+        });
+      },
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'mp-gemini-compat-')); dirs.push(dir);
+    const ledgerPath = join(dir, 'ledger.sqlite');
+    initLedger({ ledgerPath });
+    const run = BudgetRun.open({ runner: 'mp-test', budgetUsd: 1, ledgerPath });
+    const proxy = await startMeteringProxy({ run, cellId: 'c-gem-compat', requestLogPath: join(dir, 'l.jsonl'), bodiesDir: join(dir, 'b'), labels: ['reader'], realKeys: { GEMINI_API_KEY: 'stub-gem' }, upstreams: { gemini: `http://127.0.0.1:${upstream.port}` } });
+    try {
+      const env = proxy.envFor('reader');
+      const auth = { authorization: `Bearer ${env.GEMINI_API_KEY}` };
+      expect((await post(`${env.GEMINI_OPENAI_BASE_URL}/chat/completions`, auth, { model: 'gemini-4-neon', max_completion_tokens: 16_000, messages: [{ role: 'user', content: 'hi' }] })).status).toBe(200);
+      const streamed = await post(`${env.GEMINI_OPENAI_BASE_URL}/chat/completions`, auth, { model: 'gemini-4-neon', max_completion_tokens: 16_000, stream: true, messages: [{ role: 'user', content: 'hi' }] });
+      await streamed.text();
+      await proxy.close();
+      const [nonStream, sse] = readRequestLog(join(dir, 'l.jsonl'), join(dir, 'b'));
+      expect(nonStream).toMatchObject({ provider: 'gemini', stream: false, response_model: 'gemini-4-neon', reasoning_tokens: 60 });
+      expect(sse).toMatchObject({ provider: 'gemini', stream: true, response_model: 'gemini-4-neon', reasoning_tokens: 120 });
+    } finally { await proxy.close(); upstream.stop(true); }
   });
 
   test('readRequestLog leaves out a last line cut off mid-append and throws on any other line that is not JSON', async () => {

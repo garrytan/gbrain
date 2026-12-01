@@ -261,10 +261,11 @@ describe('the F6 manifest', () => {
     expect(m.blocks.find(b => b.id === 'F6-P1')).toMatchObject({ estimate_usd: 8.04, cap_usd: p1.lease!.usd });
     for (const b of m.blocks.filter(b => b.id !== 'F6-P1')) expect(b.cap_usd).toBe(Math.round(b.estimate_usd * 1.5 * 100) / 100);
     const sel = JSON.parse(readFileSync(join(dir, 'campaign/f6-campaign-p1-units.json'), 'utf8')) as UnitSelection;
-    const committed = JSON.parse(readFileSync(join(dir, 'campaign/f6-campaign-p1.json'), 'utf8')) as { executes: string[] };
+    const committed = JSON.parse(readFileSync(join(dir, 'campaign/f6-campaign-p1.json'), 'utf8')) as { executes: string[]; output_caps: Record<string, number> };
     const generated = campaignManifest(m, { units: sel });
     expect(committed.executes.filter(e => !(generated.executes ?? []).includes(e))).toEqual([]);
-    const camp = { ...generated, executes: committed.executes };
+    expect(generated.output_caps).toMatchObject(committed.output_caps);
+    const camp = { ...generated, executes: committed.executes, output_caps: committed.output_caps };
     expect([camp.campaign_id, camp.cap_usd, camp.cells.map(c => [c.id, c.lease_usd, c.pass, c.block])]).toEqual(['q1-scoreboard-f6-current-master-p1', p1.lease!.usd, [[F6_PARTICLE_ADDON.id, p1.lease!.usd, ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'PARTICLE_API_KEY'], 'F6-P1']]]);
     expect(camp.cells[0].command).toBe('bun eval/runner/q1/cell.ts run --cell s1.baseline-file-agent.particle --manifest f6 --out "$SHOOTOUT_OUT"');
     expect(camp.models).toContain('particle:particle-1');
@@ -275,7 +276,8 @@ describe('the F6 manifest', () => {
   // Value: protects=the file-agent add-on's resume campaign (A6 revision 3); fails_when=p1b differs from the regenerated p1 campaign in anything but its id, ledger, cap, the cell's lease and the F6-P1 block cap, or the file agent's two caps stop summing to $84.15; why_new=p1's $16.15 lease ran out at 56 of 200 answers and GBEV-3 approved a $68 resume; seam=none; no_claim=the $68 projection (revision 3 gives its basis)
   test('the p1b resume campaign is the p1 campaign with only its id, ledger, $68 cap and lease and the F6-P1 block cap changed; the file agent\'s two caps sum to $84.15', () => {
     const dir = join(ROOT, 'docs/benchmarks/2026-10-29-f6-current-master/campaign');
-    const p1 = { ...campaignManifest(m, { units: JSON.parse(readFileSync(join(dir, 'f6-campaign-p1-units.json'), 'utf8')) as UnitSelection }), executes: (JSON.parse(readFileSync(join(dir, 'f6-campaign-p1.json'), 'utf8')) as { executes: string[] }).executes };
+    const committedP1 = JSON.parse(readFileSync(join(dir, 'f6-campaign-p1.json'), 'utf8')) as { executes: string[]; output_caps: Record<string, number> };
+    const p1 = { ...campaignManifest(m, { units: JSON.parse(readFileSync(join(dir, 'f6-campaign-p1-units.json'), 'utf8')) as UnitSelection }), executes: committedP1.executes, output_caps: committedP1.output_caps };
     const id = 'q1-scoreboard-f6-current-master-p1b';
     const p1b = { ...p1, campaign_id: id, cap_usd: 68, ledger: `eval/reports/scoreboard/${id}/campaign.sqlite`, cells: p1.cells.map(c => ({ ...c, lease_usd: 68 })), blocks: { ...p1.blocks, 'F6-P1': { ...p1.blocks!['F6-P1'], cap_usd: 68 } } };
     expect(readFileSync(join(dir, 'f6-campaign-p1b.json'), 'utf8')).toBe(JSON.stringify(p1b, null, 2) + '\n');
@@ -285,7 +287,8 @@ describe('the F6 manifest', () => {
   // Value: protects=the file agent's second resume campaign (A6 revision 4); fails_when=p1c differs from the regenerated p1 campaign in anything but its id, ledger, cap, the cell's lease and the F6-P1 block cap, or p1c's cap is not p1b's unspent $49.08 so the file agent's ceilings stop totalling $84.15; why_new=p1b's lease settled at $18.92 when Particle's credit ran out and GBEV-3 approved option A+; seam=none; no_claim=the $37.50 projection (revision 4 gives its basis)
   test('the p1c resume campaign is the p1 campaign with only its id, ledger, $49.08 cap and lease and the F6-P1 block cap changed; its cap is p1b\'s unspent $49.08', () => {
     const dir = join(ROOT, 'docs/benchmarks/2026-10-29-f6-current-master/campaign');
-    const p1 = { ...campaignManifest(m, { units: JSON.parse(readFileSync(join(dir, 'f6-campaign-p1-units.json'), 'utf8')) as UnitSelection }), executes: (JSON.parse(readFileSync(join(dir, 'f6-campaign-p1.json'), 'utf8')) as { executes: string[] }).executes };
+    const committedP1 = JSON.parse(readFileSync(join(dir, 'f6-campaign-p1.json'), 'utf8')) as { executes: string[]; output_caps: Record<string, number> };
+    const p1 = { ...campaignManifest(m, { units: JSON.parse(readFileSync(join(dir, 'f6-campaign-p1-units.json'), 'utf8')) as UnitSelection }), executes: committedP1.executes, output_caps: committedP1.output_caps };
     const id = 'q1-scoreboard-f6-current-master-p1c';
     const p1c = { ...p1, campaign_id: id, cap_usd: 49.08, ledger: `eval/reports/scoreboard/${id}/campaign.sqlite`, cells: p1.cells.map(c => ({ ...c, lease_usd: 49.08 })), blocks: { ...p1.blocks, 'F6-P1': { ...p1.blocks!['F6-P1'], cap_usd: 49.08 } } };
     expect(readFileSync(join(dir, 'f6-campaign-p1c.json'), 'utf8')).toBe(JSON.stringify(p1c, null, 2) + '\n');

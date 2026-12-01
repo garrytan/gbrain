@@ -18,7 +18,7 @@ import { FRONTIER_READERS, SMOKE_ONLY_READERS } from '../runner/systems/baseline
 import { sha256 } from './common.ts';
 import type { SuiteBundle, SuiteId } from './types.ts';
 
-export interface ModelRef { id: string; family: 'sonnet' | 'opus' | 'gpt' | 'fable' | 'particle' }
+export interface ModelRef { id: string; family: 'sonnet' | 'opus' | 'gpt' | 'gemini' | 'fable' | 'particle' }
 
 /** The providers bench-infra.ts `callModel` sends reader and judge calls to: Anthropic, OpenAI and every COMPAT_PROVIDERS row. */
 export const ROUTED_PROVIDERS: readonly string[] = ['anthropic', 'openai', ...Object.keys(COMPAT_PROVIDERS)];
@@ -29,11 +29,12 @@ export const workloadModelsNotRun = (routed: readonly string[] = ROUTED_PROVIDER
 
 export const MODEL_CONFIG = {
   status: 'placeholder: confirm newest models and freeze in the preregistration before any paid cell',
-  checked: '2026-11-02',
+  checked: '2026-12-01',
   fixed_reader: { id: 'anthropic:claude-opus-5-5', family: 'opus' } as ModelRef,
   frontier_sweep: [
     { id: 'anthropic:claude-opus-5-5', family: 'opus' },
     { id: 'openai:gpt-6.2-sol', family: 'gpt' },
+    { id: 'gemini:gemini-4-neon', family: 'gemini' },
     { id: 'particle:particle-1', family: 'particle' },
   ] as ModelRef[],
   /** Readers allowed only in a labeled smoke run (`bench.ts --smoke N --models ...`), never in a counted cell: Fable (CLAUDE.md). */
@@ -88,9 +89,17 @@ export function modelRuleViolations(config: { fixed_reader: ModelRef; frontier_s
 export function recordedReaderProblem(dir: string): string | null {
   const path = join(dir, 'run.json');
   if (!existsSync(path)) return null;
-  const recorded = (JSON.parse(readFileSync(path, 'utf8')) as { models?: { fixed_reader?: { id?: string } } }).models?.fixed_reader?.id;
-  if (!recorded || recorded === MODEL_CONFIG.fixed_reader.id) return null;
-  return `${dir} was answered with fixed reader ${recorded}, and run-config.ts names ${MODEL_CONFIG.fixed_reader.id}; move the directory aside before a new run, or check out the commit that answered it to rescore or report it`;
+  const models = (JSON.parse(readFileSync(path, 'utf8')) as { models?: { fixed_reader?: { id?: string }; frontier_sweep?: Array<{ id?: string }> } }).models;
+  const fixed = models?.fixed_reader?.id;
+  if (fixed && fixed !== MODEL_CONFIG.fixed_reader.id) {
+    return `${dir} was answered with fixed reader ${fixed}, and run-config.ts names ${MODEL_CONFIG.fixed_reader.id}; move the directory aside before a new run, or check out the commit that answered it to rescore or report it`;
+  }
+  const recordedSweep = models?.frontier_sweep?.map(m => m.id).filter((id): id is string => typeof id === 'string');
+  const currentSweep = MODEL_CONFIG.frontier_sweep.map(m => m.id);
+  if (recordedSweep && recordedSweep.length > 0 && (recordedSweep.length !== currentSweep.length || recordedSweep.some((id, i) => id !== currentSweep[i]))) {
+    return `${dir} was configured with frontier_sweep [${recordedSweep.join(', ')}], and run-config.ts names [${currentSweep.join(', ')}]; move the directory aside before a new run, or check out the commit that answered it to rescore or report it`;
+  }
+  return null;
 }
 
 /** One measured configuration of a system on a suite. */

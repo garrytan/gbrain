@@ -87,7 +87,7 @@ import {
   BudgetExceededError, BudgetRun, closeRun, ledgerStatus, priceRequest, reservationUsd, streamUsageCost, unguardedFetch, usageCost,
 } from './budget-ledger.ts';
 import { UPSTREAM_DEADLINE_MS } from './metering-proxy.ts';
-import { carriesKeyInCleartext, COMPAT_PROVIDERS, compatMayHaveBilled } from './providers/openai-compatible.ts';
+import { carriesKeyInCleartext, COMPAT_PROVIDERS, compatMayHaveBilled, compatModelRow } from './providers/openai-compatible.ts';
 import { normalizeUsage, responseMeta, type ResponseMeta } from './usage-receipt.ts';
 import {
   AO_ROUTE_PREFIX, AoProfileError, createProviderGate, createThinkingCache, parseAoConcurrency, translateAoRequest, type AoProvider, type AoTranslation,
@@ -236,7 +236,8 @@ function responseFields(provider: MeteredProvider, decoded: unknown): Pick<Reque
   const response = Array.isArray(decoded) ? Object.assign({}, ...decoded.map(obj)) : decoded;
   const r = obj(response);
   const model = typeof r.model === 'string' ? r.model : typeof r.modelVersion === 'string' ? r.modelVersion : null;
-  const reasoning = provider === 'gemini' ? num(obj(r.usageMetadata).thoughtsTokenCount)
+  const reasoning = provider === 'gemini'
+    ? (r.usageMetadata ? num(obj(r.usageMetadata).thoughtsTokenCount) : normalizeUsage('openai', r.usage)?.reasoning ?? null)
     : provider === 'voyage' ? null
     : normalizeUsage(provider === 'anthropic' ? 'anthropic' : 'openai', r.usage)?.reasoning ?? null;
   return { response_model: model, reasoning_tokens: reasoning, response_meta: responseMeta(response ?? null) };
@@ -267,12 +268,13 @@ function loggedRequest(provider: MeteredProvider | 'ao', body: unknown): LoggedR
   const b = obj(body);
   const effort = typeof b.reasoning_effort === 'string' ? b.reasoning_effort : typeof obj(b.reasoning).effort === 'string' ? obj(b.reasoning).effort as string : null;
   const field = ['max_completion_tokens', 'max_tokens', 'max_output_tokens'].find(k => typeof b[k] === 'number') ?? null;
-  const row = Object.hasOwn(COMPAT_PROVIDERS, provider) && Object.hasOwn(COMPAT_PROVIDERS[provider].models, String(b.model)) ? COMPAT_PROVIDERS[provider].models[String(b.model)] : null;
+  const found = compatModelRow(provider, String(b.model));
+  const row = found?.row ?? null;
   const effective = effort !== null && row && Object.hasOwn(row.efforts, effort) ? row.efforts[effort] : null;
   return {
     effort_sent: effort,
     effort_effective: effective,
-    effort_effective_source: effective === null ? null : COMPAT_PROVIDERS[provider].source,
+    effort_effective_source: effective === null ? null : found!.provider.source,
     output_limit_field: field,
     output_limit: field ? b[field] as number : null,
   };
@@ -458,8 +460,9 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     const headers = new Headers(req.headers);
     for (const h of ['host', 'content-length', 'connection', 'accept-encoding', 'x-mpw-tag', 'authorization', 'x-api-key', 'x-goog-api-key']) headers.delete(h);
     const credential = keyFor(provider) ?? STUB_CREDENTIAL;
+    const geminiOpenAi = provider === 'gemini' && rest.startsWith('/v1beta/openai/');
     if (provider === 'anthropic') headers.set('x-api-key', credential);
-    else if (provider === 'gemini') headers.set('x-goog-api-key', credential);
+    else if (provider === 'gemini' && !geminiOpenAi) headers.set('x-goog-api-key', credential);
     else headers.set('authorization', `Bearer ${credential}`);
     const target = `${upstreams[provider] ?? METERED_PROVIDERS[provider].upstream}${rest}${search}`;
 
@@ -475,7 +478,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
     try {
       upstream = await unguardedFetch(target, { method: req.method, headers, body: raw.length ? raw : undefined, redirect: 'manual', timeout: false, signal: AbortSignal.timeout(UPSTREAM_DEADLINE_MS) } as RequestInit);
     } catch (error) {
-      const lost = provider === 'particle' && compatMayHaveBilled(error);
+      const lost = (provider === 'particle' || geminiOpenAi) && compatMayHaveBilled(error);
       const message = `metering proxy ${lost ? 'lost the request it sent to' : 'could not reach'} ${provider}: ${(error as Error).message}`;
       return finish(lost ? errorResponse(504, 'mpw_proxy_upstream_lost', message) : errorResponse(502, 'mpw_proxy_upstream_unreachable', message), { ...settle(null, 0, message), error: message });
     }
@@ -487,7 +490,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
       let bytes: Uint8Array<ArrayBuffer>;
       try { bytes = new Uint8Array(await upstream.arrayBuffer()); } catch (error) {
         const message = `metering proxy lost the ${provider} response: ${(error as Error).message}`;
-        return finish(provider === 'particle' ? errorResponse(504, 'mpw_proxy_upstream_lost', message) : errorResponse(502, 'mpw_proxy_upstream_unreachable', message), { ...settle(null, upstream.status, message), error: message });
+        return finish(provider === 'particle' || geminiOpenAi ? errorResponse(504, 'mpw_proxy_upstream_lost', message) : errorResponse(502, 'mpw_proxy_upstream_unreachable', message), { ...settle(null, upstream.status, message), error: message });
       }
       let parsed: unknown = null;
       try { parsed = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
@@ -550,7 +553,7 @@ export async function startMeteringProxy(options: MeteringProxyOptions): Promise
       const env: Record<string, string> = {};
       if (served('openai')) Object.assign(env, { OPENAI_BASE_URL: baseUrls.openai, OPENAI_API_KEY: token });
       if (served('anthropic')) Object.assign(env, { ANTHROPIC_BASE_URL: baseUrls.anthropic, ANTHROPIC_API_KEY: token });
-      if (served('gemini')) Object.assign(env, { GOOGLE_GEMINI_BASE_URL: baseUrls.gemini, GEMINI_API_KEY: token, GOOGLE_GENERATIVE_AI_API_KEY: token });
+      if (served('gemini')) Object.assign(env, { GOOGLE_GEMINI_BASE_URL: baseUrls.gemini, [COMPAT_PROVIDERS.gemini.base_url_env]: `${baseUrls.gemini}/v1beta/openai`, GEMINI_API_KEY: token, GOOGLE_GENERATIVE_AI_API_KEY: token });
       if (served('groq')) Object.assign(env, { GROQ_BASE_URL: baseUrls.groq, GROQ_API_KEY: token });
       if (served('voyage')) Object.assign(env, { VOYAGE_API_KEY: token });
       if (served('particle')) Object.assign(env, { [PARTICLE.base_url_env]: baseUrls.particle, [PARTICLE.key_env]: token });
