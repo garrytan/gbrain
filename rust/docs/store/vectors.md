@@ -70,7 +70,7 @@ With no model and an embedding
 migration running, the store returns no rows at once, as the full scan would. The unit tests run every case
 through all three paths and compare the bytes.
 
-Measured with `rust/bench/vector-scan.sh` (an invented corpus, 1536 dims, 2 chunks per page on average,
+Measured with the vector-scan bench, which a later part of this update adds (an invented corpus, 1536 dims, 2 chunks per page on average,
 limit 50, 8 vCPU Xeon 6975P-C): unfiltered p50 165 ms before and 8.6 ms after at 10,000 pages, 887 ms
 before and 28.5 ms after at 50,000 pages. A filter that keeps few pages reads more of them before the top
 settles (a 4% source at 50,000 pages: 239 ms before, 74 ms after). With the candidate window (same bench and machine, 40 queries,
