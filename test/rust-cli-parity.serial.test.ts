@@ -10,7 +10,7 @@
  *  - mcp: one stdio `serve` session per brain: `initialize`, `tools/list` and a read tool call per CLI command (the
  *    bytes of each JSON-RPC response line).
  *
- * The bytes are compared raw. The only rewriting is the MASKS list below: each entry names one value that two runs of
+ * The bytes are compared raw. The only rewriting is the MASKS list: each entry names one value that two runs of
  * the SAME engine can never share, with its reason. There is no key sorting, no float tolerance and no JSON
  * re-encoding. A control brain proves the masks: a second PGLite brain built exactly like the reference runs every
  * case too, and the reference and the control must print the same masked bytes. A control difference is a missing
@@ -57,8 +57,8 @@ import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 import {
-  applyMasks, checkEqualFloor, describeDiff, firstByteDiff, latin1, refusedMemberIn, verdictFor,
-  type ByteMask, type CaseVerdict, type PathMark, type Surface,
+  applyMasks, checkEqualFloor, describeDiff, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, refusedMemberIn, verdictFor, whoamiBytes,
+  type CaseVerdict, type PathMark, type Surface,
 } from './helpers/rust-parity-proof.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -74,30 +74,8 @@ const DUMP_DIR = process.env.GBRAIN_TEST_PARITY_DUMP_DIR || '';
 
 // ---- the proof's only rewriting ------------------------------------------------------------------------------------
 
-/**
- * Every value the compare masks, with why two runs of the same engine cannot share it. Nothing else is rewritten.
- * The control brain proves each entry: drop one and its cases go `unproven`.
- */
-const MASKS: readonly ByteMask[] = [
-  { id: 'brain-paths', reason: 'each brain lives in its own temp dir, and the output can name that path', brainPaths: true },
-  {
-    id: 'timings', reason: 'how long a run took in milliseconds (search-exact, orphans, entity) is read off the wall clock',
-    pattern: /(\\?"(?:latency_ms|elapsed_ms)\\?": ?)\d+/g, replacement: '$1<ms>',
-  },
-  {
-    id: 'query-stage-timings',
-    reason: 'the MCP query result carries a per-stage timing object of wall-clock milliseconds; only its numbers are masked, its keys stay',
-    surfaces: ['mcp'], pattern: /\\?"timings\\?":\{\\?"total_ms.*?\}\}\}/g, replacement: (m) => m.replace(/(\\?":)\d+/g, '$1<ms>'),
-  },
-  {
-    id: 'health-computed-at', reason: 'health stamps the instant it computed the report',
-    pattern: /(\\?"computed_at\\?": ?\\?")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, replacement: '$1<instant>',
-  },
-  {
-    id: 'serve-pid', reason: 'a lock notice names the process id of the stdio serve that holds the brain (kill <pid>); only that serve\'s own id is masked',
-    surfaces: ['mcp'], servePid: true,
-  },
-];
+/** The named masks: test/helpers/rust-parity-proof.ts (PARITY_MASKS), checked in test/rust-parity-proof.test.ts. */
+const MASKS = PARITY_MASKS;
 
 /**
  * The fewest cases that must end `equal`. Pinned to the real count of the last full run with a fresh addon: raise it
@@ -159,7 +137,6 @@ function makeBrain(backend: Backend, name: BrainName = backend): Brain {
 
 /** The literal paths a brain's output can carry, longest first, and the mark the `brain-paths` mask puts there. */
 const pathMarks = (brain: { db: string; home: string }): PathMark[] => [{ path: brain.db, mark: '<db>' }, { path: brain.home, mark: '<home>' }, { path: root, mark: '<root>' }];
-const pathsOf = (brain: { db: string; home: string }): Array<[string, string]> => pathMarks(brain).map(({ path, mark }) => [path, mark]);
 
 /** stdout parsed as JSON, or undefined when it is not JSON. */
 function parseJson(text: string): unknown {
@@ -320,55 +297,14 @@ function mcpRequests(): Array<{ label: string; message: Record<string, unknown> 
   return out.map((r, i) => ({ label: r.label, message: { jsonrpc: '2.0', id: i + 1, ...r.message } }));
 }
 
-/** One stdio `serve` session on `brain`: the raw bytes of the response line to each request, in request order. */
+/** One stdio `serve` session on `brain`: the raw bytes of the reply to each request, in request order. */
 async function mcpSession(brain: Brain): Promise<Map<string, Out>> {
   const proc = Bun.spawn(['bun', 'run', CLI, 'serve'], { cwd: root, env: childEnv(brain), stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
   const stderr = new Response(proc.stderr).text();
-  const reader = proc.stdout.getReader();
-  let buf = Buffer.alloc(0);
-  const nextLine = async (): Promise<Buffer | null> => {
-    for (;;) {
-      const nl = buf.indexOf(0x0a);
-      if (nl >= 0) {
-        const line = buf.subarray(0, nl);
-        buf = buf.subarray(nl + 1);
-        return line;
-      }
-      const { value, done } = await reader.read();
-      if (done) return null;
-      buf = Buffer.concat([buf, Buffer.from(value)]);
-    }
-  };
-  const out = new Map<string, Out>();
-  const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* gone */ } }, 300_000);
-  try {
-    for (const { label: name, message } of mcpRequests()) {
-      proc.stdin.write(`${JSON.stringify(message)}\n`);
-      proc.stdin.flush();
-      let line: Buffer | null;
-      for (;;) {
-        line = await nextLine();
-        if (line === null) break;
-        const id = (parseJson(line.toString('utf8')) as { id?: unknown } | undefined)?.id;
-        if (id === message.id) break; // server notifications in between are not responses
-      }
-      if (line === null) throw new Error(`MCP serve on the ${brain.name} brain closed before answering ${name}: ${await stderr}`);
-      const body = parseJson(line.toString('utf8')) as { result?: { isError?: boolean; content?: Array<{ text?: string }> }; error?: unknown } | undefined;
-      const text = body?.result?.content?.[0]?.text ?? '';
-      // A JSON-RPC error, a reply with no result, and a tool error are failures (exit 1): two of them are never `equal`.
-      const failed = !body?.result || body.error !== undefined || body.result.isError === true;
-      out.set(name, { exitCode: failed ? 1 : 0, text: latin1(line), refusal: refusedMemberIn(text), raw: Buffer.from(line), stderr: '' });
-      if (message.method === 'initialize') {
-        proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-        proc.stdin.flush();
-      }
-    }
-  } finally {
-    proc.stdin.end();
-    await proc.exited;
-    clearTimeout(killer);
-  }
+  const replies = await mcpExchange(proc, mcpRequests(), { timeoutMs: 300_000, who: `the ${brain.name} brain`, stderr });
   servePids.set(brain.name, proc.pid);
+  const out = new Map<string, Out>();
+  for (const [name, r] of replies) out.set(name, { exitCode: r.exitCode, text: latin1(r.raw), refusal: refusedMemberIn(r.text), raw: r.raw, stderr: r.note });
   return out;
 }
 
@@ -679,7 +615,7 @@ describe.skipIf(!HAVE_ADDON)('whoami on a Rust brain reports shared exactly as P
         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
         expect(pgRun.exitCode).toBe(0);
         expect((parseJson(pgRun.stdout.toString('utf8')) as { shared?: unknown }).shared).toBe(c.shared);
-        const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout.toString('latin1'));
+        const bytes = (run: Run, brain: Brain) => whoamiBytes(run.stdout, pathMarks(brain));
         expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
       } finally {
         root = prev;

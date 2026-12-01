@@ -189,3 +189,103 @@ export function refusedMemberIn(text: string): string | null {
   }
   return null;
 }
+
+// ---- the named masks -----------------------------------------------------------------------------------------------
+
+/**
+ * Every value the Rust output parity proof (test/rust-cli-parity.serial.test.ts) masks, with why two runs of the same engine cannot share it. Nothing else is rewritten.
+ * The control brain proves each entry: drop one and its cases go `unproven`.
+ */
+export const PARITY_MASKS: readonly ByteMask[] = [
+  { id: 'brain-paths', reason: 'each brain lives in its own temp dir, and the output can name that path', brainPaths: true },
+  {
+    id: 'timings', reason: 'how long a run took in milliseconds (search-exact, orphans, entity) is read off the wall clock',
+    pattern: /(\\?"(?:latency_ms|elapsed_ms)\\?": ?)\d+/g, replacement: '$1<ms>',
+  },
+  {
+    id: 'query-stage-timings',
+    reason: 'the MCP query result carries a per-stage timing object of wall-clock milliseconds; only its numbers are masked, its keys stay',
+    surfaces: ['mcp'], pattern: /\\?"timings\\?":\{\\?"total_ms.*?\}\}\}/g, replacement: (m) => m.replace(/(\\?":)\d+/g, '$1<ms>'),
+  },
+  {
+    id: 'health-computed-at', reason: 'health stamps the instant it computed the report',
+    pattern: /(\\?"computed_at\\?": ?\\?")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, replacement: '$1<instant>',
+  },
+  {
+    id: 'serve-pid', reason: 'a lock notice names the process id of the stdio serve that holds the brain (kill <pid>); only that serve\'s own id is masked',
+    surfaces: ['mcp'], servePid: true,
+  },
+];
+
+/** `whoami --json` stdout with each brain path replaced by its mark, for the `shared` cases. */
+export function whoamiBytes(stdout: Buffer, paths: readonly PathMark[]): string {
+  return paths.reduce((text, { path, mark }) => text.split(path).join(mark), stdout.toString('latin1'));
+}
+
+// ---- one MCP stdio session -----------------------------------------------------------------------------------------
+
+/** The parts of a spawned stdio `serve` the exchange uses (a Bun subprocess, or a fake in a unit test). */
+export interface McpProcess {
+  stdin: { write(chunk: string): unknown; flush?(): unknown; end(): unknown };
+  stdout: ReadableStream<Uint8Array>;
+  exited: Promise<number>;
+  signalCode?: string | null;
+  kill(signal?: number | NodeJS.Signals): void;
+}
+
+/** One request's reply: `exitCode` 1 when the reply is a failure, `raw` the bytes compared, `text` the tool result. */
+export interface McpReply { exitCode: number; raw: Buffer; text: string; note: string }
+
+/**
+ * Sends each request in order on one stdio session and reads its reply line. `who` and `stderr` only word the error
+ * when the serve closes before answering.
+ */
+export async function mcpExchange(proc: McpProcess, requests: ReadonlyArray<{ label: string; message: { id: number; method: string } & Record<string, unknown> }>,
+  opts: { timeoutMs: number; who: string; stderr: Promise<string> }): Promise<Map<string, McpReply>> {
+  const reader = proc.stdout.getReader();
+  let buf = Buffer.alloc(0);
+  const nextLine = async (): Promise<Buffer | null> => {
+    for (;;) {
+      const nl = buf.indexOf(0x0a);
+      if (nl >= 0) {
+        const line = buf.subarray(0, nl);
+        buf = buf.subarray(nl + 1);
+        return line;
+      }
+      const { value, done } = await reader.read();
+      if (done) return null;
+      buf = Buffer.concat([buf, Buffer.from(value)]);
+    }
+  };
+  const parse = (line: Buffer): unknown => { try { return JSON.parse(line.toString('utf8')); } catch { return undefined; } };
+  const out = new Map<string, McpReply>();
+  const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* gone */ } }, opts.timeoutMs);
+  try {
+    for (const { label: name, message } of requests) {
+      proc.stdin.write(`${JSON.stringify(message)}\n`);
+      proc.stdin.flush?.();
+      let line: Buffer | null;
+      for (;;) {
+        line = await nextLine();
+        if (line === null) break;
+        const id = (parse(line) as { id?: unknown } | undefined)?.id;
+        if (id === message.id) break; // server notifications in between are not responses
+      }
+      if (line === null) throw new Error(`MCP serve on ${opts.who} closed before answering ${name}: ${await opts.stderr}`);
+      const body = parse(line) as { result?: { isError?: boolean; content?: Array<{ text?: string }> }; error?: unknown } | undefined;
+      const text = body?.result?.content?.[0]?.text ?? '';
+      // A JSON-RPC error, a reply with no result, and a tool error are failures (exit 1): two of them are never `equal`.
+      const failed = !body?.result || body.error !== undefined || body.result.isError === true;
+      out.set(name, { exitCode: failed ? 1 : 0, text, raw: Buffer.from(line), note: '' });
+      if (message.method === 'initialize') {
+        proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+        proc.stdin.flush?.();
+      }
+    }
+  } finally {
+    proc.stdin.end();
+    await proc.exited;
+    clearTimeout(killer);
+  }
+  return out;
+}

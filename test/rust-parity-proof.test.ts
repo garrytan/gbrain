@@ -6,13 +6,16 @@
  * 1. Protects: the compare that decides whether Rust output is byte-identical to PGLite output.
  * 2. Fails when: the compare normalises again (sorts keys, tolerates a float, masks a value no named mask covers,
  *    ignores whitespace), a mask hides more than its value (another process id, a dropped key), a refusal or two
- *    matching failures pass, or a run with fewer equal cases than the floor passes.
+ *    matching failures pass, or a run with fewer equal cases than the floor passes. The proof's own masks
+ *    (PARITY_MASKS) must not reach a page body, a literal placeholder must not pass for a masked value, and an MCP
+ *    session must keep every stdout line and fail when its serve ends badly.
  * 3. Existing coverage: none; the serial parity file needs the Rust addon and a real CLI, so its compare had no test.
- * 4. Seams: none (pure functions).
+ * 4. Seams: the MCP exchange reads a fake stdio serve (an in-memory stream), not a spawned process.
  */
 import { describe, expect, test } from 'bun:test';
 import {
-  applyMasks, checkEqualFloor, describeDiff, firstByteDiff, latin1, passes, refusedMemberIn, verdictFor, type ByteMask,
+  applyMasks, checkEqualFloor, describeDiff, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, passes, refusedMemberIn, verdictFor,
+  whoamiBytes, type ByteMask, type McpProcess, type Surface,
 } from './helpers/rust-parity-proof.ts';
 
 const ok = (text: string) => ({ exitCode: 0, text });
@@ -178,5 +181,143 @@ describe('refusals and the floor', () => {
   test('a report line names the first differing byte of both sides', () => {
     const d = firstByteDiff('{"a":1}', '{"a":2}')!;
     expect(describeDiff(d)).toBe('first differing byte 5: PGLite 0x31 "1", Rust 0x32 "2"; PGLite "{\\"a\\":1}" / Rust "{\\"a\\":2}"');
+  });
+});
+
+describe('the proof masks only what they name (PARITY_MASKS)', () => {
+  const SEARCH_EXACT = 'search-exact "graph memory" --json';
+  const masked = (text: string, surface: Surface, label: string) => applyMasks(text, PARITY_MASKS, { surface, label });
+  const compare = (want: string, got: string, surface: Surface, label: string) =>
+    verdictFor(ok(masked(want, surface, label)), ok(masked(got, surface, label)), null).verdict;
+
+  test('a run timing in a markdown page body or an export file is page content, not masked', () => {
+    const page = (ms: number) => `---\ntitle: Notes\n---\n\nThe probe returned \`{"latency_ms": ${ms}, "elapsed_ms": ${ms}}\`.\n`;
+    expect(compare(page(25), page(75), 'markdown', 'export --dir <export>')).toBe('diverged');
+    expect(compare(page(25), page(75), 'markdown', 'get people/alice-example')).toBe('diverged');
+  });
+
+  test('the timing mask takes only the JSON field of a case that reports one, not the same text inside a string', () => {
+    const out = (top: number, inBody: number) =>
+      `{\n  "matches": [\n    {\n      "snippet": "probe said \\"latency_ms\\": ${inBody}"\n    }\n  ],\n  "latency_ms": ${top}\n}\n`;
+    expect(compare(out(51, 25), out(7, 25), 'cli-json', SEARCH_EXACT)).toBe('equal');
+    expect(compare(out(51, 25), out(51, 75), 'cli-json', SEARCH_EXACT)).toBe('diverged');
+    // A case that reports no run timing keeps the number raw.
+    expect(compare(out(51, 25), out(7, 25), 'cli-json', 'list --json')).toBe('diverged');
+  });
+
+  test('in an MCP reply the timing mask takes the tool result field, not the same text inside a page string', () => {
+    const label = 'tools/call search_exact {"phrase":"graph memory"}';
+    const reply = (top: number, inBody: number) =>
+      `{"result":{"content":[{"type":"text","text":"{\\"matches\\":[{\\"snippet\\":\\"probe said \\\\\\"latency_ms\\\\\\":${inBody}\\"}],\\"latency_ms\\":${top}}"}]},"jsonrpc":"2.0","id":12}`;
+    expect(compare(reply(7, 25), reply(22, 25), 'mcp', label)).toBe('equal');
+    expect(compare(reply(7, 25), reply(7, 75), 'mcp', label)).toBe('diverged');
+  });
+
+  test('an instant in a page body is not masked as the health report instant', () => {
+    const page = (at: string) => `{"computed_at": "${at}"}\n`;
+    expect(compare(page('2026-12-01T04:45:05.531Z'), page('2026-12-01T05:00:00.000Z'), 'markdown', 'export --dir <export>')).toBe('diverged');
+    expect(compare(page('2026-12-01T04:45:05.531Z'), page('2026-12-01T05:00:00.000Z'), 'cli-json', 'list --json')).toBe('diverged');
+  });
+
+  test('a literal placeholder printed by Rust does not compare equal to a masked value', () => {
+    const mask: ByteMask = { id: 'brain-paths', reason: 'temp dirs', brainPaths: true };
+    const m = (t: string, db: string) => applyMasks(t, [mask], { surface: 'cli-json', label: 'case', paths: [{ path: db, mark: '<db>' }] });
+    const fix = (p: string) => `{"fix":"gbrain doctor --path ${p}"}`;
+    expect(verdictFor(ok(m(fix('/t/pglite/db'), '/t/pglite/db')), ok(m(fix('/t/rust/db'), '/t/rust/db')), null).verdict).toBe('equal');
+    expect(verdictFor(ok(m(fix('/t/pglite/db'), '/t/pglite/db')), ok(m(fix('<db>'), '/t/rust/db')), null).verdict).toBe('diverged');
+    const ms = (t: string) => applyMasks(t, PARITY_MASKS, { surface: 'cli-json', label: SEARCH_EXACT });
+    expect(verdictFor(ok(ms('{\n  "latency_ms": 51\n}\n')), ok(ms('{\n  "latency_ms": <ms>\n}\n')), null).verdict).toBe('diverged');
+  });
+
+  test('whoami bytes mask each brain path, also under a non-ASCII temp dir', () => {
+    const stdout = (db: string) => Buffer.from(JSON.stringify({ brain: { database_path: db } }), 'utf8');
+    const pg = '/var/tmp/t\u00e9st/pglite/db';
+    const rust = '/var/tmp/t\u00e9st/rust/db';
+    expect(whoamiBytes(stdout(rust), [{ path: rust, mark: '<db>' }])).toBe(whoamiBytes(stdout(pg), [{ path: pg, mark: '<db>' }]));
+    expect(whoamiBytes(stdout(rust), [{ path: rust, mark: '<db>' }])).toBe('{"brain":{"database_path":"<db>"}}');
+  });
+
+  test('two failing runs with different stdout are unproven, not diverged', () => {
+    expect(verdictFor({ exitCode: 1, text: 'a' }, { exitCode: 1, text: 'b' }, null)).toEqual({ verdict: 'unproven', exit: { want: 1, got: 1 } });
+  });
+});
+
+/**
+ * An in-memory stdio serve: it answers each request with `answer(request)` (whole lines), prints `trailing` when stdin
+ * closes, then exits with `exit`; `hang` keeps it running after stdin closes until it is killed.
+ */
+function fakeServe(answer: (req: { id?: number; method: string }) => string[], end: { exit?: number; trailing?: string[]; hang?: boolean } = {}): McpProcess & { killedWith: string | null } {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let resolveExit!: (code: number) => void;
+  const stdout = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
+  const exited = new Promise<number>((r) => { resolveExit = r; });
+  const push = (line: string) => controller.enqueue(new TextEncoder().encode(`${line}\n`));
+  const proc = {
+    killedWith: null as string | null,
+    signalCode: null as string | null,
+    stdout,
+    exited,
+    stdin: {
+      write(chunk: string) { for (const line of chunk.split('\n').filter(Boolean)) for (const out of answer(JSON.parse(line))) push(out); },
+      flush() {},
+      end() {
+        for (const line of end.trailing ?? []) push(line);
+        if (end.hang) return;
+        controller.close();
+        resolveExit(end.exit ?? 0);
+      },
+    },
+    kill(signal?: number | NodeJS.Signals) {
+      proc.killedWith = String(signal ?? 'SIGTERM');
+      proc.signalCode = proc.killedWith;
+      try { controller.close(); } catch { /* closed */ }
+      resolveExit(137);
+    },
+  };
+  return proc;
+}
+
+describe('an MCP session keeps every stdout line and fails when its serve ends badly', () => {
+  const requests = [
+    { label: 'initialize', message: { jsonrpc: '2.0', id: 1, method: 'initialize' } },
+    { label: 'tools/call get_page', message: { jsonrpc: '2.0', id: 2, method: 'tools/call' } },
+  ];
+  const reply = (id: number) => JSON.stringify({ result: { content: [{ type: 'text', text: 'ok' }] }, jsonrpc: '2.0', id });
+  const clean = (req: { id?: number }) => (req.id === undefined ? [] : [reply(req.id)]);
+  const run = (proc: McpProcess, timeoutMs = 5_000) => mcpExchange(proc, requests, { timeoutMs, who: 'a fake brain', stderr: Promise.resolve('') });
+  const caseVerdict = async (got: McpProcess, label = 'tools/call get_page') => {
+    const [want, rust] = await Promise.all([run(fakeServe(clean)), run(got)]);
+    const w = want.get(label)!;
+    const g = rust.get(label)!;
+    return verdictFor({ exitCode: w.exitCode, text: latin1(w.raw) }, { exitCode: g.exitCode, text: latin1(g.raw) }, null).verdict;
+  };
+
+  test('the same clean session on both sides is equal', async () => {
+    expect(await caseVerdict(fakeServe(clean))).toBe('equal');
+  });
+
+  test('a stdout line that is not JSON, printed before a reply, fails that case', async () => {
+    expect(await caseVerdict(fakeServe((req) => (req.id === 2 ? ['engine: warming up', reply(2)] : clean(req))))).toBe('diverged');
+  });
+
+  test('a reply to another request id, printed before the right one, fails that case', async () => {
+    expect(await caseVerdict(fakeServe((req) => (req.id === 2 ? [reply(99), reply(2)] : clean(req))))).toBe('diverged');
+  });
+
+  test('a line printed after the last reply, when the client disconnects, fails the last case', async () => {
+    expect(await caseVerdict(fakeServe(clean, { trailing: ['bye'] }))).toBe('diverged');
+  });
+
+  test('a serve that exits nonzero after answering fails every case', async () => {
+    const replies = await run(fakeServe(clean, { exit: 1 }));
+    expect([...replies.values()].map((r) => r.exitCode !== 0)).toEqual([true, true]);
+    expect(await caseVerdict(fakeServe(clean, { exit: 1 }), 'initialize')).toBe('diverged');
+  });
+
+  test('a serve the watchdog kills at disconnect fails every case', async () => {
+    const proc = fakeServe(clean, { hang: true });
+    const replies = await run(proc, 50);
+    expect(proc.killedWith).toBe('SIGKILL');
+    expect([...replies.values()].map((r) => r.exitCode !== 0)).toEqual([true, true]);
   });
 });
