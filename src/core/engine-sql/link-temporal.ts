@@ -314,12 +314,15 @@ export interface RelationshipNoteRow {
 /**
  * The state relations of `subjects` with live targets. `excludePrivate` reads the world-scope state and hides private
  * targets and private-origin links. `targetSources`, when given, keeps only relations whose target lives in one of those
- * sources; left out, a target in any source is read.
+ * sources; left out, a target in any source is read. `originSources`, when given, keeps only links whose origin page lives in
+ * one of those sources (a link with no origin page stays): a second assertion of the same relationship from a page outside
+ * them adds no row, so the row count cannot tell the caller that page exists.
  */
 export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArray<{ slug: string; source_id: string }>,
-  opts: { excludePrivate: boolean; targetSources?: readonly string[] }): Promise<RelationshipNoteRow[]> {
+  opts: { excludePrivate: boolean; targetSources?: readonly string[]; originSources?: readonly string[] }): Promise<RelationshipNoteRow[]> {
   if (!subjects.length) return [];
   const targets = opts.targetSources ? [...opts.targetSources] : null;
+  const origins = opts.originSources ? [...opts.originSources] : null;
   const privacy = opts.excludePrivate
     ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;
   const endPrivacy = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('xo'))}` : sqlFragment``;
@@ -337,7 +340,9 @@ export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArr
        ${trustedSql(temporalLinkJoinSql('l', opts.excludePrivate))}
       WHERE (f.source_id, f.slug) IN (SELECT s.source_id, s.slug FROM unnest(${subjects.map(s => s.source_id)}::text[], ${subjects.map(s => s.slug)}::text[]) AS s(source_id, slug))
         AND lr_t.semantics = 'state' AND t.deleted_at IS NULL
-        AND (${targets}::text[] IS NULL OR t.source_id = ANY(${targets}::text[]))${privacy}`);
+        AND (${targets}::text[] IS NULL OR t.source_id = ANY(${targets}::text[]))
+        AND (${origins}::text[] IS NULL OR l.origin_page_id IS NULL
+             OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.source_id = ANY(${origins}::text[])))${privacy}`);
 }
 
 /** What doctor's edge_validity counts, before the lag and settings it reads itself. */

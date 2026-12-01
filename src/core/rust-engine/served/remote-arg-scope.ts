@@ -620,11 +620,14 @@ const sourceRows = (member: string, what: string, answer: unknown): ArgScope => 
  * (source, slug) pair, so the distinct sources of the grant times the distinct slugs may not pass MAX_LISTED_PAIRS: a
  * longer pair list is refused before any read. The rows are bounded by the pages that exist.
  */
-const sourcesRows = (member: string, what: string): ArgScope => (engine, grant, [sourceIds, slugs, ...rest]) => {
+const sourcesRows = (member: string, what: string, inStore = false): ArgScope => (engine, grant, [sourceIds, slugs, ...rest]) => {
   const sources = sourceListArg(member, what, sourceIds, grant);
   if (sources.length === 0) return empty([]);
   const distinct = boundedListSlugs(member, what, slugs, sources.length, true);
-  return { args: [sources, distinct, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) };
+  // A member that bounds its rows (a byte total) judges the caller's page policy in the store, before the bound counts a row: the
+  // client's own options are replaced, and the filter is on whatever the brain's read floor is, so a page the caller may not read
+  // adds nothing to the bound and the bound cannot tell it from an absent page. The filter below stays as the second layer.
+  return { args: [sources, distinct, ...(inStore ? [{ excludePrivate: true }] : rest)], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) };
 };
 
 /**
@@ -746,13 +749,14 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     // An empty `referrerSources` reads no link target in either store, so the readable pages still answer their status.
     return kept.length > 0 ? run(kept, { ...s, referrerSources, excludePrivate: hidePrivate(s.excludePrivate, floor) }, ...rest) : empty({ status: [], links: [] });
   },
-  // The subjects are granted and readable, and the store read keeps only relationships whose target lives in a granted source: the
-  // client's own target list is narrowed to the grant, and left out it is the grant.
+  // The subjects are granted and readable, and the store read keeps only relationships whose target lives in a granted source and whose
+  // link origin page lives in a granted source and is readable to the caller: each client list is narrowed to the grant, and left out
+  // it is the grant. An assertion from a page outside the grant adds no row, so the row count never tells the caller it exists.
   listRelationshipNoteRows: async (engine, grant, [subjects, opts, ...rest], { floor }) => {
     const granted = grantedRefs(subjects, grant).filter((r): r is Raw & Ref => typeof r.slug === 'string');
     const readable = await readableRefKeys(engine, grant, granted);
     const kept = granted.filter(r => readable.has(refKey(r)));
-    return kept.length > 0 ? run(kept, { ...privateOff(opts, floor), targetSources: narrowList(obj(opts).targetSources, grant) }, ...rest) : empty([]);
+    return kept.length > 0 ? run(kept, { ...privateOff(opts, floor), targetSources: narrowList(obj(opts).targetSources, grant), originSources: narrowList(obj(opts).originSources, grant) }, ...rest) : empty([]);
   },
   probePageTypes: (_e, grant, [sets, scope, ...rest], { floor }) => {
     const s = pageScope(scope, grant, floor);
@@ -986,7 +990,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     return run(sourceId, kept, textArg('readSeedTitleSlugs', 'The seed title read', title, 'title'), 'caller');
   },
   readPageAliasRows: sourcesRows('readPageAliasRows', 'The page alias read'),
-  readTextMentionPages: sourcesRows('readTextMentionPages', 'The text-mention read'),
+  readTextMentionPages: sourcesRows('readTextMentionPages', 'The text-mention read', true),
   readPageTitle: policyPage,
   readPageReferenceDate: policyPage,
   readEntityIdentityIdsForPages: (engine, grant, [pages, ...rest]) => {

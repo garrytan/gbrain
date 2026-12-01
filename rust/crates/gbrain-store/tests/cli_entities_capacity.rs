@@ -7,6 +7,7 @@
 mod common;
 
 use common::{TempDir, open};
+use gbrain_store::facts::PrivacyPolicy;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use serde_json::json;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -77,7 +78,11 @@ fn a_text_mention_read_keeps_no_page_body() {
     let sources = vec!["default".to_string()];
 
     // A short list is one key lookup for each pair.
-    let (rows, added) = peak_added(|| store.read_text_mention_pages(&sources, &slugs).unwrap());
+    let (rows, added) = peak_added(|| {
+        store
+            .read_text_mention_pages(&sources, &slugs, None)
+            .unwrap()
+    });
     assert_eq!(rows.len(), PAGES);
     // Only the frontmatter keys a caller reads are kept.
     assert!(
@@ -92,7 +97,11 @@ fn a_text_mention_read_keeps_no_page_body() {
     // A long list scans the listed source.
     let mut many = slugs.clone();
     many.extend((0..5000).map(|n| format!("notes/absent-{n}")));
-    let (rows, added) = peak_added(|| store.read_text_mention_pages(&sources, &many).unwrap());
+    let (rows, added) = peak_added(|| {
+        store
+            .read_text_mention_pages(&sources, &many, None)
+            .unwrap()
+    });
     assert_eq!(rows.len(), PAGES);
     assert!(
         added < BUDGET,
@@ -118,7 +127,7 @@ fn a_text_mention_read_whose_rows_pass_sixteen_mebibytes_is_refused() {
             .unwrap();
     }
     let sources = vec!["default".to_string()];
-    let (outcome, added) = peak_added(|| store.read_text_mention_pages(&sources, &slugs));
+    let (outcome, added) = peak_added(|| store.read_text_mention_pages(&sources, &slugs, None));
     let error = outcome.expect_err("24 MiB of titles must be refused");
     assert_eq!(error.code, "probe_too_large", "{error}");
     assert!(
@@ -128,8 +137,56 @@ fn a_text_mention_read_whose_rows_pass_sixteen_mebibytes_is_refused() {
     // A list that stays under the total is read whole.
     let (rows, _) = peak_added(|| {
         store
-            .read_text_mention_pages(&sources, &slugs[..8])
+            .read_text_mention_pages(&sources, &slugs[..8], None)
             .unwrap()
     });
     assert_eq!(rows.len(), 8);
+}
+
+/// A page the policy hides adds no byte to the bound: 15 readable pages of 1 MiB plus a guessed slug read the same (15 rows) whether the
+/// slug holds no page or a private page of 2 MiB, and a read with no policy still counts the private page and refuses.
+#[test]
+fn a_hidden_page_adds_no_byte_to_the_text_mention_bound() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("text-mention-hidden");
+    let store = open(&dir);
+    let put = |slug: &str, title: String, frontmatter: serde_json::Value| {
+        let input: PageInput = serde_json::from_value(
+            json!({"type": "note", "title": title, "compiled_truth": "short", "frontmatter": frontmatter}),
+        )
+        .unwrap();
+        store
+            .put_page(slug, &input, &PutPageOptions::default())
+            .unwrap();
+    };
+    let mut slugs: Vec<String> = (0..15).map(|n| format!("notes/open-{n:02}")).collect();
+    for slug in &slugs {
+        put(slug, "o".repeat(1024 * 1024), json!({}));
+    }
+    slugs.push("notes/guess".into());
+    let sources = vec!["default".to_string()];
+    let world = PrivacyPolicy {
+        honor_aliases: true,
+        entity_privacy: true,
+        ..Default::default()
+    };
+    let absent = store
+        .read_text_mention_pages(&sources, &slugs, Some(&world))
+        .unwrap()
+        .len();
+    put(
+        "notes/guess",
+        "p".repeat(2 * 1024 * 1024),
+        json!({"visibility": "private"}),
+    );
+    let hidden = store
+        .read_text_mention_pages(&sources, &slugs, Some(&world))
+        .unwrap()
+        .len();
+    assert_eq!((absent, hidden), (15, 15));
+    let local = store.read_text_mention_pages(&sources, &slugs, None);
+    assert_eq!(
+        local.expect_err("17 MiB with no policy").code,
+        "probe_too_large"
+    );
 }

@@ -264,6 +264,16 @@ fn state_rows_round_trip_and_are_removed() {
     assert_eq!(notes_in(json!(["elsewhere"])), 0);
     assert_eq!(notes_in(json!([])), 0);
     assert_eq!(notes_in(json!(null)), 1);
+    // An origin-source list keeps a link with no origin page whatever it lists (the parity test relationship-note-origin-source
+    // reads the links that have one).
+    let input: NoteRowsInput = de(json!({
+        "subjects": [{"slug": "alice", "source_id": "default"}],
+        "originSources": [],
+    }));
+    assert_eq!(
+        b.store.list_relationship_note_rows(&input).unwrap().len(),
+        1
+    );
     // Edge validity: the link still states the ended relationship.
     let counts = b
         .store

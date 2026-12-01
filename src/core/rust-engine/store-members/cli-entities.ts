@@ -184,9 +184,11 @@ export const readPrefixAnchoredPages: StoreMember<[sourceId: string, prefix: str
     storeCall({ member: 'readPrefixAnchoredPages', sourceId }, () => brain.readPrefixAnchoredPages(sourceId, prefix)) as Promise<Array<{ id: number; slug: string }>>;
 
 /** The live pages at the slugs in the sources; the store's ISO date string becomes the Date both SQL engines return. */
-export const readTextMentionPages: StoreMember<[sourceIds: readonly string[], slugs: readonly string[]], TextMentionPageRow[]> =
-  async (brain, sourceIds, slugs) => {
-    const rows = await storeCall({ member: 'readTextMentionPages' }, () => brain.readTextMentionPages([...sourceIds], [...slugs])) as TextMentionPageRow[];
+export const readTextMentionPages: StoreMember<[sourceIds: readonly string[], slugs: readonly string[], opts?: { excludePrivate?: boolean }], TextMentionPageRow[]> =
+  async (brain, sourceIds, slugs, opts) => {
+    const taken = takeOptions('readTextMentionPages', opts, ['excludePrivate']);
+    const excludePrivate = storePagePolicy('readTextMentionPages', taken.excludePrivate, { callerReaders: true });
+    const rows = await storeCall({ member: 'readTextMentionPages' }, () => brain.readTextMentionPages([...sourceIds], [...slugs], excludePrivate ?? null)) as TextMentionPageRow[];
     return rows.map(r => ({ ...r, date: r.date === null ? null : new Date(r.date) }));
   };
 

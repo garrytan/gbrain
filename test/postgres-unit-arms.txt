@@ -539,6 +539,7 @@ test/engine-parity/refusal-swallow-sites.test.ts
 test/engine-parity/refusal-swallow-sources.test.ts
 test/engine-parity/refusal-swallows-lane4.test.ts
 test/engine-parity/relational-reads.test.ts
+test/engine-parity/relationship-note-origin-source.test.ts
 test/engine-parity/remember-members.test.ts
 test/engine-parity/remember-meta.test.ts
 test/engine-parity/remember-supersede.test.ts
@@ -682,6 +683,7 @@ test/engine-parity/takes-prepare.test.ts
 test/engine-parity/takes-txn-rerun.test.ts
 test/engine-parity/takes.test.ts
 test/engine-parity/telemetry.test.ts
+test/engine-parity/text-mention-cap-oracle.test.ts
 test/engine-parity/text-mention-pages-bounded.test.ts
 test/engine-parity/think-gather-takes.test.ts
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts

@@ -1065,13 +1065,16 @@ impl Store {
             .collect())
     }
 
-    /// `readTextMentionPages(sourceIds, slugs)`: each live page whose source is among `source_ids`
-    /// and whose slug is among `slugs`, with `COALESCE(effective_date, updated_at)` as `date`, in
-    /// store scan order (the SQL sets no order).
+    /// `readTextMentionPages(sourceIds, slugs, { excludePrivate })`: each live page whose source is
+    /// among `source_ids` and whose slug is among `slugs`, with `COALESCE(effective_date,
+    /// updated_at)` as `date`, in store scan order (the SQL sets no order). `exclude_private` leaves
+    /// out the pages the page policy hides before the byte bound counts them, so a page the caller
+    /// may not read adds no byte and can neither flip the bound nor be told from an absent page.
     pub fn read_text_mention_pages(
         &self,
         source_ids: &[String],
         slugs: &[String],
+        exclude_private: Option<&PrivacyPolicy>,
     ) -> Result<Vec<TextMentionPageRow>> {
         let read = self.read()?;
         // Sets, so a repeated source or slug is read once, in the order the page keys (`P source \0 slug`) are stored: the
@@ -1084,7 +1087,12 @@ impl Store {
         // frontmatter keys the callers read are kept (`TEXT_MENTION_FRONTMATTER_KEYS`), and the bytes the rows add up to are
         // bounded: a read that passes `TEXT_MENTION_MAX_BYTES` returns nothing and refuses.
         let mut bytes = 0usize;
-        let mut project = |p: PageRecord| -> Result<TextMentionPageRow> {
+        let mut project = |p: PageRecord| -> Result<Option<TextMentionPageRow>> {
+            if let Some(policy) = exclude_private
+                && page_hidden(&*read, &p, policy)?
+            {
+                return Ok(None);
+            }
             let mut frontmatter = Map::new();
             for key in TEXT_MENTION_FRONTMATTER_KEYS {
                 if let Some(value) = p.frontmatter.get(*key) {
@@ -1106,14 +1114,14 @@ impl Store {
                     ),
                 ));
             }
-            Ok(TextMentionPageRow {
+            Ok(Some(TextMentionPageRow {
                 date: iso(p.effective_date_us.unwrap_or(p.updated_at_us)),
                 slug: p.slug,
                 source_id: p.source_id,
                 title: p.title,
                 page_type: p.page_type,
                 frontmatter,
-            })
+            }))
         };
         let wanted = |p: &PageRecord| {
             p.deleted_at_us.is_none()
@@ -1128,7 +1136,7 @@ impl Store {
                         crate::get_json::<PageRecord>(&*read, &crate::keys::page(source, slug))?
                         && wanted(&page)
                     {
-                        pages.push(project(page)?);
+                        pages.extend(project(page)?);
                     }
                 }
             }
@@ -1143,7 +1151,7 @@ impl Store {
                         match serde_json::from_slice::<PageRecord>(v) {
                             // Only a live page of a listed slug is kept, and only its projection.
                             Ok(page) if wanted(&page) => match project(page) {
-                                Ok(row) => pages.push(row),
+                                Ok(row) => pages.extend(row),
                                 Err(e) => failure = Some(e),
                             },
                             Ok(_) => {}

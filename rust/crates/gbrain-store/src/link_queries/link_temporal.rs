@@ -403,6 +403,10 @@ pub struct NoteRowsInput {
     /// When given, only relationships whose target lives in one of these sources are read; left out, a target in any
     /// source is read.
     pub target_sources: Option<Vec<String>>,
+    /// When given, only links whose origin page lives in one of these sources are read (a link with no origin page
+    /// stays); left out, an origin in any source is read. A second assertion of a relationship from a page outside the
+    /// list adds no row, so the row count cannot tell a caller that page exists.
+    pub origin_sources: Option<Vec<String>>,
 }
 
 /// One relationship note row, with the temporal columns of `TEMPORAL_LINK_SELECT_SQL`.
@@ -2038,6 +2042,14 @@ impl Store {
                     .target_sources
                     .as_ref()
                     .is_some_and(|sources| !sources.contains(&to.source_id))
+                {
+                    continue;
+                }
+                if let Some(sources) = &input.origin_sources
+                    && let Some(id) = link.origin_page_id
+                    && !pages
+                        .get(id)?
+                        .is_some_and(|origin| sources.contains(&origin.source_id))
                 {
                     continue;
                 }

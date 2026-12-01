@@ -736,6 +736,7 @@ fn text_mention_pages_read_live_pages_at_the_slugs_in_the_sources() {
         .read_text_mention_pages(
             &["default".into(), "other".into()],
             &["notes/a".into(), "notes/gone".into(), "notes/never".into()],
+            None,
         )
         .unwrap();
     let got: Vec<(&str, &str, &str)> = rows
@@ -751,7 +752,7 @@ fn text_mention_pages_read_live_pages_at_the_slugs_in_the_sources() {
     assert_eq!(rows[0].frontmatter.get("quarantine"), Some(&json!(false)));
     assert!(
         store
-            .read_text_mention_pages(&[], &["notes/a".into()])
+            .read_text_mention_pages(&[], &["notes/a".into()], None)
             .unwrap()
             .is_empty()
     );
@@ -762,7 +763,11 @@ fn text_mention_pages_read_live_pages_at_the_slugs_in_the_sources() {
         .chain(["notes/gone".into(), "notes/a".into(), "notes/a".into()])
         .collect();
     let scanned = store
-        .read_text_mention_pages(&["other".into(), "default".into(), "default".into()], &long)
+        .read_text_mention_pages(
+            &["other".into(), "default".into(), "default".into()],
+            &long,
+            None,
+        )
         .unwrap();
     let scanned: Vec<(&str, &str)> = scanned
         .iter()

@@ -3106,12 +3106,12 @@ const PINS: Pin[] = [
     texts: () => [privateOnlySlugsSql('AND p.source_id = $2', true)],
   },
   {
-    from: 'src/core/verbs/entity-text-mentions.ts:103 probe (the text-mention pages; at efeb078093; since review pass 11 the text is no longer the caller text: it projects the frontmatter to the keys the callers read and bounds the rows to 16 MiB)',
+    from: 'src/core/verbs/entity-text-mentions.ts:103 probe (the text-mention pages; at efeb078093; since review pass 11 the text is no longer the caller text: it projects the frontmatter to the keys the callers read and bounds the rows to 16 MiB; since review pass 12 the statement is built as a fragment so the page policy of the caller can sit in `kept`, ahead of the byte total, and its parameters are numbered in order of appearance: the keys are $1, the sources $2, the slugs $3; the default text is otherwise unchanged)',
     case: { method: 'readTextMentionPages', variant: 'default', run: e => e.readTextMentionPages(['default'], ['notes/a']) },
     texts: [`WITH kept AS (
        SELECT slug, source_id, title, type, COALESCE(effective_date, updated_at) AS date,
-              (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(frontmatter) = 'object' THEN frontmatter ELSE '{}'::jsonb END) AS f WHERE f.key = ANY($3::text[])) AS frontmatter
-         FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])
+              (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(frontmatter) = 'object' THEN frontmatter ELSE '{}'::jsonb END) AS f WHERE f.key = ANY($1::text[])) AS frontmatter
+         FROM pages WHERE deleted_at IS NULL AND source_id = ANY($2::text[]) AND slug = ANY($3::text[])
      ), total AS (
        SELECT COALESCE(SUM(octet_length(slug) + octet_length(source_id) + COALESCE(octet_length(title), 0) + COALESCE(octet_length(type), 0)
                            + octet_length(frontmatter::text)), 0)::bigint AS bytes FROM kept

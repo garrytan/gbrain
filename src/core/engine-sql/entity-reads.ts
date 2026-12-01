@@ -625,20 +625,23 @@ const TEXT_MENTION_MAX_BYTES = 16 << 20;
  * Each row keeps the frontmatter keys the callers read and no other, and the rows are bounded: when their slugs, titles, types and
  * projected frontmatter add up to more than TEXT_MENTION_MAX_BYTES the read answers no row and fails with `probe_too_large` (the Rust
  * store's answer; the byte count is the text form of each value, so the two engines count within a few bytes of each other).
+ * `excludePrivate` leaves out the pages the caller's page policy hides before any byte is counted (remote callers).
  */
-export async function readTextMentionPages(exec: TimedRawRead, sourceIds: readonly string[], slugs: readonly string[]): Promise<TextMentionPageRow[]> {
-  const rows = await exec.executeRaw<TextMentionPageRow & { bytes: number | string }>(
-    `WITH kept AS (
+export async function readTextMentionPages(exec: TimedRawRead, sourceIds: readonly string[], slugs: readonly string[], opts: { excludePrivate?: boolean } = {}): Promise<TextMentionPageRow[]> {
+  // The caller's page privacy is part of `kept`, ahead of the byte total: a page the caller may not read adds no byte to the bound, so
+  // the bound and the refusal cannot tell it from an absent page.
+  const priv = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`WITH kept AS (
        SELECT slug, source_id, title, type, COALESCE(effective_date, updated_at) AS date,
-              (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(frontmatter) = 'object' THEN frontmatter ELSE '{}'::jsonb END) AS f WHERE f.key = ANY($3::text[])) AS frontmatter
-         FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])
+              (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(frontmatter) = 'object' THEN frontmatter ELSE '{}'::jsonb END) AS f WHERE f.key = ANY(${[...TEXT_MENTION_FRONTMATTER_KEYS]}::text[])) AS frontmatter
+         FROM pages WHERE deleted_at IS NULL AND source_id = ANY(${[...sourceIds]}::text[]) AND slug = ANY(${[...slugs]}::text[])${priv}
      ), total AS (
        SELECT COALESCE(SUM(octet_length(slug) + octet_length(source_id) + COALESCE(octet_length(title), 0) + COALESCE(octet_length(type), 0)
                            + octet_length(frontmatter::text)), 0)::bigint AS bytes FROM kept
      )
      SELECT total.bytes, kept.slug, kept.source_id, kept.title, kept.type, kept.frontmatter, kept.date
-       FROM total LEFT JOIN kept ON total.bytes <= $4::bigint`,
-    [[...sourceIds], [...slugs], [...TEXT_MENTION_FRONTMATTER_KEYS], TEXT_MENTION_MAX_BYTES]);
+       FROM total LEFT JOIN kept ON total.bytes <= ${TEXT_MENTION_MAX_BYTES}::bigint`);
+  const rows = await exec.executeRaw<TextMentionPageRow & { bytes: number | string }>(text, params);
   if (rows.length > 0 && Number(rows[0]!.bytes) > TEXT_MENTION_MAX_BYTES) {
     throw Object.assign(new Error(`the pages the probe lists hold more than ${TEXT_MENTION_MAX_BYTES} bytes of slugs, titles and frontmatter: list fewer pages`), { code: 'probe_too_large' });
   }

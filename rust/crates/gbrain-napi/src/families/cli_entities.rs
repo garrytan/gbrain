@@ -525,15 +525,24 @@ impl Brain {
         })
     }
 
-    /// `readTextMentionPages(sourceIds, slugs)`: the live pages at the slugs in the sources.
+    /// `readTextMentionPages(sourceIds, slugs, policy)`: the live pages at the slugs in the sources
+    /// that the policy admits, before the byte bound counts them; a `null` policy reads every page.
     #[napi]
     pub fn read_text_mention_pages<'env>(
         &self,
         env: &'env Env,
         source_ids: Vec<String>,
         slugs: Vec<String>,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_text_mention_pages(&source_ids, &slugs))
+        self.run(env, move |s| {
+            let policy = policy
+                .map(|v| {
+                    required::<gbrain_store::facts::PrivacyPolicy>(v, "readTextMentionPages policy")
+                })
+                .transpose()?;
+            s.read_text_mention_pages(&source_ids, &slugs, policy.as_ref())
+        })
     }
 
     /// `readPageTitlesById(ids)`: the title of each page id, deleted or not.
