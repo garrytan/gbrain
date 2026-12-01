@@ -182,6 +182,7 @@ Rules:
   | 39 | `rust-engine/eval-scan-parity` (provisional: the typed `listReferrerTargetSources` member takes the caller's `excludePrivate`, so `get_backlinks` answers a hidden target like a missing one on Rust; `countPagesBy` serves the caller's `untrusted` read policy). The counted set (master, `rust-engine/main`, `rust-engine/multiuser` and open PRs) had 37 as its highest number on 2026-11-29, and 38 is reserved for another open PR, so this branch takes 39; the trunk renumbers at intake |
   | 55 | Sync 22 (`rust-engine/main` after this sync): master c2c04a57e0 merged over batch 17, the managed-row port (rows 61a, 64, 74) and the nightly-red test fixes; the number is the counted-set maximum plus one (master, `rust-engine/main`, `rust-engine/multiuser`, open PRs and the numbers 46 to 54 fixed for master, open PRs and `rust-engine/multiuser`: 54 at 3:02 PM PST Nov 29) |
   | 56 | B18 part 1 (`vorflux/trunk-b18-p1`): `vorflux/trunk-b18` (the b18 Rust init re-port and the undated-fact fence overflow fix), `vorflux/l5-main-ports` (the swap fence through a running owner, the constant-time token digest compare, the resumed swap's run-record re-read), PR 10656 (second-process saves to a Rust brain's owner) and PR 10670 (the Rust eval harness scan parity, which held a provisional 39), merged over sync 22's 55; the number is fixed by Ember's allocation (55 sync 22, 56 b18 part 1, 57 lane E) |
+  | 30 | `rust-engine/memory-recall-dates-rust` (row 32e-b-7, which carries row 32e-b-4) and `rust-engine/labelled-only-floors-rust` (row 32e-b-5, which merges it and then batch 17) share number 30 with batch 17 above, provisional (the trunk assigns max(main, master, in-flight)+1 at intake and re-pins the digest): row 32e-b-7 serves the two reads of memory_recall that were raw SQL, `readFactWrittenDates` and `readOwnMemberFactIds`, in `store-members/facts-recall.ts`; and, on top of the lineage row, the member-page admission of `readOwnMemberFactIds` and of a fact list's widened visibility judged for a member under `access.members_read_lineage` (the caller reference of `private-provenance.ts`) and for the remote owner (`ownerMemberRecords` in `private-provenance.ts`, used by `fact-visibility.ts` and `facts-recall.ts`); `readOwnMemberFactIds` always sends the member page policy in the caller record's form, so a pending prefix that became live after the request captured the record does not hide the member's own page |
 
 Reserved tags:
 
@@ -1018,9 +1019,9 @@ Facts and their supersession chains.
     `hasHiddenFactCopy` and `ownerReachesFact` for what its withdrawal reaches, and `readFactWithdrawalClaim` for the
     claim `planFactWithdrawal` in `facts/withdrawal.ts` changes).
     The store serves them from the source, `F 0x01` and page records (`memory_mutation_reads.rs`, no new key prefix;
-    rust/docs/store/memory_mutation_reads.md). The member refuses a non-integer fact id and a caller whose world rule
-    a member page or a private-facts grant widens, a remote provenance floor that is not the no-caller one, and
-    `ownerReachesFact` for an owner bound to a member whose policy texts match no reference rendering. Pinned by `test/engine-parity/memory-mutation-reads.test.ts`
+    rust/docs/store/memory_mutation_reads.md). These members refuse non-integer fact ids and world-rule widenings or
+    remote provenance floors whose text matches none of the store's reference renderings. `ownerReachesFact` also
+    refuses an owner bound to a member whose policy texts match no reference rendering. Pinned by `test/engine-parity/memory-mutation-reads.test.ts`
     and `test/engine-parity/forget-reach-reads.test.ts`.
   - The forget commit is typed too (`engine-sql/trust-withdrawals.ts`): `lockFactForWithdrawal`, `queueWithdrawalReview`,
     `listSegmentedPagesBySlug`, `bumpWithdrawnPageRevisions`, `readPageRevisions` and `appendFactForgetReason`, and
