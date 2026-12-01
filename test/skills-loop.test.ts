@@ -69,11 +69,11 @@ describe('routing', () => {
     expect(routeCommand('skills', ['frobnicate']).command).toBe('skill-resolver');
   });
 
-  test('a planned verb exits 2 with skills_subcommand_unavailable', () => {
+  test('personal-source, follow-dir and share are live verbs (share without --to exits 2 usage)', () => {
     const { env } = sandbox();
     const r = cli(env, ['skills', 'share', 'x', '--json']);
     expect(r.code).toBe(2);
-    expect(JSON.parse(r.out).code).toBe('skills_subcommand_unavailable');
+    expect(JSON.parse(r.out).code).toBe('invalid_params');
   });
 });
 

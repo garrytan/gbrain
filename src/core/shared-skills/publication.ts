@@ -24,6 +24,8 @@ import { normalizeSkillFiles, skillMetadata, skillName, skillPath } from './mani
 import { refuseNewCaseCollisions } from './case-collisions.ts';
 import { forgetSharedPacks } from './knowledge-guard.ts';
 import { assertSkillCapability, assertStoredSkillCapability, publicationEnabled, readSharedSkillPolicy, setSharedSkillPolicy } from './policy.ts';
+import { sourceIsOwnerOnly } from '../access/owner-only.ts';
+import { storedOwnerSpeaksForItself } from '../persistence/page-visibility.ts';
 import { SHARED_SKILL_LIMITS, type SharedSkillFile, type SharedSkillPolicy, type SharedSkillPutInput, type SkillMetadata, type StoredSkillFile, type StoredSkillRevision } from './model.ts';
 import { assertSharedSkillRetentionCapacity, pruneSharedSkillRevisionsInTransaction, sharedSkillRetentionCapacity, sharedSkillRetentionStatus } from './retention.ts';
 
@@ -259,12 +261,14 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
     await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
     await authorizeStoredRequest(ctx.engine, prior);
     await assertStoredSkillCapability(ctx.engine, prior.authority, 'skill_editor');
+    await assertOwnerOnlySkillAuthority(ctx.engine, prior.source_id, prior.authority);
     for (const target of (prior.authority as SkillAuthority).skillSlugsUsed ?? [prior.slug]) await authorizeWrite(ctx.engine, prior.authority, prior.operation, target);
     assertReplayIntent(prior, intentDigest({ operation, sourceId, slug, callerIntent }));
     return writeResponse(await waitForWrite(ctx.engine, prior, ctx.config, ctx.writeWaitMs));
   }
   await assertSharedSkillPersistence(ctx.engine);
-  const [source] = await ctx.engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1', [sourceId]);
+  const [source] = await ctx.engine.executeRaw<{ incarnation: string; archived: boolean }>(
+    'SELECT incarnation,archived FROM sources WHERE id=$1', [sourceId]);
   if (!source || source.archived || params.source_incarnation !== undefined && params.source_incarnation !== source.incarnation) {
     throw opError('source_changed', 'The publication source is no longer active at this incarnation.',
       `Source ${sourceId} was archived or recreated since this skill was read, so nothing was published. List the catalog again for its current source_incarnation and revisions, then resubmit with a new request_id.`,
@@ -273,6 +277,7 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const { binding, root } = await sourceRoot(ctx.engine, sourceId, source.incarnation, ctx);
   const authority: SkillAuthority = await submissionAuthority(ctx, operation, sourceId, source.incarnation, slug);
   await assertStoredSkillCapability(ctx.engine, authority, 'skill_editor');
+  await assertOwnerOnlySkillAuthority(ctx.engine, sourceId, authority);
   const [pack] = await ctx.engine.executeRaw<PackRow>('SELECT * FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [sourceId, source.incarnation]);
   if (pack && pack.pack_id !== packId) {
     throw opError('invalid_params', 'The source has a different canonical pack identity.',
@@ -285,9 +290,11 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const current = await heads(ctx.engine, sourceId, source.incarnation, packId, proposedNames);
   const old = current.find(r => r.name === name);
   if ((old?.revision ?? null) !== expected) {
-    throw opError('revision_conflict', 'The skill changed since the supplied revision.',
+    const conflict = opError('revision_conflict', 'The skill changed since the supplied revision.',
       `Read ${packId}/${name} again, reapply the change to its current revision (null if it no longer exists), and resubmit with a new request_id.`,
       { fix: skillHeadFix(sourceId, packId, name) });
+    if (old?.deleted && old.revision) conflict.detail = `deleted_revision:${old.revision}`;
+    throw conflict;
   }
   if (operation === 'delete_skill' && (!old || old.deleted)) {
     throw opError('skill_not_found', 'There is no active skill to delete.',
@@ -458,6 +465,15 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   return writeResponse(await waitForWrite(ctx.engine, row, ctx.config, ctx.writeWaitMs));
 }
 
+async function assertOwnerOnlySkillAuthority(engine: BrainEngine, sourceId: string, authority: WriteAuthority): Promise<void> {
+  if (!authority.remote) return;
+  if (!await sourceIsOwnerOnly(engine, sourceId)) return;
+  if (await storedOwnerSpeaksForItself(engine, authority)) return;
+  throw opError('permission_denied',
+    `Source "${sourceId}" is owner-only; only credentials bound to the enabled brain owner speaking for itself may publish or delete skills there.`,
+    'Use a credential bound to the brain owner (without an attested non-owner actor, shared-room audience, or slug fence), or target a shared skills source.');
+}
+
 export async function prepareSharedSkillMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
   if (!['put_skill', 'delete_skill'].includes(row.operation) || row.target_kind !== 'skill_bundle' || row.protocol_version !== 2 || !row.intent) {
     throw opError('unsupported_mutation_protocol', 'Unsupported shared skill publication target.',
@@ -468,6 +484,7 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
   await assertSharedSkillPersistence(engine);
   await authorizeStoredRequest(engine, row);
   await assertStoredSkillCapability(engine, row.authority, 'skill_editor');
+  await assertOwnerOnlySkillAuthority(engine, row.source_id, row.authority);
   const { root } = await sourceRoot(engine, row.source_id, row.source_incarnation);
   const [currentPack] = await engine.executeRaw<PackRow>('SELECT * FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [row.source_id, row.source_incarnation]);
   const keys = await headKeys(engine, row.source_id, row.source_incarnation, intent.pack_id);
@@ -534,6 +551,7 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
         ...Object.entries(intent.extra_files).map(([path, content]) => ({ path: join(root, path), root, content: Buffer.from(content), expectedBeforeHash: intent.before_hashes[path] ?? null }))]),
     async validate(tx) {
       await assertStoredSkillCapability(tx, row.authority, 'skill_editor', true);
+      await assertOwnerOnlySkillAuthority(tx, row.source_id, row.authority);
       for (const target of intent.affected) await authorizeWrite(tx, row.authority, row.operation, `skills/${target.name}/SKILL.md`, true);
       const ctx = { engine: tx, config } as OperationContext;
       const policy = await readSharedSkillPolicy(tx, row.source_id, row.source_incarnation, await publicationEnabled(ctx), true);

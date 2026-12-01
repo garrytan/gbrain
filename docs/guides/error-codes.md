@@ -7187,6 +7187,16 @@ More: [docs/guides/skill-development.md#skill_check_failed](../../docs/guides/sk
 
 More: [docs/guides/skill-development.md#skill_draft_exists](../../docs/guides/skill-development.md#skill_draft_exists)
 
+### skill_follow_quarantined
+
+<a id="skill_follow_quarantined"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A followed skill revision failed local lint, size or secret verification and was quarantined instead of installed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Inspect quarantined revisions with gbrain skills follow-dir --json and fix or roll back the source skill. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_follow_quarantined](../../docs/guides/skill-development.md#skill_follow_quarantined)
+
 ### skill_index_incompatible
 
 <a id="skill_index_incompatible"></a>
@@ -7244,6 +7254,26 @@ More: [docs/guides/skill-development.md#skill_managed_readonly](../../docs/guide
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | No authorized published skill matches this key. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+
+### skill_personal_source_unavailable
+
+<a id="skill_personal_source_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Personal skill follow is unavailable on this brain (shared/team brain or personal source not enabled yet); nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Run gbrain skills personal-source --json to inspect status, or enable it on a single-owner personal brain with gbrain skills personal-source --enable. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_personal_source_unavailable](../../docs/guides/skill-development.md#skill_personal_source_unavailable)
+
+### skill_proposal_not_found
+
+<a id="skill_proposal_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No pending share proposal matches that proposal id, or it was already decided; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | List proposals with gbrain skills share --list --json. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_proposal_not_found](../../docs/guides/skill-development.md#skill_proposal_not_found)
 
 ### skill_resolve_invalid_input
 
