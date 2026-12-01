@@ -46,7 +46,7 @@
  * read; a version's writer is never answered (no member maps a version id to its page), so the caller quotes every remote
  * `replaced_because`; a private-only slug read also names each slug with no page row in a granted source; and a write
  * visibility probe refuses a source outside the grant and answers its two brain-wide bits as true.
- * Slice g3 adds the sixteen reads of group D, which answer by a slug, a prefix, a title or a page list the client named:
+ * Slice g3 adds the sixteen reads of group D (fifteen rows lifted; `readBeliefHistoryRows` keeps its row, see its entry), which answer by a slug, a prefix, a title or a page list the client named:
  * a read of a source outside the grant answers nothing, and every other answers only pages the caller may read (the
  * page check of the grant's sources, as get_page does). Six of them take the caller's page policy inside the read, so
  * the policy applies before their ranking and their limit and in the one snapshot that reads the page: the prefix
@@ -724,7 +724,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     }
     return { args: [sourceId, ...rest], mapAnswer: (answer: unknown) => (answer && typeof answer === 'object' ? { ...(answer as Raw), any_labelled: true, owner_only_any: true } : answer) };
   },
-  // Slice g3 (the sixteen reads that were pending rows, group D): a read by a slug, a prefix or a title answers only pages
+  // Slice g3 (the sixteen reads that were pending rows, group D; `readBeliefHistoryRows` keeps its pin row, below): a read by a slug, a prefix or a title answers only pages
   // the caller may read in a granted source. A limited slug read checks its slugs first (slugProbe); the unlimited list reads
   // drop the rows of unreadable pages after the read, so none displaces a readable one; six take the policy in the read.
   findExactBasenameCandidates: slugProbe('findExactBasenameCandidates', 'The basename check'),
@@ -770,7 +770,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // The caller's history reader pages on the rows it was sent, so the server owns the continuation (remote-belief-history.ts):
   // a row the caller may not read is skipped inside the read, and a slug that names a page it may not read, or a source outside
   // its grant, answers as a page with no history does. The remote rule is belief/history.ts remoteVisibleBeliefRows; the take
-  // holders a caller may read are `world` only.
+  // holders a caller may read are `world` only. The row stays in a1-arg-guards.tsv: the continuation marker tells a subject or time
+  // window that holds only hidden events from one that matches nothing, so this guard is defence in depth.
   readBeliefHistoryRows: async (engine, grant, [spec]) => {
     const asked = obj(spec);
     if (typeof asked.sourceId !== 'string' || !grant.has(asked.sourceId)) return empty([]);

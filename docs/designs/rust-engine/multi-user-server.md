@@ -616,7 +616,8 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     (`test/rust-served-federated-claims.serial.test.ts`, both routes). No code change was needed.
   - Residual: the guest ref pages' re-derive marks and the second page read run after the member's read, as a check,
     not in one store snapshot with it.
-- Slice g3 (group D, sixteen rows of a1-arg-guards.tsv; `test/rust-served-a1-g3-rules.serial.test.ts`, both routes and
+- Slice g3 (group D, sixteen rows of a1-arg-guards.tsv, fifteen of them lifted: `readBeliefHistoryRows` keeps its row, see
+  below; `test/rust-served-a1-g3-rules.serial.test.ts`, both routes and
   both call paths) guards the reads that answer by a slug, a prefix, a title or a page list the client named. A remote
   caller reads only pages it may read, in the sources of its claim's grant; a source outside the grant, or no claim,
   gets the closed answer (no rows, null, or no entity). By kind:
@@ -650,7 +651,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     `readBeliefHistoryPage` strips it. What stays disclosed: the gaps between the ids of the readable rows, that marker
     id, and the time the read takes. The take holder fixed to `world` means a caller with a wider takes allow-list
     sees fewer take events. The in-process reader never sends `scanned` or `lastScannedId`, so this answer is stricter
-    than the old stub answer.
+    than the old stub answer. This member keeps its row in a1-arg-guards.tsv, so fifteen of the sixteen rows are lifted:
+    the marker is an oracle. With a limit of 1 and 500 or more events the caller may not read, a subject key, time window
+    or cursor that holds only hidden events answers a marker, while one that matches nothing answers `[]`. Visibility
+    must apply before pagination in the store, with cursors only from readable events and no marker; until then the
+    guard stays as defence in depth and the lock stays on.
   - Two losses fail closed (never wider than in process). First, on a brain whose operator relaxed privacy for remote
     reads, the six natively filtered members and `readPrefixDirs` keep the caller's own page policy, which the relaxed
     brain does not lift, so they answer less than `get_page` does (a private page's title answers null there); the

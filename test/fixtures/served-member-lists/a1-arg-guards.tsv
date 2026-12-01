@@ -114,6 +114,7 @@ projectionRebuildProgress	progress counters only; counted across every source an
 readAccessMembers	by-id form answers for any id the client names (display_name, email, kind, groups): household placement looks up stored reader ids, so it cannot be limited to the caller; the list and email forms are refused
 readAccessTokenWriteGrant	answers the scopes, source grant and revocation of any client-named legacy token; the server guard (served/remote-arg-scope.ts) refuses any token but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readAdmissionSource	answers the local path, kind, role and guest settings of any source the client names; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
+readBeliefHistoryRows	the server's continuation marker reveals hidden events: with a limit of 1 and 500 or more events the caller may not read, a hidden-only subject key, time window or cursor answers a marker where an absent one answers nothing; visibility must apply before pagination in the store (guard kept as defence in depth)
 readCycleLocks	operator job state; no remote need
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
 readFolderAccess	readers is a client argument and coverage rows are not filtered to readable sources; pin readers to the caller's bound identity
