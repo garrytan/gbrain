@@ -211,6 +211,92 @@ fn the_prefix_candidate_read_applies_the_policy_before_the_limit_and_counts_only
     assert!(count(&read(None, None), "people/alice-03") > count(&sources_only, "people/alice-03"));
 }
 
+/// A link counts for a prefix candidate only when the page that authored it (the link's origin) is absent, or is live,
+/// readable under the policy and in a granted source: a private or out-of-grant origin moves no count.
+#[test]
+fn the_prefix_candidate_count_skips_a_link_whose_origin_page_the_caller_may_not_read() {
+    let dir = TempDir::new("pp-candidate-origins");
+    let store = open_with_other(&dir);
+    put(
+        &store,
+        "default",
+        "companies/acme-example",
+        page("company", "Acme Example", "Acme.", json!({})),
+    );
+    for (source, slug, fm) in [
+        ("default", "notes/alice-example-open", json!({})),
+        ("default", "notes/dana-member-open", json!({})),
+        ("default", "notes/eve", hidden()),
+        ("other", "notes/carol-example-away", json!({})),
+    ] {
+        put(&store, source, slug, page("note", slug, "Note.", fm));
+    }
+    let from_open = |origin: Option<(&str, &str)>| {
+        let options: AddLinkOptions = serde_json::from_value(json!({
+            "linkType": "mentions", "linkSource": "markdown", "context": "c",
+            "originSlug": origin.map(|o| o.1), "originSourceId": origin.map(|o| o.0),
+        }))
+        .unwrap();
+        store
+            .add_link(
+                "notes/alice-example-open",
+                "companies/acme-example",
+                &options,
+            )
+            .unwrap();
+    };
+    // The page's own content chunks count too: the count the links add is judged against this one.
+    let chunks = store
+        .read_prefix_candidates(
+            "default",
+            &strings(&["companies/acme-example"]),
+            10,
+            None,
+            None,
+        )
+        .unwrap()[0]
+        .connection_count;
+    from_open(None);
+    from_open(Some(("default", "notes/dana-member-open")));
+    from_open(Some(("default", "notes/eve")));
+    from_open(Some(("other", "notes/carol-example-away")));
+    let count = |policy: Option<&PrivacyPolicy>, sources: Option<&[String]>| -> i64 {
+        store
+            .read_prefix_candidates(
+                "default",
+                &strings(&["companies/acme-example"]),
+                10,
+                policy,
+                sources,
+            )
+            .unwrap()[0]
+            .connection_count
+    };
+    let default_only = strings(&["default"]);
+    let both = strings(&["default", "other"]);
+    assert_eq!(
+        count(None, None) - chunks,
+        4,
+        "an unscoped read counts every link"
+    );
+    assert_eq!(
+        count(Some(&policy()), None) - chunks,
+        3,
+        "a private origin moves no count"
+    );
+    assert_eq!(
+        count(Some(&policy()), Some(&default_only)) - chunks,
+        2,
+        "an origin outside the granted sources moves no count"
+    );
+    assert_eq!(count(Some(&policy()), Some(&both)) - chunks, 3);
+    assert_eq!(
+        count(None, Some(&default_only)) - chunks,
+        3,
+        "the grant alone also judges the origin, with no page policy"
+    );
+}
+
 #[test]
 fn the_anchored_page_read_drops_hidden_pages_before_its_limit_and_hides_a_hidden_entity() {
     let dir = TempDir::new("pp-anchored");

@@ -116,6 +116,31 @@ describe('engine parity: page policy inside the limited reads', () => {
       });
     });
 
+  parityTest('readPrefixCandidates: a link counts only when its origin page is absent, or readable and in a counted source',
+    { methods: ['readPrefixCandidates', 'addLink'] }, async (engine, backend) => {
+      await createSource(engine, backend, 'other');
+      await put(engine, 'companies/acme-example', page('company', 'Acme Example'));
+      await put(engine, 'notes/alice-example-open', page('note', 'Alice Example Open'));
+      await put(engine, 'notes/dana-member-open', page('note', 'Dana Member Open'));
+      await put(engine, 'notes/eve', page('note', 'Eve', hush));
+      await put(engine, 'notes/carol-example-away', page('note', 'Carol Example Away'), 'other');
+      const from = 'notes/alice-example-open';
+      await engine.addLink(from, 'companies/acme-example', '', 'mentions', 'markdown');
+      await engine.addLink(from, 'companies/acme-example', '', 'mentions', 'markdown', 'notes/dana-member-open');
+      await engine.addLink(from, 'companies/acme-example', '', 'mentions', 'markdown', 'notes/eve');
+      await engine.addLink(from, 'companies/acme-example', '', 'mentions', 'markdown', 'notes/carol-example-away', undefined, { originSourceId: 'other' });
+      const acme = { pattern: 'companies/acme-example' };
+      const count = async (opts: { privacy?: 'caller'; countSources?: string[] }) =>
+        (await engine.readPrefixCandidates('default', { ...acme, ...opts }))[0]!.connection_count;
+      expect({
+        unscoped: await count({}),
+        caller: await count({ privacy: 'caller' }),
+        callerDefaultOnly: await count({ privacy: 'caller', countSources: ['default'] }),
+        callerBothSources: await count({ privacy: 'caller', countSources: ['default', 'other'] }),
+        sourcesOnly: await count({ countSources: ['default'] }),
+      }).toEqual({ unscoped: 4, caller: 3, callerDefaultOnly: 2, callerBothSources: 3, sourcesOnly: 3 });
+    });
+
   parityTest('readEntityAnchoredPages: the policy runs before the order and the limit, and a hidden entity answers like a missing one',
     { methods: ['readEntityAnchoredPages'] }, async (engine) => {
       await put(engine, 'people/bob-example', page('person', 'Bob Example'));

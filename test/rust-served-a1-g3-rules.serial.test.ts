@@ -396,6 +396,29 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     expect(await both('readSeedTitleSlugs', ['spare', ['ledgerseed'], 'Ledger Seed'], SPARE_ONLY, sorted)).toEqual(twice(['ledger/seed-z']));
   });
 
+  test('a prefix candidate counts a link only when its origin page is absent, or one the caller may read in its grant, on both routes', async () => {
+    const WIDE_SPARE = claim('spare', ['spare', 'team']);
+    const SPARE_ONLY = claim('spare', ['spare']);
+    const put = (slug: string, page: ReturnType<typeof PAGE>, sourceId: string) => owner.putPage(slug, page, { sourceId });
+    await put('origin/acme-example', PAGE('company', 'Origin Acme Example', 'A company.'), 'spare');
+    await put('origin/alice-example-open', PAGE('note', 'Origin Alice Example Open', 'A readable page that links to the company.'), 'spare');
+    await put('origin/dana-member-open', PAGE('note', 'Origin Dana Member Open', 'A readable page.'), 'spare');
+    await put('origin/eve', PAGE('note', 'Origin Eve', 'A private page.', HIDDEN), 'spare');
+    await put('origin/carol-example-away', PAGE('note', 'Origin Carol Example Away', 'A page of another source.'), 'team');
+    const link = (origin?: string, originSourceId?: string) => owner.addLink('origin/alice-example-open', 'origin/acme-example', 'ctx', 'mentions', 'markdown', origin, undefined,
+      { fromSourceId: 'spare', toSourceId: 'spare', ...(originSourceId ? { originSourceId } : {}) });
+    await link();
+    await link('origin/dana-member-open', 'spare');
+    await link('origin/eve', 'spare');
+    await link('origin/carol-example-away', 'team');
+    const countOf = (v: unknown) => Number((v as Array<{ slug: string; connection_count: number }>).find(r => r.slug === 'origin/acme-example')?.connection_count ?? -1);
+    const read = (c: MemberClaim) => both('readPrefixCandidates', ['spare', { pattern: 'origin/acme-%' }], c, countOf);
+    // The owner counts every link; a caller counts the link with no origin and the one with a readable origin in its grant.
+    expect(countOf(await owner.readPrefixCandidates('spare', { pattern: 'origin/acme-%' }))).toBe(4);
+    expect(await read(SPARE_ONLY)).toEqual(twice(2));
+    expect(await read(WIDE_SPARE)).toEqual(twice(3));
+  });
+
   test('the anchored pages read fills its ten places from readable pages only, and a private entity answers as a missing one, on both routes', async () => {
     const SPARE = claim('spare', ['spare']);
     const names = (v: unknown) => (v as { entity: { title: string | null } | null; pages: Array<{ id: number }> }).pages.length;
