@@ -1067,6 +1067,60 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     });
   });
 
+  test('a query argument that is a binary view, a list, a map or an object of another class is refused before it is copied', async () => {
+    const answerWith = (member: string, natives: { n: number }) => {
+      const scoped = remoteArgScope(owner, member, async () => { natives.n += 1; return []; }, () => true)!;
+      return (...args: unknown[]) => asCaller(() => scoped(...args), WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
+    };
+    const refused = 'permission_denied:invalid_argument';
+    // The object a client sends for a query is a plain record. A view over bytes is enumerated one property per byte by a spread, a list or a
+    // map has no named fields, and an instance of another class is not what a decoded frame holds.
+    class Query { patterns = ['people/%']; types = ['person']; slugPatterns = ['people/%']; probes = ['%alice%']; limit = 5; sourceId = 'default'; }
+    const shapes: Array<[string, unknown]> = [['buffer', Buffer.alloc(64 << 10)], ['bytes', new Uint8Array(1024)], ['floats', new Float64Array(64)], ['arraybuffer', new ArrayBuffer(8)], ['list', ['x']], ['map', new Map([['limit', 5]])], ['instance', new Query()]];
+    const positions: Array<[string, (bad: unknown) => unknown[]]> = [
+      ['readPrefixCandidates', bad => ['default', bad]],
+      ['listNameVariantCardCandidates', bad => ['default', bad, {}]],
+      ['listNameVariantCandidates', bad => ['default', bad]],
+      ['readBeliefHistoryRows', bad => [bad]],
+    ];
+    const natives = { n: 0 };
+    const got: Record<string, Record<string, string>> = {};
+    for (const [member, args] of positions) {
+      const answer = answerWith(member, natives);
+      got[member] = {};
+      for (const [name, bad] of shapes) got[member]![name] = await answer(...args(bad));
+    }
+    const all = Object.fromEntries(shapes.map(([name]) => [name, refused]));
+    expect(got).toEqual(Object.fromEntries(positions.map(([member]) => [member, all])));
+    expect(natives.n).toBe(0);
+  });
+
+  test('a source list of the alias and text-mention reads that is no list of strings is refused, and an omitted or null one is the whole grant', async () => {
+    const answerWith = (member: string, natives: { n: number }) => {
+      const scoped = remoteArgScope(owner, member, async () => { natives.n += 1; return []; }, () => true)!;
+      return (...args: unknown[]) => asCaller(() => scoped(...args), WIDE).then(() => 'answered', (e: { code?: string; reason?: string }) => `${e.code}:${e.reason}`);
+    };
+    const refused = 'permission_denied:invalid_argument';
+    // A source list that is omitted or null is the whole grant; one that is a text, a binary value, a map, an object or a number, or holds an entry that is not a text, is refused.
+    const sourcesNatives = { n: 0 };
+    const out: Record<string, Record<string, string>> = {};
+    for (const member of ['readPageAliasRows', 'readTextMentionPages']) {
+      const answer = answerWith(member, sourcesNatives);
+      const row: Record<string, string> = {};
+      for (const [name, bad] of [['text', 'default'], ['binary', Buffer.from('default')], ['map', new Map([['a', 'b']])], ['object', { 0: 'default' }], ['number', 7], ['entryNumber', [7]], ['entryBinary', [Buffer.from('default')]]] as Array<[string, unknown]>) {
+        const before = sourcesNatives.n;
+        row[name] = await answer(bad, ['people/alice-example']);
+        if (row[name] === 'answered') row[name] = `answered (${sourcesNatives.n - before} native)`;
+      }
+      out[member] = row;
+    }
+    expect(out).toEqual(Object.fromEntries(['readPageAliasRows', 'readTextMentionPages'].map(member => [member, { text: refused, binary: refused, map: refused, object: refused, number: refused, entryNumber: refused, entryBinary: refused }])));
+    expect(sourcesNatives.n).toBe(0);
+    const whole = { n: 0 };
+    const kept = { omitted: await answerWith('readPageAliasRows', whole)(undefined, ['people/alice-example']), none: await answerWith('readPageAliasRows', whole)(null, ['people/alice-example']) };
+    expect({ kept, natives: whole.n }).toEqual({ kept: { omitted: 'answered', none: 'answered' }, natives: 2 });
+  });
+
   test('a cancelled slug read stops before it reads a batch of pages for the caller', async () => {
     const ctrl = new AbortController();
     let calls = 0;
