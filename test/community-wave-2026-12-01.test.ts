@@ -101,7 +101,7 @@ describe('#10820 / #10823 — Hermes oversized store surfaces in conversation ar
     }
   });
 
-  test('preserves valid Hermes sessions yielded before a malformed session while surfacing the reader error', async () => {
+  test('isolates a malformed Hermes session so both earlier and later valid sessions archive while surfacing the error', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-wave-hermes-partial-'));
     try {
       const dbPath = join(dir, 'state.db');
@@ -110,27 +110,31 @@ describe('#10820 / #10823 — Hermes oversized store surfaces in conversation ar
         CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, display_name TEXT, started_at REAL, cwd TEXT, model TEXT, source TEXT);
         CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
       `);
-      const baseSec = Math.floor(Date.now() / 1000) - 3600;
+      const fixedNow = new Date('2026-11-15T13:00:00.000Z');
+      const baseSec = Math.floor(Date.parse('2026-11-15T12:00:00.000Z') / 1000);
       db.query('INSERT INTO sessions (id, title, started_at) VALUES (?, ?, ?)').run('sess-good-1', 'Good 1', baseSec);
       db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-1', 'user', 'Hello from good session one', baseSec + 1);
       db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-1', 'assistant', 'Reply in good session one', baseSec + 2);
-      db.query('INSERT INTO sessions (id, title, started_at) VALUES (?, ?, ?)').run('sess-good-2', 'Good 2', baseSec + 100);
-      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-2', 'user', 'Hello from good session two', baseSec + 101);
-      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-2', 'assistant', 'Reply in good session two', baseSec + 102);
-      db.query('INSERT INTO sessions (id, title, started_at) VALUES (?, ?, ?)').run('sess-bad-ts', 'Bad TS', baseSec + 200);
+      db.query('INSERT INTO sessions (id, title, started_at) VALUES (?, ?, ?)').run('sess-bad-ts', 'Bad TS', baseSec + 100);
       db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-bad-ts', 'user', 'Out of range ts', 1e18);
+      db.query('INSERT INTO sessions (id, title, started_at) VALUES (?, ?, ?)').run('sess-good-2', 'Good 2', baseSec + 200);
+      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-2', 'user', 'Hello from good session two', baseSec + 201);
+      db.query('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('sess-good-2', 'assistant', 'Reply in good session two', baseSec + 202);
       db.close();
 
       await engine.setConfig('transcripts.archive.enabled', 'true');
+      await engine.setConfig('transcripts.archive.timezone', 'UTC');
       const reader = fileReader({ format: 'hermes', root: dir, extension: '.db' });
       const res = await runTranscriptArchive(engine, {
         mode: 'run',
         dryRun: false,
+        now: fixedNow,
         readers: [reader],
       });
       expect(res.errors.length).toBe(1);
       expect(res.errors[0]!.harness).toBe('hermes');
       expect(res.errors[0]!.code).toBe('archive_reader_failed');
+      expect(res.errors[0]!.message).toContain('sess-bad-ts');
       expect(res.written).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -175,8 +179,8 @@ describe('#10820 / #10823 — Hermes oversized store surfaces in conversation ar
     }
   });
 
-  test('wraps Hermes ENOSPC errors as item-scoped so sibling harnesses keep archiving', async () => {
-    const hermesDir = mkdtempSync(join(tmpdir(), 'gbrain-wave-hermes-enospc-'));
+  test('preserves run-scoped EMFILE errors while keeping item-scoped Hermes errors isolated from sibling harnesses', async () => {
+    const hermesDir = mkdtempSync(join(tmpdir(), 'gbrain-wave-hermes-scope-'));
     const claudeDir = mkdtempSync(join(tmpdir(), 'gbrain-wave-claude-ok-'));
     const origParse = hermesAdapter.parse;
     try {
@@ -184,40 +188,48 @@ describe('#10820 / #10823 — Hermes oversized store surfaces in conversation ar
       db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY)');
       db.close();
 
-      const t1 = new Date(Date.now() - 3600_000).toISOString();
-      const t2 = new Date(Date.now() - 3595_000).toISOString();
+      const fixedNow = new Date('2026-11-15T13:00:00.000Z');
       const claudeSession = [
-        JSON.stringify({ type: 'user', sessionId: 'claude-sibling-1', timestamp: t1, message: { role: 'user', content: 'Sibling question' } }),
-        JSON.stringify({ type: 'assistant', sessionId: 'claude-sibling-1', timestamp: t2, message: { role: 'assistant', content: 'Sibling answer' } }),
+        JSON.stringify({ type: 'user', sessionId: 'claude-sibling-1', timestamp: '2026-11-15T12:00:00.000Z', message: { role: 'user', content: 'Sibling question' } }),
+        JSON.stringify({ type: 'assistant', sessionId: 'claude-sibling-1', timestamp: '2026-11-15T12:00:05.000Z', message: { role: 'assistant', content: 'Sibling answer' } }),
       ].join('\n') + '\n';
       writeFileSync(join(claudeDir, 'session.jsonl'), claudeSession);
 
-      hermesAdapter.parse = async function* () {
-        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
-      };
-
+      await engine.setConfig('transcripts.archive.enabled', 'true');
+      await engine.setConfig('transcripts.archive.timezone', 'UTC');
+      const claudeReader = fileReader({ format: 'claude-code', root: claudeDir, extension: '.jsonl' });
       const hermesReader = fileReader({ format: 'hermes', root: hermesDir, extension: '.db' });
+
+      // Process-wide resource errors stay run-scoped per item-failure.ts.
+      hermesAdapter.parse = async function* () {
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      };
       let thrown: unknown;
       try {
-        for await (const _ of scanReader(hermesReader, { dayOf: (ts) => ts.slice(0, 10) })) {
-          // expect throw
-        }
+        await runTranscriptArchive(engine, {
+          mode: 'run',
+          dryRun: false,
+          now: fixedNow,
+          readers: [claudeReader, hermesReader],
+        });
       } catch (err) {
         thrown = err;
       }
-      expect(classifyItemFailure(thrown).scope).toBe('item');
+      expect(classifyItemFailure(thrown).scope).toBe('run');
 
-      await engine.setConfig('transcripts.archive.enabled', 'true');
-      const claudeReader = fileReader({ format: 'claude-code', root: claudeDir, extension: '.jsonl' });
+      // Item-scoped Hermes failures (e.g. SQLITE_BUSY or oversized store) stay isolated from sibling harnesses.
+      hermesAdapter.parse = async function* () {
+        throw Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+      };
       const res = await runTranscriptArchive(engine, {
         mode: 'run',
         dryRun: false,
+        now: fixedNow,
         readers: [claudeReader, hermesReader],
       });
       expect(res.errors.length).toBe(1);
       expect(res.errors[0]!.harness).toBe('hermes');
-      expect(res.errors[0]!.code).toBe('archive_reader_failed');
-      expect(res.errors[0]!.message).toContain('ENOSPC');
+      expect(res.errors[0]!.message).toContain('SQLITE_BUSY');
       expect(res.written).toBe(1);
     } finally {
       hermesAdapter.parse = origParse;

@@ -9,6 +9,7 @@
  */
 
 import { existsSync, lstatSync } from 'node:fs';
+import { classifyItemFailure } from '../item-failure.ts';
 import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
 import { discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
@@ -46,6 +47,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             }
           }
         } catch (err) {
+          if (classifyItemFailure(err).scope === 'run') throw err;
           if (readerErr === undefined) readerErr = err;
         }
       }
@@ -61,11 +63,6 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
   };
 }
 
-function toStrictReaderError(err: unknown): Error & { code: string } {
-  const message = err instanceof Error ? err.message : String(err);
-  return Object.assign(new Error(message), { code: 'archive_reader_failed' });
-}
-
 export async function* parseFile(path: string, format: TranscriptFormat, opts: { strict?: boolean } = {}): AsyncGenerator<ParsedSession> {
   const detected = detectAdapter(path, { explicitFormat: format });
   if (!detected.ok) return;
@@ -76,11 +73,12 @@ export async function* parseFile(path: string, format: TranscriptFormat, opts: {
       if (step.value.messages.length) yield step.value;
       step = await gen.next();
     }
-    if (opts.strict && step.value?.zeroSessionsReason?.startsWith('schema mismatch')) {
-      throw toStrictReaderError(step.value.zeroSessionsReason);
+    if (opts.strict) {
+      const failure = step.value?.partialError ?? (step.value?.zeroSessionsReason?.startsWith('schema mismatch') ? step.value.zeroSessionsReason : undefined);
+      if (failure) throw new Error(failure);
     }
   } catch (err) {
-    if (opts.strict) throw toStrictReaderError(err);
+    if (opts.strict) throw err;
     // One unreadable or oversized file never stops the harness; ingest's drift report names it.
   }
 }
