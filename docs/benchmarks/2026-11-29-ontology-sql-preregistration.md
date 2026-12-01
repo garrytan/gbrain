@@ -465,6 +465,31 @@ and every counted cell still runs at the commit named under "Recorded before cel
    as written. No harness code changed and no ontology was rebuilt, so AO on particle-1 reads exactly the ontologies
    that AO on claude-opus-5-5 read.
 
+### 2026-12-01, after the counted cells and before any BEAM number counts: the BEAM judge check
+
+The section "Judge check" asked for each BEAM judge to pass its check before any counted unit. It runs after the
+counted cells instead, from their saved judge receipts, so no judge's grades change and nothing is re-judged. The BEAM
+numbers count only for judges that pass; a judge that fails is reported as failing, and the rows it graded are reported
+as not checked. The check is `eval/runner/ontology-sql/beam-judge-check.ts`, and it runs as follows.
+
+1. **What is labelled.** One unit is one rubric item a judge scored: the question, the answer the judge read and the
+   rubric criterion, taken from the judge's own request in the cell's receipts, with the judge's score (1, 0.5 or 0)
+   as its verdict (complete, partial or none). Each judge gets 130 units drawn with seed 20261201: each score class
+   gets its share of that judge's items with a floor of 15, rotating across cells. The panel sees no verdict, cell,
+   system or model name.
+2. **Who labels.** Gemini 4 Neon, Gemini 4 Carbon, GPT-6.2 Astra and Claude Opus 5.5, less the judge's own family (for
+   the gemini-3.5-flash judge, less only its own model, which is none of them). Where that leaves two families
+   (the gpt-6.2-sol and claude-opus-5-5 judges), Grok 4.7 is seated as a third family. Grok runs as Capy subagents
+   that read blind chunk files of about 33 prompts each; the script records each chunk's SHA-256, and each reply line
+   must be exactly `{"id", "label", "reason"}` under the same reply rules as the other voters.
+3. **The vote.** Each family carries one vote, split evenly among its seated models (Neon and Carbon half each). A unit's
+   label is the one with more than half of the seated weight, failed votes counted; otherwise it is "can't tell".
+4. **The gates, per judge.** At least three families seated, at least 100 decided units, Cohen's kappa of the judge
+   against the panel of at least 0.6 with each class holding at least 5 panel labels, "can't tell" on at most 15% of
+   units, and no voter failing more than 1% of its votes. The results page also shows the panel without Grok (two
+   families) beside the three-family result, and for the gemini-3.5-flash judge how often Astra and Opus agree. It says
+   the judges were checked by a model panel, not people.
+
 ## Disclosures
 
 gbrain is Garry Tan's own project. Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, which
