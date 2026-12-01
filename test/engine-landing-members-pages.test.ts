@@ -475,9 +475,9 @@ describe('belief ledger', () => {
     const label = (r: Record<string, unknown>) => `${r.subject_key}:${r.event_type}`;
     expect(all.map(label)).toEqual(['belief/history:created', 'fact:1:created', 'fact:1:updated', 'take:1:created', 'fact:hidden:derived.hidden']);
     expect(all.every((r) => r.stream_visible === true)).toBe(true);
-    expect(all.map((r) => [r.subject_key, r.event_type, r.later_private])).toContainEqual(['fact:1', 'created', true]);
-    expect(all.map((r) => [r.subject_key, r.event_type, r.later_private])).toContainEqual(['fact:1', 'updated', false]);
-    expect(all.find((r) => r.subject_key === 'take:1')).toMatchObject({ take_holder: 'alice-example', page_lifetime: lifetime });
+    // The raw row carries no later-private or holder column: a remote read returns page and link events only.
+    expect(all.every((r) => !('later_private' in r) && !('take_holder' in r))).toBe(true);
+    expect(all.find((r) => r.subject_key === 'take:1')).toMatchObject({ page_lifetime: lifetime });
 
     const ids = all.map((r) => Number(r.id));
     expect((await engine.readBeliefHistoryRows({ ...query, descending: true })).map(label)).toEqual([...all.map(label)].reverse());

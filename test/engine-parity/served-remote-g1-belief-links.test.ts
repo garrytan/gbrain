@@ -5,8 +5,8 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite; Postgres with DATABASE_URL; the Rust arm, embedded or served) the reader a remote delta pages
- *    through (belief/history.ts readBeliefHistoryPage with remote: true) keeps the world fact and the link between two readable
- *    pages, and drops a private event, an event on a private page and a link to a private page; it reports what it scanned; the
+ *    through (belief/history.ts readBeliefHistoryPage with remote: true) keeps the link between two readable
+ *    pages (a remote history holds page and link events only, so no fact), and drops a private event, an event on a private page and a link to a private page; it reports what it scanned; the
  *    coverage events are the source's started and complete marks.
  *  - Regression: on the served arm each read was refused for a remote caller (not on OWNER_IPC_REMOTE_TYPED_READS), so the history
  *    read failed with a typed engine_capability_missing refusal or listed nothing.
@@ -58,7 +58,7 @@ const link = (from: string, to: string, fromSlug: string, toSlug: string) => ({
   value: JSON.stringify({ link_kind: 'mentions' }), cause: JSON.stringify({ op: 'put_page', label: { from: ['default', fromSlug], to: ['default', toSlug] } }),
 });
 
-parityTest('the belief history a remote delta pages through keeps the world fact and the link between readable pages, and none of a private event, page or link', {
+parityTest('the belief history a remote delta pages through keeps the link between readable pages, and none of a fact, a private event, page or link', {
   methods: ['putPage', 'mintBeliefLifetime', 'insertBeliefEvents', 'readBeliefHistoryRows', 'listVisibleBeliefLifetimes', 'readBeliefCoverageEvents'],
   timeout: 240_000,
 }, async (engine: BrainEngine) => {
@@ -86,7 +86,8 @@ parityTest('the belief history a remote delta pages through keeps the world fact
   // The reader a remote delta with beliefs pages through (belief/changes.ts readAll), with the remote filter it applies after the raw rows return.
   const history = await worldOnly(() => readBeliefHistoryPage(engine, { sourceId: 'default', remote: true, afterId: 0, limit: 50, recordedAfter: since }));
   const kept = history.rows.map(r => ({ type: r.event_type, kind: r.subject_kind, key: r.subject_key, value: r.value }));
-  expect(kept.filter(r => r.kind === 'fact').map(r => r.value?.fact)).toEqual(['beliefmark open claim']);
+  // A world fact is not read remotely: a remote history holds page and link events only.
+  expect(kept.filter(r => r.kind === 'fact')).toEqual([]);
   expect(kept.filter(r => r.kind === 'link').map(r => r.key)).toEqual([linkKey(LT.open, LT.other)]);
   expect(JSON.stringify(kept)).not.toMatch(/beliefmark (private|hidden)|a3/);
   const coverage = (await worldOnly(() => engine.readBeliefCoverageEvents('default'))).map(e => e.event_type);

@@ -1079,14 +1079,30 @@ impl Store {
         // (source, slug) pair; a long one scans only the listed sources, never the whole store.
         let source_ids: BTreeSet<&String> = source_ids.iter().collect();
         let slugs: BTreeSet<&String> = slugs.iter().collect();
+        // Each page is projected the moment it is read and its body dropped with the record, so a read holds the rows asked for
+        // and never a page body (a page body may be hundreds of kilobytes, and the list may name thousands of pages).
+        let project = |p: PageRecord| TextMentionPageRow {
+            date: iso(p.effective_date_us.unwrap_or(p.updated_at_us)),
+            slug: p.slug,
+            source_id: p.source_id,
+            title: p.title,
+            page_type: p.page_type,
+            frontmatter: p.frontmatter,
+        };
+        let wanted = |p: &PageRecord| {
+            p.deleted_at_us.is_none()
+                && source_ids.contains(&p.source_id)
+                && slugs.contains(&p.slug)
+        };
         let mut pages = Vec::new();
         if source_ids.len().saturating_mul(slugs.len()) <= TEXT_MENTION_LOOKUPS {
             for source in &source_ids {
                 for slug in &slugs {
                     if let Some(page) =
                         crate::get_json::<PageRecord>(&*read, &crate::keys::page(source, slug))?
+                        && wanted(&page)
                     {
-                        pages.push(page);
+                        pages.push(project(page));
                     }
                 }
             }
@@ -1099,12 +1115,8 @@ impl Store {
                     false,
                     &mut |_, v| {
                         match serde_json::from_slice::<PageRecord>(v) {
-                            // Only a live page of a listed slug is kept, so a scan of a large source holds the pages asked for.
-                            Ok(page)
-                                if page.deleted_at_us.is_none() && slugs.contains(&page.slug) =>
-                            {
-                                pages.push(page)
-                            }
+                            // Only a live page of a listed slug is kept, and only its projection.
+                            Ok(page) if wanted(&page) => pages.push(project(page)),
                             Ok(_) => {}
                             Err(e) => failure = Some(StoreError::from(e)),
                         }
@@ -1116,22 +1128,7 @@ impl Store {
                 }
             }
         }
-        Ok(pages
-            .into_iter()
-            .filter(|p| {
-                p.deleted_at_us.is_none()
-                    && source_ids.contains(&p.source_id)
-                    && slugs.contains(&p.slug)
-            })
-            .map(|p| TextMentionPageRow {
-                date: iso(p.effective_date_us.unwrap_or(p.updated_at_us)),
-                slug: p.slug,
-                source_id: p.source_id,
-                title: p.title,
-                page_type: p.page_type,
-                frontmatter: p.frontmatter,
-            })
-            .collect())
+        Ok(pages)
     }
 }
 

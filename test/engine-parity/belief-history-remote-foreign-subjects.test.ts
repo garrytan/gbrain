@@ -12,9 +12,9 @@
  *      (5) every `trust.retiered` bulk summary event,
  *      (6) a `page.renamed` event unless both of its slugs name a page the caller may read now (a vacant old slug is hidden),
  *      (7) a `trust.contested` event of a fact, which carries no label of the fact's independent entity.
- *    The same read still answers an event about its own subject alone, and a rename whose two slugs name readable pages. Without
- *    `remote` every one of these events is answered.
- *  - Regression: pass 8 judged each named subject at its own visibility, one kind at a time; an ontology key, a released hash, a
+ *    The same read answers a rename whose two slugs name readable pages and no fact event at all (a remote read returns page and link
+ *    events only, so even a fact event about its own subject alone is hidden). Without `remote` every one of these events is answered.
+ *  - Regression (kept from pass 8, still in force): pass 8 judged each named subject at its own visibility, one kind at a time; an ontology key, a released hash, a
  *    claim another source holds private, an independent entity page, a bulk summary and a vacant old slug each stayed outside it.
  *  - Why existing coverage misses it: belief-history-remote-named-subjects.test.ts names facts and takes of the event's own source
  *    and no ontology key, release, summary, vacant rename or second source.
@@ -78,7 +78,7 @@ parityTest('a remote belief history read returns only events that name no subjec
   await engine.insertBeliefEvents([
     // An independent fact: its own event names a private page as its entity, so a read of that event is hidden.
     event(inc, 1, { subject_key: fk('ind-claim'), claim_fp: 'ind-claim', value: JSON.stringify({ fact: 'independent', entity: `L:${LT.hidden}` }) }),
-    // Read: an event about its own subject alone.
+    // Hidden: a fact event about its own subject alone (a remote read returns page and link events only).
     event(inc, 2, { subject_key: fk('plain-world'), claim_fp: 'plain-world' }),
     // Hidden: (1) an ontology key, (2) a claim another source holds private, (2) a fact whose own entity is private, (3) `replaces`.
     retier(3, 'hide-ontology', JSON.stringify(['o', `L:${LT.open}`, 'dimension-name', 'unsalted-value-hash', null, null])),
@@ -114,7 +114,7 @@ parityTest('a remote belief history read returns only events that name no subjec
     return r.type === 'page.renamed' ? `${r.type} ${(v as { old_slug: string }).old_slug}` : `${r.type} ${r.key.includes('hide-') ? 'HIDDEN ' : ''}${r.key}`;
   };
   const remote = mine(await read());
-  expect(remote.map(label)).toEqual([`fact.asserted ${fk('plain-world')}`, 'page.renamed notes/fs-old']);
+  expect(remote.map(label)).toEqual(['page.renamed notes/fs-old']);
   expect(JSON.stringify(remote)).not.toMatch(/unsalted-value-hash|released-hash-1|cross-claim|dimension-name|ind-claim|fs-gone/);
   // One at a time, whatever hidden events lead; a cursor past the last readable event reads nothing.
   const walked: number[] = [];
@@ -128,7 +128,7 @@ parityTest('a remote belief history read returns only events that name no subjec
   expect(walked).toEqual(remote.map(r => r.id));
   expect(await read({ afterId: cursor })).toEqual([]);
   expect(mine(await read({ afterId: cursor }))).toEqual([]);
-  // Descending reads the same two events.
+  // Descending reads the same event.
   expect(mine(await read({ descending: true })).map(r => r.id)).toEqual([...remote.map(r => r.id)].reverse());
   // Without `remote` every event of the default source is answered.
   const local = await engine.readBeliefHistoryRows({ ...base, remote: false } as never);

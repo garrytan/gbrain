@@ -63,7 +63,7 @@
  * Every list of a remote call is bounded before a scope reads for it (`boundedClientLists`): at most 16384 distinct entries, no
  * string in a list over 4096 bytes and 16 MiB of strings in all; a prefix read takes at most 64 patterns and the seed read at most 64 types.
  * A belief history read is judged by the store in the read itself (by the rule the caller's own reader applies, belief/history.ts
- * remoteVisibleBeliefRows, with the take holder `world`), before the limit and the cursor: no row, id, stub or marker of a
+ * remoteVisibleBeliefRows: page and link events only), before the limit and the cursor: no row, id, stub or marker of a
  * hidden event crosses, and a slug, subject key, key list or time window that names only hidden events answers exactly like a
  * missing one. What stays disclosed: the gaps in the ids of the readable rows, and the time the read takes. A soft-deleted page answers `[]`.
  * Two losses fail closed: on a brain whose operator relaxed privacy for remote reads, the six natively filtered reads,
@@ -1018,11 +1018,11 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // The caller-scoped form of the same read (excludePrivate: the page policy the call is under).
   listNameVariantCandidates: async (engine, grant, [sourceId, q], { floor }) =>
     (typeof sourceId === 'string' && grant.has(sourceId) ? empty(await engine.listVisibleNameVariantCandidates(sourceId, variantQuery('listNameVariantCandidates', 'The name variant read', q), { excludePrivate: hidePrivate(undefined, floor) })) : empty([])),
-  // The store judges each event in the read itself (`remote`, take holders `world` only, and `grantedSources`: a link to or from a page of a source outside the grant is hidden: belief/history.ts remoteVisibleBeliefRows, in
+  // The store judges each event in the read itself (`remote`, page and link events only, and `grantedSources`: a link to or from a page of a source outside the grant is hidden: belief/history.ts remoteVisibleBeliefRows, in
   // engine-sql/trust-tier-reads.ts and the Rust store), before the limit and the cursor apply. A hidden event takes no place in the page,
   // moves no cursor and leaves no marker, so a subject key, key list, time window or cursor that holds only hidden events answers
   // as one that matches nothing. A slug that names a page the caller may not read, or a source outside its grant, answers as a page
-  // with no history does. The server forces `remote` and `takesHolders` whatever the client sent, and keeps the same rule over the
+  // with no history does. The server forces `remote` whatever the client sent (a `takesHolders` has no effect: no take event is read), and keeps the same rule over the
   // rows it gets back (defence in depth; it drops none).
   readBeliefHistoryRows: async (engine, grant, [spec]) => {
     const asked = recordArg('readBeliefHistoryRows', 'The belief history read', spec, 'query');
@@ -1033,8 +1033,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
       if (!(await readableRefKeys(engine, grant, [page])).has(refKey(page))) return empty([]);
     }
     const limit = typeof asked.limit === 'number' && Number.isFinite(asked.limit) ? Math.min(Math.max(Math.trunc(asked.limit), 1), 10_000) : 1000;
-    const rows = await engine.readBeliefHistoryRows({ ...beliefQuery(asked), sourceId: asked.sourceId, limit, remote: true, takesHolders: ['world'], grantedSources: [...grant] } as never) as unknown as Array<Raw & RemoteBeliefRowFields>;
-    return empty(await remoteVisibleBeliefRows(engine, rows, ['world']));
+    const rows = await engine.readBeliefHistoryRows({ ...beliefQuery(asked), sourceId: asked.sourceId, limit, remote: true, grantedSources: [...grant] } as never) as unknown as Array<Raw & RemoteBeliefRowFields>;
+    return empty(await remoteVisibleBeliefRows(engine, rows));
   },
   scanExactBatch: (_e, grant, [opts, ...rest], { floor }) => {
     const o = obj(opts);

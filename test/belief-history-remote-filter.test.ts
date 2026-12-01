@@ -18,7 +18,7 @@ const SHUT = '00000000-0000-4000-8000-0000000000d2';
 const engine = { listVisibleBeliefLifetimes: async (ids: readonly string[]) => ids.filter(id => id === OPEN) };
 
 const link = (id: number, kind: string, subject_key: string) => ({
-  id, visibility: 'world', later_private: false, take_holder: null, page_lifetime: OPEN, stream_visible: true, subject_kind: kind, subject_key, event_type: kind === 'link' ? 'link.asserted' : 'link.transition_added', value: null, cause: { op: 'put_page' },
+  id, visibility: 'world', page_lifetime: OPEN, stream_visible: true, subject_kind: kind, subject_key, event_type: kind === 'link' ? 'link.asserted' : 'link.transition_added', value: null, cause: { op: 'put_page' },
   value_hash: null, prior_hash: null, state_hash: 'h',
 });
 
@@ -35,7 +35,7 @@ describe('remoteVisibleBeliefRows over link rows', () => {
       link(8, 'link_transition', JSON.stringify(['lt', 'L:' + OPEN, 'closed', null, 'p'])),
       link(9, 'link', JSON.stringify(['l', 5, `L:${OPEN}`, 'mentions', null, null])),
     ];
-    const kept = await remoteVisibleBeliefRows(engine, [good, closed, ...bad], ['world']);
+    const kept = await remoteVisibleBeliefRows(engine, [good, closed, ...bad]);
     expect(kept.map(r => r.id)).toEqual([1]);
   });
 });

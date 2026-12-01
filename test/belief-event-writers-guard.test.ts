@@ -111,6 +111,8 @@ function gaps(events: readonly BeliefEvent[]): string[] {
   for (const e of events) {
     const shape = beliefEventShape(e.subject_kind, e.event_type, e.value);
     if (shape === null) { out.add(`${e.subject_kind} ${e.event_type}${e.value?.summary === true ? '#summary' : ''}: kind not in the table`); continue; }
+    // A kind the table marks never read remotely carries no field: only its kind has to be listed.
+    if (shape.hidden) continue;
     const fields: string[] = [];
     if (e.value !== null) unlisted('value', e.value, shape.value, fields);
     unlisted('cause', e.cause, shape.cause, fields);

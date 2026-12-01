@@ -12,6 +12,9 @@
  *          events that name a readable subject are an accepted loss: test/engine-parity/belief-history-remote-foreign-subjects.test.ts);
  *      (3) an event that is its own fact's but whose key says the fact is private.
  *    Without `remote` the read answers every one of these events, whatever holders (`takesHolders`) the caller reads.
+ *  - Since pass 10 a remote read returns page and link events only, so these tests now find no fact, take or hold event at all, even a
+ *    plain world fact (the loss: test/engine-parity/belief-history-remote-page-link-only.test.ts). The hiding rules above stay in force
+ *    for the page and link events that carry such a key in a cause field.
  *  - Regression: the first grammar read only the page part of a key, so a cause that named a private fact's key (its fingerprint and
  *    visibility), or a take of another holder, passed whenever its page was readable, and a held event carried the hash of held text.
  *  - Why existing coverage misses it: belief-history-remote-read.test.ts names private PAGES in keys and causes, never a private fact,
@@ -81,7 +84,7 @@ parityTest('a remote belief history read hides a held event and any event keyed 
   await engine.markBeliefCommits([PUB]);
   const read = reader(engine);
   const remote = await read();
-  expect(named(remote)).toEqual([`fact.asserted ${fk('seen-plain')}`]);
+  expect(named(remote)).toEqual([]);
   expect(JSON.stringify(remote)).not.toContain('hash-of-held');
   // A subject key or a window that holds only a held event answers as one that matches nothing, and the cursor passes it.
   expect(await read({ subjectKey: hk('fact', 'hash-of-held-fact-text') })).toEqual([]);
@@ -181,7 +184,7 @@ parityTest('a remote belief history read hides a fact event whose own key says t
   await engine.markBeliefCommits([PUB]);
   const read = reader(engine);
   const remote = await read();
-  expect(named(remote)).toEqual([`fact.asserted ${fk('seen-plain')}`]);
+  expect(named(remote)).toEqual([]);
   expect((await engine.readBeliefHistoryRows({ ...base, remote: false } as never)).filter(r => String(r.subject_key).includes('hide-')).length).toBe(4);
   return { remote: named(remote) };
 });

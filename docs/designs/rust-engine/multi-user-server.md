@@ -678,11 +678,13 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   - `readBeliefHistoryRows` (store-side visibility): the store judges each event in the read itself, before the limit and
     the cursor apply (`remote` and `takesHolders` on the query, in engine-sql/trust-tier-reads.ts and the Rust store's
     `read_belief_history_rows`), by the rule the caller's own reader applies (`remoteVisibleBeliefRows` in
-    belief/history.ts, with the take holder fixed to `world`): world visibility, no later private event of the claim, a
-    take holder the caller may read, a visible stream, and every page a link key names (each endpoint and the origin)
-    open with a visible page in a source of the caller's grant (the server sends it as `grantedSources`; a page named by
-    slug, with no lifetime, must lie in the incarnation of a granted source, and a page that exists there must pass the floor too). A fact is held to the same: the entity it names in its value, the entity its label names (with the pages a bare name key reads as), and, with no page lifetime, the page of its stream, must each be a page the caller may read, so a fact of a readable stream does not carry a private entity's slug or lifetime, and neither does its removal event, which has a label but no value. A page that does not exist hides nothing. Every other page an event names, in its key, value or cause (the key and lifetime of the fact a fact moved from or was replaced by, an ontology fact's entity), is held to the same: a lifetime that is a page lifetime must be open with a readable page in the grant, and a slug ref must name no page the caller may not read; a uuid that is no page lifetime names nothing. A fact moved from a page that is gone is therefore not sent. A link recorded in a granted source to a
-    page of an ungranted one is hidden, so that page's lifetime id, source and slug never cross. The pages an event names are
+    belief/history.ts): remote belief history returns page and link events only. Every fact, take, ontology, hold, claim and
+    coverage event is hidden, and a page or link event is returned only when its own recorded visibility is world, its page is
+    readable and granted now, any slug it carries in a value or cause field is the current slug of the lifetime it names, and
+    every page a link key names (each endpoint and the origin) is open with a visible page in a source of the caller's grant (the
+    server sends it as `grantedSources`; a page named by slug, with no lifetime, must lie in the incarnation of a granted source,
+    and a page that exists there must pass the floor too). `takesHolders` is accepted and has no effect. An event of a page of an
+    ungranted source is hidden, so that page's lifetime id, source and slug never cross. The pages an event names are
     read by the grammar its writers use (see "The pages a belief event names" below), never by scanning its text: a slug ref
     parses to exactly one slug, whatever the slug holds (a quote, a backslash, a colon) and however long it is, and an event
     that does not parse is hidden. A private page named `notes/a"b` hides the event even when no page `notes/a` exists. A hidden
@@ -693,8 +695,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     over the rows it gets back as defence in depth. A page event is sent without the `counts` of its value (totals over every subject of the page, private ones
     included; `remoteVisibleBeliefRows` drops them for the server and for the in-process remote reader alike). Nothing in a sent row commits to what it lacks: a page event's value hash is the hash of the value as sent (the original hashed the totals, so a caller could test guesses at them), a page event's prior hash (the previous page event's original value hash) is not sent, and no row sends its page state hash (a hash over every subject of the page, private ones included; the empty string). A slug of a page the caller may not read, or outside the grant,
     answers `[]` as a missing page does, and so does a soft-deleted page. What stays disclosed: the gaps between the ids
-    of the readable rows, and the time the read takes. The take holder fixed to `world` means a caller with a wider
-    takes allow-list sees fewer take events. A link key that is no JSON list names no lifetime to check and hides its
+    of the readable rows, and the time the read takes. A link key that is no JSON list names no lifetime to check and hides its
     event. The first version of this member scanned raw rows on the server and ended a long run of hidden ones with a
     continuation marker; the marker told a hidden-only subject or window from an absent one, so the row stayed in
     a1-arg-guards.tsv until the store applied visibility before pagination.
@@ -762,13 +763,11 @@ an event is linear in its size, and no length cut applies.
 - A page reference is `L:<uuid>` (a page lifetime) or `S:<incarnation>:<slug>` (a page with no lifetime). The incarnation is
   a uuid of 36 characters, then a colon, then the rest of the string is the slug whole. The slug may be empty, may hold a
   quote, a colon or a backslash, and has no length limit.
-- A subject key is a JSON array, read by its first element. `["p", ref]`, `["f", ref, version, fingerprint, visibility]`,
-  and `["t", ref, claim, ordinal]` name one page. `["h", ref, kind, fingerprint]` is the key of a hold, whose fingerprint is a hash of
-  held text: it parses as nothing, so an event keyed by a hold is hidden. `["o", entity, dimension, value,
-  origin|null, from|null]` names its entity and its origin (when not null). `["l", from, to, type, source|null,
-  origin|null]` names its two endpoints and its origin (when not null). `["lt", <an "l" array>, kind, occurred, producer]` is
-  a transition of a link and names what its inner link names (the inner one must be `l`; a transition does not nest).
-  `["coverage"]` names nothing.
+- A subject key is a JSON array, read by its first element. A remote read parses three: `["p", ref]` names one page,
+  `["l", from, to, type, source|null, origin|null]` names its two endpoints and its origin (when not null), and
+  `["lt", <an "l" array>, kind, occurred, producer]` is a transition of a link and names what its inner link names (the inner one
+  must be `l`; a transition does not nest). The key of a fact, a take, an ontology fact, a hold or coverage (`f`, `t`, `o`, `h`,
+  `coverage`) parses as nothing, so its event is hidden.
 - A value is an object or null, and a cause is an object or null. Which fields each may carry, and what each field is, is the
   table below, one row per kind of event (its subject kind and event type).
 - An event whose key, value or cause does not parse by this grammar is hidden (the read fails closed). Free text (a fact's
@@ -776,15 +775,18 @@ an event is linear in its size, and no length cut applies.
   such a field is hidden whole, so a private slug typed into free text is not a reference and does not reach a remote caller.
 - A lifetime reference must be an open page lifetime in a source of the caller's grant with a page that passes the floor.
   A slug reference must lie in the incarnation of a granted source and must name no page the caller may not read.
-  Deliberately, a slug reference of a page that does not exist hides nothing, so facts about an entity with no page stay
-  readable. A label pair names a source, which must be in the grant, and a slug that names no readable page there.
-- **A remote belief history read returns only events about the subject itself.** An event is returned only when it names no
-  subject other than its own. A value or a cause that carries the key of another fact, take, ontology fact or hold (a retier's
-  `inputs[].subject_key` and `inputs[].event_key`, `replaces`, `replaced_by`, `from_key`) hides the event, whoever the other subject
-  is and even when the caller may read it: a subject named by key is never judged at its own visibility, because the key says
-  little of it (an ontology key carries its dimension and an unsalted hash of its value; a fact key's claim may be private in
-  another source; a fact's independent entity page lies outside the event). A fact event whose own key says anything but `world`
-  is hidden whatever its visibility column says. The events this hides are accepted losses, named in the table below.
+  Deliberately, a slug reference of a page that does not exist hides nothing, so a link to a name with no page stays
+  readable. A label pair names a source, which must be in the grant, and the slug the page its link key names at that place holds now.
+- **Remote belief history returns page and link events only.** Every fact, take, ontology, hold and claim event is hidden
+  before the limit and the cursor apply, whatever it carries. The earlier rule judged a fact's own subject by the labels the event
+  carried, and an event that carried none (a restore replay's purge, an absent reconcile, a retier with no inputs), a group's
+  label that named the first member only, and a world fact stamped from a private snapshot all passed. No label can say what
+  an event does not carry, so the stores no longer try. A page or link event is returned only when its own recorded visibility is
+  world, the pages it lies on and names are readable and granted now, and any slug it carries in a value or cause field (a
+  rename's `old_slug` and `new_slug`, a link label's source and slug pairs, the slug the event was recorded under) is the current
+  slug of the lifetime it names, on every read, whether the request names slugs or reads the whole source. A page's earlier events,
+  recorded under a slug it has since left, are therefore hidden. Every summary or aggregate event is hidden, counts are stripped from
+  the events that remain, and their hashes are recomputed over the value as sent.
 
 #### The allowlist table
 
@@ -792,25 +794,25 @@ The rule is an allowlist by event kind, in one table (`src/core/engine-sql/belie
 parses from `rust/crates/gbrain-store/src/trust/belief_history/table.rs`; `test/belief-event-table-parity.test.ts` pins the
 two texts equal). Each row lists, for one subject kind and one or more event types, every field of the value and of the cause
 the writers put there, and a class for it. A field with no class is refused when the table is read, and there is no default:
-plain content of the subject is written `own`. The classes are: plain content (`own`), a page lifetime, a page reference
-(`L:` or `S:`), a slug of the event's own source (also read as a bare entity name for a fact's `entity`), a list of slugs, a
-`[source, slug]` pair, an aggregate, `live`, `foreign` and `hidden`. A `hidden` field is derived from text the event's own
-visibility does not cover (the hash of the text a write gate held, the hash of released text), and a `foreign` field names another
-subject (a key or a hash of a key): an event that carries either is never read by a remote caller. A `live` field is a slug that
-must name a page of the source that exists now and that the caller may read: a rename's `old_slug` and `new_slug`, so a rename
-whose old slug is vacant (the usual rename) is hidden, as is one that names a private page. A row marked `!` in its value cell is a
-kind that is never read remotely. `test/belief-event-table-classes.test.ts` pins that every field has a class, that the fields that
-name another subject are `foreign`, and the kinds marked `!`. An `absorbed_lifetime` is a lifetime, so a rename whose absorbed
-lifetime has ended is hidden. An aggregate field (a page event's totals) counts rows the caller may not read, so a remote read
-removes it and sends hashes over the value without it.
+plain content of the subject is written `own`. The classes are: plain content (`own`), a page lifetime (`lifetime`), a
+`[source, slug]` pair that must be the source and slug of the page its link key names at that place (`pair`), an aggregate (`agg`),
+`live`, and `foreign`. A `foreign` field names another subject (a key or a hash of a key): an event that carries one is never read by a
+remote caller. A `live` field is a slug that must name a page of the source that exists now and that the caller may read: a rename's
+`old_slug` and `new_slug`, so a rename whose old slug is vacant (the usual rename) is hidden, as is one that names a private page. An
+`absorbed_lifetime` is a lifetime, so a rename whose absorbed lifetime has ended is hidden. An aggregate field (a page event's
+totals) counts rows the caller may not read, so a remote read removes it and sends hashes over the value without it.
 
-The kinds a remote read never returns are named losses (accepted, fail closed): a bulk retier summary (`page trust.retiered#summary`,
-totals over every subject of the stream), a `redaction.released` event (a hash of released text, with no claim fingerprint or entity
-label), a `trust.held` event, a fact's `trust.contested` and `derived.hidden` events (which carry no label of the fact's independent
-entity page), every event with a `foreign` field (a retier whose cause has inputs, a fact or take that replaces another, a retraction
-that names its replacement, an adoption or transfer that names its source key; a fence that widens a private fact to world leaves
-a world assertion that replaces the private one, and that assertion is hidden too), and a rename whose slugs do not both name a
-readable page now.
+A row marked `!` in its value cell is a kind that is never read remotely, and carries no field. The `!` rows are the whole of the
+fact, take and coverage kinds, the backfill summary of a page (`page backfill`, which counts every retained version, private
+snapshots included), a bulk retier summary (`page trust.retiered#summary`), and every `redaction.released` event.
+`test/belief-event-table-classes.test.ts` pins that every field has a class, that the fields that name another subject are `foreign`,
+and that exactly these kinds are marked `!`.
+
+These are named losses (accepted, fail closed). A remote caller sees no fact, take, ontology, hold, claim or coverage history. The
+remote weekly diff and the `delta` operation with beliefs lose the fact and take entries they built from that history. A page's
+backfill summary, a bulk retier summary and a release are hidden. A page that was renamed shows none of its earlier events (they
+record the old slug) and a rename event is shown only when both of its slugs name a readable page now. A page event whose cause
+carries inputs naming other subjects is hidden. `takesHolders` has no effect on history.
 
 - A kind the table does not list is hidden. A field the table does not list for its kind hides the event.
 - A writer that emits a new kind of event, or a new field of the value or the cause, adds it to the table, with its class,

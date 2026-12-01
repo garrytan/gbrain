@@ -204,12 +204,12 @@ export interface BeliefHistoryRowQuery {
   beforeId: number | null;
   descending: boolean;
   /**
-   * A remote caller's read: the page holds only the events it may read (the rule of belief/history.ts `remoteVisibleBeliefRows`), judged
-   * before the limit and the cursor apply, so a hidden event takes no place in a page, moves no cursor and leaves no trace of itself.
-   * Absent or false: every event of the source.
+   * A remote caller's read: the page holds only the page and link events it may read (the rule of belief/history.ts
+   * `remoteVisibleBeliefRows`), judged before the limit and the cursor apply, so a hidden event takes no place in a page, moves no cursor
+   * and leaves no trace of itself. Absent or false: every event of the source.
    */
   remote?: boolean;
-  /** The take holders a remote caller may read; `world` when absent. */
+  /** The take holders a remote caller may read: no effect on a history read, which never returns a take event to a remote caller. */
   takesHolders?: readonly string[] | null;
   /**
    * The sources a remote caller is granted (a brain server sends its member claim's). With `remote`, an event is read only when every
@@ -220,25 +220,19 @@ export interface BeliefHistoryRowQuery {
 }
 
 /**
- * One page of the source's belief events, by id, with the per-row visibility facts the remote filter needs:
- * `stream_visible` (the page lifetime's live page passes the remote read floor, and quarantine for facts and takes),
- * `later_private` (a later private event of the same claim) and `take_holder`. With `remote` the page holds the events a remote
- * caller may read and no other, the limit counting only those.
+ * One page of the source's belief events, by id, with the visibility fact the remote filter needs: `stream_visible` (the page
+ * lifetime's live page passes the remote read floor, and the event was recorded under the slug the page holds now). With `remote` the
+ * page holds the page and link events a remote caller may read and no other, the limit counting only those.
  */
 export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): Promise<Array<Record<string, unknown>>> {
   const order = trustedSql(q.descending ? 'DESC' : 'ASC');
   const events = (after: number, before: number | null) => sqlFragment`SELECT e.id, e.slug, e.page_lifetime::text AS page_lifetime,
       e.subject_kind, e.subject_key, e.event_type, e.origin, e.trust_tier, e.writer_tier, e.tier_basis, e.visibility, e.recorded_at, e.source_time,
       e.value, e.value_hash, e.prior_hash, e.state_hash, e.cause, e.purged, e.redacted_fields,
-      (SELECT ${trustedSql(remoteReadFloorSql('p'))} AND (e.subject_kind NOT IN ('fact', 'take') OR ${trustedSql(quarantineFilterFragment('p'))})
+      (SELECT ${trustedSql(remoteReadFloorSql('p'))} AND e.slug = l.slug
         FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
         AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
-        WHERE l.page_lifetime = e.page_lifetime AND l.ended_at IS NULL) AS stream_visible,
-      (e.claim_fp IS NOT NULL AND EXISTS (SELECT 1 FROM belief_events v WHERE v.source_id = e.source_id AND v.source_incarnation = e.source_incarnation
-        AND v.claim_fp = e.claim_fp AND v.subject_kind = e.subject_kind AND v.visibility = 'private' AND v.id > e.id)) AS later_private,
-      CASE WHEN e.subject_kind = 'take' THEN COALESCE(e.value->>'holder', (SELECT t.value->>'holder' FROM belief_events t WHERE t.source_id = e.source_id
-        AND t.source_incarnation = e.source_incarnation AND t.subject_kind = 'take' AND t.subject_key = e.subject_key AND t.id < e.id AND t.value->>'holder' IS NOT NULL
-        ORDER BY t.id DESC LIMIT 1)) END AS take_holder
+        WHERE l.page_lifetime = e.page_lifetime AND l.ended_at IS NULL) AS stream_visible
     FROM belief_events e
     WHERE e.source_id = ${q.sourceId} AND e.source_incarnation = (SELECT s.incarnation FROM sources s WHERE s.id = ${q.sourceId})
       AND (${q.slug}::text IS NULL OR e.slug = ${q.slug}) AND (${q.subjectKey}::text IS NULL OR e.subject_key = ${q.subjectKey}) AND e.id > ${after}
@@ -252,7 +246,7 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
   // The rule of belief/history.ts remoteVisibleBeliefRows, judged in the read (belief-history-remote.ts): the cheap rules in SQL, and
   // the pages an event names by the grammar of its writers, in chunks.
   return readRemoteBeliefRows(tx, { sourceId: q.sourceId, limit: q.limit, descending: q.descending, afterId: q.afterId, beforeId: q.beforeId,
-    takesHolders: q.takesHolders ?? null, grantedSources: q.grantedSources ?? null }, events);
+    grantedSources: q.grantedSources ?? null }, events);
 }
 
 /** The listed page lifetimes that are live and whose page passes the remote read floor, in lifetime order. */

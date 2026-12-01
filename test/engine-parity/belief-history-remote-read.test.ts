@@ -9,6 +9,8 @@
  *    as one that matches nothing, and a limit of 1 pages through the readable events one at a time. Without `remote` the read answers
  *    every event. Take holders come from the query. With `grantedSources`, a link whose endpoint or origin page (by lifetime or by slug)
  *    lies in a source outside them is hidden too, before the limit and the cursor.
+ *  - Since pass 10 a remote read returns page and link events only: every fact and take below is hidden, even a plain world one, and
+ *    the tests keep their hidden events (they must stay hidden) and read only links and page events (belief-history-remote-page-link-only).
  *  - Regression: a read that ignores `remote` (or applies the rule after the limit) answers the hidden events, or an empty page
  *    where a readable event follows them, or, behind a server that filters after the read, a marker that tells a hidden-only
  *    subject from an absent one.
@@ -97,7 +99,8 @@ parityTest('a remote belief history read judges each event before the limit and 
 
   const all = await read({});
   expect(keys(all).filter(k => k.includes('hide'))).toEqual([]);
-  expect(all.map(r => r.kind)).toEqual(['page', 'page', 'fact', 'link', 'fact', 'take']);
+  // A fact and a take are never read remotely (only page and link events are): the two readable facts and the take of `world` are hidden too.
+  expect(all.map(r => r.kind)).toEqual(['page', 'page', 'link']);
   // Page one at a time: each page is the next readable event, whatever hidden ones come first, and the cursor is that event's id.
   const walked: string[] = [];
   let cursor = 0;
@@ -131,7 +134,8 @@ parityTest('a remote belief history read judges each event before the limit and 
   // The holders come from the query, and a read with no `remote` answers every event.
   const eve = await read({ takesHolders: ['eve'] });
   const everything = await read({ remote: false });
-  expect(keys(eve).filter(k => k.startsWith('["t"'))).toEqual([tk('hide')]);
+  // The holders have no effect: a take is never read by a remote caller.
+  expect(keys(eve).filter(k => k.startsWith('["t"'))).toEqual([]);
   expect(everything.length).toBeGreaterThan(all.length + 8);
   return { all: keys(all), kinds: all.map(r => r.kind), walked, newest: keys(newest), beforeIt, hiddenAsks, absentAsks, eve: keys(eve), hidden: everything.filter(r => r.key.includes('hide')).length };
 });
@@ -178,7 +182,7 @@ parityTest('a remote belief history read with a source grant hides a link whose 
   // A caller granted both sources reads all of them, and one granted `default` reads the link between its own pages and the fact only.
   expect(open.filter(k => k.startsWith('link'))).toHaveLength(5);
   expect(view(granted).filter(k => k.startsWith('link'))).toEqual([`link:${key(`L:${LT.open}`, `L:${LT.other}`, 'mentions', null, null)}`]);
-  expect(view(granted).filter(k => k.includes('grant-seen'))).toHaveLength(1);
+  expect(view(granted).filter(k => k.includes('grant-seen'))).toHaveLength(0);
   // No row, lifetime or slug of the page in `other` crosses in any column.
   expect(JSON.stringify(granted.map(r => r.row))).not.toMatch(new RegExp(`${LT.away}|notes/bg-away|notes/bg-nolife|${otherInc}`));
   // One row at a time, the readable events come in order whatever hidden links lead, and the cursor is the id of a readable one.
@@ -244,7 +248,7 @@ parityTest('a remote belief history read hides a fact that names a page the call
     cursor = one[0]!.id;
   }
   expect({ seen, walked: walked.filter(k => k.startsWith('["f"')), links: all.filter(r => r.key.startsWith('["l"')).map(r => r.key) })
-    .toEqual({ seen: [fk('seen-entity'), fk('seen-no-page'), fk('seen-no-page-stream')], walked: [fk('seen-entity'), fk('seen-no-page'), fk('seen-no-page-stream')], links: [] });
+    .toEqual({ seen: [], walked: [], links: [] });
   expect((await read({ subjectKey: fk('hide-removal') })).length).toBe(0);
   expect((await engine.readBeliefHistoryRows({ ...base, remote: false } as never)).filter(r => String(r.subject_key).includes('hide')).length).toBe(6);
   return { seen, walked };
@@ -281,7 +285,7 @@ parityTest('a remote belief history read hides an event whose key or cause names
   await engine.markBeliefCommits([PUB]);
   const read = async (over: Record<string, unknown>) => (await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null,
     subjectKeys: null, beforeId: null, descending: false, remote: true, ...over } as never)).map(r => String(r.subject_key)).filter(k => !k.startsWith('["p"'));
-  expect(await read({})).toEqual([fk('seen-purge'), fk('seen-plain')]);
+  expect(await read({})).toEqual([]);
   // One at a time, the cursor passes the hidden events and lands only on events the caller may read.
   const walked: string[] = [];
   let cursor = 0;
@@ -292,7 +296,7 @@ parityTest('a remote belief history read hides an event whose key or cause names
     walked.push(String(one[0]!.subject_key));
     cursor = Number(one[0]!.id);
   }
-  expect(walked.filter(k => !k.startsWith('["p"'))).toEqual([fk('seen-purge'), fk('seen-plain')]);
+  expect(walked.filter(k => !k.startsWith('["p"'))).toEqual([]);
   return { all: await read({}) };
 });
 
@@ -323,6 +327,9 @@ parityTest('a remote belief history read hides an event that names a private pag
     event(inc, 'eb06', 6, { subject_key: fk('seen-q-page'), value: JSON.stringify({ fact: 'b', entity: `S:${inc}:notes/bh-q"seen` }) }),
     event(inc, 'eb07', 7, { subject_key: fk('seen-q-absent'), value: JSON.stringify({ fact: 'c', entity: `S:${inc}:notes/bh-q"nobody` }) }),
     event(inc, 'eb08', 8, { subject_key: fk('seen-plain') }),
+    // Read: a link that names a readable page whose slug holds a quote, and one that names a page that does not exist.
+    { ...event(inc, 'eb09', 9, { ...link(LT.open, LT.other) }), subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:notes/bh-q"seen`, 'mentions', null, null]), slug: 'notes/bh-open' },
+    { ...event(inc, 'eb0a', 10, { ...link(LT.open, LT.other) }), subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:notes/bh-q"nobody`, 'mentions', null, null]), slug: 'notes/bh-open' },
   ]);
   await engine.markBeliefCommits([PUB]);
   const read = async (over: Record<string, unknown>) => (await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null,
@@ -338,8 +345,9 @@ parityTest('a remote belief history read hides an event that names a private pag
     cursor = Number(one[0]!.id);
   }
   const keys = all.map(r => r.key);
+  const seenLink = (slug: string) => JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:${slug}`, 'mentions', null, null]);
   expect({ keys, walked: walked.filter(k => !k.startsWith('["p"')), named: all.some(r => r.text.includes('bh-q\\"hidden') || r.text.includes('bh-q"hidden')) })
-    .toEqual({ keys: [fk('seen-q-page'), fk('seen-q-absent'), fk('seen-plain')], walked: keys, named: false });
+    .toEqual({ keys: [seenLink('notes/bh-q"seen'), seenLink('notes/bh-q"nobody')], walked: keys, named: false });
   expect((await read({ subjectKey: fk('hide-q-value') })).length).toBe(0);
   return { keys };
 });
@@ -368,13 +376,15 @@ parityTest('a remote belief history read hides an event that names a private pag
     { ...event(inc, 'ec04', 4, { ...link(LT.open, LT.open) }), subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:${LONG}`, 'mentions', null, null]) },
     event(inc, 'ec05', 5, { subject_key: factKey(`L:${LT.open}`, 'seen-long-page'), value: JSON.stringify({ fact: 'b', entity: `S:${inc}:${LONG_SEEN}` }) }),
     event(inc, 'ec06', 6, { subject_key: factKey(`L:${LT.open}`, 'seen-plain') }),
+    // Read: a link that names a readable page whose slug is as long.
+    { ...event(inc, 'ec07', 7, { ...link(LT.open, LT.open) }), subject_key: JSON.stringify(['l', `L:${LT.open}`, `S:${inc}:${LONG_SEEN}`, 'mentions', null, null]) },
   ]);
   await engine.markBeliefCommits([PUB]);
   const readAll = async (over: Record<string, unknown>) => (await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null,
     subjectKeys: null, beforeId: null, descending: false, remote: true, ...over } as never)).map(r => ({ id: Number(r.id), key: String(r.subject_key) }));
-  const names = (rows: Array<{ key: string }>) => rows.filter(r => !r.key.startsWith('["p"')).map(r => r.key.includes('hide-long') ? 'HIDDEN-LEAK' : (/seen-long-page|seen-plain/.exec(r.key)?.[0] ?? 'other'));
+  const names = (rows: Array<{ key: string }>) => rows.filter(r => !r.key.startsWith('["p"')).map(r => r.key.includes(LONG) || r.key.includes('hide-long') ? 'HIDDEN-LEAK' : (r.key.includes(LONG_SEEN) ? 'seen-long-link' : 'other'));
   const all = await readAll({});
-  expect(names(all)).toEqual(['seen-long-page', 'seen-plain']);
+  expect(names(all)).toEqual(['seen-long-link']);
   // One at a time, the cursor passes the hidden events and lands only on events the caller may read.
   const walked: string[] = [];
   let cursor = 0;
@@ -384,6 +394,6 @@ parityTest('a remote belief history read hides an event that names a private pag
     walked.push(...names(one));
     cursor = one[0]!.id;
   }
-  expect(walked).toEqual(['seen-long-page', 'seen-plain']);
+  expect(walked).toEqual(['seen-long-link']);
   return { names: names(all) };
 });

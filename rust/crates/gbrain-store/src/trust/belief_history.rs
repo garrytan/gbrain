@@ -4,39 +4,32 @@
 //!
 //! They read the keys of belief_events.rs and belief_lifetimes.rs. The history read walks the
 //! `0x00` keys of the source's current incarnation by id between the cursors, in batches, and
-//! stops at the limit. Each row's visibility facts come from the indexes:
-//! - `stream_visible`: the open lifetime and its live page (same source and slug, the page id when
-//!   the lifetime has one) under the remote read floor ([`PrivacyPolicy`]), and for a fact or take
-//!   the page not quarantined; null when there is no such page.
-//! - `later_private`: the claim index, a later private event of the same claim and subject kind (the newest private
-//!   event of a claim is found once, so a long claim costs a few entries per event).
-//! - `take_holder`: the event's `value->>'holder'`, else the newest earlier take event of the same
-//!   subject that names one (the subject index).
+//! stops at the limit. A remote read returns page and link events only: every fact, take, ontology, hold, claim and coverage event is
+//! hidden, whatever it carries, and so is every bulk summary and release. For the page and link events that remain, each row's
+//! visibility fact comes from the indexes:
+//! - `stream_visible`: the open lifetime and its live page (same source and slug, the page id when the lifetime has one) under the
+//!   remote read floor ([`PrivacyPolicy`]), and the event recorded under the slug that page holds now (a page renamed since hides the
+//!   events recorded under its earlier slug, on every read); null when there is no such page.
 //! - the grant: with `granted_sources`, a link's lifetime must belong to a page of a granted source and a slug ref must lie in
 //!   the incarnation of a granted source.
 //! - the pages an event names, read by the grammar its writers use (refs.rs, and "The pages a belief event names" in
-//!   docs/designs/rust-engine/multi-user-server.md), never by scanning text: its key, its value (a fact's entity) and the cause
-//!   fields that hold keys, lifetimes and slugs are parsed, and each reference gives exactly one lifetime or one slug. A lifetime
-//!   must be open with a live page that passes the floor in a granted source; a slug ref must lie in the incarnation of a granted
-//!   source and name no page of it that fails the floor; a page that does not exist at a slug hides nothing. A fact's label names
-//!   its subject, entity and page slugs (with the pages a bare name key reads as), a link's label names `[source, slug]` pairs, and
-//!   a fact with no page lifetime sits on its own stream's page: each must pass the floor, and the slugs of a rename must each name a
-//!   page that exists now and passes it. An event whose key, value or cause does not parse by the grammar is hidden. Free text (a
-//!   claim, a note, a context) is never read for references.
-//! - the rule of the whole read: an event is returned only when it names no subject other than its own. The table (table.rs) hides
-//!   an event that carries a field naming another subject (a retier's inputs, a replaced or replacing key, the key a move came
-//!   from, an ontology key), a hash of held or released text, or that is of a kind it marks `!` (a bulk summary, a release, a hold, a
-//!   fact's contested event and hidden derived rows), and a fact's own key must say `world`.
+//!   docs/designs/rust-engine/multi-user-server.md), never by scanning text: its key, and the cause and value fields that hold lifetimes
+//!   and slugs, are parsed, and each reference gives exactly one lifetime or one slug. A lifetime must be open with a live page that
+//!   passes the floor in a granted source; a slug ref must lie in the incarnation of a granted source and name no page of it that fails
+//!   the floor; a page that does not exist at a slug hides nothing. A link's label names `[source, slug]` pairs, each of which must be the
+//!   source and slug the page its key names there holds now, in a granted source, and pass the floor; the slugs of a rename must each
+//!   name a page that exists now and passes it. An event whose key, value or cause does not parse by the grammar is hidden. Free text
+//!   (a claim, a note, a context) is never read for references.
+//! - the rule of the whole read: an event is returned only when it names no subject other than its own. The table (table.rs) hides an
+//!   event that carries a field naming another subject (a retier's inputs, the key a move came from), or that is of a kind it marks `!`.
 //! - the `derived.hidden` test: the subject index under every incarnation of the source.
 //!
 //! Text order is byte order, as PGLite's `C` collation gives it.
 
-use super::belief_events::{CLAIMS, EVENT, EVENTS, EventRecord, SUBJECT, event_key_of, part_key};
+use super::belief_events::{EVENT, EVENTS, EventRecord, SUBJECT, event_key_of, part_key};
 use super::belief_lifetimes::{LifetimeRecord, canonical_uuid, record_key};
-use crate::cli_reads::entities::arrow_text;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
-use crate::facts::privacy::NAME_KEY_PAGE_DIRS;
 use crate::facts::purge_ledger::has_fact_purges;
 use crate::facts::take_purges::has_take_purges;
 use crate::facts::{OwnerOnlySources, PrivacyPolicy, has_page_purges, page_hidden_with};
@@ -49,16 +42,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 
-/// The frontmatter key that hides a fact or take stream (`quarantineFilterFragment`).
-const QUARANTINE_KEY: &str = "quarantine";
 /// The event type that hides the earlier events of its subject.
 const HIDDEN: &str = "derived.hidden";
 /// `COVERAGE_KEY` (src/core/belief/keys.ts).
 pub(super) const COVERAGE_KEY: &str = "[\"coverage\"]";
 /// How many candidate events the history read takes per scan.
 const BATCH: usize = 256;
-/// Entries of a claim's index read at a time while looking for its newest private event.
-const CHUNK: usize = 64;
 
 /// `readBeliefHistoryRows`' query (`BeliefHistoryRowQuery`) and the floor the member read.
 #[derive(Debug, Clone, Deserialize)]
@@ -74,12 +63,13 @@ pub struct HistoryQuery {
     pub subject_keys: Option<Vec<String>>,
     pub before_id: Option<i64>,
     pub descending: bool,
-    /// A remote caller's read: the page holds only the events it may read (`remoteVisibleBeliefRows`, the rule
+    /// A remote caller's read: the page holds only the page and link events it may read (`remoteVisibleBeliefRows`, the rule
     /// in src/core/belief/history.ts), judged before the limit and the cursor are applied. Absent: every event.
     #[serde(default)]
     pub remote: bool,
-    /// The take holders a remote caller may read (`world` when absent).
+    /// The take holders a remote caller may read: accepted and not read, since a remote history read returns no take event.
     #[serde(default)]
+    #[allow(dead_code)]
     pub takes_holders: Option<Vec<String>>,
     /// The sources a remote caller is granted. With `remote`, a link event is read only when every page its key names (each
     /// endpoint and the origin, by lifetime or by slug) lies in one of them. Absent: no source limit.
@@ -156,22 +146,6 @@ pub(super) fn index_entries(
     Ok(out)
 }
 
-/// The newest `limit` entries of an index range, as `index_entries` reads them, newest first.
-fn index_chunk(
-    read: &dyn KvRead,
-    (start, end): (Vec<u8>, Vec<u8>),
-    limit: usize,
-) -> Result<Vec<(String, u64)>> {
-    let mut out = Vec::new();
-    read.scan(&start, &end, true, &mut |k, v| {
-        if let Some(id) = key_id(k) {
-            out.push((String::from_utf8_lossy(v).into_owned(), id));
-        }
-        out.len() < limit
-    })?;
-    Ok(out)
-}
-
 pub(super) fn load_event(
     read: &dyn KvRead,
     op: &str,
@@ -184,15 +158,6 @@ pub(super) fn load_event(
 
 pub(super) fn subject_prefix(source: &str, kind: &str, key: &str) -> Vec<u8> {
     part_key(&[keys::TRUST, EVENTS, SUBJECT], &[source, kind, key], None)
-}
-
-/// `value->>'holder'`.
-fn holder(value: &Option<Value>) -> Option<String> {
-    value
-        .as_ref()?
-        .as_object()?
-        .get("holder")
-        .and_then(arrow_text)
 }
 
 /// The live page of an open lifetime: same source and slug, not soft-deleted, and the lifetime's
@@ -215,17 +180,13 @@ struct RowFacts<'a> {
     read: &'a dyn KvRead,
     floor: &'a PrivacyPolicy,
     owner_only: OwnerOnlySources,
-    /// The open lifetime's page judged: `None` with no live page, else `(passes floor, quarantined)`.
-    streams: HashMap<String, Option<(bool, bool)>>,
+    /// The open lifetime's page judged: `None` with no live page, else `(passes floor, the slug it holds now)`.
+    streams: HashMap<String, Option<(bool, String)>>,
     /// The `derived.hidden` event ids of each `(subject_kind, subject_key)`, every incarnation.
     hidden: HashMap<(String, String), Vec<u64>>,
-    /// Whether each lifetime a link key names is open with a live page that passes the floor (and lies in a granted source).
-    lifetimes: HashMap<String, bool>,
-    /// The newest private event id of each claim `(claim fingerprint, incarnation, subject kind)`, `None` with none:
-    /// a later private event exists exactly when it is above the event's own id. Found once per claim.
-    private_claims: HashMap<(String, String, String), Option<u64>>,
-    /// The take events of each `(subject key, incarnation)` that name a holder, as `(id, holder)` in id order.
-    holders: HashMap<(String, String), Vec<(u64, String)>>,
+    /// The source and slug each lifetime an event names holds now, `None` when it is not open with a live page that passes the floor
+    /// (and lies in a granted source).
+    lifetimes: HashMap<String, Option<(String, String)>>,
     /// The granted sources, when the read has a grant.
     granted: Option<BTreeSet<String>>,
     /// The incarnations of the granted sources, read when a link key names a page by slug.
@@ -241,13 +202,6 @@ struct RowFacts<'a> {
     live_slugs: HashMap<(String, String), bool>,
 }
 
-/// The per-row visibility facts the remote filter reads.
-struct Facts {
-    stream_visible: Option<bool>,
-    later_private: bool,
-    take_holder: Option<String>,
-}
-
 mod refs;
 mod table;
 use refs::PageRef;
@@ -255,6 +209,8 @@ use refs::PageRef;
 const OP: &str = "readBeliefHistoryRows";
 
 impl RowFacts<'_> {
+    /// Whether the event's stream page is visible now under the slug the event was recorded with; `None` when the event has no
+    /// page lifetime or the lifetime has no live page.
     fn stream_visible(&mut self, e: &EventRecord) -> Result<Option<bool>> {
         let Some(lifetime) = &e.page_lifetime else {
             return Ok(None);
@@ -263,15 +219,15 @@ impl RowFacts<'_> {
             let judged = match live_page(self.read, lifetime)? {
                 Some(page) => Some((
                     !page_hidden_with(self.read, &page, self.floor, &self.owner_only)?,
-                    page.frontmatter.contains_key(QUARANTINE_KEY),
+                    page.slug,
                 )),
                 None => None,
             };
             self.streams.insert(lifetime.clone(), judged);
         }
-        Ok(self.streams[lifetime].map(|(floor, quarantined)| {
-            floor && (!matches!(e.subject_kind.as_str(), "fact" | "take") || !quarantined)
-        }))
+        Ok(self.streams[lifetime]
+            .as_ref()
+            .map(|(floor, slug)| *floor && *slug == e.slug))
     }
 
     fn hidden_by_later(&mut self, e: &EventRecord) -> Result<bool> {
@@ -291,121 +247,28 @@ impl RowFacts<'_> {
             .any(|&h| h != e.id && (h > e.id || e.origin == "backfill")))
     }
 
-    /// Whether a later event of the same claim and subject kind is private. The newest private event of the claim
-    /// is looked for once, newest first, and stops at the first one, so each event of a long claim asks a map and
-    /// not the rest of the claim's index.
-    fn later_private(&mut self, e: &EventRecord) -> Result<bool> {
-        let Some(fp) = &e.claim_fp else {
-            return Ok(false);
-        };
-        let claim = (
-            fp.clone(),
-            e.source_incarnation.clone(),
-            e.subject_kind.clone(),
-        );
-        if !self.private_claims.contains_key(&claim) {
-            let newest =
-                self.newest_private(&e.source_id, &e.source_incarnation, &e.subject_kind, fp)?;
-            self.private_claims.insert(claim.clone(), newest);
-        }
-        Ok(self.private_claims[&claim].is_some_and(|newest| newest > e.id))
-    }
-
-    /// The newest private event of `e`'s claim, incarnation and subject kind, read newest first in chunks and
-    /// stopped at the first.
-    fn newest_private(
-        &self,
-        source: &str,
-        incarnation: &str,
-        kind: &str,
-        fp: &str,
-    ) -> Result<Option<u64>> {
-        let prefix = part_key(&[keys::TRUST, CLAIMS], &[source, fp], None);
-        let mut below = None;
-        loop {
-            let chunk = index_chunk(self.read, id_range(&prefix, 0, below), CHUNK)?;
-            let Some(&(_, oldest)) = chunk.last() else {
-                return Ok(None);
-            };
-            for (inc, id) in &chunk {
-                if inc != incarnation {
-                    continue;
-                }
-                let v = load_event(self.read, OP, source, inc, *id)?;
-                if v.subject_kind == kind && v.visibility == "private" {
-                    return Ok(Some(*id));
-                }
-            }
-            if chunk.len() < CHUNK {
-                return Ok(None);
-            }
-            below = Some(oldest);
-        }
-    }
-
-    /// The take holder: the event's own, else the newest earlier take event of its key that names one, in its
-    /// incarnation. The events of a key that name a holder are read once.
-    fn take_holder(&mut self, e: &EventRecord) -> Result<Option<String>> {
-        if e.subject_kind != "take" {
-            return Ok(None);
-        }
-        if let Some(h) = holder(&e.value) {
-            return Ok(Some(h));
-        }
-        let named = self.holders_of(&e.source_id, &e.source_incarnation, &e.subject_key)?;
-        let before = named.partition_point(|(id, _)| *id < e.id);
-        Ok(before.checked_sub(1).map(|i| named[i].1.clone()))
-    }
-
-    /// The take events of a key in an incarnation that name a holder, as `(id, holder)` in id order, read once.
-    fn holders_of(
-        &mut self,
-        source: &str,
-        incarnation: &str,
-        key: &str,
-    ) -> Result<&Vec<(u64, String)>> {
-        let at = (key.to_owned(), incarnation.to_owned());
-        if !self.holders.contains_key(&at) {
-            let prefix = subject_prefix(source, "take", key);
-            let mut named = Vec::new();
-            for (inc, id) in index_entries(self.read, id_range(&prefix, 0, None), false)? {
-                if inc == incarnation {
-                    if let Some(h) = holder(&load_event(self.read, OP, source, &inc, id)?.value) {
-                        named.push((id, h));
-                    }
-                }
-            }
-            self.holders.insert(at.clone(), named);
-        }
-        Ok(&self.holders[&at])
-    }
-
-    fn facts(&mut self, e: &EventRecord) -> Result<Facts> {
-        Ok(Facts {
-            stream_visible: self.stream_visible(e)?,
-            later_private: self.later_private(e)?,
-            take_holder: self.take_holder(e)?,
-        })
-    }
-
-    /// Whether the lifetime is open with a live page that passes the floor (`listVisibleBeliefLifetimes`).
-    fn lifetime_visible(&mut self, lifetime: &str) -> Result<bool> {
+    /// The source and slug the lifetime holds now, when it is open with a live page that passes the floor
+    /// (`listVisibleBeliefLifetimes`) and lies in a granted source; `None` otherwise.
+    fn lifetime_now(&mut self, lifetime: &str) -> Result<Option<(String, String)>> {
         let Ok(lifetime) = canonical_uuid(lifetime) else {
-            return Ok(false);
+            return Ok(None);
         };
         if let Some(seen) = self.lifetimes.get(&lifetime) {
-            return Ok(*seen);
+            return Ok(seen.clone());
         }
         let seen = match live_page(self.read, &lifetime)? {
-            Some(page) => {
-                self.granted
+            Some(page)
+                if self
+                    .granted
                     .as_ref()
                     .is_none_or(|g| g.contains(&page.source_id))
-                    && !page_hidden_with(self.read, &page, self.floor, &self.owner_only)?
+                    && !page_hidden_with(self.read, &page, self.floor, &self.owner_only)? =>
+            {
+                Some((page.source_id, page.slug))
             }
-            None => false,
+            _ => None,
         };
-        self.lifetimes.insert(lifetime, seen);
+        self.lifetimes.insert(lifetime, seen.clone());
         Ok(seen)
     }
 
@@ -430,26 +293,17 @@ impl RowFacts<'_> {
             .is_some_and(|found| found.contains(incarnation)))
     }
 
-    /// `remoteVisibleBeliefRows` (src/core/belief/history.ts): whether a remote caller reading the take holders
-    /// `holders` may read the event.
-    fn readable(&mut self, e: &EventRecord, f: &Facts, holders: &[String]) -> Result<bool> {
-        if e.visibility != "world" || f.later_private {
-            return Ok(false);
-        }
-        if e.subject_kind == "take" && !f.take_holder.as_ref().is_some_and(|h| holders.contains(h))
+    /// `remoteVisibleBeliefRows` (src/core/belief/history.ts): whether a remote caller may read the event, a page or link event
+    /// recorded as world whose stream page is visible now under the slug it was recorded with.
+    fn readable(&mut self, e: &EventRecord, stream_visible: Option<bool>) -> Result<bool> {
+        if e.visibility != "world"
+            || !matches!(e.subject_kind.as_str(), "page" | "link" | "link_transition")
+            || stream_visible != Some(true)
         {
             return Ok(false);
         }
-        let stream = if e.page_lifetime.is_none() {
-            e.subject_kind == "fact"
-        } else {
-            f.stream_visible == Some(true)
-        };
-        if !stream {
-            return Ok(false);
-        }
         // The pages the event names, by the grammar of its writers and the table of its kind (refs.rs, table.rs): an event of a kind the
-        // table does not list, or that does not parse by it, is not read.
+        // table does not list or marks `!`, or that does not parse by it, is not read.
         let Some(named) = refs::named_pages(
             &e.subject_kind,
             &e.event_type,
@@ -459,12 +313,12 @@ impl RowFacts<'_> {
         ) else {
             return Ok(false);
         };
-        if self.label_pages_hidden(e, &named)? {
+        if self.label_pages_hidden(&named)? {
             return Ok(false);
         }
         for reference in &named.refs {
             let hidden = match reference {
-                PageRef::Lifetime(lifetime) => !self.lifetime_visible(lifetime)?,
+                PageRef::Lifetime(lifetime) => self.lifetime_now(lifetime)?.is_none(),
                 PageRef::Slug { incarnation, slug } => {
                     !self.incarnation_granted(incarnation)?
                         || self.slug_ref_hidden(incarnation, slug)?
@@ -551,44 +405,31 @@ impl RowFacts<'_> {
         Ok(hidden)
     }
 
-    /// Whether a page an event names by slug in its label fails the floor: the slugs of its own source (the page of its stream when
-    /// it has no page lifetime, the label's subject, entity and page slugs, and the pages a bare entity name reads as), and the
-    /// `[source, slug]` pairs of a link's label, whose source must be a granted one.
-    fn label_pages_hidden(&mut self, e: &EventRecord, named: &refs::Named) -> Result<bool> {
-        if e.subject_kind == "fact"
-            && e.page_lifetime.is_none()
-            && self.slug_hidden(&e.source_id, &e.slug)?
-        {
-            return Ok(true);
-        }
-        for slug in &named.own_slugs {
-            if self.slug_hidden(&e.source_id, slug)? {
+    /// Whether a page a link's label names is hidden: its source is not a granted one, it is not the source and slug the page its key
+    /// names there holds now, or it fails the floor.
+    fn label_pages_hidden(&mut self, named: &refs::Named) -> Result<bool> {
+        for label in &named.label_pages {
+            if self
+                .granted
+                .as_ref()
+                .is_some_and(|g| !g.contains(&label.source))
+            {
                 return Ok(true);
             }
-        }
-        if let Some(entity) = named.entity_slug.as_deref().filter(|s| !s.contains('/')) {
-            for dir in NAME_KEY_PAGE_DIRS {
-                if self.slug_hidden(&e.source_id, &format!("{dir}/{entity}"))? {
-                    return Ok(true);
-                }
-            }
-        }
-        for (source, slug) in &named.label_pages {
-            if self.granted.as_ref().is_some_and(|g| !g.contains(source))
-                || self.slug_hidden(source, slug)?
-            {
+            let current = match &label.bound {
+                PageRef::Lifetime(lifetime) => self
+                    .lifetime_now(lifetime)?
+                    .is_some_and(|(source, slug)| source == label.source && slug == label.slug),
+                PageRef::Slug { slug, .. } => *slug == label.slug,
+            };
+            if !current || self.slug_hidden(&label.source, &label.slug)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn row(e: EventRecord, f: Facts) -> Value {
-        let Facts {
-            stream_visible,
-            later_private,
-            take_holder,
-        } = f;
+    fn row(e: EventRecord, stream_visible: Option<bool>) -> Value {
         json!({
             "id": e.id,
             "slug": e.slug,
@@ -611,8 +452,6 @@ impl RowFacts<'_> {
             "purged": e.purged,
             "redacted_fields": e.redacted_fields,
             "stream_visible": stream_visible,
-            "later_private": later_private,
-            "take_holder": take_holder,
         })
     }
 }
@@ -673,8 +512,6 @@ impl Store {
             streams: HashMap::new(),
             hidden: HashMap::new(),
             lifetimes: HashMap::new(),
-            private_claims: HashMap::new(),
-            holders: HashMap::new(),
             granted: q
                 .granted_sources
                 .as_ref()
@@ -687,11 +524,6 @@ impl Store {
         };
         // A remote read judges each event before the limit and the cursor count it, so a hidden event takes no
         // place in a page and a cursor is only ever the id of an event the caller may read.
-        let holders = q.remote.then(|| {
-            q.takes_holders
-                .clone()
-                .unwrap_or_else(|| vec!["world".to_owned()])
-        });
         let mut out = Vec::new();
         while out.len() < limit && high.is_none_or(|h| low < h) {
             let (start, end) = id_range(&prefix, low, high);
@@ -722,17 +554,13 @@ impl Store {
                 if facts.hidden_by_later(&e)? {
                     continue;
                 }
-                // A private event is never sent to a remote caller: no fact of it needs reading.
-                if holders.is_some() && e.visibility != "world" {
+                // A private event, and an event of any subject but a page or a link, is never sent to a remote caller: no fact of it
+                // needs reading.
+                let stream_visible = facts.stream_visible(&e)?;
+                if q.remote && !facts.readable(&e, stream_visible)? {
                     continue;
                 }
-                let f = facts.facts(&e)?;
-                if let Some(holders) = &holders
-                    && !facts.readable(&e, &f, holders)?
-                {
-                    continue;
-                }
-                out.push(RowFacts::row(e, f));
+                out.push(RowFacts::row(e, stream_visible));
             }
             match last {
                 Some(id) if scanned == BATCH => {
@@ -948,18 +776,14 @@ mod tests {
         );
         let rows = store.read_belief_history_rows(&query(json!({}))).unwrap();
         assert_eq!(pick(&rows, "id"), [1, 2, 4, 5].map(Value::from));
-        assert_eq!(
-            pick(&rows, "later_private"),
-            [true, false, false, false].map(Value::from)
+        // The raw row carries no later-private or holder column: a remote read judges the subject kind and the stream only.
+        assert!(
+            rows.iter()
+                .all(|r| r.get("later_private").is_none() && r.get("take_holder").is_none())
         );
-        assert_eq!(
-            pick(&rows, "take_holder"),
-            [json!("alice"), json!("alice"), Value::Null, Value::Null]
-        );
-        // A quarantined page hides its fact and take streams only.
         assert_eq!(
             pick(&rows, "stream_visible"),
-            [json!(true), json!(true), Value::Null, json!(true)]
+            [json!(true), json!(true), Value::Null, json!(false)]
         );
         assert_eq!(rows[0]["value"], json!({"holder": "alice"}));
         let desc = store
@@ -989,11 +813,7 @@ mod tests {
         let private = page(&store, "people/p", json!({"visibility": "private"}));
         mint(&store, L1, "people/a", open);
         mint(&store, L2, "people/p", private);
-        // Keys are the ones the writers make (refs.rs): a fact key, a take key and link keys, each over the lifetimes.
-        let fkey = |name: &str, lifetime: &str| {
-            json!(["f", format!("L:{lifetime}"), 2, name, "world"]).to_string()
-        };
-        let tkey = |claim: &str| json!(["t", format!("L:{L1}"), claim, 0]).to_string();
+        // Keys are the ones the writers make (refs.rs): link keys over the lifetimes.
         let lkey = |from: &str, to: &str| {
             json!([
                 "l",
@@ -1004,51 +824,47 @@ mod tests {
                 null
             ])
         };
-        let hidden = fkey("hidden", L2);
-        // A fact on a page with no lifetime: named by slug, and a page that does not exist hides nothing.
-        let seen = json!([
-            "f",
-            format!("S:{}:people/none", incarnation(&store)),
-            2,
-            "seen",
-            "world"
-        ])
-        .to_string();
-        let fact = |key: &str, lifetime: Value| json!({"subject_kind": "fact", "subject_key": key, "page_lifetime": lifetime});
-        // Ids 1..=6 are events the caller may not read: a private page's stream, a private event, a take of another
-        // holder, a link that names the private page's lifetime and one with a key that is no list.
-        event(&store, "a1", fact(&hidden, json!(L2)));
+        let fkey = json!(["f", format!("L:{L2}"), 2, "hidden", "world"]).to_string();
+        let pkey = json!(["p", format!("L:{L1}")]).to_string();
+        let page_event = |lifetime: Value, slug: &str, visibility: &str| json!({"subject_kind": "page", "subject_key": pkey, "event_type": "page.published", "page_lifetime": lifetime, "slug": slug, "visibility": visibility});
+        let link =
+            |key: &str| json!({"subject_kind": "link", "subject_key": key, "page_lifetime": L1});
+        let transition = |key: &str| json!({"subject_kind": "link_transition", "subject_key": key, "page_lifetime": L1});
+        // Ids 1..=9 are events the caller may not read: a fact, a take, a hold, a page event recorded private, a page event with no
+        // lifetime, a page event under a slug the lifetime no longer has, a link that names the private page's lifetime, a transition
+        // that names it and a link with a key that is no list.
+        event(
+            &store,
+            "a1",
+            json!({"subject_kind": "fact", "subject_key": fkey, "page_lifetime": L1}),
+        );
         event(
             &store,
             "a2",
-            json!({"subject_kind": "fact", "subject_key": hidden, "visibility": "private"}),
+            json!({"subject_kind": "take", "subject_key": "t", "value": "{\"holder\": \"world\"}", "page_lifetime": L1}),
         );
         event(
             &store,
             "a3",
-            json!({"subject_kind": "take", "subject_key": tkey("t"), "value": "{\"holder\": \"eve\"}", "page_lifetime": L1}),
+            json!({"subject_kind": "fact", "subject_key": "h", "event_type": "fact.trust.held", "page_lifetime": L1}),
         );
-        let link =
-            |key: &str| json!({"subject_kind": "link", "subject_key": key, "page_lifetime": L1});
-        let transition = |key: &str| json!({"subject_kind": "link_transition", "subject_key": key, "page_lifetime": L1});
+        event(&store, "a4", page_event(json!(L1), "people/a", "private"));
+        event(&store, "a5", page_event(Value::Null, "people/a", "world"));
+        event(&store, "a6", page_event(json!(L1), "people/old", "world"));
+        event(&store, "a7", link(&lkey(L1, L2).to_string()));
         event(
             &store,
-            "a4",
+            "a8",
             transition(&json!(["lt", lkey(L2, L1), "kind", "2026-01-01", "producer"]).to_string()),
         );
-        event(&store, "a5", link(&lkey(L1, L2).to_string()));
-        event(&store, "a6", link("not a list"));
-        // Ids 7..=9 are readable: a fact with no page, a link between open pages, a take of the holder `world`.
-        event(&store, "b1", fact(&seen, Value::Null));
-        event(
-            &store,
-            "b2",
-            transition(&json!(["lt", lkey(L1, L1), "kind", "2026-01-01", "producer"]).to_string()),
-        );
+        event(&store, "a9", link("not a list"));
+        // Ids 10..=12 are readable: a page event of the open page, a link between open pages and a transition of it.
+        event(&store, "b1", page_event(json!(L1), "people/a", "world"));
+        event(&store, "b2", link(&lkey(L1, L1).to_string()));
         event(
             &store,
             "b3",
-            json!({"subject_kind": "take", "subject_key": tkey("w"), "value": "{\"holder\": \"world\"}", "page_lifetime": L1}),
+            transition(&json!(["lt", lkey(L1, L1), "kind", "2026-01-01", "producer"]).to_string()),
         );
         let remote = |extra: Value| {
             let mut base = json!({"remote": true});
@@ -1058,32 +874,32 @@ mod tests {
             query(base)
         };
         let ids = |q: HistoryQuery| pick(&store.read_belief_history_rows(&q).unwrap(), "id");
-        assert_eq!(ids(query(json!({}))).len(), 9);
-        assert_eq!(ids(remote(json!({}))), [7, 8, 9].map(Value::from));
+        assert_eq!(ids(query(json!({}))).len(), 12);
+        assert_eq!(ids(remote(json!({}))), [10, 11, 12].map(Value::from));
         // One readable event a page, whatever the number of hidden ones in front of it, and the cursor is that event's id.
-        assert_eq!(ids(remote(json!({"limit": 1}))), [Value::from(7)]);
+        assert_eq!(ids(remote(json!({"limit": 1}))), [Value::from(10)]);
         assert_eq!(
-            ids(remote(json!({"limit": 1, "afterId": 7}))),
-            [Value::from(8)]
+            ids(remote(json!({"limit": 1, "afterId": 10}))),
+            [Value::from(11)]
         );
         assert_eq!(
-            ids(remote(json!({"limit": 1, "afterId": 9}))),
+            ids(remote(json!({"limit": 1, "afterId": 12}))),
             Vec::<Value>::new()
         );
         assert_eq!(
             ids(remote(json!({"limit": 2, "descending": true}))),
-            [9, 8].map(Value::from)
+            [12, 11].map(Value::from)
         );
         assert_eq!(
             ids(remote(
-                json!({"limit": 1, "descending": true, "beforeId": 8})
+                json!({"limit": 1, "descending": true, "beforeId": 11})
             )),
-            [Value::from(7)]
+            [Value::from(10)]
         );
         // A subject, a window and a key list that match only hidden events answer as ones that match nothing.
         let nothing = [
-            json!({"subjectKey": hidden}),
-            json!({"subjectKeys": [hidden, "no-such-key"]}),
+            json!({"subjectKey": fkey}),
+            json!({"subjectKeys": [fkey, "no-such-key"]}),
             json!({"recordedAfter": "2999-01-01T00:00:00Z"}),
             json!({"slug": "people/none"}),
         ];
@@ -1094,64 +910,44 @@ mod tests {
             }
             assert_eq!(ids(remote(q)), Vec::<Value>::new(), "{extra}");
         }
-        // The take holders the caller may read come from the query.
-        let eve = remote(json!({"takesHolders": ["eve"]}));
-        assert_eq!(ids(eve), [3, 7, 8].map(Value::from));
-        // Once the page of a link's lifetime is soft-deleted, the link's events are no longer readable.
+        // The take holders in the query have no effect: a take is never read.
+        let eve = remote(json!({"takesHolders": ["eve", "world"]}));
+        assert_eq!(ids(eve), [10, 11, 12].map(Value::from));
+        // Once the page of a lifetime is soft-deleted, its events are no longer readable.
         store.soft_delete_page("people/a", Some("default")).unwrap();
-        assert_eq!(ids(remote(json!({}))), [7].map(Value::from));
+        assert_eq!(ids(remote(json!({}))), Vec::<Value>::new());
     }
 
     #[test]
     fn an_event_that_names_a_fact_or_take_by_key_is_never_read_remotely() {
         let store = store();
         let open = page(&store, "people/a", json!({}));
-        let quarantined = page(&store, "people/q", json!({"quarantine": "x"}));
         mint(&store, L1, "people/a", open);
-        mint(&store, L2, "people/q", quarantined);
-        let fk = |lifetime: &str, name: &str, visibility: &str| {
-            json!(["f", format!("L:{lifetime}"), 2, name, visibility]).to_string()
-        };
+        let fk = |name: &str| json!(["f", format!("L:{L1}"), 2, name, "world"]).to_string();
         let tk = |claim: &str| json!(["t", format!("L:{L1}"), claim, 0]).to_string();
         let held = json!(["h", format!("L:{L1}"), "fact", "abc"]).to_string();
         let ontology = json!(["o", format!("L:{L1}"), "dimension", "hash", null, null]).to_string();
-        let fact = |key: &str, extra: Value| {
-            let mut base = json!({"subject_kind": "fact", "subject_key": key, "page_lifetime": L1});
-            for (k, v) in extra.as_object().unwrap() {
-                base[k] = v.clone();
-            }
-            base
+        let own = |key: &str, kind: &str| json!({"subject_kind": kind, "subject_key": key, "page_lifetime": L1});
+        // A page's trust re-tiering, whose cause names the subjects it moved.
+        let retier = |inputs: Value| {
+            let cause = json!({"op": "trust.propagation", "inputs": inputs});
+            json!({"subject_kind": "page", "subject_key": json!(["p", format!("L:{L1}")]).to_string(), "event_type": "trust.retiered", "page_lifetime": L1,
+                "value": "{\"from\": \"a\", \"to\": \"b\"}", "cause": cause.to_string()})
         };
-        let take = |claim: &str, holder: &str| json!({"subject_kind": "take", "subject_key": tk(claim), "value": format!("{{\"holder\": \"{holder}\"}}"), "page_lifetime": L1});
-        let retier = |names: &str| {
-            let cause = json!({"op": "trust.propagation", "inputs": [{"subject_key": names, "event_key": "ab"}]});
-            fact(
-                &fk(L1, "own", "world"),
-                json!({"event_type": "trust.retiered", "value": "{\"from\": \"a\", \"to\": \"b\"}", "cause": cause.to_string()}),
-            )
-        };
-        // Ids 1..=4: a private event of the claim `moved`, a take of eve, a take of world, a plain world fact.
-        event(
-            &store,
-            "a1",
-            fact(
-                &fk(L1, "moved", "world"),
-                json!({"visibility": "private", "claim_fp": "moved"}),
-            ),
-        );
-        event(&store, "a2", take("te", "eve"));
-        event(&store, "a3", take("tw", "world"));
-        event(&store, "a4", fact(&fk(L1, "ok", "world"), json!({})));
-        // Ids 5..=12: retiers whose cause names a fact whose key says private, a fact of a claim a private event carries, a fact on a
-        // quarantined page, eve's take, a world fact, a world take, a hold and an ontology key: whoever the subject is, none is read.
-        event(&store, "b1", retier(&fk(L1, "x", "private")));
-        event(&store, "b2", retier(&fk(L1, "moved", "world")));
-        event(&store, "b3", retier(&fk(L2, "q", "world")));
-        event(&store, "b4", retier(&tk("te")));
-        event(&store, "b5", retier(&fk(L1, "ok", "world")));
-        event(&store, "b6", retier(&tk("tw")));
-        event(&store, "b7", retier(&held));
-        event(&store, "b8", retier(&ontology));
+        let input = |names: &str| json!({"subject_key": names, "event_key": "ab"});
+        // Ids 1..=4: a fact, a take, a hold and an ontology event: whoever the subject is, none is read.
+        event(&store, "a1", own(&fk("ok"), "fact"));
+        event(&store, "a2", own(&tk("tw"), "take"));
+        event(&store, "a3", own(&held, "fact"));
+        event(&store, "a4", own(&ontology, "fact"));
+        // Ids 5..=9: retiers whose cause names a fact, a take, a hold, an ontology key or any text: none is read.
+        event(&store, "b1", retier(json!([input(&fk("ok"))])));
+        event(&store, "b2", retier(json!([input(&tk("tw"))])));
+        event(&store, "b3", retier(json!([input(&held)])));
+        event(&store, "b4", retier(json!([input(&ontology)])));
+        event(&store, "b5", retier(json!([input("any text")])));
+        // Id 10: a retier that names no subject is read.
+        event(&store, "c1", retier(json!([])));
         let ids = |extra: Value| {
             let mut base = json!({"remote": true});
             for (k, v) in extra.as_object().unwrap() {
@@ -1159,11 +955,11 @@ mod tests {
             }
             pick(&store.read_belief_history_rows(&query(base)).unwrap(), "id")
         };
-        assert_eq!(ids(json!({"remote": false})).len(), 12);
-        assert_eq!(ids(json!({})), [3, 4].map(Value::from));
+        assert_eq!(ids(json!({"remote": false})).len(), 10);
+        assert_eq!(ids(json!({})), [10].map(Value::from));
         assert_eq!(
-            ids(json!({"takesHolders": ["eve"]})),
-            [2, 4].map(Value::from)
+            ids(json!({"takesHolders": ["world"]})),
+            [10].map(Value::from)
         );
     }
 

@@ -218,7 +218,6 @@ describe('pregate allowlist: Rust store lines the secrets check reads as keys, p
     ] },
     { path: 'rust/crates/gbrain-store/src/trust/belief_history.rs', finding: 'env.kv', tails: [
       'e.subject_key,',
-      'later_private,',
     ] },
     { path: 'rust/crates/gbrain-store/src/trust/belief_redactions.rs', finding: 'env.kv', tails: [
       'need(&row.subject_key, "subject_key")?,',

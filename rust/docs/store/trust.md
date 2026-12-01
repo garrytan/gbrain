@@ -393,14 +393,21 @@ because enable refused on this engine before it, so no store could hold a baseli
 - `readBeliefHistoryRows` reads the source's current incarnation by id, ascending or descending, in batches, with
   the slug, subject key, recorded-time window, subject key list and `beforeId` filters. Each row carries
   `stream_visible` (the stream lifetime is open, its page live at the same source and slug, the same page when the
-  lifetime names one, and the page passes the caller's floor; for facts and takes it is not quarantined; null with no
-  live page), `later_private` (a later private event of the same claim fingerprint and kind) and `take_holder` (the
-  event's own holder, else the newest earlier one of the key). A key with a `derived.hidden` event in any incarnation
-  hides its events below that marker and its backfill events. With `remote` the page holds only the events a remote
-  caller may read (`remoteVisibleBeliefRows`: world visibility, no later private event of the claim, a take holder in
-  `takesHolders` (`world` when absent), a live visible stream, and for a link every lifetime its key names open with a
-  visible page), judged before the limit and the cursor apply; a link key that is no list hides its event. With `grantedSources` (the sources of a brain server
-  caller's grant) every page a link key names, by lifetime or by `S:<incarnation>:<slug>`, must also lie in a granted source. A page a link names by slug that exists in a source of that incarnation must pass the floor. A fact event is read only when the entity its value names, the entity its label names (and the pages a bare name key reads as) and, with no page lifetime, the page of its stream are pages that pass the floor (a page that does not exist hides nothing); a removal event is judged by its label. Any lifetime or slug ref in an event's key, value or cause (`from_key`, `from_lifetime`, `replaced_by`, `replaces`, an ontology key's entity) is checked the same way: a uuid that is a page lifetime must be open with a live page that passes the floor in a granted source, and a slug ref must name no page that fails the floor. What an event names is read by the grammar of its writers (`trust/belief_history/refs.rs`, written in `docs/designs/rust-engine/multi-user-server.md`, "The pages a belief event names"), never by scanning text: each ref is one whole string, so the work is linear in the event, and an event whose key, value or cause does not parse is hidden. The fields an event's value and cause may carry are an allowlist by kind of event (`trust/belief_history/table.rs`, the same text as `src/core/engine-sql/belief-event-table.ts`, pinned equal by `test/belief-event-table-parity.test.ts`): a kind or a field the table does not list hides the event, a rename's `old_slug`, `new_slug` and `absorbed_lifetime` are checked as slugs and a lifetime, and an aggregate field is not read by a remote caller (the TypeScript layer above the read removes it). A writer adds a field to the table before it emits it (`test/belief-event-writers-guard.test.ts`).
+  lifetime names one, and the page passes the caller's floor; null with no live page). A key with a `derived.hidden`
+  event in any incarnation hides its events below that marker and its backfill events. With `remote` the page holds
+  only page and link events (`remoteVisibleBeliefRows`): every fact, take, ontology, hold, claim and coverage event is
+  hidden, and a page or link event is read only when its own recorded visibility is world, its stream is live and
+  visible now, every page it names is open, live, passes the floor and lies in a granted source, and any slug it
+  carries in a value or cause field is the current slug of the lifetime it names, judged before the limit and the
+  cursor apply. A link key that is no list hides its event. `takesHolders` is accepted and has no effect. What an event
+  names is read by the grammar of its writers (`trust/belief_history/refs.rs`, written in
+  `docs/designs/rust-engine/multi-user-server.md`, "The pages a belief event names"), never by scanning text: each ref
+  is one whole string, so the work is linear in the event, and an event whose key, value or cause does not parse is
+  hidden. The fields an event's value and cause may carry are an allowlist by kind of event
+  (`trust/belief_history/table.rs`, the same text as `src/core/engine-sql/belief-event-table.ts`, pinned equal by
+  `test/belief-event-table-parity.test.ts`): a kind or a field the table does not list hides the event, a kind the table
+  marks `!` is never read remotely, and an aggregate field is not read by a remote caller (the TypeScript layer above
+  the read removes it). A writer adds a field to the table before it emits it (`test/belief-event-writers-guard.test.ts`).
   `listVisibleBeliefLifetimes` answers each listed
   lifetime once, in uuid text order, when it is open and its page is live and passes the floor.
 - `readLedgerSource` reads the newest coverage event of the current incarnation that is not `coverage.restored`, and
