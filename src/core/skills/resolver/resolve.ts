@@ -322,6 +322,70 @@ export function errorTurnOutput(err: ResolverError, opts: { shadow?: boolean; ca
 const PICKER_RENDER_RESERVE_MS = 20;
 const PICKER_FILE_CAP_BYTES = 16 * 1024 * 1024;
 
+interface ShortlistCand { c: number; doc: number; score: number; name: string; id: string; cat: string }
+
+function cmpShortlist(a: ShortlistCand, b: ShortlistCand): number {
+  return b.score - a.score
+    || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    || (a.cat < b.cat ? -1 : a.cat > b.cat ? 1 : 0)
+    || (a.c - b.c);
+}
+
+/** Merge eligible shortlist candidates across catalogs by BM25F score (or global RRF when vectors are active) with deterministic tie-breaking. */
+function selectPickerShortlist(
+  loaded: readonly OpenedCatalog[],
+  ranks: readonly RankResult[],
+  cos: readonly (Float64Array | null)[],
+  others: boolean,
+  offer: (c: number, doc: number) => void,
+  offeredSize: () => number,
+  check: () => void,
+): void {
+  const lexical: ShortlistCand[] = [];
+  let checked = 0;
+  loaded.forEach((l, c) => {
+    for (const r of ranks[c]!.ranked) {
+      if ((++checked & 255) === 0) check();
+      const m = l.ix.meta(r.doc);
+      if (!m.dep && !(others && m.aud)) lexical.push({ c, doc: r.doc, score: r.score, name: m.name, id: m.id, cat: l.name });
+    }
+  });
+  lexical.sort(cmpShortlist);
+  check();
+  if (!cos.some(Boolean)) {
+    for (const item of lexical) {
+      if (offeredSize() >= PICKER_SHORTLIST) break;
+      offer(item.c, item.doc);
+    }
+    return;
+  }
+  const vecCands: ShortlistCand[] = [];
+  loaded.forEach((l, c) => {
+    const a = cos[c];
+    if (!a) return;
+    for (let d = 0; d < l.ix.n; d++) {
+      if ((++checked & 255) === 0) check();
+      const m = l.ix.meta(d);
+      if (!m.dep && !(others && m.aud)) vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id, cat: l.name });
+    }
+  });
+  vecCands.sort(cmpShortlist);
+  check();
+  const rrf = new Map<string, ShortlistCand>();
+  lexical.forEach((item, i) => { rrf.set(`${item.c}:${item.doc}`, { ...item, score: 1 / (RRF_K + i) }); });
+  vecCands.forEach((item, i) => {
+    const k = `${item.c}:${item.doc}`;
+    const prev = rrf.get(k);
+    if (prev) prev.score += 1 / (RRF_K + i);
+    else rrf.set(k, { ...item, score: 1 / (RRF_K + i) });
+  });
+  for (const item of [...rrf.values()].sort(cmpShortlist)) {
+    if (offeredSize() >= PICKER_SHORTLIST) break;
+    offer(item.c, item.doc);
+  }
+}
+
 /** A catalog's picker.json descriptions by id, or null when it is missing or from another build (the index's summaries are used then). */
 function readPickerDescriptions(home: string, c: OpenedCatalog): Map<string, string> | null {
   try {
@@ -492,8 +556,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       if (total <= PICKER_FULL_CATALOG_MAX) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
       else {
         await awaitVectors();
-        const lists = loaded.map((_, c) => fused(c, -Infinity));
-        for (let i = 0; i < Math.max(...lists.map(r => r.length)) && offered.size < PICKER_SHORTLIST; i++) loaded.forEach((_, c) => { const r = lists[c]![i]; if (r && offered.size < PICKER_SHORTLIST) offer(c, r.doc); });
+        selectPickerShortlist(loaded, ranks, cos, others, offer, () => offered.size, check);
       }
       const skills: PickerSkill[] = [...offered].map(([id, { c, doc }]) => ({ id, description: loaded[c]!.receipt.catalog.hints === 'names_only' ? '' : descriptions[c]?.get(id) ?? metaOf(c, doc).summary }));
       const r0 = performance.now();

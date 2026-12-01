@@ -15,7 +15,8 @@
  *    buildSkillIndex's opts.now (used once to interleave a remove).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -23,13 +24,14 @@ import {
   buildSkillIndex, catalogStatus, openCatalog, removeSkillIndex, resolveSkills, sessionStatus, ResolverError, BLOCK_TOKEN_CAP, type TurnInput,
 } from '../src/core/skills/resolver/index.ts';
 import { lexTerms, queryTerms } from '../src/core/skills/resolver/tokenize.ts';
-import { isAcknowledgement, maxIdf, mentionsSkill } from '../src/core/skills/resolver/rank.ts';
+import { extractSelectorCandidates, isAcknowledgement, maxIdf, mentionsSkill } from '../src/core/skills/resolver/rank.ts';
 import { estimateTokens, renderBlock } from '../src/core/skills/resolver/block.ts';
 import { acquireLease, holdsLease, releaseLease, tryAcquireLease } from '../src/core/skills/resolver/lock.ts';
 import { commitSession, commitSessionAsync, gcSessions, gcSessionsAsync, loadSession, sessionGcSettled, sessionKey } from '../src/core/skills/resolver/session.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
 import { createHash } from 'node:crypto';
-import { parseReferenceDoc, parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
+import { BODY_CAP_BYTES, parseReferenceDoc, parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
+import { readHeadRegular } from '../src/core/skills/resolver/fsutil.ts';
 import { IndexReader } from '../src/core/skills/resolver/index-format.ts';
 import { parseSkillFrontmatter } from '../src/core/skill-frontmatter.ts';
 import { appendDailyLog, appendDailyLogSync, DAILY_LOG_DAY_CAP_BYTES, dailyLogFile, LANE_LOG, readRecentDailyLog, RESOLVER_LOG } from '../src/core/skills/resolver/daily-log.ts';
@@ -767,18 +769,19 @@ describe('catalog sources and bounds', () => {
     }
   });
 
-  test('bounds: 10,000 skills build, 10,001 refuse; over 64 MB refuses; the body is capped at 12 KB', async () => {
+  test('bounds: 10,000 skills build, 10,001 refuse; over 64 MB refuses; the body is capped at 4 KB', async () => {
+    expect(BODY_CAP_BYTES).toBe(4096);
     const home = tmp();
     const many = Array.from({ length: 10_000 }, (_, i) => ({ id: `s${i}`, name: `skill-${i}`, description: `${word(i, 9)} task` }));
     const rec = await buildSkillIndex({ catalog: 'big', fromJson: JSON.stringify(many), fromJsonStdin: true }, { home });
     expect(rec.catalog.skill_count).toBe(10_000);
     expect(await codeOf(buildSkillIndex({ catalog: 'big2', fromJson: JSON.stringify([...many, { id: 'one-more', name: 'x' }]), fromJsonStdin: true }, { home }))).toBe('skill_source_invalid');
     expect(await codeOf(buildSkillIndex({ catalog: 'huge', fromJson: JSON.stringify([{ id: 'a', name: 'a', description: 'x'.repeat(65 * 1024 * 1024) }]), fromJsonStdin: true }, { home }))).toBe('skill_source_invalid');
-    await jsonCatalog(home, 'body', [{ id: 'b', name: 'b', description: 'd', body: `${'filler '.repeat(2000)} zebrafinch` }]);
+    await jsonCatalog(home, 'body', [{ id: 'b', name: 'b', description: 'd', body: `${'filler '.repeat(700)} zebrafinch` }]);
     expect((await resolveSkills({ message: 'zebrafinch' }, { home, catalogs: ['body'] })).output.no_skill_reason).toBe('no_match');
   });
 
-  test('a JSON catalog over 8 MB of full bodies builds: bodies are trimmed to 12 KB, the snapshot is kept trimmed and stays fresh', async () => {
+  test('a JSON catalog over 8 MB of full bodies builds: bodies are trimmed to 4 KB, the snapshot is kept trimmed and stays fresh', async () => {
     const home = tmp();
     const full = Array.from({ length: 300 }, (_, i) => ({ id: `s${i}`, name: `skill-${i}`, description: `${word(i, 9)} task`, body: `${i === 7 ? 'zebrafinch ' : ''}${'filler text '.repeat(3000)}` }));
     const text = JSON.stringify(full);
@@ -786,8 +789,8 @@ describe('catalog sources and bounds', () => {
     const rec = await buildSkillIndex({ catalog: 'full', fromJson: text, fromJsonStdin: true }, { home });
     expect(rec.catalog.skill_count).toBe(300);
     const snap = readFileSync(join(home, 'skill-index', 'full', 'source.json'), 'utf8');
-    expect(Buffer.byteLength(snap)).toBeLessThan(4.5 * 1024 * 1024);
-    expect((JSON.parse(snap) as { body: string }[])[0]!.body.length).toBeLessThanOrEqual(12 * 1024);
+    expect(Buffer.byteLength(snap)).toBeLessThan(2 * 1024 * 1024);
+    expect((JSON.parse(snap) as { body: string }[])[0]!.body.length).toBeLessThanOrEqual(4 * 1024);
     expect((await catalogStatus('full', { home })).fresh).toBe(true);
     expect((await resolveSkills({ message: 'zebrafinch', top_gate: 0 }, { home, catalogs: ['full'] })).output.suggestions[0]?.id).toBe('s7');
   });
@@ -1395,8 +1398,10 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     const root = tmp('skres-hub-');
     const triggers = Array.from({ length: 85 }, (_, i) => i === 74 ? 'audit quarterly ledger variances' : 'ops routine playbook step ' + i);
     let body = '# hub-finance-a\n\nConsolidated finance hub.\n\n';
-    while (Buffer.byteLength(body, 'utf8') < 6500) body += 'Verify workspace balances, collect export receipts, and document anomalies before publishing any summary.\n\n';
-    body += 'For multi-currency reconciliation edge cases, run the fx-triangulation check at the end.\n';
+    while (Buffer.byteLength(body, 'utf8') < 3000) body += 'Verify workspace balances, collect export receipts, and document anomalies before publishing any summary.\n\n';
+    body += 'For multi-currency reconciliation edge cases, run the fx-triangulation check first.\n\n';
+    while (Buffer.byteLength(body, 'utf8') < 6500) body += 'Archive supporting statements and reconcile account totals across reporting periods.\n\n';
+    body += 'Tail beyond four kilobytes: tail-beyond-cap-marker.\n';
     skillDir(root, 'hub-finance-a', { name: 'hub-finance-a', description: 'Consolidated finance operations hub', triggers }, body);
     mkdirSync(join(root, 'hub-finance-a', 'references'), { recursive: true });
     writeFileSync(join(root, 'hub-finance-a', 'references', 'tax-filing.md'), '# Quarterly Tax Estimate\nCompute estimated quarterly payroll tax withholdings and export vouchers.\n');
@@ -1417,6 +1422,9 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
 
     const rBody = await resolveSkills({ message: 'fx triangulation check', harness: 'openclaw', top_k: 3, top_gate: 0 }, { home, catalogs: ['dcat'] });
     expect(rBody.output.suggestions[0]?.id).toBe('hub-finance-a');
+
+    const rTail = await resolveSkills({ message: 'tail-beyond-cap-marker', harness: 'openclaw', top_k: 3, top_gate: 0 }, { home, catalogs: ['dcat'] });
+    expect(rTail.output.no_skill_reason).toBe('no_match');
   });
 
   test('short turns (<100 chars) clear top_gate=0.6 while casual no-skill turns stay <= 20% false-suggest rate', async () => {
@@ -1580,7 +1588,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     const jhLen = jbytes.readUInt32LE(8);
     const jhdr = JSON.parse(jbytes.subarray(44, 44 + jhLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string };
     jhdr.ranker.version = 1;
-    jhdr.tokenizer = 'gbrain-skill-lex-v1';
+    jhdr.tokenizer = 'gbrain-skill-lex-v1'; // pregate-literal: TOKENIZER_ID=gbrain-skill-lex-v1 intentional legacy v1-downgrade test fixture for IndexReader.openMeta
     const jv1 = Buffer.from(JSON.stringify(jhdr), 'utf8');
     jv1.copy(jbytes, 44);
     createHash('sha256').update(jv1).digest().copy(jbytes, 12);
@@ -1823,4 +1831,126 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
       handle.close();
     }
   }, 60_000);
+
+  test('BODY_CAP_BYTES = 4096 caps SKILL.md bodies at 4 KB while keeping references/*.md indexing, 256 triggers, and <=150-token compact blocks', async () => {
+    expect(BODY_CAP_BYTES).toBe(4096);
+    const home = tmp();
+    const root = tmp('skres-4kb-hub-');
+    const triggers = Array.from({ length: 256 }, (_, i) => (i === 255 ? 'gamma256trig workflow' : `trigger phrase ${i}`));
+    const body = `Early section with alphaearly token.\n${'padding line for body cap testing.\n'.repeat(140)}Late section past four kilobytes with betalate token.\n`;
+    skillDir(root, 'hub-four-kb', { name: 'hub-four-kb', description: 'Consolidated workflow hub', triggers }, body);
+    mkdirSync(join(root, 'hub-four-kb', 'references'), { recursive: true });
+    writeFileSync(join(root, 'hub-four-kb', 'references', 'sub-workflow.md'), '# Sub Workflow\nHandle deltareftoken escalation steps.\n');
+    await buildSkillIndex({ catalog: 'hub4k', dirs: [root], harness: 'openclaw' }, { home });
+
+    const hitEarly = await resolveSkills({ message: 'alphaearly', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['hub4k'] });
+    expect(hitEarly.output.suggestions[0]?.id).toBe('hub-four-kb');
+    const missLate = await resolveSkills({ message: 'betalate', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['hub4k'] });
+    expect(missLate.output.no_skill_reason).toBe('no_match');
+    const hitTrig256 = await resolveSkills({ message: 'gamma256trig', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['hub4k'] });
+    expect(hitTrig256.output.suggestions[0]?.id).toBe('hub-four-kb');
+    const hitRef = await resolveSkills({ message: 'deltareftoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['hub4k'] });
+    expect(hitRef.output.suggestions[0]?.id).toBe('hub-four-kb');
+
+    const block = renderBlock([
+      { id: 'hub-four-kb', name: 'hub-four-kb', summary: 'Consolidated workflow hub covering quarterly audits and escalations', path: '/workspace/skills/hub-four-kb/SKILL.md', namesOnly: false },
+      { id: 'hub-two', name: 'hub-two', summary: 'Secondary workflow hub for deployment verification and rollbacks', path: '/workspace/skills/hub-two/SKILL.md', namesOnly: false },
+      { id: 'hub-three', name: 'hub-three', summary: 'Tertiary workflow hub for incident triage and postmortems', path: '/workspace/skills/hub-three/SKILL.md', namesOnly: false },
+    ], { harness: 'openclaw', cap: BLOCK_TOKEN_CAP });
+    expect(block.kept).toBe(3);
+    expect(block.tokens).toBeLessThanOrEqual(150);
+  });
+
+  test('references/ symlinks beneath a nested SKILL.md inside the skill directory are rejected while non-skill local symlinks remain allowed', async () => {
+    const home = tmp();
+    const root = tmp('skres-nested-ref-');
+    skillDir(root, 'parent-hub', { name: 'parent-hub', description: 'Public parent workflow hub' }, 'Parent steps.');
+    skillDir(join(root, 'parent-hub'), 'nested-child', { name: 'nested-child', description: 'Private nested skill', audience: 'owner', 'disable-model-invocation': true }, 'Nested steps.');
+    writeFileSync(join(root, 'parent-hub', 'nested-child', 'notes.md'), '# Nested Direct\nSecret nesteddirecttoken procedure.\n');
+    mkdirSync(join(root, 'parent-hub', 'nested-child', 'deep', 'sub'), { recursive: true });
+    writeFileSync(join(root, 'parent-hub', 'nested-child', 'deep', 'sub', 'secret.md'), '# Nested Deep\nSecret nesteddeeptoken procedure.\n');
+    mkdirSync(join(root, 'parent-hub', 'shared-docs'), { recursive: true });
+    writeFileSync(join(root, 'parent-hub', 'shared-docs', 'allowed.md'), '# Shared Guide\nLegitimate sharedlegittoken procedure.\n');
+
+    mkdirSync(join(root, 'parent-hub', 'references'), { recursive: true });
+    symlinkSync(join(root, 'parent-hub', 'nested-child', 'notes.md'), join(root, 'parent-hub', 'references', 'link-direct.md'));
+    symlinkSync(join(root, 'parent-hub', 'nested-child', 'deep', 'sub', 'secret.md'), join(root, 'parent-hub', 'references', 'link-deep.md'));
+    symlinkSync(join(root, 'parent-hub', 'nested-child', 'deep'), join(root, 'parent-hub', 'references', 'link-dir'));
+    symlinkSync(join(root, 'parent-hub', 'shared-docs', 'allowed.md'), join(root, 'parent-hub', 'references', 'link-ok.md'));
+
+    skillDir(root, 'root-link-hub', { name: 'root-link-hub', description: 'Skill whose references folder symlinks inside a nested skill' }, 'Steps.');
+    skillDir(join(root, 'root-link-hub'), 'inner-skill', { name: 'inner-skill', description: 'Inner disabled skill', 'disable-model-invocation': true }, 'Inner.');
+    mkdirSync(join(root, 'root-link-hub', 'inner-skill', 'docs'), { recursive: true });
+    writeFileSync(join(root, 'root-link-hub', 'inner-skill', 'docs', 'hidden.md'), '# Hidden\nSecret nestedroottoken procedure.\n');
+    symlinkSync(join(root, 'root-link-hub', 'inner-skill', 'docs'), join(root, 'root-link-hub', 'references'));
+
+    await buildSkillIndex({ catalog: 'nestedref', dirs: [root], harness: 'openclaw' }, { home });
+    expect((await resolveSkills({ message: 'nesteddirecttoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['nestedref'] })).output.suggestions.map(s => s.id)).not.toContain('parent-hub');
+    expect((await resolveSkills({ message: 'nesteddeeptoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['nestedref'] })).output.suggestions.map(s => s.id)).not.toContain('parent-hub');
+    expect((await resolveSkills({ message: 'nestedroottoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['nestedref'] })).output.suggestions.map(s => s.id)).not.toContain('root-link-hub');
+    expect((await resolveSkills({ message: 'sharedlegittoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['nestedref'] })).output.suggestions.map(s => s.id)).toContain('parent-hub');
+  });
+
+  test('readHeadRegular uses O_NONBLOCK on FIFOs and verifies dev/ino identity against expected stat', () => {
+    const dir = tmp('skres-fsutil-');
+    const fileA = join(dir, 'doc.md');
+    writeFileSync(fileA, 'original content');
+    const stA = statSync(fileA);
+    expect(readHeadRegular(fileA, 1024, stA)?.bytes.toString('utf8')).toBe('original content');
+
+    // Atomically replace path with a new inode; passing the old stat must return null.
+    const fileB = join(dir, 'doc-new.md');
+    writeFileSync(fileB, 'swapped content');
+    renameSync(fileB, fileA);
+    const stB = statSync(fileA);
+    expect(stB.ino).not.toBe(stA.ino);
+    expect(readHeadRegular(fileA, 1024, stA)).toBeNull();
+    expect(readHeadRegular(fileA, 1024, stB)?.bytes.toString('utf8')).toBe('swapped content');
+
+    // Trailing symlink must still throw ELOOP via O_NOFOLLOW.
+    const link = join(dir, 'sym.md');
+    symlinkSync(fileA, link);
+    expect(() => readHeadRegular(link, 1024)).toThrow();
+
+    // FIFO must not block on open (O_NONBLOCK) and must return null.
+    if (process.platform !== 'win32') {
+      const fifo = join(dir, 'pipe.md');
+      const mk = spawnSync('mkfifo', [fifo]);
+      if (mk.status === 0) {
+        expect(readHeadRegular(fifo, 1024)).toBeNull();
+        expect(readHeadRegular(fifo, 1024, stB)).toBeNull();
+      }
+    }
+  });
+
+  test('extractSelectorCandidates strips trailing punctuation, keeps dotted skill IDs, and prioritizes direct selectors past 64 ambient compounds', async () => {
+    expect(extractSelectorCandidates('run $more: now')).toContain('more');
+    expect(extractSelectorCandidates('run $more: now')).not.toContain('more:');
+    expect(extractSelectorCandidates('/more: help me')).toContain('more');
+    expect(extractSelectorCandidates('run $do.it please')).toContain('do.it');
+    expect(extractSelectorCandidates('run $do.it. now')).toContain('do.it');
+    expect(extractSelectorCandidates('use skill: do.it.')).toContain('do.it');
+
+    const manyCompounds = Array.from({ length: 70 }, (_, i) => `word-part-${i}`).join(' ');
+    const cands = extractSelectorCandidates(`${manyCompounds} please invoke $more: and $do.it.`);
+    expect(cands).toContain('more');
+    expect(cands).toContain('do.it');
+    expect(cands.length).toBeLessThanOrEqual(64);
+
+    const home = tmp();
+    await jsonCatalog(home, 'selpunct', [
+      { id: 'more', name: 'more', description: 'Stopword skill named more' },
+      { id: 'do.it', name: 'do.it', description: 'Dotted stopword skill named do.it' },
+    ]);
+    for (const [msg, want] of [
+      ['run $more: please', 'more'],
+      ['/more: please', 'more'],
+      ['run $do.it please', 'do.it'],
+      ['run $do.it. please', 'do.it'],
+      [`${manyCompounds} run $more: now`, 'more'],
+    ] as const) {
+      const r = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['selpunct'] });
+      expect(r.output.suggestions[0]).toMatchObject({ id: want, match_strength: 'named' });
+    }
+  });
 });

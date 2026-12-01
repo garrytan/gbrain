@@ -74,26 +74,42 @@ export function mentionsSkill(message: string, id: string, name: string): boolea
 const MAX_SELECTOR_CANDIDATES = 64;
 /** Extract candidate skill selector tokens from a pre-normalized lowercased message for O(log V) exact-name lookup. */
 export function extractSelectorCandidates(text: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const add = (tok: string | undefined) => {
-    if (!tok || tok.length < 2 || seen.has(tok) || out.length >= MAX_SELECTOR_CANDIDATES) return;
-    seen.add(tok);
-    out.push(tok);
+  const direct: string[] = [];
+  const directSeen = new Set<string>();
+  const compound: string[] = [];
+  const compoundSeen = new Set<string>();
+  const clean = (raw: string | undefined): string => (raw ? raw.replace(/[:.]+$/, '') : '');
+  const addDirect = (raw: string | undefined) => {
+    const tok = clean(raw);
+    if (tok.length < 2 || directSeen.has(tok) || direct.length >= MAX_SELECTOR_CANDIDATES) return;
+    directSeen.add(tok);
+    direct.push(tok);
   };
-  const lead = /^\s*\/([\p{L}\p{N}_:-]{2,})/u.exec(text);
-  if (lead) add(lead[1]);
+  const addCompound = (raw: string | undefined) => {
+    const tok = clean(raw);
+    if (tok.length < 2 || !/[-_:]/.test(tok) || compoundSeen.has(tok) || compound.length >= MAX_SELECTOR_CANDIDATES) return;
+    compoundSeen.add(tok);
+    compound.push(tok);
+  };
+  const lead = /^\s*\/([\p{L}\p{N}_-][\p{L}\p{N}_:.-]*)/u.exec(text);
+  if (lead) addDirect(lead[1]);
   let prev = '';
   let prevWasSkill = false;
-  for (const m of text.matchAll(/[\p{L}\p{N}_:-]+/gu)) {
-    const tok = m[0];
+  for (const m of text.matchAll(/[\p{L}\p{N}_-][\p{L}\p{N}_:.-]*/gu)) {
+    const tok = clean(m[0]);
+    if (!tok) continue;
     const before = m.index > 0 ? text[m.index - 1] : undefined;
-    if (before === '$' || before === '@') add(tok);
-    if (tok.length >= 2 && /[-_:]/.test(tok)) add(tok);
-    if (prevWasSkill) add(tok);
-    if (/^skills?(?:$|[-_:])/.test(tok) && prev) add(prev);
+    if (before === '$' || before === '@') addDirect(tok);
+    addCompound(tok);
+    if (prevWasSkill) addDirect(tok);
+    if (/^skills?(?:$|[-_:])/.test(tok) && prev) addDirect(prev);
     prev = tok;
     prevWasSkill = /(?:^|[-_:])skills?$/.test(tok);
+  }
+  const out = [...direct];
+  for (const tok of compound) {
+    if (out.length >= MAX_SELECTOR_CANDIDATES) break;
+    if (!directSeen.has(tok)) out.push(tok);
   }
   return out;
 }

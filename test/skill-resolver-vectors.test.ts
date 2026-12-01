@@ -309,6 +309,32 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     __setEmbedTransportForTests(null);
     expect(ids((await turn(h, 'deploy the service now', {}, { env: { PATH: process.env.PATH } })).output)).toContain('deploy');
   });
+
+  test('above 300 skills with vectors across two catalogs, shortlist ranks globally by score/cosine instead of per-catalog round-robin', async () => {
+    embedder(req => Promise.resolve(req.texts.map(t => (t.includes('target-vec-cluster') || t === 'semantic target cluster' ? [1, 0, 0, 0] : [0, 1, 0, 0]))));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const src = tmp('skvec-shortlist-');
+    const big = [
+      ...Array.from({ length: 35 }, (_, i) => ({ id: `big:hit-${String(i).padStart(2, '0')}`, name: `hit-${String(i).padStart(2, '0')}`, description: `Semantic target-vec-cluster skill ${i}` })),
+      ...Array.from({ length: 245 }, (_, i) => ({ id: `big:pad-${i}`, name: `pad-${i}`, description: `Unrelated big skill ${i}` })),
+    ];
+    const small = Array.from({ length: 40 }, (_, i) => ({ id: `small:miss-${String(i).padStart(2, '0')}`, name: `miss-${String(i).padStart(2, '0')}`, description: `Unrelated small skill ${i}` }));
+    writeFileSync(join(src, 'big.json'), JSON.stringify(big));
+    writeFileSync(join(src, 'small.json'), JSON.stringify(small));
+    await buildSkillIndex({ catalog: 'big', fromJson: join(src, 'big.json') }, { home: h });
+    await buildSkillIndex({ catalog: 'small', fromJson: join(src, 'small.json') }, { home: h });
+    let capturedSystem = '';
+    __setPickerTransportForTests(async (req) => {
+      capturedSystem = req.system;
+      return { text: '{"needed": true, "skills": ["big:hit-34"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    const out = (await resolveSkills({ message: 'semantic target cluster', harness: 'claude-code' }, { home: h, catalogs: ['big', 'small'], router: true })).output;
+    const offered = capturedSystem.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
+    expect(offered.length).toBe(40);
+    for (let i = 0; i < 35; i++) expect(offered).toContain(`big:hit-${String(i).padStart(2, '0')}`);
+    expect(out.suggestions.map(s => s.id)).toEqual(['big:hit-34']);
+  });
 });
 
 describe('vectors: the provider request shapes', () => {

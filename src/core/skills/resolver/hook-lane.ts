@@ -560,16 +560,19 @@ async function scheduleStaleRebuilds(
         schema_version?: unknown;
         ranker?: { id?: unknown; version?: unknown; tokenizer?: unknown };
         build?: { rebuild_argv?: unknown };
-      };
-      const incompatible = receipt.schema_version !== 1
+      } | null;
+      const incompatible = !receipt || typeof receipt !== 'object' || Array.isArray(receipt)
+        || receipt.schema_version !== 1
         || receipt.ranker?.id !== RANKER_ID
         || receipt.ranker?.version !== RANKER_VERSION
         || receipt.ranker?.tokenizer !== TOKENIZER_ID;
       if (incompatible) sawIncompatible = true;
-      const argv = receipt.build?.rebuild_argv;
+      const argv = receipt && typeof receipt === 'object' ? receipt.build?.rebuild_argv : undefined;
       if (!Array.isArray(argv) || argv[0] !== 'gbrain' || argv.some(a => typeof a !== 'string')) continue;
       candidates.push({ name, argv: (argv as string[]).slice(1), stale, incompatible });
-    } catch { /* not stale, or no receipt */ }
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException | null)?.code !== 'ENOENT') sawIncompatible = true;
+    }
   }
   const toRun = opts.fallbackAllIfNoneIncompatible && !sawIncompatible
     ? candidates
