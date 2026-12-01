@@ -84,4 +84,26 @@ describe('the belief event table names the class of every field', () => {
     expect(at('page page.published', 'value', 'counts')).toBe('agg');
     expect(at('page trust.retiered#summary', 'value', 'subjects')).toBe('agg');
   });
+  test('an event is read remotely only when it names no subject other than its own: every field naming another subject, and every event that carries a hash of text, hides the event', () => {
+    const shapes = parseBeliefEventTable(BELIEF_EVENT_TABLE);
+    const at = (kind: string, part: 'value' | 'cause', path: string) => {
+      const [head, ...rest] = path.split('.');
+      let field = shapes.get(kind)![part].get(head!)!;
+      for (const name of rest) field = field.fields!.get(name)!;
+      return field.cls;
+    };
+    for (const [kind, path] of [['fact trust.retiered', 'inputs.subject_key'], ['fact trust.retiered', 'inputs.event_key'], ['page trust.retiered', 'inputs.subject_key'],
+      ['take trust.retiered', 'inputs.event_key'], ['fact fact.asserted', 'replaces'], ['take take.asserted', 'replaces'], ['fact fact.retracted', 'replaced_by'],
+      ['fact fact.adopted', 'from_key'], ['take take.transferred', 'from_key'], ['link link.transferred', 'from_key']] as const) {
+      expect({ kind, path, cls: at(kind, 'cause', path) }).toEqual({ kind, path, cls: 'foreign' });
+    }
+    expect(at('page page.renamed', 'value', 'old_slug')).toBe('live');
+    expect(at('page page.renamed', 'value', 'new_slug')).toBe('live');
+    expect(at('page redaction.released', 'value', 'releases.released_hash')).toBe('hidden');
+    // The classes that judged one named subject at a time are gone.
+    const classes = new Set<string>();
+    for (const shape of shapes.values()) for (const part of [shape.value, shape.cause]) for (const leaf of leaves(part)) classes.add(leaf.cls);
+    expect(classes.has('key')).toBe(false);
+    expect(classes.has('bound')).toBe(false);
+  });
 });

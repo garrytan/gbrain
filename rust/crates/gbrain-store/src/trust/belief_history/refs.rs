@@ -779,4 +779,103 @@ mod tests {
             .is_none()
         );
     }
+    #[test]
+    fn an_event_that_names_another_subject_or_carries_a_hash_of_text_names_no_page_at_all() {
+        let l = format!("L:{LT}");
+        let own = json!(["f", l, 2, "fp0", "world"]).to_string();
+        let other = json!(["f", l, 3, "fp1", "world"]).to_string();
+        let ontology = json!(["o", l, "dimension", "value-hash", null, null]).to_string();
+        let retier = |key: &str| json!({ "op": "trust.propagation", "inputs": [{ "subject_key": key, "event_key": "ab" }] });
+        let value = json!({ "from": "a", "to": "b" });
+        for key in [&other, &ontology] {
+            assert!(
+                named_pages("fact", "trust.retiered", &own, Some(&value), &retier(key)).is_none(),
+                "{key}"
+            );
+        }
+        assert!(
+            named_pages(
+                "fact",
+                "fact.asserted",
+                &own,
+                Some(&json!({ "fact": "x" })),
+                &json!({ "replaces": other })
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "fact",
+                "fact.retracted",
+                &own,
+                None,
+                &json!({ "replaced_by": other })
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "fact",
+                "fact.adopted",
+                &own,
+                Some(&json!({ "fact": "x" })),
+                &json!({ "from_key": other })
+            )
+            .is_none()
+        );
+        let page_key = json!(["p", l]).to_string();
+        let summary = json!({ "summary": true, "subjects": 3, "to": { "unknown": 3 } });
+        assert!(
+            named_pages(
+                "page",
+                "trust.retiered",
+                &page_key,
+                Some(&summary),
+                &json!({ "op": "trust_backfill", "manifest": true })
+            )
+            .is_none()
+        );
+        let released = json!({ "releases": [{ "field": "fact", "purge_request": "pr", "released_hash": "h" }] });
+        assert!(
+            named_pages(
+                "fact",
+                "redaction.released",
+                &own,
+                Some(&released),
+                &json!({ "op": "purge_release", "released_by": "o" })
+            )
+            .is_none()
+        );
+        assert!(
+            named_pages(
+                "fact",
+                "trust.contested",
+                &own,
+                None,
+                &json!({ "op": "contest" })
+            )
+            .is_none()
+        );
+        // An event about its own subject alone is still named, and a page contested event too.
+        assert!(
+            named_pages(
+                "fact",
+                "fact.asserted",
+                &own,
+                Some(&json!({ "fact": "x" })),
+                &json!({ "op": "put_page" })
+            )
+            .is_some()
+        );
+        assert!(
+            named_pages(
+                "page",
+                "trust.contested",
+                &page_key,
+                None,
+                &json!({ "op": "contest" })
+            )
+            .is_some()
+        );
+    }
 }
