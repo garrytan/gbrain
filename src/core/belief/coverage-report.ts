@@ -123,17 +123,57 @@ async function slugCut(engine: BrainEngine, sourceId: string, interval: Coverage
   return row ? iso(row.recorded_at) : null;
 }
 
-/**
- * Whether a recorded-time read at `at` is answered by the ledger: for a page
- * (`slug`), from its own cut; for the source, from the watermark. Before the
- * cut: `coverage_from`. Between intervals or inside a restore gap
- * ([archive time, restore]): `coverage_gap`. A covered answer says whether it
- * is certified (managed source, no truncated purge walk in the interval, no
- * drift mark over `at`).
- */
-export async function coverageAt(engine: BrainEngine, sourceId: string, at: Date | string, slug?: string): Promise<CoverageAt> {
+/** Batch counterpart of `slugCut` for callers resolving many slugs inside one interval (eliminates N+1 queries). */
+export async function batchSlugCuts(
+  engine: BrainEngine,
+  sourceId: string,
+  interval: CoverageInterval,
+  slugs: readonly string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = [...new Set(slugs)];
+  if (!unique.length) return out;
+  const rows = await engine.executeRaw<{ target_slug: string; recorded_at: string | Date }>(
+    `WITH targets AS (
+       SELECT s.slug AS target_slug, l.page_lifetime
+         FROM unnest($3::text[]) AS s(slug)
+         LEFT JOIN belief_page_lifetimes l
+           ON l.source_incarnation = $2::uuid AND l.slug = s.slug AND l.ended_at IS NULL
+     ),
+     candidates AS (
+       SELECT t.target_slug, e.id, e.recorded_at
+         FROM targets t
+         JOIN belief_events e
+           ON e.source_id = $1 AND e.source_incarnation = $2::uuid AND e.id > $4 AND e.origin <> 'backfill'
+          AND e.slug = t.target_slug
+        WHERE e.event_type = 'baseline'
+           OR (e.event_type = 'page.published' AND e.value->>'revision_before' IS NULL)
+           OR (e.page_lifetime IS NULL AND e.subject_kind = 'fact' AND e.event_type = 'fact.asserted')
+       UNION ALL
+       SELECT t.target_slug, e.id, e.recorded_at
+         FROM targets t
+         JOIN belief_events e
+           ON e.source_id = $1 AND e.source_incarnation = $2::uuid AND e.id > $4 AND e.origin <> 'backfill'
+          AND t.page_lifetime IS NOT NULL AND e.page_lifetime = t.page_lifetime
+        WHERE e.event_type = 'baseline'
+           OR (e.event_type = 'page.published' AND e.value->>'revision_before' IS NULL)
+     )
+     SELECT DISTINCT ON (target_slug) target_slug, recorded_at
+       FROM candidates
+      ORDER BY target_slug, id ASC`,
+    [sourceId, interval.incarnation, unique, interval.started_id],
+  );
+  for (const r of rows) out.set(r.target_slug, iso(r.recorded_at));
+  return out;
+}
+
+/** Pure in-memory interval lookup for `coverageAt` and batched callers (no DB I/O). */
+export function resolveCoverageInterval(
+  intervals: readonly CoverageInterval[],
+  sourceId: string,
+  at: Date | string,
+): { ok: true; interval: CoverageInterval; t: number } | Extract<CoverageAt, { ok: false }> {
   const t = new Date(at).getTime();
-  const intervals = await coverageIntervals(engine, sourceId);
   const first = intervals[0];
   if (!first || t < Date.parse(first.started_at)) {
     return { ok: false, code: 'coverage_from', from: first?.watermark ?? first?.started_at ?? null,
@@ -150,7 +190,17 @@ export async function coverageAt(engine: BrainEngine, sourceId: string, at: Date
     return { ok: false, code: 'coverage_gap', reason: 'restore', from: gap.archived_at, until: gap.at,
       message: `A backup restore at ${gap.at} replaced the ledger with an archive from ${gap.archived_at}; what happened between them is unknown.` };
   }
-  const cut = slug ? await slugCut(engine, sourceId, interval, slug) : interval.watermark;
+  return { ok: true, interval, t };
+}
+
+/** Pure in-memory cut + drift evaluation for `coverageAt` and batched callers. */
+export function finishCoverageAt(
+  interval: CoverageInterval,
+  sourceId: string,
+  t: number,
+  slug: string | undefined,
+  cut: string | null,
+): CoverageAt {
   if (!cut || t < Date.parse(cut)) {
     return { ok: false, code: 'coverage_from', from: cut,
       message: cut ? `The belief ledger covers ${slug ?? sourceId} only from ${cut}.` : `The baseline of ${slug ?? sourceId} has not run yet.` };
@@ -158,6 +208,22 @@ export async function coverageAt(engine: BrainEngine, sourceId: string, at: Date
   const drifted = slug ? interval.drift.some(d => d.slug === slug && (d.from == null || t > Date.parse(d.from)) && t <= Date.parse(d.to)) : false;
   return { ok: true, certified: interval.certified && !drifted, cut, interval,
     uncertified_reason: interval.truncated_walks.length ? 'truncated_walk' : !interval.certified ? 'unmanaged' : drifted ? 'drift' : null };
+}
+
+/**
+ * Whether a recorded-time read at `at` is answered by the ledger: for a page
+ * (`slug`), from its own cut; for the source, from the watermark. Before the
+ * cut: `coverage_from`. Between intervals or inside a restore gap
+ * ([archive time, restore]): `coverage_gap`. A covered answer says whether it
+ * is certified (managed source, no truncated purge walk in the interval, no
+ * drift mark over `at`).
+ */
+export async function coverageAt(engine: BrainEngine, sourceId: string, at: Date | string, slug?: string): Promise<CoverageAt> {
+  const intervals = await coverageIntervals(engine, sourceId);
+  const found = resolveCoverageInterval(intervals, sourceId, at);
+  if (!found.ok) return found;
+  const cut = slug ? await slugCut(engine, sourceId, found.interval, slug) : found.interval.watermark;
+  return finishCoverageAt(found.interval, sourceId, found.t, slug, cut);
 }
 
 /**

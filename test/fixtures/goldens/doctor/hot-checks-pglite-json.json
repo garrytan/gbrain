@@ -225,6 +225,16 @@
             "status": "ok"
           },
           {
+            "category": "skill",
+            "elapsed_ms": "<volatile>",
+            "message": "Personal skill follow is not enrolled on this machine",
+            "name": "skill_follow_health",
+            "priority": "hygiene",
+            "readiness_state": "not_applicable",
+            "severity": "info",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "details": {
               "enabled": false,
@@ -5432,7 +5442,8 @@
               "prefixes": [
                 "test/",
                 "attachments/",
-                ".raw/"
+                ".raw/",
+                "atoms/_"
               ]
             },
             "elapsed_ms": "<volatile>",
@@ -6309,6 +6320,16 @@
             "elapsed_ms": "<volatile>",
             "message": "No skill-saved hooks (GBRAIN_HOME/.gbrain/hooks/skill-saved.d/ does not exist)",
             "name": "skill_save_hooks",
+            "priority": "hygiene",
+            "readiness_state": "not_applicable",
+            "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "skill",
+            "elapsed_ms": "<volatile>",
+            "message": "Personal skill follow is not enrolled on this machine",
+            "name": "skill_follow_health",
             "priority": "hygiene",
             "readiness_state": "not_applicable",
             "severity": "info",
@@ -11534,7 +11555,8 @@
               "prefixes": [
                 "test/",
                 "attachments/",
-                ".raw/"
+                ".raw/",
+                "atoms/_"
               ]
             },
             "elapsed_ms": "<volatile>",

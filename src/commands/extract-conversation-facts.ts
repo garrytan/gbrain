@@ -264,6 +264,8 @@ export interface ExtractConversationFactsCoreOpts {
   budgetTracker?: BudgetTracker;
   /** Bypass `facts.extraction_enabled=false`. Power-user escape. */
   overrideDisabled?: boolean;
+  skipReceiptPage?: boolean; disableSidecarRead?: boolean; noEmbed?: boolean; deadlineAtMs?: number;
+  lockPageGuard?: (page: Page, revision: string) => boolean;
   /**
    * v0.41.15.0 (D9 wrapper): in-process worker count for the per-page
    * fan-out. Default 1 (back-compat). Recommended 5-20 for LLM-bound
@@ -662,7 +664,7 @@ interface ExtractCoreState {
    * caller overrides; when undefined the production fail-hard
    * `extractFactsFromTurnWithOutcome` path runs.
    */
-  extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
+  extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>; noEmbed?: boolean; disableSidecarRead?: boolean;
   /**
    * v0.41.15.0 (D11): shared per-(sourceId, slug) checkpoint map mutated
    * in place from processPage callers. Map.set is atomic in JS's single-
@@ -744,12 +746,9 @@ function snapshotVersionToken(page: Page, input: { body: string; sidecar?: true 
     .digest('hex')}`;
 }
 
-async function preparePageSnapshot(
-  engine: BrainEngine,
-  page: Page,
-): Promise<ConversationPageSnapshot> {
+async function preparePageSnapshot(engine: BrainEngine, page: Page, opts: { allowSidecar?: boolean } = {}): Promise<ConversationPageSnapshot> {
   try {
-    const input = await readConversationInput(engine, page, { priorFacts: () => countConversationFacts(engine, page.source_id, page.slug) });
+    const input = await readConversationInput(engine, page, { priorFacts: () => countConversationFacts(engine, page.source_id, page.slug), allowSidecar: opts.allowSidecar });
     return { page, body: input.body, ...(input.window ? { window: input.window } : {}), versionToken: snapshotVersionToken(page, input) };
   } catch (error) {
     if (!(error instanceof ConversationBodyTooLargeError)) throw error;
@@ -766,6 +765,7 @@ export async function findFreshExtractionOutcomes(
   engine: BrainEngine,
   sourceId: string,
   pages: readonly Page[],
+  opts: { allowSidecar?: boolean } = {},
 ): Promise<Map<string, DurableExtractionOutcome>> {
   if (pages.length === 0) return new Map();
   const expected = new Map<string, string>();
@@ -775,7 +775,7 @@ export async function findFreshExtractionOutcomes(
     const current = await engine.getPage(page.slug, { sourceId });
     if (!current) continue;
     const token = hasRawTranscriptSidecar(current)
-      ? (await preparePageSnapshot(engine, current)).versionToken
+      ? (await preparePageSnapshot(engine, current, { allowSidecar: opts.allowSidecar })).versionToken
       : regularPageVersionToken(current);
     expected.set(current.slug, token);
   }
@@ -826,10 +826,11 @@ async function snapshotIsCurrent(
   engine: BrainEngine,
   sourceId: string,
   snapshot: ConversationPageSnapshot,
+  opts: { allowSidecar?: boolean } = {},
 ): Promise<boolean> {
   const current = await engine.getPage(snapshot.page.slug, { sourceId });
   if (!current) return false;
-  const currentSnapshot = await preparePageSnapshot(engine, current);
+  const currentSnapshot = await preparePageSnapshot(engine, current, { allowSidecar: opts.allowSidecar });
   return currentSnapshot.versionToken === snapshot.versionToken;
 }
 
@@ -1041,7 +1042,7 @@ async function processPage(
   const inScope = (list: typeof segments) => list.reduce((n, seg) => n + seg.messages.length, 0);
   const scope: ConversationScope = inScope(segments) < inScope(allSegments) ? 'window' : !fullyProcessed ? 'partial' : declined.length > 0 ? 'window' : 'full'; // #9956: a cut --since run stays a window
   // #9956: a cut --since window publishes its facts, so an unmanaged one checks the page too (managed batches check at publish).
-  const current = newestEnd !== null && (fullyProcessed || (scope === 'window' && !managed)) ? await snapshotIsCurrent(state.engine, state.sourceId, snapshot) : null;
+  const current = newestEnd !== null && (fullyProcessed || (scope === 'window' && !managed)) ? await snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead }) : null;
   if (fullyProcessed && current) {
     // The terminal row publishes in the same transaction as the page's facts.
     // A publication failure propagates, so bulk accounting, CLI exit status,
@@ -1187,7 +1188,7 @@ export async function runExtractConversationFactsCore(
     types,
     factVisibility,
     signal,
-    extractor: opts.extractor,
+    extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,
     cpMap: new Map(),
     llmFallbackModel,
   };
@@ -1229,16 +1230,15 @@ export async function runExtractConversationFactsCore(
           async () => {
             // Re-fetch under the advisory lock. Batch enumeration is only a
             // candidate list; it must never become the snapshot we certify.
-            const currentPage = await engine.getPage(page.slug, { sourceId });
-            if (!currentPage) {
-              state.result.pages_skipped_disappeared++;
-              return { newEndIso: null };
-            }
+            const currentSnap = opts.lockPageGuard ? await engine.readPageSnapshot(page.slug, { sourceId }) : null;
+            const currentPage = opts.lockPageGuard ? (currentSnap?.page ?? null) : await engine.getPage(page.slug, { sourceId });
+            if (!currentPage || currentPage.deleted_at) { state.result.pages_skipped_disappeared++; return { newEndIso: null }; }
+            if ((opts.lockPageGuard && (!currentSnap || !opts.lockPageGuard(currentPage, currentSnap.revision))) || (state.disableSidecarRead && hasRawTranscriptSidecar(currentPage))) { state.result.pages_skipped++; return { newEndIso: null }; }
 
             // Close the race between batch selection and lock acquisition.
             if (!opts.force && opts.grammar === undefined) {
               const outcome = (
-                await findFreshExtractionOutcomes(engine, sourceId, [currentPage])
+                await findFreshExtractionOutcomes(engine, sourceId, [currentPage], { allowSidecar: !state.disableSidecarRead })
               ).get(currentPage.slug);
               if (outcome) {
                 recordDurableOutcomeSkip(state, outcome);
@@ -1255,7 +1255,7 @@ export async function runExtractConversationFactsCore(
               if (newestEnd) state.cpMap.set(cpMapKey(sourceId, currentPage.slug), newestEnd);
               return { newEndIso: newestEnd };
             }
-            const snapshot = await preparePageSnapshot(engine, currentPage);
+            const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
             return processPage(state, snapshot, opts.sinceIso);
           },
           { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES },
@@ -1337,6 +1337,7 @@ export async function runExtractConversationFactsCore(
               engine,
               sourceId,
               claimable,
+              { allowSidecar: !state.disableSidecarRead },
             );
             claimable = claimable.filter((page) => {
               const outcome = fresh.get(page.slug);
@@ -1394,11 +1395,11 @@ export async function runExtractConversationFactsCore(
   };
 
   let ownedTracker: BudgetTracker | null = null;
+  const externalStartSpent = opts.budgetTracker ? opts.budgetTracker.totalSpent : 0;
   try {
     if (opts.budgetTracker) {
-      // Caller-managed scope — use as-is, no wrap (nested wrap REPLACES
-      // tracker per gateway.ts AsyncLocalStorage semantics).
-      await body();
+      // Caller-managed scope — use as-is, no wrap (nested wrap REPLACES tracker per gateway.ts AsyncLocalStorage).
+      try { await body(); } finally { result.spent_usd = Math.max(0, opts.budgetTracker.totalSpent - externalStartSpent); }
     } else {
       const pricingOverrides = await loadPricingOverrides(engine);
       const tracker = new BudgetTracker({
@@ -1419,12 +1420,12 @@ export async function runExtractConversationFactsCore(
       Object.assign(result, { budget_exhausted: true, budget_reason: err.reason, budget_model: err.modelId });
       if (err.pricing) result.budget_pricing = err.pricing;
       if (opts.budgetTracker) {
-        result.spent_usd = opts.budgetTracker.totalSpent;
+        result.spent_usd = Math.max(0, opts.budgetTracker.totalSpent - externalStartSpent);
       }
       // Fall through to receipt+rollup write so the partial run is
       // still observable in extract_health doctor + extracts/ pages.
       // ...but not under --dry-run: a preview must not persist cache state.
-      if (!dryRun) await writeRunReceiptAndRollup(engine, sourceId, result, /* halted */ true);
+      if (!dryRun) await writeRunReceiptAndRollup(engine, sourceId, result, /* halted */ true, opts.skipReceiptPage === true);
       // Return partial result — caller (CLI / Minion) decides how to
       // surface. NOT a thrown failure.
       return result;
@@ -1455,12 +1456,7 @@ export async function runExtractConversationFactsCore(
   // --dry-run must not persist cache/knowledge state: skip the rollup UPSERT +
   // receipt-page write so a preview leaves no extract cache row behind.
   if (!dryRun) {
-    await writeRunReceiptAndRollup(
-      engine,
-      sourceId,
-      result,
-      /* halted */ result.budget_exhausted === true,
-    );
+    await writeRunReceiptAndRollup(engine, sourceId, result, /* halted */ result.budget_exhausted === true, opts.skipReceiptPage === true);
   }
 
   return result;
@@ -1476,12 +1472,7 @@ export async function runExtractConversationFactsCore(
  * carries that state in its frontmatter (round='full' regardless; the
  * halt is recorded as a halt_delta=1 in the rollup table).
  */
-async function writeRunReceiptAndRollup(
-  engine: BrainEngine,
-  sourceId: string,
-  result: ExtractConversationFactsResult,
-  halted: boolean,
-): Promise<void> {
+async function writeRunReceiptAndRollup(engine: BrainEngine, sourceId: string, result: ExtractConversationFactsResult, halted: boolean, skipReceiptPage = false): Promise<void> {
   const now = new Date().toISOString();
   // run_id: stable-ish identifier for this run. Includes day so multiple
   // runs of the same source on different days don't collide on the
@@ -1489,7 +1480,7 @@ async function writeRunReceiptAndRollup(
   const runId = `ecf-${Date.now().toString(36)}-${sourceId.slice(0, 4)}`;
 
   // Receipt write: only when the run actually inserted facts (receipt pages are unmanaged-only, like extract_atoms).
-  if (result.facts_inserted > 0 && !await managedPersistenceEnabled(engine)) {
+  if (!skipReceiptPage && result.facts_inserted > 0 && !await managedPersistenceEnabled(engine)) {
     try {
       await writeReceipt(engine, {
         kind: 'facts.conversation',

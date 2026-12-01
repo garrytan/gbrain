@@ -360,6 +360,10 @@ Triggers sync on push events for instant sync (<5s).
 Sync only indexes "syncable" markdown files. These are excluded by design:
 - Hidden paths (`.git/`, `.raw/`, etc.) and vendored/generated trees
   (`node_modules/`, `dist/`, `build/`, `venv/`)
+- Retired and staging underscore-prefixed paths under `atoms/` (`atoms/_culled/`,
+  `atoms/_merged/`, `atoms/_review/`, `atoms/_extraction-*`, and nested
+  `atoms/**/_*`); excluding them skips new imports without deleting already-indexed
+  pages or files on disk
 - Meta files: `README.md`, `index.md`, `schema.md`, `log.md`, `RESOLVER.md` at any depth
   (and `AGENTS.md`, `CLAUDE.md` at the source root), unless the file is a typed page (below)
 
@@ -378,7 +382,8 @@ tree once; it deletes or rewrites nothing else. A meta file whose frontmatter
 `slug: acme-example`, in `projects/acme-example/index.md`) stays skipped, since the slug conflicts with
 its path; remove the `slug:` line to make it a page (#7341).
 
-A dot-directory you deliberately keep content in (say `.decisions/`) can be
+A dot-directory you deliberately keep content in (say `.decisions/`) or a
+retired/staging path under `atoms/` (say `atoms/_culled/**`) can be
 waived back in with `--include-hidden '<glob>'` on `gbrain sync` — the glob
 names exactly which hidden paths to admit
 (`gbrain sync --include-hidden '.decisions/**'`); everything else hidden
@@ -388,8 +393,9 @@ waiver hold on every path — `sync --all`, autopilot, the dream cycle — persi
 it as the `sync.include_hidden` config key (same dialect as `sync.exclude`; a
 trailing `/` means the whole subtree). Unset admits nothing, and a per-call
 flag unions with the persisted list rather than replacing it. One remaining
-bound: neither form reaches a non-git directory's filesystem-walk import
-fallback (every git-tracked source, the normal case, is covered).
+bound: for dot-directories, neither form reaches a non-git directory's
+filesystem-walk import fallback (every git-tracked source, the normal case, is
+covered; retired `atoms/**/_*` paths honor `includeHidden` on both routes).
 
 **Say to your agent:** *"index my repo's .github folder on every sync"* — your
 agent runs `gbrain config set sync.include_hidden '.github/'`.

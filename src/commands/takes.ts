@@ -34,7 +34,7 @@ import {
   TakesWriteError,
 } from '../core/takes-write.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
-import { resolveOwnerHolder } from '../core/owner-holder.ts';
+import { DEFAULT_OWNER_HOLDER, resolveOwnerHolder, resolveOwnerHolders } from '../core/owner-holder.ts';
 import { embedStaleTakes } from '../core/embed-takes.ts';
 import { assertBrainEmbeddingEnabled } from '../core/embedding-dim-check.ts';
 import { loadConfig } from '../core/config.ts';
@@ -273,7 +273,9 @@ async function cmdEmbed(engine: BrainEngine, args: string[]): Promise<void> {
  */
 async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> {
   const json = flagPresent(args, '--json');
-  const holder = args[0] && !args[0].startsWith('--') ? args[0] : flagValue(args, '--holder');
+  const rawHolder = args[0] && !args[0].startsWith('--')
+    ? args[0]
+    : (flagValue(args, '--holder') ?? flagValue(args, '--who'));
   const domainPrefix = flagValue(args, '--domain');
   const since = flagValue(args, '--since');
   const until = flagValue(args, '--until');
@@ -285,20 +287,36 @@ async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> 
   if (minN !== undefined && !(Number.isSafeInteger(minN) && minN >= 1)) fail('--min-n requires a positive integer, e.g. --min-n 10.');
   const { PARTIAL_RATE_WARNING_THRESHOLD } = await import('../core/takes-resolution.ts');
 
+  let holder = rawHolder;
+  let holderAllowList: string[] | undefined;
+  if (rawHolder === DEFAULT_OWNER_HOLDER) {
+    const resolvedOwner = await resolveOwnerHolders(engine, { override: rawHolder, remote: false });
+    holder = resolvedOwner.canonical;
+    if (resolvedOwner.holders.length > 1) holderAllowList = resolvedOwner.holders;
+  }
+
   const card = await engine.getScorecard(
-    { holder, domainPrefix, since, until },
-    /* allowList */ undefined, // CLI is local + trusted; MCP path threads allowList from the caller
+    { holder: holderAllowList ? undefined : holder, domainPrefix, since, until },
+    holderAllowList, // CLI is local + trusted; allowList aggregates owner aliases when rawHolder === 'self'
   );
 
   // W7: per-holder or per-source rows from the private forecast journal.
   let printGroups = () => {};
   if (groupBy) {
-    const { readForecastJournal, scorecardGroups, SCORECARD_DEFAULT_MIN_N } = await import('../core/forecast-journal.ts');
+    const { readScorecardGroups, SCORECARD_DEFAULT_MIN_N } = await import('../core/forecast-journal.ts');
     const sourceId = flagValue(args, '--source-id');
-    const query = { ...(sourceId ? { sourceId } : {}), ...(holder ? { holder } : {}), ...(domainPrefix ? { about: domainPrefix } : {}),
-      ...(since ? { since } : {}), ...(until ? { until } : {}) };
-    const groups = await scorecardGroups(engine, { ...query, groupBy: groupBy as 'holder' | 'source', ...(minN !== undefined ? { minN } : {}) });
-    const journal = (await readForecastJournal(engine, { ...query, limit: 0 })).totals;
+    const query = {
+      ...(sourceId ? { sourceId } : {}),
+      ...(holderAllowList ? { holders: holderAllowList } : holder ? { holder } : {}),
+      ...(domainPrefix ? { about: domainPrefix } : {}),
+      ...(since ? { since } : {}),
+      ...(until ? { until } : {}),
+    };
+    const { groups, totals: journal } = await readScorecardGroups(engine, {
+      ...query,
+      groupBy: groupBy as 'holder' | 'source',
+      ...(minN !== undefined ? { minN } : {}),
+    });
     if (json) {
       console.log(JSON.stringify({ ...card, groups, journal }, null, 2));
       return;
@@ -326,7 +344,11 @@ async function cmdScorecard(engine: BrainEngine, args: string[]): Promise<void> 
   // depends on this output rendering when resolved=0 but unresolvable_count>0.
   const unresolvableCount = card.unresolvable_count ?? 0;
   if (card.resolved === 0 && unresolvableCount === 0) {
-    console.log(`No resolved bets yet${holder ? ` for ${holder}` : ''}.`);
+    if (card.total_bets > 0) {
+      console.log(`No resolved bets yet${holder ? ` for ${holder}` : ''} (${card.total_bets} unresolved bet(s) remain).`);
+    } else {
+      console.log(`No resolved bets yet${holder ? ` for ${holder}` : ''}.`);
+    }
     printGroups();
     return;
   }
@@ -425,6 +447,8 @@ async function cmdGrades(engine: BrainEngine, args: string[]): Promise<void> {
   );
   const grades = rows.map(r => ({
     ...r,
+    take_id: Number(r.take_id),
+    row_num: Number(r.row_num),
     confidence: Number(r.confidence),
     graded_at: r.graded_at instanceof Date ? r.graded_at.toISOString() : String(r.graded_at),
     judge_measured: gradeJudgeMeasured(r.judge_model_id, r.prompt_version),
@@ -452,7 +476,9 @@ async function cmdGrades(engine: BrainEngine, args: string[]): Promise<void> {
  */
 async function cmdCalibration(engine: BrainEngine, args: string[]): Promise<void> {
   const json = flagPresent(args, '--json');
-  const holder = args[0] && !args[0].startsWith('--') ? args[0] : flagValue(args, '--holder');
+  const rawHolder = args[0] && !args[0].startsWith('--')
+    ? args[0]
+    : (flagValue(args, '--holder') ?? flagValue(args, '--who'));
   const bucketSizeStr = flagValue(args, '--bucket-size');
   const bucketSize = bucketSizeStr === undefined ? 0.1 : parseFloat(bucketSizeStr);
   if (!Number.isFinite(bucketSize) || bucketSize <= 0 || bucketSize > 1) {
@@ -460,9 +486,17 @@ async function cmdCalibration(engine: BrainEngine, args: string[]): Promise<void
     process.exit(1);
   }
 
+  let holder = rawHolder;
+  let holderAllowList: string[] | undefined;
+  if (rawHolder === DEFAULT_OWNER_HOLDER) {
+    const resolvedOwner = await resolveOwnerHolders(engine, { override: rawHolder, remote: false });
+    holder = resolvedOwner.canonical;
+    if (resolvedOwner.holders.length > 1) holderAllowList = resolvedOwner.holders;
+  }
+
   const buckets = await engine.getCalibrationCurve(
-    { holder, bucketSize },
-    /* allowList */ undefined,
+    { holder: holderAllowList ? undefined : holder, bucketSize },
+    holderAllowList,
   );
 
   if (json) {
@@ -658,14 +692,14 @@ Subcommands:
                                           Pages propose_takes held after repeated extractor failures
   takes propose --retry-failed [--slug <slug>] [--source <id>] [--json]
                                           Release held pages so the next propose_takes run re-extracts them
-  takes scorecard [<holder>] [--domain <prefix>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
+  takes scorecard [<holder>] [--who h] [--domain <prefix>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
                                           Aggregate calibration scorecard (v0.30.0)
                   [--group-by holder|source] [--min-n N] [--source-id <id>]
                                           Per-holder or per-source rows from the forecast journal (W7, private)
-  takes journal [--holder h] [--about <slug-prefix>] [--state resolved|overdue|open|undated]
+  takes journal [--holder h | --who h] [--about <slug-prefix>] [--state resolved|overdue|open|undated]
                 [--since YYYY-MM] [--until YYYY-MM] [--limit N] [--source-id <id>] [--json]
                                           Every prediction with its time, horizon, state and resolution (W7, private)
-  takes calibration [<holder>] [--bucket-size 0.1] [--json]
+  takes calibration [<holder>] [--who h] [--bucket-size 0.1] [--json]
                                           Calibration curve binned by stated weight (v0.30.0)
   takes horizon scan [--apply] [--source-id <id>] [--json]
                                           Preview (or write) each take's stated deadline (W7, private)
@@ -1027,7 +1061,7 @@ async function cmdHorizon(engine: BrainEngine, args: string[]): Promise<void> {
  * so a thin client refuses it.
  */
 async function cmdJournal(engine: BrainEngine, args: string[]): Promise<void> {
-  const usage = 'Usage: gbrain takes journal [--holder h] [--about <slug-prefix>] [--state resolved|overdue|open|undated]\n' +
+  const usage = 'Usage: gbrain takes journal [--holder h | --who h] [--about <slug-prefix>] [--state resolved|overdue|open|undated]\n' +
     '       [--since YYYY-MM] [--until YYYY-MM] [--limit N] [--source-id <id>] [--json]';
   const fail = (message: string): never => { process.stderr.write(`${message}\n`); process.exit(1); };
   const { readForecastJournal } = await import('../core/forecast-journal.ts');
@@ -1037,8 +1071,18 @@ async function cmdJournal(engine: BrainEngine, args: string[]): Promise<void> {
   const limit = limitRaw === undefined ? undefined : Number(limitRaw);
   if (limit !== undefined && !(Number.isSafeInteger(limit) && limit >= 1)) fail(`--limit requires a positive integer, e.g. --limit 50.\n${usage}`);
   const value = (flag: string) => flagValue(args, flag);
+  const rawHolder = value('--holder') ?? value('--who');
+  let holderFilter: { holder?: string; holders?: string[] } = {};
+  if (rawHolder === DEFAULT_OWNER_HOLDER) {
+    const resolvedOwner = await resolveOwnerHolders(engine, { override: rawHolder, remote: false });
+    holderFilter = resolvedOwner.holders.length > 1
+      ? { holders: resolvedOwner.holders }
+      : { holder: resolvedOwner.canonical };
+  } else if (rawHolder) {
+    holderFilter = { holder: rawHolder };
+  }
   const journal = await readForecastJournal(engine, {
-    ...(value('--source-id') ? { sourceId: value('--source-id') } : {}), ...(value('--holder') ? { holder: value('--holder') } : {}),
+    ...(value('--source-id') ? { sourceId: value('--source-id') } : {}), ...holderFilter,
     ...(value('--about') ? { about: value('--about') } : {}), ...(value('--since') ? { since: value('--since') } : {}),
     ...(value('--until') ? { until: value('--until') } : {}), ...(state ? { state: state as 'resolved' } : {}), ...(limit ? { limit } : {}),
   });

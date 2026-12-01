@@ -253,7 +253,7 @@ scanner, and the result gives the file, line and pattern but never the value; a
 `.gbrain-scan-allow` file in your gbrain folder (`~/.gbrain`, or `$GBRAIN_HOME/.gbrain`)
 accepts a known false positive. One inside the skill folder is ignored, because the
 skill's author wrote it.
-Known person names are not checked yet (`privacy.names_source: unavailable`).
+With `--target shared`, `check` also scans every file against the brain's `known_names` roster (`privacy.names_source: g8`) and fails closed (`skill_names_unavailable`) if the brain cannot be reached; `--target local` and `--target personal` stay offline (`privacy.names_source: unavailable`).
 Overlap stays advisory until a calibration run measures how often a refusal
 would be wrong. The draft is ranked inside the catalog it is checked against,
 so a draft whose name or phrases repeat a live skill's can rank differently
@@ -334,6 +334,26 @@ other kinds (`repeat_task`, `repasted_context`, `correction`, `cue`, `evolve`)
 read `not_checked` until a later release. `--dismiss <id>` never offers that
 candidate again.
 
+**Hook runner concurrency.** Observed capture batches newly detected saves across at most 4 concurrent detached hook runners per capture pass, so a burst of hand-edited skills never floods the machine with runner processes while still delivering every save once.
+
+### Personal skill follow across machines
+
+Single-owner personal brains can sync your personal skills across machines and harnesses (Claude Code, Codex, and remote owner agents using `put_skill`) through a dedicated owner-only source (`personal-skills` by default) without modifying the existing `default` memory source on repo-less, `--db-only`, or git-backed brains.
+
+- **Inspect, enable or disable:** `gbrain skills personal-source [--enable | --disable [--revoke-source]] [--source <id>] [--path <dir>] [--yes] [--json]`. Enabling requires explicit owner approval (`--yes`, exiting 3 `confirmation_required` without it), refuses shared or team brains (`skill_personal_source_unavailable`), leaves `default` untouched, and sets file-plane `skills.follow.enabled=true`, `skills.follow.publish=true`, and `skills.follow.source`. `--disable` turns off follow on this machine only; adding `--revoke-source` also revokes the host source policy.
+- **Follow on any machine:** `gbrain skills follow-dir [--enroll | --sync | --leave] [--dir <path>] [--source <id>] [--yes] [--json]` (default folder: `GBRAIN_HOME/.gbrain/followed-skills`). Enrolling (exit 3 without `--yes`) appends the followed folder at the end of `skills.resolver.per_harness.<harness>.dirs` for Claude Code and Codex so local user skills always win name clashes.
+- **Receiving-machine safety:** Every downloaded revision is verified against manifest SHA-256 hashes, stamped with `audience: owner` in `SKILL.md` frontmatter, and checked for lint, path confinement, size limits, and secrets before a dot-staged atomic swap. A failing revision is quarantined under `GBRAIN_HOME/.gbrain/skill-follow/quarantine/`, leaves the prior clean skill untouched, and shows up in `gbrain doctor` as `skill_follow_health`. Deleted skills and revoked memberships are removed fail-closed. Remote-origin revisions emit a one-line notice naming `gbrain skills versions` and `gbrain skills undo`.
+- **Auto-publish switches:** While `skills.follow.enabled` is false or unset (or `--no-publish` is passed, or `skills.follow.publish` is `false`), `activate`, `undo`, and `retire` stay 100% engine-free. When enabled, `activate` (with optional `--source <id>` to override `skills.follow.source`) publishes non-blockingly after local activation (`published to <source> rev <id>`), `undo` performs a revision-checked rollback (warning on `revision_conflict` if another machine published a newer revision), and `retire` deletes remotely.
+- **Owner isolation:** Credentials bound to other members or unbound credentials cannot read or write an `owner_only` personal skills source; revoking one owner credential leaves other owner credentials working without widening access.
+
+### Team skill sharing
+
+`gbrain skills share` scrubs a skill against the brain's `known_names` roster and the secret scanner, shows the exact outbound bundle, and creates a non-publishing proposal for publisher review bound to immutable SHA-256 hashes.
+
+- **Preview:** `gbrain skills share <name|dir> --to <source> [--pack <id>] --dry-run --json` prints outbound files, byte counts, SHA-256 hashes, and the privacy scrub result. If `known_names` is unreachable, or any known person name or secret matches, sharing refuses fail-closed.
+- **Confirm & propose:** Running `gbrain skills share <name|dir> --to <source> [--pack <id>] [--json]` without `--dry-run` or `--yes` exits 3 (`confirmation_required`) with the exact outbound payload. Passing `--yes` writes a non-publishing proposal (`status: proposed`, immutable `inventory_sha256` and `file_hashes`) without touching the live skill catalog.
+- **Publisher review:** `gbrain skills share --list [--source <id>] [--status proposed|pending|published|rejected]`, `--show <proposal_id>`, `--approve <proposal_id> [--expect-hash <sha256>] --yes` (exits 3 `confirmation_required` without `--yes`, re-verifies every stored file hash, and re-runs the live `known_names` and secret scrub before publishing; works on repo-less and git-backed brains without changing `default`), and `--reject <proposal_id> [--reason <text>]`.
+
 ### Errors
 
 | Code | Exit | What to do |
@@ -345,6 +365,9 @@ candidate again.
 | <a id="skill_version_not_found"></a>`skill_version_not_found` | 1 | No live skill by that name in the folder, or no kept version to restore: `gbrain skills versions <name>` |
 | <a id="skill_managed_readonly"></a>`skill_managed_readonly` | 1 | Save into a skills folder you own |
 | <a id="skill_draft_exists"></a>`skill_draft_exists` | 1 | Edit or remove the existing draft, or pick a valid name |
+| <a id="skill_personal_source_unavailable"></a>`skill_personal_source_unavailable` | 1 | Personal skill follow is off on shared/team brains or not enabled yet: inspect with `gbrain skills personal-source --json` or enable on a personal brain with `--enable --yes` |
+| <a id="skill_proposal_not_found"></a>`skill_proposal_not_found` | 1 | No pending share proposal matches that id (or it was already decided): list proposals with `gbrain skills share --list --json` |
+| <a id="skill_follow_quarantined"></a>`skill_follow_quarantined` | 1 | A followed revision failed local lint, size or secret checks and was quarantined instead of installed: inspect with `gbrain skills follow-dir --json` |
 
 ## Tricky Spots
 

@@ -432,7 +432,7 @@ export async function doctorReportRemote(
   //   - grade_confidence_drift: judge self-reported confidence vs actual accuracy (CDX-11 mitigation)
   //   - voice_gate_health: voice gate failure rate over the last 7 days
   checks.push(await checkAbandonedThreads(engine, { sourceIds: opts.sourceIds }));
-  checks.push(await checkCalibrationFreshness(engine, { sourceIds: opts.sourceIds }));
+  checks.push(await checkCalibrationFreshness(engine, { sourceIds: opts.sourceIds, remote: opts.remote !== false }));
   checks.push(await checkGradeConfidenceDrift(engine, { sourceIds: opts.sourceIds }));
   checks.push(await checkVoiceGateHealth(engine, { sourceIds: opts.sourceIds }));
 

@@ -224,6 +224,16 @@
           "status": "ok"
         },
         {
+          "category": "skill",
+          "elapsed_ms": "<volatile>",
+          "message": "Personal skill follow is not enrolled on this machine",
+          "name": "skill_follow_health",
+          "priority": "hygiene",
+          "readiness_state": "not_applicable",
+          "severity": "info",
+          "status": "ok"
+        },
+        {
           "category": "ops",
           "details": {
             "enabled": false,
@@ -4617,7 +4627,8 @@
             "prefixes": [
               "test/",
               "attachments/",
-              ".raw/"
+              ".raw/",
+              "atoms/_"
             ]
           },
           "elapsed_ms": "<volatile>",

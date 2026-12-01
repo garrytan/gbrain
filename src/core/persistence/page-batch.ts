@@ -30,6 +30,7 @@ import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
 
 export { pageBatchChildRequestId };
 import { isTerminal, type WriteRequest } from './model.ts';
+import { extractIncrementalF6ForBatch } from '../facts/f6-incremental.ts';
 import { estimatedRetryAfterMs, waitForWrite, waitForWrites, writeResponse } from './service.ts';
 import { emitFenceNotice, initializeLocalPersistence, pageMutationSource, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
   withLiveSearchable } from './page-mutations.ts';
@@ -334,9 +335,17 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
     admissions.forEach((entry, position) => { results[entry.index]!.row = admitted[position]!; });
   }
   for (const [index, refusal] of repeats.refusals) results[index]!.refusal = refusal;
+  const newlyAdmittedIndexes = new Set(admissions.map(entry => entry.index));
   const journaled = results.filter(result => result.row);
   const settled = await waitForWrites(ctx.engine, journaled.map(result => result.row!), ctx.config, remaining());
   journaled.forEach((result, position) => { result.row = settled[position]!; });
+  const newlySettled = journaled.filter(result => newlyAdmittedIndexes.has(result.index) && result.row).map(result => result.row!);
+  const wireWaitMs = parseWireWriteWaitMs(params.wait_ms);
+  const rem = remaining();
+  await extractIncrementalF6ForBatch(ctx, sourceId, newlySettled, {
+    wireWaitMs,
+    deadlineAtMs: Number.isFinite(rem) ? Date.now() + rem : undefined,
+  });
   repeats.repeatOf.forEach((firstIndex, index) => {
     if (firstIndex === undefined) return;
     const original = results[firstIndex]!;
@@ -370,13 +379,24 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
   const admitted = admissions.length ? await admitBatch(ctx, batchId, admissions) : [];
   let next = 0;
   const rows = prepared.map(entry => 'error' in entry ? null : entry.prior ?? admitted[next++]!);
-  return Promise.all(prepared.map(async (entry, index) => {
+  const newlyAdmitted: WriteRequest[] = [];
+  const outcomes = await Promise.all(prepared.map(async (entry, index) => {
     if ('error' in entry) return { error: entry.error };
     try {
       const row = await waitForWrite(ctx.engine, rows[index]!, ctx.config, ctx.writeWaitMs);
       const response = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, row), false));
       emitFenceNotice(ctx, response, row.slug);
+      if (!entry.prior) newlyAdmitted.push(row);
       return { response };
     } catch (error) { return { error }; }
   }));
+  const bySource = new Map<string, WriteRequest[]>();
+  for (const row of newlyAdmitted) {
+    const list = bySource.get(row.source_id);
+    if (list) list.push(row); else bySource.set(row.source_id, [row]);
+  }
+  for (const [sourceId, sourceRows] of bySource) {
+    await extractIncrementalF6ForBatch(ctx, sourceId, sourceRows, { wireWaitMs: ctx.writeWaitMs });
+  }
+  return outcomes;
 }

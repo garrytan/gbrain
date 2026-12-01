@@ -10,7 +10,7 @@ import { memberAuthority } from './membership-authority.ts';
 import { initializeLocalPersistence } from '../persistence/page-mutations.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
-import { publicationEnabled, readSharedSkillPolicy } from './policy.ts';
+import { authorizeSkillRead, publicationEnabled, readSharedSkillPolicy } from './policy.ts';
 import { SHARED_SKILLS_DELIVERY_LIMITS, sharedSkillKey, type DeliveryEvidence, type FollowPolicy, type MembershipSnapshot, type SkillDeliveryEntry } from './membership-types.ts';
 
 interface BoundPolicy {
@@ -95,7 +95,8 @@ function normalizePolicy(policy: FollowPolicy, adapter: string): string[] | null
 async function bindPolicy(ctx: OperationContext, sourceIds: string[] | null): Promise<BoundPolicy> {
   const sources: Record<string, string> = {};
   const requirements: BoundPolicy['requirements'] = {};
-  const scope = sourceScopeOpts(ctx);
+  const readCtx = await authorizeSkillRead(ctx, 'join_brain');
+  const scope = sourceScopeOpts(readCtx);
   const allowed = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null);
   const rows = await ctx.engine.executeRaw<{ id: string; incarnation: string }>(`SELECT id,incarnation FROM sources
     WHERE NOT archived AND ($1::text[] IS NULL OR id=ANY($1::text[])) AND ($2::text[] IS NULL OR id=ANY($2::text[])) ORDER BY id LIMIT 65`, [allowed, sourceIds]);
