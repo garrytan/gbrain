@@ -22,7 +22,8 @@ import {
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { temporalLinkJoinSql, temporalLinkTypes, TEMPORAL_LINK_SELECT_SQL } from '../link-validity.ts';
 import {
-  buildRelationshipStateWrite, temporalKeys,
+  buildRelationshipStateWrite, scopeNoteDatesToVisible, temporalKeys,
+  type NoteRowKey,
   type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type RelationshipStateWrite, type TransitionRow,
 } from '../link-relationships.ts';
 import { pipelined } from '../page-state/transactions.ts';
@@ -332,7 +333,7 @@ export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArr
         WHERE x.from_page_id = l.from_page_id AND x.to_page_id = l.to_page_id AND x.link_type = l.link_type AND x.kind = 'end'
         AND x.occurred_on = lr_t.last_end AND x.producer ${dream ? trustedSql("= 'dream'") : trustedSql("<> 'dream'")}
         AND (x.origin_page_id IS NULL OR xo.deleted_at IS NULL AND xo.source_id = f.source_id${endPrivacy}))`;
-  return rows<RelationshipNoteRow>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type, lr_t.last_end::text AS last_end,
+  const found = await rows<RelationshipNoteRow & NoteRowKey>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type, l.from_page_id, l.to_page_id, lr_t.last_end::text AS last_end,
         (${endBy(true)} AND NOT ${endBy(false)}) AS end_upper_bound${trustedSql(TEMPORAL_LINK_SELECT_SQL)}
        FROM links l
        JOIN pages f ON f.id = l.from_page_id
@@ -342,7 +343,11 @@ export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArr
         AND lr_t.semantics = 'state' AND t.deleted_at IS NULL
         AND (${targets}::text[] IS NULL OR t.source_id = ANY(${targets}::text[]))
         AND (${origins}::text[] IS NULL OR l.origin_page_id IS NULL
-             OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.source_id = ANY(${origins}::text[])))${privacy}`);
+             OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL AND lo.source_id = ANY(${origins}::text[])))${privacy}`);
+  // A remote read counts the dates again from the evidence the caller may read now, not from the stored state.
+  if (!opts.excludePrivate || found.length === 0) return found.map(({ from_page_id, to_page_id, ...row }) => row);
+  const evidence = await readLinkRelationshipEvidence(exec, temporalKeys(found));
+  return scopeNoteDatesToVisible(found, evidence, origins) as RelationshipNoteRow[];
 }
 
 /** What doctor's edge_validity counts, before the lag and settings it reads itself. */

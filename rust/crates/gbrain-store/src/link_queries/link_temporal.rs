@@ -417,6 +417,9 @@ pub struct NoteRow {
     pub to_slug: String,
     pub to_title: String,
     pub link_type: String,
+    /// The ends of the relationship, so a remote read can count its dates again from the evidence it may read.
+    pub from_page_id: u64,
+    pub to_page_id: u64,
     pub last_end: Option<String>,
     pub end_upper_bound: bool,
     pub temporal_ranges: String,
@@ -2049,7 +2052,7 @@ impl Store {
                     && let Some(id) = link.origin_page_id
                     && !pages
                         .get(id)?
-                        .is_some_and(|origin| sources.contains(&origin.source_id))
+                        .is_some_and(|origin| live(&origin) && sources.contains(&origin.source_id))
                 {
                     continue;
                 }
@@ -2100,6 +2103,8 @@ impl Store {
                     to_slug: to.slug.clone(),
                     to_title: to.title.clone(),
                     link_type: link.link_type.clone(),
+                    from_page_id: link.from_page_id,
+                    to_page_id: link.to_page_id,
                     last_end: state.last_end.clone(),
                     end_upper_bound: dream && !other,
                     temporal_ranges: state.valid_ranges.clone(),
