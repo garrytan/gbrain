@@ -132,7 +132,7 @@ parityTest('a remote belief history read returns only events that name no subjec
   expect(mine(await read({ descending: true })).map(r => r.id)).toEqual([...remote.map(r => r.id)].reverse());
   // Without `remote` every event of the default source is answered.
   const local = await engine.readBeliefHistoryRows({ ...base, remote: false } as never);
-  const mineLocal = local.filter(r => String(r.event_key).startsWith('e1')).length;
+  const mineLocal = local.filter(r => String(r.value_hash).startsWith('vh')).length;
   expect(mineLocal).toBe(12);
   return { remote: remote.map(label), walked: walked.length, local: mineLocal };
 });

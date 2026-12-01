@@ -4,10 +4,10 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: the allowlist table that decides what a remote read of the belief history may carry (belief-event-table.ts, and the same
  *    text in the Rust store) names the class of EVERY field, with no default: a field is its own subject's content (`own`), or it is derived
- *    from data whose visibility the event does not carry and is checked (`ref`, `lifetime`, `slug`, `eslug`, `slugs`, `pair`, `key`),
- *    hashed over without (`agg`), covered by a sibling field that is checked (`bound`), or hides the event (`hidden`). A field written
- *    with no class is a table that does not parse, so a new writer field cannot reach a remote caller by being left unclassified. A `bound`
- *    field has a `key` field in the same object; the fields that commit to held text hide the event.
+ *    from data whose visibility the event does not carry and is checked (`ref`, `lifetime`, `slug`, `eslug`, `slugs`, `pair`, `live`),
+ *    hashed over without (`agg`), or hides the event: it names another subject (`foreign`) or commits to text (`hidden`). A field written
+ *    with no class is a table that does not parse, so a new writer field cannot reach a remote caller by being left unclassified. A slug
+ *    that must name a readable page now is `live`. A kind marked `!` is never read remotely.
  *  - Regression: an unclassified field read as `own`, so `trust.held`'s `value_hash` (a hash of held text) and a retier cause's input
  *    event key (a hash of an input subject's key) reached a remote caller as plain content.
  *  - Why existing coverage misses it: belief-event-table-parity.test.ts pins the TypeScript and Rust text equal, and
@@ -41,7 +41,7 @@ function leaves(fields: ReadonlyMap<string, FieldSpec>, prefix = ''): Array<{ pa
 
 describe('the belief event table names the class of every field', () => {
   test('every leaf of the table text has an explicit class', () => {
-    const bare = tokens().filter(({ token }) => !token.includes(':')).map(({ line, token }) => `${token} in: ${line}`);
+    const bare = tokens().filter(({ token }) => token !== '!' && !token.includes(':')).map(({ line, token }) => `${token} in: ${line}`);
     expect(bare).toEqual([]);
   });
 
@@ -53,37 +53,17 @@ describe('the belief event table names the class of every field', () => {
     expect(parseBeliefEventTable('fact fact.asserted | fact:own | op:own').size).toBe(1);
   });
 
-  test('every bound field has a key field in the same object, and the fields that commit to held text hide the event', () => {
-    for (const [name, shape] of parseBeliefEventTable(BELIEF_EVENT_TABLE)) {
-      for (const part of [shape.value, shape.cause]) {
-        for (const leaf of leaves(part)) {
-          if (leaf.cls === 'bound') expect({ name, leaf: leaf.path, hasKey: leaf.siblings.some(s => s.cls === 'key') }).toEqual({ name, leaf: leaf.path, hasKey: true });
-        }
-      }
-    }
-    const held = parseBeliefEventTable(BELIEF_EVENT_TABLE).get('fact trust.held')!;
+  test('the fields that commit to held or released text hide the event, and so does a kind marked as never read remotely', () => {
+    const shapes = parseBeliefEventTable(BELIEF_EVENT_TABLE);
+    const held = shapes.get('fact trust.held')!;
     expect(leaves(held.value).map(l => `${l.path}:${l.cls}`)).toEqual(['value_hash:hidden']);
-    expect(parseBeliefEventTable(BELIEF_EVENT_TABLE).get('take trust.held')!.value.get('value_hash')!.cls).toBe('hidden');
+    expect(shapes.get('take trust.held')!.value.get('value_hash')!.cls).toBe('hidden');
+    expect(leaves(shapes.get('fact redaction.released')!.value).find(l => l.path === 'releases[].released_hash')?.cls).toBe('hidden');
+    const never = [...shapes].filter(([, shape]) => shape.hidden).map(([name]) => name).sort();
+    expect(never).toEqual(['fact derived.hidden', 'fact redaction.released', 'fact trust.contested', 'fact trust.held', 'link redaction.released',
+      'link_transition redaction.released', 'page redaction.released', 'page trust.retiered#summary', 'take redaction.released', 'take trust.held']);
   });
 
-  test('the fields derived from other subjects carry the class that checks or hides them', () => {
-    const shapes = parseBeliefEventTable(BELIEF_EVENT_TABLE);
-    const at = (kind: string, part: 'value' | 'cause', path: string) => {
-      const [head, ...rest] = path.split('.');
-      let field = shapes.get(kind)![part].get(head!)!;
-      for (const name of rest) field = field.fields!.get(name)!;
-      return field.cls;
-    };
-    expect(at('fact trust.retiered', 'cause', 'inputs.subject_key')).toBe('key');
-    expect(at('fact trust.retiered', 'cause', 'inputs.event_key')).toBe('bound');
-    expect(at('page trust.retiered', 'cause', 'inputs.subject_key')).toBe('key');
-    expect(at('take trust.retiered', 'cause', 'inputs.event_key')).toBe('bound');
-    expect(at('fact fact.asserted', 'cause', 'replaces')).toBe('key');
-    expect(at('fact fact.retracted', 'cause', 'replaced_by')).toBe('key');
-    expect(at('fact fact.adopted', 'cause', 'from_key')).toBe('key');
-    expect(at('page page.published', 'value', 'counts')).toBe('agg');
-    expect(at('page trust.retiered#summary', 'value', 'subjects')).toBe('agg');
-  });
   test('an event is read remotely only when it names no subject other than its own: every field naming another subject, and every event that carries a hash of text, hides the event', () => {
     const shapes = parseBeliefEventTable(BELIEF_EVENT_TABLE);
     const at = (kind: string, part: 'value' | 'cause', path: string) => {
@@ -100,6 +80,7 @@ describe('the belief event table names the class of every field', () => {
     expect(at('page page.renamed', 'value', 'old_slug')).toBe('live');
     expect(at('page page.renamed', 'value', 'new_slug')).toBe('live');
     expect(at('page redaction.released', 'value', 'releases.released_hash')).toBe('hidden');
+    expect(at('page page.published', 'value', 'counts')).toBe('agg');
     // The classes that judged one named subject at a time are gone.
     const classes = new Set<string>();
     for (const shape of shapes.values()) for (const part of [shape.value, shape.cause]) for (const leaf of leaves(part)) classes.add(leaf.cls);

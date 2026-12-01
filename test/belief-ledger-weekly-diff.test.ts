@@ -95,14 +95,15 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await b.put(slug, beliefPage({ facts: ['Acme sells widgets', { claim: 'Acme is in talks with Fund A', visibility: 'private' }] }));
       await b.put('people/secret-example', beliefPage({ title: 'Secret', type: 'person', facts: ['Secret person fact'], frontmatter: { visibility: 'private' } }));
       const t0 = await at(b);
-      await b.put(slug, beliefPage({ facts: ['Acme sells gadgets', { claim: 'Acme signed with Fund A', visibility: 'private' }] }));
+      await b.put(slug, beliefPage({ facts: ['Acme sells gadgets', { claim: 'Acme signed with Fund A', visibility: 'private' }, 'Acme opened an office in Berlin'] }));
       await b.put('people/secret-example', beliefPage({ title: 'Secret', type: 'person', facts: ['Secret person fact, revised'], frontmatter: { visibility: 'private' } }));
       const t1 = await at(b);
       const local = await changes(b, t0, t1);
       expect(local.changes.some(c => c.slug === 'people/secret-example')).toBe(true);
       expect(local.changes.some(c => c.subject.claim === 'Acme signed with Fund A')).toBe(true);
       const remote = await changes(b, t0, t1, { remote: true });
-      expect(sorted(brief(remote.changes))).toEqual(sorted([['fact', 'removed', 'Acme sells widgets'], ['fact', 'added', 'Acme sells gadgets']]));
+      // A replaced claim names its predecessor and a retired claim names its successor, so a remote read returns neither; a plain addition stays.
+      expect(sorted(brief(remote.changes))).toEqual([['fact', 'added', 'Acme opened an office in Berlin']]);
       expect(JSON.stringify(remote)).not.toContain('Fund A');
       expect(JSON.stringify(remote)).not.toContain('Secret');
       // Takes follow the takes surfaces' holder rule: a remote caller reads world-held takes only, both a revised take and the takes of
@@ -233,12 +234,12 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
     test('delta {beliefs: true} carries the diff and its text section; budget_tokens truncates it, and a remote caller gets the world view', () => brain(async b => {
       await b.put(slug, beliefPage({ facts: ['Acme sells widgets'] }));
       const t0 = await at(b);
-      await b.put(slug, beliefPage({ facts: ['Acme sells gadgets', 'Acme opened an office in Berlin'] }));
+      await b.put(slug, beliefPage({ facts: ['Acme sells widgets', 'Acme opened an office in Berlin', 'Acme hired a CFO', 'Acme opened a lab in Austin'] }));
       await pause(); await pause();
       const delta = (params: Record<string, unknown>, remote = false) => operationsByName.delta!.handler({ ...b.ctx, remote, ...(remote ? { auth: { clientId: 'w4-remote', scopes: ['read'] } } : {}) } as never, { since: t0, ...params }) as Promise<Record<string, any>>;
       await new Promise(r => setTimeout(r, 2_500));
       const full = await delta({ beliefs: true });
-      expect(sorted(brief(full.beliefs.changes))).toEqual(sorted([['fact', 'removed', 'Acme sells widgets'], ['fact', 'added', 'Acme sells gadgets'], ['fact', 'added', 'Acme opened an office in Berlin']]));
+      expect(sorted(brief(full.beliefs.changes))).toEqual(sorted([['fact', 'added', 'Acme hired a CFO'], ['fact', 'added', 'Acme opened a lab in Austin'], ['fact', 'added', 'Acme opened an office in Berlin']]));
       expect(full.text).toContain('## Belief changes since');
       expect(full.text).toContain('Acme opened an office in Berlin');
       expect((await delta({})).beliefs).toBeUndefined();

@@ -250,7 +250,7 @@ parityTest('a remote belief history read hides a fact that names a page the call
   return { seen, walked };
 });
 
-parityTest('a remote belief history read hides an event whose key or cause names a page the caller may not read, in any field', {
+parityTest('a remote belief history read hides an event whose key or cause names another subject or a page the caller may not read, in any field', {
   methods: ['putPage', 'mintBeliefLifetime', 'insertBeliefEvents', 'markBeliefCommits', 'readBeliefHistoryRows'],
   timeout: 240_000,
 }, async (engine: BrainEngine) => {
@@ -266,22 +266,22 @@ parityTest('a remote belief history read hides an event whose key or cause names
   await enableBeliefLedger(engine, 'default');
   const factKey = (subject: string) => JSON.stringify(['f', subject, 1, 'fp', 'world']);
   const cause = (extra: Record<string, unknown>) => JSON.stringify({ op: 'put_page', label: { subject_slug: 'notes/bh-open' }, ...extra });
-  // World facts of the readable stream `notes/bh-open`. The first five name the private page in a field other than the value or the label;
-  // the last three name only a page the caller may read, or an id that is no page lifetime.
+  // World facts of the readable stream `notes/bh-open`. The first six name another subject in a field other than the value or the label (the
+  // sixth names a page the caller may read, but another fact is still another subject); the last two name no other subject.
   await engine.insertBeliefEvents([
     event(inc, 'ea01', 1, { subject_key: fk('hide-from'), event_type: 'fact.transferred', cause: cause({ from_key: factKey(`L:${LT.hidden}`), from_lifetime: LT.hidden }) }),
     event(inc, 'ea02', 2, { subject_key: fk('hide-from-slug'), event_type: 'fact.adopted', cause: cause({ from_key: factKey(`S:${inc}:notes/bh-hidden`) }) }),
     event(inc, 'ea03', 3, { subject_key: fk('hide-replaced-by'), event_type: 'fact.retracted', value: null, cause: cause({ replaced_by: factKey(`L:${LT.hidden}`) }) }),
     event(inc, 'ea04', 4, { subject_key: fk('hide-replaces'), cause: cause({ replaces: factKey(`S:${inc}:notes/bh-hidden`) }) }),
     event(inc, 'ea05', 5, { subject_key: JSON.stringify(['o', `L:${LT.hidden}`, 'dimension', 'vh', null, null]) }),
-    event(inc, 'ea06', 6, { subject_key: fk('seen-from'), event_type: 'fact.transferred', cause: cause({ from_key: factKey(`L:${LT.other}`), from_lifetime: LT.other }) }),
+    event(inc, 'ea06', 6, { subject_key: fk('hide-seen-from'), event_type: 'fact.transferred', cause: cause({ from_key: factKey(`L:${LT.other}`), from_lifetime: LT.other }) }),
     event(inc, 'ea07', 7, { subject_key: fk('seen-purge'), cause: cause({ purge_request: '00000000-0000-4000-8000-0000000000f9' }) }),
     event(inc, 'ea08', 8, { subject_key: fk('seen-plain') }),
   ]);
   await engine.markBeliefCommits([PUB]);
   const read = async (over: Record<string, unknown>) => (await engine.readBeliefHistoryRows({ sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 50, recordedAfter: null, recordedUntil: null,
     subjectKeys: null, beforeId: null, descending: false, remote: true, ...over } as never)).map(r => String(r.subject_key)).filter(k => !k.startsWith('["p"'));
-  expect(await read({})).toEqual([fk('seen-from'), fk('seen-purge'), fk('seen-plain')]);
+  expect(await read({})).toEqual([fk('seen-purge'), fk('seen-plain')]);
   // One at a time, the cursor passes the hidden events and lands only on events the caller may read.
   const walked: string[] = [];
   let cursor = 0;
@@ -292,7 +292,7 @@ parityTest('a remote belief history read hides an event whose key or cause names
     walked.push(String(one[0]!.subject_key));
     cursor = Number(one[0]!.id);
   }
-  expect(walked.filter(k => !k.startsWith('["p"'))).toEqual([fk('seen-from'), fk('seen-purge'), fk('seen-plain')]);
+  expect(walked.filter(k => !k.startsWith('["p"'))).toEqual([fk('seen-purge'), fk('seen-plain')]);
   return { all: await read({}) };
 });
 

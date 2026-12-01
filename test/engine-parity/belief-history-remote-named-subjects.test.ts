@@ -6,12 +6,12 @@
  *  - Contract: on every arm (PGLite, Postgres, the Rust arms) a remote read hides
  *      (1) a `trust.held` event and any event keyed by a hold, whatever the page it is recorded on: its `value_hash` and the `h` part of
  *          its key are an unsalted hash of the held text, and the hold's own privacy is not carried by the event;
- *      (2) an event whose cause or value names a fact key (`inputs[].subject_key`, `replaces`, `replaced_by`, `from_key`) of a private fact
- *          (the key says `private`), of a claim a private event of the fact kind also carries, of a page the caller may not read or that
- *          is quarantined, or a take key whose holder the caller may not read; and it reads the same event when every subject it names
- *          is one the caller may read;
+ *      (2) an event whose cause or value names a fact or a take key (`inputs[].subject_key`, `replaces`, `replaced_by`, `from_key`),
+ *          whoever the subject is: a private fact, a claim a private event also carries, a page the caller may not read, a take of
+ *          another holder, and also a fact or a take the caller may read (an event is read only when it names no other subject; the
+ *          events that name a readable subject are an accepted loss: test/engine-parity/belief-history-remote-foreign-subjects.test.ts);
  *      (3) an event that is its own fact's but whose key says the fact is private.
- *    Without `remote` the read answers every one of these events, and an owner's holders (`takesHolders`) read the take the world does not.
+ *    Without `remote` the read answers every one of these events, whatever holders (`takesHolders`) the caller reads.
  *  - Regression: the first grammar read only the page part of a key, so a cause that named a private fact's key (its fingerprint and
  *    visibility), or a take of another holder, passed whenever its page was readable, and a held event carried the hash of held text.
  *  - Why existing coverage misses it: belief-history-remote-read.test.ts names private PAGES in keys and causes, never a private fact,
@@ -100,7 +100,7 @@ parityTest('a remote belief history read hides a held event and any event keyed 
   return { remote: named(remote), local: local.length };
 });
 
-parityTest('a remote belief history read hides an event whose cause or value names a fact or a take the caller may not read, and keeps one that names only readable ones', {
+parityTest('a remote belief history read hides an event whose cause or value names a fact or a take, whoever the subject is', {
   methods: ['putPage', 'mintBeliefLifetime', 'insertBeliefEvents', 'markBeliefCommits', 'readBeliefHistoryRows'],
   timeout: 240_000,
 }, async (engine: BrainEngine) => {
@@ -130,7 +130,7 @@ parityTest('a remote belief history read hides an event whose cause or value nam
     event(inc, 'en0d', 13, { subject_key: fk('hide-replaced-by'), event_type: 'fact.retracted', value: null, cause: JSON.stringify({ op: 'put_page', replaced_by: fk('moved-input') }) }),
     retier('hide-hold-key', 14, input(hk('fact', 'hash-of-held-text'))),
     event(inc, 'en0f', 15, { subject_key: fk('hide-from-key'), event_type: 'fact.transferred', cause: JSON.stringify({ op: 'put_page', from_key: fkOn(`S:${inc}:notes/ns-quarantined`, 'any-claim') }) }),
-    // Read: the cause names a fact no private event carries, on a readable page, and a take of the world holder.
+    // Hidden too: the cause names a fact no private event carries, on a readable page, and a take of the world holder (an accepted loss).
     retier('seen-world-input', 16, input(fk('world-input'))),
     retier('seen-world-take', 17, input(tkOn(open, 'world-take'))),
     event(inc, 'en12', 18, { subject_key: fk('seen-replaces'), cause: JSON.stringify({ op: 'put_page', replaces: fk('world-input') }) }),
@@ -140,12 +140,11 @@ parityTest('a remote belief history read hides an event whose cause or value nam
   const leaked = (rows: Array<{ key: string }>) => rows.map(r => r.key).filter(k => k.includes('hide-'));
   const world = await read();
   expect(leaked(world)).toEqual([]);
-  expect(named(world).filter(r => r.startsWith('trust.retiered') || r.includes('seen-replaces')).sort()).toEqual([
-    `fact.asserted ${fk('seen-replaces')}`, `trust.retiered ${fk('seen-world-input')}`, `trust.retiered ${fk('seen-world-take')}`,
-  ].sort());
-  // The holders come from the query: the one who may read eve's takes reads the retier that names the take, and the world does not.
+  expect(named(world).filter(r => r.startsWith('trust.retiered') || r.includes('seen-replaces'))).toEqual([]);
+  // The holders come from the query, and a caller who reads eve's takes still reads no event that names one.
   const eve = await read({ takesHolders: ['eve', 'world'] });
-  expect(leaked(eve)).toEqual([fk('hide-other-holder')]);
+  expect(leaked(eve)).toEqual([]);
+  expect(eve.map(r => r.key).filter(k => k.includes('seen-'))).toEqual([]);
   expect(JSON.stringify(world)).not.toMatch(/private-input|moved-input|any-claim|eve-take|hash-of-held/);
   const walked: string[] = [];
   let cursor = 0;
@@ -156,9 +155,9 @@ parityTest('a remote belief history read hides an event whose cause or value nam
     cursor = one[0]!.id;
   }
   expect(walked.filter(k => k.includes('hide-'))).toEqual([]);
-  expect(walked.filter(k => k.includes('seen-'))).toEqual(world.map(r => r.key).filter(k => k.includes('seen-')));
-  const local = (await engine.readBeliefHistoryRows({ ...base, remote: false } as never)).map(r => String(r.subject_key)).filter(k => k.includes('hide-'));
-  expect(local).toHaveLength(9);
+  expect(walked.filter(k => k.includes('seen-'))).toEqual([]);
+  const local = (await engine.readBeliefHistoryRows({ ...base, remote: false } as never)).map(r => String(r.subject_key)).filter(k => k.includes('hide-') || k.includes('seen-'));
+  expect(local).toHaveLength(12);
   return { world: named(world), eve: named(eve).filter(r => r.includes('hide-')), walked: walked.length, local: local.length };
 });
 

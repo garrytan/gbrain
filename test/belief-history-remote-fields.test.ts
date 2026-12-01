@@ -5,15 +5,15 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a remote read of the belief history hides a `page.renamed` event whose old slug names a page the caller may not read
  *    (a private page that took the slug later) and a fallback rename that absorbed another page's lifetime (the absorbed lifetime has
- *    ended); it still answers a rename whose old slug names no page. A bulk retier summary reaches a remote caller without the
- *    `subjects` and `to` totals it holds (they count every subject of the stream, private ones too), and its value hash covers the
- *    value as sent.
+ *    ended), and, since pass 9, one whose old slug names no page. A bulk retier summary does not reach a remote caller: its `subjects` and
+ *    `to` totals count every subject of the stream, private ones too.
  *  - Regression: the first grammar read value references only from a fact's `entity`, so a rename named a private page by `old_slug`
  *    or `new_slug`, or an ended lifetime by `absorbed_lifetime`, and passed; the scrubber dropped only a page event's `counts`.
  *  - Why existing coverage misses it: belief-history-remote-read.test.ts writes its events by hand with the fields the grammar reads.
  *    These probes run the writers (`renamePageOntoSlug`, `carryRenameIdentity`, `appendBulkRetier`) and read what they wrote.
  *  - Pass 7 follow-up: the write gate's `trust.held` event (a hash of the held text, in its value and in its key) is hidden from a remote
- *    caller, and so is a retier whose cause names a private input fact by its key; a retier whose input is a public fact is still read.
+ *    caller, and so is a retier whose cause names an input fact by its key. Pass 9: whoever the input is, public or private (an event is
+ *    read only when it names no subject other than its own), and so is a bulk summary and a rename whose old slug names no page.
  *  - Seam: none. PGLite, and Postgres when DATABASE_URL names a test database.
  */
 import { describe, expect, test } from 'bun:test';
@@ -28,7 +28,6 @@ import { recordWriteGateHold } from '../src/core/write-gate-store.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { readBeliefHistory } from '../src/core/belief/history.ts';
-import { valueHash } from '../src/core/belief/keys.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -41,7 +40,7 @@ const priv = { visibility: 'private' };
 
 for (const engineCase of testBackends().map(beliefEngineCase)) {
   describe(`remote reads of belief events with writer fields (${engineCase.name})`, () => {
-    test('a rename whose old slug names a private page is hidden, and one whose old slug names no page is read', () => beliefBrain(async b => {
+    test('a rename whose old slug names a private page is hidden, and so is one whose old slug names no page', () => beliefBrain(async b => {
       await b.put('notes/old-example', beliefPage({ type: 'note', title: 'Old', facts: ['Old example has a roof'] }));
       await b.put('notes/free-example', beliefPage({ type: 'note', title: 'Free', facts: ['Free example has a door'] }));
       await renamePageOntoSlug(b.engine, { sourceId: b.sourceId, oldSlug: 'notes/old-example', newSlug: 'notes/new-example', to: 'notes/new-example.md' });
@@ -50,7 +49,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       rmSync(join(b.root, 'notes/old-example.md'), { force: true });
       await b.put('notes/old-example', beliefPage({ type: 'note', title: 'Taken', frontmatter: priv }));
       expect(renames(await local(b)).map(e => e.value!.old_slug).sort()).toEqual(['notes/free-example', 'notes/old-example']);
-      expect(renames(await remote(b)).map(e => e.value!.old_slug)).toEqual(['notes/free-example']);
+      // A rename is read only when both slugs name a page the caller may read now; the file moved off its old slug, so none is.
+      expect(renames(await remote(b)).map(e => e.value!.old_slug)).toEqual([]);
     }, { databaseUrl: engineCase.databaseUrl }), 120_000);
 
     test('a fallback rename that absorbed another page lifetime is hidden: the absorbed lifetime has ended', () => beliefBrain(async b => {
@@ -64,7 +64,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(JSON.stringify(read)).not.toContain(String(absorbed[0]!.value!.absorbed_lifetime));
     }, { databaseUrl: engineCase.databaseUrl }), 120_000);
 
-    test('a bulk retier summary reaches a remote caller without the totals over the stream, and its value hash covers the value as sent', () => beliefBrain(async b => {
+    test('a bulk retier summary does not reach a remote caller, whose totals count every subject of the stream', () => beliefBrain(async b => {
       await b.put('companies/acme-example', beliefPage({ facts: ['Acme sells widgets', { claim: 'Acme payroll is late', visibility: 'private' }] }));
       const ids = (await b.engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id = $1 ORDER BY id`, [b.sourceId])).map(r => Number(r.id));
       expect(ids.length).toBeGreaterThanOrEqual(2);
@@ -72,12 +72,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const summary = <T extends { event_type: string; value: Record<string, unknown> | null }>(rows: T[]) => rows.filter(e => e.event_type === 'trust.retiered' && e.value?.summary === true);
       expect(summary(await local(b))).toHaveLength(1);
       expect(summary(await local(b))[0]!.value).toMatchObject({ summary: true, subjects: ids.length });
-      const read = summary(await remote(b));
-      expect(read).toHaveLength(1);
-      expect(Object.keys(read[0]!.value!)).toEqual(['summary']);
-      expect(read[0]!.value_hash).toBe(valueHash(read[0]!.value));
-      expect(read[0]!.prior_hash).toBeNull();
-      expect(read[0]!.state_hash).toBe('');
+      expect(summary(await remote(b))).toEqual([]);
     }, { databaseUrl: engineCase.databaseUrl }), 120_000);
 
     test('a held write on a readable page is hidden from a remote caller, with the hash of the held text in neither its value nor its key', () => beliefBrain(async b => {
@@ -101,7 +96,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(JSON.stringify(read)).not.toContain(hash);
     }, { databaseUrl: engineCase.databaseUrl }), 120_000);
 
-    test('a retier whose cause names a private input fact is hidden from a remote caller, and one whose input is a public fact is read', () => beliefBrain(async b => {
+    test('a retier whose cause names an input fact is hidden from a remote caller, whether the input is private or public', () => beliefBrain(async b => {
       await b.put('companies/acme-example', beliefPage({ facts: [{ claim: 'Acme payroll is late', visibility: 'private' }, 'Acme sells widgets'] }));
       await b.put('notes/derived-example', beliefPage({ type: 'note', title: 'Derived', facts: ['Derived one follows payroll', 'Derived two follows widgets'] }));
       const id = async (claim: string) => Number((await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2 ORDER BY id LIMIT 1', [b.sourceId, claim]))[0]!.id);
@@ -123,8 +118,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(all).toHaveLength(2);
       const privateKey = all.find(k => k.includes('"private"'))!;
       expect(privateKey).toBeDefined();
-      const read = names(withInputs(await remote(b)));
-      expect(read).toEqual(all.filter(k => k !== privateKey));
+      expect(names(withInputs(await remote(b)))).toEqual([]);
       expect(JSON.stringify(await remote(b))).not.toContain(JSON.parse(privateKey)[3]);
     }, { databaseUrl: engineCase.databaseUrl }), 180_000);
   });
