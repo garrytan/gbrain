@@ -48,7 +48,11 @@ takes none of them and adds no lock of its own (no file lock, no process-wide mu
   another holder refuses `lease_lost` and writes nothing (`write_scope.rs`).
 - The managed writer trigger's check runs in the store, on every write: on a managed brain a guarded row's
   source must be in `gbrain.write_sources`, a git-canonical source needs `gbrain.git_protocol`, and a source
-  topology change needs `gbrain.topology_change`, which `markTopologyChange` sets. A refusal is
+  topology change needs `gbrain.topology_change`, which `markTopologyChange` sets. An update of a fact that changes
+  only its embedding columns (`embedding`, `embedding_model`, `embedded_text_hash`, `embedded_at_us`), its write origin
+  or its receipt is no change and is not checked; the check compares a fact's
+  empty `trust_tier` (a record from before trust tiers) as `unknown`, the tier the store reads and writes it back as,
+  so a no-op rewrite of such a fact passes. Any other tier text compares as stored. A refusal is
   `managed_writer_guard` and writes nothing.
 
 ## What each family answers
