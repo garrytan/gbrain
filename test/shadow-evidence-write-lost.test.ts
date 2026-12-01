@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fsm from 'node:fs';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -17,6 +17,7 @@ import { evaluateReadiness } from '../src/core/engine-swap/readiness.ts';
 import { encodeValue } from '../src/shadow/codec.ts';
 import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { buildEvidenceStatus, renderEvidenceStatus } from '../src/shadow/evidence.ts';
+import * as ledger from '../src/shadow/ledger.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { manifestIsRunningBuild } from './helpers/shadow-epoch-running.ts';
 
@@ -242,5 +243,110 @@ describe('an unconfirmed or unrecorded evidence write is visible on disk, not on
     const order = await twoDaysInOneFlush(true);
     expect(order.slice(0, 2)).toEqual(['ledger/2026-11-23.jsonl', 'faults.jsonl']);
     expect(order).not.toContain('ledger/2026-11-24.jsonl'); // the marker is tried again before day 2, fails again, and day 2 is not appended
+  });
+});
+
+describe('a ledger backlog and the end of the child never drop compared rows silently', () => {
+  const obligation = (dir: string, id = 'c1'): string => join(dir, 'evidence', `ledger-pending.${id}.json`);
+  const match = (slug: string, at: number): string => read('getPage', [slug], { slug }, at);
+  const summaryShed = (dir: string): number => JSON.parse(readFileSync(join(dir, 'summaries', 'c1.json'), 'utf8')).child_shed;
+
+  test('with no obligation note writable, a backlog past its cap sheds new reads and drops no compared row', async () => {
+    const dir = seeded();
+    mkdirSync(obligation(dir), { recursive: true }); // the note cannot be written (EISDIR), so nothing can be appended
+    const real = fsm.appendFileSync;
+    const spy = spyOn(fsm, 'appendFileSync').mockImplementation(((path: string, ...rest: unknown[]) => {
+      if (String(path).endsWith('/faults.jsonl')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); // and no loss marker either
+      return (real as (...a: unknown[]) => unknown)(path, ...rest);
+    }) as never);
+    const input = new PassThrough();
+    let seen = 0;
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 600_000, onRow: () => { seen++; }, openEngine: () => engineOf({ getPage: async (s: string) => ({ slug: s }) }) as never });
+    const N = 5_300;
+    try {
+      let sent = 0;
+      while (sent < N) {
+        const chunk = Math.min(400, N - sent);
+        for (let i = 0; i < chunk; i++) input.write(match(`p${sent + i}`, D1 + sent + i));
+        sent += chunk;
+        await until(() => seen >= Math.min(sent, 5_000) || seen >= sent - 1, 5_000);
+        await tick();
+      }
+      await until(() => seen >= 5_000, 5_000);
+      rmSync(obligation(dir), { recursive: true }); // the disk recovers
+      spy.mockRestore();
+    } finally { spy.mockRestore(); input.end(); await done; }
+    // Every read is either in the ledger or counted as shed: none was compared and then dropped for room.
+    expect(ledgerRows(dir).length + summaryShed(dir)).toBe(N); // before the fix: rows past the backlog cap were dropped
+    expect(faults(dir).filter((f) => f.kind === 'evidence_write_lost')).toEqual([]);
+  }, 60_000);
+
+  test('rows still carried when the child ends are booked as lost: the loss marker closes the epoch', async () => {
+    const dir = seeded();
+    mkdirSync(obligation(dir), { recursive: true }); // no note can be written, so the row is carried and never appended
+    const input = new PassThrough();
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 600_000, openEngine: () => engineOf({ getPage: async (s: string) => ({ slug: s === 'a' ? 'other' : s }) }) as never });
+    input.write(match('a', D1)); // a mismatch row
+    input.end();
+    await done;
+    expect(ledgerRows(dir)).toEqual([]);
+    expect(faults(dir).map((f) => f.kind)).toEqual(['evidence_write_lost']); // before the fix: nothing on disk says a row was lost
+    expect(swapCheck(dir).criterion9.state).toBe('fail');
+  });
+
+  test('a note written while the status is read still counts: the child hands its note over to the fault line between the two reads', async () => {
+    const dir = seeded();
+    const input = new PassThrough();
+    const quiet = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 600_000, openEngine: () => engineOf({}) as never });
+    input.end();
+    await quiet; // opens the epoch; no row
+    const epochId = manifest(dir).epoch_id;
+    ledger.armLedgerObligation(dir, 'c1', [epochId], new Date('2026-11-23T12:00:00Z')); // a child in the middle of a flush
+    const real = ledger.readAllFaults;
+    const spy = spyOn(ledger, 'readAllFaults').mockImplementation(((d: string) => {
+      const out = real(d); // the status has read the fault history ...
+      // ... and now the child records the loss and removes its note
+      ledger.appendFault(d, { ts: '2026-11-23T12:00:01.000Z', kind: 'evidence_write_lost', detail: 'rows=1', epoch_id: epochId });
+      unlinkSync(join(d, 'evidence', 'ledger-pending.c1.json'));
+      return out;
+    }) as never);
+    let state: string; let calls: number;
+    try {
+      state = swapCheck(dir).criterion9.state;
+      calls = spy.mock.calls.length;
+    } finally { spy.mockRestore(); }
+    expect(calls).toBeGreaterThan(0); // the hook fired: the interleaving really happened
+    expect(state).toBe('fail'); // before the fix: pass, the status saw neither the note nor the fault line
+  });
+});
+
+describe('notes left by dead children', () => {
+  const note = (dir: string, id: string, epochs: string[]): string => {
+    mkdirSync(join(dir, 'evidence'), { recursive: true });
+    const path = join(dir, 'evidence', `ledger-pending.${id}.json`);
+    writeFileSync(path, JSON.stringify({ v: 1, child_id: id, epoch_ids: epochs, ts: '2026-01-01T00:00:00.000Z' }) + '\n');
+    return path;
+  };
+  const start = async (dir: string): Promise<void> => {
+    const input = new PassThrough();
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, flushMs: 600_000, openEngine: () => engineOf({}) as never });
+    input.end();
+    await done;
+  };
+
+  test('a new epoch reclaims the notes of older epochs (named and torn) and keeps a note that names the active epoch', async () => {
+    const dir = seeded();
+    await start(dir);
+    const active = manifest(dir).epoch_id;
+    const old = note(dir, 'dead1', ['an-older-epoch']);
+    const torn = join(dir, 'evidence', 'ledger-pending.dead2.json');
+    writeFileSync(torn, '{"v":1,'); // a torn write
+    utimesSync(torn, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z')); // older than the epoch
+    const mine = note(dir, 'live', [active, 'an-older-epoch']);
+    await start(dir); // a child joining the same epoch
+    expect(manifest(dir).epoch_id).toBe(active);
+    expect(existsSync(old)).toBe(false); // before the fix: left behind for good
+    expect(existsSync(torn)).toBe(false);
+    expect(existsSync(mine)).toBe(true);
   });
 });

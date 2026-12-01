@@ -150,6 +150,32 @@ export function outstandingLedgerObligations(shadowDir: string, epochId: string,
   return n;
 }
 
+/**
+ * Removes the notes that cannot count against the active epoch: those that name only other epochs (a child that died in an older epoch
+ * leaves its note behind for good), and unparsable ones last written before the active epoch started. A note that names the active epoch
+ * is never touched, whoever owns it. A live child of an older epoch loses nothing it needs: its rows count for no epoch but its own.
+ * Returns how many were removed. Never throws.
+ */
+export function reclaimObsoleteLedgerObligations(shadowDir: string, epochId: string, epochStartedAtMs: number): number {
+  const dir = join(shadowDir, 'evidence');
+  let removed = 0;
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!OBLIGATION_FILE.test(name)) continue;
+      const path = join(dir, name);
+      try {
+        let obsolete: boolean;
+        try {
+          const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<LedgerWriteObligation>;
+          obsolete = Array.isArray(parsed.epoch_ids) && !parsed.epoch_ids.includes(epochId);
+        } catch { obsolete = statSync(path).mtimeMs < epochStartedAtMs; }
+        if (obsolete) { unlinkSync(path); removed++; }
+      } catch { /* silent-read-ok: cleanup only; a note that is gone or cannot be removed stays counted by outstandingLedgerObligations, never read as none */ }
+    }
+  } catch { /* silent-read-ok: cleanup only; an unreadable directory is read as unreadable (null) by outstandingLedgerObligations */ }
+  return removed;
+}
+
 export function writeSummaryFile(shadowDir: string, summary: ShadowSummaryFile): void {
   const dir = summariesDir(shadowDir);
   if (!ensureDir(dir, shadowDir)) return;

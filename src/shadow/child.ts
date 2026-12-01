@@ -28,7 +28,7 @@ import { currentBuild, ensureEpoch, internalErrorRecorder, type EpochBuild, type
 import { buildEpochInputs } from './epoch-inputs.ts';
 import { exactnessArm, qualifyMismatch } from './exactness.ts';
 import { FollowChild, type FollowEvent, type FollowStore } from './follow-child.ts';
-import { appendFault, appendLedgerRows, armLedgerObligation, clearLedgerObligation, writeSummaryFile, type ShadowLedgerRow, type ShadowSummaryFile } from './ledger.ts';
+import { appendFault, appendLedgerRows, armLedgerObligation, clearLedgerObligation, reclaimObsoleteLedgerObligations, writeSummaryFile, type ShadowLedgerRow, type ShadowSummaryFile } from './ledger.ts';
 import { newMirrorCounters, type MirrorCounters } from './mirror.ts';
 import { createWriteComparer } from './write-compare-child.ts';
 import { droppedWeight, readOwed, sampleQualifyingWeight, sampleWeight, WriteTally, type OwedRecord } from './write-compare.ts';
@@ -280,6 +280,7 @@ function childEpoch(
       if (seed && !deleted()) { // a deleted shadow directory must not be recreated by the manifest
         try {
           epoch = ensureEpoch(shadowDir, buildEpochInputs(seed.seed_id, load, deps), now(), (deps.build ?? currentBuild)());
+          reclaimObsoleteLedgerObligations(shadowDir, epoch.epoch_id, Date.parse(epoch.started_at)); // notes left by children that died in an older epoch
         } catch { epoch = null; }
       }
     }
@@ -326,8 +327,13 @@ function privateRead(args: unknown): boolean {
  */
 interface LedgerDebt { pending: Map<string, number>; recorded: Set<string>; armed: boolean }
 
-/** The most rows a flush that could neither arm its obligation nor pass the loss gate carries to the next one; older rows past it are dropped and booked as lost. */
+/** The most comparison rows the child carries when it cannot write them (no obligation note, or an unrecorded loss). Past it the child sheds new reads (`child_shed`, the same as a full queue) and drops no row it already compared. */
 export const SHADOW_LEDGER_BACKLOG_ROWS = 5_000;
+
+/** Books rows as lost to the evidence of their epochs (a row of no epoch counts for no epoch: nothing to lose). */
+function bookLost(debt: LedgerDebt, dropped: readonly ShadowLedgerRow[]): void {
+  for (const r of dropped) if (r.epoch_id && !debt.recorded.has(r.epoch_id)) debt.pending.set(r.epoch_id, (debt.pending.get(r.epoch_id) ?? 0) + 1);
+}
 
 /** Writes the fault line for each epoch's unrecorded loss (kept in `debt.pending` when the write fails). True when nothing is left unrecorded. */
 function recordEvidenceLoss(shadowDir: string, debt: LedgerDebt, now: () => number): boolean {
@@ -341,7 +347,7 @@ function recordEvidenceLoss(shadowDir: string, debt: LedgerDebt, now: () => numb
  * Appends a flush's rows and returns the rows to carry to the next flush.
  *
  * The obligation file is written first. When it cannot be written nothing is appended and nothing is dropped: every row is carried
- * (at most `SHADOW_LEDGER_BACKLOG_ROWS`). A failed append keeps only the private relation_dirty rows of its day (carried): such a row is
+ * (the child sheds new reads at `SHADOW_LEDGER_BACKLOG_ROWS` instead of dropping rows it compared). A failed append keeps only the private relation_dirty rows of its day (carried): such a row is
  * the only one that holds its privacy check open (no rerun says it again), and written twice a kept row adds one more open check (fail
  * closed), while a compared row written twice would count twice toward the read minimum. Every other row of a failed append is lost, and
  * a lost row may be a mismatch, so it is booked in `debt` and recorded as an `evidence_write_lost` fault right away: the swap check reads
@@ -351,16 +357,13 @@ function recordEvidenceLoss(shadowDir: string, debt: LedgerDebt, now: () => numb
  */
 function appendHoldingPrivateDirty(shadowDir: string, childId: string, rows: readonly ShadowLedgerRow[], debt: LedgerDebt, now: () => number): ShadowLedgerRow[] {
   const carry: ShadowLedgerRow[] = [];
-  const lose = (dropped: readonly ShadowLedgerRow[]): void => {
-    for (const r of dropped) if (r.epoch_id && !debt.recorded.has(r.epoch_id)) debt.pending.set(r.epoch_id, (debt.pending.get(r.epoch_id) ?? 0) + 1); // a row of no epoch counts for no epoch: nothing to lose
-  };
-  const bounded = (): ShadowLedgerRow[] => { // only the private relation_dirty rows have their own cap; the rest is bounded by the backlog
-    const cap = carry.filter((r) => r.private_read === true && r.reason === 'relation_dirty');
-    const overDirty = cap.slice(0, Math.max(0, cap.length - SHADOW_PRIVATE_DIRTY_HOLD_ROWS));
-    const rest = carry.filter((r) => !overDirty.includes(r));
-    const over = rest.slice(0, Math.max(0, rest.length - SHADOW_LEDGER_BACKLOG_ROWS));
-    lose([...overDirty, ...over]);
-    return rest.filter((r) => !over.includes(r));
+  const lose = (dropped: readonly ShadowLedgerRow[]): void => bookLost(debt, dropped);
+  const bounded = (): ShadowLedgerRow[] => { // the held private relation_dirty rows have their own cap, and rows are dropped for it only while an obligation note is on disk that readiness can see; otherwise every row stays carried (the child sheds new reads at SHADOW_LEDGER_BACKLOG_ROWS)
+    if (!debt.armed) return carry;
+    const dirty = carry.filter((r) => r.private_read === true && r.reason === 'relation_dirty');
+    const over = dirty.slice(0, Math.max(0, dirty.length - SHADOW_PRIVATE_DIRTY_HOLD_ROWS));
+    lose(over);
+    return carry.filter((r) => !over.includes(r));
   };
   const open = (): boolean => debt.pending.size === 0 || recordEvidenceLoss(shadowDir, debt, now);
   const epochs = [...new Set(rows.flatMap((r) => (r.epoch_id ? [r.epoch_id] : [])))];
@@ -453,6 +456,19 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     } catch { /* a full disk loses evidence, never the child */ }
   };
 
+  /**
+   * The last flush before this child ends. Rows it still carries would vanish with it, so they are booked as lost, and a durable
+   * blocker is tried one last time (the obligation note for their epochs, then the loss marker): the swap check then stays closed.
+   * Not covered: a disk that refuses the note and the marker alike (nothing durable can be written at all).
+   */
+  const closeFlush = (): void => {
+    flush(true);
+    if (held.length === 0 && debt.pending.size === 0) return;
+    bookLost(debt, held.splice(0));
+    if (!debt.armed && debt.pending.size > 0) { try { armLedgerObligation(shadowDir, childId, [...debt.pending.keys()], new Date(now())); debt.armed = true; } catch { /* nothing durable can be written */ } }
+    if (recordEvidenceLoss(shadowDir, debt, now) && debt.armed) { try { clearLedgerObligation(shadowDir, childId); debt.armed = false; } catch { /* it stays */ } }
+  };
+
   // Finished comparisons reach disk within a couple of seconds even when no more reads arrive (a kill loses at most that window).
   const flusher = setInterval(() => { if (rows.length || held.length || debt.pending.size > 0 || debt.armed) flush(true); }, deps.flushMs ?? 2_000);
   (flusher as { unref?: () => void }).unref?.();
@@ -494,7 +510,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   (lineFlusher as { unref?: () => void }).unref?.();
   // Every 10 s: one more save of what could not be saved, the lines held, and the obligations of sessions that are gone (an owner child settles them). A save that keeps failing for a minute with outcomes held ends this child: the
   // supervisor restarts it, and the next owner books what it never settled, so the session is not held open for good by one child's failing save.
-  const obligationPass = setInterval(() => { try { if (writes.pass()) { flush(true); deps.exit?.(1); } } catch { /* a failed pass is retried at the next one */ } }, deps.passMs ?? 10_000);
+  const obligationPass = setInterval(() => { try { if (writes.pass()) { closeFlush(); deps.exit?.(1); } } catch { /* a failed pass is retried at the next one */ } }, deps.passMs ?? 10_000);
   (obligationPass as { unref?: () => void }).unref?.();
 
   /** A call that never returns keeps its slot: that is what bounds the pile. */
@@ -655,12 +671,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }
     if (event.t !== 'read' || paused) continue;
-    if (pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; continue; }
+    if (pending.length >= SHADOW_CHILD_QUEUE_BOUND || rows.length + held.length >= SHADOW_LEDGER_BACKLOG_ROWS) { summary.child_shed++; continue; } // a full backlog of rows the disk will not take sheds new reads: no compared row is ever dropped for room
     pending.push(event as ReadEvent);
     void drain();
   }
   if (deps.exit) {
-    const timer = setTimeout(() => { summary.child_shed += pending.length; writes.abandon(); flush(true); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS);
+    const timer = setTimeout(() => { summary.child_shed += pending.length; writes.abandon(); closeFlush(); deps.exit!(0); }, deps.exitDeadlineMs ?? SHADOW_CHILD_EXIT_DEADLINE_MS);
     (timer as { unref?: () => void }).unref?.();
   }
   // The serving process wrote down, durably and before any line reached the pipe, how many write samples it owes this session (`write-owed.<session>.json`). What it owed and this child never read was dropped in its pipe at its exit: it is
@@ -684,7 +700,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   clearInterval(flusher);
   clearInterval(lineFlusher);
   clearInterval(obligationPass);
-  flush(true);
+  closeFlush();
   if (engine) { try { await engine.disconnect(); } catch { /* exiting anyway */ } }
   return handled;
 }

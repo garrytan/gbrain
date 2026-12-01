@@ -225,12 +225,13 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
 
 /** Child health from the whole fault history, in the epoch. A fault with no epoch tag counts when it is not older than the epoch. */
 function foldChild(dir: string, epoch: EpochManifest): { panics: number; faults: number; privacy_pauses: number; evidence_writes_lost: number; evidence_writes_pending: number } | null {
-  const faults = readAllFaults(dir);
-  if (faults === null) return null;
   const started = Date.parse(epoch.started_at);
   // A ledger write the child began and has not confirmed (child.ts writes this note before it appends or drops rows): its rows may be missing, so it counts as a child fault until it is cleared or a new epoch starts.
+  // The notes are read BEFORE the fault history: a child hands a note over to its `evidence_write_lost` fault line and then removes the note, so a note that vanishes during this check is already in the history read next.
   const pending = outstandingLedgerObligations(dir, epoch.epoch_id, started);
   if (pending === null) return null;
+  const faults = readAllFaults(dir);
+  if (faults === null) return null;
   let panics = 0;
   let count = pending;
   let pauses = 0;
