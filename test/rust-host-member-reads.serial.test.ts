@@ -44,6 +44,7 @@ const BOB = 'cnryhostbobzz';
 const OPEN = 'cnryhostopenzz';
 const ALICE = 'cnryhostalicezz';
 const HIDDEN = [SECRET, BOB];
+const PERSONAL = 'cnryhostpersonalzz';
 
 const saved = process.env.GBRAIN_RUST_MULTIUSER;
 let dir = '';
@@ -111,6 +112,9 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     await engine.putPage('notes/secret', page('Secret', SECRET, { visibility: 'private' }));
     await engine.putPage('notes/bob', page('Bob', BOB, { readable_by: ['bob-example'] }));
     await engine.putPage('notes/open', page('Open', OPEN));
+    // A federated source with a world-readable page: a key with no source list reads it through the federated floor.
+    await engine.openStore('host-member-reads-seed').brain.upsertSource({ id: 'bobsrc', name: 'bobsrc', local_path: null, config: { federated: true } });
+    await engine.putPage('notes/personal', page('Personal', PERSONAL), { sourceId: 'bobsrc' } as never);
     await drainProjections(engine as never);
     await engine.disconnect();
     process.env.GBRAIN_RUST_MULTIUSER = '1';
@@ -194,6 +198,31 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     // The count is live: a look-up in the list moves it.
     OWNER_IPC_REMOTE_READS.has('getPage');
     expect(handReadChecks - before).toBe(1);
+  }, 120_000);
+
+  // The Rust store keeps no member-source bindings yet (readSharedSourceRows reports no owners, and binding one takes raw SQL the
+  // Rust engine refuses), so no brain can reach this today. The instance stub below stands in for the binding it cannot keep: it
+  // reports `bobsrc` as bob-example's personal source, as the Postgres and PGLite engines do for a bound one. The session path must
+  // narrow a member's no-source-list floor exactly as the ordinary path does, so the day the store keeps the binding it is enforced.
+  test('another member\'s personal source is hidden from alice-example\'s floor, and open to bob-example and the owner', async () => {
+    const hostEngine = engine as unknown as { readSharedSourceRows: () => Promise<Array<Record<string, unknown>>> };
+    const own = Object.prototype.hasOwnProperty.call(hostEngine, 'readSharedSourceRows');
+    const real = hostEngine.readSharedSourceRows.bind(engine);
+    const probes: Array<[string, Record<string, unknown>]> = [['get_page', { slug: 'notes/personal' }], ['list_pages', { limit: 100 }],
+      ['search', { query: 'harbor ledger note', match: 'keyword', fields: 'full', limit: 50 }]];
+    // A listing names the page by slug; get_page returns its text (a refused get_page names the slug too, so it is read by text).
+    const seen = async (bearer: string) => Object.fromEntries(await Promise.all(probes.map(async ([tool, args]) =>
+      [tool, (await callMcp(bearer, tool, args)).raw.includes(tool === 'get_page' ? PERSONAL : 'notes/personal')] as const)));
+    try {
+      // Before the binding exists the federated floor shows the page to everyone: the page is reachable, so the checks below can fail.
+      expect(await seen('secret-alice')).toEqual({ get_page: true, list_pages: true, search: true });
+      hostEngine.readSharedSourceRows = async () => (await real()).map(row => row.id === 'bobsrc' ? { ...row, owners: ['bob-example'] } : row);
+      expect(await seen('secret-alice')).toEqual({ get_page: false, list_pages: false, search: false });
+      expect(await seen('secret-bob')).toEqual({ get_page: true, list_pages: true, search: true });
+      expect(await seen('secret-owner')).toEqual({ get_page: true, list_pages: true, search: true });
+    } finally {
+      if (own) hostEngine.readSharedSourceRows = real; else delete (hostEngine as { readSharedSourceRows?: unknown }).readSharedSourceRows;
+    }
   }, 120_000);
 
   test('bob-example cannot read the owner\'s private page', async () => {

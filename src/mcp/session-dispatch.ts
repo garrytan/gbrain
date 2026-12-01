@@ -3,6 +3,9 @@
  * request's bearer token opened runs in `session.run`, under the caller record the store builds. The record dispatch.ts
  * would build, and the access_control refusal, do not apply to it.
  */
+import type { BrainEngine } from '../core/engine.ts';
+import { boundIdentity } from '../core/access/caller.ts';
+import { boundMemberId, memberFloorScope, type ReadScopeOpts } from '../core/access/member-sources.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import type { DispatchOpts } from './dispatch.ts';
 
@@ -14,6 +17,21 @@ export interface PrincipalSessionRunner {
 export function runInSession<T>(session: PrincipalSessionRunner, name: string, readOnly: boolean, privateSources: readonly string[] | undefined,
   privateFactSources: readonly string[] | undefined, fn: () => Promise<T>): Promise<T> {
   return session.run(name, { readOnly, privateReadableSources: privateSources ?? [], privateFactSources: privateFactSources ?? [] }, fn);
+}
+
+/** The member the call's credential (or, unauthenticated over stdio, the stdio member) is bound to, as the ordinary read path looks it up. */
+export const floorMember = (engine: BrainEngine, opts: DispatchOpts) => async (): Promise<string | null> =>
+  boundMemberId(await boundIdentity(engine, opts.auth, opts.transport, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined));
+
+/**
+ * Runs one call in the session. A read first takes the narrowing the ordinary path gives a member's no-source-list key (another
+ * member's personal source leaves its federated floor, memberFloorScope), outside the session, so both paths read the same sources.
+ */
+export async function runSessionCall<T extends ReadScopeOpts, R>(session: PrincipalSessionRunner, engine: BrainEngine, name: string,
+  call: { readOnly: boolean; readScope: boolean; privateSources: readonly string[] | undefined; privateFactSources: readonly string[] | undefined },
+  resolved: T, member: () => Promise<string | null>, fn: (scoped: T) => Promise<R>): Promise<R> {
+  const scoped = call.readScope ? await memberFloorScope(engine, resolved, member) : resolved;
+  return runInSession(session, name, call.readOnly, call.privateSources, call.privateFactSources, () => fn(scoped));
 }
 
 /**

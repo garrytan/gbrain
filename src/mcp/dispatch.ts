@@ -11,21 +11,21 @@ import { savedFactsNoticeBlock, wholeItemsWithin, type SavedFactNotice } from '.
 import { writeReceiptCapacityNotices } from '../core/persistence/capacity-snapshot.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { operations, OperationError, enforceBoundClientOpAllowList, opError } from '../core/operations.ts';
-import { runInSession, sessionHeaderRefusal, type PrincipalSessionRunner } from './session-dispatch.ts';
+import { floorMember, runSessionCall, sessionHeaderRefusal, type PrincipalSessionRunner } from './session-dispatch.ts';
 import type { OperationContext, AuthInfo } from '../core/operations.ts';
 import { asSegmentedWriteRefusal } from '../core/page-body/page-shape.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
 import { loadConfig } from '../core/config.ts';
 import { withRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { currentCallerAccess, withCallerAccess } from '../core/search/private-visibility.ts';
-import { appliedAccessSummary, boundIdentity, identityLookupUnavailable, remoteCallerAccess } from '../core/access/caller.ts';
+import { appliedAccessSummary, identityLookupUnavailable, remoteCallerAccess } from '../core/access/caller.ts';
 import { credentialScopeFor, requesterScopeGate, requesterScopeRefuses, requiresRequesterScope, withServesReread, type RequesterScopeNotice } from '../core/access/requester-scope.ts';
 import type { GuestChannels } from '../core/guests/admission.ts';
 import { assessRoom, readRoomDeclaration, roomResponseCapNotice, type RoomChannels, type RoomDeclaration } from '../core/access/room.ts';
 import { audienceInArguments, audienceInArgumentsError, logAudienceAssertion, parseAudience, type AudienceAuditEvent, type AudienceChannels, type AudiencePrincipal } from '../core/access/audience.ts';
 import { ACTOR_ARGUMENT, actorNotAttested, EXTERNAL_ID_RE, resolveAttestedActor, type ActorChannels } from '../core/access/actor.ts';
 import { attestedReadMode, scopeReadAccess, scopeReadLabelledOnlyRefused, withReadMode, type ReadMode } from '../core/access/scope-read.ts';
-import { attestedReadScope, boundMemberId, memberFloorScope } from '../core/access/member-sources.ts';
+import { attestedReadScope, memberFloorScope } from '../core/access/member-sources.ts';
 import { collectReturnedPages, readLogged, readLogMember, recordAccessRead, resultCode } from '../core/access/read-log.ts';
 import { QM_PERSONAL_OPS, qmMemoryToolResult, recallArguments, unlinkedRecallResult } from '../core/ops/qm-memory.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -1034,7 +1034,7 @@ export async function dispatchToolCall(
   // GBRA-218: a remote call also carries its credential's member identity, which every caller-aware read checks page readers against.
   // GBRA-231: or the audience a shared agent's harness asserts, resolved (and refused) on every call before any work.
   const run = async () => {
-    if (session) return qmMemoryToolResult(name, await runInSession(session, name, readOnly, privateSources, privateFactSources, () => withRequestIdentityMemo(() => dispatchResolvedCall(engine, name, args, resolved))).catch(e => { if (e instanceof OperationError) return errorResult(e, opts, { op: name }); throw e; })); // a session refusal answers in the error envelope
+    if (session) return qmMemoryToolResult(name, await runSessionCall(session, engine, name, { readOnly, readScope: readOnly || op?.scope === 'read', privateSources, privateFactSources }, resolved, floorMember(engine, opts), scoped => withRequestIdentityMemo(() => dispatchResolvedCall(engine, name, args, scoped))).catch(e => { if (e instanceof OperationError) return errorResult(e, opts, { op: name }); throw e; })); // a session refusal answers in the error envelope
     if (opts.remote === false) return qmMemoryToolResult(name, await withCallerAccess({ privateReadableSources: [], privateFactSources: [] }, () => withRequestIdentityMemo(() => dispatchResolvedCall(engine, name, params, resolved))));
     // GST-359 C1: or the person a trusted system attests (x-qm-actor), decided here too, before any work (access/actor.ts).
     let audience: AudiencePrincipal[] | null = null;
@@ -1061,7 +1061,7 @@ export async function dispatchToolCall(
       // GBRA-284: an attested call reads its grant minus other members' personal sources, a scope read minus every personal source (access/member-sources.ts).
       if (attested?.actor) scoped = await attestedReadScope(engine, resolved, attested.actor.member, readMode === 'scope');
       // GST-3747: a read from a key bound to another member that reads the federated floor drops other members' personal sources too.
-      else if (readOnly || op?.scope === 'read') scoped = await memberFloorScope(engine, resolved, async () => boundMemberId(await boundIdentity(engine, opts.auth, opts.transport, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined)));
+      else if (readOnly || op?.scope === 'read') scoped = await memberFloorScope(engine, resolved, floorMember(engine, opts));
       if (roomDeclaration) scoped = { ...scoped, roomDeclaration, roomAttested: !!attested?.actor };
       if (opts.enforcedMember) access = { ...access, hidePrivate: true, owner: false, privateReadableSources: [] };
       // GST-363: on a brain that serves several people, a read from a connection bound to nobody is refused (or, in its grace, noticed) before any work.
