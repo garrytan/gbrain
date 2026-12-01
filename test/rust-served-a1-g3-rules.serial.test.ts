@@ -55,6 +55,7 @@ import type { BeliefEventInsertRow } from '../src/core/engine-sql/belief-ledger.
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { readBeliefHistoryPage } from '../src/core/belief/history.ts';
 import { valueHash } from '../src/core/belief/keys.ts';
+import { decisionId } from '../src/core/entities/identity-decisions.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -122,6 +123,17 @@ const anchored: Pick = v => {
   return { entity: found.entity?.title ?? null, pages: found.pages.map(p => slugs[p.id] ?? `id:${p.id}`).sort() };
 };
 
+const GROUP_AUTO = [{ source_id: 'idg', slug: 'people/carol-example' }, { source_id: 'idg', slug: 'people/dana-member' }, { source_id: 'idx', slug: 'people/dana-member' }];
+const GROUP_PERSON = [{ source_id: 'idg', slug: 'orgs/carol-example' }, { source_id: 'idg', slug: 'orgs/dana-member' }];
+const GROUP_NAMED = [{ source_id: 'idg', slug: 'orgs/widget-co' }, { source_id: 'idx', slug: 'orgs/widget-co' }];
+/** Stored ids: an automatic group (`dedupe-auto/` + the member hash), a person group (`person-` + the member hash) and a hand-named one. */
+const IDENTITY_GROUPS = [
+  [`dedupe-auto/${decisionId(GROUP_AUTO)}`, GROUP_AUTO], [`person-${decisionId(GROUP_PERSON)}`, GROUP_PERSON], ['widget-co-board', GROUP_NAMED],
+] as const;
+const IDG = claim('idg', ['idg']);
+const IDWIDE = claim('idg', ['idg', 'idx']);
+const IDX = claim('idx', ['idx']);
+
 for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of the served argument scope (${route} route)`, () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), `gbrain-g3-rules-${route}-`));
@@ -185,6 +197,18 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     await owner.setPageAliases(BOB, 'team', ['bobby']);
     for (const [entityId, slug, sourceId] of [['ent-alice', ALICE, 'default'], ['ent-hush', 'notes/hush', 'default'], ['ent-bob', BOB, 'team']] as const) {
       await owner.linkEntityIdentityRow({ entityId, slug, sourceId, confidence: 1, establishedBy: 'test', canonical: true });
+    }
+    // Identity groups that span a source the caller reads and one it does not (or a private page): the ids a store keeps for an
+    // automatic group are a hash of every member, so a caller that saw one could test a guess at a member it may not read.
+    await createRustSource(owner, 'idg', {});
+    await createRustSource(owner, 'idx', {});
+    for (const [slug, sourceId, hidden] of [
+      ['people/carol-example', 'idg', false], ['people/dana-member', 'idg', false], ['people/dana-member', 'idx', false],
+      ['orgs/carol-example', 'idg', false], ['orgs/dana-member', 'idg', true],
+      ['orgs/widget-co', 'idg', false], ['orgs/widget-co', 'idx', false],
+    ] as const) await put(slug, PAGE('person', slug.split('/')[1]!, 'An identity group member.', hidden ? HIDDEN : {}), sourceId);
+    for (const [entityId, members] of IDENTITY_GROUPS) {
+      for (const [at, m] of members.entries()) await owner.linkEntityIdentityRow({ entityId, slug: m.slug, sourceId: m.source_id, confidence: 1, establishedBy: 'test', canonical: at === 0 });
     }
     // The ledger baselines every page now there: one event per page, world or private by the page's own visibility.
     for (const sourceId of ['default', 'team']) await enableBeliefLedger(owner, sourceId);
@@ -292,6 +316,37 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
       bound: twice([`ent-alice:${ALICE}`]),
       outside: twice([`ent-bob:${BOB}`]),
       none: twice([]),
+    });
+  });
+
+  test('the entity identity read sends no id that is stored for a group or derived from its members, and groups the pages it sends by an id of its own, on both routes', async () => {
+    const pages = [...GROUP_AUTO, ...GROUP_PERSON, ...GROUP_NAMED].map(m => ({ sourceId: m.source_id, slug: m.slug }));
+    // What a caller could compute offline from a guess at the members: the stored ids and every hash they hold.
+    const stored = IDENTITY_GROUPS.map(([id]) => id);
+    const hashes = [decisionId(GROUP_AUTO), decisionId(GROUP_PERSON)];
+    expect([...new Set(((await owner.readEntityIdentityIdsForPages(pages)) as Array<{ entity_id: string }>).map(r => r.entity_id))].sort()).toEqual([...stored].sort());
+    const shape: Pick = v => {
+      const rows = v as Array<{ entity_id: string; source_id: string; slug: string }>;
+      const groups = new Map<string, string[]>();
+      for (const r of rows) groups.set(r.entity_id, [...groups.get(r.entity_id) ?? [], `${r.source_id}:${r.slug}`]);
+      const ids = rows.map(r => r.entity_id);
+      return {
+        groups: [...groups.values()].map(g => g.sort().join(' ')).sort(),
+        leaks: ids.filter(id => stored.includes(id) || hashes.some(h => id.includes(h)) || id.includes('widget') || id.includes('board')),
+        automatic: ids.filter(id => id.startsWith('dedupe-auto/')).length,
+      };
+    };
+    expect({
+      wide: await both('readEntityIdentityIdsForPages', [pages], IDWIDE, shape),
+      bound: await both('readEntityIdentityIdsForPages', [pages], IDG, shape),
+      outside: await both('readEntityIdentityIdsForPages', [pages], IDX, shape),
+    }).toEqual({
+      wide: twice({
+        groups: ['idg:orgs/carol-example', 'idg:orgs/widget-co idx:orgs/widget-co', 'idg:people/carol-example idg:people/dana-member idx:people/dana-member'],
+        leaks: [], automatic: 3,
+      }),
+      bound: twice({ groups: ['idg:orgs/carol-example', 'idg:orgs/widget-co', 'idg:people/carol-example idg:people/dana-member'], leaks: [], automatic: 2 }),
+      outside: twice({ groups: ['idx:orgs/widget-co', 'idx:people/dana-member'], leaks: [], automatic: 1 }),
     });
   });
 
