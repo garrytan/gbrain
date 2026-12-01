@@ -778,12 +778,13 @@ an event is linear in its size, and no length cut applies.
   A slug reference must lie in the incarnation of a granted source and must name no page the caller may not read.
   Deliberately, a slug reference of a page that does not exist hides nothing, so facts about an entity with no page stay
   readable. A label pair names a source, which must be in the grant, and a slug that names no readable page there.
-- A fact or a take that a value or a cause names by key (an input of a retier, a replaced or replacing key, the key a move came
-  from) is judged at its own visibility, which is more than the page of its key. A fact key must say `world`, its claim
-  must be carried by no private fact event of the source, and its page must pass the floor and not be quarantined. A take key's
-  page must not be quarantined and its newest holder must be one the caller may read. Both stores do it the same way
-  (`NamedSubject` in the two `refs` modules). A fact event whose own key says anything but `world` is hidden whatever its
-  visibility column says.
+- **A remote belief history read returns only events about the subject itself.** An event is returned only when it names no
+  subject other than its own. A value or a cause that carries the key of another fact, take, ontology fact or hold (a retier's
+  `inputs[].subject_key` and `inputs[].event_key`, `replaces`, `replaced_by`, `from_key`) hides the event, whoever the other subject
+  is and even when the caller may read it: a subject named by key is never judged at its own visibility, because the key says
+  little of it (an ontology key carries its dimension and an unsalted hash of its value; a fact key's claim may be private in
+  another source; a fact's independent entity page lies outside the event). A fact event whose own key says anything but `world`
+  is hidden whatever its visibility column says. The events this hides are accepted losses, named in the table below.
 
 #### The allowlist table
 
@@ -791,16 +792,25 @@ The rule is an allowlist by event kind, in one table (`src/core/engine-sql/belie
 parses from `rust/crates/gbrain-store/src/trust/belief_history/table.rs`; `test/belief-event-table-parity.test.ts` pins the
 two texts equal). Each row lists, for one subject kind and one or more event types, every field of the value and of the cause
 the writers put there, and a class for it. A field with no class is refused when the table is read, and there is no default:
-plain content of the subject is written `own`. The classes are: plain content, a page lifetime, a page reference
-(`L:` or `S:`), a subject key, a slug of the event's own source (also read as a bare entity name for a fact's `entity`), a
-list of slugs, a `[source, slug]` pair, an aggregate, `hidden` or `bound`. A `hidden` field is derived from text the event's own
-visibility does not cover (the hash of the text a write gate held), so the event that carries it is never read by a remote caller.
-A `bound` field is a hash of a subject key that sits beside it in the same object (the key is checked, the hash names nothing by
-itself); `test/belief-event-table-classes.test.ts` pins that every field has a class, that every `bound` field has a `key` sibling,
-and the classes of the derived fields. The classes that name a page are checked as references: a rename's
-`old_slug` and `new_slug` are slugs, and an `absorbed_lifetime` is a lifetime, so a rename that names a private page, or one
-whose absorbed lifetime has ended, is hidden. An aggregate field (a page event's totals, a bulk retier summary's `subjects`
-and `to`) counts rows the caller may not read, so a remote read removes it and sends hashes over the value without it.
+plain content of the subject is written `own`. The classes are: plain content (`own`), a page lifetime, a page reference
+(`L:` or `S:`), a slug of the event's own source (also read as a bare entity name for a fact's `entity`), a list of slugs, a
+`[source, slug]` pair, an aggregate, `live`, `foreign` and `hidden`. A `hidden` field is derived from text the event's own
+visibility does not cover (the hash of the text a write gate held, the hash of released text), and a `foreign` field names another
+subject (a key or a hash of a key): an event that carries either is never read by a remote caller. A `live` field is a slug that
+must name a page of the source that exists now and that the caller may read: a rename's `old_slug` and `new_slug`, so a rename
+whose old slug is vacant (the usual rename) is hidden, as is one that names a private page. A row marked `!` in its value cell is a
+kind that is never read remotely. `test/belief-event-table-classes.test.ts` pins that every field has a class, that the fields that
+name another subject are `foreign`, and the kinds marked `!`. An `absorbed_lifetime` is a lifetime, so a rename whose absorbed
+lifetime has ended is hidden. An aggregate field (a page event's totals) counts rows the caller may not read, so a remote read
+removes it and sends hashes over the value without it.
+
+The kinds a remote read never returns are named losses (accepted, fail closed): a bulk retier summary (`page trust.retiered#summary`,
+totals over every subject of the stream), a `redaction.released` event (a hash of released text, with no claim fingerprint or entity
+label), a `trust.held` event, a fact's `trust.contested` and `derived.hidden` events (which carry no label of the fact's independent
+entity page), every event with a `foreign` field (a retier whose cause has inputs, a fact or take that replaces another, a retraction
+that names its replacement, an adoption or transfer that names its source key; a fence that widens a private fact to world leaves
+a world assertion that replaces the private one, and that assertion is hidden too), and a rename whose slugs do not both name a
+readable page now.
 
 - A kind the table does not list is hidden. A field the table does not list for its kind hides the event.
 - A writer that emits a new kind of event, or a new field of the value or the cause, adds it to the table, with its class,
