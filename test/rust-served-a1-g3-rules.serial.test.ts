@@ -27,6 +27,8 @@
  *      found a page at a time;
  *    - a belief link whose endpoint or origin page lies in a source outside the grant (named by lifetime or by slug) is not
  *      sent, whatever the limit and the cursor, and no id, slug or lifetime of that page crosses;
+ *    - a page event of the belief history is sent without its `counts` (totals over every subject of the page, the private
+ *      ones too), so a link to a private page cannot be counted from a readable page;
  *    - on a brain whose operator relaxed privacy for remote reads, the reads answer as in process: a private page
  *      reads, and the grant still holds;
  *    - a cancelled call stops before it reads a batch of pages for the caller.
@@ -587,6 +589,28 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     expect(await both('readBeliefHistoryRows', [spec()], RING_TEAM, v => (v as Row[]).length)).toEqual(twice(4));
     // A subject key of a hidden link answers as one that matches nothing.
     expect(await both('readBeliefHistoryRows', [spec({ subjectKey: JSON.stringify(['l', `L:${LT.open}`, `L:${bob}`, 'mentions', null, null]) })], RING, same)).toEqual(twice([]));
+  });
+
+  test('a readable page event carries no totals of the subjects behind it, so a link to a private page adds nothing a caller can count, on both routes', async () => {
+    const TALLY = claim('tally', ['tally']);
+    await createRustSource(owner, 'tally', {});
+    const put = (slug: string, page: ReturnType<typeof PAGE>) => owner.putPage(slug, page, { sourceId: 'tally' });
+    await put('notes/widget-co-note', PAGE('note', 'Widget Co Note', 'A readable page that links to a private one.'));
+    await put('people/eve', PAGE('person', 'Eve', 'A private page.', HIDDEN));
+    await owner.addLink('notes/widget-co-note', 'people/eve', 'ctx', 'mentions', 'markdown', undefined, undefined, { fromSourceId: 'tally', toSourceId: 'tally' });
+    await enableBeliefLedger(owner, 'tally');
+    const spec = { sourceId: 'tally', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false };
+    const pageEvents = (v: unknown) => (v as Row[]).filter(r => r.subject_kind === 'page' && r.slug === 'notes/widget-co-note');
+    const asObject = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : v) as Row | null;
+    // The owner's own history keeps the totals: one link, to the private page.
+    const local = pageEvents(await owner.readBeliefHistoryRows(spec as never));
+    expect(local).toHaveLength(1);
+    expect(asObject(local[0]!.value)!.counts).toMatchObject({ links: 1 });
+    // The caller reads the same page event, without the totals.
+    const seen = await both('readBeliefHistoryRows', [spec], TALLY, v => pageEvents(v).map(r => ({ id: Number(r.id), type: r.event_type, revision: asObject(r.value)!.revision_after, counts: 'counts' in asObject(r.value)! })));
+    expect(seen).toEqual(twice([{ id: Number(local[0]!.id), type: 'baseline', revision: asObject(local[0]!.value)!.revision_after, counts: false }]));
+    const wire = await both('readBeliefHistoryRows', [spec], TALLY, v => JSON.stringify(v).includes('"counts"'));
+    expect(wire).toEqual(twice(false));
   });
 
   test('the limited slug reads take at most 64 slugs of at most 4096 bytes, on both routes', async () => {
