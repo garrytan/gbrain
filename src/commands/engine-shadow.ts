@@ -780,7 +780,8 @@ function reseedSteps(
       // The same estimate the seed's admission check reads, through the same schema-bound opens: the floor --plan and --yes check.
       seedSize: async () => (await import('./engine-shadow-seed.ts')).sizeFreshSeed(brain, seedDeps(hookDeps, () => undefined, () => undefined, now)),
       start: (s, io) => {
-        const o = { plan: false, yes: true, sampleRate: s.sample_rate, writeSampleRate: s.write_sample_rate, queueBound: s.queue_bound };
+        // writeSampleRateGiven: the recorded rate is the one to start with, not the managed-storage default (writeSampleRateFor).
+        const o = { plan: false, yes: true, sampleRate: s.sample_rate, writeSampleRate: s.write_sample_rate, writeSampleRateGiven: true, queueBound: s.queue_bound };
         return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, hookDeps, io.out, io.err, now);
       },
   };
