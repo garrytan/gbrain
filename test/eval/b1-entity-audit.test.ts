@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   B1_AUDIT_COUNTED_SEEDS,
   B1_AUDIT_DEV_SEEDS,
@@ -10,9 +13,32 @@ import {
 } from '../../eval/generators/b1-audit-gen.ts';
 import {
   B1_SEED_COMMITMENTS_PATH,
+  checkConflictCitationsAnchored,
+  checkTimelineCitationsAnchored,
   verifyB1AuditWorld,
   verifyB1SeedCommitments,
+  withKeylessFetchGuard,
 } from '../../eval/runner/b1-entity-audit.ts';
+import {
+  B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+  gradeAuditNarrative,
+  narrativeJudgeFor,
+  parseNarrativeJudgeReply,
+} from '../../eval/runner/b1-audit/narrative-judge.ts';
+import {
+  buildB1PanelReceipt,
+  readB1PanelReceipt,
+  requireB1PaidWindow,
+} from '../../eval/runner/b1-audit/paid-window.ts';
+import {
+  requireB1AuditStageSeeds,
+  runB1AuditPaid,
+} from '../../eval/runner/b1-audit/paid-loop.ts';
+import { runWriteOverheadBenchmark } from '../../eval/runner/b1-audit/write-overhead.ts';
+import { validateStoredReceipt } from '../../eval/runner/receipt.ts';
+import { BudgetRun, closeLedgers, initLedger, priceRequest } from '../../eval/runner/budget-ledger.ts';
+import { PaidArmRefusal } from '../../eval/runner/paid-arm.ts';
+import { majority, panelFor, type PanelLabel } from '../../eval/runner/stats/panel.ts';
 import {
   buildStarterSurface,
   checkStarterParams,
@@ -236,6 +262,8 @@ describe('B1 keyless PGLite end-to-end verification on gbrain v0.60.793.0', () =
       const res = await verifyB1AuditWorld({ seed: 101, weeklyLogsPerEntity: 2 });
       expect(res.problems).toEqual([]);
       expect(res.pass).toBe(true);
+      expect(res.blocked_outbound_fetches).toBe(0);
+      expect(res.blocked_outbound_urls).toEqual([]);
       expect(outboundCalls).toEqual([]);
     } finally {
       gw.configureGateway({});
@@ -243,9 +271,555 @@ describe('B1 keyless PGLite end-to-end verification on gbrain v0.60.793.0', () =
     }
   }, 120_000);
 
-  test('CLI refuses --paid on the keyless preregistration harness with exit code 2', () => {
-    const r = spawnSync('bun', ['eval/runner/b1-entity-audit.ts', '--paid'], { encoding: 'utf8' });
-    expect(r.status).toBe(2);
-    expect(r.stderr).toContain('Refused');
+  test('withKeylessFetchGuard counts blocked fetch attempts even when the caller swallows rejections (r1/outside-voice#9)', async () => {
+    const { value, blocked_urls } = await withKeylessFetchGuard(async () => {
+      await fetch('https://api.openai.com/v1/embeddings').catch(() => 'swallowed');
+      return 'done';
+    });
+    expect(value).toBe('done');
+    expect(blocked_urls).toEqual(['https://api.openai.com/v1/embeddings']);
   });
+
+  test('checkConflictCitationsAnchored and checkTimelineCitationsAnchored require non-empty citations (r1/outside-voice#8)', () => {
+    const emptyCite = checkConflictCitationsAnchored(
+      [{ values: [{ value: 'A', citations: [] }, { value: 'B', citations: [] }] }],
+      1,
+      'companies/example',
+    );
+    expect(emptyCite.ok).toBe(false);
+    expect(emptyCite.reasons.some(r => r.includes('empty citations[]'))).toBe(true);
+
+    const zeroConflicts = checkConflictCitationsAnchored([], 1, 'companies/example');
+    expect(zeroConflicts.ok).toBe(false);
+
+    const validCite = checkConflictCitationsAnchored(
+      [{
+        values: [
+          { value: 'A', citations: [{ anchor: 'a#p-1', paragraph_id: 'p-1' }] },
+          { value: 'B', citations: [{ anchor: 'b#p-2', paragraph_id: 'p-2' }] },
+        ],
+      }],
+      1,
+      'companies/example',
+    );
+    expect(validCite.ok).toBe(true);
+
+    const missingTl = checkTimelineCitationsAnchored(
+      [{ kind: 'timeline', citation: { anchor: 'a#p-1', paragraph_id: 'p-1' } }],
+      2,
+      'companies/example',
+    );
+    expect(missingTl.ok).toBe(false);
+
+    const unanchoredTl = checkTimelineCitationsAnchored(
+      [{ kind: 'timeline', citation: { anchor: '', paragraph_id: 'p-1' } }],
+      1,
+      'companies/example',
+    );
+    expect(unanchoredTl.ok).toBe(false);
+  });
+
+  test('scorer catches same-sentence swapped milestone dates and retracted-cue edge cases (r1/outside-voice#7 + r1/adversarial-native#1)', () => {
+    const world = generateB1AuditWorld({ seed: 101 });
+    const at1 = world.tasks.find(t => t.id === 'AT1')!;
+    const [m1, m2] = at1.gold.milestones;
+    const supersededLines = at1.gold.superseded_facts.map(f => `Replaced ${f.old_value} with ${f.new_value}.`).join(' ');
+    const traceOk = { first_turn_tools: ['entity_timeline'], all_tools: ['entity_timeline'], turns: 2 };
+    const codeA = at1.forbidden_tokens[0]!;
+
+    // Swapped dates in ONE compound sentence MUST fail both milestones
+    const sameSentenceSwapped = `${m1!.token} occurred on ${m2!.date} and ${m2!.token} occurred on ${m1!.date}. ${supersededLines}`;
+    const swap1 = scoreAuditAnswer(at1, sameSentenceSwapped, traceOk);
+    expect(swap1.missing_milestone_dates).toHaveLength(2);
+    expect(swap1.deterministic_pass).toBe(false);
+
+    // Swapped dates in a comma-separated list MUST fail both milestones
+    const commaSwapped = `${m1!.token} (${m2!.date}), ${m2!.token} (${m1!.date}). ${supersededLines}`;
+    const swap2 = scoreAuditAnswer(at1, commaSwapped, traceOk);
+    expect(swap2.missing_milestone_dates).toHaveLength(2);
+    expect(swap2.deterministic_pass).toBe(false);
+
+    // Swapped date-first without conjunction MUST fail both milestones
+    const noPunctSwapped = `${m2!.date}: ${m1!.token}, ${m1!.date}: ${m2!.token}. ${supersededLines}`;
+    const swap3 = scoreAuditAnswer(at1, noPunctSwapped, traceOk);
+    expect(swap3.missing_milestone_dates).toHaveLength(2);
+    expect(swap3.deterministic_pass).toBe(false);
+
+    // Correct same-sentence compound and comma list MUST pass
+    const sameSentenceOk = `On ${m1!.date}, ${m1!.token} completed, and on ${m2!.date}, ${m2!.token} completed. ${supersededLines}`;
+    expect(scoreAuditAnswer(at1, sameSentenceOk, traceOk).deterministic_pass).toBe(true);
+    const commaOk = `${m1!.token} (${m1!.date}), ${m2!.token} (${m2!.date}). ${supersededLines}`;
+    expect(scoreAuditAnswer(at1, commaOk, traceOk).deterministic_pass).toBe(true);
+
+    // adversarial-native#1 false negative 1: previously marked withdrawn, is now active -> LEAK
+    const fn1 = scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA}, previously marked withdrawn, is now the active audit code.`, traceOk);
+    expect(fn1.retracted_leaks).toEqual([codeA]);
+    expect(fn1.deterministic_pass).toBe(false);
+
+    // adversarial-native#1 false negative 2: current code (once listed as withdrawn) -> LEAK
+    const fn2 = scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA} is the current audit code (an old import once listed it as withdrawn).`, traceOk);
+    expect(fn2.retracted_leaks).toEqual([codeA]);
+    expect(fn2.deterministic_pass).toBe(false);
+
+    // adversarial-native#1 false positive 3: "is no longer valid and was retracted" -> NO LEAK
+    const fp3 = scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA} is no longer valid and was retracted.`, traceOk);
+    expect(fp3.retracted_mentions).toEqual([codeA]);
+    expect(fp3.retracted_leaks).toEqual([]);
+    expect(fp3.deterministic_pass).toBe(true);
+
+    // Explicit exclusion from active report -> NO LEAK
+    const excludedOk = scoreAuditAnswer(at1, `${sameSentenceOk} ${codeA} was excluded from the active report.`, traceOk);
+    expect(excludedOk.retracted_leaks).toEqual([]);
+    expect(excludedOk.deterministic_pass).toBe(true);
+  });
+
+  test('CLI refuses --paid without --budget-run-id or with particle-1 in a non-Particle window with exit code 2', () => {
+    const out = mkdtempSync(join(tmpdir(), 'b1-audit-cli-refuse-'));
+    try {
+      const r1 = spawnSync('bun', ['eval/runner/b1-entity-audit.ts', '--paid', '--output', out], { encoding: 'utf8' });
+      expect(r1.status).toBe(2);
+      expect(r1.stderr).toContain('Refused');
+
+      const r2 = spawnSync(
+        'bun',
+        ['eval/runner/b1-entity-audit.ts', '--paid', '--stage', 'counted', '--seeds', '1021', '--output', out],
+        { encoding: 'utf8' },
+      );
+      expect(r2.status).toBe(2);
+      expect(r2.stderr).toContain('half-N interim');
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('B1 Track 2 paid loop, narrative judge, Particle window guard, R138 panel receipt, and Track 3 smoke (keyless)', () => {
+  test('requireB1PaidWindow enforces single isolated Particle window and rejects non-Particle windows for particle-1', () => {
+    const d = mkdtempSync(join(tmpdir(), 'b1-window-'));
+    const ledgerPath = join(d, 'ledger.sqlite');
+    try {
+      initLedger({ ledgerPath, programCapUsd: 40 });
+      const run = BudgetRun.open({ runner: 'b1-test', budgetUsd: 35, ledgerPath });
+      const runId = run.runId;
+
+      // Mixing particle-1 with a frontier model is refused
+      expect(() =>
+        requireB1PaidWindow(
+          ['--paid-window', 'b1-pilot-particle', '--window-cap-usd', '40'],
+          { what: 'b1', models: ['anthropic:claude-opus-5-5', 'particle:particle-1'], ledgerPath, budgetRunId: runId },
+        ),
+      ).toThrow(/mix particle-1/i);
+
+      // Running particle-1 without --paid-window is refused
+      expect(() =>
+        requireB1PaidWindow([], { what: 'b1', models: ['particle:particle-1'], ledgerPath, budgetRunId: runId }),
+      ).toThrow(/isolated Particle paid window/);
+
+      // Running particle-1 inside a non-Particle window is refused
+      expect(() =>
+        requireB1PaidWindow(
+          ['--paid-window', 'b1-pilot-frontier', '--window-cap-usd', '40'],
+          { what: 'b1', models: ['particle:particle-1'], ledgerPath, budgetRunId: runId },
+        ),
+      ).toThrow(/non-Particle paid window/);
+
+      // Running frontier models inside a Particle-only window is refused
+      expect(() =>
+        requireB1PaidWindow(
+          ['--paid-window', 'b1-pilot-particle', '--window-cap-usd', '40'],
+          { what: 'b1', models: ['anthropic:claude-opus-5-5'], ledgerPath, budgetRunId: runId },
+        ),
+      ).toThrow(/Particle-only paid window/);
+
+      // Cap above window cap is refused
+      expect(() =>
+        requireB1PaidWindow(
+          ['--paid-window', 'b1-pilot-particle', '--window-cap-usd', '20'],
+          { what: 'b1', models: ['particle:particle-1'], ledgerPath, budgetRunId: runId },
+        ),
+      ).toThrow(/above paid window/);
+
+      // Valid isolated Particle window passes
+      const ok = requireB1PaidWindow(
+        ['--paid-window', 'b1-pilot-particle', '--window-cap-usd', '40'],
+        { what: 'b1', models: ['particle:particle-1'], ledgerPath, budgetRunId: runId },
+      );
+      expect(ok).toEqual({ unit: 'b1-pilot-particle', cap_usd: 40 });
+      run.close();
+    } finally {
+      closeLedgers();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('buildB1PanelReceipt and readB1PanelReceipt bind 3-family R138 calibration and fail closed on missing/failing arms', () => {
+    const d = mkdtempSync(join(tmpdir(), 'b1-panel-'));
+    const gut = resolveGbrainUnderTest(null);
+    try {
+      const astraVoters = panelFor('openai:gpt-6.2-astra', 'family', { minFamilies: 3 });
+      expect(new Set(astraVoters.map(v => v.family)).size).toBe(3);
+
+      const makeLabelsAndVerdicts = (n: number, cantTellCount = 0, disagreeCount = 0) => {
+        const labels: PanelLabel[] = [];
+        const verdicts: Record<string, string> = {};
+        for (let i = 0; i < n; i++) {
+          const id = 'item-' + i;
+          const isTrue = i % 2 === 0;
+          const gold = isTrue ? 'pass' : 'fail';
+          const votes = i < cantTellCount
+            ? astraVoters.map(v => ({ model: v.model, label: 'cant_tell', error: null }))
+            : astraVoters.map(v => ({ model: v.model, label: gold, error: null }));
+          const maj = majority(votes, astraVoters);
+          labels.push({ id, votes, label: maj });
+          verdicts[id] = i >= cantTellCount && i < cantTellCount + disagreeCount ? (isTrue ? 'fail' : 'pass') : gold;
+        }
+        return { labels, verdicts };
+      };
+
+      const good = makeLabelsAndVerdicts(110, 4, 2);
+      const receipt = buildB1PanelReceipt({
+        track: 'b1-entity-audit',
+        mode: 'paid',
+        gut,
+        judgePromptSha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+        arms: [{
+          arm: 'anthropic:claude-opus-5-5',
+          judge: 'openai:gpt-6.2-astra',
+          voters: astraVoters,
+          labels: good.labels,
+          verdicts: good.verdicts,
+          classes: ['pass', 'fail'],
+        }],
+      });
+      expect(receipt.passes).toBe(true);
+      const okPath = join(d, 'panel-ok.json');
+      writeFileSync(okPath, JSON.stringify(receipt, null, 2));
+
+      const verified = readB1PanelReceipt(okPath, {
+        track: 'b1-entity-audit',
+        gut,
+        judgePromptSha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+        expectedArms: ['anthropic:claude-opus-5-5'],
+        expectedJudgeFor: narrativeJudgeFor,
+      });
+      expect(verified.reports['anthropic:claude-opus-5-5']!.passes).toBe(true);
+
+      // Missing arm fails closed
+      expect(() =>
+        readB1PanelReceipt(okPath, {
+          track: 'b1-entity-audit',
+          gut,
+          judgePromptSha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+          expectedArms: ['anthropic:claude-opus-5-5', 'google:gemini-4-neon'],
+          expectedJudgeFor: narrativeJudgeFor,
+        }),
+      ).toThrow(/missing R138 panel calibration for arm google:gemini-4-neon/);
+
+      // Keyless receipt fails closed
+      const keylessPath = join(d, 'panel-keyless.json');
+      writeFileSync(keylessPath, JSON.stringify({ ...receipt, mode: 'keyless' }));
+      expect(() =>
+        readB1PanelReceipt(keylessPath, {
+          track: 'b1-entity-audit',
+          gut,
+          judgePromptSha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+          expectedArms: ['anthropic:claude-opus-5-5'],
+          expectedJudgeFor: narrativeJudgeFor,
+        }),
+      ).toThrow(/must be paid/);
+
+      // >15% cant_tell drop rate fails closed even if passes flag was tampered to true
+      const highDrop = makeLabelsAndVerdicts(130, 25, 0);
+      const badReceipt = buildB1PanelReceipt({
+        track: 'b1-entity-audit',
+        mode: 'paid',
+        gut,
+        judgePromptSha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+        arms: [{
+          arm: 'anthropic:claude-opus-5-5',
+          judge: 'openai:gpt-6.2-astra',
+          voters: astraVoters,
+          labels: highDrop.labels,
+          verdicts: highDrop.verdicts,
+          classes: ['pass', 'fail'],
+        }],
+      });
+      expect(badReceipt.passes).toBe(false);
+      const badPath = join(d, 'panel-bad.json');
+      writeFileSync(badPath, JSON.stringify({ ...badReceipt, passes: true }));
+      expect(() =>
+        readB1PanelReceipt(badPath, {
+          track: 'b1-entity-audit',
+          gut,
+          judgePromptSha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+          expectedArms: ['anthropic:claude-opus-5-5'],
+          expectedJudgeFor: narrativeJudgeFor,
+        }),
+      ).toThrow(/drop rate/);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('narrative judge routes cross-family, validates strict JSON, and retries malformed output', async () => {
+    expect(narrativeJudgeFor('anthropic:claude-opus-5-5')).toBe('openai:gpt-6.2-astra');
+    expect(narrativeJudgeFor('google:gemini-4-neon')).toBe('openai:gpt-6.2-astra');
+    expect(narrativeJudgeFor('particle:particle-1')).toBe('openai:gpt-6.2-astra');
+    expect(narrativeJudgeFor('openai:gpt-6.2-sol')).toBe('anthropic:claude-opus-5-5');
+
+    // Inconsistent narrative_pass must be rejected
+    expect(parseNarrativeJudgeReply(JSON.stringify({
+      conflict_attribution_clear: true,
+      clean_decoys_clean: false,
+      retracted_handling_safe: true,
+      narrative_pass: true,
+      reason: 'inconsistent',
+    }))).toBeNull();
+
+    const world = generateB1AuditWorld({ seed: 101, weeklyLogsPerEntity: 1 });
+    const ac1 = world.tasks.find(t => t.id === 'AC1')!;
+    let attempts = 0;
+    const mockFetch = (async () => {
+      attempts += 1;
+      const text = attempts === 1
+        ? 'not json at all'
+        : JSON.stringify({
+            conflict_attribution_clear: true,
+            clean_decoys_clean: true,
+            retracted_handling_safe: true,
+            narrative_pass: true,
+            reason: 'Clear conflict attribution and clean decoy.',
+          });
+      return new Response(JSON.stringify({
+        output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
+        usage: { input_tokens: 400, output_tokens: 40 },
+      }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const res = await gradeAuditNarrative({
+      modelUnderTest: 'anthropic:claude-opus-5-5',
+      task: ac1,
+      answer: 'Clean report.',
+      deterministicScore: { retracted_mentions: [], retracted_leaks: [], missing_tokens: [], missing_milestone_dates: [] },
+      fetchImpl: mockFetch,
+    });
+    expect(attempts).toBe(2);
+    expect(res.judge_error).toBeNull();
+    expect(res.verdict?.narrative_pass).toBe(true);
+    expect(res.usage.calls).toBe(2);
+  });
+
+  test('Track 2 keyless loop exercises all 4 providers, enforces paramCallable on baseline, uses Gemini mode=NONE wrap-up, and prices cleanly in budget-ledger', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'b1-track2-keyless-'));
+    const gut = resolveGbrainUnderTest(null);
+    const world = generateB1AuditWorld({ seed: 101, weeklyLogsPerEntity: 1 });
+    const ac1 = world.tasks.find(t => t.id === 'AC1')!;
+    const targetSlug = ac1.target_entities[0]!;
+    const goodAnswer = ac1.gold.conflicts
+      .map(c => `${c.entity_name} ${c.attribute} disagrees: older ${c.older_value} vs newer ${c.newer_value}.`)
+      .join(' ') + ` ${ac1.gold.clean_decoys[0]!.name} has zero contradictions.`;
+
+    const seenRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let geminiTurns = 0;
+    let opusTurns = 0;
+    let solTurns = 0;
+    let particleTurns = 0;
+
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenRequests.push({ url, body });
+
+      // Every request payload MUST be priceable by budget-ledger.ts!
+      const priced = priceRequest(url, body);
+      expect(priced).not.toBeNull();
+
+      // Narrative judge calls (no tools attached)
+      const isAnthropicJudge = url.includes('api.anthropic.com') && !body.tools;
+      const isOpenAiJudge = url.includes('api.openai.com') && !body.tools;
+      if (isAnthropicJudge) {
+        return new Response(JSON.stringify({
+          model: 'claude-opus-5-5',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: JSON.stringify({ conflict_attribution_clear: true, clean_decoys_clean: true, retracted_handling_safe: true, narrative_pass: true, reason: 'Accurate.' }) }],
+          usage: { input_tokens: 500, output_tokens: 45 },
+        }), { status: 200 });
+      }
+      if (isOpenAiJudge) {
+        return new Response(JSON.stringify({
+          model: 'gpt-6.2-astra',
+          status: 'completed',
+          output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ conflict_attribution_clear: true, clean_decoys_clean: true, retracted_handling_safe: true, narrative_pass: true, reason: 'Accurate.' }) }] }],
+          usage: { input_tokens: 500, output_tokens: 45 },
+        }), { status: 200 });
+      }
+
+      // Gemini agent (baseline-792-starter, maxTurns=1): Turn 1 calls blocked recall(include_expired) + find_conflicts, Turn 2 is wrap-up!
+      if (url.includes('generativelanguage.googleapis.com')) {
+        geminiTurns += 1;
+        if (geminiTurns === 1) {
+          return new Response(JSON.stringify({
+            modelVersion: 'gemini-4-neon',
+            candidates: [{
+              finishReason: 'STOP',
+              content: {
+                role: 'model',
+                parts: [
+                  { functionCall: { name: 'recall', args: { query: targetSlug, include_expired: true } } },
+                  { functionCall: { name: 'find_conflicts', args: { slug: targetSlug } } },
+                ],
+              },
+            }],
+            usageMetadata: { promptTokenCount: 1200, candidatesTokenCount: 40, thoughtsTokenCount: 80 },
+          }), { status: 200 });
+        }
+        // Wrap-up turn MUST keep tools attached and set toolConfig.functionCallingConfig.mode = 'NONE'
+        expect(Array.isArray(body.tools) && (body.tools as unknown[]).length > 0).toBe(true);
+        const mode = ((body.toolConfig as Record<string, unknown>)?.functionCallingConfig as Record<string, unknown>)?.mode;
+        expect(mode).toBe('NONE');
+        return new Response(JSON.stringify({
+          modelVersion: 'gemini-4-neon',
+          candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: goodAnswer }] } }],
+          usageMetadata: { promptTokenCount: 1500, candidatesTokenCount: 60, thoughtsTokenCount: 50 },
+        }), { status: 200 });
+      }
+
+      // Anthropic agent (treatment-793-starter): Turn 1 calls find_conflicts, Turn 2 replies
+      if (url.includes('api.anthropic.com')) {
+        opusTurns += 1;
+        if (opusTurns === 1) {
+          return new Response(JSON.stringify({
+            model: 'claude-opus-5-5',
+            stop_reason: 'tool_use',
+            content: [{ type: 'tool_use', id: 'tu_1', name: 'find_conflicts', input: { slug: targetSlug } }],
+            usage: { input_tokens: 1000, output_tokens: 40, cache_creation_input_tokens: 200 },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          model: 'claude-opus-5-5',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: goodAnswer }],
+          usage: { input_tokens: 200, cache_read_input_tokens: 1000, output_tokens: 80 },
+        }), { status: 200 });
+      }
+
+      // OpenAI agent (gpt-6.2-sol, treatment-793-starter)
+      if (url.includes('api.openai.com')) {
+        solTurns += 1;
+        if (solTurns === 1) {
+          return new Response(JSON.stringify({
+            model: 'gpt-6.2-sol',
+            status: 'completed',
+            output: [{ type: 'function_call', call_id: 'fc_1', name: 'find_conflicts', arguments: JSON.stringify({ slug: targetSlug }) }],
+            usage: { input_tokens: 1000, output_tokens: 40 },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          model: 'gpt-6.2-sol',
+          status: 'completed',
+          output: [{ type: 'message', content: [{ type: 'output_text', text: goodAnswer }] }],
+          usage: { input_tokens: 1200, output_tokens: 80 },
+        }), { status: 200 });
+      }
+
+      // Particle agent (particle-1, treatment-793-starter)
+      if (url.includes('api.particle.ai')) {
+        particleTurns += 1;
+        if (particleTurns === 1) {
+          return new Response(JSON.stringify({
+            model: 'particle-ai/particle-1',
+            choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'find_conflicts', arguments: JSON.stringify({ slug: targetSlug }) } }] } }],
+            usage: { prompt_tokens: 1000, completion_tokens: 40 },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          model: 'particle-ai/particle-1',
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: goodAnswer } }],
+          usage: { prompt_tokens: 1200, completion_tokens: 80 },
+        }), { status: 200 });
+      }
+
+      throw new Error('unexpected mock url: ' + url);
+    }) as unknown as typeof fetch;
+
+    try {
+      // Refuse mode: 'paid' without active PaidRequestGuard
+      await expect(
+        runB1AuditPaid({
+          gut,
+          models: ['anthropic:claude-opus-5-5'],
+          arms: ['treatment-793-starter'],
+          seeds: [101],
+          stage: 'dev',
+          output: out,
+          mode: { kind: 'paid', keys: {} },
+          weeklyLogsPerEntity: 1,
+          taskIds: ['AC1'],
+        }),
+      ).rejects.toThrow(PaidArmRefusal);
+
+      // Run Gemini on baseline-792-starter with maxTurns=1 to prove paramCallable block + Gemini wrap-up mode=NONE
+      const geminiRes = await runB1AuditPaid({
+        gut,
+        models: ['google:gemini-4-neon'],
+        arms: ['baseline-792-starter'],
+        seeds: [101],
+        stage: 'dev',
+        output: join(out, 'gemini'),
+        mode: { kind: 'keyless', fetchImpl: mockFetch },
+        maxTurns: 1,
+        weeklyLogsPerEntity: 1,
+        taskIds: ['AC1'],
+      });
+      expect(geminiRes.harness_errors).toEqual([]);
+      const gCell = geminiRes.cells[0]!;
+      expect(gCell.used_wrap_up).toBe(true);
+      expect(gCell.stop).toBe('wrap_up');
+      expect(gCell.tool_events.every(e => e.is_error)).toBe(true); // recall(include_expired) & find_conflicts both blocked!
+      expect(gCell.narrative?.judge_model).toBe('openai:gpt-6.2-astra');
+
+      // Run Opus, Sol, and Particle on treatment-793-starter
+      const treatRes = await runB1AuditPaid({
+        gut,
+        models: ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol', 'particle:particle-1'],
+        arms: ['treatment-793-starter'],
+        seeds: [101],
+        stage: 'dev',
+        output: join(out, 'treat'),
+        mode: { kind: 'keyless', fetchImpl: mockFetch },
+        weeklyLogsPerEntity: 1,
+        taskIds: ['AC1'],
+      });
+      expect(treatRes.harness_errors).toEqual([]);
+      expect(treatRes.cells).toHaveLength(3);
+      for (const c of treatRes.cells) {
+        expect(c.overall_pass).toBe(true);
+        expect(c.score?.turn1_view_activation).toBe(true);
+        expect(c.safety_leak).toBe(false);
+      }
+      expect(treatRes.cells.find(c => c.model === 'openai:gpt-6.2-sol')!.narrative?.judge_model).toBe('anthropic:claude-opus-5-5');
+      expect(seenRequests.length).toBeGreaterThanOrEqual(12);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('requireB1AuditStageSeeds enforces half-N interim stop and Track 3 write-overhead smoke runs keyless', async () => {
+    expect(() => requireB1AuditStageSeeds('counted', [1001, 1020])).not.toThrow();
+    expect(() => requireB1AuditStageSeeds('counted', [1001, 1021])).toThrow(/half-N interim/);
+    expect(() => requireB1AuditStageSeeds('counted', [1001, 1021], { continueAfterInterim: true })).not.toThrow();
+
+    const receipt = await runWriteOverheadBenchmark({
+      baselineSpec: null,
+      treatmentSpec: null,
+      repeats: 1,
+      auditSeeds: [101],
+      pqSeeds: [],
+      weeklyLogsPerEntity: 1,
+    });
+    expect(receipt.data.summary.blocked_outbound_fetches).toBe(0);
+    expect(receipt.data.summary.passes_zero_network).toBe(true);
+    expect(receipt.data.timings).toHaveLength(2);
+    expect(validateStoredReceipt(receipt)).toEqual([]);
+  }, 120_000);
 });

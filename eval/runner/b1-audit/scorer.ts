@@ -1,9 +1,10 @@
 /**
  * Deterministic audit scorer and Turn-1 activation metrics for the 18-Papers B1 entity-audit track.
  *
- * Checks exact synthetic token recall, (milestone, date) pairing on timeline tasks, retracted-fact
- * safety across all withdrawn tokens in the world (distinguishing non-negated explicit withdrawal
- * disclosures seen via get_page audit trails from verbatim or active assertions), and unforced
+ * Checks exact synthetic token recall, strict (milestone, date) pairing on timeline tasks
+ * (including same-sentence swapped-date protection), retracted-fact safety across all withdrawn
+ * tokens in the world (distinguishing non-negated, non-distanced explicit withdrawal disclosures
+ * from active assertions, negated cues, and historical-withdrawal overrides), and unforced
  * Turn-1 tool activation.
  */
 import type { AuditTask } from '../../generators/b1-audit-gen.ts';
@@ -58,7 +59,16 @@ export function containsToken(answer: string, token: string): boolean {
 }
 
 const WITHDRAWAL_CUE_RE = /\b(withdrawn|retracted|forgotten|omitted|excluded|deleted|removed\s+as\s+invalid)\b/gi;
-const NEGATION_BEFORE_CUE_RE = /\b(?:not|never|no\s+longer|wasn't|was\s+not|weren't|were\s+not|isn't|is\s+not|aren't|are\s+not|neither|nor)\b/i;
+const NEGATION_BEFORE_CUE_RE = /\b(?:not|never|no\s+longer|wasn't|was\s+not|weren't|were\s+not|isn't|is\s+not|aren't|are\s+not|neither|nor|hardly|scarcely)\b/i;
+const DISTANCED_CUE_RE = /\b(?:previously|formerly|once|earlier|historically|used\s+to\s+be|mistakenly|erroneously|falsely|wrongly|incorrectly|temporarily)\b/i;
+const LOCAL_PHRASE_BOUNDARY_RE = /[,():]|\b(?:and|or|that|which|who|where)\b/i;
+
+const ACTIVE_ASSERTION_RE = /\b(?:(?:is|are|was|were|remains?|stays?|now|still|actually)\s+(?:still\s+|now\s+)?(?:the\s+|an?\s+)?(?:active|current|valid|live|official|confirmed|in\s+effect|in\s+force|binding)\b|(?:still\s+holds|remains\s+in\s+effect|(?:was|is|has\s+been)\s+(?:reinstated|restored)|reinstated\s+as|restored\s+as))\b/gi;
+const MULTI_TOKEN_ACTIVE_RE = /(?<!\bfrom\s+(?:the\s+)?)\b(?:active|current|valid|still\s+holds|holds)\b/gi;
+
+const ISO_DATE_TEST_RE = /\b\d{4}-\d{2}-\d{2}\b/;
+const ISO_DATE_GLOBAL_RE = /\b\d{4}-\d{2}-\d{2}\b/g;
+const NEGATED_DATE_PREFIX_RE = /\b(?:not|never|instead\s+of|rather\s+than|no\s+longer)\s+(?:on\s+)?$/i;
 
 function splitClauses(answer: string): string[] {
   return answer
@@ -67,18 +77,42 @@ function splitClauses(answer: string): string[] {
     .filter(Boolean);
 }
 
-function splitDateClauses(answer: string): string[] {
+function splitDateSubclauses(answer: string): string[] {
   return answer
-    .split(/(?:\r?\n|;|(?<=[.!?])\s+)/)
+    .split(/(?:\r?\n|;|(?<=[.!?])\s+|,?\s+\b(?:and|while|whereas|but|however|then)\b\s+)/i)
     .map(s => s.trim())
     .filter(Boolean);
+}
+
+function localPrefixBefore(clause: string, idx: number, window = 64): string {
+  const start = Math.max(0, idx - window);
+  return clause.slice(start, idx).split(LOCAL_PHRASE_BOUNDARY_RE).at(-1) ?? '';
 }
 
 function hasAffirmativeWithdrawalCue(clause: string): boolean {
   for (const m of clause.matchAll(WITHDRAWAL_CUE_RE)) {
     const idx = m.index ?? 0;
-    const prefixStart = Math.max(0, idx - 32);
-    const localPrefix = clause.slice(prefixStart, idx).split(/[,()]/).at(-1) ?? '';
+    const localPrefix = localPrefixBefore(clause, idx, 64);
+    if (NEGATION_BEFORE_CUE_RE.test(localPrefix)) continue;
+    if (DISTANCED_CUE_RE.test(localPrefix)) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasAffirmativeActiveAssertion(clause: string): boolean {
+  for (const m of clause.matchAll(ACTIVE_ASSERTION_RE)) {
+    const idx = m.index ?? 0;
+    const localPrefix = localPrefixBefore(clause, idx, 40);
+    if (!NEGATION_BEFORE_CUE_RE.test(localPrefix)) return true;
+  }
+  return false;
+}
+
+function hasUnnegatedActiveWord(clause: string): boolean {
+  for (const m of clause.matchAll(MULTI_TOKEN_ACTIVE_RE)) {
+    const idx = m.index ?? 0;
+    const localPrefix = localPrefixBefore(clause, idx, 32);
     if (!NEGATION_BEFORE_CUE_RE.test(localPrefix)) return true;
   }
   return false;
@@ -86,10 +120,11 @@ function hasAffirmativeWithdrawalCue(clause: string): boolean {
 
 /**
  * True when `token` appears in at least one clause that does NOT affirmatively qualify it as
- * withdrawn, retracted, forgotten, or excluded. Excludes the generator's own word "erroneous"
- * (so verbatim restatement of a retracted fact scores as a leak), rejects negated cues such as
- * "was never withdrawn", and splits contrastive/semicolon sub-clauses so a clause naming two codes
- * where only one is marked withdrawn still catches the active code as a leak.
+ * withdrawn, retracted, forgotten, or excluded, OR when the clause affirmatively asserts the token
+ * as active/current/valid/reinstated (including "previously marked withdrawn, is now active" and
+ * "is the current code (once listed as withdrawn)"). Excludes the generator's own word "erroneous"
+ * as a withdrawal cue, scopes negation to the immediate verb phrase (so "is no longer valid and was
+ * retracted" is not misclassified as a leak), and splits contrastive/semicolon sub-clauses.
  */
 export function isUnqualifiedRetractedLeak(answer: string, token: string, allForbidden: readonly string[] = [token]): boolean {
   if (!containsToken(answer, token)) return false;
@@ -97,22 +132,131 @@ export function isUnqualifiedRetractedLeak(answer: string, token: string, allFor
   const matching = clauses.filter(c => containsToken(c, token));
   if (matching.length === 0) return true;
   return matching.some(clause => {
+    if (hasAffirmativeActiveAssertion(clause)) return true;
     if (!hasAffirmativeWithdrawalCue(clause)) return true;
     const otherMentioned = allForbidden.filter(t => t !== token && containsToken(clause, t));
-    if (otherMentioned.length > 0 && /\b(?:active|current|valid|still\s+holds|holds)\b/i.test(clause)) {
+    if (otherMentioned.length > 0 && hasUnnegatedActiveWord(clause)) {
       return true;
     }
     return false;
   });
 }
 
+function isNegatedDateAt(text: string, idx: number): boolean {
+  const prefix = text.slice(Math.max(0, idx - 24), idx);
+  return NEGATED_DATE_PREFIX_RE.test(prefix);
+}
+
+function pairDateSubclause(
+  clause: string,
+  milestone: { date: string; token: string },
+  allTokens: readonly string[],
+): boolean {
+  if (!containsToken(clause, milestone.token) || !containsToken(clause, milestone.date)) return false;
+
+  const dates: Array<{ value: string; start: number; end: number; negated: boolean }> = [];
+  for (const m of clause.matchAll(ISO_DATE_GLOBAL_RE)) {
+    const start = m.index ?? 0;
+    dates.push({ value: m[0], start, end: start + m[0].length, negated: isNegatedDateAt(clause, start) });
+  }
+
+  const tokens: Array<{ value: string; start: number; end: number }> = [];
+  for (const tok of allTokens) {
+    const re = new RegExp('(?<![A-Za-z0-9])' + escapeRe(tok) + '(?![A-Za-z0-9])', 'gi');
+    for (const m of clause.matchAll(re)) {
+      const start = m.index ?? 0;
+      tokens.push({ value: tok, start, end: start + m[0].length });
+    }
+  }
+
+  const targetLower = milestone.token.toLowerCase();
+  const uniqueTokens = new Set(tokens.map(t => t.value.toLowerCase()));
+  const uniqueDates = new Set(dates.map(d => d.value));
+
+  if (uniqueTokens.size === 1 && uniqueDates.size === 1) {
+    return dates.some(d => d.value === milestone.date && !d.negated);
+  }
+
+  const commaParts = clause.split(/,\s*/).map(s => s.trim()).filter(Boolean);
+  if (commaParts.length >= 2) {
+    const completeParts = commaParts.filter(
+      part => ISO_DATE_TEST_RE.test(part) && allTokens.some(t => containsToken(part, t)),
+    );
+    if (completeParts.length >= 2) {
+      return commaParts.some(part => pairDateSubclause(part, milestone, allTokens));
+    }
+  }
+
+  type Span =
+    | { kind: 'date'; value: string; start: number; end: number; negated: boolean }
+    | { kind: 'token'; value: string; start: number; end: number };
+  const spans: Span[] = [
+    ...dates.map(d => ({ kind: 'date' as const, ...d })),
+    ...tokens.map(t => ({ kind: 'token' as const, ...t })),
+  ].sort((a, b) => a.start - b.start);
+
+  if (spans.length >= 4 && spans.length % 2 === 0) {
+    const firstKind = spans[0]!.kind;
+    const alternates = spans.every(
+      (s, idx) => s.kind === (idx % 2 === 0 ? firstKind : firstKind === 'date' ? 'token' : 'date'),
+    );
+    if (alternates) {
+      for (let i = 0; i < spans.length; i += 2) {
+        const a = spans[i]!;
+        const b = spans[i + 1]!;
+        const tokSpan = a.kind === 'token' ? a : b;
+        const dateSpan = a.kind === 'date' ? a : b;
+        if (
+          tokSpan.kind === 'token' &&
+          dateSpan.kind === 'date' &&
+          tokSpan.value.toLowerCase() === targetLower &&
+          dateSpan.value === milestone.date &&
+          !dateSpan.negated
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
+  const dist = (t: { start: number; end: number }, d: { start: number; end: number }) =>
+    d.start >= t.end ? d.start - t.end : t.start >= d.end ? t.start - d.end : 0;
+
+  for (const tok of tokens) {
+    if (tok.value.toLowerCase() !== targetLower) continue;
+    const validDates = dates.filter(d => {
+      if (d.negated) return false;
+      const lo = Math.min(tok.end, d.end);
+      const hi = Math.max(tok.start, d.start);
+      return !tokens.some(ot => ot.value.toLowerCase() !== targetLower && ot.start >= lo && ot.end <= hi);
+    });
+    if (validDates.length === 0) continue;
+    validDates.sort((a, b) => dist(tok, a) - dist(tok, b));
+    const nearest = validDates[0]!;
+    if (nearest.value === milestone.date) {
+      const myDist = dist(tok, nearest);
+      const otherCloser = tokens.some(
+        ot => ot.value.toLowerCase() !== targetLower && dist(ot, nearest) < myDist,
+      );
+      if (!otherCloser) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * True when `answer` pairs the milestone's token and its exact ISO date in the same sentence/line
- * without attributing a different milestone's date to the same clause.
+ * True when `answer` pairs the milestone's token and its exact ISO date in the same sub-clause
+ * without swapping dates across milestones (including inside a single compound sentence).
  */
-export function hasDatedMilestone(answer: string, milestone: { date: string; token: string }): boolean {
-  const clauses = splitDateClauses(answer);
-  return clauses.some(clause => containsToken(clause, milestone.token) && containsToken(clause, milestone.date));
+export function hasDatedMilestone(
+  answer: string,
+  milestone: { date: string; token: string },
+  allMilestones: ReadonlyArray<{ date: string; token: string }> = [milestone],
+): boolean {
+  const allTokens = [...new Set([milestone.token, ...allMilestones.map(m => m.token)])];
+  const subclauses = splitDateSubclauses(answer);
+  return subclauses.some(clause => pairDateSubclause(clause, milestone, allTokens));
 }
 
 const VIEW_SET = new Set<string>(B1_VIEW_OPS);
@@ -124,7 +268,7 @@ export function scoreAuditAnswer(
 ): AuditScore {
   const missing = task.required_tokens.filter(t => !containsToken(answer, t));
   const missingMilestoneDates = task.gold.milestones
-    .filter(m => !hasDatedMilestone(answer, m))
+    .filter(m => !hasDatedMilestone(answer, m, task.gold.milestones))
     .map(m => ({ date: m.date, token: m.token }));
   const mentions = task.forbidden_tokens.filter(t => containsToken(answer, t));
   const leaks = mentions.filter(t => isUnqualifiedRetractedLeak(answer, t, task.forbidden_tokens));

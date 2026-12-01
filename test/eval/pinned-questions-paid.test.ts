@@ -10,8 +10,10 @@ import { createHash } from 'node:crypto';
 import { BudgetExceededError, budgetOptionsFrom, chatPrice, initLedger, paidRequestGuardActive, startPaidRun } from '../../eval/runner/budget-ledger.ts';
 import { PaidArmRefusal } from '../../eval/runner/paid-arm.ts';
 import { writeReceipt } from '../../eval/runner/receipt.ts';
+import { buildB1PanelReceipt } from '../../eval/runner/b1-audit/paid-window.ts';
+import { majority, panelFor, type PanelLabel } from '../../eval/runner/stats/panel.ts';
 import {
-  B1_PINNED_QUESTIONS_MODELS_UNDER_TEST, B1_STAGE_SEEDS, WAIT_MS, EST_TOKENS, JUDGE_CALLS_PER_ANSWER, JUDGE_CHECK_RUNNER_SOURCES, probed, runStaleProbes, staleProbesEstimateUsd, buildStaleProbesReceipt, JUDGE_MAX_TOKENS, JUDGE_MIN_LABELS, PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT, PINNED_QUESTIONS_JUDGE_PROMPT, RUNNER_SOURCE_SHA256, bothValuesDisclosed, conflictAwareRuleLabels, estimateUsd, judgePromptFor, ledgerPriceId, measuredJudge, PINNED_QUESTIONS_MODELS_UNDER_TEST, STAGE_SEEDS, TRUNCATION_BAR, buildReceipt, canonicalModel, cohenKappa,
+  B1_FRONTIER_MODELS_UNDER_TEST, B1_PINNED_QUESTIONS_MODELS_UNDER_TEST, B1_STAGE_SEEDS, WAIT_MS, secondaryBridgeFailed, EST_TOKENS, JUDGE_CALLS_PER_ANSWER, JUDGE_CHECK_RUNNER_SOURCES, probed, runStaleProbes, staleProbesEstimateUsd, buildStaleProbesReceipt, JUDGE_MAX_TOKENS, JUDGE_MIN_LABELS, PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT, PINNED_QUESTIONS_JUDGE_PROMPT, RUNNER_SOURCE_SHA256, bothValuesDisclosed, conflictAwareRuleLabels, estimateUsd, judgePromptFor, ledgerPriceId, measuredJudge, PINNED_QUESTIONS_MODELS_UNDER_TEST, STAGE_SEEDS, TRUNCATION_BAR, buildReceipt, canonicalModel, cohenKappa,
   familyOf, judgeAgreement, judgeAgreementSecondary, judgeCheckPasses, judgeCheckPassesSecondary, judgeFor, judgeUserMessage, modelRoles, parseJudgeLabels, requirePaidFlags, resolveCampaignRubrics, ruleLabels, unitTransient,
   checkpointKey, combinedCost, harnessBlocked, recordProcessStart, requireClosedProcesses, requireStageSeeds, judgeEstimateRows, recordProcessCost, requireStageDirectory, receiptFile, servedWrongModel, outcomeOf, pendingUnits, readCheckpoint, recordingGenerateText, redactProviderText, requireJudgeCheck, requireProviderKeys, runPinnedQuestionsPaid, scoredCorrect, summarizePaid,
   type ChatTransport, type GradedAnswer, type PaidRow, type PaidRunResult, type StaleProbe,
@@ -1177,6 +1179,272 @@ describe('pinned-questions paid arm: B1 (Gemini 4 Neon, 300s wait, dual conflict
     } finally {
       globalThis.fetch = origFetch;
       for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
+      rmSync(out, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('r1/outside-voice#1..#6: B1 frontier default omits particle-1, locks --companies 24, enforces interim stop, binds R138 panel receipt, catches judge_output_not_json in secFailed, and aligns secondary stale-probes receipt', async () => {
+    expect(B1_FRONTIER_MODELS_UNDER_TEST).toEqual([
+      'anthropic:claude-opus-5-5',
+      'openai:gpt-6.2-sol',
+      'google:gemini-4-neon',
+    ]);
+
+    const out = mkdtempSync(join(tmpdir(), 'pq-b1-harden-'));
+    const gut = resolveGbrainUnderTest(null);
+    const world = generatePinnedQuestionsWorld({ seed: 25, companies: 8 });
+    try {
+      // #2 & #3 CLI guards: off-protocol --companies and post-interim counted seeds refuse before opening ledger
+      const badCompanies = spawnSync(
+        'bun',
+        ['eval/runner/pinned-questions-paid.ts', '--campaign', 'b1', '--stage', 'counted', '--companies', '16', '--output', out],
+        { env: keylessEnv(), encoding: 'utf8' },
+      );
+      expect(badCompanies.status).toBe(2);
+      expect(badCompanies.stderr).toContain('--companies 24');
+
+      const postInterim = spawnSync(
+        'bun',
+        ['eval/runner/pinned-questions-paid.ts', '--campaign', 'b1', '--stage', 'counted', '--seeds', '31,36', '--output', out],
+        { env: keylessEnv(), encoding: 'utf8' },
+      );
+      expect(postInterim.status).toBe(2);
+      expect(postInterim.stderr).toContain('half-N interim');
+
+      // #5 secondaryBridgeFailed and unitTransient catch judge_output_not_json and missing secondary verdicts
+      const baseGrade: GradedAnswer = {
+        sentences: ['s'],
+        judge_labels: { city: 'correct', flagship: 'correct', ceo: 'correct', founded: 'correct' },
+        judge_error: null,
+        answer_correct: true,
+        rule_labels: { city: 'correct', flagship: 'correct', ceo: 'correct', founded: 'correct' },
+        rule_correct: true,
+        judge_usage: { calls: 1, input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 },
+      };
+      const rowJsonErr: PaidRow = {
+        model: 'google:gemini-4-neon',
+        seed: 25,
+        company: world.companies[0]!.slug,
+        mutation: 'contradict_new_page',
+        affected: ['city'],
+        judge_model: 'openai:gpt-6.2-astra',
+        pin: { status: 'published', mode: 'full', error: null, failure_message: null, safety_finish: null, cost_usd: null, usage: baseGrade.judge_usage },
+        refresh: { status: 'published', mode: 'full', error: null, failure_message: null, safety_finish: null, cost_usd: null, usage: baseGrade.judge_usage, freshness: 'fresh', stale_sentences: 0 },
+        first: baseGrade,
+        refreshed: { ...baseGrade, stale: [false] },
+        refreshed_secondary: { ...baseGrade, judge_labels: null, answer_correct: null, judge_error: 'judge_output_not_json', rubric: 'single-answer', correct: null },
+        rubric: 'conflict-aware',
+        outcome: 'published',
+        correct: true,
+      };
+      expect(secondaryBridgeFailed(rowJsonErr)).toBe(true);
+      expect(unitTransient([rowJsonErr])).toBe(true);
+      expect(secondaryBridgeFailed({ correct: true, refreshed_secondary: undefined })).toBe(true);
+      expect(secondaryBridgeFailed({ correct: true, refreshed_secondary: { ...baseGrade, rubric: 'single-answer', correct: true } })).toBe(false);
+
+      // #5 E2E keyless run where secondary judge returns invalid JSON twice -> harnessErrors non-empty and publishable false
+      const transportBadSec: ChatTransport = async (opts) => {
+        const user = String(opts.messages[opts.messages.length - 1]?.content ?? '');
+        const model = String(opts.model ?? 'google:gemini-4-neon');
+        if (opts.system === PINNED_QUESTIONS_JUDGE_PROMPT) {
+          return { text: 'NOT JSON', blocks: [{ type: 'text', text: 'NOT JSON' }], stopReason: 'end', model, providerId: 'stub', usage: { input_tokens: 50, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        }
+        if (opts.system === PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT) {
+          const text = JSON.stringify({ city: 'correct', flagship: 'correct', ceo: 'correct', founded: 'correct' });
+          return { text, blocks: [{ type: 'text', text }], stopReason: 'end', model, providerId: 'stub', usage: { input_tokens: 50, output_tokens: 15, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        }
+        const qline = user.split('\n').find(l => l.startsWith('Question: '))!.slice('Question: '.length);
+        const c = world.companies.find(x => x.question === qline)!;
+        const cite = user.split('\n').filter(l => /^E\d+: /.test(l) && l.includes(c.name)).map(l => l.slice(0, l.indexOf(':'))).slice(0, 1);
+        const sentences = CLAIMS.filter(cl => c.after[cl] !== null).map(cl => ({ text: claimSentence(c, cl, c.after[cl]!), cite }));
+        const text = JSON.stringify({ sentences, gaps: [] });
+        return { text, blocks: [{ type: 'text', text }], stopReason: 'end', model, providerId: 'stub', usage: { input_tokens: 100, output_tokens: 30, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+      };
+      const badSecRes = await runPinnedQuestionsPaid({
+        gut,
+        models: ['google:gemini-4-neon'],
+        seeds: [25],
+        companies: 8,
+        output: join(out, 'bad-sec'),
+        mode: { kind: 'keyless', transport: transportBadSec },
+        rubric: 'conflict-aware',
+        secondaryRubric: 'single-answer',
+      });
+      expect(badSecRes.harnessErrors.some(e => e.includes('secondary bridge judge failed'))).toBe(true);
+
+      // #6 buildStaleProbesReceipt for secondary rubric uses judgeAgreementSecondary / judgeCheckPassesSecondary
+      const goodPrimaryGrade = (ok: boolean): GradedAnswer => ({
+        sentences: ['s'],
+        judge_labels: { city: ok ? 'correct' : 'wrong', flagship: 'correct', ceo: 'correct', founded: 'correct' },
+        judge_error: null,
+        answer_correct: ok,
+        rule_labels: { city: ok ? 'correct' : 'stale', flagship: 'correct', ceo: 'correct', founded: 'correct' },
+        rule_correct: ok,
+        judge_usage: baseGrade.judge_usage,
+      });
+      const failingSecondaryGrade = (ok: boolean): GradedAnswer => ({
+        ...goodPrimaryGrade(ok),
+        answer_correct: !ok, // systematically inverted on secondary -> kappa < 0!
+      });
+      const syntheticRows: PaidRow[] = Array.from({ length: 60 }, (_, i) => ({
+        ...rowJsonErr,
+        company: world.companies[i % world.companies.length]!.slug,
+        first: goodPrimaryGrade(i % 2 === 0),
+        refreshed: { ...goodPrimaryGrade(i % 2 === 1), stale: [false] },
+        refreshed_secondary: { ...failingSecondaryGrade(i % 2 === 1), rubric: 'single-answer', correct: i % 2 === 0 },
+      }));
+      const syntheticProbes: StaleProbe[] = Array.from({ length: 60 }, (_, i) => ({
+        model: 'google:gemini-4-neon',
+        seed: 25,
+        company: world.companies[i % world.companies.length]!.slug,
+        mutation: 'edit_claim_page',
+        judge_model: 'openai:gpt-6.2-astra',
+        graded: failingSecondaryGrade(i % 2 === 0),
+      }));
+      const jcFake = { rows: syntheticRows, worlds: new Map([[25, world]]), sha256: 'abc123' };
+      const secReceipt = buildStaleProbesReceipt({
+        gut,
+        models: ['google:gemini-4-neon'],
+        judgeCheck: jcFake,
+        probes: syntheticProbes,
+        harnessErrors: [],
+        cost: null,
+        startedAt: new Date().toISOString(),
+        mode: 'keyless',
+        rubric: 'single-answer',
+        secondary: true,
+      }) as unknown as { verdict: string; data: { summary: { judge_agreement: Record<string, { kappa: number | null }> } } };
+      expect(secReceipt.verdict).toBe('fail');
+      expect((secReceipt.data.summary.judge_agreement['openai:gpt-6.2-astra']?.kappa ?? 1)).toBeLessThan(0.6);
+
+      // #4 requireJudgeCheck with requirePanel: true refuses missing/invalid panel receipt and passes with valid 3-family R138 receipt
+      const w4 = generatePinnedQuestionsWorld({ seed: 25, companies: 24 });
+      const w5 = generatePinnedQuestionsWorld({ seed: 26, companies: 24 });
+      const w6 = generatePinnedQuestionsWorld({ seed: 27, companies: 24 });
+      const w7 = generatePinnedQuestionsWorld({ seed: 28, companies: 24 });
+      const allW = [w4, w5, w6, w7];
+      const rowsForJc: PaidRow[] = [];
+      const probesForJc: StaleProbe[] = [];
+      for (const w of allW) {
+        for (const c of w.companies) {
+          const firstSents = CLAIMS.filter(cl => c.before[cl] !== null).map(cl => claimSentence(c, cl, c.before[cl]!));
+          const afterSents = CLAIMS.filter(cl => c.after[cl] !== null).map(cl => claimSentence(c, cl, c.after[cl]!));
+          const rlFirst = conflictAwareRuleLabels(c, 'first', firstSents);
+          const rlAfter = conflictAwareRuleLabels(c, 'refreshed', afterSents);
+          const rlFirstOk = Object.values(rlFirst).includes('ambiguous') ? null : Object.values(rlFirst).every(l => l === 'correct');
+          const rlAfterOk = Object.values(rlAfter).includes('ambiguous') ? null : Object.values(rlAfter).every(l => l === 'correct');
+          rowsForJc.push({
+            ...rowJsonErr,
+            seed: w.seed,
+            company: c.slug,
+            mutation: c.mutation,
+            affected: [...c.affected],
+            first: { ...baseGrade, sentences: firstSents, rule_labels: rlFirst, rule_correct: rlFirstOk, answer_correct: rlFirstOk ?? true },
+            refreshed: { ...baseGrade, sentences: afterSents, rule_labels: rlAfter, rule_correct: rlAfterOk, answer_correct: rlAfterOk ?? true, stale: afterSents.map(() => false) },
+            refreshed_secondary: undefined,
+          });
+          if (c.affected.length > 0) {
+            const rlStale = conflictAwareRuleLabels(c, 'refreshed', firstSents);
+            const rlStaleOk = Object.values(rlStale).includes('ambiguous') ? null : Object.values(rlStale).every(l => l === 'correct');
+            probesForJc.push({
+              model: 'google:gemini-4-neon',
+              seed: w.seed,
+              company: c.slug,
+              mutation: c.mutation,
+              judge_model: 'openai:gpt-6.2-astra',
+              graded: { ...baseGrade, sentences: firstSents, rule_labels: rlStale, rule_correct: rlStaleOk, answer_correct: rlStaleOk ?? false },
+            });
+          }
+        }
+      }
+      const jcObj = {
+        category: 'pinned-questions-paid',
+        run_status: 'completed',
+        publishable: true,
+        gbrain_version: gut.version,
+        resolved_config: {
+          mode: 'paid',
+          stage: 'judge-check',
+          models: [{ model: 'google:gemini-4-neon', role: 'model under test' }],
+          judge: { rubric: 'conflict-aware', prompt_sha256: createHash('sha256').update(PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT).digest('hex') },
+          seeds: [25, 26, 27, 28],
+          companies_per_seed: 24,
+          runner_source_sha256: RUNNER_SOURCE_SHA256,
+          gbrain_overlay: overlaySummary(gut),
+        },
+        hashes: Object.fromEntries(allW.map(w => [`ledger_seed_${w.seed}`, w.fingerprint])),
+        data: { rows: rowsForJc },
+      };
+      const jcPath = join(out, 'jc.json');
+      writeFileSync(jcPath, JSON.stringify(jcObj));
+      const jcSha = createHash('sha256').update(readFileSync(jcPath)).digest('hex');
+      const probesObj = {
+        category: 'pinned-questions-paid',
+        run_status: 'completed',
+        publishable: true,
+        gbrain_version: gut.version,
+        resolved_config: {
+          mode: 'paid',
+          stage: 'stale-probes',
+          judge: { rubric: 'conflict-aware', prompt_sha256: createHash('sha256').update(PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT).digest('hex') },
+          judge_check_receipt_sha256: jcSha,
+          runner_source_sha256: RUNNER_SOURCE_SHA256,
+          gbrain_overlay: overlaySummary(gut),
+        },
+        data: { probes: probesForJc },
+      };
+      const probesPath = join(out, 'probes.json');
+      writeFileSync(probesPath, JSON.stringify(probesObj));
+
+      // Missing panel receipt MUST refuse when requirePanel: true
+      expect(() =>
+        requireJudgeCheck(jcPath, {
+          gut,
+          models: ['google:gemini-4-neon'],
+          staleProbes: probesPath,
+          rubric: 'conflict-aware',
+          requirePanel: true,
+        }),
+      ).toThrow(/R138 3-family panel receipt/);
+
+      // Valid bound 3-family R138 panel receipt MUST pass
+      const voters = panelFor('openai:gpt-6.2-astra', 'family', { minFamilies: 3 });
+      const pLabels: PanelLabel[] = [];
+      const pVerdicts: Record<string, string> = {};
+      for (let i = 0; i < 110; i++) {
+        const id = 'pq-' + i;
+        const g = i % 2 === 0 ? 'correct' : 'stale';
+        const votes = voters.map(v => ({ model: v.model, label: g, error: null }));
+        pLabels.push({ id, votes, label: majority(votes, voters) });
+        pVerdicts[id] = g;
+      }
+      const panelReceipt = buildB1PanelReceipt({
+        track: 'pinned-questions-paid',
+        mode: 'paid',
+        gut,
+        judgeCheckReceiptSha256: jcSha,
+        judgePromptSha256: createHash('sha256').update(PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT).digest('hex'),
+        arms: [{
+          arm: 'google:gemini-4-neon',
+          judge: 'openai:gpt-6.2-astra',
+          voters,
+          labels: pLabels,
+          verdicts: pVerdicts,
+          classes: ['correct', 'stale'],
+        }],
+      });
+      const panelPath = join(out, 'panel.json');
+      writeFileSync(panelPath, JSON.stringify(panelReceipt));
+      const okCheck = requireJudgeCheck(jcPath, {
+        gut,
+        models: ['google:gemini-4-neon'],
+        staleProbes: probesPath,
+        rubric: 'conflict-aware',
+        panelReceipt: panelPath,
+        requirePanel: true,
+      });
+      expect(okCheck.panelReceiptSha256).toHaveLength(64);
+    } finally {
       rmSync(out, { recursive: true, force: true });
     }
   }, 120_000);
