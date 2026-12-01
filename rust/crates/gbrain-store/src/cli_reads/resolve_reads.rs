@@ -281,6 +281,7 @@ impl Store {
         policy: Option<&PrivacyPolicy>,
     ) -> Result<Vec<String>> {
         let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
         let mut dirs = BTreeSet::new();
         for page in all_pages(&*read)? {
             if page.source_id == source_id
@@ -289,7 +290,7 @@ impl Store {
                 && patterns.iter().any(|p| sql_like(&page.slug, p))
             {
                 if let Some(policy) = policy
-                    && page_hidden(&*read, &page, policy)?
+                    && owner_only.page_hidden(&*read, &page, policy)?
                 {
                     continue;
                 }
