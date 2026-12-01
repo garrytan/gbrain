@@ -27,7 +27,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { removeHermesTurnHook, syncHermesTurnHook } from '../core/setup/hermes-turn-hook.ts';
 import { hermesMcpStep } from './setup-hermes-mcp.ts';
 import { removeOpenclawTurnPlugin, syncOpenclawTurnPlugin } from '../core/setup/openclaw-turn-plugin.ts';
-import { describeOpenclawSkill, operatorRuleProblem, preflightOpenclawSkillOff, readOpenclawSkillState, removeOpenclawSkillPlugin, syncOpenclawSkillPlugin, type OpenclawSkillResult, type OpenclawSkillTuning, type OpenclawSuggestClass } from '../core/setup/openclaw-skill-plugin.ts';
+import { describeOpenclawSkill, operatorRuleProblem, readOpenclawSkillState, removeOpenclawSkillPlugin, syncOpenclawSkillPlugin, type OpenclawSkillResult, type OpenclawSkillTuning, type OpenclawSuggestClass } from '../core/setup/openclaw-skill-plugin.ts';
 import { parseSendGuardFlags, validateSendGuardAllow } from '../core/setup/openclaw-send-guard.ts';
 import { runOpenclawSendGuardStatus } from './setup-openclaw-status.ts';
 import { describePiSkill, readPiSkillState, removePiSkillExtension, syncPiSkillExtension } from '../core/setup/pi-skill-extension.ts';
@@ -1154,7 +1154,6 @@ function resolverRefusal(r: ResolverSetupResult): OperationError {
  * none is on), and with no choice an existing plugin is refreshed. It is
  * independent of the brain-first block. Null when there is nothing to do.
  */
-const openclawOffBlocked = (f: SetupFlags): OpenclawSkillResult | null => f.harness === 'openclaw' && !f.remove && f.skillResolver === 'off' ? preflightOpenclawSkillOff({ home: configDir(), agents: Array.isArray(f.agents) ? f.agents : null, dropGuard: f.openclawTuning?.send_guard === 'off' }) : null;
 async function openclawSkillFor(flags: SetupFlags, refreshOnly = false): Promise<OpenclawSkillResult | null> {
   const home = configDir();
   const agents = flags.agents ?? null;
@@ -1280,7 +1279,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   if ('error' in target) {
     return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
   }
-  const offBlocked = openclawOffBlocked(flags); if (offBlocked) return refuse(openclawSkillRefusal(offBlocked), out);
+  const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
   let instructions: BrainFirstOutcome | null, skills: SkillsBlockOutcome | null;
   if (flags.remove) {
     instructions = removeBrainFirstFor(harness, where, flags);
@@ -1304,7 +1303,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   // A 'print' outcome installed nothing and already names the step that does, so it is reported, not verified.
   const check = !off && !flags.dryRun && instructions?.decision.value === 'accepted' && !flags.noHooks && process.env.GBRAIN_HOOKS !== '0' && turnHook && turnHook.action !== 'print' && turnHook.action !== 'remove' && !('unchanged' in turnHook && turnHook.unchanged) ? verifyTurnHook(harness, { projectDir }) : null;
   const resolver = harness === 'claude-code' || harness === 'codex' || harness === 'hermes' ? await resolverFor(harness, flags, flags.gbrainBin ?? resolveGbrainBin() ?? '') : null;
-  const skillPlugin = harness === 'openclaw' ? await openclawSkillFor(flags) : null;
+  const skillPlugin = earlyOff ?? (harness === 'openclaw' ? await openclawSkillFor(flags) : null);
   const openclawMcp = harness === 'openclaw' && !flags.remove ? openclawStarterEntry(flags.name) : null;
   const cursorPins = harness === 'cursor' && projectDir ? await cursorPinsFor(flags, projectDir) : null;
   const code = instructions?.action === 'preserve' || hermesMcp?.action === 'error' || skillsFailed(skills) || (check && !check.ok) || resolver?.error || cursorPins?.error ? 1 : 0;
@@ -1443,10 +1442,10 @@ async function runSkillsIndexOnly(flags: SetupFlags, out: Out): Promise<number> 
   if (!isBrainFirstHarness(harness)) {
     return refuse(opError('invalid_params', `--skills-index-only needs a harness with an instruction file: ${BRAIN_FIRST_HARNESSES.join(', ')}`, 'Pass the harness whose skills index to refresh, e.g. gbrain setup claude-code --skills-index-only.'), out);
   }
-  const offBlocked = openclawOffBlocked(flags); if (offBlocked) return refuse(openclawSkillRefusal(offBlocked), out);
+  const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags, true) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
   const outcomes = refreshSkillsIndexes(harness, { mode: flags.skillLoading, launcher: flags.gbrainBin, dryRun: flags.dryRun });
   const resolver = harness === 'claude-code' || harness === 'codex' || harness === 'hermes' ? await resolverFor(harness, flags, flags.gbrainBin ?? resolveGbrainBin() ?? '') : null;
-  const skillPlugin = harness === 'openclaw' ? await openclawSkillFor(flags, true) : null;
+  const skillPlugin = earlyOff ?? (harness === 'openclaw' ? await openclawSkillFor(flags, true) : null);
   const code = outcomes.some((o) => o.action === 'preserve') || resolver?.error ? 1 : 0;
   if (out.json) {
     await writeJsonDocument(`${JSON.stringify({ harness, dry_run: flags.dryRun, skills_index_only: true, skills: outcomes, ...(resolver ? { skill_resolver: resolver } : {}), ...(skillPlugin ? { skill_resolver: skillPlugin } : {}) }, null, 2)}\n`, (t) => process.stdout.write(t));

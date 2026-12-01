@@ -470,16 +470,20 @@ gbrain setup openclaw --status --json                                           
   tool without asking; a memory flush or any other non-user run still asks.
   Passing `--send-guard-allow <tool>` requires an active `--send-guard` mode
   (`ask` or `owner-direct`) either in the same command or already saved on
-  every target agent, and the runtime ignores saved allow exemptions unless the
-  agent's recorded mode is a valid active mode with no fallback reason.
+  every target agent (rechecked under the state lock), `--send-guard off`
+  clears any saved allow list, and the runtime ignores saved allow exemptions
+  unless the agent's recorded mode is a valid active mode with no fallback
+  reason.
 - The pinned list ships inside the plugin code with a version and a sha256
-  digest (`--status --json` prints both and every entry): exact tool names
-  in four classes (`send`, `spend`, `delete`, `publish`), normalized across
-  case, hyphens, underscores, whitespace, collision suffixes (`-2`), and MCP
-  server prefixes (`<server>__`, `<server>:`, `<server>/`, `<server>.`). A
-  newer list reaches the gateway only through a gbrain release and a setup run
-  that rewrites the plugin, so what asks never changes on its own. GBrain's own
-  server tools are never on it, and an unlisted tool is never touched.
+  digest (`--status --json` prints both, every entry, `enforced_list_version`,
+  and `list_update_pending` when a gateway still runs an older list): exact
+  tool names in four classes (`send`, `spend`, `delete`, `publish`),
+  normalized across case, hyphens, underscores, whitespace, collision suffixes
+  (`-2`), and MCP server prefixes (`<server>__`, `<server>:`, `<server>/`,
+  `<server>.`). A newer list reaches the gateway only through a gbrain release
+  and a setup run that rewrites the plugin, so what asks never changes on its
+  own. Only the exact `gbrain` MCP server is exempt (look-alike server names
+  still ask), and an unlisted tool is never touched.
 - OpenClaw's `message` and `cron` tools ask by action. For `message`, reads,
   reactions and pins never ask; deletes ask as `delete`; every other action, a
   new one or a missing one included, asks as `send`. A send, reply or thread
@@ -490,7 +494,8 @@ gbrain setup openclaw --status --json                                           
   the guard does not know asks. For `cron`, read actions (`status`, `list`,
   `runs`) never ask, `remove` asks as `delete`, and mutating or unknown
   actions (`add`, `update`, `run`, `wake`, or an unlisted/missing action)
-  ask as `send`.
+  ask as `send`; cron webhook URLs are stripped to origin only (no userinfo,
+  path, query, or fragment) on approval cards.
 - If the agent id is absent from the hook context, the guard checks
   `event.agentId`, `ctx.sessionKey`, and `event.sessionKey`; if no agent id
   can be determined and any agent in the state or opt-in record has a guard

@@ -28,6 +28,7 @@ import { join, sep } from 'node:path';
 const { home, libDir, sha, rebuildMs, debounceMs = 50 } = workerData;
 const pending = new Map();
 const lastBuild = new Map();
+const lastFailed = new Map();
 const queued = new Map();
 const IMMEDIATE_CAUSES = new Set(['missing_index', 'incompatible_index']);
 const STALE_CAUSE_MAP = {
@@ -93,8 +94,8 @@ function runQueued(lib) {
   const causes = [...q.causes];
   Promise.resolve().then(() => lib.buildSkillIndex({ catalog, dirs: q.dirs, harness: 'openclaw' }, { home }))
     .then(
-      () => parentPort.postMessage({ type: 'rebuilt', catalog, cause: q.cause, coalesced, causes }),
-      (e) => parentPort.postMessage({ type: 'rebuilt', catalog, cause: q.cause, coalesced, causes, code: (e && e.code) || 'skill_resolver_internal' }),
+      () => { lastFailed.delete(catalog); parentPort.postMessage({ type: 'rebuilt', catalog, cause: q.cause, coalesced, causes }); },
+      (e) => { lastFailed.set(catalog, true); parentPort.postMessage({ type: 'rebuilt', catalog, cause: q.cause, coalesced, causes, code: (e && e.code) || 'skill_resolver_internal' }); },
     )
     .finally(() => { building = false; runQueued(lib); });
 }
@@ -103,8 +104,9 @@ function rebuild(lib, catalog, dirs, cause) {
   if (!catalog || !Array.isArray(dirs) || dirs.length === 0) return;
   const why = typeof cause === 'string' && cause ? cause : 'unknown';
   const now = Date.now();
-  const cooldownUntil = (lastBuild.get(catalog) || 0) + rebuildMs;
-  const settle = IMMEDIATE_CAUSES.has(why) ? 0 : debounceMs;
+  const immediate = IMMEDIATE_CAUSES.has(why);
+  const cooldownUntil = immediate && !lastFailed.get(catalog) ? now : (lastBuild.get(catalog) || 0) + rebuildMs;
+  const settle = immediate ? 0 : debounceMs;
   const maxWait = Math.max(debounceMs * 4, Math.min(rebuildMs, 5000));
   let q = queued.get(catalog);
   if (q) {
@@ -353,7 +355,7 @@ function keyClassOf(key) {
   if (parts[0] === 'hook' || parts.includes('hook')) return 'webhook';
   const rest = parts[0] === 'agent' ? parts.slice(2) : parts;
   if (rest.length === 1 && rest[0] === 'main') return 'main';
-  if (rest.includes('cron')) return 'cron';
+  if (rest[0] === 'cron' && rest.length >= 2) return 'cron';
   if (rest.includes('subagent')) return 'internal';
   if (rest[0] === 'relay' || (typeof rest[0] === 'string' && rest[0].startsWith('relay-'))) return 'relay';
   if (rest.includes('group')) return 'group';
@@ -382,6 +384,7 @@ function sessionClassOf(event, ctx, a, sessionKey) {
   if (kind === 'inter_session') return of('relay');
   if ((kind && kind !== 'external_user') || (trigger && trigger !== 'user')) return of('internal');
   const keyed = keyClassOf(sessionKey);
+  if (keyed === 'relay' || keyed === 'cron' || keyed === 'webhook' || keyed === 'internal') return of(keyed);
   if (host) {
     if (audience.kind === 'owner-private') return of('owner');
     const chat = ctx && ctx.channelContext && ctx.channelContext.chat;

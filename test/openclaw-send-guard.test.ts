@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
-import { effectiveSendGuard, normalizeSendGuardToolName, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
+import { describeSendGuardStatus, effectiveSendGuard, normalizeSendGuardToolName, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
 import { operations } from '../src/core/operations.ts';
 import { removeOpenclawSkillPlugin } from '../src/core/setup/openclaw-skill-plugin.ts';
 
@@ -139,6 +139,11 @@ describe('the pinned action list', () => {
     writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST } }));
     const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: OPENCLAW_SKILL_PLUGIN_CODE_VERSION }); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 exercises the SEND_GUARD_PLUGIN_VERSION (13) floor explicitly
     expect(live.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST }, enforced: true, summary: 'locked (ask)', plugin_code_version: 13 })]); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 asserts the SEND_GUARD_PLUGIN_VERSION (13) floor fixture
+    const v13Running = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running: 13, registered: true, codeVersion: OPENCLAW_SKILL_PLUGIN_CODE_VERSION }); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 tests v13 gateway running behind v14 install
+    expect(v13Running.agents[0]).toMatchObject({ enforced: true, enforced_list_version: 1, list_update_pending: true });
+    expect(describeSendGuardStatus(v13Running).join('\n')).toContain('list v1 active until gateway restarts for list v2');
+    const v14Running = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, registered: true, codeVersion: OPENCLAW_SKILL_PLUGIN_CODE_VERSION });
+    expect(v14Running.agents[0]).toMatchObject({ enforced: true, enforced_list_version: SEND_GUARD_LIST.version, list_update_pending: false });
     expect(live.send_guard_list).toMatchObject({ version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST });
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 13 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: null, registered: true, codeVersion: 13 }).agents[0]!.enforced).toBe(false);
@@ -463,6 +468,21 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     ]);
     expect(active.out[2].requireApproval.title).toStartWith('Delete: cron remove');
 
+    // Webhook URLs in cron delivery must display origin only (no userinfo, path, query, or hash) across title, description, and scope.
+    const hookUrl = ['https://', 'alice', ':', 'tokval', '@hooks.example.com:8443/v1/notify?token=abc#frag'].join('');
+    const badUrl = ['https://', 'alice', ':', 'pwval', '@bad host/hidden?k=1'].join('');
+    const hookAsk = drive(b, [
+      { event: cron({ action: 'add', job: { name: 'notify', delivery: { mode: 'webhook', to: hookUrl } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'add', job: { name: 'bad', delivery: { mode: 'webhook', webhook: badUrl } } }), ctx: user(STRANGER) },
+    ]);
+    const cardJson = JSON.stringify(hookAsk.out[0]?.requireApproval);
+    expect(cardJson).toContain('https://hooks.example.com:8443');
+    for (const leaked of ['alice', 'tokval', '/v1/notify', 'token=abc', '#frag']) expect(cardJson).not.toContain(leaked);
+    const badJson = JSON.stringify(hookAsk.out[1]?.requireApproval);
+    expect(badJson).toContain('[redacted-url]');
+    expect(badJson).not.toContain('pwval');
+    expect(badJson).not.toContain('hidden');
+
     writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['cron'] }));
     const allowed = drive(b, [{ event: cron({ action: 'add', job: { name: 'digest' } }), ctx: { trigger: 'cron', agentId: 'main' } }]);
     expect(allowed.out).toEqual([null]);
@@ -501,6 +521,17 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
       { event: { toolName: 'gbrain/delete_file', params: {} }, ctx: user(STRANGER) },
     ]);
     expect(gbrainOwn).toMatchObject({ out: [null, null, null, null], logs: [] });
+
+    // Look-alike MCP server names (g-brain, g_brain, gbrain-2) are NOT GBrain and MUST ask.
+    const lookAlike = drive(b, [
+      { event: email({}, 'g-brain__send_email'), ctx: user(STRANGER) },
+      { event: email({}, 'g_brain__send_email'), ctx: user(STRANGER) },
+      { event: email({}, 'gbrain-2__send_email'), ctx: user(STRANGER) },
+      { event: email({}, 'mcp__g-brain__sendEmail'), ctx: user(STRANGER) },
+      { event: { toolName: 'gbrain-2:create_payment', params: { amount: '10' } }, ctx: user(STRANGER) },
+    ]);
+    expect(lookAlike.out.every((o) => !!o?.requireApproval)).toBe(true);
+    expect(lookAlike.logs.map((l) => l.class)).toEqual(['send', 'send', 'send', 'send', 'spend']);
 
     writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'] }));
     const schedNorm = drive(b, [

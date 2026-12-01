@@ -139,7 +139,7 @@ export interface SendGuardAgentFields { send_guard?: SendGuardMode; send_guard_a
 /** The send-guard fields of an agent's state entry: this run's flags over the agent's earlier values, with the list this gbrain pins. Nothing when neither was ever set. */
 export function sendGuardEntry(tune: SendGuardTuning, before: SendGuardAgentFields | undefined): SendGuardAgentFields {
   const mode = tune.send_guard ?? before?.send_guard;
-  const allow = tune.send_guard_allow ?? before?.send_guard_allow;
+  const allow = mode === 'off' ? [] : tune.send_guard_allow ?? before?.send_guard_allow;
   if (mode === undefined && allow === undefined) return {};
   return { ...(mode !== undefined ? { send_guard: mode } : {}), ...(allow !== undefined ? { send_guard_allow: allow } : {}), send_guard_list: { ...SEND_GUARD_LIST_PIN } };
 }
@@ -227,6 +227,10 @@ export interface SendGuardStatusAgent {
   running_code_version: number | null;
   /** OpenClaw's config loads the plugin, and the installed plugin code and the code the gateway ran since it was installed both enforce the guard (and it is not off). */
   enforced: boolean;
+  /** The send-guard list version the running gateway enforces (1 on v13 code, current list version on current code), or null when not enforced. */
+  enforced_list_version: number | null;
+  /** True when the guard is enforced on older running code (for example v13 enforcing list v1) and a gateway restart is needed to activate the newest list (list v2 / cron). */
+  list_update_pending: boolean;
   /** One line for gskills status: locked (ask), locked (owner-direct) or reminder only. */
   summary: string;
 }
@@ -262,6 +266,8 @@ export function sendGuardStatus(opts: { statePath: string; home: string; loader:
       send_guard_list: a?.send_guard_list && typeof a.send_guard_list.digest === 'string' ? { version: Number(a.send_guard_list.version), digest: a.send_guard_list.digest } : null,
       opted_in: optedIn(id), owner_sender_set: Array.isArray(a?.owner_sender_ids) && a!.owner_sender_ids!.length > 0,
       plugin_code_version: opts.loader, running_code_version: opts.running, enforced,
+      enforced_list_version: !enforced ? null : opts.running! >= opts.codeVersion ? SEND_GUARD_LIST.version : 1,
+      list_update_pending: enforced && opts.running! < opts.codeVersion,
       summary: enforced ? `locked (${eff.mode})` : 'reminder only',
     };
   });
@@ -280,7 +286,8 @@ export function describeSendGuardStatus(s: SendGuardStatus): string[] {
   for (const a of s.agents) {
     const allow = a.send_guard_allow.length ? `; scheduled runs may use ${a.send_guard_allow.join(', ')}` : '';
     const why = a.effective_reason ? ` (${a.effective_reason})` : '';
-    lines.push(`agent ${a.id}: ${a.summary}; send guard ${a.effective}${why}${allow}${a.effective === 'owner-direct' && !a.owner_sender_set ? '; no --owner-sender set, so every listed call asks' : ''}`);
+    const listPending = a.list_update_pending ? `; list v${a.enforced_list_version} active until gateway restarts for list v${s.send_guard_list.version}` : '';
+    lines.push(`agent ${a.id}: ${a.summary}; send guard ${a.effective}${why}${listPending}${allow}${a.effective === 'owner-direct' && !a.owner_sender_set ? '; no --owner-sender set, so every listed call asks' : ''}`);
   }
   return lines;
 }
@@ -421,7 +428,7 @@ function guardClassOf(call) {
   const clean = parts.map((p) => p.trim()).filter(Boolean);
   if (!clean.length) return null;
   const server = clean.length > 1 ? clean[clean.length - 2] : '';
-  if (server && guardCompactKey(server) === 'gbrain') return null;
+  if (server === 'gbrain') return null;
   const key = guardCompactKey(clean[clean.length - 1]);
   if (!key) return null;
   if (clean.length === 1 && key === SEND_GUARD_LIST.message.tool) {
@@ -523,6 +530,17 @@ function guardStrings(v) {
   return list.filter((x) => typeof x === 'string' || typeof x === 'number').map((x) => guardClip(x, 64)).filter(Boolean);
 }
 
+// Strip userinfo, path, query and fragment from webhook URLs before showing them on an approval card.
+function guardSafeCronTarget(v) {
+  if (typeof v !== 'string') return v;
+  const s = v.trim();
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) return s;
+  try {
+    const u = new URL(s);
+    return u.host ? u.protocol + '//' + u.host : '[redacted-url]';
+  } catch { return '[redacted-url]'; }
+}
+
 // The approval card: the action and its target in the title, then why it asks, the recipients, a subject and a short
 // preview in the description (token-like strings redacted, never a whole body), and the SDK's scope for sends, payments and posts.
 function guardApproval(c, call, ctx, g, why, line) {
@@ -533,7 +551,7 @@ function guardApproval(c, call, ctx, g, why, line) {
   const recipients = c.tool === 'message'
     ? guardStrings([p.target, p.to, p.channelId, ...guardStrings(p.targets)].filter((x) => x !== undefined && x !== null && x !== ''))
     : c.tool === 'cron'
-      ? guardStrings([cronDeliv.to, cronDeliv.webhook, cronObj.to, cronObj.webhook, p.sessionKey, p.agentId].filter((x) => x !== undefined && x !== null && x !== ''))
+      ? guardStrings([cronDeliv.to, cronDeliv.webhook, cronDeliv.url, cronObj.to, cronObj.webhook, cronObj.url, p.url, p.sessionKey, p.agentId].filter((x) => x !== undefined && x !== null && x !== '').map(guardSafeCronTarget))
       : guardStrings([].concat(guardStrings(p.to), guardStrings(p.cc), guardStrings(p.bcc), guardStrings(p.recipient), guardStrings(p.recipients), guardStrings(p.email), guardStrings(p.channel), guardStrings(p.target), guardStrings(p.phone)));
   const where = c.tool === 'message' ? guardClip(p.channel || req.channel || 'this channel', 40)
     : c.tool === 'cron' ? guardClip(cronDeliv.channel || cronDeliv.mode || cronObj.name || p.jobId || p.id || '', 40) : '';
