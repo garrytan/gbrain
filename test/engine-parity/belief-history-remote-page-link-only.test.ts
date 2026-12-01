@@ -32,8 +32,8 @@ const pk = (lifetime: string) => JSON.stringify(['p', `L:${lifetime}`]);
 
 function event(incarnation: string, ord: number, over: Partial<BeliefEventInsertRow>): BeliefEventInsertRow {
   return {
-    event_key: `d1${ord.toString(16).padStart(2, '0')}`, source_id: 'default', source_incarnation: incarnation, page_lifetime: LT.open, slug: 'notes/pl-open', subject_kind: 'fact',
-    subject_key: fk(`ord${ord}`), event_type: 'fact.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row',
+    source_id: 'default', event_key: `d1${ord.toString(16).padStart(2, '0')}`, source_incarnation: incarnation, page_lifetime: LT.open, slug: 'notes/pl-open', subject_kind: 'fact',
+    event_type: 'fact.asserted', subject_key: fk(`ord${ord}`), origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row',
     visibility: 'world', publication_id: PUB, ord, source_time: null, valid_from: null, valid_until: null,
     value: JSON.stringify({ fact: `claim ${ord}`, entity: `L:${LT.open}` }), value_hash: `vh${ord}`, prior_hash: null, state_hash: `sh${ord}`,
     cause: JSON.stringify({ op: 'put_page', label: { subject_slug: 'notes/pl-open' } }), claim_fp: `fp${ord}`, purged: false, redacted_fields: null, ...over,

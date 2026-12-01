@@ -597,7 +597,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g3 rules of t
     const PUBLICATION = '00000000-0000-4000-8000-0000000000e1';
     const event = (n: number, over: Partial<BeliefEventInsertRow>): BeliefEventInsertRow => ({
       event_key: n.toString(16).padStart(4, '0'), source_id: 'spare', source_incarnation: incarnation, page_lifetime: SPARE_LT, slug: 'ledger/ref', subject_kind: 'link',
-      subject_key: lkey(`run-${n}`), event_type: 'link.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'private',
+      event_type: 'link.asserted', subject_key: lkey(`run-${n}`), origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'private',
       publication_id: PUBLICATION, ord: n, source_time: null, valid_from: null, valid_until: null, value: JSON.stringify({ link_kind: 'mentions' }), value_hash: `vh${n}`,
       prior_hash: null, state_hash: `sh${n}`, cause: JSON.stringify({ op: 'put_page' }), claim_fp: null, purged: false, redacted_fields: null, ...over,
     });

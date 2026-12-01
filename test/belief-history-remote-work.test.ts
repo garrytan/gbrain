@@ -45,7 +45,7 @@ const label = (from = 'notes/bw-open', to = 'notes/bw-open') => ({ from: ['defau
 const event = (kind: string, over: Partial<BeliefEventInsertRow> = {}): BeliefEventInsertRow => {
   ord += 1;
   return {
-    event_key: ord.toString(16).padStart(8, '0'), source_id: 'default', source_incarnation: inc, page_lifetime: OPEN, slug: 'notes/bw-open', subject_kind: 'link',
+    source_id: 'default', event_key: ord.toString(16).padStart(8, '0'), source_incarnation: inc, page_lifetime: OPEN, slug: 'notes/bw-open', subject_kind: 'link',
     subject_key: lk(kind), event_type: 'link.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row',
     visibility: 'world', publication_id: PUB, ord, source_time: null, valid_from: null, valid_until: null,
     value: JSON.stringify({ link_kind: kind }), value_hash: `vh${ord}`, prior_hash: null, state_hash: `sh${ord}`,

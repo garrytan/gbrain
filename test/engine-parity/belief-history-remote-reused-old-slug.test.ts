@@ -26,7 +26,7 @@ const PUB = '00000000-0000-4000-8000-0000000000c1';
 const LT = { moved: '00000000-0000-4000-8000-0000000000c2', taker: '00000000-0000-4000-8000-0000000000c3' };
 
 const event = (inc: string, ord: number, type: string, value: Record<string, unknown>): BeliefEventInsertRow => ({
-  event_key: `c1${ord.toString(16).padStart(2, '0')}`, source_id: 'default', source_incarnation: inc, page_lifetime: LT.moved, slug: 'notes/ru-new', subject_kind: 'page',
+  source_id: 'default', event_key: `c1${ord.toString(16).padStart(2, '0')}`, source_incarnation: inc, page_lifetime: LT.moved, slug: 'notes/ru-new', subject_kind: 'page',
   subject_key: JSON.stringify(['p', `L:${LT.moved}`]), event_type: type, origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row', visibility: 'world',
   publication_id: PUB, ord, source_time: null, valid_from: null, valid_until: null, value: JSON.stringify(value), value_hash: `vh${ord}`, prior_hash: null, state_hash: `sh${ord}`,
   cause: JSON.stringify({ op: 'sync_rename' }), claim_fp: null, purged: false, redacted_fields: null,

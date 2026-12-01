@@ -75,7 +75,7 @@ fn seeded(
     let rows: Vec<crate::trust::belief_events::EventInsert> = (0..EVENTS)
         .map(|i| {
             serde_json::from_value(json!({
-                "event_key": format!("{:04x}", i + 1), "source_id": "default", "source_incarnation": incarnation,
+                "source_id": "default", "event_key": format!("{:04x}", i + 1), "source_incarnation": incarnation,
                 "page_lifetime": null, "slug": "people/a", "subject_kind": kind, "subject_key": "k",
                 "event_type": "asserted", "origin": "live", "trust_tier": "owner", "writer_tier": null,
                 "tier_basis": "row", "visibility": if i + 1 == EVENTS { last } else { visibility }, "publication_id": PUB, "ord": i,

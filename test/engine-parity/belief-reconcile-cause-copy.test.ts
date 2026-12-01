@@ -34,8 +34,8 @@ const fk = (name: string) => fkOn(`L:${LT.open}`, name);
 
 function event(incarnation: string, ord: number, over: Partial<BeliefEventInsertRow>): BeliefEventInsertRow {
   return {
-    event_key: `e1${ord.toString(16).padStart(2, '0')}`, source_id: 'default', source_incarnation: incarnation, page_lifetime: LT.open, slug: 'notes/fs-open', subject_kind: 'fact',
-    subject_key: fk(`ord${ord}`), event_type: 'fact.asserted', origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row',
+    source_id: 'default', event_key: `e1${ord.toString(16).padStart(2, '0')}`, source_incarnation: incarnation, page_lifetime: LT.open, slug: 'notes/fs-open', subject_kind: 'fact',
+    event_type: 'fact.asserted', subject_key: fk(`ord${ord}`), origin: 'live', trust_tier: 'owner', writer_tier: null, tier_basis: 'row',
     visibility: 'world', publication_id: PUB, ord, source_time: null, valid_from: null, valid_until: null,
     value: JSON.stringify({ fact: `claim ${ord}` }), value_hash: `vh${ord}`, prior_hash: null, state_hash: `sh${ord}`,
     cause: JSON.stringify({ op: 'put_page' }), claim_fp: `fp${ord}`, purged: false, redacted_fields: null, ...over,
