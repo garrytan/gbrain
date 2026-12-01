@@ -646,6 +646,9 @@ src/core/skills/drafts.ts	fs_import	1	W7: filesystem boundary moves to the local
 src/core/skills/versions.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill undo history is files under GBRAIN_HOME)
 src/core/skills/candidates.ts	fs_import	1	W7: filesystem boundary moves to the local app (retire offers read the skills folder and the dismissals under GBRAIN_HOME)
 src/core/skills/surfaced.ts	fs_import	2	W7: filesystem boundary moves to the local app (the surfaced record is one file under GBRAIN_HOME)
+src/core/skills/save-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill-saved hook folder and its outcomes are files under GBRAIN_HOME)
+src/core/skills/save-hooks.ts	spawn_import	1	W7: process boundary moves to the local app (running the owner's skill-saved hooks is a local CLI action; no MCP or operation path reaches it)
+src/core/skills/tree-fingerprint.ts	fs_import	1	W7: filesystem boundary moves to the local app (a skill folder's content identity reads the folder)
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core
