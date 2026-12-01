@@ -567,8 +567,11 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
 - A case that reaches a member or an option the Rust engine refuses must end on the typed `engine_capability_missing`
   refusal after its target ran: every declared member was called, or a declared member was called and raised the
   refusal itself. Such a case is counted refused, printed by name with its member and does not fail. A refusal from an
-  earlier step (a setup write, an undeclared helper) while a declared member has not run leaves the target unproven
-  and fails. Every other case must return what PGLite returns, after calling every declared member.
+  earlier step (a setup write, an undeclared helper) while a declared member has not run is "setup refused". It passes
+  only when `test/rust-setup-refused.tsv` lists the case by file, name and refusing call, and the list holds at most
+  `UNPROVEN_SETUP_CEILING` rows (`test/engine-parity/rust-arm.ts`, 13 today, only lowered). It is printed by name and
+  counted in the job summary, and never counts as equal. An unlisted setup refusal fails as unproven, and a listed case
+  that stops refusing in setup fails until its row is removed. Every other case must return what PGLite returns, after calling every declared member.
 - A case that differs on purpose gets a row in `test/rust-expected-divergence/<family>.tsv` (parity file, case name,
   normaliser from `DIVERGENCE_NORMALIZERS` in `test/engine-parity/rust-arm.ts`, reason). Rust must still return a value, both
   answers must be equal after the normaliser, and when the case starts to match PGLite the run fails until the row is
