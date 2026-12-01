@@ -1,9 +1,8 @@
 # Connect GBrain to Claude Desktop
 
-This page covers connecting Claude Desktop to a **remote** brain. For a brain
-on the same machine as Claude Desktop, a local stdio entry in
-`claude_desktop_config.json` with `"command": "gbrain", "args": ["serve"]`
-works too — but only against a full local install, never a thin-client one.
+This page covers connecting Claude Desktop to both a **same-machine local**
+brain (direct stdio or bridged to a shared local `gbrain serve --http` server
+on PGLite) and a **remote** brain over HTTPS.
 
 For remote setup, first select [native OAuth/PKCE or a private machine
 handoff](../guides/hosted-harness-access.md) according to the connection settings
@@ -11,9 +10,106 @@ available in your installed Claude product. To open the owner dashboard or
 manage its clients, use [MCP administration](ADMIN.md); the harness's OAuth
 scope does not grant that authority.
 
-**Important:** Claude Desktop does NOT connect to remote MCP servers via
-`claude_desktop_config.json`. That file only works for local stdio servers.
-Remote HTTP servers must be added through the GUI.
+**Important:** Claude Desktop does NOT connect directly to remote HTTP MCP
+servers via `claude_desktop_config.json`. That file only launches local stdio
+processes (either a direct local `gbrain serve` or a local thin-client stdio
+bridge relaying to `http://localhost:3131/mcp`). Remote HTTPS servers must be
+added through the GUI.
+
+## Same-machine local setup (macOS / PGLite)
+
+Claude Desktop's local config lives at:
+- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+
+> **macOS GUI `PATH` trap:** Claude Desktop does not inherit `~/.zprofile` or
+> `~/.zshrc`. Because a Bun-installed `gbrain` starts with `#!/usr/bin/env bun`,
+> a bare `"command": "gbrain"` fails with `env: bun: No such file or directory`.
+> Always pass the absolute binary path **and** an explicit `env.PATH` that
+> includes `~/.bun/bin`.
+
+### Option A: Direct local stdio (single client at a time)
+
+Use this when Claude Desktop is the only app opening your local PGLite brain:
+
+```json
+{
+  "mcpServers": {
+    "gbrain": {
+      "command": "/Users/<you>/.bun/bin/gbrain",
+      "args": ["serve", "--surface", "starter", "--advertise", "verbs"],
+      "env": {
+        "PATH": "/Users/<you>/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+      }
+    }
+  }
+}
+```
+
+Quit (`Cmd+Q`) and reopen Claude Desktop after editing the file.
+
+### Option B: Shared local HTTP server on PGLite (zero lock conflicts)
+
+PGLite allows only one writer at a time. If you keep `gbrain serve --http`
+running (for `/admin` or Claude Code) while Claude Desktop runs Option A,
+Claude Desktop fails with `pglite_busy` (`live_serve`).
+
+Run one `gbrain serve --http` server as the sole PGLite holder and let Claude
+Desktop connect through a local thin-client stdio bridge:
+
+1. **Before starting `gbrain serve --http`** (while PGLite is unlocked),
+   register an OAuth client:
+   ```bash
+   gbrain auth register-client claude-desktop --scopes "read write"
+   ```
+2. **Grant source and private-page access** if your pages live in a named
+   source (other than `default`) or use `visibility: private`. Newly registered
+   clients default to `default` and `private-pages: none`, which otherwise
+   returns zero results on named sources and private pages:
+   ```bash
+   gbrain auth rescope --client <client_id> \
+     --sources <your-source>,default \
+     --private-pages granted-sources \
+     --private-facts granted-sources \
+     --read-shared on
+   ```
+3. **Create a thin-client config (`0600`)** at
+   `~/.gbrain/thin-client/.gbrain/config.json`:
+   ```json
+   {
+     "remote_mcp": {
+       "issuer_url": "http://localhost:3131",
+       "mcp_url": "http://localhost:3131/mcp",
+       "oauth_client_id": "<client_id>",
+       "oauth_client_secret": "<client_secret>"
+     }
+   }
+   ```
+4. **Start the shared HTTP server** on localhost:
+   ```bash
+   gbrain serve --http --port 3131
+   ```
+5. **Point `claude_desktop_config.json` at the thin-client `GBRAIN_HOME`**,
+   then quit (`Cmd+Q`) and reopen Claude Desktop:
+   ```json
+   {
+     "mcpServers": {
+       "gbrain": {
+         "command": "/Users/<you>/.bun/bin/gbrain",
+         "args": ["serve", "--surface", "starter", "--advertise", "verbs"],
+         "env": {
+           "PATH": "/Users/<you>/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+           "GBRAIN_HOME": "/Users/<you>/.gbrain/thin-client"
+         }
+       }
+     }
+   }
+   ```
+
+Claude Desktop now relays every MCP call over HTTP to `http://localhost:3131/mcp`
+without touching the PGLite file lock, so `/admin`, Claude Desktop, and Claude
+Code work side by side.
+
+## Remote setup (Tailscale / HTTPS)
 
 **Say to your agent:** *"connect claude desktop to my brain"* — on the brain
 host, the `remote-mcp` skill publishes with `gbrain mcp expose` when needed,
@@ -98,9 +194,24 @@ not establish that this Claude Desktop session loaded or connected the server.
 
 ## Common Mistakes
 
-**Using claude_desktop_config.json for remote servers** — this silently fails
-with no error message. The JSON config only works for local stdio MCP servers.
-Remote HTTP servers must be added via Settings > Integrations in the GUI.
+**`env: bun: No such file or directory` on macOS** — Claude Desktop is a GUI
+app and does not load `~/.zprofile` or `~/.zshrc`. Use the absolute path to
+`gbrain` and include `~/.bun/bin` in `env.PATH` inside
+`claude_desktop_config.json` (see [Same-machine local setup](#same-machine-local-setup-macos--pglite)).
+
+**`pglite_busy` / `live_serve` lock conflict** — PGLite is single-writer. If
+`gbrain serve --http` or another local stdio agent holds `~/.gbrain/brain.pglite`,
+switch Claude Desktop to the local thin-client bridge (Option B above) instead
+of opening PGLite directly.
+
+**Connected, but `recall` / `search` returns 0 results** — a newly registered
+OAuth client defaults to source `default` and `private-pages: none`. Run
+`gbrain auth rescope --client <client_id> --sources <your-source>,default --private-pages granted-sources --private-facts granted-sources --read-shared on`
+while PGLite is unlocked, then restart `gbrain serve --http`.
+
+**Using claude_desktop_config.json for remote HTTPS servers** — Claude Desktop
+only launches local stdio commands from that file. Remote HTTPS servers must be
+added via Settings > Integrations in the GUI (or bridged locally as in Option B).
 
 **Using the wrong URL** — make sure the URL ends with `/mcp` (not `/health`
 or just the base domain).
