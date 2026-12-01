@@ -14,7 +14,7 @@
  *   40-turn gbrain-agent add-on cells (blocks BN10-agent, BN10-agent-particle and BN10-agent-dry, in `addon_cells`,
  *     kept beside the frozen single-shot cells for historical comparability): in-process `GbrainAgentSystem` with
  *     `GBRAIN_F6=1` conversation fact extraction, `query` (default `token_budget: 5500` so `search.query_facts_block`
- *     activates), `search`, `get_page` and `recall` on gbrain `v0.60.791.0` (`13e70cb42366a43d1911a395679742c2de8dcbb7`),
+ *     activates), `search`, `get_page` and `recall` on gbrain `v0.60.793.0` (`e463caf114003cae24ad9570b7064a32a6934c31`),
  *     with frontier readers (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) in `s1.gbrain-defaults.bn10-agent`
  *     (zero `PARTICLE_API_KEY`), `particle-1` isolated in its own `s1.gbrain-defaults.bn10-agent-particle` cell
  *     (requiring a crew paid window), and paired frontier Stage-0 dry-run cells on `S2b-ingest` (`1m-16`).
@@ -147,7 +147,7 @@ const fileAgentDryCell = (): CellDefinition => {
 export const generateBN10Cells = (): CellDefinition[] => [cell('S1', 'BN10')];
 /** The single-shot dry run and per-arm pilot: the same cell on public BEAM-1M dev conversation 1m-16. */
 export const generateBN10DryRunCells = (): CellDefinition[] => [cell('S2b-ingest', 'BN10-dry')];
-/** The 40-turn gbrain-agent BEAM-10M cells on sealed S1 (v0.60.791.0, GBRAIN_F6=1: frontier cell + isolated particle-1 cell). */
+/** The 40-turn gbrain-agent BEAM-10M cells on sealed S1 (v0.60.793.0, GBRAIN_F6=1: frontier cell + isolated particle-1 cell). */
 export const generateBN10AgentCells = (): CellDefinition[] => [agentCell('S1', 'BN10-agent'), agentParticleCell('S1')];
 /** The 40-turn gbrain-agent + file-agent Stage-0 / dry-run cells on public BEAM-1M dev conversation 1m-16 (frontier only; zero Particle key). */
 export const generateBN10AgentDryRunCells = (): CellDefinition[] => [agentCell('S2b-ingest', 'BN10-agent-dry'), fileAgentDryCell()];

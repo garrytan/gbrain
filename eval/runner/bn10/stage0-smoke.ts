@@ -2,7 +2,7 @@
  * R139 Stage-0 mechanical smoke for the 40-turn BEAM-10M gbrain-agent cell (A1 / GST-4551).
  *
  * Runs `s2b-ingest.gbrain-defaults.bn10-agent` (in-process GbrainAgentSystem with GBRAIN_F6=1, query facts block,
- * search, get_page and recall on gbrain v0.60.791.0) beside `s2b-ingest.baseline-file-agent.baseline` on public
+ * search, get_page and recall on gbrain v0.60.793.0) beside `s2b-ingest.baseline-file-agent.baseline` on public
  * BEAM-1M dev conversation `1m-16` (`S2b-ingest`) behind a single authenticated MeteringProxy + window-bound
  * BudgetRun SQLite ledger capped strictly under $25, then checks R139's mechanical gates:
  *   1. Total metered spend from the SQLite ledger < $25 (R139 Stage-0 ceiling; fail-closed if ledger missing)

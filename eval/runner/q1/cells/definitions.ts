@@ -583,10 +583,10 @@ export const BN10_ASSUMPTIONS = {
  * cells stay unchanged, and from ASSUMPTIONS so q1-cells.json stays byte-identical.
  */
 export const BN10_AGENT_ASSUMPTIONS = {
-  gbrain_sha: '13e70cb42366a43d1911a395679742c2de8dcbb7',
-  gbrain_version: 'v0.60.791.0',
-  /** Deterministic content SHA-256 of the installed node_modules/gbrain v0.60.791.0 package tree (regressionPackageHash). */
-  gbrain_package_sha256: '78c3c783c6237ba767880b9172e8c2a35398e9f56bca8fc3ffb0e07232bcead0',
+  gbrain_sha: 'e463caf114003cae24ad9570b7064a32a6934c31',
+  gbrain_version: 'v0.60.793.0',
+  /** Deterministic content SHA-256 of the installed node_modules/gbrain v0.60.793.0 package tree (regressionPackageHash). */
+  gbrain_package_sha256: '221a4a41a3b76ecb0bf508a1702293331c3d4516a2f955c198b0c80883464ff9',
   bun_image: F6_ASSUMPTIONS.bun_image,
   ingest_usd_per_mtok: { 'gbrain-defaults:bn10-agent': 0.08, 'gbrain-defaults:bn10-agent-particle': 0.08 } as Record<string, number>,
   hours_per_mtok: { 'gbrain-defaults:bn10-agent': 1.92, 'gbrain-defaults:bn10-agent-particle': 1.92 } as Record<string, number>,
