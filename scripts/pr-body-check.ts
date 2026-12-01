@@ -60,7 +60,41 @@ function wordPattern(extra: string[]): RegExp {
   return new RegExp(`(?<![A-Za-z])(?:${terms.join('|')})(?![A-Za-z])`, 'gi');
 }
 
-const OWNER_AS_AUTHOR = /repository owner(?:['’]s account)?\s+(?:shows\s+)?as\s+(?:the\s+)?author/i;
+const OWNER_AS_AUTHOR = /repository owner(?:['’]s account)?\s+(?:shows\s+)?as\s+(?:the\s+)?(?:PR\s+)?author\b/i;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/** The line's text with HTML comments removed, and whether a comment is still open after it. */
+function stripComments(line: string, open: boolean): { text: string; open: boolean } {
+  let text = '';
+  let i = 0;
+  while (i < line.length) {
+    const next = line.indexOf(open ? '-->' : '<!--', i);
+    if (next < 0) {
+      if (!open) text += line.slice(i);
+      break;
+    }
+    if (!open) text += line.slice(i, next);
+    i = next + (open ? 3 : 4);
+    open = !open;
+  }
+  return { text, open };
+}
+
+/** Blanks each URL up to the first character that ends it in Markdown or HTML; balanced () and [] stay inside. */
+function maskUrls(line: string): string {
+  return line.replace(/https?:\/\/\S+/g, (u) => {
+    let end = 0;
+    for (let paren = 0, square = 0; end < u.length; end++) {
+      const c = u[end];
+      if ('<>"\'`'.includes(c)) break;
+      if (c === '(') paren++;
+      else if (c === '[') square++;
+      else if (c === ')' && paren-- === 0) break;
+      else if (c === ']' && square-- === 0) break;
+    }
+    return ' '.repeat(end) + u.slice(end);
+  });
+}
 
 export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
   const lines = body.split(/\r?\n/);
@@ -77,7 +111,8 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
   lines.forEach((raw, i) => {
     const n = i + 1;
     const t = raw.trim();
-    const fenceMark = inComment ? null : /^(`{3,}|~{3,})(.*)$/.exec(t);
+    const startsInComment = inComment;
+    const fenceMark = startsInComment ? null : FENCE.exec(raw);
     let fenceLine = false;
     if (fenceMark && !fence && !(fenceMark[1][0] === '`' && fenceMark[2].includes('`'))) {
       fence = { char: fenceMark[1][0], len: fenceMark[1].length };
@@ -87,32 +122,32 @@ export function checkPrBody(body: string, opts: CheckOptions = {}): Finding[] {
       fenceLine = true;
     }
     const code = fence !== null || fenceLine;
-    const commentOnly = !code && (inComment || t.startsWith('<!--'));
+    let text = t;
     if (!code) {
-      if (!inComment && t.startsWith('<!--') && !t.includes('-->')) inComment = true;
-      else if (inComment && t.includes('-->')) inComment = false;
+      const stripped = stripComments(raw, inComment);
+      text = stripped.text.trim();
+      inComment = stripped.open;
     }
-    if (!code && (t === AGENT_NOTES_MARKER || (!commentOnly && t.startsWith('<details')))) folded = true;
+    if (!code && ((!startsInComment && t === AGENT_NOTES_MARKER) || text.startsWith('<details'))) folded = true;
     const where: Where = code ? 'code' : folded ? 'folded' : 'visible';
 
-    const scan = raw.replace(/https?:\/\/[^\s<>()[\]"'`]+/g, (u) => ' '.repeat(u.length));
-    for (const m of scan.matchAll(words)) {
+    for (const m of maskUrls(raw).matchAll(words)) {
       findings.push({ rule: 'internal-word', line: n, word: m[0].toLowerCase(), where, message: `"${m[0].toLowerCase()}" (${where})` });
     }
 
-    if (!folded && t !== '' && !commentOnly && !fenceLine && ++visible === MAX_VISIBLE_LINES + 1) {
+    if (!folded && !fenceLine && text !== '' && ++visible === MAX_VISIBLE_LINES + 1) {
       findings.push({ rule: 'visible-lines', line: n, message: '' });
     }
 
-    if (!code) {
-      if (APPROVALS_HEADING.test(t)) inApprovals = true;
-      else if (SECTION_END.test(t)) inApprovals = false;
-      else if (t !== '' && !commentOnly && ((inApprovals && APPROVAL_WORD.test(t) && !RULED_NOTE.test(t)) || APPROVAL_LEAD.test(t)) && !DATED_GO_AHEAD.test(t)) {
-        const text = t.length > 120 ? `${t.slice(0, 117)}...` : t;
-        findings.push({ rule: 'approval-form', line: n, text, message: `approval line lacks the dated "YYYY-MM-DD owner go-ahead" form: ${text}` });
+    if (!code && text !== '') {
+      if (APPROVALS_HEADING.test(text)) inApprovals = true;
+      else if (SECTION_END.test(text)) inApprovals = false;
+      else if (((inApprovals && APPROVAL_WORD.test(text) && !RULED_NOTE.test(text)) || APPROVAL_LEAD.test(text)) && !DATED_GO_AHEAD.test(text)) {
+        const shown = text.length > 120 ? `${text.slice(0, 117)}...` : text;
+        findings.push({ rule: 'approval-form', line: n, text: shown, message: `approval line lacks the dated "YYYY-MM-DD owner go-ahead" form: ${shown}` });
       }
 
-      if (new RegExp(`\\b${escapeRe(opener)}\\b`).test(t) && /\bopened\b/i.test(t) && /sandbox['’]?s GitHub login/i.test(t) && OWNER_AS_AUTHOR.test(t)) authorSeen = true;
+      if (new RegExp(`\\b${escapeRe(opener)}\\b`).test(text) && /\bopened\b/i.test(text) && /sandbox['’]?s GitHub login/i.test(text) && OWNER_AS_AUTHOR.test(text)) authorSeen = true;
     }
   });
 

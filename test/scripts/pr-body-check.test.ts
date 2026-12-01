@@ -151,6 +151,38 @@ describe('pr-body-check', () => {
     expect(rules(html)).toEqual(['internal-word']);
   });
 
+  test('"author" must be a whole word, and "PR author" counts', () => {
+    const base = "Ember opened this PR through the sandbox's GitHub login; GitHub lists the repository owner as the ";
+    expect(rules(GOOD.replace(AUTHOR, `${base}authority for reviews.`))).toEqual(['author-line']);
+    expect(rules(GOOD.replace(AUTHOR, `${base}PR author.`))).toEqual([]);
+  });
+
+  test('an indented line of four or more spaces never opens a fence', () => {
+    const body = GOOD.replace('## Approvals', ['    ~~~~', '    ~~~', '## Approvals'].join('\n')).replace(
+      'Plan: approved (2026-11-29 owner go-ahead for the tie-break fix).',
+      'Plan: approved: yes',
+    );
+    expect(rules(body)).toEqual(['approval-form']);
+  });
+
+  test('text inside an HTML comment cannot supply the author line or end the Approvals section', () => {
+    const hidden = GOOD.replace(AUTHOR, ['<!--', '```', AUTHOR, '```', '-->'].join('\n'));
+    expect(rules(hidden)).toEqual(['author-line']);
+    const heading = GOOD.replace('Plan: approved (2026-11-29 owner go-ahead for the tie-break fix).', ['<!--', '## Example', '-->', 'The owner approved it.'].join('\n'));
+    expect(rules(heading)).toEqual(['approval-form']);
+  });
+
+  test('a comment that opens after text on a line hides the lines until it closes', () => {
+    const body = ['Summary <!-- old example', '```', 'One', 'Two', 'Three', '```', '<details>', '-->', 'Two', 'Three', '<details>', AUTHOR, '</details>'].join('\n');
+    expect(rules(body)).toEqual([]);
+  });
+
+  test('URLs with balanced parentheses or a bracketed IPv6 host stay masked', () => {
+    for (const link of ['[the report](https://example.com/wiki/Regression_(train))', '<https://[2001:db8::1]/crew>']) {
+      expect(rules(GOOD.replace('Nothing to do after upgrading.', `See ${link}.`))).toEqual([]);
+    }
+  });
+
   test('--opener changes the name the author line must carry', () => {
     const body = GOOD.replace(AUTHOR, AUTHOR.replace('Ember', 'Nova'));
     expect(rules(body)).toEqual(['author-line']);
