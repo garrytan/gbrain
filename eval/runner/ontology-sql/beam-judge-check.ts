@@ -3,10 +3,10 @@
  * "Judge check", and its dated entry for this stage): each of the lane's three judges against a blind model panel
  * under R138's family-weighted vote.
  *
- *   bun eval/runner/ontology-sql/beam-judge-check.ts items  --cells <BEAM cells dir> --out <dir>
+ *   bun eval/runner/ontology-sql/beam-judge-check.ts items  --cells <BEAM cells dir> --expect-cells <cell,...> --out <dir>
  *   bun eval/runner/ontology-sql/beam-judge-check.ts label  --out <dir> --budget-ledger <file> --budget-usd <n>
  *       (--paid-window <unit> --window-cap-usd <n> | --keyless-upstream <loopback url>)
- *   bun eval/runner/ontology-sql/beam-judge-check.ts import --out <dir> --file <replies.jsonl>
+ *   bun eval/runner/ontology-sql/beam-judge-check.ts import --out <dir> --file <replies.jsonl> [--keyless]
  *   bun eval/runner/ontology-sql/beam-judge-check.ts report --out <dir> [--keyless]
  *
  * Unit   one rubric item a judge scored: the question, the answer the judge read and the rubric criterion, taken
@@ -18,7 +18,8 @@
  * Panel  Neon, Carbon, Astra and Opus through the budget ledger, less the judge's own family (less only its model for
  *        the Gemini protocol judge, whose model is in none of them). Where that leaves two families, xai:grok-4.7 is
  *        seated as a fourth family: it labels the same blind prompts as Capy subagents from the chunk files `items`
- *        writes (blind/*.jsonl, one {id, prompt} per line), and its replies come back through `import`, held to the
+ *        writes (blind/chunk-NN.jsonl, one {id, prompt} per line, named so no file says which judge it checks; the
+ *        key is chunks.json beside blind/), and its replies come back through `import`, held to the
  *        same strict JSON contract as a ledger vote.
  * Vote   R138: each family carries 1.0, split evenly among its seated models (Neon and Carbon 0.5 each); an item's
  *        label is the one carrying more than half the seated weight, failed votes counted in the denominator,
@@ -93,18 +94,27 @@ function requestText(body: any): string | null {
 
 interface JudgeRecord { judge_model?: string; rubric?: Array<{ criterion: string; valid?: boolean; score?: number }>; requests?: Array<{ body?: unknown }> }
 
-/** Every rubric item each judge scored, across every cell under `cellsDir`. */
-export function census(cellsDir: string): Unit[] {
+/**
+ * Every rubric item each judge scored, across exactly the `expected` cells under `cellsDir`. It refuses a cells
+ * directory whose BEAM cells differ from `expected`, a cell whose judge receipts don't match its answers one for one,
+ * and a receipt without both its protocol judge and its co-judge, so a partial copy can't be drawn from.
+ */
+export function census(cellsDir: string, expected: readonly string[]): Unit[] {
   const units: Unit[] = [];
-  for (const cell of readdirSync(cellsDir).filter(d => d.startsWith('beam-')).sort()) {
-    const dir = join(cellsDir, cell, 'stages', 'judge');
-    if (!existsSync(dir)) continue;
-    for (const f of readdirSync(dir).filter(f => f.endsWith('.json')).sort()) {
+  const found = readdirSync(cellsDir).filter(d => d.startsWith('beam-')).sort();
+  if (!expected.length || found.join(',') !== [...expected].sort().join(',')) throw new Error(`cells under ${cellsDir} are [${found.join(', ')}]; expected exactly [${[...expected].sort().join(', ')}]`);
+  for (const cell of found) {
+    const dir = join(cellsDir, cell, 'stages', 'judge'), answers = join(cellsDir, cell, 'stages', 'answer');
+    const files = existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.json')).sort() : [];
+    const answered = existsSync(answers) ? readdirSync(answers).filter(f => f.endsWith('.json')).sort() : [];
+    if (!files.length || files.join(',') !== answered.join(',')) throw new Error(`${cell}: ${files.length} judge receipts for ${answered.length} answers; each answer needs its judge receipt`);
+    for (const f of files) {
       const rec = JSON.parse(readFileSync(join(dir, f), 'utf8')) as JudgeRecord & { co_judge?: JudgeRecord };
       const query = f.replace(/\.json$/, '');
+      if (!JUDGES.includes(rec.judge_model as Judge) || !JUDGES.includes(rec.co_judge?.judge_model as Judge)) throw new Error(`${cell}/${f}: receipt lacks a protocol judge and a co-judge from [${JUDGES.join(', ')}]`);
       for (const r of [rec, rec.co_judge]) {
         const judge = r?.judge_model as Judge;
-        if (!r || !JUDGES.includes(judge) || !r.rubric?.length) continue;
+        if (!r || !r.rubric?.length) continue;
         const text = (r.requests ?? []).map(q => requestText(q.body)).find((t): t is string => t !== null);
         const parts = text ? promptParts(text) : null;
         if (!parts) throw new Error(`${cell}/${f}: ${judge}'s request carries no QUESTION and LLM RESPONSE text`);
@@ -197,14 +207,14 @@ interface ItemsFile { seed: number; per_judge: number; census: Record<string, nu
 const loadItems = (out: string) => JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')) as ItemsFile;
 
 /** The fourth family's blind chunks: {id, prompt} lines in a seeded order, carrying no verdict, cell or model. */
-export function chunks(drawn: Record<Judge, Unit[]>, size = CHUNK): Array<{ name: string; lines: Array<{ id: string; prompt: string }> }> {
-  const out: Array<{ name: string; lines: Array<{ id: string; prompt: string }> }> = [];
+export function chunks(drawn: Record<Judge, Unit[]>, size = CHUNK): Array<{ name: string; judge: Judge; lines: Array<{ id: string; prompt: string }> }> {
+  const out: Array<{ name: string; judge: Judge; lines: Array<{ id: string; prompt: string }> }> = [];
   for (const judge of JUDGES) {
     if (!votersFor(judge).external.length) continue;
     const rand = seededRandom(SEED + 100 + JUDGES.indexOf(judge));
     const order = drawn[judge].map(u => ({ u, key: rand() })).sort((a, b) => a.key - b.key).map(x => x.u);
     for (let i = 0; i < order.length; i += size) {
-      out.push({ name: `${judge.split(':')[1]}-${String(i / size + 1).padStart(2, '0')}`, lines: order.slice(i, i + size).map(u => ({ id: u.id, prompt: panelPrompt(TASK, u.item) })) });
+      out.push({ name: `chunk-${String(out.length + 1).padStart(2, '0')}`, judge, lines: order.slice(i, i + size).map(u => ({ id: u.id, prompt: panelPrompt(TASK, u.item) })) });
     }
   }
   return out;
@@ -229,26 +239,27 @@ export async function main(argv: string[]) {
   mkdirSync(out, { recursive: true });
 
   if (cmd === 'items') {
-    const cells = flag(argv, '--cells');
-    if (!cells) throw new Error('items needs --cells <BEAM cells dir>');
+    const cells = flag(argv, '--cells'), expected = (flag(argv, '--expect-cells') ?? '').split(',').filter(Boolean);
+    if (!cells || !expected.length) throw new Error('items needs --cells <BEAM cells dir> and --expect-cells <cell,cell,...>');
     if (existsSync(join(out, 'items.json'))) throw new Error(`${out}/items.json exists: draw into a fresh --out`);
-    const all = census(cells);
+    const all = census(cells, expected);
     const drawn = Object.fromEntries(JUDGES.map(j => [j, draw(all, j)])) as Record<Judge, Unit[]>;
     const file: ItemsFile = { seed: SEED, per_judge: PER_JUDGE, census: Object.fromEntries(JUDGES.map(j => [j, all.filter(u => u.judge === j).length])), census_sha256: sha(JSON.stringify(all)), drawn };
     writeFileSync(join(out, 'items.json'), JSON.stringify(file, null, 1) + '\n');
     mkdirSync(join(out, 'blind'), { recursive: true });
-    const manifest = chunks(drawn).map(c => { const body = jsonl(c.lines); writeFileSync(join(out, 'blind', `${c.name}.jsonl`), body); return { file: `blind/${c.name}.jsonl`, items: c.lines.length, sha256: sha(body) }; });
-    writeFileSync(join(out, 'blind', 'manifest.json'), JSON.stringify({ voter: FOURTH.model, chunks: manifest }, null, 1) + '\n');
+    const manifest = chunks(drawn).map(c => { const body = jsonl(c.lines); writeFileSync(join(out, 'blind', `${c.name}.jsonl`), body); return { file: `blind/${c.name}.jsonl`, judge: c.judge, items: c.lines.length, sha256: sha(body) }; });
+    writeFileSync(join(out, 'chunks.json'), JSON.stringify({ voter: FOURTH.model, chunks: manifest }, null, 1) + '\n');
     console.log(JSON.stringify({ census: file.census, drawn: Object.fromEntries(JUDGES.map(j => [j, Object.fromEntries(TASK.labels.map(l => [l, drawn[j].filter(u => u.verdict === l).length]))])), chunks: manifest }));
     return;
   }
 
   const items = loadItems(out);
+  const suffix = argv.includes('--keyless') ? '.keyless' : '';
   if (cmd === 'import') {
     const file = flag(argv, '--file');
     if (!file) throw new Error('import needs --file <replies.jsonl>');
     const wanted = new Set(JUDGES.flatMap(j => (votersFor(j).external.length ? items.drawn[j].map(u => u.id) : [])));
-    const seen = new Set(readJsonl<{ id: string }>(join(out, 'external-votes.jsonl')).map(v => v.id));
+    const seen = new Set(readJsonl<{ id: string }>(join(out, `external-votes${suffix}.jsonl`)).map(v => v.id));
     const rows: Array<{ id: string } & Vote> = [], problems: string[] = [];
     for (const line of readFileSync(file, 'utf8').split('\n').filter(l => l.trim())) {
       const { id, vote } = externalVote(line);
@@ -257,7 +268,7 @@ export async function main(argv: string[]) {
       seen.add(id);
       rows.push({ id, ...vote });
     }
-    if (rows.length) appendFileSync(join(out, 'external-votes.jsonl'), jsonl(rows));
+    if (rows.length) appendFileSync(join(out, `external-votes${suffix}.jsonl`), jsonl(rows));
     console.log(JSON.stringify({ imported: rows.length, failed: rows.filter(r => r.label === null).length, problems }));
     if (problems.length) process.exitCode = 3;
     return;
@@ -287,10 +298,9 @@ export async function main(argv: string[]) {
     return;
   }
 
-  const suffix = argv.includes('--keyless') ? '.keyless' : '';
   const ledger = JSON.parse(readFileSync(join(out, `ledger-votes${suffix}.json`), 'utf8')) as { keyless: boolean; votes: Record<string, Vote[]> };
   const merged = new Map<string, Vote[]>(Object.entries(ledger.votes).map(([id, vs]) => [id, [...vs]]));
-  for (const v of readJsonl<{ id: string } & Vote>(join(out, 'external-votes.jsonl'))) (merged.get(v.id) ?? merged.set(v.id, []).get(v.id)!).push({ model: v.model, label: v.label, error: v.error });
+  for (const v of readJsonl<{ id: string } & Vote>(join(out, `external-votes${suffix}.jsonl`))) (merged.get(v.id) ?? merged.set(v.id, []).get(v.id)!).push({ model: v.model, label: v.label, error: v.error });
   const judges = JUDGES.map(judge => {
     const units = items.drawn[judge], seat = votersFor(judge);
     const vote = (id: string, model: string) => merged.get(id)?.find(v => v.model === model)?.label;
@@ -300,7 +310,7 @@ export async function main(argv: string[]) {
       astra_opus: both && { both_decided: both.length, agree: both.filter(([a, b]) => a === b).length, agreement: both.length ? both.filter(([a, b]) => a === b).length / both.length : null } };
   });
   const passes = !ledger.keyless && judges.every(j => j.r138.passes);
-  const manifest = join(out, 'blind', 'manifest.json');
+  const manifest = join(out, 'chunks.json');
   writeFileSync(join(out, `judge-check${suffix}.json`), JSON.stringify({ preregistration: PREREGISTRATION, seed: SEED, per_judge: PER_JUDGE, census: items.census, census_sha256: items.census_sha256, keyless: ledger.keyless,
     fourth_family: { model: FOURTH.model, route: 'blind Capy subagents labelling chunk files', chunks: existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')).chunks : [] },
     task: TASK, judges, passes, disclosure: PANEL_DISCLOSURE }, null, 1) + '\n');

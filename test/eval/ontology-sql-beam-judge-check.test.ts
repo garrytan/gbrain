@@ -4,7 +4,7 @@
  * and a whole items, label, import and report run against a loopback upstream that receives no key.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeLedgers } from '../../eval/runner/budget-ledger.ts';
@@ -21,11 +21,13 @@ const SCORES = [1, 1, 1, 0, 0.5, 1, 0, 1];
 /** Two cells: an Opus-read cell co-judged by Sol and a Sol-read cell co-judged by Opus, the Gemini judge on both. */
 function cells(root: string, queries = 90) {
   for (const [cell, co, reader] of [['beam-100k-a', 'openai:gpt-6.2-sol', 'opus'], ['beam-100k-b', 'anthropic:claude-opus-5-5', 'sol']] as const) {
-    const dir = join(root, cell, 'stages', 'judge');
+    const dir = join(root, cell, 'stages', 'judge'), answers = join(root, cell, 'stages', 'answer');
     mkdirSync(dir, { recursive: true });
+    mkdirSync(answers, { recursive: true });
     for (let q = 0; q < queries; q++) {
       const question = `question ${q}`, answer = `${reader} answer ${q}`, criteria = [`criterion ${q}a`, `criterion ${q}b`];
       const rubric = (s: number) => criteria.map((criterion, k) => ({ criterion, valid: true, score: SCORES[(q + k + s) % SCORES.length], reason: 'r' }));
+      writeFileSync(join(answers, `${q}_x_0.json`), '{}');
       writeFileSync(join(dir, `${q}_x_0.json`), JSON.stringify({
         judge_model: 'gemini:gemini-3.5-flash', rubric: rubric(0), requests: [{ body: { contents: [{ parts: [{ text: judgePrompt(question, answer, criteria[0]) }] }] } }],
         co_judge: { judge_model: co, rubric: rubric(0), requests: [{ body: { messages: [{ role: 'user', content: judgePrompt(question, answer, criteria[0]) }] } }] },
@@ -36,7 +38,8 @@ function cells(root: string, queries = 90) {
 }
 
 describe('items', () => {
-  const all = census(cells(join(tmp, 'cells')));
+  const CELLS = ['beam-100k-a', 'beam-100k-b'];
+  const all = census(cells(join(tmp, 'cells')), CELLS);
   test('the census reads every judge and keeps the answer blind to the judge, the cell and the reader', () => {
     expect(promptParts(judgePrompt('Q?', 'A.', 'C'))).toEqual({ question: 'Q?', response: 'A.' });
     expect(JUDGES.map(j => all.filter(u => u.judge === j).length)).toEqual([360, 180, 180]);
@@ -45,6 +48,18 @@ describe('items', () => {
       expect(u.item.question).toContain('Rubric criterion:\ncriterion');
       expect(`${u.item.id}${u.item.question}${u.item.answer}`).not.toMatch(/gemini|gpt|claude|beam-100k|complete|partial/);
     }
+  });
+
+  test('a partial copy of the cells is refused before any draw', () => {
+    const root = cells(join(tmp, 'partial'), 20);
+    expect(() => census(root, ['beam-100k-a'])).toThrow(/expected exactly/);
+    expect(() => census(root, [...CELLS, 'beam-100k-c'])).toThrow(/expected exactly/);
+    rmSync(join(root, 'beam-100k-b', 'stages', 'judge', '3_x_0.json'));
+    expect(() => census(root, CELLS)).toThrow(/19 judge receipts for 20 answers/);
+    const f = join(root, 'beam-100k-a', 'stages', 'judge', '4_x_0.json');
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), co_judge: undefined }));
+    rmSync(join(root, 'beam-100k-b'), { recursive: true });
+    expect(() => census(root, ['beam-100k-a'])).toThrow(/lacks a protocol judge and a co-judge/);
   });
 
   test('the draw is seeded, sized, and gives each class its floor', () => {
@@ -59,7 +74,8 @@ describe('items', () => {
   test('the fourth family gets blind chunks only for the judges whose panel spans two families', () => {
     const drawn = Object.fromEntries(JUDGES.map(j => [j, draw(all, j)])) as Record<string, Unit[]>;
     const cs = chunks(drawn as any);
-    expect(cs.map(c => c.name)).toEqual(['gpt-6.2-sol-01', 'gpt-6.2-sol-02', 'gpt-6.2-sol-03', 'gpt-6.2-sol-04', 'claude-opus-5-5-01', 'claude-opus-5-5-02', 'claude-opus-5-5-03', 'claude-opus-5-5-04']);
+    expect(cs.map(c => c.name)).toEqual(['chunk-01', 'chunk-02', 'chunk-03', 'chunk-04', 'chunk-05', 'chunk-06', 'chunk-07', 'chunk-08']);
+    expect(cs.map(c => c.judge)).toEqual([...Array(4).fill('openai:gpt-6.2-sol'), ...Array(4).fill('anthropic:claude-opus-5-5')]);
     expect(cs.reduce((n, c) => n + c.lines.length, 0)).toBe(2 * PER_JUDGE);
     for (const line of cs.flatMap(c => c.lines)) expect(Object.keys(line).sort()).toEqual(['id', 'prompt']);
   });
@@ -111,8 +127,8 @@ describe('a keyless run', () => {
 
   test('items, label, import and report: the gates pass, no key leaves, and a keyless report never passes', async () => {
     const out = join(tmp, 'run');
-    await main(['items', '--cells', join(tmp, 'cells'), '--out', out]);
-    await expect(main(['items', '--cells', join(tmp, 'cells'), '--out', out])).rejects.toThrow(/fresh --out/);
+    await main(['items', '--cells', join(tmp, 'cells'), '--expect-cells', 'beam-100k-a,beam-100k-b', '--out', out]);
+    await expect(main(['items', '--cells', join(tmp, 'cells'), '--expect-cells', 'beam-100k-a,beam-100k-b', '--out', out])).rejects.toThrow(/fresh --out/);
     const up = upstream(t => t);
     try {
       await main(['label', '--out', out, '--budget-ledger', join(tmp, 'run.db'), '--budget-usd', '5', '--keyless-upstream', up.url]);
@@ -121,15 +137,16 @@ describe('a keyless run', () => {
     expect(new Set(up.seen.map(s => s.model))).toEqual(new Set(['gemini-4-neon', 'gemini-4-carbon', 'gpt-6.2-astra', 'claude-opus-5-5']));
     const units = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).drawn as Record<string, Unit[]>;
     const verdict = new Map(Object.values(units).flat().map(u => [u.id, u.verdict]));
-    const replies = readFileSync(join(out, 'blind', 'gpt-6.2-sol-01.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l).id as string);
-    const rest = ['gpt-6.2-sol-02', 'gpt-6.2-sol-03', 'gpt-6.2-sol-04', 'claude-opus-5-5-01', 'claude-opus-5-5-02', 'claude-opus-5-5-03', 'claude-opus-5-5-04']
+    const replies = readFileSync(join(out, 'blind', 'chunk-01.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l).id as string);
+    const rest = ['chunk-02', 'chunk-03', 'chunk-04', 'chunk-05', 'chunk-06', 'chunk-07', 'chunk-08']
       .flatMap(n => readFileSync(join(out, 'blind', `${n}.jsonl`), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l).id as string));
     const file = join(tmp, 'grok.jsonl');
     writeFileSync(file, [...replies, ...rest].map(id => JSON.stringify({ id, label: verdict.get(id), reason: 'r' })).join('\n') + '\n');
-    await main(['import', '--out', out, '--file', file]);
+    await main(['import', '--out', out, '--file', file, '--keyless']);
     expect(process.exitCode).toBe(0);
-    await main(['import', '--out', out, '--file', file]);
+    await main(['import', '--out', out, '--file', file, '--keyless']);
     expect(process.exitCode).toBe(3);
+    expect(existsSync(join(out, 'external-votes.jsonl'))).toBe(false);
     process.exitCode = 0;
     await main(['report', '--out', out, '--keyless']);
     const report = JSON.parse(readFileSync(join(out, 'judge-check.keyless.json'), 'utf8'));
@@ -141,7 +158,7 @@ describe('a keyless run', () => {
 
   test('a panel that disagrees fails, and a missing fourth-family vote counts against it', async () => {
     const out = join(tmp, 'disagree');
-    await main(['items', '--cells', join(tmp, 'cells'), '--out', out]);
+    await main(['items', '--cells', join(tmp, 'cells'), '--expect-cells', 'beam-100k-a,beam-100k-b', '--out', out]);
     const flip = (t: string) => (t === 'complete' ? 'none' : 'complete');
     const units = JSON.parse(readFileSync(join(out, 'items.json'), 'utf8')).drawn as Record<string, Unit[]>;
     const truth = new Map(Object.values(units).flat().map(u => [panelPrompt(TASK, u.item), u.verdict]));
