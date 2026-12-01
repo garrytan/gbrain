@@ -486,7 +486,7 @@ test/skillpack-scaffold.test.ts	runScaffold — IRON-RULE regressions (R1, R2)	3
 test/skillpack-scaffold.test.ts	runScaffold — happy path	3	readFileSync
 test/skillpack-scrub-legacy.test.ts	runScrubLegacy	8	readFileSync
 test/skillpack-writer-guard.test.ts	(file-level)	6	readFileSync
-test/skills-loop-observe.test.ts	skill-saved hooks	6	readFileSync
+test/skills-loop-observe.test.ts	skill-saved hooks	7	readFileSync
 test/skills-loop-retire.test.ts	retire	6	readFileSync
 test/skills-loop-retire.test.ts	review follow-ups	3	readFileSync
 test/skills-loop.test.ts	activate	22	readFileSync
