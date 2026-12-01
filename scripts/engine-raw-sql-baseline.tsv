@@ -120,7 +120,7 @@ src/commands/doctor/checks/persistence-compaction.ts	execute_raw	2
 src/commands/doctor/checks/persistence-requests.ts	execute_raw	7
 src/commands/doctor/checks/pglite-worker.ts	sql_template	1
 src/commands/doctor/checks/postgres-tls.ts	execute_raw	1
-src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	1
+src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	2	+1 GST-4709: scopeHasRepo checks sources + sync.repo_path in one SQL query without the 50-source listSources cap
 src/commands/doctor/checks/projection-readiness.ts	execute_raw	1
 src/commands/doctor/checks/provenance-stamp-drift.ts	execute_raw	1
 src/commands/doctor/checks/purge-mirror.ts	execute_raw	1

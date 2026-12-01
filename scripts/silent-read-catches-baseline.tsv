@@ -262,7 +262,6 @@ src/commands/doctor/checks/pglite-worker.ts#computePoolReapHealthCheck	catch_emp
 src/commands/doctor/checks/pglite-worker.ts#computeWorkerOomLoopCheck	catch_empty	3
 src/commands/doctor/checks/postgres-tls.ts#runPostgresTls	capability_refusal_swallowed	1
 src/commands/doctor/checks/postgres-tls.ts#runPostgresTls	catch_empty	1
-src/commands/doctor/checks/privacy-label-ignored.ts#privacyLabelIgnoredCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/projection-readiness.ts#checkProjectionReadiness	capability_refusal_swallowed	1
 src/commands/doctor/checks/projection-readiness.ts#checkProjectionReadiness	promise_catch_empty	2
 src/commands/doctor/checks/projection-readiness.ts#runProjectionResident	catch_empty	1

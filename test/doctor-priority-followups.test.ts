@@ -1,0 +1,541 @@
+/**
+ * GST-4709: regression tests for the 9 deferred follow-ups from #10810
+ * (doctor --priority and privacy_label_ignored audit), covering both
+ * repo-less and git-backed brains.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { GBrainConfig } from '../src/core/config.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { DOCTOR_CHECK_REGISTRY, runDoctorRegistry } from '../src/commands/doctor/registry.ts';
+import { checkPriority, priorityLine } from '../src/commands/doctor/priority.ts';
+import { computeDoctorReport, type Check } from '../src/commands/doctor.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import { rankIssues } from '../src/core/doctor-cause-rank.ts';
+import { runScopedRemoteDoctor } from '../src/core/doctor-remote-tier.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { CLASSIFY_ROWS, privacyLabelIgnoredCheck } from '../src/commands/doctor/checks/privacy-label-ignored.ts';
+import { derivedVisibilityCheck } from '../src/commands/doctor/checks/derived-visibility.ts';
+import {
+  ignoredPrivacyLabelRunNotice,
+  plainlyPrivate,
+  withIgnoredPrivacyLabelNotice,
+} from '../src/core/search/ignored-privacy-labels.ts';
+import {
+  __resetPrivateVisibilityCacheForTests,
+  HONOR_ALIASES_KEY,
+  readHonorAliases,
+  remotePrivacyRelaxed,
+} from '../src/core/search/private-visibility.ts';
+
+let engine: PGLiteEngine;
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({ database_url: '' });
+  await engine.initSchema();
+});
+
+afterAll(async () => {
+  await engine.disconnect();
+});
+
+beforeEach(async () => {
+  await resetPgliteState(engine);
+  __resetPrivateVisibilityCacheForTests();
+});
+
+const noProgress = new Proxy({}, { get: () => () => undefined }) as DoctorContext['progress'];
+
+async function seedPage(
+  slug: string,
+  frontmatter: Record<string, unknown>,
+  opts: { sourceId?: string; type?: string } = {},
+): Promise<void> {
+  const sourceId = opts.sourceId ?? 'default';
+  const type = opts.type ?? 'note';
+  await engine.executeRaw(
+    `INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
+     VALUES ($1, $2, $3, $1, '', $4::jsonb, $1, now(), now())`,
+    [slug, sourceId, type, JSON.stringify(frontmatter)],
+  );
+}
+
+async function addFolderRule(sourceId: string, prefix: string): Promise<void> {
+  await engine.executeRaw(
+    'INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING',
+    [sourceId],
+  );
+  await engine.executeRaw(
+    `INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision)
+     VALUES ($1, 'rule-a', $2, ARRAY['member:alice-example'], 1)`,
+    [sourceId, prefix],
+  );
+}
+
+describe('1. searchModeEntry separates p0 and hygiene checks', () => {
+  test('search_mode entry emits only hygiene checks, while wedged_queue and google_oauth sit in p0-only entries', () => {
+    const searchEntry = DOCTOR_CHECK_REGISTRY.find((e) => e.name === 'search_mode')!;
+    const wedgedEntry = DOCTOR_CHECK_REGISTRY.find((e) => e.emits.includes('wedged_queue'))!;
+    const googleEntry = DOCTOR_CHECK_REGISTRY.find((e) => e.emits.includes('google_oauth'))!;
+    expect(searchEntry.emits.every((n) => checkPriority(n) === 'hygiene')).toBe(true);
+    expect(wedgedEntry.emits.every((n) => checkPriority(n) === 'p0')).toBe(true);
+    expect(googleEntry.emits.every((n) => checkPriority(n) === 'p0')).toBe(true);
+    expect(wedgedEntry.name).not.toBe('search_mode');
+    expect(googleEntry.name).not.toBe('search_mode');
+  });
+
+  test('--priority p0 skips search_mode hygiene siblings; --priority hygiene skips wedged_queue and google_oauth', async () => {
+    const tailStart = DOCTOR_CHECK_REGISTRY.findIndex((e) => e.name === 'search_mode');
+    const tailEntries = DOCTOR_CHECK_REGISTRY.slice(tailStart);
+    const ran: string[] = [];
+    const stubbed = tailEntries.map((e) => ({
+      ...e,
+      run: async () => {
+        ran.push(e.name);
+        return e.emits.map((name): Check => ({ name, status: 'ok', message: 'ok' }));
+      },
+    }));
+    const ctxBase: DoctorContext = {
+      engine: null,
+      args: ['--json'],
+      jsonOutput: true,
+      fastMode: false,
+      doFix: false,
+      dryRun: false,
+      scope: 'brain',
+      orphanRatioSourceId: undefined,
+      progress: noProgress,
+      skillsDirResolution: { dir: null, source: 'none' },
+      skillsDir: null,
+      autoFixReport: null,
+      schemaVersion: 0,
+      connectionFailed: false,
+      only: null,
+      tier: 'standard',
+    };
+
+    const p0Checks = await runDoctorRegistry({ ...ctxBase, priority: 'p0' }, stubbed);
+    expect(ran).not.toContain('search_mode');
+    expect(p0Checks.map((c) => c.name).sort()).toEqual(['google_oauth', 'wedged_queue']);
+
+    ran.length = 0;
+    const hygieneChecks = await runDoctorRegistry({ ...ctxBase, priority: 'hygiene' }, stubbed);
+    expect(ran).toContain('search_mode');
+    expect(hygieneChecks.some((c) => c.name === 'wedged_queue' || c.name === 'google_oauth')).toBe(false);
+  });
+});
+
+describe('2. compound and joined private terms in plainlyPrivate and privacy_label_ignored', () => {
+  test('matches joined/compound private terms without regressing negation or substring anti-FP guards', () => {
+    const shouldMatch = [
+      'topsecret',
+      'TopSecret',
+      'psychotherapy notes',
+      'psychotherapy',
+      'teletherapy',
+      'chemotherapy',
+      'psychotherapist',
+      'supersecret',
+      'tradesecret',
+      'privatenotes',
+      'privatedata',
+      'privateonly',
+      'mentalhealth',
+      'healthrecord',
+      'medicalrecords',
+      'biomedical',
+      'strictlyconfidential',
+      'high confidentiality',
+      'ultrasensitive',
+      'owneronly',
+      'donotshare',
+      'eyesonly',
+    ];
+    for (const value of shouldMatch) {
+      expect([value, plainlyPrivate(value)]).toEqual([value, true]);
+    }
+
+    const shouldNotMatch = [
+      'unrestricted',
+      'non-confidential',
+      'nonconfidential',
+      'not private',
+      'Not Confidential',
+      'nonpersonal',
+      'impersonal',
+      'interpersonal',
+      'personality',
+      'secretary',
+      'secretary notes',
+      'secretariat',
+      'secretion',
+      'unclassified',
+      'declassified',
+      'de-classified',
+      'misclassified',
+      'insensitive',
+      'nonsensitive',
+      'casesensitive',
+      'unprivileged',
+      'underprivileged',
+      'nonmedical',
+      'non-medical',
+      'nontherapy',
+      'non-therapy',
+      'not topsecret',
+      'non-topsecret',
+      'not psychotherapy',
+      'not strictly confidential',
+      'unhealthy',
+      'healthy',
+      'team-only',
+      'public',
+    ];
+    for (const value of shouldNotMatch) {
+      expect([value, plainlyPrivate(value)]).toEqual([value, false]);
+    }
+  });
+
+  for (const mode of ['repo-less', 'git-backed'] as const) {
+    test(`privacy_label_ignored warns on topsecret and psychotherapy notes (${mode})`, async () => {
+      if (mode === 'git-backed') await engine.setConfig('sync.repo_path', '/tmp/brain-example');
+      await seedPage('notes/classified-one', { access: 'topsecret' });
+      await seedPage('notes/therapy-one', { confidentiality: 'psychotherapy notes' });
+      const check = await privacyLabelIgnoredCheck(engine);
+      expect(check.status).toBe('warn');
+      expect(check.message).toContain('access: "topsecret"');
+      expect(check.message).toContain('confidentiality: "psychotherapy notes"');
+    });
+  }
+});
+
+describe('3. readHonorAliases does not mask config read errors', () => {
+  const brokenConfigEngine = (): BrainEngine =>
+    new Proxy(engine, {
+      get(target, key) {
+        if (key === 'getConfig') {
+          return async (k: string) => {
+            if (k === HONOR_ALIASES_KEY) throw new Error('config table unreadable');
+            return target.getConfig(k);
+          };
+        }
+        const v = Reflect.get(target, key, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    }) as BrainEngine;
+
+  test('readHonorAliases rejects on config read failure while remotePrivacyRelaxed stays fail-closed', async () => {
+    const broken = brokenConfigEngine();
+    await expect(readHonorAliases(broken)).rejects.toThrow('config table unreadable');
+    expect(await remotePrivacyRelaxed(broken)).toBe(false);
+  });
+
+  test('privacyLabelIgnoredCheck and derivedVisibilityCheck report unknown instead of silently assuming honor_aliases=true', async () => {
+    await seedPage('notes/alias-only', { access: 'private' });
+    const broken = brokenConfigEngine();
+
+    const privacy = await privacyLabelIgnoredCheck(broken);
+    expect(privacy.status).toBe('warn');
+    expect(privacy.fix_unavailable_reason).toBe('check_errored');
+    expect(privacy.details?.health).toBe('unknown');
+    expect(privacy.details?.count).toBe('unknown');
+
+    const derived = await derivedVisibilityCheck(broken);
+    expect(derived.status).toBe('warn');
+    expect(derived.details?.health).toBe('unknown');
+  });
+});
+
+describe('4. thin-client handoff suggests the requested flag instead of --tier ops', () => {
+  let out = '';
+  const restore: Array<() => void> = [];
+  const config = (): GBrainConfig =>
+    ({
+      engine: 'postgres',
+      remote_mcp: {
+        issuer_url: 'http://127.0.0.1:1',
+        mcp_url: 'http://127.0.0.1:1/mcp',
+        oauth_client_id: 'client-example',
+        oauth_client_secret: 'secret-example',
+      },
+    }) as GBrainConfig;
+
+  beforeEach(() => {
+    out = '';
+    _resetCliExitVerdictForTests();
+    const so = process.stdout.write.bind(process.stdout);
+    const se = process.stderr.write.bind(process.stderr);
+    process.stdout.write = ((s: string) => { out += s; return true; }) as typeof process.stdout.write;
+    process.stderr.write = ((s: string) => { out += s; return true; }) as typeof process.stderr.write;
+    restore.push(() => {
+      process.stdout.write = so;
+      process.stderr.write = se;
+    });
+  });
+
+  afterEach(() => {
+    while (restore.length) restore.pop()!();
+    _resetCliExitVerdictForTests();
+  });
+
+  test('--priority p0 handoff suggests gbrain doctor --priority p0 --json (not --tier ops)', async () => {
+    await runScopedRemoteDoctor(config(), { priority: 'p0', only: null, json: true, label: '--priority p0' });
+    expect(currentExitCode()).not.toBe(0);
+    const parsed = JSON.parse(out);
+    expect(parsed.code).toBe('doctor_tier_unavailable');
+    expect(parsed.suggestion).toContain('gbrain doctor --priority p0 --json');
+    expect(parsed.suggestion).not.toContain('--tier ops');
+    expect(parsed.fix?.argv).toEqual(['gbrain', 'doctor', '--priority', 'p0', '--json']);
+  });
+
+  test('--tier quick --priority hygiene handoff carries both flags (not --tier ops)', async () => {
+    await runScopedRemoteDoctor(config(), {
+      priority: 'hygiene',
+      tier: 'quick',
+      only: null,
+      json: true,
+      label: '--tier quick --priority hygiene',
+    });
+    const parsed = JSON.parse(out);
+    expect(parsed.code).toBe('doctor_tier_unavailable');
+    expect(parsed.suggestion).toContain('--priority hygiene');
+    expect(parsed.suggestion).toContain('--tier quick');
+    expect(parsed.suggestion).not.toContain('--tier ops');
+    expect(parsed.fix?.argv).toEqual(['gbrain', 'doctor', '--priority', 'hygiene', '--tier', 'quick', '--json']);
+  });
+
+  test('--tier deep handoff suggests --tier deep (not --tier ops)', async () => {
+    await runScopedRemoteDoctor(config(), { tier: 'deep', only: null, json: true, label: '--tier deep' });
+    const parsed = JSON.parse(out);
+    expect(parsed.code).toBe('doctor_tier_unavailable');
+    expect(parsed.suggestion).toContain('gbrain doctor --tier deep --json');
+    expect(parsed.suggestion).not.toContain('--tier ops');
+    expect(parsed.fix?.argv).toEqual(['gbrain', 'doctor', '--tier', 'deep', '--json']);
+  });
+});
+
+describe('5. hygiene Priority line surfaces failed/unknown connection', () => {
+  test('surfaces P0 connection failure on --priority hygiene instead of hiding it', () => {
+    const line = priorityLine(
+      { p0_failures: 1, p0_warnings: 0, p0_unknown: 0, hygiene_failures: 0, hygiene_warnings: 0, hygiene_unknown: 0 },
+      'hygiene',
+    );
+    expect(line).toContain('P0 1 failed');
+    expect(line).toContain('connection');
+    expect(line).not.toContain('hygiene only: 0 failed, 0 warning(s)');
+  });
+
+  test('surfaces P0 connection unknown on --priority hygiene while keeping clean hygiene-only line when P0 is 0', () => {
+    const unknownConn = priorityLine(
+      { p0_failures: 0, p0_warnings: 0, p0_unknown: 1, hygiene_failures: 0, hygiene_warnings: 2, hygiene_unknown: 0 },
+      'hygiene',
+    );
+    expect(unknownConn).toContain('1 unknown');
+    expect(unknownConn).toContain('connection');
+
+    const cleanConn = priorityLine(
+      { p0_failures: 0, p0_warnings: 0, p0_unknown: 0, hygiene_failures: 0, hygiene_warnings: 2, hygiene_unknown: 0 },
+      'hygiene',
+    );
+    expect(cleanConn).toBe('Priority:      hygiene only: 0 failed, 2 warning(s) (--priority hygiene; the other checks did not run)');
+  });
+});
+
+describe('6 & 8. doctor + put_page + sync/import alignment on readable_by, folder rules, honor_aliases off, and git sentence', () => {
+  for (const mode of ['repo-less', 'git-backed'] as const) {
+    test(`readable_by and folder rules are skipped consistently across doctor, put_page notice, and sync/import notice (${mode})`, async () => {
+      if (mode === 'git-backed') await engine.setConfig('sync.repo_path', '/tmp/brain-example');
+      await addFolderRule('default', 'secret/');
+      await seedPage('notes/with-readers', { access: 'personal', readable_by: ['member:alice-example'] });
+      await seedPage('secret/under-rule', { access: 'personal' });
+
+      const doctor = await privacyLabelIgnoredCheck(engine);
+      expect(doctor.status).toBe('ok');
+      expect(doctor.details?.pages).toBe(0);
+
+      const syncNotice = await ignoredPrivacyLabelRunNotice(
+        engine,
+        'default',
+        { slugs: ['notes/with-readers', 'secret/under-rule'] },
+        'sync',
+      );
+      expect(syncNotice).toBeNull();
+
+      const putNotices: unknown[] = [];
+      const ctx = { engine, emitNotice: (n: unknown) => { putNotices.push(n); } };
+      await withIgnoredPrivacyLabelNotice(
+        ctx,
+        'default',
+        { slug: 'notes/with-readers', content: '---\naccess: personal\nreadable_by: [member:alice-example]\n---\nhi' },
+        { slug: 'notes/with-readers', status: 'created_or_updated' },
+      );
+      await withIgnoredPrivacyLabelNotice(
+        ctx,
+        'default',
+        { slug: 'secret/under-rule', content: '---\naccess: personal\n---\nhi' },
+        { slug: 'secret/under-rule', status: 'created_or_updated' },
+      );
+      expect(putNotices).toEqual([]);
+    });
+
+    test(`visibility.honor_aliases off aligns doctor, put_page, sync/import notices and git sentence (${mode})`, async () => {
+      if (mode === 'git-backed') await engine.setConfig('sync.repo_path', '/tmp/brain-example');
+      await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+      await seedPage('notes/alias-only', { access: 'private' });
+
+      const doctor = await privacyLabelIgnoredCheck(engine);
+      expect(doctor.status).toBe('warn');
+      expect(doctor.message).toContain('access: "private"');
+      expect(doctor.message).toContain('visibility.honor_aliases is off');
+
+      const syncNotice = await ignoredPrivacyLabelRunNotice(engine, 'default', { slugs: ['notes/alias-only'] }, 'sync');
+      expect(syncNotice).not.toBeNull();
+      expect(syncNotice!.why).toContain('access: "private"');
+      expect(syncNotice!.why).toContain('visibility.honor_aliases is off');
+
+      const putNotices: Array<{ why: string; user_message?: string; fix?: { why?: string } }> = [];
+      await withIgnoredPrivacyLabelNotice(
+        { engine, emitNotice: (n) => { putNotices.push(n as never); } },
+        'default',
+        { slug: 'notes/alias-only', content: '---\naccess: private\n---\nhi' },
+        { slug: 'notes/alias-only', status: 'created_or_updated' },
+      );
+      expect(putNotices).toHaveLength(1);
+      expect(putNotices[0]!.why).toContain('access: "private"');
+      expect(putNotices[0]!.why).toContain('visibility.honor_aliases is off');
+
+      if (mode === 'repo-less') {
+        expect(doctor.message).not.toContain('git');
+        expect(doctor.details?.git).toBe(false);
+        expect(syncNotice!.why).not.toContain('git');
+        expect(syncNotice!.user_message ?? '').not.toContain('git');
+        expect(putNotices[0]!.why).not.toContain('git');
+        expect(putNotices[0]!.user_message ?? '').not.toContain('git');
+        expect(putNotices[0]!.fix?.why ?? '').not.toContain('git');
+      } else {
+        // Recognized alias values still stay out of git even when honor_aliases is off.
+        expect(doctor.details?.git).toBe(true);
+        expect(doctor.message).not.toContain('does not keep them out of git');
+        expect(syncNotice!.why).not.toContain('does not keep them out of git');
+        expect(syncNotice!.user_message ?? '').not.toContain('pushed to git');
+        expect(putNotices[0]!.why).not.toContain('does not keep it out of git');
+        expect(putNotices[0]!.user_message ?? '').not.toContain('pushed to git');
+      }
+    });
+  }
+
+  test('git-backed with honor_aliases off and mixed alias + unrecognized labels distinguishes git placement accurately', async () => {
+    await engine.setConfig('sync.repo_path', '/tmp/brain-example');
+    await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+    await seedPage('notes/alias-only', { access: 'private' });
+    await seedPage('notes/unrec', { access: 'personal' });
+
+    const doctor = await privacyLabelIgnoredCheck(engine);
+    expect(doctor.status).toBe('warn');
+    expect(doctor.message).toContain('unrecognized values do not keep them out of git');
+    expect(doctor.message).toContain('recognized alias values still stay out of git');
+  });
+
+  test('repo-less brain with >50 DB-only sources still reports git=false and omits the git sentence', async () => {
+    for (let i = 0; i < 55; i++) {
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{}'::jsonb)`, [`src-repoless-${i}`]);
+    }
+    await seedPage('notes/personal-plan', { access: 'personal' });
+    const doctor = await privacyLabelIgnoredCheck(engine);
+    expect(doctor.status).toBe('warn');
+    expect(doctor.details?.git).toBe(false);
+    expect(doctor.message).not.toContain('git');
+  });
+});
+
+describe('7. large brains (>scanCap or >CLASSIFY_ROWS) resolve to real pass/warn instead of permanent p0_unknown', () => {
+  test('more than scanCap non-private labelled pages resolves to ok/info (not bounded unknown)', async () => {
+    for (let i = 0; i < 25; i++) {
+      await seedPage(`notes/team-${i}`, { access: 'team-only' });
+    }
+    const check = await privacyLabelIgnoredCheck(engine, undefined, { scanCap: 10 });
+    expect(check.status).toBe('ok');
+    expect(check.severity).toBe('info');
+    expect(check.details?.truncated).toBe(true);
+    expect(check.details?.scan_cap).toBe(10);
+    expect(check.details?.health).toBeUndefined();
+  });
+
+  test('a private-sounding page beyond scanCap is still found and warned with a list fix', async () => {
+    for (let i = 0; i < 25; i++) {
+      await seedPage(`notes/team-${i}`, { access: 'team-only' });
+    }
+    await seedPage('notes/buried-secret', { access: 'topsecret' });
+    const check = await privacyLabelIgnoredCheck(engine, undefined, { scanCap: 10 });
+    expect(check.status).toBe('warn');
+    expect(check.details?.truncated).toBe(true);
+    expect(check.details?.scan_cap).toBe(10);
+    expect(check.details?.health).toBeUndefined();
+    expect(check.message).toContain('access: "topsecret"');
+    expect((check.fix as { argv: string[] } | undefined)?.argv).toEqual(['gbrain', 'list', '--where', 'access=topsecret', '--json']);
+  });
+
+  test('past CLASSIFY_ROWS distinct non-private values with no private stems resolves to ok/info', async () => {
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
+       SELECT 'notes/t-' || g, 'default', 'note', 'notes/t-' || g, '', jsonb_build_object('access', 'team-' || g), 'h' || g, now(), now()
+       FROM generate_series(0, $1::int) AS g`,
+      [CLASSIFY_ROWS],
+    );
+    const check = await privacyLabelIgnoredCheck(engine);
+    expect(check.status).toBe('ok');
+    expect(check.severity).toBe('info');
+    expect(check.details?.health).toBeUndefined();
+  });
+
+  test('past CLASSIFY_ROWS distinct candidate values matching private stems (all negated) stays fail-safe bounded unknown', async () => {
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
+       SELECT 'notes/u-' || g, 'default', 'note', 'notes/u-' || g, '', jsonb_build_object('access', 'unrestricted-' || g), 'h' || g, now(), now()
+       FROM generate_series(0, $1::int) AS g`,
+      [CLASSIFY_ROWS],
+    );
+    const check = await privacyLabelIgnoredCheck(engine);
+    expect(check.status).toBe('warn');
+    expect([check.details?.health, check.details?.reason, check.details?.bound]).toEqual(['unknown', 'bound', 'classify_cap']);
+  });
+});
+
+describe('9. top_issues rows carry priority', () => {
+  test('rankIssues includes priority matching each check', () => {
+    const ranked = rankIssues([
+      { name: 'connection', status: 'fail', message: 'down' },
+      { name: 'privacy_label_ignored', status: 'warn', message: 'personal label' },
+      { name: 'orphan_ratio', status: 'warn', message: 'high orphan ratio' },
+    ]);
+    expect(ranked.find((i) => i.name === 'connection')?.priority).toBe('p0');
+    expect(ranked.find((i) => i.name === 'privacy_label_ignored')?.priority).toBe('p0');
+    expect(ranked.find((i) => i.name === 'orphan_ratio')?.priority).toBe('hygiene');
+  });
+
+  test('computeDoctorReport propagates reportedPriority (including doctor_last_known) onto top_issues[]', () => {
+    const p0Report = computeDoctorReport([
+      {
+        name: 'doctor_last_known',
+        status: 'warn',
+        message: '2 check(s) not measured',
+        details: { health: 'unknown', unknown_checks: ['rls', 'orphan_ratio'] },
+      },
+      { name: 'orphan_ratio', status: 'warn', message: 'orphans' },
+    ]);
+    expect(p0Report.top_issues?.find((i) => i.name === 'doctor_last_known')?.priority).toBe('p0');
+    expect(p0Report.top_issues?.find((i) => i.name === 'orphan_ratio')?.priority).toBe('hygiene');
+
+    const hygieneReport = computeDoctorReport([
+      {
+        name: 'doctor_last_known',
+        status: 'warn',
+        message: '1 check(s) not measured',
+        details: { health: 'unknown', unknown_checks: ['orphan_ratio'] },
+      },
+    ]);
+    expect(hygieneReport.top_issues?.find((i) => i.name === 'doctor_last_known')?.priority).toBe('hygiene');
+  });
+});
