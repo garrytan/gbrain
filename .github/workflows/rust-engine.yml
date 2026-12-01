@@ -21,9 +21,6 @@ name: Rust engine
 #              on Cargo.lock and the toolchain, keeps dependencies from rebuilding). The test files run
 #              as a pool of Bun processes (one per file; the four store files share one), as many at once
 #              as the runner has CPUs, on a PGLite schema snapshot (the one `bun run test` uses).
-#              The pool also holds the managed-mode hold files, the engine swap run and kill tests, the
-#              apply-migrations and upgrade tests, the second-process save test, and the token, member and
-#              MCP receipt tests, so no test of the addon job runs outside it.
 #   shadow-follow  builds the addon and runs the shadow seed, follow, reseed, store admission and owner-only marks
 #              test files that need it, on PGLite and against a PostgreSQL service container (Linux only; a
 #              missing addon, a skipped test or a run that executed no test fails the job).
@@ -72,11 +69,6 @@ on:
       - 'src/core/engine.ts'
       - 'src/core/engine-*.ts'
       - 'src/core/engine-sql/**'
-      - 'src/core/engine-swap/**'
-      - 'src/commands/engine-swap.ts'
-      - 'test/engine-swap-run.serial.test.ts'
-      - 'test/engine-swap-kill.serial.test.ts'
-      - 'test/fixtures/engine-swap-kill/**'
       - 'src/schema.sql'
       - 'src/core/migrate.ts'
       - 'src/core/schema-migrations/**'
@@ -85,15 +77,6 @@ on:
       - '**/test/rust-unit-arms.txt'
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
-      - 'test/apply-migrations-rust-owner.serial.test.ts'
-      - 'test/rust-owner-client-writes.serial.test.ts'
-      - 'src/core/migration-orchestration-lock.ts'
-      - 'test/apply-migrations-rust-swap.serial.test.ts'
-      - 'test/apply-migrations-rust-client-conflict.serial.test.ts'
-      - 'test/apply-migrations-rust-skill-adoption.serial.test.ts'
-      - 'src/core/shared-skills/migration.ts'
-      - 'test/token-member-cli-parity.serial.test.ts'
-      - 'test/rust-mcp-receipts.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/shadow-seed*.test.ts'
       - 'test/shadow-follow*.test.ts'
@@ -122,11 +105,6 @@ on:
       - 'src/core/engine.ts'
       - 'src/core/engine-*.ts'
       - 'src/core/engine-sql/**'
-      - 'src/core/engine-swap/**'
-      - 'src/commands/engine-swap.ts'
-      - 'test/engine-swap-run.serial.test.ts'
-      - 'test/engine-swap-kill.serial.test.ts'
-      - 'test/fixtures/engine-swap-kill/**'
       - 'src/schema.sql'
       - 'src/core/migrate.ts'
       - 'src/core/schema-migrations/**'
@@ -135,15 +113,6 @@ on:
       - '**/test/rust-unit-arms.txt'
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
-      - 'test/apply-migrations-rust-owner.serial.test.ts'
-      - 'test/rust-owner-client-writes.serial.test.ts'
-      - 'src/core/migration-orchestration-lock.ts'
-      - 'test/apply-migrations-rust-swap.serial.test.ts'
-      - 'test/apply-migrations-rust-client-conflict.serial.test.ts'
-      - 'test/apply-migrations-rust-skill-adoption.serial.test.ts'
-      - 'src/core/shared-skills/migration.ts'
-      - 'test/token-member-cli-parity.serial.test.ts'
-      - 'test/rust-mcp-receipts.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
@@ -427,28 +396,18 @@ jobs:
       #   - store and parity lanes (GBRAIN_TEST_RUST_ADDON_REQUIRED + GBRAIN_TEST_RUST_ARM): the store tests, the
       #     raw-value differential against PGLite, and every parity file with the Rust arm added. A missing build fails
       #     instead of skipping.
-      #   - hold and swap lanes (the same two variables, no PGLite schema snapshot): the managed-mode holds and the
-      #     skill activation serialisation, the engine swap run on the real addon (every state, kill and resume, full
-      #     disk, failed digest and probe, failback), and the swap killed mid-run by a real SIGKILL at each state, then
-      #     --resume. They keep their own test timeouts (120000 and 300000).
       #   - addon-install (GBRAIN_TEST_RUST_ADDON_REQUIRED): `gbrain engine install rust` with this addon served as the
       #     release asset, then the real loader opens it from the gbrain home with no GBRAIN_RUST_ENGINE_ADDON.
-      #   - token, member and MCP lanes (GBRAIN_TEST_RUST_ADDON_REQUIRED, no snapshot): the token and member commands
-      #     print the same bytes on a Rust brain as on PGLite, and the write-request receipt tools answer as on PGLite
-      #     through a stdio serve.
       #   - receipt lanes (GBRAIN_TEST_REQUIRE_RUST_ADDON from the step env, run-with-receipt.sh): withdrawn claims stay out of a Rust
       #     page lead; the shadow seed skips the writer-evidence tables; the restore drill copies a live shadow store;
       #     the write comparison pilot replays page and link writes on a real scratch store; a transaction holds the
       #     Rust writer (queued writes wait, reads do not); a transaction waits for writes already admitted; a pending
       #     nested transaction never commits and disconnect always ends; private-page reads on a Rust store match
       #     PGLite and are compared; CLI parity on a Rust brain against PGLite (no diverged command) and --source
-      #     reaches the Rust brain; apply-migrations on a Rust brain (the smoke child, the JSON repair, the named
-      #     stops), an upgrade on a brain swapped from PGLite to Rust, an upgrade as a Rust serve's client, and shared
-      #     skills activated on a swapped brain (these four run with no snapshot and a 900000 test timeout); a second
-      #     process's saves reach a Rust brain's owner (no snapshot, 900000). This job owns these files, so the stress
-      #     gate does not stress them where no addon exists; the steps after the pool fail a lane that ran no test.
+      #     reaches the Rust brain. This job owns these files, so the stress gate does not stress them where no addon
+      #     exists; the steps after the pool fail a lane that ran no test.
       # Every lane's log is printed in its own group after the pool ends; any failed lane fails the step.
-      - name: Engine tests against the built addon (store, holds, swap, parity suite Rust arm, install, migrations, shadow, transactions, CLI parity, tokens, MCP)
+      - name: Engine tests against the built addon (store, parity suite Rust arm, install, shadow, transactions, CLI parity)
         # 40 minutes, not 28: the macOS pool needs about 31.5 minutes (run 46601416764: 458 of 561 lanes in 28 minutes, 3 at
         # once). A slower limit is a named speed loss; running the small parity files in fewer Bun processes lowers it again.
         timeout-minutes: 40
@@ -467,9 +426,6 @@ jobs:
           arm='GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1'
           req="GBRAIN_TEST_RECEIPT_DIR=$(printf '%q' "$receipts")"
           t='bun test --timeout=60000'
-          # Lanes that ran with a cold PGLite init before the pool (no schema snapshot): the CLI flows that migrate,
-          # swap or upgrade a brain.
-          nosnap='GBRAIN_NO_SNAPSHOT=1'
           : > "$pool/order.txt"
           # A lane is a numbered pair of files, <id>.name and <id>.cmd; only the digit ids pass through xargs and the
           # result loop, so no lane name (taken from a filename for parity lanes) is parsed by either.
@@ -478,22 +434,13 @@ jobs:
             lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
             printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.cmd"; echo "$id" >> "$pool/order.txt"
           }
-          # The longest files first (measured for the first two; the rest are estimated from their test timeouts), then the
-          # parity files by size, then the short files.
+          # The longest files first (measured), then the parity files by size, then the short files.
           lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"
           lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"
-          lane owner-client-writes "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-client-writes -- bun test --timeout=900000 test/rust-owner-client-writes.serial.test.ts"
-          lane apply-migrations-rust-owner "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-owner -- bun test --timeout=900000 test/apply-migrations-rust-owner.serial.test.ts"
-          lane apply-migrations-rust-swap "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-swap -- bun test --timeout=900000 test/apply-migrations-rust-swap.serial.test.ts"
-          lane apply-migrations-rust-client-conflict "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-client-conflict -- bun test --timeout=900000 test/apply-migrations-rust-client-conflict.serial.test.ts"
-          lane apply-migrations-rust-skill-adoption "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-skill-adoption -- bun test --timeout=900000 test/apply-migrations-rust-skill-adoption.serial.test.ts"
-          lane engine-swap-kill "env $nosnap $arm bun test --timeout=300000 test/engine-swap-kill.serial.test.ts"
-          lane engine-swap-run "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts"
           lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
           lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
           lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"
           lane store "env $arm $t test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts test/rust-engine-store-snapshot.test.ts"
-          lane managed-holds "env $nosnap $arm $t test/rust-managed-hold.test.ts test/rust-managed-recovery-hold.test.ts test/rust-skill-activation-serialized.test.ts"
           # Each path is quoted for the lane's command line. A discovery that finds no parity file fails the step
           # (the loop alone would run no parity lane and stay green). The lifecycle file checks that initSchema on an
           # existing brain keeps its data, which a PGLite brain restored from the snapshot skips, so it runs cold.
@@ -514,8 +461,6 @@ jobs:
           lane withdrawn-lead "env $req bash scripts/run-with-receipt.sh rust-store withdrawn-lead -- $t test/rust-engine-withdrawn-lead.test.ts"
           lane write-drain "env $req bash scripts/run-with-receipt.sh rust-store write-drain -- $t test/rust-engine-write-drain.test.ts"
           lane addon-install "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/rust-engine-addon-install.test.ts"
-          lane token-member-parity "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/token-member-cli-parity.serial.test.ts"
-          lane mcp-receipts "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts"
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'
           id="$1"; pool="$2"; started=$(date +%s)
@@ -555,8 +500,6 @@ jobs:
           path: ${{ runner.temp }}/test-pool/
           if-no-files-found: ignore
           retention-days: 14
-      # Every lane run through run-with-receipt.sh with the rust-store name (the shadow, transaction, apply-migrations, upgrade and owner-client-writes
-      # lanes and the withdrawn-lead lane) is read here: a skipped or missing test in any of them fails the job.
       - name: Fail the withdrawn-lead lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-store

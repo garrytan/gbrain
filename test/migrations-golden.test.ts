@@ -33,7 +33,9 @@ describe('migrations full-record golden', () => {
     expect(new Set(versions).size).toBe(versions.length);
     const sorted = [...versions].sort((a, b) => a - b);
     const golden = buildMigrationsGolden(MIGRATIONS);
-    expect(golden.gaps).toEqual([17, 18, 19, 100]);
+    // 348 and 349 are gaps: the Rust engine migrations start at 350, numbered above master's
+    // latest (347) with room left for open master work. They stay gaps until migrations fill them.
+    expect(golden.gaps).toEqual([17, 18, 19, 100, 348, 349]);
     expect(sorted[0]).toBe(2);
     expect(sorted[sorted.length - 1]).toBe(LATEST_VERSION);
   }, 60_000);

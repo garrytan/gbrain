@@ -1734,6 +1734,10 @@
                 "state": "valid"
               },
               {
+                "name": "persistence_requests_source_slug_c",
+                "state": "valid"
+              },
+              {
                 "name": "persistence_requests_created",
                 "state": "valid"
               },

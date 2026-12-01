@@ -33,6 +33,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/aliases.ts", "ee86c3b6edabb6813fc556d3a3ca76a14c6afff4cf10c73a6e41d6aae29ce2e4"],
 
+  ["store-members/catalog.ts", "5a8427f0367989111dc7dedddd347431e5ac43e2ad799911ebf6976bd863dacb"],
+
   ["store-members/chunk-queries.ts", "165ca8510ddf44bc9289349481c0232008a3293254062fe1d9bba2218e4fcc27"],
 
   ["store-members/chunks.ts", "6c3f11ae1dd080b04a2a7024f253df61217d59d73e857a956fd64826ab739f85"],

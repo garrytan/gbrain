@@ -2012,6 +2012,10 @@
                   "state": "valid"
                 },
                 {
+                  "name": "persistence_requests_source_slug_c",
+                  "state": "valid"
+                },
+                {
                   "name": "persistence_requests_created",
                   "state": "valid"
                 },
@@ -8099,6 +8103,10 @@
                 },
                 {
                   "name": "persistence_requests_slug_sequence",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_source_slug_c",
                   "state": "valid"
                 },
                 {
