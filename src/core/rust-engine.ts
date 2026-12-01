@@ -45,7 +45,7 @@ import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/o
 import { ownerMemberOnlyReads } from './rust-engine/owner-ipc/routes.ts';
 import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
 import type { OwnerEngineServer, OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
-import { OWNER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/whole-op.ts';
+import { ownerRunOperations } from './rust-engine/owner-ipc/forwarded-names.ts';
 import { withAccessStore } from './rust-engine/access-self-check.ts';
 import { provenUnderMultiuser } from './rust-engine/lock-skip-guarantees.ts';
 import { servedServerOptionsFor } from './rust-engine/served/serve-listen.ts';
@@ -469,7 +469,9 @@ export class RustEngine implements BrainEngine {
         get served() { return servedOpts; },
         wholeOperations: ownerWholeOperations({ config: (this._savedConfig ?? undefined) as GBrainConfig | undefined }),
         writerGate: { waitFor: (member) => this._writeWouldWait(member) },
-        forwardedOperations: [...OWNER_FORWARDED_OPERATIONS],
+        // Read after onLock, like `served`: an owner whose store is in multi-user mode also lists the multi-user writes its
+        // clients send whole (forwarded-names.ts), or a client refuses them (`owner_operations`) and sends nothing.
+        get forwardedOperations() { return ownerRunOperations(opened?.multiuser === true); },
         ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),
         ...(this._createStore ? {} : { createStore: false }),
         // Holding the owner lock: open the store before the socket serves, so no client call reaches this engine

@@ -42,7 +42,8 @@
  *   edit_page, append_page, remember, forget, extract_facts, the skill writes, add_timeline_entry and the takes
  *   writes) is not forwarded: it runs in process, where a client's transaction gives the base refusal
  *   (`engine_capability_missing`, reason `transactions`). It runs in the owner, or through a `gbrain serve`'s
- *   persistence socket.
+ *   persistence socket. In multi-user mode the writes of MULTIUSER_FORWARDED_OPERATIONS are sent whole too
+ *   (operation-load.ts `forwardedToOwner`); a multi-user owner's hello lists them (forwarded-names.ts ownerRunOperations).
  * - add_link and remove_link are refused at the client, named (`engine_capability_missing`, reason
  *   `owner_link_writes`), and nothing is sent: on a brain without managed persistence they keep no receipt, so a lost
  *   answer could not be read back or replayed. After the owner went away they are refused the same way unless this
