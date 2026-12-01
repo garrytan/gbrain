@@ -40,15 +40,19 @@ export async function runSessionCall<T extends ReadScopeOpts, R>(session: Princi
 /**
  * A request in a multi-user Rust session that names another identity (an actor, an audience, an on-behalf-of person, a
  * guest or a room): refused, because the store session does not model them yet and ignoring them could widen access.
- * `args` are the call's arguments as sent: an audience, a room or an actor named there (or a room in the request's `_meta`)
- * is refused the same way, since the session would answer the call unmarked with the member's own notes.
+ * `args` are the call's arguments as sent: an audience, a room or an actor named there, or an audience, a guest or a room
+ * in the request-level `_meta` (present at all, even malformed), is refused the same way, since the session would answer
+ * the call unmarked with the member's own notes.
  */
 export function sessionHeaderRefusal(opts: DispatchOpts, args?: Record<string, unknown>): OperationError | null {
-  const inArguments = !!args && (audienceInArguments(args) || Object.prototype.hasOwnProperty.call(args, ACTOR_ARGUMENT)
-    || readRoomDeclaration(opts.room, args).declaration !== null);
+  const meta = [opts.onBehalfOf, opts.guest, opts.room].map(c => (c as { requestMeta?: unknown } | undefined)?.requestMeta)
+    .find(m => m !== null && typeof m === 'object' && !Array.isArray(m)) as Record<string, unknown> | undefined;
+  const inArguments = (!!args && (audienceInArguments(args) || Object.prototype.hasOwnProperty.call(args, ACTOR_ARGUMENT)))
+    || readRoomDeclaration(opts.room, args).declaration !== null
+    || (!!meta && (Object.prototype.hasOwnProperty.call(meta, 'on_behalf_of') || Object.prototype.hasOwnProperty.call(meta, 'guest')));
   if (inArguments) {
     return opError('permission_denied', 'A multi-user session on this brain runs each call as its own key\'s member only, so a call that names another person, audience or room in its arguments is refused.',
-      'Send the call without on_behalf_of, acting_user or room, in its arguments or its request _meta.', { detail: 'reason=session_identity_argument' });
+      'Send the call without on_behalf_of, acting_user, guest or room, in its arguments or its request _meta.', { detail: 'reason=session_identity_argument' });
   }
   const named = [opts.actor?.header, opts.actor?.audience, (opts.onBehalfOf as { header?: unknown } | undefined)?.header,
     (opts.guest as { header?: unknown } | undefined)?.header, (opts.room as { header?: unknown } | undefined)?.header];

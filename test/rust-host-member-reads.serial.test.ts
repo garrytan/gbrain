@@ -227,8 +227,8 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     }
   }, 120_000);
 
-  // The session runs each call as its own key's member only. A shared-audience, room or actor declaration in the request would
-  // be ignored by the store session and answered unmarked with the member's own notes, so the call is refused before any read.
+  // The session runs each call as its own key's member only. A shared-audience, room, guest or actor declaration in the
+  // arguments or the request-level _meta would be ignored by the store session and answered unmarked with the member's own notes, so the call is refused before any read.
   test('alice-example\'s call that declares an audience, a room or an actor is refused, and nothing is read', async () => {
     const hostEngine = engine as unknown as { readPageSnapshot: (...a: unknown[]) => Promise<unknown> };
     const own = Object.prototype.hasOwnProperty.call(hostEngine, 'readPageSnapshot');
@@ -241,6 +241,9 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
         ['audience in argument _meta', { slug: 'notes/open', _meta: { on_behalf_of: 'bob-example' } }, undefined],
         ['room argument', { slug: 'notes/open', room: 'alice-example,bob-example' }, undefined],
         ['room in request _meta', { slug: 'notes/open' }, { room: 'alice-example,bob-example' }],
+        ['audience in request _meta', { slug: 'notes/open' }, { on_behalf_of: ['guest'] }],
+        ['malformed audience in request _meta', { slug: 'notes/open' }, { on_behalf_of: 'bob-example' }],
+        ['guest in request _meta', { slug: 'notes/open' }, { guest: { sender_label: 'a-sender', group: 'group-a' } }],
         ['actor argument', { slug: 'notes/open', acting_user: 'alice-example' }, undefined],
       ];
       const outcomes: Record<string, unknown> = {};
