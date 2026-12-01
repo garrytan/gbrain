@@ -1,6 +1,6 @@
 /**
- * Criterion 5's per-brain write bar (the maintainer's ruling of 2026-11-25 ~3:45 PM PST, Slack C0CJDTJG5PE thread
- * 1795647713.176099, message 1795649537.562269, ask D = D1): bar = min(1000, max(100, window_days x W)), where
+ * The swap write check's per-brain bar (the maintainer's ruling of 2026-11-25, owner go-ahead, ask D = D1):
+ * bar = min(1000, max(100, window_days x W)), where
  * window_days is the shadow minimum in force (5 while the opt-in override applies, until 2026-12-09 08:00 UTC, then 14)
  * and W is the brain's own qualifying writes per day, from its per-operation call counts with sampled-out calls included.
  *
