@@ -26,8 +26,6 @@
  *   remote read hides the field and sends hashes over the value without it (belief/history.ts);
  * - `foreign`: a key or hash that names another subject than the event's own (an input of a retier): a remote read hides the whole
  *   event when the field is present;
- * - `live`: a slug in the event's own source that must name a page that exists now and that the caller may read (the slugs of a
- *   rename): a slug no page holds, or one a page the caller may not read holds, hides the event.
  *
  * The rule of a remote read is that an event is returned only when it is a page or link event whose own recorded visibility is world,
  * whose pages are readable and granted now, and whose every slug (the event's own, and a label's) is the one its lifetime holds now: an
@@ -36,8 +34,8 @@
  * an event that names one is not read, so nothing of that subject's privacy has to be re-derived from the event.
  */
 
-export type FieldClass = 'own' | 'lifetime' | 'pair' | 'agg' | 'foreign' | 'live';
-const CLASSES: ReadonlySet<string> = new Set(['own', 'lifetime', 'pair', 'agg', 'foreign', 'live']);
+export type FieldClass = 'own' | 'lifetime' | 'pair' | 'agg' | 'foreign';
+const CLASSES: ReadonlySet<string> = new Set(['own', 'lifetime', 'pair', 'agg', 'foreign']);
 
 /** One field of a value or a cause: a leaf of a class, or an object (a list of objects when `list`) with fields of its own. */
 export interface FieldSpec { cls: FieldClass | null; list: boolean; fields: Map<string, FieldSpec> | null }
@@ -59,7 +57,6 @@ export const BELIEF_EVENT_TABLE = `
 # Page events: read when the page is readable and the event was recorded under the slug the page holds now.
 page page.published | revision_before:own revision_after:own snapshot:own counts:agg deleted:own | @BATCH @BACKFILL
 page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before:own revision_after:own hard:own materialized:own visible:own | @BATCH
-page page.renamed | old_slug:live new_slug:live absorbed_lifetime:lifetime | @BATCH
 page page.purged | - | @BATCH request_id:own cause:own outcome:own
 page baseline | revision_after:own snapshot:own counts:agg deleted:own | op:own run:own
 page reconcile | revision_after:own full_set:own counts:agg deleted:own absent:own | op:own drift:own prior_event:own uncertified_from:own absent:own
@@ -78,12 +75,13 @@ link reconcile | @LINK | op:own drift:own prior_event:own uncertified_from:own a
 link_transition reconcile | @TRANS | op:own drift:own prior_event:own uncertified_from:own absent:own label.from:pair label.to:pair
 page,link,link_transition derived.hidden | - | @BATCH row:own
 
-# Never read remotely (a fact, a take, an ontology or hold key, a claim, coverage, a summary over a whole stream, a release): the event
+# Never read remotely (a fact, a take, an ontology or hold key, a claim, coverage, a rename, a summary over a whole stream, a release): the event
 # of any of these kinds names a subject, a count or a hash a remote caller may not read, whatever its fields.
 fact fact.asserted,fact.revised,fact.adopted,fact.transferred,fact.retracted,fact.superseded,fact.withdrawn,fact.purged,baseline,reconcile,trust.retiered,trust.contested,trust.held,derived.hidden | ! | -
 take take.asserted,take.revised,take.resolved,take.unresolved,take.transferred,take.retracted,take.purged,baseline,reconcile,trust.retiered,trust.contested,trust.held,derived.hidden | ! | -
 coverage coverage.started,coverage.stopped,coverage.complete,coverage.restored | ! | -
 page backfill | ! | -
+page page.renamed | ! | -
 page trust.retiered#summary | ! | -
 page,fact,take,link,link_transition redaction.released | ! | -
 `;

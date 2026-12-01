@@ -641,7 +641,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     `readPageAliasRows` and `readTextMentionPages`: a row whose page the caller may not read is dropped. None has a
     limit, so a dropped row never displaces a readable one. `readPageAliasRows` and `readTextMentionPages` take a source list and a slug
     list and the store reads once for every (source, slug) pair, so the distinct sources of the grant times the distinct slugs
-    may not pass 16384: a longer pair list is refused (`probe_too_large`) before any read. The store also copies a slug for every
+    may not pass 16384: a longer pair list is refused (`probe_too_large`) before any read. The rows `readTextMentionPages` answers are bounded too (review pass 11): each row keeps only the frontmatter keys its callers read (`account` and `quarantine`), in both stores, and a read whose rows (slug, source id, title, type and projected frontmatter) pass 16 MiB in all answers no row and fails with `probe_too_large`; before, each row kept a page's whole frontmatter, so one in-bound call could hold gigabytes. The TypeScript store counts the text form of each value in SQL, so its count and the Rust store's differ by a few bytes. The store also copies a slug for every
     pair, so every client slug of these two reads, of `listLivePageTitles`, `listPageAliasNames` and `readEntityIdentityIdsForPages`
     (the identity read lists every source with every slug too, so it takes the same pair bound) is at most 4096 bytes
     (`slug_too_long`), and the number of sources the store reads times the bytes of the distinct slugs is at most 16 MiB
@@ -796,14 +796,17 @@ two texts equal). Each row lists, for one subject kind and one or more event typ
 the writers put there, and a class for it. A field with no class is refused when the table is read, and there is no default:
 plain content of the subject is written `own`. The classes are: plain content (`own`), a page lifetime (`lifetime`), a
 `[source, slug]` pair that must be the source and slug of the page its link key names at that place (`pair`), an aggregate (`agg`),
-`live`, and `foreign`. A `foreign` field names another subject (a key or a hash of a key): an event that carries one is never read by a
-remote caller. A `live` field is a slug that must name a page of the source that exists now and that the caller may read: a rename's
-`old_slug` and `new_slug`, so a rename whose old slug is vacant (the usual rename) is hidden, as is one that names a private page. An
-`absorbed_lifetime` is a lifetime, so a rename whose absorbed lifetime has ended is hidden. An aggregate field (a page event's
+and `foreign`. A `foreign` field names another subject (a key or a hash of a key): an event that carries one is never read by a
+remote caller. A rename is no longer read at all (review pass 11): its old slug is by definition not the slug its lifetime holds now,
+so a check that a slug names a live readable page cannot tell the page that was renamed from another page that took the slug later,
+and a rename recorded `world` after a private page moved to a public slug would tie the formerly private old slug to that other
+page. The `page page.renamed` row is `!`, and the class that judged a rename's slugs (`live`) is gone. The `lifetime` class stays for
+`link.transferred`'s `from_lifetime`, which must be open with a live page the caller may read.
+An aggregate field (a page event's
 totals) counts rows the caller may not read, so a remote read removes it and sends hashes over the value without it.
 
 A row marked `!` in its value cell is a kind that is never read remotely, and carries no field. The `!` rows are the whole of the
-fact, take and coverage kinds, the backfill summary of a page (`page backfill`, which counts every retained version, private
+fact, take and coverage kinds, the rename of a page (`page page.renamed`), the backfill summary of a page (`page backfill`, which counts every retained version, private
 snapshots included), a bulk retier summary (`page trust.retiered#summary`), and every `redaction.released` event.
 `test/belief-event-table-classes.test.ts` pins that every field has a class, that the fields that name another subject are `foreign`,
 and that exactly these kinds are marked `!`.
@@ -811,7 +814,7 @@ and that exactly these kinds are marked `!`.
 These are named losses (accepted, fail closed). A remote caller sees no fact, take, ontology, hold, claim or coverage history. The
 remote weekly diff and the `delta` operation with beliefs lose the fact and take entries they built from that history. A page's
 backfill summary, a bulk retier summary and a release are hidden. A page that was renamed shows none of its earlier events (they
-record the old slug) and a rename event is shown only when both of its slugs name a readable page now. A page event whose cause
+record the old slug) and no rename event is shown at all: a remote caller does not see renames. A page event whose cause
 carries inputs naming other subjects is hidden. `takesHolders` has no effect on history.
 
 - A kind the table does not list is hidden. A field the table does not list for its kind hides the event.

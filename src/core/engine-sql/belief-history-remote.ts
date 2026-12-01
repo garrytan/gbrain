@@ -9,9 +9,9 @@
  * event names are read from the event by the grammar of its writers (belief-history-refs.ts), never by scanning its text: each reference
  * is parsed to exactly one lifetime or one slug, an event that does not parse is hidden, and the lookups for a chunk are one statement for
  * each kind of page, over the distinct pages the chunk names. A lifetime must be open with a live page that passes the floor in a granted
- * source; a link's label names each page by the source and slug it holds now; the slugs of a rename must each name a page of the source
- * that exists now and passes the floor. An event is returned only when it names no subject other than its own: one whose cause names
- * another subject's key (an input of a retier, the key a move came from) or is a bulk summary, a release or a backfill summary is hidden by
+ * source; a link's label names each page by the source and slug it holds now. A rename is never returned: its old slug is not the slug its
+ * lifetime holds, and a page that took that slug later is another page. An event is returned only when it names no subject other than its own: one whose cause names
+ * another subject's key (an input of a retier, the key a move came from) or is a rename, a bulk summary, a release or a backfill summary is hidden by
  * the table (belief-event-table.ts).
  */
 import { remoteReadFloorSql } from '../search/private-visibility.ts';
@@ -48,19 +48,15 @@ class PageJudge {
   /** Whether the page of a label's `[source, slug]` exists and fails the floor. */
   private readonly slugs = new Map<string, boolean>();
   private incarnations: Set<string> | null = null;
-  /** The slugs of the source that name a page that exists now and that the caller may read. */
-  private readonly liveSlugs = new Map<string, boolean>();
 
-  constructor(private readonly tx: Raw, private readonly sourceId: string, private readonly granted: readonly string[] | null) {}
+  constructor(private readonly tx: Raw, private readonly granted: readonly string[] | null) {}
 
   /** The pages of one chunk, looked up with one statement for each kind. */
   async load(chunk: ReadonlyArray<{ row: Row; named: NamedPages }>): Promise<void> {
     const lifetimes = new Set<string>();
     const refs = new Map<string, [string, string]>();
     const own = new Map<string, [string, string]>();
-    const live = new Set<string>();
     for (const { named } of chunk) {
-      for (const slug of named.liveSlugs) if (!this.liveSlugs.has(slug)) live.add(slug);
       for (const ref of named.refs) {
         if ('lifetime' in ref) { if (!this.lifetimes.has(ref.lifetime)) lifetimes.add(ref.lifetime); continue; }
         const key = `${ref.incarnation}\u0000${ref.slug}`;
@@ -102,14 +98,6 @@ class PageJudge {
       const bad = new Set(hidden.map(r => `${r.source_id}\u0000${r.slug}`));
       for (const key of own.keys()) this.slugs.set(key, bad.has(key));
     }
-    if (live.size) {
-      const found = await rows<{ slug: string }>(this.tx, sqlFragment`SELECT DISTINCT r.slug
-        FROM unnest(${[...live]}::text[]) AS r(slug)
-        JOIN pages lp ON lp.source_id = ${this.sourceId} AND lp.slug = r.slug AND lp.deleted_at IS NULL
-        WHERE ${trustedSql(remoteReadFloorSql('lp'))}`);
-      const ok = new Set(found.map(r => r.slug));
-      for (const slug of live) this.liveSlugs.set(slug, ok.has(slug));
-    }
   }
 
   /** Whether a label's page is the one its key names there, as it is now: the source and slug the lifetime holds, or the slug of the reference. */
@@ -132,7 +120,7 @@ class PageJudge {
       if (this.incarnations !== null && !this.incarnations.has(ref.incarnation)) return false;
       if (this.slugRefs.get(`${ref.incarnation}\u0000${ref.slug}`) === true) return false;
     }
-    return named.liveSlugs.every(slug => this.liveSlugs.get(slug) === true);
+    return true;
   }
 }
 
@@ -145,7 +133,7 @@ export async function readRemoteBeliefRows(
 ): Promise<Row[]> {
   if (!(q.limit > 0)) return [];
   const order = trustedSql(q.descending ? 'DESC' : 'ASC');
-  const judge = new PageJudge(tx, q.sourceId, q.grantedSources ?? null);
+  const judge = new PageJudge(tx, q.grantedSources ?? null);
   const size = Math.min(CHUNK_MAX, Math.max(CHUNK_MIN, q.limit));
   const kept: Row[] = [];
   let after = q.afterId;

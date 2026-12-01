@@ -13,7 +13,7 @@
 //! - subject key (a JSON array, by its first element): a page key `["p", ref]`, a link key `["l", from, to, type, source|null, origin|null]`
 //!   and a transition key `["lt", <an "l" array>, kind, occurred, producer]`. The key of a fact, a take, an ontology row, a hold or
 //!   coverage (`f`, `t`, `o`, `h`, `coverage`) is no key a remote read parses: its event is hidden.
-//! - a value or cause field is read by its class in the table: a lifetime (a uuid), a slug that must name a live page, or a
+//! - a value or cause field is read by its class in the table: a lifetime (a uuid), or a
 //!   `[source id, slug]` pair, which is read at its place: a link's `label.from`, `label.to` and `label.origin` are the pages the key names
 //!   first, second and third, and each must be the source and slug that page holds now.
 
@@ -44,8 +44,6 @@ pub(super) struct Named {
     pub refs: Vec<PageRef>,
     /// The pages a link's label names (`from`, `to`, `origin`), each with the page its key names there.
     pub label_pages: Vec<LabelPage>,
-    /// The slugs its value names that must name a page that exists now and that the caller may read (the slugs of a rename).
-    pub live_slugs: Vec<String>,
 }
 
 /// Whether the text is a uuid: 8-4-4-4-12 hex digits.
@@ -165,7 +163,6 @@ fn read_field(
                 .refs
                 .push(PageRef::Lifetime(lifetime.to_ascii_lowercase()));
         }
-        Class::Live => named.live_slugs.push(v.as_str()?.to_owned()),
         Class::Pair => {
             // A pair is read only at the place of a link's label, where its key names the page: anywhere else it names no page that can
             // be checked.
@@ -484,27 +481,11 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_names_its_old_and_new_slug_and_the_absorbed_lifetime() {
+    fn a_rename_names_no_page_that_can_be_checked() {
         let key = page_key();
         let cause = json!({ "op": "sync" });
         let cheap = json!({ "old_slug": "notes/old", "new_slug": "notes/new" });
-        let named = named_pages("page", "page.renamed", &key, Some(&cheap), &cause).unwrap();
-        assert_eq!(named.live_slugs, vec!["notes/old", "notes/new"]);
-        assert!(named.label_pages.is_empty());
-        let absorbed =
-            json!({ "old_slug": "notes/old", "new_slug": "notes/new", "absorbed_lifetime": LT });
-        let named = named_pages("page", "page.renamed", &key, Some(&absorbed), &cause).unwrap();
-        assert_eq!(named.refs, vec![life(), life()]);
-        for bad in [
-            json!({ "old_slug": 5 }),
-            json!({ "absorbed_lifetime": "x" }),
-            json!({ "old_slug": "a", "extra": 1 }),
-        ] {
-            assert!(
-                named_pages("page", "page.renamed", &key, Some(&bad), &cause).is_none(),
-                "{bad}"
-            );
-        }
+        assert!(named_pages("page", "page.renamed", &key, Some(&cheap), &cause).is_none());
     }
 
     #[test]

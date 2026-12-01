@@ -10,6 +10,7 @@ use common::{TempDir, open};
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use serde_json::json;
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 struct Counting;
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -40,6 +41,9 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
+/// The counting allocator is process-wide, so the tests of this file run one at a time: another test's allocations are not this read's.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 const PAGES: usize = 100;
 const BODY: usize = 128 * 1024;
 /// What a read may add on top of what was live before it: a few pages' worth, not the 12 MB of bodies.
@@ -55,6 +59,7 @@ fn peak_added<T>(f: impl FnOnce() -> T) -> (T, usize) {
 
 #[test]
 fn a_text_mention_read_keeps_no_page_body() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new("text-mention-capacity");
     let store = open(&dir);
     let body = "x".repeat(BODY);
@@ -98,6 +103,7 @@ fn a_text_mention_read_keeps_no_page_body() {
 /// A read whose rows pass 16 MiB in all is refused with `probe_too_large` before it holds more than that, whatever the pages' bodies hold.
 #[test]
 fn a_text_mention_read_whose_rows_pass_sixteen_mebibytes_is_refused() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new("text-mention-total");
     let store = open(&dir);
     let title = "t".repeat(1024 * 1024);

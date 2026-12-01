@@ -11,14 +11,14 @@
  * the work for an event is linear in its size. Which fields an event may carry, and what each is, is the allowlist table in
  * belief-event-table.ts, by the event's subject kind and event type: an event of a kind the table does not list, one that carries a
  * field the table does not list for its kind, or one whose value or cause is not an object, names pages that cannot be checked:
- * `eventRefs` answers null, and the caller hides it; so does a kind the table marks `!` (every fact, take, coverage, summary and release
+ * `eventRefs` answers null, and the caller hides it; so does a kind the table marks `!` (every fact, take, coverage, rename, summary and release
  * event), and one that carries a field of class `foreign` (it names another subject). Free text is therefore never read for a page,
  * and never sent.
  *
  * - subject key (a JSON array, by its first element): a page key `["p", ref]`, a link key `["l", from, to, type, source|null, origin|null]`
  *   and a transition key `["lt", <an "l" array>, kind, occurred, producer]`. The key of a fact, a take, an ontology row, a hold or
  *   coverage (`f`, `t`, `o`, `h`, `coverage`) is no key a remote read parses: its event is hidden.
- * - a value or cause field is read by its class in the table: a lifetime (a uuid), a slug that must name a live page, or a
+ * - a value or cause field is read by its class in the table: a lifetime (a uuid), or a
  *   `[source id, slug]` pair, which is read at its place: a link's `label.from`, `label.to` and `label.origin` are the pages the key names
  *   first, second and third, and each must be the source and slug that page holds now.
  */
@@ -37,8 +37,6 @@ export interface NamedPages {
   refs: PageRef[];
   /** The pages a link's label names (`from`, `to`, `origin`), each with the page its key names there. */
   labelPages: LabelPage[];
-  /** The slugs its value names that must name a page that exists now and that the caller may read (the slugs of a rename). */
-  liveSlugs: string[];
 }
 
 const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -102,10 +100,6 @@ function readField(cls: FieldClass, v: unknown, named: NamedPages, path: string,
       if (!isText(v) || !UUID.test(v)) return false;
       named.refs.push({ lifetime: v.toLowerCase() });
       return true;
-    case 'live':
-      if (!isText(v)) return false;
-      named.liveSlugs.push(v);
-      return true;
     case 'pair': {
       // A pair is read only at the place of a link's label, where its key names the page: anywhere else it names no page that can be checked.
       const bound = keyRefs[LABEL_PLACE[path] ?? -1];
@@ -144,6 +138,6 @@ export function eventRefs(row: { subject_kind: unknown; subject_key: unknown; ev
   if (value === undefined || (value !== null && !isRecord(value)) || !isRecord(cause)) return null;
   const shape = beliefEventShape(row.subject_kind, row.event_type, value);
   if (shape === null || shape.hidden) return null;
-  const named: NamedPages = { refs: [...refs], labelPages: [], liveSlugs: [] };
+  const named: NamedPages = { refs: [...refs], labelPages: [] };
   return (value === null || readFields(value, shape.value, named, '', refs)) && readFields(cause, shape.cause, named, '', refs) ? named : null;
 }

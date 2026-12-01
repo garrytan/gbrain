@@ -5,7 +5,7 @@
 //! They read the keys of belief_events.rs and belief_lifetimes.rs. The history read walks the
 //! `0x00` keys of the source's current incarnation by id between the cursors, in batches, and
 //! stops at the limit. A remote read returns page and link events only: every fact, take, ontology, hold, claim and coverage event is
-//! hidden, whatever it carries, and so is every bulk summary and release. For the page and link events that remain, each row's
+//! hidden, whatever it carries, and so is every rename, bulk summary and release. For the page and link events that remain, each row's
 //! visibility fact comes from the indexes:
 //! - `stream_visible`: the open lifetime and its live page (same source and slug, the page id when the lifetime has one) under the
 //!   remote read floor ([`PrivacyPolicy`]), and the event recorded under the slug that page holds now (a page renamed since hides the
@@ -17,8 +17,7 @@
 //!   and slugs, are parsed, and each reference gives exactly one lifetime or one slug. A lifetime must be open with a live page that
 //!   passes the floor in a granted source; a slug ref must lie in the incarnation of a granted source and name no page of it that fails
 //!   the floor; a page that does not exist at a slug hides nothing. A link's label names `[source, slug]` pairs, each of which must be the
-//!   source and slug the page its key names there holds now, in a granted source, and pass the floor; the slugs of a rename must each
-//!   name a page that exists now and passes it. An event whose key, value or cause does not parse by the grammar is hidden. Free text
+//!   source and slug the page its key names there holds now, in a granted source, and pass the floor. An event whose key, value or cause does not parse by the grammar is hidden. Free text
 //!   (a claim, a note, a context) is never read for references.
 //! - the rule of the whole read: an event is returned only when it names no subject other than its own. The table (table.rs) hides an
 //!   event that carries a field naming another subject (a retier's inputs, the key a move came from), or that is of a kind it marks `!`.
@@ -198,8 +197,6 @@ struct RowFacts<'a> {
     /// The ids of every source by the lower-cased incarnation it holds, read once for the whole read, the first time a slug ref
     /// is judged: a new slug under a known incarnation then costs no pass over the source catalog.
     sources_by_incarnation: Option<HashMap<String, Vec<String>>>,
-    /// Whether a page of a source, named by slug, exists now and passes the floor, by `(source, slug)`.
-    live_slugs: HashMap<(String, String), bool>,
 }
 
 mod refs;
@@ -328,11 +325,6 @@ impl RowFacts<'_> {
                 return Ok(false);
             }
         }
-        for slug in &named.live_slugs {
-            if !self.slug_live(&e.source_id, slug)? {
-                return Ok(false);
-            }
-        }
         Ok(true)
     }
 
@@ -372,23 +364,6 @@ impl RowFacts<'_> {
         }
         self.slug_refs.insert(key, hidden);
         Ok(hidden)
-    }
-
-    /// Whether a page of the source exists at the slug now (not in the trash) and passes the floor: the slugs of a rename.
-    fn slug_live(&mut self, source: &str, slug: &str) -> Result<bool> {
-        let key = (source.to_owned(), slug.to_owned());
-        if let Some(seen) = self.live_slugs.get(&key) {
-            return Ok(*seen);
-        }
-        let live = match read_page(self.read, source, slug)? {
-            Some(page) => {
-                page.deleted_at_us.is_none()
-                    && !page_hidden_with(self.read, &page, self.floor, &self.owner_only)?
-            }
-            None => false,
-        };
-        self.live_slugs.insert(key, live);
-        Ok(live)
     }
 
     /// Whether a page of the source exists at the slug (live or in the trash) and fails the floor.
@@ -520,7 +495,6 @@ impl Store {
             slugs: HashMap::new(),
             slug_refs: HashMap::new(),
             sources_by_incarnation: None,
-            live_slugs: HashMap::new(),
         };
         // A remote read judges each event before the limit and the cursor count it, so a hidden event takes no
         // place in a page and a cursor is only ever the id of an event the caller may read.
@@ -964,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_a_summary_and_a_release_are_read_remotely_only_when_they_name_no_other_subject() {
+    fn a_rename_a_summary_and_a_release_are_never_read_remotely() {
         let store = store();
         let open = page(&store, "people/a", json!({}));
         page(&store, "people/b", json!({}));
@@ -984,7 +958,8 @@ mod tests {
                 json!({"op": "sync_rename"}),
             )
         };
-        // Id 1 reads: both slugs name a page the caller may read. A vacant old slug, a private page, a deleted page and a summary do not.
+        // No rename is read, whatever slugs it names: an old slug is not the slug its lifetime holds now, and a page that took it later is
+        // another page. A summary and a release are not read either; id 7, a publication of the same page, is.
         event(&store, "a1", rename("people/a", "people/b"));
         event(&store, "a2", rename("people/gone", "people/b"));
         event(&store, "a3", rename("people/p", "people/b"));
@@ -1007,14 +982,23 @@ mod tests {
                 json!({"op": "purge_release", "released_by": "o"}),
             ),
         );
+        event(
+            &store,
+            "a7",
+            page_event(
+                "page.published",
+                json!({"revision_before": 1, "revision_after": 2}),
+                json!({"op": "put_page"}),
+            ),
+        );
         let all = store
             .read_belief_history_rows(&query(json!({"remote": false})))
             .unwrap();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 7);
         let remote = store
             .read_belief_history_rows(&query(json!({"remote": true})))
             .unwrap();
-        assert_eq!(pick(&remote, "id"), [1].map(Value::from));
+        assert_eq!(pick(&remote, "id"), [7].map(Value::from));
     }
 
     #[test]

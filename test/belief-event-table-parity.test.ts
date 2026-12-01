@@ -33,10 +33,9 @@ describe('the belief event table is one text in both stores', () => {
   test('the table parses, and lists the kinds a remote read must hide or strip', () => {
     const table = parseBeliefEventTable(BELIEF_EVENT_TABLE);
     expect(table.size).toBeGreaterThan(40);
-    const page = table.get('page page.renamed');
-    expect(page).toBeDefined();
-    for (const field of ['old_slug', 'new_slug']) expect(page!.value.get(field)?.cls).toBe('live');
-    expect(page!.value.get('absorbed_lifetime')?.cls).toBe('lifetime');
+    const rename = table.get('page page.renamed');
+    expect(rename).toBeDefined();
+    expect(rename!.hidden).toBe(true);
     expect(table.has('page trust.retiered#summary')).toBe(true);
   });
 });

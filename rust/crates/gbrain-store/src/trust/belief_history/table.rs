@@ -23,7 +23,6 @@ pub(super) const TABLE: &str = r##"
 # Page events: read when the page is readable and the event was recorded under the slug the page holds now.
 page page.published | revision_before:own revision_after:own snapshot:own counts:agg deleted:own | @BATCH @BACKFILL
 page page.deleted,page.expired,page.restored,page.reverted,page.merged,page.view_changed,page.visibility_changed | revision_before:own revision_after:own hard:own materialized:own visible:own | @BATCH
-page page.renamed | old_slug:live new_slug:live absorbed_lifetime:lifetime | @BATCH
 page page.purged | - | @BATCH request_id:own cause:own outcome:own
 page baseline | revision_after:own snapshot:own counts:agg deleted:own | op:own run:own
 page reconcile | revision_after:own full_set:own counts:agg deleted:own absent:own | op:own drift:own prior_event:own uncertified_from:own absent:own
@@ -42,12 +41,13 @@ link reconcile | @LINK | op:own drift:own prior_event:own uncertified_from:own a
 link_transition reconcile | @TRANS | op:own drift:own prior_event:own uncertified_from:own absent:own label.from:pair label.to:pair
 page,link,link_transition derived.hidden | - | @BATCH row:own
 
-# Never read remotely (a fact, a take, an ontology or hold key, a claim, coverage, a summary over a whole stream, a release): the event
+# Never read remotely (a fact, a take, an ontology or hold key, a claim, coverage, a rename, a summary over a whole stream, a release): the event
 # of any of these kinds names a subject, a count or a hash a remote caller may not read, whatever its fields.
 fact fact.asserted,fact.revised,fact.adopted,fact.transferred,fact.retracted,fact.superseded,fact.withdrawn,fact.purged,baseline,reconcile,trust.retiered,trust.contested,trust.held,derived.hidden | ! | -
 take take.asserted,take.revised,take.resolved,take.unresolved,take.transferred,take.retracted,take.purged,baseline,reconcile,trust.retiered,trust.contested,trust.held,derived.hidden | ! | -
 coverage coverage.started,coverage.stopped,coverage.complete,coverage.restored | ! | -
 page backfill | ! | -
+page page.renamed | ! | -
 page trust.retiered#summary | ! | -
 page,fact,take,link,link_transition redaction.released | ! | -
 "##;
@@ -65,8 +65,6 @@ pub(super) enum Class {
     Agg,
     /// A key or hash that names another subject than the event's own: the event is not read by a remote caller when it is present.
     Foreign,
-    /// A slug in the event's own source that must name a page that exists now and that the caller may read.
-    Live,
 }
 
 impl Class {
@@ -77,7 +75,6 @@ impl Class {
             "pair" => Class::Pair,
             "agg" => Class::Agg,
             "foreign" => Class::Foreign,
-            "live" => Class::Live,
             _ => return None,
         })
     }
@@ -381,11 +378,12 @@ mod tests {
 
     #[test]
     fn a_remote_read_returns_page_and_link_events_only() {
-        // Every fact, take and coverage kind, the backfill summary, a bulk summary and every release is marked never read, with no field.
+        // Every fact, take and coverage kind, the backfill summary, a rename, a bulk summary and every release is marked never read, with no field.
         for (key, shape) in parse(TABLE) {
             let kind = key.split(' ').next().unwrap();
             let must_hide = matches!(kind, "fact" | "take" | "coverage")
                 || key == "page backfill"
+                || key == "page page.renamed"
                 || key == "page trust.retiered#summary"
                 || key.ends_with(" redaction.released");
             assert_eq!(shape.hidden, must_hide, "{key}");

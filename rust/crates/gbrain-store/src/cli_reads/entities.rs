@@ -1080,14 +1080,40 @@ impl Store {
         let source_ids: BTreeSet<&String> = source_ids.iter().collect();
         let slugs: BTreeSet<&String> = slugs.iter().collect();
         // Each page is projected the moment it is read and its body dropped with the record, so a read holds the rows asked for
-        // and never a page body (a page body may be hundreds of kilobytes, and the list may name thousands of pages).
-        let project = |p: PageRecord| TextMentionPageRow {
-            date: iso(p.effective_date_us.unwrap_or(p.updated_at_us)),
-            slug: p.slug,
-            source_id: p.source_id,
-            title: p.title,
-            page_type: p.page_type,
-            frontmatter: p.frontmatter,
+        // and never a page body (a page body may be hundreds of kilobytes, and the list may name thousands of pages). Only the
+        // frontmatter keys the callers read are kept (`TEXT_MENTION_FRONTMATTER_KEYS`), and the bytes the rows add up to are
+        // bounded: a read that passes `TEXT_MENTION_MAX_BYTES` returns nothing and refuses.
+        let mut bytes = 0usize;
+        let mut project = |p: PageRecord| -> Result<TextMentionPageRow> {
+            let mut frontmatter = Map::new();
+            for key in TEXT_MENTION_FRONTMATTER_KEYS {
+                if let Some(value) = p.frontmatter.get(*key) {
+                    frontmatter.insert((*key).to_owned(), value.clone());
+                }
+            }
+            let kept = serde_json::to_string(&frontmatter).map_or(0, |text| text.len());
+            bytes = bytes
+                .saturating_add(p.slug.len())
+                .saturating_add(p.source_id.len())
+                .saturating_add(p.title.len())
+                .saturating_add(p.page_type.len())
+                .saturating_add(kept);
+            if bytes > TEXT_MENTION_MAX_BYTES {
+                return Err(StoreError::new(
+                    crate::error::PROBE_TOO_LARGE,
+                    format!(
+                        "the pages the probe lists hold more than {TEXT_MENTION_MAX_BYTES} bytes of slugs, titles and frontmatter: list fewer pages"
+                    ),
+                ));
+            }
+            Ok(TextMentionPageRow {
+                date: iso(p.effective_date_us.unwrap_or(p.updated_at_us)),
+                slug: p.slug,
+                source_id: p.source_id,
+                title: p.title,
+                page_type: p.page_type,
+                frontmatter,
+            })
         };
         let wanted = |p: &PageRecord| {
             p.deleted_at_us.is_none()
@@ -1102,7 +1128,7 @@ impl Store {
                         crate::get_json::<PageRecord>(&*read, &crate::keys::page(source, slug))?
                         && wanted(&page)
                     {
-                        pages.push(project(page));
+                        pages.push(project(page)?);
                     }
                 }
             }
@@ -1116,7 +1142,10 @@ impl Store {
                     &mut |_, v| {
                         match serde_json::from_slice::<PageRecord>(v) {
                             // Only a live page of a listed slug is kept, and only its projection.
-                            Ok(page) if wanted(&page) => pages.push(project(page)),
+                            Ok(page) if wanted(&page) => match project(page) {
+                                Ok(row) => pages.push(row),
+                                Err(e) => failure = Some(e),
+                            },
                             Ok(_) => {}
                             Err(e) => failure = Some(StoreError::from(e)),
                         }
@@ -1131,6 +1160,14 @@ impl Store {
         Ok(pages)
     }
 }
+
+/// The frontmatter keys a text-mention caller reads: `account` (the loops) and `quarantine` (the entity text-mention verb). Every other
+/// key is dropped in the store, so a page's frontmatter never reaches the caller's memory.
+const TEXT_MENTION_FRONTMATTER_KEYS: &[&str] = &["account", "quarantine"];
+
+/// The most bytes (slugs, source ids, titles, types and projected frontmatter) the rows of one `readTextMentionPages` may add up to
+/// (the 16 MiB of `MAX_LISTED_SLUG_BYTES` in src/core/ops/remote-arg-scope.ts); a read that passes it refuses with `probe_too_large`.
+const TEXT_MENTION_MAX_BYTES: usize = 16 << 20;
 
 /// At most this many (source, slug) pairs are read by key lookup in `readTextMentionPages`; a longer list scans the listed sources.
 const TEXT_MENTION_LOOKUPS: usize = 4096;

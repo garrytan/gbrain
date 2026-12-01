@@ -91,6 +91,10 @@ pub const LEASE_LOST: &str = "lease_lost";
 /// its read before this error returned.
 pub const SNAPSHOT_CANCELLED: &str = "snapshot_cancelled";
 
+/// A read would return more than its fixed byte bound (`readTextMentionPages`: the projected rows pass 16 MiB). Nothing is
+/// returned; the caller lists fewer pages.
+pub const PROBE_TOO_LARGE: &str = "probe_too_large";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {
     pub code: &'static str,

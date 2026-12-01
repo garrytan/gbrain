@@ -3106,10 +3106,18 @@ const PINS: Pin[] = [
     texts: () => [privateOnlySlugsSql('AND p.source_id = $2', true)],
   },
   {
-    from: 'src/core/verbs/entity-text-mentions.ts:103 probe (the text-mention pages; at efeb078093)',
+    from: 'src/core/verbs/entity-text-mentions.ts:103 probe (the text-mention pages; at efeb078093; since review pass 11 the text is no longer the caller text: it projects the frontmatter to the keys the callers read and bounds the rows to 16 MiB)',
     case: { method: 'readTextMentionPages', variant: 'default', run: e => e.readTextMentionPages(['default'], ['notes/a']) },
-    texts: [`SELECT slug, source_id, title, type, frontmatter, COALESCE(effective_date, updated_at) AS date
-       FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])`],
+    texts: [`WITH kept AS (
+       SELECT slug, source_id, title, type, COALESCE(effective_date, updated_at) AS date,
+              (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(frontmatter) = 'object' THEN frontmatter ELSE '{}'::jsonb END) AS f WHERE f.key = ANY($3::text[])) AS frontmatter
+         FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])
+     ), total AS (
+       SELECT COALESCE(SUM(octet_length(slug) + octet_length(source_id) + COALESCE(octet_length(title), 0) + COALESCE(octet_length(type), 0)
+                           + octet_length(frontmatter::text)), 0)::bigint AS bytes FROM kept
+     )
+     SELECT total.bytes, kept.slug, kept.source_id, kept.title, kept.type, kept.frontmatter, kept.date
+       FROM total LEFT JOIN kept ON total.bytes <= $4::bigint`],
   },
   {
     from: 'src/core/search/evidence-delivery.ts:416 selectLongPages (the long-page size preflight with the timeline; at efeb078093)',

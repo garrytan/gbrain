@@ -1,16 +1,17 @@
 /**
- * BrainEngine parity: a remote read of the belief history keeps an event only when the allowlist table lists its kind and every field
- * it carries, and hides one whose renamed pages, absorbed lifetime or unlisted field the caller may not read (slice g3, review pass 7).
+ * BrainEngine parity: a remote read of the belief history never returns a rename, whatever slugs, absorbed lifetime or fields it carries,
+ * and still returns a publication of the same page (slice g3, review passes 7 and 11).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: on every arm a remote read hides a `page.renamed` event whose `old_slug` or `new_slug` names no page or a page the caller
- *    may not read, whose `absorbed_lifetime` has ended, that carries a field the table does not list, or whose kind the table does not
- *    list, and the bulk retier summary variant; it reads one whose two slugs name pages it may read. It hides each
- *    of them before the limit and the cursor. (The totals of a summary are removed above the engine: test/belief-history-remote-fields.test.ts.)
- *    Since pass 9 the read keeps a rename only when both of its slugs name a page the caller may read now (a vacant old slug is hidden), and
- *    never the bulk retier summary: an event is returned only when it names no subject other than its own.
+ *  - Contract: on every arm a remote read hides every `page.renamed` event: one whose `old_slug` or `new_slug` names no page or a page the
+ *    caller may not read, one whose `absorbed_lifetime` has ended or is hidden, one that carries a field the table does not list, one whose
+ *    kind the table does not list, and one whose two slugs name pages it may read; it hides the bulk retier summary too. It returns the
+ *    page's `page.published` event, and hides the others before the limit and the cursor. (The totals of a summary are removed above the
+ *    engine: test/belief-history-remote-fields.test.ts.) Pass 11 marked the kind `!`: an old slug is not the slug its lifetime holds now,
+ *    and a page that took the slug later is another page, so a rename is never judged by the live-slug checks it used to pass.
  *  - Regression: the first grammar read only a fact's `entity`, so a rename that named a private page on its old slug, or an ended
- *    absorbed lifetime, was read as plain content.
+ *    absorbed lifetime, was read as plain content; pass 10 read a rename whose two slugs were live, which tied a formerly private old slug
+ *    to the public page that took it.
  *  - Why existing coverage misses it: belief-history-remote-read.test.ts writes fact and link events; none has the rename payload.
  *  - Seam: none. Pages and events are written with typed members, in the shape the rename writers append (rename-collision.ts,
  *    renames.ts); the read is the engine's.
@@ -35,7 +36,7 @@ const rename = (inc: string, key: string, ord: number, value: Record<string, unk
   cause: JSON.stringify({ op: 'sync_rename' }), claim_fp: null, purged: false, redacted_fields: null, ...over,
 });
 
-parityTest('a remote belief history read hides a rename that names a private page or an ended lifetime, or carries a field the table lacks, before the limit and the cursor', {
+parityTest('a remote belief history read hides every rename, whatever it names or carries, and reads the publication of the page, before the limit and the cursor', {
   methods: ['putPage', 'mintBeliefLifetime', 'endBeliefLifetime', 'insertBeliefEvents', 'markBeliefCommits', 'readBeliefHistoryRows'],
   timeout: 240_000,
 }, async (engine: BrainEngine) => {
@@ -66,6 +67,7 @@ parityTest('a remote belief history read hides a rename that names a private pag
     rename(inc, 'ec09', 9, { old_slug: 'notes/rf-before', new_slug: 'notes/rf-open', absorbed_lifetime: LT.other }),
     rename(inc, 'ec0b', 11, { old_slug: 'notes/rf-before', new_slug: 'notes/rf-ended' }),
     summary(10),
+    rename(inc, 'ec0c', 12, { revision_before: 1, revision_after: 2 }, { event_type: 'page.published', cause: JSON.stringify({ op: 'put_page' }) }),
   ]);
   await engine.markBeliefCommits([PUB]);
 
@@ -76,11 +78,8 @@ parityTest('a remote belief history read hides a rename that names a private pag
     }));
   const all = await read({});
   const shape = (rows: typeof all) => rows.map(r => ({ type: r.type, value: typeof r.value === 'string' ? JSON.parse(r.value) : r.value }));
-  // The two renames whose slugs name readable pages; a vacant old slug and the bulk summary are hidden.
-  expect(shape(all)).toEqual([
-    { type: 'page.renamed', value: { old_slug: 'notes/rf-before', new_slug: 'notes/rf-open', absorbed_lifetime: LT.other } },
-    { type: 'page.renamed', value: { old_slug: 'notes/rf-before', new_slug: 'notes/rf-ended' } },
-  ]);
+  // No rename is read, not even one whose two slugs name pages the caller may read; the publication is.
+  expect(shape(all)).toEqual([{ type: 'page.published', value: { revision_before: 1, revision_after: 2 } }]);
   // One at a time, whatever hidden events lead; a cursor past the last readable event, and a limit that only hidden events could fill, read nothing.
   const walked: number[] = [];
   let cursor = 0;
@@ -94,6 +93,6 @@ parityTest('a remote belief history read hides a rename that names a private pag
   expect(await read({ afterId: cursor })).toEqual([]);
   // A caller that reads locally sees every event, the summary with its totals.
   const everything = (await engine.readBeliefHistoryRows({ ...base, remote: false } as never)).length;
-  expect(everything).toBeGreaterThanOrEqual(all.length + 9);
+  expect(everything).toBe(12);
   return { shape: shape(all), walked: walked.length, everything };
 });

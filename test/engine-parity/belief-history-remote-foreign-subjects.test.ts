@@ -1,6 +1,6 @@
 /**
  * BrainEngine parity: a remote read of the belief history returns an event only when it names no subject other than its own
- * (slice g3, review pass 8 follow-up).
+ * (slice g3, review pass 8 follow-up; pass 11 hid every rename).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite, Postgres, the Rust arms) a remote read hides, before the limit and the cursor,
@@ -10,10 +10,10 @@
  *      (3) an event whose cause names another fact by `replaces` (a fence that widened a private fact to world leaves such an event),
  *      (4) a `redaction.released` event, which carries the hash of released text with no claim fingerprint or entity label,
  *      (5) every `trust.retiered` bulk summary event,
- *      (6) a `page.renamed` event unless both of its slugs name a page the caller may read now (a vacant old slug is hidden),
+ *      (6) every `page.renamed` event, even one whose two slugs name pages the caller may read now,
  *      (7) a `trust.contested` event of a fact, which carries no label of the fact's independent entity.
- *    The same read answers a rename whose two slugs name readable pages and no fact event at all (a remote read returns page and link
- *    events only, so even a fact event about its own subject alone is hidden). Without `remote` every one of these events is answered.
+ *    The same read answers the page's own publication and no fact event at all (a remote read returns page and link events only, so even
+ *    a fact event about its own subject alone is hidden). Without `remote` every one of these events is answered.
  *  - Regression (kept from pass 8, still in force): pass 8 judged each named subject at its own visibility, one kind at a time; an ontology key, a released hash, a
  *    claim another source holds private, an independent entity page, a bulk summary and a vacant old slug each stayed outside it.
  *  - Why existing coverage misses it: belief-history-remote-named-subjects.test.ts names facts and takes of the event's own source
@@ -91,10 +91,13 @@ parityTest('a remote belief history read returns only events that name no subjec
     // Hidden: (5) a bulk summary on a readable page.
     event(inc, 7, { subject_kind: 'page', subject_key: JSON.stringify(['p', `L:${LT.open}`]), event_type: 'trust.retiered', claim_fp: null,
       value: JSON.stringify({ summary: true, subjects: 3, to: { unknown: 3 } }), cause: JSON.stringify({ op: 'trust_backfill', manifest: true }) }),
-    // Hidden: (6) a vacant old slug, and one a private page holds. Read: both slugs name readable pages.
+    // Hidden: (6) a vacant old slug, one a private page holds, and one whose both slugs name readable pages.
     rename(8, { old_slug: 'notes/fs-gone', new_slug: 'notes/fs-open' }),
     rename(9, { old_slug: 'notes/fs-private', new_slug: 'notes/fs-open' }),
     rename(12, { old_slug: 'notes/fs-old', new_slug: 'notes/fs-new' }),
+    // Read: the publication of the readable page.
+    event(inc, 13, { subject_kind: 'page', subject_key: JSON.stringify(['p', `L:${LT.open}`]), event_type: 'page.published', claim_fp: null,
+      value: JSON.stringify({ revision_before: 1, revision_after: 2 }) }),
     // Hidden: (7) a contested event of the independent fact.
     event(inc, 11, { subject_key: fk('ind-claim'), event_type: 'trust.contested', value: null, claim_fp: 'ind-claim', cause: JSON.stringify({ op: 'contest' }) }),
   ]);
@@ -114,8 +117,8 @@ parityTest('a remote belief history read returns only events that name no subjec
     return r.type === 'page.renamed' ? `${r.type} ${(v as { old_slug: string }).old_slug}` : `${r.type} ${r.key.includes('hide-') ? 'HIDDEN ' : ''}${r.key}`;
   };
   const remote = mine(await read());
-  expect(remote.map(label)).toEqual(['page.renamed notes/fs-old']);
-  expect(JSON.stringify(remote)).not.toMatch(/unsalted-value-hash|released-hash-1|cross-claim|dimension-name|ind-claim|fs-gone/);
+  expect(remote.map(label)).toEqual([`page.published ${JSON.stringify(['p', `L:${LT.open}`])}`]);
+  expect(JSON.stringify(remote)).not.toMatch(/unsalted-value-hash|released-hash-1|cross-claim|dimension-name|ind-claim|fs-gone|fs-old/);
   // One at a time, whatever hidden events lead; a cursor past the last readable event reads nothing.
   const walked: number[] = [];
   let cursor = 0;
@@ -133,6 +136,6 @@ parityTest('a remote belief history read returns only events that name no subjec
   // Without `remote` every event of the default source is answered.
   const local = await engine.readBeliefHistoryRows({ ...base, remote: false } as never);
   const mineLocal = local.filter(r => String(r.value_hash).startsWith('vh')).length;
-  expect(mineLocal).toBe(12);
+  expect(mineLocal).toBe(13);
   return { remote: remote.map(label), walked: walked.length, local: mineLocal };
 });

@@ -194,6 +194,7 @@ test/engine-parity/belief-history-remote-named-subjects.test.ts
 test/engine-parity/belief-history-remote-page-link-only.test.ts
 test/engine-parity/belief-history-remote-read.test.ts
 test/engine-parity/belief-history-remote-rename.test.ts
+test/engine-parity/belief-history-remote-reused-old-slug.test.ts
 test/engine-parity/belief-ledger.test.ts
 test/engine-parity/belief-purge-ledger.test.ts
 test/engine-parity/belief-purge-probes.test.ts
@@ -681,6 +682,7 @@ test/engine-parity/takes-prepare.test.ts
 test/engine-parity/takes-txn-rerun.test.ts
 test/engine-parity/takes.test.ts
 test/engine-parity/telemetry.test.ts
+test/engine-parity/text-mention-pages-bounded.test.ts
 test/engine-parity/think-gather-takes.test.ts
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts
 test/engine-parity/tie-purge-files-links-facts.test.ts

@@ -5,7 +5,8 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a remote read of the belief history hides a `page.renamed` event whose old slug names a page the caller may not read
  *    (a private page that took the slug later) and a fallback rename that absorbed another page's lifetime (the absorbed lifetime has
- *    ended), and, since pass 9, one whose old slug names no page. A bulk retier summary does not reach a remote caller: its `subjects` and
+ *    ended), and, since pass 9, one whose old slug names no page. Since pass 11 a remote read returns no rename at all (the old slug of a renamed page is not
+ *    the slug its lifetime holds now; belief-history-remote-reused-old-slug parity and belief-history-remote-rename-real.test.ts). A bulk retier summary does not reach a remote caller: its `subjects` and
  *    `to` totals count every subject of the stream, private ones too.
  *  - Regression: the first grammar read value references only from a fact's `entity`, so a rename named a private page by `old_slug`
  *    or `new_slug`, or an ended lifetime by `absorbed_lifetime`, and passed; the scrubber dropped only a page event's `counts`.
@@ -49,7 +50,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       rmSync(join(b.root, 'notes/old-example.md'), { force: true });
       await b.put('notes/old-example', beliefPage({ type: 'note', title: 'Taken', frontmatter: priv }));
       expect(renames(await local(b)).map(e => e.value!.old_slug).sort()).toEqual(['notes/free-example', 'notes/old-example']);
-      // A rename is read only when both slugs name a page the caller may read now; the file moved off its old slug, so none is.
+      // A remote read returns no rename (pass 11), whatever its slugs name now.
       expect(renames(await remote(b)).map(e => e.value!.old_slug)).toEqual([]);
     }, { databaseUrl: engineCase.databaseUrl }), 120_000);
 

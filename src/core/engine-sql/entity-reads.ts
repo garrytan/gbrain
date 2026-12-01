@@ -9,7 +9,7 @@ import { extractionLagStatement } from './pages.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
-import { quarantineFilterFragment } from '../quarantine.ts';
+import { QUARANTINE_KEY, quarantineFilterFragment } from '../quarantine.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { ignoredPrivacyLabelSql, NOTICE_READ_TIMEOUT_MS, privacyLabelKeySql, SCAN_CAP } from '../search/ignored-privacy-labels.ts';
@@ -608,15 +608,41 @@ export async function readPrefixAnchoredPages(exec: TimedRawRead, sourceId: stri
   return rows.map(r => ({ id: Number(r.id), slug: r.slug }));
 }
 
-/** One page a text-mention probe lists; `date` is `COALESCE(effective_date, updated_at)`. */
+/**
+ * One page a text-mention probe lists; `date` is `COALESCE(effective_date, updated_at)`. `frontmatter` holds only the keys the callers
+ * read (`account`, `quarantine`), and none of the rest of the page's frontmatter.
+ */
 export interface TextMentionPageRow { slug: string; source_id: string; title: string | null; type: string | null; frontmatter: Record<string, unknown> | null; date: Date | string | null }
 
-/** The live pages at `slugs` in `sourceIds`, in no set order (the entity card's text-mention probe; the caller keeps the keyword hits only). */
+/** The frontmatter keys a text-mention caller reads: `account` (the loops) and `quarantine` (the entity text-mention verb). */
+const TEXT_MENTION_FRONTMATTER_KEYS: readonly string[] = ['account', QUARANTINE_KEY];
+
+/** The most bytes the rows of one text-mention read may add up to (the 16 MiB of MAX_LISTED_SLUG_BYTES in served/remote-arg-scope.ts). */
+const TEXT_MENTION_MAX_BYTES = 16 << 20;
+
+/**
+ * The live pages at `slugs` in `sourceIds`, in no set order (the entity card's text-mention probe; the caller keeps the keyword hits only).
+ * Each row keeps the frontmatter keys the callers read and no other, and the rows are bounded: when their slugs, titles, types and
+ * projected frontmatter add up to more than TEXT_MENTION_MAX_BYTES the read answers no row and fails with `probe_too_large` (the Rust
+ * store's answer; the byte count is the text form of each value, so the two engines count within a few bytes of each other).
+ */
 export async function readTextMentionPages(exec: TimedRawRead, sourceIds: readonly string[], slugs: readonly string[]): Promise<TextMentionPageRow[]> {
-  return exec.executeRaw<TextMentionPageRow>(
-    `SELECT slug, source_id, title, type, frontmatter, COALESCE(effective_date, updated_at) AS date
-       FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])`,
-    [[...sourceIds], [...slugs]]);
+  const rows = await exec.executeRaw<TextMentionPageRow & { bytes: number | string }>(
+    `WITH kept AS (
+       SELECT slug, source_id, title, type, COALESCE(effective_date, updated_at) AS date,
+              (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(frontmatter) = 'object' THEN frontmatter ELSE '{}'::jsonb END) AS f WHERE f.key = ANY($3::text[])) AS frontmatter
+         FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])
+     ), total AS (
+       SELECT COALESCE(SUM(octet_length(slug) + octet_length(source_id) + COALESCE(octet_length(title), 0) + COALESCE(octet_length(type), 0)
+                           + octet_length(frontmatter::text)), 0)::bigint AS bytes FROM kept
+     )
+     SELECT total.bytes, kept.slug, kept.source_id, kept.title, kept.type, kept.frontmatter, kept.date
+       FROM total LEFT JOIN kept ON total.bytes <= $4::bigint`,
+    [[...sourceIds], [...slugs], [...TEXT_MENTION_FRONTMATTER_KEYS], TEXT_MENTION_MAX_BYTES]);
+  if (rows.length > 0 && Number(rows[0]!.bytes) > TEXT_MENTION_MAX_BYTES) {
+    throw Object.assign(new Error(`the pages the probe lists hold more than ${TEXT_MENTION_MAX_BYTES} bytes of slugs, titles and frontmatter: list fewer pages`), { code: 'probe_too_large' });
+  }
+  return rows.filter(r => r.slug !== null).map(({ bytes: _bytes, ...row }) => row);
 }
 
 /**
