@@ -156,8 +156,8 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
   test('the principal kinds are the two owner kinds and the gated probe kind, and no served module builds a remote floor or a store-built record', () => {
     if (!locked) return; // the lock holds while the pin file has rows or a hand read has no class
     // The two owner kinds plus the engine swap's probe token. The probe kind is not a retrieval caller: the session
-    // refuses every call but `readPersistenceBrainId`, and every transaction, before it runs, and that one call is no
-    // a1-arg-guards.tsv row. A new kind, or a probe gate that stops guarding calls or transactions, fails here.
+    // refuses every call but `readPersistenceBrainId`, and every transaction, before it runs, and that one call's
+    // a1-arg-guards.tsv row is the host-identity row (no page data). A new kind, or a probe gate that stops guarding calls or transactions, fails here.
     const auth = read('src/core/rust-engine/served/auth.ts');
     expect(auth).toContain("kind: 'local_owner' | 'owner_token' | 'probe_token';");
     expect(auth).toContain("export const PROBE_TOKEN_MEMBER = 'readPersistenceBrainId';");
@@ -166,7 +166,10 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     const session = read('src/core/rust-engine/served/session.ts');
     expect(session).toContain('probeCallRefusal(principal!, kind, member, frame)');
     expect(session).toContain("probeCallRefusal(principal, 'txn', 'transaction', frame)");
-    expect(rows.map(r => r.member)).not.toContain('readPersistenceBrainId');
+    // The multi-user trunk's A1 pin lists the probe's one member as a hand read with no server guard: it reads the
+    // host's brain id, no page data. Pin that row as it is, so the probe gate never reaches a member that reads pages.
+    const probeRow = rows.find(r => r.member === 'readPersistenceBrainId');
+    expect(probeRow === undefined ? null : probeRow.hazard).toBe('host identity; no remote need');
     const dir = 'src/core/rust-engine/served';
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
       .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, '')));
