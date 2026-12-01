@@ -554,8 +554,9 @@ export function storePageTextPolicy(
   opts: PagePolicyOpts = {},
 ): StorePrivacyPolicy {
   // A store seeded without folder rules (a shadow's) is judged here, never by the store's derivation: the derivation does
-  // not know the store holds none of the primary's rules, so it would serve a caller record this file refuses.
-  if (!accessDerivationOn() || opts.unseeded || (opts.callerRecord === true && onSeededStore())) return storePageTextPolicyRendered(member, rendered, opts);
+  // not know the store holds none of the primary's rules, so it would serve a caller record this file refuses. `unseeded`
+  // covers a store read inside the seeded-store scope too: every caller-record read sets it through pageReadOpts.
+  if (!accessDerivationOn() || opts.unseeded) return storePageTextPolicyRendered(member, rendered, opts);
   const labelled = opts.fragment ? PAGE_FRAGMENTS[opts.fragment] : undefined;
   const at = opts.renderedIn;
   checkFragment(member, 'page_text', rendered, labelled && at
