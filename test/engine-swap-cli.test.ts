@@ -440,8 +440,9 @@ describe('the swap report names each write type criterion 5 does not compare', (
     const NOW = new Date('2026-12-20T12:00:00Z');
     const doc = (byFamily: Record<string, number>) => ({
       write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily,
-        // 1,000 qualifying writes a day for 20 days up to the evaluation time: the bar is its 1,000 cap whatever the policy's window, so 575 compared writes fail it.
-        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10), 1000])), first_seen: new Date(Date.now() - 20 * 86_400_000).toISOString() } },
+        // 1,000 qualifying writes a day for 20 days up to the evaluation time (NOW, the clock the plan runs at): the bar is its
+        // 1,000 cap whatever the policy's window, so 575 compared writes fail it.
+        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(NOW.getTime() - i * 86_400_000).toISOString().slice(0, 10), 1000])), first_seen: new Date(NOW.getTime() - 20 * 86_400_000).toISOString() } },
     }) as unknown as ShadowStatus;
     const rows = await Promise.all([before, after].map(async b => ((await plan(doc(b), true, NOW)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!));
     for (const row of rows) {
