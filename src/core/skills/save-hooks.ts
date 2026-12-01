@@ -21,7 +21,7 @@
  * others, and it is a regular file (never a symlink) with the owner execute
  * bit. macOS and Linux only. Engine-free.
  */
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, writeSync, type Stats } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -33,11 +33,17 @@ import { resolverHome } from './resolver/paths.ts';
 
 export const SAVE_HOOK_TIMEOUT_MS = 5000;
 export const SAVE_HOOKS_MAX = 16;
+/** Cap on concurrent detached hook runners started by one observed capture, so a bulk edit never fans out unbounded processes. */
+export const SAVE_HOOK_RUNNERS_MAX = 4;
+const SAVE_HOOK_BATCH_INLINE_MAX = 64;
+const BATCH_FILE_RE = /^batch-[0-9a-f]{16}\.json$/;
+const BATCH_FILE_MAX_BYTES = 256 * 1024;
 const HOOK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const OUTCOMES_KEEP = 200, OUTCOMES_TRIM_AT = 400;
 
 export const saveHooksDir = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'hooks', 'skill-saved.d');
-const outcomesFile = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'skill-save-hooks', 'outcomes.jsonl');
+const hookStateDir = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'skill-save-hooks');
+const outcomesFile = (env: NodeJS.ProcessEnv) => join(hookStateDir(env), 'outcomes.jsonl');
 
 export interface SaveHook { name: string; path: string; runs: boolean; why?: string }
 export interface SaveHooksListing { dir: string; state: 'absent' | 'present' | 'unsafe' | 'unsupported'; why?: string; hooks: SaveHook[] }
@@ -77,22 +83,80 @@ export function listSaveHooks(env: NodeJS.ProcessEnv): SaveHooksListing {
 }
 
 /** argv of the detached runner: the compiled binary (its entry is a /$bunfs/ or ~BUN virtual path) runs itself, else bun runs src/cli.ts. */
-export function hookRunnerArgv(cursor: string): string[] {
-  const args = ['skills', 'hooks', 'run', cursor];
+export function hookRunnerArgv(cursors: string | readonly string[], opts?: { batchFile?: string }): string[] {
+  const args = opts?.batchFile
+    ? ['skills', 'hooks', 'run', '--batch', opts.batchFile]
+    : ['skills', 'hooks', 'run', ...(typeof cursors === 'string' ? [cursors] : cursors)];
   const entry = process.argv[1] ?? '';
   return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath, ...args] : [process.execPath, fileURLToPath(new URL('../../cli.ts', import.meta.url)), ...args];
+}
+
+function spawnDetachedRunner(argv: string[], env: NodeJS.ProcessEnv): boolean {
+  const [cmd, ...args] = argv;
+  const child = spawn(cmd!, args, { detached: true, stdio: 'ignore', env, cwd: resolverHome(env) });
+  child.on('error', () => { /* best effort: a runner that cannot start leaves no outcome, and the save is unaffected */ });
+  child.unref();
+  return true;
 }
 
 /** After a finished save: start the detached runner when a hook would run. Never throws; returns whether it started one. */
 export function startSaveHooks(cursor: string, env: NodeJS.ProcessEnv): boolean {
   try {
     if (!listSaveHooks(env).hooks.some(h => h.runs)) return false;
-    const [cmd, ...args] = hookRunnerArgv(cursor);
-    const child = spawn(cmd!, args, { detached: true, stdio: 'ignore', env, cwd: resolverHome(env) });
-    child.on('error', () => { /* best effort: a runner that cannot start leaves no outcome, and the save is unaffected */ });
-    child.unref();
-    return true;
+    return spawnDetachedRunner(hookRunnerArgv(cursor), env);
   } catch { return false; /* silent-read-ok: a hook folder that cannot be read starts nothing, and the save is unaffected */ }
+}
+
+/**
+ * After a bulk observed capture: deliver every cursor across at most
+ * SAVE_HOOK_RUNNERS_MAX concurrent detached runners instead of spawning one
+ * process per save. Never throws; returns the number of runners started.
+ */
+export function startSaveHooksBatch(cursors: readonly string[], env: NodeJS.ProcessEnv): number {
+  try {
+    const unique = [...new Set(cursors.filter(c => typeof c === 'string' && c.length > 0))];
+    if (!unique.length || !listSaveHooks(env).hooks.some(h => h.runs)) return 0;
+    const runners = Math.min(unique.length, SAVE_HOOK_RUNNERS_MAX);
+    const chunks: string[][] = Array.from({ length: runners }, () => []);
+    for (let i = 0; i < unique.length; i++) chunks[i % runners]!.push(unique[i]!);
+    let started = 0;
+    for (const chunk of chunks) {
+      if (chunk.length <= SAVE_HOOK_BATCH_INLINE_MAX) {
+        if (spawnDetachedRunner(hookRunnerArgv(chunk), env)) started++;
+      } else {
+        const dir = hookStateDir(env);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const name = 'batch-' + randomBytes(8).toString('hex') + '.json';
+        const full = join(dir, name);
+        const fd = openSync(full, 'wx', 0o600);
+        try { writeSync(fd, JSON.stringify(chunk) + '\n'); } finally { closeSync(fd); }
+        if (spawnDetachedRunner(hookRunnerArgv([], { batchFile: name }), env)) started++;
+      }
+    }
+    return started;
+  } catch { return 0; /* silent-read-ok: a hook folder that cannot be read starts nothing, and capture is unaffected */ }
+}
+
+/** Read and remove a bounded batch cursor list confined to <home>/skill-save-hooks/. */
+export function readAndRemoveHookBatchFile(name: string, env: NodeJS.ProcessEnv): string[] | null {
+  if (!BATCH_FILE_RE.test(name)) return null;
+  const full = join(hookStateDir(env), name);
+  let fd: number;
+  try { fd = openSync(full, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)); } catch { return null; }
+  let raw = '';
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > BATCH_FILE_MAX_BYTES) return null;
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return null;
+    raw = readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+    try { unlinkSync(full); } catch { /* best effort cleanup */ }
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.every((x): x is string => typeof x === 'string') ? parsed : null;
+  } catch { return null; }
 }
 
 /** The recorded outcomes, oldest first. */

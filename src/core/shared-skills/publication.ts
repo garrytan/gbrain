@@ -24,6 +24,7 @@ import { normalizeSkillFiles, skillMetadata, skillName, skillPath } from './mani
 import { refuseNewCaseCollisions } from './case-collisions.ts';
 import { forgetSharedPacks } from './knowledge-guard.ts';
 import { assertSkillCapability, assertStoredSkillCapability, publicationEnabled, readSharedSkillPolicy, setSharedSkillPolicy } from './policy.ts';
+import { ownerMemberId } from '../access/owner.ts';
 import { SHARED_SKILL_LIMITS, type SharedSkillFile, type SharedSkillPolicy, type SharedSkillPutInput, type SkillMetadata, type StoredSkillFile, type StoredSkillRevision } from './model.ts';
 import { assertSharedSkillRetentionCapacity, pruneSharedSkillRevisionsInTransaction, sharedSkillRetentionCapacity, sharedSkillRetentionStatus } from './retention.ts';
 
@@ -264,7 +265,26 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
     return writeResponse(await waitForWrite(ctx.engine, prior, ctx.config, ctx.writeWaitMs));
   }
   await assertSharedSkillPersistence(ctx.engine);
-  const [source] = await ctx.engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1', [sourceId]);
+  const [source] = await ctx.engine.executeRaw<{ incarnation: string; archived: boolean; owner_only: boolean }>(
+    "SELECT incarnation,archived,COALESCE((config->>'owner_only')::boolean,false) AS owner_only FROM sources WHERE id=$1", [sourceId]);
+  if (ctx.remote !== false && source && !source.archived && source.owner_only) {
+    const owner = await ownerMemberId(ctx.engine);
+    if (owner) {
+      const cred = ctx.auth?.principal;
+      let callerMember: string | null = null;
+      if (cred?.kind === 'oauth_client') {
+        const [r] = await ctx.engine.executeRaw<{ member_id: string | null }>("SELECT to_jsonb(oauth_clients)->>'member_id' AS member_id FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL", [cred.id]);
+        callerMember = r?.member_id ?? null;
+      } else if (cred?.kind === 'legacy_token') {
+        const [r] = await ctx.engine.executeRaw<{ member_id: string | null }>("SELECT to_jsonb(access_tokens)->>'member_id' AS member_id FROM access_tokens WHERE id=$1 AND revoked_at IS NULL", [cred.id]);
+        callerMember = r?.member_id ?? null;
+      }
+      if (callerMember !== owner) {
+        throw opError('permission_denied', 'Only the brain owner may publish to this owner-only skills source.',
+          `Source ${sourceId} is marked owner_only, so only credentials bound to the brain owner ("${owner}") may publish skills to it.`);
+      }
+    }
+  }
   if (!source || source.archived || params.source_incarnation !== undefined && params.source_incarnation !== source.incarnation) {
     throw opError('source_changed', 'The publication source is no longer active at this incarnation.',
       `Source ${sourceId} was archived or recreated since this skill was read, so nothing was published. List the catalog again for its current source_incarnation and revisions, then resubmit with a new request_id.`,

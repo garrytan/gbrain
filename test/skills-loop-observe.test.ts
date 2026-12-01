@@ -367,4 +367,26 @@ describe('observed capture', () => {
     await until(() => observed(env).length > 0);
     expect(observed(env)).toEqual([['created', 'hand-made']]);
   });
+
+  test('observed capture caps concurrent detached hook runners per capture while delivering every save', async () => {
+    const s = sandbox();
+    run(s.env); // seed baseline
+    const logFile = join(s.home, 'runner-pids.log');
+    hook(s.gb, '50-track', 'printf "%s %s\n" "$PPID" "$GBRAIN_SKILL_SAVE_CURSOR" >> ' + JSON.stringify(logFile));
+    for (let i = 1; i <= 12; i++) skill(s.skills, 'batch-skill-' + String(i).padStart(2, '0'));
+    const res = run(s.env);
+    expect(res.logged).toHaveLength(12);
+    const lines = await until(() => {
+      if (!existsSync(logFile)) return false;
+      const rows = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean);
+      return rows.length >= 12 ? rows : false;
+    }, 30_000);
+    const seenCursors = new Set(lines.map(l => l.split(' ')[1]));
+    const runnerPids = new Set(lines.map(l => l.split(' ')[0]));
+    expect(seenCursors.size).toBe(12);
+    for (const entry of res.logged) expect(seenCursors.has(entry.cursor)).toBe(true);
+    expect(runnerPids.size).toBeLessThanOrEqual(4);
+    const outcomes = readHookOutcomes(s.env).filter((o): o is Extract<typeof o, { hook: string }> => 'hook' in o && o.hook === '50-track');
+    expect(outcomes.filter(o => o.outcome === 'ok').length).toBeGreaterThanOrEqual(12);
+  });
 });

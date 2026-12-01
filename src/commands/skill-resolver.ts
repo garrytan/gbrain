@@ -43,7 +43,7 @@ export const SKILLS_RESOLVER_CLI = {
   'save-dir': { subcommands: [], valued: ['--harness', '--agent', '--skills-dir', '--skill', '--saver'], booleans: ['--json'] },
   saved: { subcommands: [], valued: ['--saver'], booleans: ['--pending', '--json'] },
   saves: { subcommands: [], valued: ['--after', '--limit', '--harness'], booleans: ['--refresh', '--json'] },
-  hooks: { subcommands: ['run'], valued: [], booleans: ['--json'] },
+  hooks: { subcommands: ['run'], valued: ['--batch'], booleans: ['--json'] },
 } as const;
 
 const HELP_INDEX = `Usage: gbrain skills index <build|status|remove> [options]

@@ -1,0 +1,1122 @@
+/**
+ * G2: Personal skill follow across machines and harnesses.
+ *
+ * - `gbrain skills personal-source [--enable | --disable] [--source <id>] [--path <dir>] [--yes] [--json]`
+ * - `gbrain skills follow-dir [--enroll | --sync | --leave] [--dir <path>] [--source <id>] [--yes] [--json]`
+ * - Non-blocking auto-publish on `activate`, revision-checked rollback on `undo` (uc8),
+ *   and remote delete on `retire`, gated by file-plane `skills.follow.enabled` and
+ *   `skills.follow.publish` (zero engine connect when disabled).
+ * - Receiving machine re-validates every followed bundle (lint/size/secrets) before
+ *   dot-staged swap, quarantines failures (d18), stamps `audience: owner` (d21),
+ *   cleans up revoked/deleted skills fail-closed (d20), and emits a one-line notice
+ *   with diff/undo commands for remote-origin revisions (d1).
+ */
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
+import { flushFile } from '../core/fs-durable.ts';
+import { qualifiedSkillId } from '../core/shared-skills/catalog.ts';
+import { opError, OperationError } from '../core/ops/contract.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { readSkillFollowConfig, setHarnessSkillDir, writeSkillFollowConfig } from '../core/setup/skill-resolver-config.ts';
+import { setSharedSkillPolicy } from '../core/shared-skills/policy.ts';
+import type { SharedSkillDetail, SharedSkillList, SharedSkillPolicy } from '../core/shared-skills/model.ts';
+import type { MembershipSnapshot } from '../core/shared-skills/membership-types.ts';
+import { skillInventory, versionHash, withModes } from '../core/skills/check.ts';
+import { resolverHome } from '../core/skills/resolver/paths.ts';
+import {
+  buildPutSkillFiles,
+  enforceOwnerAudienceFrontmatter,
+  PERSONAL_SKILLS_PACK_ID,
+  PERSONAL_SKILLS_SOURCE_DEFAULT,
+  SKILL_SOURCE_ID_RE,
+  validateFollowedBundle,
+} from '../core/skills/sync-bundle.ts';
+import { lockSkill, snapshotSkill } from '../core/skills/versions.ts';
+import { recordSkillSave } from './skill-save-log.ts';
+import {
+  detectBrainSharing,
+  openSkillBrain,
+  provisionSkillSource,
+  type OpenSkillBrainOptions,
+  type SkillBrainClient,
+} from './skill-brain-bridge.ts';
+
+const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+
+export const FOLLOW_STATE_VERSION = 1;
+const FOLLOW_HARNESSES = ['claude-code', 'codex'] as const;
+
+export interface FollowedSkillEntry {
+  name: string;
+  qualified_id: string;
+  source_id: string;
+  source_incarnation: string;
+  pack_id: string;
+  revision: string;
+  inventory_sha256: string;
+  synced_at: string;
+  origin: 'local' | 'remote';
+}
+
+export interface QuarantinedSkillEntry {
+  name: string;
+  qualified_id: string;
+  source_id: string;
+  revision: string;
+  quarantined_at: string;
+  reasons: string[];
+  secrets: Array<{ file: string; line: number; pattern: string }>;
+  quarantine_dir: string;
+}
+
+export interface FollowState {
+  version: 1;
+  enrolled: boolean;
+  dir: string;
+  source_id: string;
+  pack_id: string;
+  brain_id: string | null;
+  installation_id: string | null;
+  enrollment_epoch: number | null;
+  last_sync_at: string | null;
+  last_view_token: string | null;
+  revoked?: { at: string; code: string; message: string };
+  skills: Record<string, FollowedSkillEntry>;
+  quarantined: Record<string, QuarantinedSkillEntry>;
+}
+
+export interface PublishedSkillRecord {
+  name: string;
+  source_id: string;
+  source_incarnation: string;
+  pack_id: string;
+  revision: string;
+  inventory_sha256: string;
+  local_dir: string;
+  published_at: string;
+  deleted?: boolean;
+  history: Array<{ revision: string; inventory_sha256: string; at: string }>;
+}
+
+interface PublishedMapFile {
+  version: 1;
+  skills: Record<string, PublishedSkillRecord>;
+}
+
+export const defaultFollowDir = (env: NodeJS.ProcessEnv = process.env): string =>
+  join(resolverHome(env), 'followed-skills');
+
+export const followStateDir = (env: NodeJS.ProcessEnv = process.env): string =>
+  join(resolverHome(env), 'skill-follow');
+
+export const followStatePath = (env: NodeJS.ProcessEnv = process.env): string =>
+  join(followStateDir(env), 'state.json');
+
+export const publishedMapPath = (env: NodeJS.ProcessEnv = process.env): string =>
+  join(followStateDir(env), 'published.json');
+
+export const quarantineRoot = (env: NodeJS.ProcessEnv = process.env): string =>
+  join(followStateDir(env), 'quarantine');
+
+export function readFollowState(env: NodeJS.ProcessEnv = process.env): FollowState | null {
+  const p = followStatePath(env);
+  if (!existsSync(p)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(p, 'utf8')) as FollowState;
+    if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return null;
+    return {
+      ...parsed,
+      skills: parsed.skills && typeof parsed.skills === 'object' ? parsed.skills : {},
+      quarantined: parsed.quarantined && typeof parsed.quarantined === 'object' ? parsed.quarantined : {},
+    };
+  } catch { // silent-read-ok: missing or unreadable local follow state resets to not-enrolled
+    return null;
+  }
+}
+
+export function writeFollowState(state: FollowState, env: NodeJS.ProcessEnv = process.env): void {
+  const dir = followStateDir(env);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  atomicWriteTextFile(followStatePath(env), JSON.stringify(state, null, 2) + '\n', { freshMode: 0o600 });
+}
+
+export function readPublishedMap(env: NodeJS.ProcessEnv = process.env): Record<string, PublishedSkillRecord> {
+  const p = publishedMapPath(env);
+  if (!existsSync(p)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(p, 'utf8')) as PublishedMapFile;
+    if (parsed?.version !== 1 || !parsed.skills || typeof parsed.skills !== 'object') return {};
+    return parsed.skills;
+  } catch { // silent-read-ok: missing or unreadable local published map resets to empty
+    return {};
+  }
+}
+
+export function writePublishedMap(skills: Record<string, PublishedSkillRecord>, env: NodeJS.ProcessEnv = process.env): void {
+  const dir = followStateDir(env);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  atomicWriteTextFile(publishedMapPath(env), JSON.stringify({ version: 1, skills }, null, 2) + '\n', { freshMode: 0o600 });
+}
+
+/**
+ * Pure file-plane check: returns true ONLY when skills.follow.enabled is true,
+ * skills.follow.publish is not false, and the caller did not pass --no-publish.
+ * Never touches an engine or network when disabled.
+ */
+export function shouldAutoPublishSkill(env: NodeJS.ProcessEnv = process.env, noPublish = false): boolean {
+  if (noPublish) return false;
+  const cfg = readSkillFollowConfig(resolverHome(env));
+  return cfg.enabled === true && cfg.publish !== false;
+}
+
+export function resolvedPersonalSourceId(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
+  const raw = explicit?.trim() || readSkillFollowConfig(resolverHome(env)).source || PERSONAL_SKILLS_SOURCE_DEFAULT;
+  if (!SKILL_SOURCE_ID_RE.test(raw)) {
+    throw opError('invalid_params', `Invalid source id "${raw}".`, 'Use lowercase letters, digits, dashes or underscores (1-64 characters).');
+  }
+  return raw;
+}
+
+export interface PersonalSourceInspectResult {
+  source_id: string;
+  pack_id: string;
+  mode: 'thin_client' | 'local_host';
+  available: boolean;
+  reason?: string;
+  is_shared_brain: boolean;
+  shared_reasons: string[];
+  exists: boolean;
+  owner_only: boolean;
+  policy_enabled: boolean;
+  allow_follow: boolean;
+  skill_bundles_enabled: boolean;
+  skills_count: number;
+  local_config: { enabled: boolean; publish: boolean; source: string | null };
+}
+
+export async function inspectPersonalSource(
+  opts: OpenSkillBrainOptions & { source?: string } = {},
+): Promise<PersonalSourceInspectResult> {
+  const env = opts.env ?? process.env;
+  const home = resolverHome(env);
+  const localCfg = readSkillFollowConfig(home);
+  const sourceId = resolvedPersonalSourceId(opts.source, env);
+  const client = openSkillBrain(opts);
+  try {
+    if (client.mode === 'thin_client') {
+      try {
+        const list = await client.call<SharedSkillList>('list_skills', { schema_version: 2, source_id: sourceId });
+        return {
+          source_id: sourceId,
+          pack_id: PERSONAL_SKILLS_PACK_ID,
+          mode: 'thin_client',
+          available: true,
+          is_shared_brain: false,
+          shared_reasons: [],
+          exists: true,
+          owner_only: true,
+          policy_enabled: true,
+          allow_follow: true,
+          skill_bundles_enabled: true,
+          skills_count: list.skills.length,
+          local_config: { enabled: localCfg.enabled === true, publish: localCfg.publish !== false, source: localCfg.source ?? null },
+        };
+      } catch (err) {
+        return {
+          source_id: sourceId,
+          pack_id: PERSONAL_SKILLS_PACK_ID,
+          mode: 'thin_client',
+          available: false,
+          reason: err instanceof Error ? err.message : String(err),
+          is_shared_brain: false,
+          shared_reasons: [],
+          exists: false,
+          owner_only: false,
+          policy_enabled: false,
+          allow_follow: false,
+          skill_bundles_enabled: false,
+          skills_count: 0,
+          local_config: { enabled: localCfg.enabled === true, publish: localCfg.publish !== false, source: localCfg.source ?? null },
+        };
+      }
+    }
+
+    const engine = await client.localEngine();
+    const sharing = await detectBrainSharing(engine);
+    const [src] = await engine.executeRaw<{ id: string; incarnation: string; archived: boolean; owner_only: boolean }>(
+      "SELECT id, incarnation, archived, COALESCE((config->>'owner_only')::boolean, false) AS owner_only FROM sources WHERE id=$1",
+      [sourceId],
+    );
+    const [pb] = await engine.executeRaw<{ skill_bundles_enabled: boolean }>(
+      'SELECT skill_bundles_enabled FROM persistence_brain WHERE singleton=1',
+    );
+    let policyEnabled = false;
+    let allowFollow = false;
+    let skillsCount = 0;
+    if (src && !src.archived) {
+      const [pol] = await engine.executeRaw<{ policy: SharedSkillPolicy }>(
+        'SELECT policy FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
+        [sourceId, src.incarnation],
+      );
+      policyEnabled = pol?.policy?.enabled === true;
+      allowFollow = pol?.policy?.allow_follow === true;
+      const [cnt] = await engine.executeRaw<{ n: number }>(
+        'SELECT COUNT(*)::int AS n FROM shared_skill_heads WHERE source_id=$1 AND source_incarnation=$2::uuid AND NOT deleted',
+        [sourceId, src.incarnation],
+      );
+      skillsCount = Number(cnt?.n ?? 0);
+    }
+    const available = !sharing.is_shared && !!src && !src.archived && src.owner_only && policyEnabled && allowFollow && pb?.skill_bundles_enabled === true;
+    return {
+      source_id: sourceId,
+      pack_id: PERSONAL_SKILLS_PACK_ID,
+      mode: 'local_host',
+      available,
+      ...(sharing.is_shared ? { reason: 'Personal skill follow is off on shared/team brains; use gbrain skills share instead.' } : {}),
+      is_shared_brain: sharing.is_shared,
+      shared_reasons: sharing.reasons,
+      exists: !!src && !src.archived,
+      owner_only: src?.owner_only === true,
+      policy_enabled: policyEnabled,
+      allow_follow: allowFollow,
+      skill_bundles_enabled: pb?.skill_bundles_enabled === true,
+      skills_count: skillsCount,
+      local_config: { enabled: localCfg.enabled === true, publish: localCfg.publish !== false, source: localCfg.source ?? null },
+    };
+  } finally {
+    await client.close();
+  }
+}
+
+export async function enablePersonalSource(
+  opts: OpenSkillBrainOptions & { source?: string; rootPath?: string; yes?: boolean } = {},
+) {
+  const env = opts.env ?? process.env;
+  const home = resolverHome(env);
+  const sourceId = resolvedPersonalSourceId(opts.source, env);
+  if (!opts.yes) {
+    throw opError(
+      'confirmation_required',
+      `Enabling personal skill follow requires explicit owner approval (--yes). Nothing was changed.`,
+      `Will create or enable the dedicated owner-only source "${sourceId}" (leaving the default memory source untouched), approve follow/publish policy for owner credentials only, and enable skills.follow on this machine.`,
+      {
+        fix: {
+          argv: ['gbrain', 'skills', 'personal-source', '--enable', ...(opts.source ? ['--source', sourceId] : []), ...(opts.rootPath ? ['--path', opts.rootPath] : []), '--yes'],
+          ask_user: true,
+          consent: ['persistent_install'],
+          actor: 'user',
+          requires_exclusive: false,
+          why: `Creates/enables owner-only personal skills source "${sourceId}" and turns on local skill follow.`,
+          user_message: `Enable personal skill follow on source "${sourceId}" (owner-only; existing default memory source is untouched)?`,
+        },
+      },
+    );
+  }
+
+  const client = openSkillBrain(opts);
+  try {
+    if (client.mode === 'thin_client') {
+      // Thin client verifies the personal source exists and is readable, then enables local follow switches.
+      try {
+        await client.call<SharedSkillList>('list_skills', { schema_version: 2, source_id: sourceId });
+      } catch (err) {
+        throw opError(
+          'skill_personal_source_unavailable',
+          `Personal skills source "${sourceId}" is not available from this thin client (${err instanceof Error ? err.message : String(err)}).`,
+          `Enable the personal source on the brain host first (gbrain skills personal-source --enable --source ${sourceId} --yes), then rerun on this machine.`,
+        );
+      }
+      writeSkillFollowConfig(home, { enabled: true, publish: true, source: sourceId });
+      return {
+        enabled: true,
+        mode: 'thin_client' as const,
+        source_id: sourceId,
+        pack_id: PERSONAL_SKILLS_PACK_ID,
+        default_untouched: true as const,
+        config_updated: true,
+      };
+    }
+
+    const engine = await client.localEngine();
+    const sharing = await detectBrainSharing(engine);
+    if (sharing.is_shared) {
+      throw opError(
+        'skill_personal_source_unavailable',
+        'Personal skill follow is disabled on shared/team brains; nothing was changed.',
+        `This brain is shared (${sharing.reasons.join('; ')}). Use gbrain skills share to propose team skills instead.`,
+      );
+    }
+    const ctx = await client.localContext(sourceId);
+    const provisioned = await provisionSkillSource(engine, ctx, {
+      sourceId,
+      name: 'Personal skills',
+      ownerOnly: true,
+      rootPath: opts.rootPath,
+      env,
+    });
+    writeSkillFollowConfig(home, { enabled: true, publish: true, source: sourceId });
+    return {
+      enabled: true,
+      mode: 'local_host' as const,
+      ...provisioned,
+      pack_id: PERSONAL_SKILLS_PACK_ID,
+      config_updated: true,
+    };
+  } finally {
+    await client.close();
+  }
+}
+
+export async function disablePersonalSource(
+  opts: OpenSkillBrainOptions & { source?: string; revokeSource?: boolean } = {},
+) {
+  const env = opts.env ?? process.env;
+  const home = resolverHome(env);
+  const sourceId = resolvedPersonalSourceId(opts.source, env);
+  writeSkillFollowConfig(home, { enabled: false });
+  let hostPolicyRevoked = false;
+  if (opts.revokeSource) {
+    const client = openSkillBrain(opts);
+    try {
+      if (client.mode === 'local_host') {
+        const engine = await client.localEngine();
+        const [src] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1 AND NOT archived', [sourceId]);
+        if (src) {
+          const [pol] = await engine.executeRaw<{ epoch: string }>(
+            'SELECT epoch FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
+            [sourceId, src.incarnation],
+          );
+          const ctx = await client.localContext(sourceId);
+          await setSharedSkillPolicy(ctx, sourceId, { version: 1, enabled: false, allow_follow: false, classes: ['prose'], audiences: ['readers'], requirements: [] }, pol?.epoch ?? null);
+          hostPolicyRevoked = true;
+        }
+      }
+    } finally {
+      await client.close();
+    }
+  }
+  return { enabled: false, source_id: sourceId, host_policy_revoked: hostPolicyRevoked };
+}
+
+function dotStageSwap(parentDir: string, name: string, files: ReadonlyMap<string, Buffer>): void {
+  mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+  const stage = join(parentDir, `.stage-${name}-${randomBytes(6).toString('hex')}`);
+  const live = join(parentDir, name);
+  const prev = join(parentDir, `.prev-${name}-${randomBytes(6).toString('hex')}`);
+  try {
+    mkdirSync(stage, { recursive: true, mode: 0o700 });
+    for (const [rel, buf] of files) {
+      const target = join(stage, rel);
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      writeFileSync(target, buf, { mode: 0o600 });
+      flushFile(target);
+    }
+    const hadLive = existsSync(live);
+    if (hadLive) renameSync(live, prev);
+    try {
+      renameSync(stage, live);
+    } catch (e) {
+      if (hadLive && existsSync(prev)) renameSync(prev, live);
+      throw e;
+    }
+    if (hadLive && existsSync(prev)) rmSync(prev, { recursive: true, force: true });
+  } catch (e) {
+    rmSync(stage, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+function writeQuarantine(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  revision: string,
+  files: ReadonlyMap<string, Buffer>,
+  reasons: string[],
+  secrets: Array<{ file: string; line: number; pattern: string }>,
+): string {
+  const dir = join(quarantineRoot(env), `${name}-${revision.slice(0, 8)}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const [rel, buf] of files) {
+    // Only write safe normalized paths into quarantine for inspection; reject unsafe ones in manifest only.
+    const segs = rel.split('/');
+    if (!rel || rel.startsWith('/') || segs.some(s => !s || s === '.' || s === '..' || s.startsWith('.'))) continue;
+    const p = join(dir, rel);
+    mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
+    writeFileSync(p, buf, { mode: 0o600 });
+  }
+  atomicWriteTextFile(
+    join(dir, 'quarantine.json'),
+    JSON.stringify({ name, revision, quarantined_at: new Date().toISOString(), reasons, secrets }, null, 2) + '\n',
+    { freshMode: 0o600 },
+  );
+  return dir;
+}
+
+function removeFollowedSkillDir(followDir: string, name: string): boolean {
+  const target = join(followDir, name);
+  if (!existsSync(target)) return false;
+  const st = lstatSync(target);
+  if (st.isSymbolicLink()) return false;
+  rmSync(target, { recursive: true, force: true });
+  return true;
+}
+
+function removeAllTrackedFollowedSkills(state: FollowState, env: NodeJS.ProcessEnv): string[] {
+  const removed: string[] = [];
+  for (const entry of Object.values(state.skills)) {
+    if (removeFollowedSkillDir(state.dir, entry.name)) {
+      removed.push(entry.name);
+      try {
+        recordSkillSave({
+          saver: 'gbrain-follow',
+          event: 'deleted',
+          dir: join(state.dir, entry.name),
+          extra: {
+            skill: entry.name,
+            target: { kind: 'brain_source', source_id: entry.source_id, pack_id: entry.pack_id },
+            origin: { kind: 'followed', qualified_id: entry.qualified_id, revision: entry.revision },
+          },
+          env,
+        });
+      } catch { /* best-effort save log */ }
+    }
+  }
+  state.skills = {};
+  return removed;
+}
+
+export interface FollowSyncResult {
+  enrolled: boolean;
+  dir: string;
+  source_id: string;
+  brain_id: string | null;
+  synced: Array<{ name: string; revision: string; origin: 'local' | 'remote'; inventory_sha256: string }>;
+  unchanged: string[];
+  removed: string[];
+  quarantined: QuarantinedSkillEntry[];
+  notices: string[];
+  revoked?: { code: string; message: string; removed: string[] };
+}
+
+async function runSyncWithClient(
+  client: SkillBrainClient,
+  state: FollowState,
+  env: NodeJS.ProcessEnv,
+): Promise<FollowSyncResult> {
+  const notices: string[] = [];
+  const synced: FollowSyncResult['synced'] = [];
+  const unchanged: string[] = [];
+  const removed: string[] = [];
+  const quarantinedNow: QuarantinedSkillEntry[] = [];
+
+  if (!state.enrolled || !state.installation_id || state.enrollment_epoch == null) {
+    throw opError(
+      'skill_personal_source_unavailable',
+      'This machine is not enrolled to follow a personal skills source.',
+      'Run gbrain skills follow-dir --enroll --yes first.',
+    );
+  }
+
+  let snapshot: MembershipSnapshot;
+  try {
+    snapshot = await client.call<MembershipSnapshot>('sync_brain_skills', {
+      installation_id: state.installation_id,
+      enrollment_epoch: state.enrollment_epoch,
+    }, { source: state.source_id });
+  } catch (err) {
+    const code = err instanceof OperationError ? err.code : 'sync_failed';
+    const msg = err instanceof Error ? err.message : String(err);
+    // d20: fail-closed cleanup on revoked/stale/changed membership or permission denial.
+    if (['permission_denied', 'membership_inactive', 'membership_not_found', 'source_changed'].includes(code)) {
+      const cleaned = removeAllTrackedFollowedSkills(state, env);
+      state.enrolled = false;
+      state.revoked = { at: new Date().toISOString(), code, message: msg };
+      writeFollowState(state, env);
+      return {
+        enrolled: false,
+        dir: state.dir,
+        source_id: state.source_id,
+        brain_id: state.brain_id,
+        synced: [],
+        unchanged: [],
+        removed: cleaned,
+        quarantined: Object.values(state.quarantined),
+        notices: [`Follow view revoked (${code}): removed ${cleaned.length} followed skill(s) fail-closed.`],
+        revoked: { code, message: msg, removed: cleaned },
+      };
+    }
+    throw err;
+  }
+
+  // d20: verify brain_id has not shifted underneath us.
+  if (state.brain_id && snapshot.brain_id !== state.brain_id) {
+    const cleaned = removeAllTrackedFollowedSkills(state, env);
+    state.enrolled = false;
+    state.revoked = { at: new Date().toISOString(), code: 'membership_inactive', message: 'Brain identity changed.' };
+    writeFollowState(state, env);
+    return {
+      enrolled: false,
+      dir: state.dir,
+      source_id: state.source_id,
+      brain_id: state.brain_id,
+      synced: [],
+      unchanged: [],
+      removed: cleaned,
+      quarantined: Object.values(state.quarantined),
+      notices: [`Brain identity changed: removed ${cleaned.length} followed skill(s) fail-closed.`],
+      revoked: { code: 'membership_inactive', message: 'Brain identity changed.', removed: cleaned },
+    };
+  }
+
+  const accepted = (snapshot.skills ?? []).filter(s => s.source_id === state.source_id);
+  const acceptedNames = new Set(accepted.map(s => s.name));
+  const publishedMap = readPublishedMap(env);
+
+  // d20: remove skills no longer in the accepted view (deleted, revoked, policy-narrowed).
+  for (const existingName of Object.keys(state.skills)) {
+    if (acceptedNames.has(existingName)) continue;
+    const prev = state.skills[existingName]!;
+    if (removeFollowedSkillDir(state.dir, existingName)) {
+      removed.push(existingName);
+      try {
+        recordSkillSave({
+          saver: 'gbrain-follow',
+          event: 'deleted',
+          dir: join(state.dir, existingName),
+          extra: {
+            skill: existingName,
+            target: { kind: 'brain_source', source_id: prev.source_id, pack_id: prev.pack_id },
+            origin: { kind: 'followed', qualified_id: prev.qualified_id, revision: prev.revision },
+          },
+          env,
+        });
+      } catch { /* best-effort */ }
+    }
+    delete state.skills[existingName];
+    delete state.quarantined[existingName];
+  }
+
+  // Download, validate, enforce audience: owner, and dot-stage swap each changed skill.
+  for (const item of accepted) {
+    const qid = typeof item.qualified_id === 'string' ? item.qualified_id : qualifiedSkillId(item);
+    const prior = state.skills[item.name];
+    const liveDir = join(state.dir, item.name);
+    if (prior && prior.revision === item.revision && existsSync(join(liveDir, 'SKILL.md'))) {
+      unchanged.push(item.name);
+      continue;
+    }
+
+    const detail = await client.call<SharedSkillDetail>('get_skill', {
+      schema_version: 2,
+      qualified_id: qid,
+      revision: item.revision,
+    }, { source: state.source_id });
+
+    const prefix = `skills/${item.name}/`;
+    const fileMap = new Map<string, Buffer>();
+    let hashMismatch: string | null = null;
+
+    for (const f of detail.files) {
+      if (!f.path.startsWith(prefix)) {
+        hashMismatch = `file path "${f.path}" escapes skill prefix "${prefix}"`;
+        break;
+      }
+      const rel = f.path.slice(prefix.length);
+      let buf: Buffer;
+      if (rel === 'SKILL.md') {
+        buf = Buffer.from(detail.body, 'utf8');
+      } else {
+        const asset = await client.call<{ content: string; sha256: string }>('get_skill_asset', {
+          qualified_id: qid,
+          revision: item.revision,
+          path: f.path,
+        }, { source: state.source_id });
+        buf = Buffer.from(asset.content, 'base64');
+      }
+      if (sha256(buf) !== f.sha256) {
+        hashMismatch = `sha256 mismatch on ${rel} (expected ${f.sha256.slice(0, 12)})`;
+        break;
+      }
+      if (rel === 'SKILL.md') {
+        // d21: guarantee audience: owner survives on materialized followed files.
+        buf = Buffer.from(enforceOwnerAudienceFrontmatter(buf.toString('utf8')), 'utf8');
+      }
+      fileMap.set(rel, buf);
+    }
+
+    // d18: receiving-machine lint, size, path and secret check before install.
+    const validation = hashMismatch
+      ? { ok: false as const, reasons: [hashMismatch], secrets: [] }
+      : validateFollowedBundle(item.name, fileMap);
+
+    if (!validation.ok) {
+      const qDir = writeQuarantine(env, item.name, item.revision, fileMap, validation.reasons, validation.secrets);
+      const qEntry: QuarantinedSkillEntry = {
+        name: item.name,
+        qualified_id: qid,
+        source_id: item.source_id,
+        revision: item.revision,
+        quarantined_at: new Date().toISOString(),
+        reasons: validation.reasons,
+        secrets: validation.secrets,
+        quarantine_dir: qDir,
+      };
+      state.quarantined[item.name] = qEntry;
+      quarantinedNow.push(qEntry);
+      notices.push(`Quarantined followed skill "${item.name}" rev ${item.revision.slice(0, 8)}: ${validation.reasons.join('; ')}.`);
+      continue;
+    }
+
+    const pubRec = publishedMap[item.name];
+    const isLocalOrigin = !!pubRec && (pubRec.revision === item.revision || pubRec.history.some(h => h.revision === item.revision));
+    const origin: 'local' | 'remote' = isLocalOrigin ? 'local' : 'remote';
+
+    // Snapshot previous version under skill lock so `gbrain skills undo` works on remote updates (d1).
+    const held = lockSkill(item.name, env);
+    try {
+      const existed = existsSync(join(liveDir, 'SKILL.md'));
+      const prevSha = existed ? sha256(readFileSync(join(liveDir, 'SKILL.md'))) : null;
+      if (existed) {
+        try {
+          snapshotSkill(item.name, liveDir, 'activated', env);
+        } catch { /* best-effort snapshot */ }
+      }
+      dotStageSwap(state.dir, item.name, fileMap);
+      try {
+        snapshotSkill(item.name, liveDir, 'activated', env);
+      } catch { /* best-effort snapshot */ }
+      try {
+        recordSkillSave({
+          saver: 'gbrain-follow',
+          event: 'saved',
+          dir: liveDir,
+          existed,
+          extra: {
+            skill: item.name,
+            prev_skill_md_sha256: prevSha,
+            target: { kind: 'brain_source', source_id: item.source_id, pack_id: item.pack_id },
+            origin: { kind: origin === 'remote' ? 'remote' : 'followed', qualified_id: qid, revision: item.revision },
+          },
+          env,
+        });
+      } catch { /* best-effort */ }
+    } finally {
+      held.release();
+    }
+
+    delete state.quarantined[item.name];
+    state.skills[item.name] = {
+      name: item.name,
+      qualified_id: qid,
+      source_id: item.source_id,
+      source_incarnation: item.source_incarnation,
+      pack_id: item.pack_id,
+      revision: item.revision,
+      inventory_sha256: validation.inventory_sha256,
+      synced_at: new Date().toISOString(),
+      origin,
+    };
+    synced.push({ name: item.name, revision: item.revision, origin, inventory_sha256: validation.inventory_sha256 });
+    if (origin === 'remote') {
+      // d1: one-line notice for remote-origin revisions with diff/undo commands.
+      notices.push(`Followed remote revision of "${item.name}" (${item.revision.slice(0, 8)}) from ${item.source_id}. Inspect: gbrain skills versions ${item.name} | Revert: gbrain skills undo ${item.name} --skills-dir ${state.dir}`);
+    }
+  }
+
+  state.last_sync_at = new Date().toISOString();
+  state.last_view_token = snapshot.view_token;
+  delete state.revoked;
+  writeFollowState(state, env);
+
+  return {
+    enrolled: true,
+    dir: state.dir,
+    source_id: state.source_id,
+    brain_id: state.brain_id,
+    synced,
+    unchanged,
+    removed,
+    quarantined: quarantinedNow,
+    notices,
+  };
+}
+
+export async function enrollFollowDir(
+  opts: OpenSkillBrainOptions & { dir?: string; source?: string; yes?: boolean } = {},
+) {
+  const env = opts.env ?? process.env;
+  const home = resolverHome(env);
+  const sourceId = resolvedPersonalSourceId(opts.source, env);
+  const dir = resolve(opts.dir ?? defaultFollowDir(env));
+
+  if (!opts.yes) {
+    throw opError(
+      'confirmation_required',
+      'Enrolling a followed skills folder requires explicit approval (--yes). Nothing was changed.',
+      `Will enroll this machine to follow source "${sourceId}" into ${dir} and append it after user harness folders in Claude Code and Codex resolver config.`,
+      {
+        fix: {
+          argv: ['gbrain', 'skills', 'follow-dir', '--enroll', ...(opts.source ? ['--source', sourceId] : []), ...(opts.dir ? ['--dir', dir] : []), '--yes'],
+          ask_user: true,
+          consent: ['persistent_install'],
+          actor: 'user',
+          requires_exclusive: false,
+          why: `Enrolls ${dir} to follow skills from source "${sourceId}".`,
+          user_message: `Enroll ${dir} to follow skills from "${sourceId}" (lowest precedence behind local harness folders)?`,
+        },
+      },
+    );
+  }
+
+  const client = openSkillBrain(opts);
+  try {
+    const joined = await client.call<MembershipSnapshot>('join_brain', {
+      adapter: 'claude-code',
+      follow_policy: { approved: true, source_ids: [sourceId] },
+    }, { source: sourceId });
+
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const existing = readFollowState(env);
+    const state: FollowState = {
+      version: 1,
+      enrolled: true,
+      dir,
+      source_id: sourceId,
+      pack_id: PERSONAL_SKILLS_PACK_ID,
+      brain_id: joined.brain_id,
+      installation_id: joined.installation_id,
+      enrollment_epoch: joined.enrollment_epoch,
+      last_sync_at: null,
+      last_view_token: joined.view_token,
+      skills: existing?.dir === dir ? existing.skills : {},
+      quarantined: existing?.quarantined ?? {},
+    };
+    writeFollowState(state, env);
+    writeSkillFollowConfig(home, { enabled: true, source: sourceId });
+    for (const h of FOLLOW_HARNESSES) setHarnessSkillDir(home, h, dir, true);
+
+    const syncResult = await runSyncWithClient(client, state, env);
+    return {
+      ...syncResult,
+      installation_id: joined.installation_id,
+      enrollment_epoch: joined.enrollment_epoch,
+      harnesses_updated: [...FOLLOW_HARNESSES],
+    };
+  } finally {
+    await client.close();
+  }
+}
+
+export async function syncFollowDir(
+  opts: OpenSkillBrainOptions & { source?: string } = {},
+): Promise<FollowSyncResult> {
+  const env = opts.env ?? process.env;
+  const state = readFollowState(env);
+  if (!state || !state.enrolled) {
+    throw opError(
+      'skill_personal_source_unavailable',
+      'This machine is not enrolled to follow a personal skills source.',
+      'Run gbrain skills follow-dir --enroll --yes first.',
+    );
+  }
+  const client = openSkillBrain(opts);
+  try {
+    return await runSyncWithClient(client, state, env);
+  } finally {
+    await client.close();
+  }
+}
+
+export async function leaveFollowDir(
+  opts: OpenSkillBrainOptions = {},
+) {
+  const env = opts.env ?? process.env;
+  const home = resolverHome(env);
+  const state = readFollowState(env);
+  if (!state) {
+    writeSkillFollowConfig(home, { enabled: false });
+    return { left: true, removed: [] as string[], remote_left: false };
+  }
+  let remoteLeft = false;
+  if (state.installation_id) {
+    try {
+      const client = openSkillBrain(opts);
+      try {
+        await client.call('leave_brain', { installation_id: state.installation_id }, { source: state.source_id });
+        remoteLeft = true;
+      } finally {
+        await client.close();
+      }
+    } catch (err) { rethrowCapabilityRefusal(err); /* silent-read-ok: best-effort remote leave so local follow cleanup still runs offline or after revocation */ }
+  }
+  const removed = removeAllTrackedFollowedSkills(state, env);
+  for (const h of FOLLOW_HARNESSES) setHarnessSkillDir(home, h, state.dir, false);
+  writeSkillFollowConfig(home, { enabled: false });
+  state.enrolled = false;
+  state.installation_id = null;
+  state.enrollment_epoch = null;
+  state.quarantined = {};
+  writeFollowState(state, env);
+  return { left: true, dir: state.dir, source_id: state.source_id, removed, remote_left: remoteLeft };
+}
+
+function readLiveBundle(liveDir: string, name: string) {
+  const inv = skillInventory(liveDir, { live: true });
+  const errs = inv.lint.filter(l => l.level === 'error');
+  if (errs.length > 0) {
+    throw opError('skill_check_failed', `Cannot package "${name}" for publish: ${errs.map(e => e.message).join('; ')}.`, 'Fix the skill folder and retry.');
+  }
+  const modes = new Map<string, number>();
+  for (const f of inv.files) {
+    try { modes.set(f.path, statSync(join(liveDir, f.path)).mode & 0o777); } catch { /* ignore */ }
+  }
+  const bundle = buildPutSkillFiles(name, inv.files, inv.contents, { modes, audience: ['readers'] });
+  const invHash = versionHash(withModes(liveDir, inv.files));
+  return { bundle, invHash };
+}
+
+export interface PublishOutcome {
+  attempted: boolean;
+  published: boolean;
+  source_id?: string;
+  revision?: string;
+  conflict?: boolean;
+  warning?: string;
+  line?: string;
+}
+
+/**
+ * Non-blocking publish after local `gbrain skills activate`.
+ * Local activation has already succeeded; if publishing fails (offline, lock,
+ * revision conflict), returns `published: false` with a warning instead of
+ * failing the local activation.
+ */
+export async function publishSkillAfterActivate(
+  name: string,
+  liveDir: string,
+  opts: OpenSkillBrainOptions & { noPublish?: boolean; source?: string } = {},
+): Promise<PublishOutcome> {
+  const env = opts.env ?? process.env;
+  if (!shouldAutoPublishSkill(env, opts.noPublish)) return { attempted: false, published: false };
+  const sourceId = resolvedPersonalSourceId(opts.source, env);
+  let client: SkillBrainClient | null = null;
+  try {
+    const { bundle, invHash } = readLiveBundle(liveDir, name);
+    client = openSkillBrain(opts);
+    const catalog = await client.call<SharedSkillList>('list_skills', { schema_version: 2, source_id: sourceId }, { source: sourceId });
+    const existing = catalog.skills.find(s => s.name === name && s.source_id === sourceId);
+    const pubMapBefore = readPublishedMap(env);
+    const priorRec = pubMapBefore[name];
+    let expectedRevision: string | null = existing?.revision ?? null;
+    let sourceIncarnation: string | undefined = existing?.source_incarnation;
+    let packId = existing?.pack_id ?? PERSONAL_SKILLS_PACK_ID;
+    // A previously deleted skill leaves a tombstone revision in shared_skill_heads that put_skill CAS-checks.
+    if (!existing) {
+      if (priorRec?.deleted && priorRec.source_id === sourceId && priorRec.revision) {
+        expectedRevision = priorRec.revision;
+        if (priorRec.source_incarnation) sourceIncarnation = priorRec.source_incarnation;
+        packId = priorRec.pack_id || packId;
+      } else if (client.mode === 'local_host') {
+        const eng = await client.localEngine();
+        const [tomb] = await eng.executeRaw<{ revision: string; source_incarnation: string; pack_id: string }>(
+          `SELECT h.revision, h.source_incarnation::text AS source_incarnation, h.pack_id
+             FROM shared_skill_heads h JOIN sources s ON s.id=h.source_id AND s.incarnation=h.source_incarnation
+             WHERE h.source_id=$1 AND h.name=$2 AND NOT s.archived LIMIT 1`,
+          [sourceId, name],
+        );
+        if (tomb) {
+          expectedRevision = tomb.revision;
+          sourceIncarnation = tomb.source_incarnation;
+          packId = tomb.pack_id;
+        }
+      }
+    }
+    const res = await client.call<{ state?: string; revision?: string; source_incarnation?: string }>('put_skill', {
+      request_id: randomUUID(),
+      expected_revision: expectedRevision,
+      source_id: sourceId,
+      ...(sourceIncarnation ? { source_incarnation: sourceIncarnation } : {}),
+      pack_id: packId,
+      name,
+      description: bundle.description || `Personal skill ${name}`,
+      triggers: bundle.triggers,
+      files: bundle.files,
+    }, { source: sourceId });
+
+    const revision = res.revision;
+    if (revision) {
+      const pubMap = readPublishedMap(env);
+      const prevHist = pubMap[name]?.history ?? [];
+      pubMap[name] = {
+        name,
+        source_id: sourceId,
+        source_incarnation: res.source_incarnation ?? existing?.source_incarnation ?? '',
+        pack_id: packId,
+        revision,
+        inventory_sha256: invHash,
+        local_dir: liveDir,
+        published_at: new Date().toISOString(),
+        history: [...prevHist.slice(-19), { revision, inventory_sha256: invHash, at: new Date().toISOString() }],
+      };
+      writePublishedMap(pubMap, env);
+      return {
+        attempted: true,
+        published: true,
+        source_id: sourceId,
+        revision,
+        line: `published to ${sourceId} rev ${revision.slice(0, 8)}`,
+      };
+    }
+    return {
+      attempted: true,
+      published: false,
+      source_id: sourceId,
+      warning: `publish queued in ${sourceId} (state: ${res.state ?? 'pending'})`,
+    };
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    const code = err instanceof OperationError ? err.code : 'publish_failed';
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      attempted: true,
+      published: false,
+      source_id: sourceId,
+      conflict: code === 'revision_conflict',
+      warning: `local skill activated, but publish to ${sourceId} failed (${code}): ${msg}`,
+    };
+  } finally {
+    await client?.close();
+  }
+}
+
+/**
+ * uc8: Revision-checked rollback on `gbrain skills undo` when the skill was
+ * previously published to the personal source. Refuses silently clobbering a
+ * newer remote revision by passing the last locally-published `expected_revision`.
+ */
+export async function rollbackSkillAfterUndo(
+  name: string,
+  liveDir: string,
+  opts: OpenSkillBrainOptions & { noPublish?: boolean } = {},
+): Promise<PublishOutcome> {
+  const env = opts.env ?? process.env;
+  if (!shouldAutoPublishSkill(env, opts.noPublish)) return { attempted: false, published: false };
+  const pubMap = readPublishedMap(env);
+  const rec = pubMap[name];
+  if (!rec) return { attempted: false, published: false };
+
+  let client: SkillBrainClient | null = null;
+  try {
+    const { bundle, invHash } = readLiveBundle(liveDir, name);
+    client = openSkillBrain(opts);
+    const res = await client.call<{ revision?: string; source_incarnation?: string }>('put_skill', {
+      request_id: randomUUID(),
+      expected_revision: rec.revision,
+      source_id: rec.source_id,
+      ...(rec.source_incarnation ? { source_incarnation: rec.source_incarnation } : {}),
+      pack_id: rec.pack_id,
+      name,
+      description: bundle.description || `Personal skill ${name}`,
+      triggers: bundle.triggers,
+      files: bundle.files,
+    }, { source: rec.source_id });
+    if (res.revision) {
+      const { deleted: _deleted, ...restRec } = rec;
+      pubMap[name] = {
+        ...restRec,
+        revision: res.revision,
+        source_incarnation: res.source_incarnation ?? rec.source_incarnation,
+        inventory_sha256: invHash,
+        published_at: new Date().toISOString(),
+        history: [...rec.history.slice(-19), { revision: res.revision, inventory_sha256: invHash, at: new Date().toISOString() }],
+      };
+      writePublishedMap(pubMap, env);
+      return {
+        attempted: true,
+        published: true,
+        source_id: rec.source_id,
+        revision: res.revision,
+        line: `rolled back in ${rec.source_id} rev ${res.revision.slice(0, 8)}`,
+      };
+    }
+    return { attempted: true, published: false, source_id: rec.source_id, warning: `rollback queued in ${rec.source_id}` };
+  } catch (err) {
+    const code = err instanceof OperationError ? err.code : 'rollback_failed';
+    const msg = err instanceof Error ? err.message : String(err);
+    const isConflict = code === 'revision_conflict';
+    return {
+      attempted: true,
+      published: false,
+      source_id: rec.source_id,
+      conflict: isConflict,
+      warning: isConflict
+        ? `local undo succeeded, but ${rec.source_id}/${name} moved past rev ${rec.revision.slice(0, 8)} on another machine (revision_conflict). Run gbrain skills follow-dir --sync to inspect or re-activate to publish.`
+        : `local undo succeeded, but rollback in ${rec.source_id} failed (${code}): ${msg}`,
+    };
+  } finally {
+    await client?.close();
+  }
+}
+
+/**
+ * Revision-checked remote delete on `gbrain skills retire` when the skill was
+ * published to the personal source.
+ */
+export async function deleteSkillAfterRetire(
+  name: string,
+  opts: OpenSkillBrainOptions & { noPublish?: boolean } = {},
+): Promise<PublishOutcome> {
+  const env = opts.env ?? process.env;
+  if (!shouldAutoPublishSkill(env, opts.noPublish)) return { attempted: false, published: false };
+  const pubMap = readPublishedMap(env);
+  const rec = pubMap[name];
+  if (!rec) return { attempted: false, published: false };
+
+  let client: SkillBrainClient | null = null;
+  try {
+    client = openSkillBrain(opts);
+    const res = await client.call<{ revision?: string; source_incarnation?: string }>('delete_skill', {
+      request_id: randomUUID(),
+      expected_revision: rec.revision,
+      source_id: rec.source_id,
+      ...(rec.source_incarnation ? { source_incarnation: rec.source_incarnation } : {}),
+      pack_id: rec.pack_id,
+      name,
+    }, { source: rec.source_id });
+    if (res.revision) {
+      pubMap[name] = {
+        ...rec,
+        deleted: true,
+        revision: res.revision,
+        source_incarnation: res.source_incarnation ?? rec.source_incarnation,
+        published_at: new Date().toISOString(),
+        history: [...rec.history.slice(-19), { revision: res.revision, inventory_sha256: 'deleted', at: new Date().toISOString() }],
+      };
+    } else {
+      delete pubMap[name];
+    }
+    writePublishedMap(pubMap, env);
+    return {
+      attempted: true,
+      published: true,
+      source_id: rec.source_id,
+      revision: res.revision,
+      line: `deleted from ${rec.source_id}${res.revision ? ' rev ' + res.revision.slice(0, 8) : ''}`,
+    };
+  } catch (err) {
+    const code = err instanceof OperationError ? err.code : 'delete_failed';
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      attempted: true,
+      published: false,
+      source_id: rec.source_id,
+      conflict: code === 'revision_conflict',
+      warning: `local retire succeeded, but deleting ${rec.source_id}/${name} failed (${code}): ${msg}`,
+    };
+  } finally {
+    await client?.close();
+  }
+}

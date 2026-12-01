@@ -5,6 +5,7 @@ import type { Action } from '../agent-output.ts';
 import { policyFix } from './fixes.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
+import { ownerMemberId } from '../access/owner.ts';
 import { currentVerifiedLocalWriter, type LocalGrant } from '../persistence/identity.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
@@ -77,14 +78,16 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
   let liveScopes = auth.scopes;
   let liveOperations = auth.allowedOperations;
   let grantRevision = auth.grantRevision;
+  let callerMemberId: string | null = null;
   if (auth.principal.kind === 'oauth_client') {
-    const [row] = await ctx.engine.executeRaw<{ scope: string; source_id: string; federated_read: string[] | null; allowed_operations: string[] | null; grant_revision: number }>(
-      'SELECT scope,source_id,federated_read,allowed_operations,grant_revision FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL', [auth.principal.id]);
+    const [row] = await ctx.engine.executeRaw<{ scope: string; source_id: string; federated_read: string[] | null; allowed_operations: string[] | null; grant_revision: number; member_id: string | null }>(
+      "SELECT scope,source_id,federated_read,allowed_operations,grant_revision,to_jsonb(oauth_clients)->>'member_id' AS member_id FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL", [auth.principal.id]);
     if (!row || !hasScope(row.scope.split(/\s+/), 'read') || row.allowed_operations != null && !row.allowed_operations.includes(operation)) {
       throw opError('permission_denied', 'The shared skill reader grant was revoked or narrowed.',
         `Client ${auth.principal.id} was deleted or no longer allows ${operation}. Ask the brain host's operator to restore its grant, then reconnect.`,
         { fix: grantFix('oauth_client', `Shows whether client ${auth.principal.id} still exists and which operations it allows.`) });
     }
+    callerMemberId = row.member_id ?? null;
     liveSources = [...new Set([row.source_id, ...(row.federated_read ?? [])])].filter(Boolean);
     liveScopes = auth.scopes.filter(scope => hasScope(row.scope.split(/\s+/), scope));
     liveOperations = auth.allowedOperations == null ? row.allowed_operations : row.allowed_operations == null ? auth.allowedOperations : intersect(auth.allowedOperations, row.allowed_operations);
@@ -103,6 +106,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
         'This access token\'s stored permissions are malformed, so gbrain will not guess which sources it may read. Ask the brain host\'s operator to reissue the token.',
         { fix: grantFix('legacy_token', 'Shows the active tokens and clients so the operator can reissue this one.') });
     }
+    callerMemberId = typeof row?.member_id === 'string' ? row.member_id : null;
     const parsed = authSourcesFromGrant(tokenGrant);
     const currentOperations = tokenGrant.allowedOperations;
     if (currentOperations != null && !currentOperations.includes(operation)) {
@@ -113,6 +117,17 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     liveScopes = auth.scopes.filter(scope => hasScope(tokenGrant.scopes, scope));
     liveOperations = auth.allowedOperations == null ? currentOperations : currentOperations == null ? auth.allowedOperations : intersect(auth.allowedOperations, currentOperations);
     liveSources = parsed.allowedSources ?? [parsed.sourceId];
+  }
+  const owner = await ownerMemberId(ctx.engine);
+  if (owner && callerMemberId !== owner && liveSources.length > 0) {
+    const restricted = await ctx.engine.executeRaw<{ id: string }>(
+      "SELECT id FROM sources WHERE id=ANY($1::text[]) AND NOT archived AND COALESCE((config->>'owner_only')::boolean,false)=true",
+      [liveSources],
+    );
+    if (restricted.length > 0) {
+      const hidden = new Set(restricted.map(r => r.id));
+      liveSources = liveSources.filter(id => !hidden.has(id));
+    }
   }
   const scope = sourceScopeOpts(ctx);
   const allowed = intersect(scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : []), liveSources);
