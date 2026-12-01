@@ -54,6 +54,9 @@ describe('items', () => {
     const root = cells(join(tmp, 'partial'), 20);
     expect(() => census(root, ['beam-100k-a'])).toThrow(/expected exactly/);
     expect(() => census(root, [...CELLS, 'beam-100k-c'])).toThrow(/expected exactly/);
+    const failure = { outcome: 'answer_failure', judge_model: null, rubric: null, requests: [] };
+    writeFileSync(join(root, 'beam-100k-b', 'stages', 'judge', '5_x_0.json'), JSON.stringify({ ...failure, co_judge: failure }));
+    expect(census(root, CELLS).filter(u => u.query === '5_x_0').map(u => u.cell)).toEqual(Array(4).fill('beam-100k-a'));
     rmSync(join(root, 'beam-100k-b', 'stages', 'judge', '3_x_0.json'));
     expect(() => census(root, CELLS)).toThrow(/19 judge receipts for 20 answers/);
     const f = join(root, 'beam-100k-a', 'stages', 'judge', '4_x_0.json');

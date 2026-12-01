@@ -97,7 +97,8 @@ interface JudgeRecord { judge_model?: string; rubric?: Array<{ criterion: string
 /**
  * Every rubric item each judge scored, across exactly the `expected` cells under `cellsDir`. It refuses a cells
  * directory whose BEAM cells differ from `expected`, a cell whose judge receipts don't match its answers one for one,
- * and a receipt without both its protocol judge and its co-judge, so a partial copy can't be drawn from.
+ * and a receipt without both its protocol judge and its co-judge, so a partial copy can't be drawn from. A reader
+ * failure the run recorded with nothing to judge (outcome answer_failure on both, no judge model) has no item.
  */
 export function census(cellsDir: string, expected: readonly string[]): Unit[] {
   const units: Unit[] = [];
@@ -109,8 +110,9 @@ export function census(cellsDir: string, expected: readonly string[]): Unit[] {
     const answered = existsSync(answers) ? readdirSync(answers).filter(f => f.endsWith('.json')).sort() : [];
     if (!files.length || files.join(',') !== answered.join(',')) throw new Error(`${cell}: ${files.length} judge receipts for ${answered.length} answers; each answer needs its judge receipt`);
     for (const f of files) {
-      const rec = JSON.parse(readFileSync(join(dir, f), 'utf8')) as JudgeRecord & { co_judge?: JudgeRecord };
+      const rec = JSON.parse(readFileSync(join(dir, f), 'utf8')) as JudgeRecord & { outcome?: string; co_judge?: JudgeRecord & { outcome?: string } };
       const query = f.replace(/\.json$/, '');
+      if (rec.outcome === 'answer_failure' && rec.co_judge?.outcome === 'answer_failure' && rec.judge_model == null && rec.co_judge.judge_model == null) continue;
       if (!JUDGES.includes(rec.judge_model as Judge) || !JUDGES.includes(rec.co_judge?.judge_model as Judge)) throw new Error(`${cell}/${f}: receipt lacks a protocol judge and a co-judge from [${JUDGES.join(', ')}]`);
       for (const r of [rec, rec.co_judge]) {
         const judge = r?.judge_model as Judge;
