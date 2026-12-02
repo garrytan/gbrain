@@ -90,8 +90,14 @@ export interface ParseRetryDelayOpts {
   maxBackoffMs?: number;
 }
 
-const RFC7231_HTTP_DATE_RE =
-  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} (?:GMT|UTC)|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{1,2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} (?:GMT|UTC)|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4})$/;
+const RFC7231_ZONED_HTTP_DATE_RE =
+  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} (?:GMT|UTC)|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{1,2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} (?:GMT|UTC))$/;
+const RFC7231_ASCTIME_DATE_RE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: (\d)|(\d{2})) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+const RFC7231_MONTHS: Readonly<Record<string, number>> = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
+  Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
+};
 
 export interface EmbedBatchWithBackoffOpts {
   abortSignal?: AbortSignal;
@@ -197,7 +203,22 @@ export function parseRetryAfterHeaderMs(
     if (!Number.isFinite(secs)) return null;
     return Math.min(cap, Math.max(0, Math.ceil(secs * 1000)));
   }
-  if (!RFC7231_HTTP_DATE_RE.test(trimmed)) return null;
+  const asctime = RFC7231_ASCTIME_DATE_RE.exec(trimmed);
+  if (asctime) {
+    const month = RFC7231_MONTHS[asctime[1]!];
+    const day = Number(asctime[2] ?? asctime[3]);
+    const hour = Number(asctime[4]);
+    const minute = Number(asctime[5]);
+    const second = Number(asctime[6]);
+    const year = Number(asctime[7]);
+    if (month === undefined || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) return null;
+    const dateMs = Date.UTC(year, month, day, hour, minute, second);
+    if (!Number.isFinite(dateMs)) return null;
+    const check = new Date(dateMs);
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month || check.getUTCDate() !== day) return null;
+    return Math.min(cap, Math.max(0, Math.ceil(dateMs - nowMs)));
+  }
+  if (!RFC7231_ZONED_HTTP_DATE_RE.test(trimmed)) return null;
   const dateMs = Date.parse(trimmed);
   if (!Number.isFinite(dateMs)) return null;
   return Math.min(cap, Math.max(0, Math.ceil(dateMs - nowMs)));
@@ -228,10 +249,8 @@ export function parseRetryDelayMs(
   const maxBackoffMs = opts?.maxBackoffMs ?? RATE_LIMIT_MAX_BACKOFF_MS;
   const headerMs = parseRetryAfterHeaderMs(rawHeader, opts?.nowMs, maxBackoffMs);
   let delayMs = RATE_LIMIT_FALLBACK_MS;
-  let cappedByHeader = false;
   if (headerMs !== null) {
     delayMs = Math.min(maxBackoffMs, headerMs + RATE_LIMIT_PAD_MS);
-    cappedByHeader = true;
   } else {
     const msMatch = msg.match(/try again in (\d+)ms/i);
     const secMatch = msg.match(/try again in ([\d.]+)s/i);
@@ -239,9 +258,14 @@ export function parseRetryDelayMs(
     else if (secMatch) delayMs = Math.ceil(parseFloat(secMatch[1]) * 1000) + RATE_LIMIT_PAD_MS;
   }
   // D2: ±30% jitter to decorrelate the herd of 20 workers.
+  // When a structured Retry-After header is present, never jitter below the
+  // provider's stated minimum delay and never exceed maxBackoffMs.
   const jitterFactor = 1 + (rng() * 2 - 1) * RATE_LIMIT_JITTER;
   const jittered = Math.max(1, Math.floor(delayMs * jitterFactor));
-  return cappedByHeader ? Math.min(maxBackoffMs, jittered) : jittered;
+  if (headerMs !== null) {
+    return Math.min(maxBackoffMs, Math.max(headerMs, jittered));
+  }
+  return jittered;
 }
 
 /**

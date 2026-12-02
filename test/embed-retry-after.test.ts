@@ -18,6 +18,7 @@ import {
   rateLimitDelayMs,
 } from '../src/core/embed-retry.ts';
 
+const MIN_JITTER_RNG = () => 0.0;
 const NEUTRAL_RNG = () => 0.5;
 const MAX_JITTER_RNG = () => 1.0;
 
@@ -36,9 +37,12 @@ describe('parseRetryAfterHeaderMs (RFC 7231)', () => {
     expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2026 07:27:00 GMT', nowMs)).toBe(0);
     // Exact current instant clamps to 0ms
     expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2026 07:28:00 GMT', nowMs)).toBe(0);
-    // RFC 850 and asctime formats
+    // RFC 850 and asctime formats (RFC 7231 §7.1.1.1: asctime is always GMT)
     expect(parseRetryAfterHeaderMs('Wednesday, 21-Oct-26 07:28:03 GMT', nowMs)).toBe(3_000);
     expect(parseRetryAfterHeaderMs('Wed Oct 21 07:28:04 2026', nowMs)).toBe(4_000);
+    expect(parseRetryAfterHeaderMs('Sun Nov  6 08:49:37 1994', Date.UTC(1994, 10, 6, 8, 49, 27))).toBe(10_000);
+    // Reject impossible calendar rollover dates in asctime
+    expect(parseRetryAfterHeaderMs('Sun Feb 31 08:49:37 1994', Date.UTC(1994, 1, 28, 8, 49, 27))).toBeNull();
   });
 
   test('ignores malformed, negative, and garbage values cleanly', () => {
@@ -123,12 +127,18 @@ describe('parseRetryDelayMs & rateLimitDelayMs header integration', () => {
     ).toBe(RATE_LIMIT_PAD_MS);
   });
 
-  test('clamps capped header delays even under maximum positive jitter', () => {
+  test('clamps capped header delays under max jitter and never jitters below provider Retry-After minimum', () => {
     const nowMs = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
     expect(parseRetryDelayMs('429', MAX_JITTER_RNG, { retryAfterHeader: '999999', nowMs }))
       .toBe(RATE_LIMIT_MAX_BACKOFF_MS);
     expect(parseRetryDelayMs('429', MAX_JITTER_RNG, { retryAfterHeader: '999999', nowMs, maxBackoffMs: 12_000 }))
       .toBe(12_000);
+    // Negative jitter must never shorten a valid Retry-After below the provider's stated minimum
+    expect(parseRetryDelayMs('429', MIN_JITTER_RNG, { retryAfterHeader: '240', nowMs })).toBe(240_000);
+    expect(parseRetryDelayMs('429', MIN_JITTER_RNG, { retryAfterHeader: '3', nowMs })).toBe(3_000);
+    expect(rateLimitDelayMs('429', 0, MIN_JITTER_RNG, { retryAfterHeader: '240', nowMs })).toBe(240_000);
+    // Prose and fallback still preserve full ±30% jitter
+    expect(parseRetryDelayMs('Please try again in 10s', MIN_JITTER_RNG)).toBe(Math.floor(10_500 * 0.7));
   });
 
   test('precedence: valid header wins over prose; invalid header falls through to prose; neither uses fallback', () => {

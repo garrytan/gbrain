@@ -243,9 +243,13 @@ async function postToken(
 ): Promise<{ res: Response; body: TokenResponse & TokenErrorBody }> {
   const res = await fetchImpl(googleTokenUrl(), {
     method: 'POST',
+    redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(params).toString(),
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new CredentialError('upstream', `: token endpoint rejected redirect HTTP ${res.status}`);
+  }
   const body = (await res.json().catch(() => ({}))) as TokenResponse & TokenErrorBody;
   return { res, body };
 }
@@ -374,8 +378,12 @@ export async function fetchUserinfoEmail(
   fetchImpl: FetchImpl = fetch,
 ): Promise<string> {
   const res = await fetchImpl(googleUserinfoUrl(), {
+    redirect: 'manual',
     headers: { authorization: `Bearer ${accessToken}` },
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new CredentialError('upstream', `: userinfo rejected redirect HTTP ${res.status}`);
+  }
   if (!res.ok) throw new CredentialError('upstream', `: userinfo HTTP ${res.status}`);
   const body = (await res.json()) as { email?: string };
   if (!body.email) throw new CredentialError('upstream', ': userinfo returned no email');
@@ -386,9 +394,13 @@ export async function fetchUserinfoEmail(
 export async function fetchTokenScopes(accessToken: string, fetchImpl: FetchImpl = fetch): Promise<string[]> {
   const res = await fetchImpl(googleTokeninfoUrl(), {
     method: 'POST',
+    redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ access_token: accessToken }).toString(),
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new CredentialError('upstream', `: tokeninfo rejected redirect HTTP ${res.status}`);
+  }
   if (!res.ok) throw new CredentialError('upstream', `: tokeninfo HTTP ${res.status}`);
   const body = (await res.json()) as { scope?: string };
   return (body.scope ?? '').split(/\s+/).filter(Boolean);
@@ -454,6 +466,7 @@ export async function fetchSendAsAliases(
 ): Promise<string[]> {
   try {
     const res = await fetchImpl(gmailSendAsUrl(), {
+      redirect: 'manual',
       headers: { authorization: `Bearer ${accessToken}` },
     });
     if (!res.ok) return [];

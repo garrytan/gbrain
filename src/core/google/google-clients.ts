@@ -113,6 +113,7 @@ export class GoogleApiClient {
     for (let attempt = 0; attempt <= maxAttempt; attempt++) {
       const token = await this.tokens.getAccessToken();
       const res = await this.fetchImpl(url, {
+        redirect: 'manual',
         headers: { authorization: `Bearer ${token}` },
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
@@ -121,6 +122,9 @@ export class GoogleApiClient {
           .then(bytes => JSON.parse(bytes.toString('utf8')))
         : res.json();
       if (res.ok) return (await readJSON()) as T;
+      if (res.status >= 300 && res.status < 400) {
+        throw new CredentialError('upstream', `: HTTP ${res.status} redirect rejected on ${apiHint}`);
+      }
 
       if (res.status === 401 && attempt < retries) {
         this.log('[google] HTTP 401; refreshing access token');

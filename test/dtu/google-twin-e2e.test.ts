@@ -26,7 +26,13 @@ import {
   resolveGoogleTwinOrigin,
 } from '../../src/core/google/base-url.ts';
 import { GmailClient, GoogleApiDisabledError } from '../../src/core/google/google-clients.ts';
-import { GoogleTokenProvider } from '../../src/core/creds/providers/google.ts';
+import {
+  GoogleTokenProvider,
+  exchangeCode,
+  fetchSendAsAliases,
+  fetchTokenScopes,
+  fetchUserinfoEmail,
+} from '../../src/core/creds/providers/google.ts';
 import { parseGoogleSourceConfig } from '../../src/core/google/source-config.ts';
 import { readGoogleState, runGoogleSync } from '../../src/core/google/google-source.ts';
 
@@ -149,6 +155,69 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
       httpCalls: 0,
       contractViolations: 0,
       keyAssertions: { rejectedCases: rejectedCases.length, loopbackAccepted: true },
+    });
+  });
+
+  test('0b. Security guard: credential-bearing Google OAuth and API requests reject HTTP redirects without following', async () => {
+    const t0 = Date.now();
+    let targetHits = 0;
+    const targetServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch() {
+        targetHits++;
+        return new Response(JSON.stringify({ leaked: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    const redirector = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req) {
+        const u = new URL(req.url);
+        return new Response(null, {
+          status: 307,
+          headers: { location: `http://127.0.0.1:${targetServer.port}${u.pathname}` },
+        });
+      },
+    });
+    try {
+      const origin = `http://127.0.0.1:${redirector.port}`;
+      await withEnv({ GBRAIN_GOOGLE_API_BASE_URL: origin }, async () => {
+        await expect(
+          exchangeCode({
+            clientId: 'twin-client',
+            clientSecret: 'twin-test-secret',
+            code: 'auth-code-1',
+            redirectUri: 'http://127.0.0.1:9999/cb',
+            codeVerifier: 'verifier-1',
+          }),
+        ).rejects.toThrow(/redirect/i);
+
+        await expect(fetchTokenScopes('ya29.twin-token')).rejects.toThrow(/redirect/i);
+        await expect(fetchUserinfoEmail('ya29.twin-token')).rejects.toThrow(/redirect/i);
+        expect(await fetchSendAsAliases('ya29.twin-token')).toEqual([]);
+
+        const gmail = new GmailClient({
+          getAccessToken: async () => 'ya29.twin-token',
+          forceRefresh: async () => 'ya29.twin-token',
+        });
+        await expect(gmail.getProfile()).rejects.toThrow(/redirect/i);
+      });
+      expect(targetHits).toBe(0);
+    } finally {
+      redirector.stop(true);
+      targetServer.stop(true);
+    }
+    outcomes.push({
+      name: 'google-redirect-rejection',
+      passed: true,
+      durationMs: Date.now() - t0,
+      httpCalls: 5,
+      contractViolations: 0,
+      keyAssertions: { redirectTargetHits: targetHits, redirectsRejected: true },
     });
   });
 
