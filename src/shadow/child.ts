@@ -225,6 +225,8 @@ interface OpenedStore {
   retryable: boolean;
   /** True once a takeover was refused because the seed changed since the first open: no later open can succeed in this child. */
   seedChanged: () => boolean;
+  /** Set when the store held no seed or another seed than the one this open expected (named here): a reseed that names another seed ends that refusal. */
+  refusedUnder?: string | null;
 }
 
 /** Opens the Rust store for the child; a failure leaves no engine and names the reason, it never throws. */
@@ -284,7 +286,8 @@ async function openRustStore(
     // unverified one (no evidence epoch from seed.json), and the child goes quiet (`openTimedOut`) so its watchdog restarts it.
     const wrongStore = code === 'store_unseeded' || code === 'store_seed_mismatch' || code === 'store_unverified' || code === 'open_timeout';
     const refused = code === 'store_admission_busy' || code === 'seed_changed' || notYet || wrongStore;
-    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, retryable: notYet && !openTimedOut, seedChanged: guard.changed };
+    const refusedUnder = code === 'store_unseeded' || code === 'store_seed_mismatch' ? { refusedUnder: startSeedId } : {};
+    return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, retryable: notYet && !openTimedOut, seedChanged: guard.changed, ...refusedUnder };
   }
 }
 
@@ -461,6 +464,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const heartbeat = setInterval(() => {
     if (openTimedOut || stalled.size >= SHADOW_CHILD_STALL_LIMIT) return; // wedged in native work: go quiet so the watchdog restarts this child
     if (opened.seedChanged()) return; // a takeover found a new seed this child can never open: go quiet so a new child opens it
+    // A store refused for holding no seed or another seed: once seed.json names another seed (a reseed replaced the store), go quiet the same way.
+    if (opened.refusedUnder !== undefined && (readSeedRecord(shadowDir)?.seed_id ?? null) !== opened.refusedUnder) return;
     retryAdmission();
     follow.tick();
     if (wedged.open()) return; // the follow chain is stuck: no heartbeat until it recovers
