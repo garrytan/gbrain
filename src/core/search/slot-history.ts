@@ -26,7 +26,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
 import { CHANGE_CUE, deriveSlotEnds, isSlotDimension, normalizeSlotScope, SCOPED_SLOT_BASES, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS, SLOT_SCOPE_ALIASES, slotBaseDimension } from '../facts/slots.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
-import { BASENAME_DIRS, fallbackSlugify } from '../entities/resolve.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readSlotRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
@@ -370,7 +371,7 @@ const SCOPE_STOPWORDS = new Set([
   'there', 'here', 'current', 'currently', 'latest', 'recent', 'new', 'old', 'used', 'using', 'use', 'uses',
   'primary', 'main', 'overall', 'general', 'default', 'year', 'years', 'month', 'months', 'week', 'weeks', 'day',
   'days', 'quarter', 'quarters', 'time', 'period', 'long', 'while', 'decade', 'decades', 'company', 'org',
-  'organization', 'team', 'project', 'product', 'service', 'entity', 'work', 'working', 'run', 'running',
+  'organization', 'team', 'project', 'entity', 'work', 'working', 'run', 'running',
 ]);
 
 const KNOWN_SCOPE_CANONICALS = new Set(Object.values(SLOT_SCOPE_ALIASES));
@@ -461,6 +462,19 @@ function scopeMatchesSet(scope: string, wanted: ReadonlySet<string>): boolean {
   return false;
 }
 
+function expandScopeStems(scopes: Iterable<string>): Set<string> {
+  const stems = new Set<string>();
+  for (const s of scopes) {
+    for (const tok of s.split('_')) stems.add(stemToken(tok));
+    for (const [alias, canon] of Object.entries(SLOT_SCOPE_ALIASES)) {
+      if (canon === s) {
+        for (const tok of alias.split('_')) stems.add(stemToken(tok));
+      }
+    }
+  }
+  return stems;
+}
+
 function filterScopedSlotRows<T extends { dimension?: string | null; fact: string }>(
   rows: readonly T[],
   slotDims: readonly string[],
@@ -473,11 +487,11 @@ function filterScopedSlotRows<T extends { dimension?: string | null; fact: strin
   if (!scopedBases.length) return { rows: [...rows], narrowedScopes };
 
   const skip = entityTokens(keys, entityTitle);
-  const kept: T[] = [];
+  const kept = new Set<T>();
   const handled = new Set<string>(scopedBases);
   for (const r of rows) {
     const base = r.dimension ? slotBaseDimension(r.dimension) : '';
-    if (!handled.has(base)) kept.push(r);
+    if (!handled.has(base)) kept.add(r);
   }
 
   for (const base of scopedBases) {
@@ -493,28 +507,28 @@ function filterScopedSlotRows<T extends { dimension?: string | null; fact: strin
     if (matchedScoped.length > 0) {
       const matchedSet = new Set(matchedScoped.map(r => r.dimension!.slice(r.dimension!.indexOf(':') + 1)));
       narrowedScopes.set(base, matchedSet);
-      const wantedStems = new Set([...matchedSet, ...wanted].map(stemToken));
-      kept.push(...matchedScoped);
+      const wantedStems = expandScopeStems([...matchedSet, ...wanted]);
+      for (const r of matchedScoped) kept.add(r);
       for (const r of family) {
         if (r.dimension === base) {
           const stems = factStems(r.fact);
-          if ([...wantedStems].some(s => stems.has(s))) kept.push(r);
+          if ([...wantedStems].some(s => stems.has(s))) kept.add(r);
         }
       }
     } else if (explicit.size > 0) {
       narrowedScopes.set(base, explicit);
-      const wantedStems = new Set([...explicit].map(stemToken));
+      const wantedStems = expandScopeStems(explicit);
       for (const r of family) {
         if (r.dimension === base) {
           const stems = factStems(r.fact);
-          if ([...wantedStems].some(s => stems.has(s))) kept.push(r);
+          if ([...wantedStems].some(s => stems.has(s))) kept.add(r);
         }
       }
     } else {
-      kept.push(...family);
+      for (const r of family) kept.add(r);
     }
   }
-  return { rows: kept, narrowedScopes };
+  return { rows: rows.filter(r => kept.has(r)), narrowedScopes };
 }
 
 function selectTemporalFacts(
@@ -543,33 +557,57 @@ function selectTemporalFacts(
     return { tier1: interleaveByWindow(entries, windows.length).slice(0, MAX_GENERAL_HISTORY_ROWS), fallback: [] };
   }
 
+  const narrowedStems = new Map<string, Set<string>>();
+  const narrowedCueStems = new Set<string>();
+  if (narrowedScopes?.size) {
+    for (const [base, scopes] of narrowedScopes) {
+      narrowedStems.set(base, expandScopeStems(scopes));
+      for (const w of BASE_CUE_WORDS[base] ?? []) narrowedCueStems.add(stemToken(w));
+    }
+  }
+  const effectiveTopics = narrowedCueStems.size ? topics.filter(t => !narrowedCueStems.has(t)) : topics;
+
   const eligibleRows = narrowedScopes?.size
     ? datedRows.filter(row => {
         if (!row.dimension) return true;
         const base = slotBaseDimension(row.dimension);
-        const narrow = narrowedScopes.get(base);
+        let narrow = narrowedScopes.get(base);
+        let allowed = narrowedStems.get(base);
+        if (!narrow) {
+          for (const [nBase, aliases] of Object.entries(MULTI_VALUE_DIM_ALIASES)) {
+            if (narrowedScopes.has(nBase) && aliases.includes(row.dimension)) {
+              narrow = narrowedScopes.get(nBase);
+              allowed = narrowedStems.get(nBase);
+              break;
+            }
+          }
+        }
         if (!narrow) return true;
         if (row.dimension.includes(':')) {
           return scopeMatchesSet(row.dimension.slice(row.dimension.indexOf(':') + 1), narrow);
         }
         const stems = factStems(row.fact);
-        return [...narrow].some(s => stems.has(stemToken(s)));
+        return [...allowed!].some(s => stems.has(s));
       })
     : datedRows;
   if (!eligibleRows.length) return { tier1: [], fallback: [] };
 
   const dimSet = new Set(expandAllowedDimensions(dims));
-  const dimFactRegexes = dims.map(d => DIMENSION_FACT_CUES.get(d)).filter((r): r is RegExp => !!r);
   const scored = eligibleRows.map(row => {
     const stems = factStems(row.fact);
     const rowBase = row.dimension != null ? slotBaseDimension(row.dimension) : null;
     const dimMatch = row.dimension != null && (dimSet.has(row.dimension) || (rowBase != null && dimSet.has(rowBase)));
     const metricNorm = row.claim_metric ? stemToken(row.claim_metric) : '';
     const metricRaw = row.claim_metric?.toLowerCase() ?? '';
-    const claimMatch = !!metricRaw && topics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
-    const dimCueMatch = dimFactRegexes.some(re => re.test(row.fact));
+    const claimMatch = !!metricRaw && effectiveTopics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
+    const dimCueMatch = dims.some(d => {
+      const re = DIMENSION_FACT_CUES.get(d);
+      if (!re || !re.test(row.fact)) return false;
+      const scopeStems = narrowedStems.get(d);
+      return !scopeStems || [...scopeStems].some(s => stems.has(s));
+    });
     let topicHits = 0;
-    for (const t of topics) if (stems.has(t)) topicHits++;
+    for (const t of effectiveTopics) if (stems.has(t)) topicHits++;
     const direct = dimMatch || claimMatch || dimCueMatch || topicHits > 0;
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
     const wm = temporalWindowMatch(row.valid_from, row.valid_until, windows);
@@ -657,7 +695,7 @@ export interface EntityKeys { source_id: string; canonical: string; slugs: strin
 export async function entityKeys(engine: BrainEngine, sourceId: string, slug: string, readScope: PageReadScope): Promise<EntityKeys> {
   const excludePrivate = readScope.excludePrivate ?? false;
   if (!slug.includes('/')) {
-    const params: unknown[] = [sourceId, BASENAME_DIRS.map(dir => dir + '/' + slug)];
+    const params: unknown[] = [sourceId, NAME_KEY_PAGE_DIRS.map(dir => dir + '/' + slug)];
     const filter = pageReadFilter('p', { ...readScope, sourceId: undefined, sourceIds: undefined }, params, true);
     const pages = await engine.executeRaw<{ slug: string }>('SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ' + filter + ' LIMIT 2', params);
     if (pages.length === 1) {

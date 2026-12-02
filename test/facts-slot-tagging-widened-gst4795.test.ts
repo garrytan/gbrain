@@ -14,7 +14,7 @@ import { deriveSlotEnds, normalizeSlot, SLOT_DIMENSIONS, type SlotRow } from '..
 import { SLOT_TAG_SYSTEM, TAGGED_SLOT_DIMENSIONS, tagSlots } from '../src/core/facts/slot-tagging.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { applySlotEnds } from '../src/core/search/slot-ends.ts';
-import { isTemporalHistoryQuery, readSlotHistory, slotHistoryDimension } from '../src/core/search/slot-history.ts';
+import { isTemporalHistoryQuery, readSlotHistory, slotHistoryDimension, slotWindows } from '../src/core/search/slot-history.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
@@ -625,6 +625,68 @@ for (const backend of testBackends()) {
       const afterAdopt = await dispatchToolCall(engine, 'query', { query: "How has Shadow Squad's budget changed over time?", expand: false, use_cache: false, limit: 50, token_budget: 5500 },
         { remote: true, transport: 'stdio', sourceId, auth, config: { engine: engine.kind } as never, logger });
       expect(afterAdopt.content.map(c => (c as { text?: string }).text ?? '').join('\n')).not.toContain('$900k');
+
+      // 14. Explicit "product lead" preserves canonical scope 'product' and excludes 'lead:engineering'
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'companies/acme-example', 'Maya Example became product lead at Acme Example.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-07-01T00:00:00Z'::timestamptz, 'lead:product', 'Maya Example', $2, 'active')`,
+        [sourceId, valueHash('Maya Example')],
+      );
+      const prodLeadHistory = await readSlotHistory(engine, 'Show the history of the product lead at Acme Example.', scope, readScope, '2026-12-01');
+      expect(prodLeadHistory).not.toBeNull();
+      const prodLeadText = prodLeadHistory!.rows.map(r => r.fact).join('\n');
+      expect(prodLeadText).toContain('Maya Example');
+      expect(prodLeadText).not.toContain('Priya Example');
+      expect(prodLeadText).not.toContain('Dana Example');
+
+      // 15. Untagged fact (dimension IS NULL) about an unrelated vendor never pins into a scoped cloud vendor query
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from)
+         VALUES ($1, 'companies/acme-example', 'Acme Example switched payroll provider to ADP as its payroll vendor.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-08-01T00:00:00Z'::timestamptz)`,
+        [sourceId],
+      );
+      const cloudOnly = await readSlotHistory(engine, 'Which cloud vendors did Acme Example use over time?', scope, readScope, '2026-12-01');
+      expect(cloudOnly).not.toBeNull();
+      const cloudOnlyText = cloudOnly!.rows.map(r => r.fact).join('\n');
+      expect(cloudOnlyText).toContain('NimbusCloud');
+      expect(cloudOnlyText).not.toContain('ADP');
+
+      // 16. Reverse bare-key adoption in entityKeys/slotWindows closes an old bare-key fact against a products/ replacement
+      const bareOldRows = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status, source_markdown_slug)
+         VALUES ($1, 'atlas-product', 'Atlas Product was in beta status.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-01-10T00:00:00Z'::timestamptz, 'status', 'beta', $2, 'active', 'conversations/2024-01-15/ops-q1')
+         RETURNING id`,
+        [sourceId, valueHash('beta')],
+      );
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status, source_markdown_slug)
+         VALUES ($1, 'products/atlas-product', 'Atlas Product changed status to GA.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-03-01T00:00:00Z'::timestamptz, 'status', 'GA', $2, 'active', 'conversations/2024-01-15/ops-q1')`,
+        [sourceId, valueHash('GA')],
+      );
+      const oldBareId = Number(bareOldRows[0]!.id);
+      const bareWindows = await slotWindows(engine, scope, readScope, [{
+        id: oldBareId, source_id: sourceId, entity_slug: 'atlas-product', fact: 'Atlas Product was in beta status.',
+        kind: 'fact', source: 'cli:extract-conversation-facts:v1', claim_metric: null, claim_period: null,
+        dimension: 'status', value_hash: valueHash('beta'), valid_from: '2024-01-10T00:00:00Z',
+        valid_until: null, created_at: '2024-01-10T00:00:00Z', source_markdown_slug: 'conversations/2024-01-15/ops-q1',
+        entity: true,
+      }], null);
+      expect(bareWindows.get(oldBareId)?.toISOString().slice(0, 10)).toBe('2025-03-01');
+
+      // 17. Multi-dimension query (budget + cloud vendor) preserves chronological newest-first order in readSlotHistory
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'orgs/northstar-org', 'Northstar Org used SkyCloud as its cloud vendor.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2020-01-01T00:00:00Z'::timestamptz, 'vendor:cloud', 'SkyCloud', $2, 'active'),
+                ($1, 'orgs/northstar-org', 'Northstar Org budget was $1M.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2021-01-01T00:00:00Z'::timestamptz, 'budget', '$1M', $3, 'active'),
+                ($1, 'orgs/northstar-org', 'Northstar Org raised its budget to $2M.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2022-01-01T00:00:00Z'::timestamptz, 'budget', '$2M', $4, 'active')`,
+        [sourceId, valueHash('SkyCloud'), valueHash('$1M'), valueHash('$2M')],
+      );
+      const multiDim = await readSlotHistory(engine, "How have Northstar Org's budget and cloud vendors changed over time?", scope, readScope, '2026-12-01');
+      expect(multiDim).not.toBeNull();
+      expect(multiDim!.rows).toHaveLength(3);
+      expect(multiDim!.rows[0]!.fact).toContain('$2M');
+      expect(multiDim!.rows[1]!.fact).toContain('$1M');
+      expect(multiDim!.rows[2]!.fact).toContain('SkyCloud');
     }, 60_000);
   });
 }
