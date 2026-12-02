@@ -459,6 +459,83 @@ fn a_failed_format_write_after_the_hold_record_is_repaired_by_the_retry_on_the_s
     });
 }
 
+/// Many seed calls publishing the seeded number at once on one handle: the handle sat at 7 because an earlier publish
+/// failed (an obstacle where `format::write` puts its temporary file), the seed record is committed, and every call
+/// then finds format 7. Each call must succeed, whichever of them writes `FORMAT`, and `FORMAT` must end at 19.
+#[test]
+fn concurrent_publications_of_the_seeded_number_all_succeed() {
+    const THREADS: usize = 8;
+    for round in 0..60 {
+        let dir = fresh_dir(&format!("concurrent-publish-{round}")).join("brain");
+        let store = open(&dir);
+        fs::create_dir(dir.join("FORMAT.tmp")).unwrap();
+        store
+            .import_relation("seed-1", "config", vec![config_row("k", "v")])
+            .expect_err("the FORMAT write fails the call");
+        fs::remove_dir(dir.join("FORMAT.tmp")).unwrap();
+        assert_eq!(store.info().format_version, 7);
+        let barrier = std::sync::Barrier::new(THREADS);
+        let results: Vec<Result<()>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        store.publish_seeded_format()
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        for result in results {
+            result.unwrap_or_else(|e| panic!("round {round}: {}: {}", e.code, e.message));
+        }
+        assert_eq!(
+            crate::format::read(&dir).unwrap().unwrap().format_version,
+            19
+        );
+        assert_eq!(store.info().format_version, 19);
+        drop(store);
+        assert_eq!(numbers(&dir), (19, 19));
+        clean(&dir);
+    }
+}
+
+/// Concurrent imports into one seeded store, as the addon runs them: all succeed and the store ends at 19.
+#[test]
+fn concurrent_imports_into_a_new_store_all_succeed() {
+    const THREADS: usize = 8;
+    for round in 0..60 {
+        let dir = fresh_dir(&format!("concurrent-import-{round}")).join("brain");
+        let store = open(&dir);
+        let barrier = std::sync::Barrier::new(THREADS);
+        let results: Vec<Result<()>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS)
+                .map(|n| {
+                    let (store, barrier) = (&store, &barrier);
+                    scope.spawn(move || {
+                        barrier.wait();
+                        store
+                            .import_relation(
+                                "seed-1",
+                                "config",
+                                vec![config_row(&format!("k{n}"), "v")],
+                            )
+                            .map(|_| ())
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        for result in results {
+            result.unwrap_or_else(|e| panic!("round {round}: {}: {}", e.code, e.message));
+        }
+        assert_eq!(store.info().format_version, 19);
+        drop(store);
+        assert_eq!(numbers(&dir), (19, 19));
+        clean(&dir);
+    }
+}
+
 /// A closed store a seed of the previous build left part way: a seed record at the native number.
 fn partial_dir(name: &str) -> PathBuf {
     let dir = seeded_dir(name);
