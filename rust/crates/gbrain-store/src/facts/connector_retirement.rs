@@ -11,23 +11,41 @@
 //! `expireConnectorFacts`. `listConnectorFactGroups` orders by source id then slug with `COLLATE "C"` on
 //! Postgres, so every engine answers in byte order. `FOR UPDATE` has no argument: a write transaction already holds the store's one writer.
 
-use super::doctor::every_fact;
-use super::{FactRecord, read_fact, write_fact};
+use super::{FactRecord, for_each_source_fact, read_fact, write_fact};
 use crate::Store;
 use crate::error::Result;
+use crate::kv::KvRead;
 use crate::links::no_nul;
-use crate::sources::read_source;
+use crate::sources::{all_sources, read_source};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// The facts of a connector with no `expired_at`, every source's, in id order.
-fn active_of(rows: Vec<FactRecord>, fact_source: &str) -> Vec<FactRecord> {
-    let mut rows: Vec<FactRecord> = rows
-        .into_iter()
-        .filter(|f| f.source == fact_source && f.expired_at_us.is_none())
-        .collect();
-    rows.sort_by_key(|f| f.id);
-    rows
+/// Calls `f` with each fact of the connector with no `expired_at`, every source's: source by source, a page of ids at a
+/// time, so only the matching facts are kept by the caller (a brain's other facts and their embeddings are never held).
+fn for_each_active_of(
+    read: &dyn KvRead,
+    fact_source: &str,
+    f: &mut dyn FnMut(&FactRecord) -> Result<()>,
+) -> Result<()> {
+    let mut failure = None;
+    for source in all_sources(read)? {
+        for_each_source_fact(read, &source.id, &mut |fact| {
+            if fact.source != fact_source || fact.expired_at_us.is_some() {
+                return true;
+            }
+            match f(fact) {
+                Ok(()) => true,
+                Err(e) => {
+                    failure = Some(e);
+                    false
+                }
+            }
+        })?;
+        if let Some(e) = failure.take() {
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 impl Store {
@@ -38,13 +56,14 @@ impl Store {
         let read = self.read()?;
         let mut active = 0u64;
         let mut stuck = 0u64;
-        for fact in active_of(every_fact(&*read)?, fact_source) {
+        for_each_active_of(&*read, fact_source, &mut |fact| {
             active += 1;
             let live_source = read_source(&*read, &fact.source_id)?.is_some_and(|s| !s.archived);
             if fact.source_markdown_slug.is_none() || !live_source {
                 stuck += 1;
             }
-        }
+            Ok(())
+        })?;
         Ok(json!({ "active": active, "stuck": stuck }))
     }
 
@@ -54,13 +73,17 @@ impl Store {
         no_nul("listConnectorFactGroups", &[("factSource", fact_source)])?;
         let read = self.read()?;
         let mut groups: BTreeMap<(String, String), Vec<u64>> = BTreeMap::new();
-        for fact in active_of(every_fact(&*read)?, fact_source) {
-            if let Some(slug) = fact.source_markdown_slug {
+        for_each_active_of(&*read, fact_source, &mut |fact| {
+            if let Some(slug) = &fact.source_markdown_slug {
                 groups
-                    .entry((fact.source_id, slug))
+                    .entry((fact.source_id.clone(), slug.clone()))
                     .or_default()
                     .push(fact.id);
             }
+            Ok(())
+        })?;
+        for ids in groups.values_mut() {
+            ids.sort_unstable();
         }
         Ok(groups
             .into_iter()
