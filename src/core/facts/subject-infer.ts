@@ -212,9 +212,16 @@ function shedOpener<T extends { query: string }>(c: T): T {
   return rest.length && SENTENCE_OPENERS.has(first!.toLowerCase()) ? { ...c, query: rest.join(' ') } : c;
 }
 
+function isElidedArticleWord(query: string): boolean {
+  return /^[Ll]['’]\p{Ll}[\p{Ll}\p{M}-]*$/u.test(query);
+}
+
 function isNonName(query: string): boolean {
   if (/\s/.test(query)) return false;
-  return isCommonCapitalizedWord(query) || ROLE_AND_TERM_TOKENS.has(query.toLowerCase()) || ATTRIBUTION_LABELS.has(query.toLowerCase());
+  return isCommonCapitalizedWord(query)
+    || ROLE_AND_TERM_TOKENS.has(query.toLowerCase())
+    || ATTRIBUTION_LABELS.has(query.toLowerCase())
+    || isElidedArticleWord(query);
 }
 
 const WORD_CHAR = /[\p{L}\p{N}_/-]/u;
