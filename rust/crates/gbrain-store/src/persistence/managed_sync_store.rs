@@ -18,7 +18,7 @@ use std::collections::HashSet;
 
 use super::effects::all_effects;
 use super::housekeeping::HousekeepingRow;
-use super::op_checkpoint::{delete_op_checkpoint_in, parent_key};
+use super::op_checkpoint::{delete_op_checkpoint_in, parent_key, write_op_checkpoint_record_in};
 use super::projection_queue::parse_timestamptz;
 use super::worktrees::{
     SOURCE_BINDING, SourceBindingRecord, read_host_record, read_worktree_record, scan_records,
@@ -1993,7 +1993,9 @@ fn run_write(tx: &mut dyn KvWrite, env: &dyn Env, name: &str, p: &[Value]) -> Re
             rows(vec![])
         }
         "slice_put" => {
-            put_row(tx, env, &text(p, 0)?, &text(p, 1)?, jsonb_param(p, 2)?)?;
+            // The table's own rules apply: the records are a JSON array and hold no NUL.
+            let (op, fingerprint, value) = (text(p, 0)?, text(p, 1)?, jsonb_param(p, 2)?);
+            write_op_checkpoint_record_in(tx, env, &op, &fingerprint, Some(&value))?;
             rows(vec![])
         }
         "slice_clear" => {
