@@ -19,7 +19,11 @@
  * (claude `-p`/`--print`, codex `exec`) with a claude or codex process
  * among its ancestors. Headless alone is not enough: the owner scripting
  * `claude -p` is still the owner. A `claude remote-control` server is not such
- * an ancestor: each session it hosts is headless but typed by the owner.
+ * an ancestor: each session it hosts is headless but typed by the owner, and
+ * neither is the npm `codex` wrapper that runs the native binary as its child.
+ * Codex's SessionEnd hook detaches the gbrain process, which then has no
+ * harness above it, so the hook's shell records the ancestry first and names
+ * the file in `GBRAIN_HOOK_ANCESTRY` (`hookAncestry`, GST-3216).
  *
  * Sidecar `<sessionId>.speaker.json` (0600, tmp+rename) beside the corpus
  * files, written BEFORE any corpus file of the session; the first record is
@@ -29,7 +33,7 @@
  * a sidecar would re-attribute the owner's banked turns.
  */
 
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync } from '../spawn.ts';
 import { basename, dirname, join } from 'node:path';
 import { corpusFileSessionId, SPEAKER_SIDECAR_SUFFIX, speakerFileName } from './corpus-segments.ts';
@@ -41,6 +45,13 @@ const LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const RESERVED = new Set(['off', 'owner']);
 const ANCESTRY_MAX_DEPTH = 12;
 const ANCESTRY_BUDGET_MS = 300;
+/**
+ * Set by Codex's detached SessionEnd command: a file of `<pid> <p|s> <hex>` lines, nearest first, recorded before it
+ * detached. `p` is /proc's NUL-separated argv, `s` a ps `ppid args` line; hex keeps an argument's newlines from
+ * forging a record. Records are whole, as the live read is; past the cap only whole records are read.
+ */
+export const HOOK_ANCESTRY_ENV = 'GBRAIN_HOOK_ANCESTRY';
+const ANCESTRY_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
 
 export type SpeakerSource = 'env' | 'detected';
 export type SessionSpeaker =
@@ -78,6 +89,9 @@ function headless(harness: 'claude' | 'codex', args: readonly string[]): boolean
   return args.slice(1).some((a) => a === 'exec' || a === 'e');
 }
 
+/** The arguments after the native binary or the node entry script. */
+const argsAfterEntry = (args: readonly string[]) => args.slice(harnessOfArgs(args.slice(0, 1)) ? 1 : 2);
+
 /** `claude remote-control` and its aliases, read only right after the native binary or the node entry script. */
 const REMOTE_CONTROL_SUBCOMMANDS = new Set(['remote-control', 'rc', 'remote', 'sync', 'bridge']);
 
@@ -97,7 +111,10 @@ export function detectAgentLaunched(ancestry: readonly AncestorProcess[]): boole
   if (at < 0) return false;
   const harness = harnessOfArgs(ancestry[at].args)!;
   if (!headless(harness, ancestry[at].args)) return false;
-  const launcher = ancestry.slice(at + 1).find((p) => harnessOfArgs(p.args) !== null);
+  const parent = ancestry[at + 1];
+  const wrapper = !!parent && harnessOfArgs(parent.args.slice(0, 1)) === null && harnessOfArgs(parent.args) === harness
+    && argsAfterEntry(parent.args).join('\0') === argsAfterEntry(ancestry[at].args).join('\0');
+  const launcher = ancestry.slice(at + (wrapper ? 2 : 1)).find((p) => harnessOfArgs(p.args) !== null);
   if (!launcher) return false;
   const hosted = ancestry[at].args.some((a) => a === '--sdk-url' || a.startsWith('--sdk-url='));
   return !(hosted && remoteControlHost(launcher.args));
@@ -133,6 +150,30 @@ export function readProcessAncestry(startPid: number = process.ppid): AncestorPr
   return out;
 }
 
+/** The ancestry the hook's shell recorded in `GBRAIN_HOOK_ANCESTRY` before it detached, else the live one. */
+export function hookAncestry(env: Env): AncestorProcess[] {
+  const file = env[HOOK_ANCESTRY_ENV];
+  if (!file) return readProcessAncestry();
+  let text = '';
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    const size = stat.isFile() ? stat.size : 0;
+    const buf = Buffer.alloc(Math.min(size, ANCESTRY_SNAPSHOT_MAX_BYTES));
+    text = buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0));
+    if (size > buf.length) text = text.slice(0, text.lastIndexOf('\n') + 1);
+  } catch { text = ''; } finally { if (fd !== undefined) closeSync(fd); }
+  const recorded = text.split('\n').flatMap((line) => {
+    const [pid, kind, hex = ''] = line.trim().split(' ');
+    if (!(Number(pid) > 1) || hex.length % 2 || !/^[0-9a-f]*$/.test(hex)) return [];
+    const raw = Buffer.from(hex, 'hex').toString('utf8');
+    const args = kind === 'p' ? raw.split('\0').filter(Boolean) : kind === 's' ? raw.trim().split(/\s+/).slice(1) : [];
+    return args.length ? [{ pid: Number(pid), args }] : [];
+  }).slice(0, ANCESTRY_MAX_DEPTH);
+  return recorded.length ? recorded : readProcessAncestry();
+}
+
 /** The session's speaker from the launcher env, else detection over the (lazily read) ancestry. */
 export function resolveSessionSpeaker(opts: { env: Env; ancestry?: () => readonly AncestorProcess[] }): SessionSpeaker {
   const raw = opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase();
@@ -143,7 +184,7 @@ export function resolveSessionSpeaker(opts: { env: Env; ancestry?: () => readonl
       ? { kind: 'agent', principal: raw, source: 'env' }
       : { kind: 'agent', principal: 'agent', source: 'env', invalid: true };
   }
-  const ancestry = (opts.ancestry ?? readProcessAncestry)();
+  const ancestry = (opts.ancestry ?? (() => hookAncestry(opts.env)))();
   return detectAgentLaunched(ancestry) ? { kind: 'agent', principal: DETECTED_PRINCIPAL, source: 'detected' } : { kind: 'owner' };
 }
 
@@ -228,6 +269,6 @@ export function bankAsSpeaker(dir: string, sessionId: string, speaker: SessionSp
  */
 export function hookSpeakerDecision(dir: string, sessionId: string, opts: { env: Env; ancestry?: () => readonly AncestorProcess[] }, harness: string): BankDecision {
   const decision = bankAsSpeaker(dir, sessionId, resolveSessionSpeaker(opts), harness);
-  const overridden = opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase() === 'owner' && detectAgentLaunched((opts.ancestry ?? readProcessAncestry)());
+  const overridden = opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase() === 'owner' && detectAgentLaunched((opts.ancestry ?? (() => hookAncestry(opts.env)))());
   return overridden ? { ...decision, reasons: [...decision.reasons, 'speaker_owner_override_detected'] } : decision;
 }
