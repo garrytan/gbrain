@@ -93,8 +93,8 @@ export function setResolverHarness(read: Exclude<ResolverConfigRead, { state: 'u
 
 export const SKILL_RESOLVER_KEY_PREFIX = 'skills.resolver.';
 /** The leaves `gbrain config set|unset|get` accepts (harnesses is setup's: --skill-loading resolve|off). */
-export const SKILL_RESOLVER_CONFIG_LEAVES = ['enabled', 'session_token_budget', 'auto_rebuild', 'lane_payload_chars', 'top_k', 'min_match', 'top_gate', 'pinned', 'per_harness.<harness>.top_k', 'per_harness.<harness>.min_match', 'per_harness.<harness>.top_gate', 'per_harness.<harness>.dirs', 'per_harness.<claude-code|codex>.session_start', 'per_harness.hermes.owner_sender_ids', 'router', 'router_model', 'router_timeout_ms', 'router_max_usd_per_day', 'router_base_url', 'router_api_key_env', 'router_usd_per_mtok', 'router_extra_body', 'router_prompt_version'] as const;
-const PER_HARNESS_LEAF = /^per_harness\.([a-z-]+)\.(top_k|min_match|top_gate|dirs|session_start|owner_sender_ids)$/;
+export const SKILL_RESOLVER_CONFIG_LEAVES = ['enabled', 'session_token_budget', 'auto_rebuild', 'lane_payload_chars', 'top_k', 'min_match', 'top_gate', 'pinned', 'per_harness.<harness>.top_k', 'per_harness.<harness>.min_match', 'per_harness.<harness>.top_gate', 'per_harness.<harness>.dirs', 'per_harness.<claude-code|codex>.session_start', 'per_harness.hermes.owner_sender_ids', 'per_harness.openclaw.router', 'router', 'router_model', 'router_timeout_ms', 'router_max_usd_per_day', 'router_base_url', 'router_api_key_env', 'router_usd_per_mtok', 'router_extra_body', 'router_prompt_version'] as const;
+const PER_HARNESS_LEAF = /^per_harness\.([a-z-]+)\.(top_k|min_match|top_gate|dirs|session_start|owner_sender_ids|router)$/;
 
 function parseLeafValue(leaf: string, value: string): { ok: true; value: boolean | number | string | string[] | number[] | Record<string, unknown> } | { ok: false; error: string } {
   const turnKey = leaf.match(PER_HARNESS_LEAF)?.[2] ?? leaf;
@@ -116,7 +116,7 @@ function parseLeafValue(leaf: string, value: string): { ok: true; value: boolean
     if (leaf === 'router_prompt_version') return { ok: true, value: validateRouterPromptVersion(/^\d+$/.test(value) ? Number(value) : NaN, key) };
     if (turnKey === 'owner_sender_ids') return { ok: true, value: validateOwnerSenders(value.split(',').map(s => s.trim()).filter(Boolean), key) };
   } catch (e) { return { ok: false, error: (e as Error).message.slice(key.length + 1) }; }
-  if (leaf === 'enabled' || leaf === 'auto_rebuild' || leaf === 'router') {
+  if (leaf === 'enabled' || leaf === 'auto_rebuild' || turnKey === 'router') {
     if (value === 'true' || value === 'false') return { ok: true, value: value === 'true' };
     return { ok: false, error: 'must be true or false' };
   }
@@ -180,7 +180,7 @@ export function runSkillResolverConfigKey(args: string[], home: string): boolean
   if (Object.keys(doc).length === 0) unlinkSync(read.path);
   else atomicWriteTextFile(read.path, text, { freshMode: 0o600 });
   console.log(action === 'set' ? `Set ${key} = ${JSON.stringify(holder[field])} (file plane: ${read.path})` : `Unset ${key} (file plane)`);
-  const invalid = !nested && leaf.startsWith('router') ? routerSettings(section).invalid : null;
+  const invalid = !nested && leaf.startsWith('router') ? routerSettings(section).invalid : nested?.[1] === 'openclaw' && nested[2] === 'router' ? routerSettings(section, 'openclaw').invalid : null;
   if (invalid) console.error(`[config] warning: ${invalid} Until this is fixed the picker does not run, and turns with router on report config_invalid.`);
   return true;
 }
