@@ -89,12 +89,12 @@ it skipped for that missing prerequisite (`notePrerequisiteSkip` in
 `test/helpers/prerequisite-skip.ts`, which writes the variable name and the
 file to `$GBRAIN_TEST_SKIP_MARKER_DIR/prerequisite-skips.txt`; Bun's JUnit
 report gives no skip reason), and the file's owning job sets its
-`GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh` and
+`GBRAIN_TEST_REQUIRE_*` variable to exactly `1` (a step's own `env:` wins over the job's), runs it through `run-with-receipt.sh` and
 fails that lane on zero executed tests (the Rust addon that job builds, say):
 that file is not stressed. The record excuses the whole file, so only a file
 whose every test needs that prerequisite writes it. A job whose `if:` never
-holds on a passing run (`false`, `!always()`, `cancelled()`, `failure()`) does
-not count, nor does a receipt step or lane check with any `if:` other than an
+holds on a passing run (`false`, `!always()`, `cancelled()`, `failure()`, or
+one of them joined to another condition with `&&`) does not count, nor does a receipt step or lane check with any `if:` other than an
 always-true one (`always()`, `success()`, `!cancelled()`, `true`), nor a job or
 step whose `continue-on-error` is not constant false. The lane check must come
 after the receipt step. The workflow is read as YAML, so a trailing comment, a

@@ -425,13 +425,17 @@ function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), '
     const runs = (s: Record<string, unknown>) => conditionMayRun(workflowValue(s, 'if'), true) && failureCounts(workflowValue(s, 'continue-on-error'));
     // A shell comment inside a run block never runs, so it proves nothing.
     const runLines = (s: Record<string, unknown>) => typeof s.run === 'string' ? s.run.split('\n').filter(l => !l.trim().startsWith('#')) : [];
-    const sets = (env: unknown, v: string) => isRecord(env) && (typeof env[v] === 'string' || typeof env[v] === 'number') && String(env[v]).trim() === '1';
+    // The step's own env wins over the job's, as on GitHub, and the test reads the value exactly: ' 1 ' is not 1.
+    const sets = (step: Record<string, unknown>, v: string) => {
+      const value = isRecord(step.env) && v in step.env ? step.env[v] : isRecord(job.env) ? job.env[v] : undefined;
+      return (typeof value === 'string' || typeof value === 'number') && String(value) === '1';
+    };
     // Every step that runs the file through a receipt counts on its own: a switched-off one does not hide a later one that runs.
     return steps.some((step, i) => {
       const runLine = runLines(step).find(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file));
       if (!runLine || !runs(step)) return false;
       const lane = runLine.slice(runLine.indexOf('scripts/run-with-receipt.sh') + 'scripts/run-with-receipt.sh'.length).trim().split(/\s+/)[0];
-      const setsAll = required.every(v => sets(job.env, v) || sets(step.env, v));
+      const setsAll = required.every(v => sets(step, v));
       const checks = (s: Record<string, unknown>) => runs(s) && runLines(s).some(l => l.includes('scripts/require-executed-tests.ts') && l.trim().split(/\s+/).includes(lane!));
       // The lane check must come after this receipt step: a check that runs first never sees this file's receipt.
       return !!lane && setsAll && steps.slice(i + 1).some(checks);
@@ -468,9 +472,12 @@ function conditionMayRun(condition: string | null, strict: boolean): boolean {
   if (condition === UNDECODABLE) return false;
   const c = bareExpression(condition);
   if (/^(always\(\)|success\(\)|!\s*cancelled\(\)|true)$/.test(c)) return true;
-  if (constantFalse(c) || /^(!\s*always\(\)|!\s*success\(\)|!\s*true|cancelled\(\)|failure\(\))$/.test(c)) return false;
+  if (neverOnPass(c)) return false;
+  // A condition joined only by && never holds when one of its parts never does: `failure() && github.event_name == 'push'`.
+  if (!c.includes('||') && c.split('&&').some(part => neverOnPass(bareExpression(part)))) return false;
   return !strict;
 }
+const neverOnPass = (bare: string) => constantFalse(bare) || /^(!\s*always\(\)|!\s*success\(\)|!\s*true|cancelled\(\)|failure\(\))$/.test(bare);
 
 /** An `if:` or `continue-on-error:` value without its quotes, `${{ }}` wrapper and outer parentheses. */
 function bareExpression(value: string): string {
