@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeInstallReceipt, privateWrite } from '../../src/core/agent-install/state.ts';
 import { writeBackupArchive } from '../../src/core/backup/archive.ts';
-import { openRustStore, type StoreSnapshotManifest } from '../../src/core/rust-engine/store.ts';
+import { openRustStore, type OpenRustStoreOptions, type StoreSnapshotManifest } from '../../src/core/rust-engine/store.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 
 export const WRITER = '0b0b0b0b-0000-4000-8000-000000000001';
@@ -60,8 +60,8 @@ export const queueWrite = (b: any): Promise<unknown> =>
  * write: unfinished requests, a changed store identity. `change` edits the metadata and `damage` the copied files before
  * they are written, so the archive's own checksums are consistent with bytes that are not the snapshot.
  */
-export async function forgeArchive(addon: RustAddon, root: string, output: string, change?: (metadata: Record<string, any>) => void, damage?: (snapshotDir: string) => void): Promise<StoreSnapshotManifest> {
-  const store = await openRustStore(addon, brainDir(root));
+export async function forgeArchive(addon: RustAddon, root: string, output: string, change?: (metadata: Record<string, any>) => void, damage?: (snapshotDir: string) => void, open?: OpenRustStoreOptions): Promise<StoreSnapshotManifest> {
+  const store = await openRustStore(addon, brainDir(root), open);
   const snapshot = join(root, `.forged-${randomUUID()}`);
   try {
     const manifest = await store.snapshotTo(snapshot, { opId: `forge-${randomUUID()}` });

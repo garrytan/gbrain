@@ -354,7 +354,10 @@ export async function restoreRustBackup(options: { archive: string; into: string
       bindSourceInventory(metadata.sources, await store.brain.listAllSources({ includeArchived: true }) as SnapshotSource[]);
       const toCheck = mirror.state === 'ok' ? purgesToCheck(mirror.lines, metadata.sources) : { committed: [], intentOnly: [] };
       census = await store.restoreCensus(toCheck.committed.map(i => i.request));
-      checkStoreIdentity(metadata, { ...census.store, generation: phase1.generation ?? census.store.generation });
+      // The generation and the format are the ones phase 1 verified against the archive: this open moves the generation (the
+      // quarantine) and moves a seeded store from format 7 to 19, so the census reads the numbers after the open.
+      checkStoreIdentity(metadata, { ...census.store, generation: phase1.generation ?? census.store.generation,
+        engine_format_version: phase1.engine_format_version ?? census.store.engine_format_version });
       const refusal = restoreRefusalFor({ census, mode, mirror: mirror.state === 'corrupt' ? 'corrupt' : mirror.state === 'unavailable' ? 'unavailable' : 'ok' });
       if (refusal) throw withRuntime(refusal, addon, restoreId);
       if (toCheck.intentOnly.length) {
