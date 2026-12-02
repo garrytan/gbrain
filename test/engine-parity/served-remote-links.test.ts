@@ -5,8 +5,9 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite; Postgres with DATABASE_URL; the Rust arm, embedded or served) each read, called by a
- *    remote caller with no identity and by the remote member alice-example, answers what PGLite answers in process for the
- *    same caller, with and without the privacy flag where the read takes one.
+ *    remote caller with no identity and by the remote member alice-example (each with a token grant of both sources the case
+ *    writes), answers what PGLite answers in process for the same caller, with and without the privacy flag where the read
+ *    takes one. A call with no member claim names no grant: over the served wire it finds no referrer target source.
  *  - Regression: a served answer that differs from the in-process one (a link or source missing or added, a wrong count,
  *    a floor applied for the wrong caller) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: links, search-reads, trust-reads and collate-engine-sql call these members on the
@@ -17,11 +18,13 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { memberClaimOf, withMemberClaim } from '../../src/core/member-claim.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { seedEntityBrain } from '../helpers/served-remote-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createSource, parityArms, sorted } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -29,6 +32,14 @@ const { parityTest } = parityArms(testBackends());
 const asWorld = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: [], hidePrivate: true }, fn));
 const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, fn));
 type As = typeof asWorld;
+/**
+ * The caller with the member claim a remote operation sends (operation-load.ts memberClaimOf): a credential whose token grant
+ * (auth.allowedSources) names both sources the case writes, acting in `default`.
+ */
+const granted = (as: As, clientId: string): As => {
+  const claim = memberClaimOf({ auth: { clientId, allowedSources: ['default', 'second'] }, sourceId: 'default' });
+  return fn => as(() => withMemberClaim(claim, fn));
+};
 
 parityTest('a remote caller reads link sources, linking pages, superseding pages and referrer target sources as the in-process read does', {
   methods: ['putPage', 'sealChunks', 'setPageAliases', 'addLink', 'setConfig', 'getPage', 'softDeletePage', 'listLinkSources', 'pagesLinkingTo',
@@ -83,8 +94,23 @@ parityTest('a remote caller reads link sources, linking pages, superseding pages
       none: await as(() => engine.listReferrerTargetSources('companies/acme', [])),
     },
   });
-  const answer = { world: await read(asWorld), alice: await read(asAlice) };
+  const answer = { world: await read(granted(asWorld, 'client-world')), alice: await read(granted(asAlice, 'client-alice')) };
   expect(answer.world.targets.acme).toEqual(['default', 'second']);
+  if (rustServedRequested()) {
+    // A named difference (docs/research/served-remote-proof-overrides.tsv, privacy floor): the served check keeps only the
+    // sources whose target page the caller may read, so the private target is in no list and the readers-only target only in
+    // alice-example's; in process the member is not caller-scoped and lists them. Every other field is compared as is.
+    const served = backend === 'rust';
+    const unreadable = { world: ['priv', 'readers'], alice: ['priv'] } as const;
+    for (const who of ['world', 'alice'] as const) {
+      for (const k of unreadable[who]) {
+        expect({ who, k, sources: answer[who].targets[k] }).toEqual({ who, k, sources: served ? [] : ['default'] });
+        answer[who].targets[k] = [];
+      }
+    }
+    // A call with no member claim names no grant, so the served check finds no granted source that holds the target.
+    if (served) expect(await asWorld(() => engine.listReferrerTargetSources('companies/acme', ['default', 'second']))).toEqual([]);
+  }
   expect(answer.world.superseding.off).toContain('notes/old-a<notes/new-open');
   expect(answer.world.superseding.on).not.toContain('notes/old-b<notes/new-zqprivmark');
   return answer;

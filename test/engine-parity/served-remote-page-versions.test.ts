@@ -4,7 +4,8 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite; Postgres with DATABASE_URL; the Rust arm, embedded or served)
- *    listVersionReasonWriters, called by a remote caller with no identity and by the remote member alice-example, answers
+ *    listVersionReasonWriters, called by a remote caller with no identity and by the remote member alice-example, each with
+ *    the member claim of a credential granted `default`, answers
  *    what PGLite answers in process for the same caller, for versions of an open, a private and a readers-only page, an id
  *    no version has, and an empty list.
  *  - Regression: a served answer that differs from the in-process one (a version missing or added, a type or tier
@@ -16,10 +17,12 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { memberClaimOf, withMemberClaim } from '../../src/core/member-claim.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { parityArms } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -27,11 +30,17 @@ const { parityTest } = parityArms(testBackends());
 const asWorld = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: [], hidePrivate: true }, fn));
 const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, fn));
 type As = typeof asWorld;
+/** `as` with the member claim a remote operation sends (operation-load.ts memberClaimOf): a credential granted `default`. */
+const granted = (as: As, clientId: string): As =>
+  fn => as(() => withMemberClaim(memberClaimOf({ auth: { clientId, allowedSources: ['default'] }, sourceId: 'default' }), fn));
+/** A remote caller bound to the brain owner (CallerAccess.owner), privacy on, with a token grant of two sources. */
+const asOwner: As = fn => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:owner-example'], hidePrivate: true, owner: true },
+  () => withMemberClaim(memberClaimOf({ auth: { clientId: 'client-owner', allowedSources: ['default', 'second'] }, sourceId: 'default' }), fn)));
 
 parityTest('a remote caller reads the writer of each replaced version of open, private and readers-only pages as the in-process read does', {
   methods: ['putPage', 'createVersion', 'listVersionReasonWriters'],
   timeout: 240_000,
-}, async (engine: BrainEngine) => {
+}, async (engine: BrainEngine, backend) => {
   const pages: Array<[string, Record<string, unknown>]> = [
     ['notes/open', {}], ['notes/zqprivmark', { visibility: 'private' }], ['notes/zqreadersmark', { readable_by: ['alice-example'] }],
   ];
@@ -53,7 +62,21 @@ parityTest('a remote caller reads the writer of each replaced version of open, p
       .sort((a, b) => (a.v < b.v ? -1 : a.v > b.v ? 1 : 0)),
     empty: await as(() => engine.listVersionReasonWriters([])),
   });
-  const answer = { world: await read(asWorld), alice: await read(asAlice) };
-  expect(answer.world.writers.map(w => w.v)).toContain('notes/open@1');
+  const answer = { world: await read(granted(asWorld, 'client-world')), alice: await read(granted(asAlice, 'client-alice')) };
+  const ownerWriters = (await asOwner(() => engine.listVersionReasonWriters(ids))).length;
+  if (backend === 'rust' && rustServedRequested()) {
+    // A named difference (docs/research/served-remote-proof-overrides.tsv, functional loss): the server answers no writer
+    // to any remote caller (remote-arg-scope.ts listVersionReasonWriters), the owner-bound caller included, and with no
+    // member claim too.
+    expect({ world: answer.world.writers, alice: answer.alice.writers, ownerWriters }).toEqual({ world: [], alice: [], ownerWriters: 0 });
+    expect(await asWorld(() => engine.listVersionReasonWriters(ids))).toEqual([]);
+  } else {
+    expect(answer.world.writers.map(w => w.v)).toContain('notes/open@1');
+    expect(ownerWriters).toBe(ids.length);
+  }
+  if (rustServedRequested()) {
+    answer.world.writers = [];
+    answer.alice.writers = [];
+  }
   return answer;
 });

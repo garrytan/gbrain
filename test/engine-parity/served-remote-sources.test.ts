@@ -6,8 +6,9 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite; Postgres with DATABASE_URL; the Rust arm, embedded or served) each read, called by a
- *    remote caller with no identity and by the remote member alice-example, answers what PGLite answers in process for the
- *    same caller. readSourcesNotReadable applies the remote read floor of the caller in context, so its answer differs by
+ *    remote caller with no identity and by the remote member alice-example, each with the member claim of its credential
+ *    (a token grant of the sources it reads), answers what PGLite answers in process for the same caller. Over the served
+ *    wire the owner-only config of a source outside the grant, or with no claim, is refused source_not_granted. readSourcesNotReadable applies the remote read floor of the caller in context, so its answer differs by
  *    caller; the other reads do not depend on the caller.
  *  - Regression: a served answer that differs from the in-process one (a source missing, a floor applied for the wrong
  *    caller, or a refusal) fails the harness comparison; a refusal fails the case.
@@ -20,6 +21,7 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../src/core/access/owner-only.ts';
 import { hostIdFor } from '../../src/core/persistence/identity.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { memberClaimOf, withMemberClaim, type MemberClaim } from '../../src/core/member-claim.ts';
@@ -62,26 +64,60 @@ parityTest('a remote caller reads source details, strictness, local paths, admis
   await createSource(engine, backend, 'phone', { kind: 'imessage' }, '');
   await createSource(engine, backend, 'flag', { owner_only: true });
   const ids = ['alpha', 'loose', 'phone', 'flag', 'default', 'no-such-source'];
-  const read = async () => {
+  // The member claim of a credential whose token grant (auth.allowedSources) names every source the case writes
+  // (operation-load.ts memberClaimOf); `no-such-source` stays outside it.
+  const granted = (clientId: string) => memberClaimOf({ auth: { clientId, allowedSources: ids.filter(id => id !== 'no-such-source') }, sourceId: 'default' });
+  const read = async (as: typeof asWorld, claim: MemberClaim) => {
     const out: Record<string, unknown> = {};
+    const call = <T>(fn: () => Promise<T>) => as(() => withMemberClaim(claim, fn));
     for (const id of ids) {
-      const detail = await engine.getSource(id);
+      const detail = await call(() => engine.getSource(id));
       if (detail) expect(detail.created_at).toBeTruthy();
-      const admission = await engine.readAdmissionSource(id);
+      const admission = await call(() => engine.readAdmissionSource(id));
       if (admission) expect(admission.incarnation).toMatch(UUID);
       out[id] = {
         detail: detail && { ...detail, created_at: 'set', last_sync_at: detail.last_sync_at ? 'set' : null },
-        strict: await engine.getSourceStrictness(id),
+        strict: await call(() => engine.getSourceStrictness(id)),
         admission: admission && { ...admission, incarnation: 'uuid' },
-        ownerOnly: await engine.readOwnerOnlySourceConfig(id),
+        // A source outside the grant is refused over the served wire (asserted below), so only granted sources are compared.
+        ...(id === 'no-such-source' ? {} : { ownerOnly: await call(() => engine.readOwnerOnlySourceConfig(id)) }),
       };
     }
-    return { sources: out, paths: [...await engine.listSourceLocalPaths()].sort() };
+    return { sources: out, paths: [...await call(() => engine.listSourceLocalPaths())].sort() };
   };
-  const answer = { world: await asWorld(read), alice: await asAlice(read) };
+  const answer = { world: await read(asWorld, granted('client-world')), alice: await read(asAlice, granted('client-alice')) };
+  // The brain owner's credential, with the same token grant.
+  const asOwner = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:owner-example'], hidePrivate: true, owner: true },
+    () => withMemberClaim(granted('client-owner'), fn)));
+  const ownerAlpha = await asOwner(() => engine.readOwnerOnlySourceConfig('alpha'));
+  if (rustServedRequested()) {
+    // A named difference (docs/research/served-remote-proof-overrides.tsv, functional loss): the server answers only the
+    // owner-only mark of a source config (remote-arg-scope.ts ownerOnlyMark), to the owner-bound caller too; in process the
+    // whole config comes back. Both sides are then cut to the mark and compared as is.
+    const served = backend === 'rust';
+    const mark = (v: unknown) => (v && typeof v === 'object' ? { config: isOwnerOnlySourceConfig((v as { config?: unknown }).config) ? { [OWNER_ONLY_FLAG]: true } : {} } : v);
+    expect(ownerAlpha).toEqual(served ? { config: {} } : { config: { kind: 'notes', role: 7, canonical: 'git' } });
+    for (const who of [answer.world, answer.alice]) {
+      for (const [id, entry] of Object.entries(who.sources)) {
+        const e = entry as { ownerOnly?: unknown };
+        if (!('ownerOnly' in e)) continue;
+        expect({ id, cut: JSON.stringify(mark(e.ownerOnly)) === JSON.stringify(e.ownerOnly) }).toEqual({ id, cut: served || id === 'flag' });
+        e.ownerOnly = mark(e.ownerOnly);
+      }
+    }
+  } else {
+    expect(ownerAlpha).toEqual({ config: { kind: 'notes', role: 7, canonical: 'git' } });
+  }
   expect(answer.world.paths).toEqual(['/srv/brain/alpha', '/srv/brain/loose']);
   expect((answer.world.sources.alpha as { strict: boolean }).strict).toBe(true);
   expect((answer.world.sources['no-such-source'] as { detail: unknown }).detail).toBeNull();
+  if (backend === 'rust' && rustServedRequested()) {
+    // The owner-only config of a source outside the grant, or of any source for a call with no member claim, is refused,
+    // which the write check reads as owner-only (access/owner-only.ts sourceIsOwnerOnly): it fails closed.
+    const reason = async (fn: () => Promise<unknown>) => { try { await fn(); return 'answered'; } catch (e) { return (e as { reason?: string }).reason; } };
+    expect(await reason(() => asWorld(() => withMemberClaim(granted('client-world'), () => engine.readOwnerOnlySourceConfig('no-such-source'))))).toBe('source_not_granted');
+    expect(await reason(() => asWorld(() => engine.readOwnerOnlySourceConfig('flag')))).toBe('source_not_granted');
+  }
   return answer;
 });
 
