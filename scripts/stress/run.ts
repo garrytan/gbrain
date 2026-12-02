@@ -32,6 +32,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from '#postgres';
+import { load } from 'js-yaml';
 import { parseJUnit, type TestCase } from '../ci-executed-counts.ts';
 import { PREREQUISITE_SKIP_FILE } from '../../test/helpers/prerequisite-skip.ts';
 import {
@@ -434,10 +435,18 @@ function workflowSteps(lines: string[]): WorkflowStep[] {
   return steps.map(s => ({ lines: s, condition: stepCondition([s[0]!.replace(/^(\s*)- /, '$1  '), ...s.slice(1)], at + 2) }));
 }
 
-/** The `if:` value among `lines` written at exactly `indent` (a job's or a step's own keys), or null when there is none. */
+/** The `if:` value among `lines` written at exactly `indent` (a job's or a step's own keys), or null when there is none. The key
+ *  and its more-indented continuation lines are decoded as YAML, so a trailing comment or a block scalar (`if: |`) reads as the
+ *  value GitHub sees. A value that does not decode reads as `false`: it proves nothing. */
 function stepCondition(lines: string[], indent: number): string | null {
-  const line = lines.find(l => indentOf(l) === indent && /^\s*if:/.test(l));
-  return line === undefined ? null : line.trim().slice(3).trim();
+  const at = lines.findIndex(l => indentOf(l) === indent && /^\s*if:/.test(l));
+  if (at < 0) return null;
+  const end = lines.findIndex((l, i) => i > at && l.trim() !== '' && indentOf(l) <= indent);
+  const fragment = lines.slice(at, end < 0 ? undefined : end).map(l => l.slice(Math.min(indent, indentOf(l)))).join('\n');
+  try {
+    const value = (load(fragment) as { if?: unknown } | null)?.if;
+    return value === undefined || value === null ? 'false' : String(value).trim();
+  } catch { return 'false'; }
 }
 
 /** Whether a step or job with this `if:` runs on a normal pull_request or push. A step counts only when its condition is absent
