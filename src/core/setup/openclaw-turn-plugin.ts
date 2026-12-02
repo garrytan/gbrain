@@ -17,7 +17,6 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
-import { configDir } from '../config.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { bunSpawnSync } from '../spawn.ts';
 import { canonicalizePath, direntExists, openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, renderBrainFirstTurnRule, type BrainFirstAccess } from './brain-first.ts';
@@ -99,7 +98,7 @@ export function openclawPluginInstallRecordNeedsCanonicalize(id: string, dir: st
     if (!rec) return false;
     const canonicalDir = canonicalOpenclawEntry(dir);
     const isAlias = (raw: unknown): boolean =>
-      typeof raw === 'string' && raw.trim() !== '' && canonicalOpenclawEntry(raw) === canonicalDir && openclawPath(raw.trim()) !== canonicalDir;
+      typeof raw === 'string' && raw.trim() !== '' && canonicalOpenclawEntry(raw) === canonicalDir && raw !== canonicalDir;
     return isAlias(rec.sourcePath) || isAlias(rec.installPath);
   } catch { return false; } // silent-read-ok: an absent or unreadable openclaw.json holds no install record needing canonicalization
 }
@@ -117,8 +116,6 @@ export function openclawPluginRegistered(id: string, dir: string): boolean {
     return allowed && !!entry && entry.enabled !== false && entry.hooks?.allowConversationAccess === true && hasPath;
   } catch { return false; }
 }
-
-const LOAD_PATHS_LOCK_FILE = '.openclaw-load-paths.lock';
 
 export function openclawTurnPluginLexicalDir(): string {
   return join(openclawStateDir(), 'gbrain', OPENCLAW_TURN_PLUGIN_ID);
@@ -144,8 +141,19 @@ export function openclawConfigHasLoadPath(dir: string): boolean {
   } catch { return false; } // silent-read-ok: an absent or unreadable openclaw.json has no verifiable plugins.load.paths entry
 }
 
+/** Whether openclaw.json currently holds `plugins.entries.<id>` or `plugins.installs.<id>`. */
+export function openclawConfigHasPluginRecord(id: string): boolean {
+  try {
+    const cfg = parseJson5ish(readFileSync(openclawConfigPath(), 'utf8')) as {
+      plugins?: { entries?: Record<string, unknown>; installs?: Record<string, unknown> };
+    } | undefined;
+    return Boolean(cfg?.plugins?.entries?.[id] || cfg?.plugins?.installs?.[id]);
+  } catch { return false; } // silent-read-ok: an absent or unreadable openclaw.json has no plugin entry or install record
+}
+
+/** Per-OpenClaw-config lock so every gbrain home targeting the same openclaw.json serializes install, cleanup, and uninstall mutations. */
 function withOpenclawLoadPathsLock<T>(fn: () => T): { ok: true; value: T } | { ok: false; error: string } {
-  const lockPath = join(configDir(), LOAD_PATHS_LOCK_FILE);
+  const lockPath = `${openclawConfigPath()}.gbrain-load-paths.lock`;
   let lock: ReturnType<typeof acquireNativeLockSync>;
   try {
     mkdirSync(dirname(lockPath), { recursive: true });
@@ -161,47 +169,92 @@ function withOpenclawLoadPathsLock<T>(fn: () => T): { ok: true; value: T } | { o
   }
 }
 
-/**
- * Re-read `openclaw.json` under lock and canonicalize/deduplicate entries
- * resolving to `dir` via `openclaw config set plugins.load.paths ... --strict-json`.
- * Runs the CLI command only when the fresh read still needs canonicalization.
- */
-export function canonicalizeOpenclawLoadPathsLive(bin: string, dir: string, run: Run): { ok: true; changed: boolean } | { ok: false; output: string } {
-  const locked = withOpenclawLoadPathsLock(() => {
-    const argv = openclawPluginLoadPathsCleanupArgv(bin, dir);
-    if (!argv) return { ok: true as const, changed: false };
-    const r = run(argv);
-    return r.ok ? { ok: true as const, changed: true } : { ok: false as const, output: r.output };
-  });
-  return locked.ok ? locked.value : { ok: false, output: locked.error };
+function pruneOpenclawLoadPathsLocked(bin: string, dir: string, run: Run): { ok: true } | { ok: false; output: string } {
+  const cfgPath = openclawConfigPath();
+  let paths: unknown;
+  try {
+    const cfg = parseJson5ish(readFileSync(cfgPath, 'utf8')) as { plugins?: { load?: { paths?: unknown } } } | undefined;
+    paths = cfg?.plugins?.load?.paths;
+  } catch (e) {
+    return { ok: false, output: `could not read ${cfgPath} (${e instanceof Error ? e.message : String(e)})` };
+  }
+  if (!Array.isArray(paths)) return { ok: true };
+  const target = canonicalOpenclawEntry(dir);
+  const remaining = paths.filter((p) => !(typeof p === 'string' && p.trim() !== '' && canonicalOpenclawEntry(p) === target));
+  if (remaining.length === paths.length) return { ok: true };
+  const r = run([bin, 'config', 'set', 'plugins.load.paths', JSON.stringify(remaining), '--strict-json']);
+  if (!r.ok) return { ok: false, output: r.output };
+  // Confirm a fresh config read succeeds and no matching entry remains before deleting files.
+  let verifyPaths: unknown;
+  try {
+    const verifyCfg = parseJson5ish(readFileSync(cfgPath, 'utf8')) as { plugins?: { load?: { paths?: unknown } } } | undefined;
+    verifyPaths = verifyCfg?.plugins?.load?.paths;
+  } catch (e) {
+    return { ok: false, output: `could not verify ${cfgPath} after pruning (${e instanceof Error ? e.message : String(e)})` };
+  }
+  if (Array.isArray(verifyPaths) && verifyPaths.some((p) => typeof p === 'string' && p.trim() !== '' && canonicalOpenclawEntry(p) === target)) {
+    return { ok: false, output: `plugins.load.paths in ${cfgPath} still references ${dir}` };
+  }
+  return { ok: true };
 }
 
 /**
- * After `openclaw plugins uninstall <id> --force`, prune any remaining entry in
- * `plugins.load.paths` resolving to `dir` under lock against a fresh read, then
- * verify zero entries resolving to `dir` remain before deleting files.
+ * Serialize `installArgv` (updating `plugins.installs.<id>.sourcePath` first)
+ * and fresh-read `plugins.load.paths` canonicalization under one per-OpenClaw-config lock.
  */
-export function pruneOpenclawLoadPathsAfterUninstall(bin: string, dir: string, run: Run): { ok: true } | { ok: false; output: string } {
-  if (!openclawConfigHasLoadPath(dir)) return { ok: true };
+export function runOpenclawInstallAndCanonicalize(
+  bin: string,
+  dir: string,
+  installCommands: string[][],
+  run: Run,
+): { ok: true } | { ok: false; stage: 'lock' | 'install' | 'cleanup'; failedIndex?: number; argv?: string[]; output: string } {
   const locked = withOpenclawLoadPathsLock(() => {
-    const cfgPath = openclawConfigPath();
-    let paths: unknown;
-    try {
-      const cfg = parseJson5ish(readFileSync(cfgPath, 'utf8')) as { plugins?: { load?: { paths?: unknown } } } | undefined;
-      paths = cfg?.plugins?.load?.paths;
-    } catch (e) {
-      return { ok: false as const, output: `could not read ${cfgPath} (${e instanceof Error ? e.message : String(e)})` };
+    for (const [i, argv] of installCommands.entries()) {
+      const r = run(argv);
+      if (!r.ok) return { ok: false as const, stage: 'install' as const, failedIndex: i, argv, output: r.output };
     }
-    if (!Array.isArray(paths)) return { ok: true as const };
-    const target = canonicalOpenclawEntry(dir);
-    const remaining = paths.filter((p) => !(typeof p === 'string' && p.trim() !== '' && canonicalOpenclawEntry(p) === target));
-    if (remaining.length === paths.length) return { ok: true as const };
-    const r = run([bin, 'config', 'set', 'plugins.load.paths', JSON.stringify(remaining), '--strict-json']);
-    if (!r.ok) return { ok: false as const, output: r.output };
-    if (openclawConfigHasLoadPath(dir)) return { ok: false as const, output: `plugins.load.paths in ${cfgPath} still references ${dir}` };
+    const cleanupArgv = openclawPluginLoadPathsCleanupArgv(bin, dir);
+    if (cleanupArgv) {
+      const r = run(cleanupArgv);
+      if (!r.ok) return { ok: false as const, stage: 'cleanup' as const, output: r.output };
+    }
     return { ok: true as const };
   });
-  return locked.ok ? locked.value : { ok: false, output: locked.error };
+  return locked.ok ? locked.value : { ok: false, stage: 'lock', output: locked.error };
+}
+
+/**
+ * Serialize plugin uninstall and post-uninstall `plugins.load.paths` pruning under
+ * one per-OpenClaw-config lock. Resumes pruning directly on retry when only the
+ * load-path entry remains, and verifies absence via a fresh read before returning ok.
+ */
+export function runOpenclawUninstallAndPrune(
+  bin: string,
+  id: string,
+  dir: string,
+  run: Run,
+): { ok: true } | { ok: false; stage: 'lock' | 'uninstall' | 'prune'; output: string } {
+  const locked = withOpenclawLoadPathsLock(() => {
+    const beforeCfg = readOpenclawConfigText();
+    const hasConfig = beforeCfg !== null;
+    const hasRecord = openclawConfigHasPluginRecord(id);
+    const hasLoadPath = openclawConfigHasLoadPath(dir);
+    if (hasConfig && !hasRecord && hasLoadPath) {
+      const pruned = pruneOpenclawLoadPathsLocked(bin, dir, run);
+      return pruned.ok ? { ok: true as const } : { ok: false as const, stage: 'prune' as const, output: pruned.output };
+    }
+    const hadAliasOrDuplicate = openclawPluginLoadPathsCleanupArgv(bin, dir) !== null;
+    const r = run([bin, 'plugins', 'uninstall', id, '--force']);
+    if (!r.ok) return { ok: false as const, stage: 'uninstall' as const, output: r.output };
+    const afterCfg = readOpenclawConfigText();
+    const configChanged = beforeCfg !== null && afterCfg !== null && afterCfg !== beforeCfg;
+    if (openclawConfigHasLoadPath(dir) && (configChanged || hadAliasOrDuplicate || !openclawConfigHasPluginRecord(id))) {
+      const pruned = pruneOpenclawLoadPathsLocked(bin, dir, run);
+      if (!pruned.ok) return { ok: false as const, stage: 'prune' as const, output: pruned.output };
+    }
+    return { ok: true as const };
+  });
+  return locked.ok ? locked.value : { ok: false, stage: 'lock', output: locked.error };
 }
 
 /**
@@ -340,14 +393,12 @@ export function syncOpenclawTurnPlugin(opts: { access: BrainFirstAccess; dryRun:
     return { action: 'print', path: dir, detail: `plugin written to ${dir}; no openclaw on PATH, so run these on the OpenClaw host, then restart the gateway${extra}`, commands: installCommands.map(shown) };
   }
   const run = opts.run ?? runOpenclawCli;
-  // Re-link/install FIRST so plugins.installs.<id>.sourcePath updates to the canonical dir before any alias is pruned.
-  for (const [i, argv] of installCommands.entries()) {
-    const r = run(argv);
-    if (!r.ok) return { action: 'print', path: dir, detail: `\`${shown(argv)}\` failed (${r.output.split('\n').at(-1) ?? 'no output'}); run the rest yourself`, commands: installCommands.slice(i).map(shown) };
-  }
-  const cleaned = canonicalizeOpenclawLoadPathsLive(bin, dir, run);
-  if (!cleaned.ok) {
-    return { action: 'print', path: dir, detail: `canonicalizing plugins.load.paths failed (${cleaned.output.split('\n').at(-1) ?? 'no output'}); re-run gbrain setup openclaw on the OpenClaw host to finish cleanup`, commands: ['gbrain setup openclaw'] };
+  const applied = runOpenclawInstallAndCanonicalize(bin, dir, installCommands, run);
+  if (!applied.ok) {
+    if (applied.stage === 'install' && applied.argv && applied.failedIndex !== undefined) {
+      return { action: 'print', path: dir, detail: `\`${shown(applied.argv)}\` failed (${applied.output.split('\n').at(-1) ?? 'no output'}); run the rest yourself`, commands: installCommands.slice(applied.failedIndex).map(shown) };
+    }
+    return { action: 'print', path: dir, detail: `canonicalizing plugins.load.paths failed (${applied.output.split('\n').at(-1) ?? 'no output'}); re-run gbrain setup openclaw on the OpenClaw host to finish cleanup`, commands: ['gbrain setup openclaw'] };
   }
   const detail = cleanupOnly
     ? `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, canonicalized OpenClaw plugin registration; restart the gateway if it is running`
@@ -363,26 +414,27 @@ export function syncOpenclawTurnPlugin(opts: { access: BrainFirstAccess; dryRun:
 export function removeOpenclawTurnPlugin(opts: { dryRun: boolean; workspace?: string; openclawBin?: string | null; run?: Run }): OpenclawTurnPluginOutcome {
   const lexicalDir = openclawTurnPluginLexicalDir();
   const dir = canonicalizePath(lexicalDir);
-  if (!direntExists(lexicalDir)) return { action: 'skip', path: lexicalDir, detail: `no per-turn rule plugin at ${lexicalDir}` };
+  const hasEntry = direntExists(lexicalDir);
+  const hasRegistration = openclawConfigHasPluginRecord(OPENCLAW_TURN_PLUGIN_ID) || openclawConfigHasLoadPath(dir);
+  if (!hasEntry && !hasRegistration) return { action: 'skip', path: lexicalDir, detail: `no per-turn rule plugin at ${lexicalDir}` };
   if (opts.workspace) return { action: 'skip', path: lexicalDir, detail: `${lexicalDir} left in place: every agent on this OpenClaw gateway gets its rule, so opting out one workspace does not remove it. Remove it for every agent with gbrain setup openclaw --remove --workspace ${opts.workspace}` };
   if (opts.dryRun) return { action: 'remove', path: lexicalDir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} at ${lexicalDir}` };
   const bin = opts.openclawBin !== undefined ? opts.openclawBin : findOpenclaw();
-  const run = opts.run ?? runOpenclawCli;
-  const beforeCfg = readOpenclawConfigText();
-  const hadAliasOrDuplicate = bin ? openclawPluginLoadPathsCleanupArgv(bin, dir) !== null : false;
   const uninstall = [bin ?? 'openclaw', 'plugins', 'uninstall', OPENCLAW_TURN_PLUGIN_ID, '--force'];
-  const r = bin ? run(uninstall) : { ok: false, output: 'no openclaw on PATH' };
-  if (!r.ok) return { action: 'print', path: lexicalDir, detail: `${lexicalDir} left in place (OpenClaw still loads it); ${r.output.split('\n').at(-1)}, so run this on the OpenClaw host, then delete ${lexicalDir}`, commands: [shown(uninstall)] };
-  const afterCfg = readOpenclawConfigText();
-  const configChanged = beforeCfg !== null && afterCfg !== null && afterCfg !== beforeCfg;
-  if (bin && openclawConfigHasLoadPath(dir) && (configChanged || hadAliasOrDuplicate)) {
-    const pruned = pruneOpenclawLoadPathsAfterUninstall(bin, dir, run);
-    if (!pruned.ok) {
-      return { action: 'print', path: lexicalDir, detail: `${lexicalDir} left in place (${openclawConfigPath()} still references ${dir} in plugins.load.paths: ${pruned.output.split('\n').at(-1) ?? 'cleanup failed'}); re-run gbrain setup openclaw --remove on the OpenClaw host`, commands: ['gbrain setup openclaw --remove'] };
+  if (!bin) return { action: 'print', path: lexicalDir, detail: `${lexicalDir} left in place (OpenClaw still loads it); no openclaw on PATH, so run this on the OpenClaw host, then delete ${lexicalDir}`, commands: [shown(uninstall)] };
+  const run = opts.run ?? runOpenclawCli;
+  const uninstalled = runOpenclawUninstallAndPrune(bin, OPENCLAW_TURN_PLUGIN_ID, dir, run);
+  if (!uninstalled.ok) {
+    if (uninstalled.stage === 'uninstall') {
+      return { action: 'print', path: lexicalDir, detail: `${lexicalDir} left in place (OpenClaw still loads it); ${uninstalled.output.split('\n').at(-1)}, so run this on the OpenClaw host, then delete ${lexicalDir}`, commands: [shown(uninstall)] };
     }
+    return { action: 'print', path: lexicalDir, detail: `${lexicalDir} left in place (${openclawConfigPath()} still references ${dir} in plugins.load.paths: ${uninstalled.output.split('\n').at(-1) ?? 'cleanup failed'}); re-run gbrain setup openclaw --remove on the OpenClaw host`, commands: ['gbrain setup openclaw --remove'] };
   }
-  try {
-    removeOpenclawPluginEntry(lexicalDir);
-  } catch { /* uninstalled; a leftover directory is no longer loaded */ }
-  return { action: 'remove', path: lexicalDir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} uninstalled and ${lexicalDir} removed` };
+  if (hasEntry) {
+    try {
+      removeOpenclawPluginEntry(lexicalDir);
+    } catch { /* uninstalled; a leftover directory is no longer loaded */ }
+    return { action: 'remove', path: lexicalDir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} uninstalled and ${lexicalDir} removed` };
+  }
+  return { action: 'remove', path: lexicalDir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} uninstalled` };
 }

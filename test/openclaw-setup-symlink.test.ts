@@ -6,7 +6,7 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { brainFirstLedgerPath, brainFirstTarget, canonicalizePath, openclawConfigPath, openclawStateDir, priorBrainFirst, readBrainFirstLedger, removeBrainFirst, syncBrainFirst, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
@@ -889,6 +889,103 @@ describe('OpenClaw symlink canonicalization and plugins.load.paths dedupe (GST-4
       expect(existsSync(skillLoadingLedgerPath())).toBe(true);
       expect(readBrainFirstLedger()).toEqual([]);
       expect(readSkillLoadingLedger()).toEqual([]);
+    });
+  });
+
+  test('mixed legacy+canonical ledgers honor the newest opt-out instead of the oldest symlink row', async () => {
+    const b = makeSymlinkBox();
+    const symlinkAgents = join(b.symlinkState, 'workspace', 'AGENTS.md');
+    const realAgents = join(b.realState, 'workspace', 'AGENTS.md');
+
+    await withEnv(b.env, async () => {
+      mkdirSync(dirname(brainFirstLedgerPath()), { recursive: true });
+      // Legacy ledger with older symlink-path 'installed' followed by newer canonical-path 'declined'
+      writeFileSync(brainFirstLedgerPath(), JSON.stringify({
+        version: 1,
+        entries: [
+          { harness: 'openclaw', path: symlinkAgents, status: 'installed', block_version: 1, access, writer: 'gbrain setup openclaw', created_file: true, updated_at: '2026-10-01T00:00:00.000Z' },
+          { harness: 'openclaw', path: realAgents, status: 'declined', block_version: 1, access, writer: 'gbrain setup openclaw', created_file: false, updated_at: '2026-11-01T00:00:00.000Z' },
+        ],
+      }, null, 2));
+      expect(priorBrainFirst('openclaw', realAgents)).toMatchObject({ status: 'declined', path: realAgents });
+
+      // Same for skill-loading ledger: older 'spring' symlink row followed by newer 'off' real row
+      writeFileSync(skillLoadingLedgerPath(), JSON.stringify({
+        version: 1,
+        entries: [
+          { harness: 'openclaw', path: symlinkAgents, mode: 'spring', block_version: 1, writer: 'gbrain setup openclaw', created_file: true, updated_at: '2026-10-01T00:00:00.000Z' },
+          { harness: 'openclaw', path: realAgents, mode: 'off', block_version: 1, writer: 'gbrain setup openclaw', created_file: false, updated_at: '2026-11-01T00:00:00.000Z' },
+        ],
+      }, null, 2));
+      expect(priorSkillLoading('openclaw', realAgents)).toMatchObject({ mode: 'off', path: realAgents });
+      expect(resolveSkillLoading(undefined, priorSkillLoading('openclaw', realAgents))).toEqual({ value: 'off', source: 'prior' });
+    });
+  });
+
+  test('retry removal resumes pruning when only plugins.load.paths remains, trailing-slash sourcePath triggers relink, and unlinking a leaf symlink still unregisters target', async () => {
+    const b = makeSymlinkBox();
+    const realTurnDir = join(b.realState, 'gbrain', OPENCLAW_TURN_PLUGIN_ID);
+    const sharedTarget = join(b.persist, 'shared-external-plugin');
+    const keepFile = join(sharedTarget, 'keep.txt');
+    mkdirSync(sharedTarget, { recursive: true });
+    writeFileSync(keepFile, 'keep\n');
+
+    await withEnv(b.env, async () => {
+      // 1. Trailing slash in plugins.installs.<id>.sourcePath triggers relink so exact-string uninstall works.
+      syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: inProcessOpenclawRunner(b.configPath).run });
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [realTurnDir] },
+          entries: { [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+          installs: { [OPENCLAW_TURN_PLUGIN_ID]: { source: 'path', sourcePath: `${realTurnDir}/`, installPath: `${realTurnDir}/` } },
+        },
+      }));
+      const relinkRunner = inProcessOpenclawRunner(b.configPath);
+      const relinked = syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: relinkRunner.run });
+      expect(relinked.unchanged).toBeUndefined();
+      expect(JSON.parse(readFileSync(b.configPath, 'utf8')).plugins.installs[OPENCLAW_TURN_PLUGIN_ID].sourcePath).toBe(realTurnDir);
+
+      // 2. Retry remove from real failure state (entries + installs already deleted, only canonical load path remains):
+      //    if prune fails, keep dir; when prune succeeds (even if uninstall would fail on missing record), prune and remove dir cleanly.
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: { load: { paths: [realTurnDir] }, entries: {}, installs: {} },
+      }));
+      const retryBlocked = removeOpenclawTurnPlugin({
+        dryRun: false,
+        openclawBin: '/bin/openclaw',
+        run: (argv) => (argv[1] === 'config' && argv[2] === 'set' ? { ok: false, output: 'config set failed' } : { ok: false, output: 'plugin not found' }),
+      });
+      expect(retryBlocked.action).toBe('print');
+      expect(existsSync(realTurnDir)).toBe(true);
+      expect(readLoadPaths(b.configPath)).toEqual([realTurnDir]);
+
+      const retryOkRunner = inProcessOpenclawRunner(b.configPath);
+      const retryOk = removeOpenclawTurnPlugin({
+        dryRun: false,
+        openclawBin: '/bin/openclaw',
+        run: (argv) => (argv[1] === 'plugins' && argv[2] === 'uninstall' ? { ok: false, output: 'plugin not found' } : retryOkRunner.run(argv)),
+      });
+      expect(retryOk.action).toBe('remove');
+      expect(existsSync(realTurnDir)).toBe(false);
+      expect(readLoadPaths(b.configPath)).toEqual([]);
+
+      // 3. Externally deleted symlink leaf while target stays registered in openclaw.json: --remove still unregisters without touching target.
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [sharedTarget] },
+          entries: { [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+          installs: { [OPENCLAW_TURN_PLUGIN_ID]: { source: 'path', sourcePath: sharedTarget, installPath: sharedTarget } },
+        },
+      }));
+      expect(existsSync(realTurnDir)).toBe(false);
+      const orphanRemove = removeOpenclawTurnPlugin({
+        dryRun: false,
+        openclawBin: '/bin/openclaw',
+        run: inProcessOpenclawRunner(b.configPath).run,
+      });
+      expect(orphanRemove.action).toBe('remove');
+      expect(readLoadPaths(b.configPath)).toEqual([]);
+      expect(existsSync(keepFile)).toBe(true);
     });
   });
 

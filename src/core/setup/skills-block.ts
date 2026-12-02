@@ -34,7 +34,7 @@ import { bundledCatalogId, bundledSkills, type SkillAudience } from '../skills/b
 import { shellQuote } from '../shell-quote.ts';
 import { renderSkillIndexBlock, SKILL_INDEX_VERSION, SkillIndexTooLarge, skillIndexCatalog } from '../skills/spring-index.ts';
 import { SKILLS_BLOCK_BEGIN, SKILLS_BLOCK_END } from '../skills/index-block.ts';
-import { BRAIN_FIRST_END, brainFirstTargetAt, CURSOR_HEAD, direntExists, readBrainFirstLedger, sameLedgerPath, underInstructionLedgerLock, writeUnlessChanged, type BrainFirstHarness, type BrainFirstTarget } from './brain-first.ts';
+import { BRAIN_FIRST_END, brainFirstTargetAt, CURSOR_HEAD, direntExists, latestLedgerMatch, readBrainFirstLedger, sameLedgerPath, underInstructionLedgerLock, writeUnlessChanged, type BrainFirstHarness, type BrainFirstTarget } from './brain-first.ts';
 
 export { SKILLS_BLOCK_BEGIN, SKILLS_BLOCK_END };
 export const SKILL_LOADING_ENV = 'GBRAIN_SKILL_LOADING';
@@ -198,7 +198,7 @@ function dropLedger(harness: string, path: string): void {
 }
 
 export function priorSkillLoading(harness: string, path: string): SkillLoadingLedgerEntry | undefined {
-  return readSkillLoadingLedger().find((e) => e.harness === harness && sameLedgerPath(e.path, path));
+  return latestLedgerMatch(readSkillLoadingLedger(), harness, path);
 }
 
 // ── Loader permission (Claude Code) ───────────────────────────────────────
@@ -518,7 +518,7 @@ function syncSkillsBlockLocked(opts: { target: BrainFirstTarget; launcher: strin
   if (target.harness === 'hermes' && (before.state === 'no_file' || (() => { try { return readFileSync(target.path, 'utf8').trim() === ''; } catch { return true; } })())) {
     return out('skip', `${target.path} is missing or empty, and Hermes uses a non-empty SOUL.md instead of its default identity; start Hermes once (it seeds SOUL.md) or write your identity there, then re-run`, { reason: 'hermes_soul_missing' });
   }
-  const brainFirstCreated = readBrainFirstLedger().find((e) => e.harness === target.harness && sameLedgerPath(e.path, target.path))?.created_file ?? false;
+  const brainFirstCreated = latestLedgerMatch(readBrainFirstLedger(), target.harness, target.path)?.created_file ?? false;
   const created = before.state === 'no_file' && !direntExists(target.path);
   const createdFile = created || (prior?.created_file ?? false) || brainFirstCreated;
   let written: { before: string | null; after: string } | undefined;

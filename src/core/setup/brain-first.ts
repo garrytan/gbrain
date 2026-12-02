@@ -213,6 +213,29 @@ export function sameLedgerPath(a: string, b: string): boolean {
   return a === b || canonicalizePath(a) === canonicalizePath(b);
 }
 
+/** Pick the most recent matching ledger entry (by updated_at, breaking ties by exact path match then later array order). */
+export function latestLedgerMatch<T extends { harness: string; path: string; updated_at?: string }>(
+  entries: readonly T[],
+  harness: string,
+  path: string,
+): T | undefined {
+  let best: T | undefined;
+  let bestIndex = -1;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.harness !== harness || !sameLedgerPath(e.path, path)) continue;
+    if (!best) { best = e; bestIndex = i; continue; }
+    const ta = best.updated_at ?? '';
+    const tb = e.updated_at ?? '';
+    const preferExact = e.path === path && best.path !== path ? true : best.path === path && e.path !== path ? false : i > bestIndex;
+    if (tb > ta || (tb === ta && preferExact)) {
+      best = e;
+      bestIndex = i;
+    }
+  }
+  return best;
+}
+
 /** An OpenClaw path setting: a leading ~ is OpenClaw's home, a relative path is from the current directory. */
 export function openclawPath(p: string): string {
   return resolve(p === '~' ? openclawHome() : p.startsWith('~/') ? join(openclawHome(), p.slice(2)) : p);
@@ -387,7 +410,7 @@ function dropLedger(harness: string, path: string): void {
 /** The record for this surface; failing that, an opt-out recorded for the same harness at another path (the target moved), so an opt-out survives the move. */
 export function priorBrainFirst(harness: string, path: string): BrainFirstLedgerEntry | undefined {
   const all = readBrainFirstLedger();
-  return all.find((e) => e.harness === harness && sameLedgerPath(e.path, path)) ?? all.find((e) => e.harness === harness && e.status === 'declined');
+  return latestLedgerMatch(all, harness, path) ?? all.find((e) => e.harness === harness && e.status === 'declined');
 }
 
 // ── Decision, inspection, sync, removal ───────────────────────────────────
@@ -541,7 +564,7 @@ export function removeBrainFirst(opts: { harness: string; path: string; dryRun: 
 }
 
 function removeBrainFirstLocked(opts: { harness: string; path: string; dryRun: boolean; server?: string }): BrainFirstOutcome {
-  const prior = readBrainFirstLedger().find((e) => e.harness === opts.harness && sameLedgerPath(e.path, opts.path));
+  const prior = latestLedgerMatch(readBrainFirstLedger(), opts.harness, opts.path);
   const before = inspectBrainFirst(opts.path);
   const decision: BrainFirstDecision = { value: 'declined', source: 'flag' };
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>
