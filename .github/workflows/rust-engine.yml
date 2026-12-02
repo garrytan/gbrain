@@ -409,7 +409,8 @@ jobs:
   # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
   # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
   # The Linux cell takes the addon linux-addon built; the macOS cell builds its own. The job waits for linux-addon
-  # but still runs when it failed, so the macOS cell keeps its result; the Linux cell then fails at its download.
+  # but still runs when it failed, so the macOS cell keeps its result; the Linux cell then fails at its download,
+  # unless the cache holds an addon that passed its smoke test from the same rust/ tree, build scripts and workflow file.
   addon:
     name: Addon and Bun smoke / ${{ matrix.target }}
     needs: [scope, linux-addon]
@@ -438,10 +439,22 @@ jobs:
           bun-version: 1.4.4
       - name: Take the Linux addon built once for this run
         if: matrix.target == 'linux-x64-glibc'
+        id: handoff
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: gbrain-engine-addon-build-linux-x64-glibc
           path: rust/target/addon
+      # A job re-run after the one-day handoff artifact expired takes the same addon from the cache instead: the addon
+      # job's Linux cell saved it under linux-addon's key once its smoke test passed. When that entry is gone too, re-run
+      # every job of the workflow.
+      - name: Take the same addon from the cache when the handoff artifact is gone
+        if: matrix.target == 'linux-x64-glibc' && steps.handoff.outcome == 'failure'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ needs.linux-addon.outputs.key }}
+          fail-on-cache-miss: true
       # The macOS cell's key is linux-addon's key (see the comment there) plus the runner image and the macOS SDK,
       # so an image or Xcode update builds again rather than reusing an addon linked against the old SDK.
       - name: Name the built addon from the rust/ tree, the runner image and the SDK
@@ -759,10 +772,22 @@ jobs:
         with:
           bun-version: 1.4.4
       - name: Take the Linux addon built once for this run
+        id: handoff
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: gbrain-engine-addon-build-linux-x64-glibc
           path: rust/target/addon
+      # A job re-run after the one-day handoff artifact expired takes the same addon from the cache instead: the addon
+      # job's Linux cell saved it under linux-addon's key once its smoke test passed. When that entry is gone too, re-run
+      # every job of the workflow.
+      - name: Take the same addon from the cache when the handoff artifact is gone
+        if: steps.handoff.outcome == 'failure'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ needs.linux-addon.outputs.key }}
+          fail-on-cache-miss: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
@@ -853,10 +878,22 @@ jobs:
         with:
           bun-version: 1.4.4
       - name: Take the Linux addon built once for this run
+        id: handoff
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: gbrain-engine-addon-build-linux-x64-glibc
           path: rust/target/addon
+      # A job re-run after the one-day handoff artifact expired takes the same addon from the cache instead: the addon
+      # job's Linux cell saved it under linux-addon's key once its smoke test passed. When that entry is gone too, re-run
+      # every job of the workflow.
+      - name: Take the same addon from the cache when the handoff artifact is gone
+        if: steps.handoff.outcome == 'failure'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ needs.linux-addon.outputs.key }}
+          fail-on-cache-miss: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
