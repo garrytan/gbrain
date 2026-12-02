@@ -196,16 +196,20 @@ parameter (when the fact was said or became true). A `valid_from` that only
 records the write time (within a minute of `created_at`) reads `unknown`, so a
 header never presents when a fact was written as when it became true. An open
 validity end reads `unknown`. When a conversation fact carries a slot
-(`location`, `employer` or `role`, tagged by a second small call after
-extraction on facts about a person whose page the extractor named exactly),
+(`location` including headquarters, `employer`, `role`, `team`, `manager`,
+`compensation`, `status`, `plan`, `valuation`, `budget`, or scoped
+`lead` / `vendor`, tagged by a second small call after extraction on facts
+about any live entity page whose page the extractor named exactly, or an
+unbacked two-word name tag),
 the facts block and the temporal fact reserve work out its end
-at read time: the start of the next different value for the same person, when
-that value came from the same conversation or its fact says the value changed
-(moved, joined, left and similar words). Otherwise both values stay open and
-the end reads `unknown`. Nothing is written. Read-time ends apply only to
-single-valued slots (`location`, `employer`, `role`, `team`, `manager`,
-`compensation`, `status`, `plan`, `valuation`, `budget`); multi-valued
-attributes such as addresses, advisors or projects never end each other. A
+at read time: the start of the next different value for the same entity and
+slot, when that value came from the same conversation or its fact says the
+value changed (moved, relocated, joined, switched, took over, replaced and
+similar words). Otherwise both values stay open and the end reads `unknown`.
+Nothing is written. Read-time ends apply only to single-valued slots (and
+scoped functional slots such as `lead:ops` or `vendor:cloud`, where distinct
+functions never close one another); multi-valued attributes such as street
+addresses, policies, owners, advisors or projects never end each other. A
 question that asks for history (a history word, "oldest first", "held", a
 timeline, a point in time or years compared, or a single-valued slot named in
 the plural, such as job titles, employers or cities) about one named person or

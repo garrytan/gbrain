@@ -7,7 +7,7 @@
  *   normalize with aliases, derive read-time windows across pages on state-change verbs (preserving G4 when no
  *   change cue is present), and expose all stints oldest-first via slotHistoryDimension and applySlotEnds while keeping
  *   multi-valued attributes (pricing, address, policy, advisor, board, project, owner, education, relation, deadline)
- *   out of single-valued slot ending and keeping slot-tagging.ts pinned to TAGGED_SLOT_DIMENSIONS (location, employer, role).
+ *   out of single-valued slot ending and keeping slot-tagging.ts aligned with TAGGED_SLOT_DIMENSIONS.
  * - Unslotted dated facts (dimension IS NULL) reach the facts block on history / all-stint queries — including
  *   topic-specific unslotted dimension queries, open-attribute queries beyond any fixed enum (even past the 40-row
  *   entity pool cap), zero-lexical-overlap fallback queries, typed claim_metric co-grouping, multi-dimension queries,
@@ -616,7 +616,7 @@ for (const backend of testBackends()) {
       });
 
       test('tagSlots keeps the write-path schema and output acceptance pinned to TAGGED_SLOT_DIMENSIONS', async () => {
-        expect([...TAGGED_SLOT_DIMENSIONS]).toEqual(['location', 'employer', 'role']);
+        expect([...TAGGED_SLOT_DIMENSIONS] as string[]).toEqual([...SLOT_DIMENSIONS]);
         const seenSchemas: unknown[] = [];
         __setChatTransportForTests(async opts => {
           seenSchemas.push(opts.responseSchema);
@@ -625,6 +625,7 @@ for (const backend of testBackends()) {
             slots: [
               { i: 1, dimension: 'role', value: 'Principal Engineer' },
               { i: 2, dimension: 'compensation', value: '$250,000' },
+              { i: 3, dimension: 'policy', value: '30-day refund window' },
             ],
           });
           return {
@@ -645,16 +646,18 @@ for (const backend of testBackends()) {
             [
               { fact: 'Dana Example became Principal Engineer.', kind: 'fact', entity_slug: 'people/dana-example' },
               { fact: 'Dana Example salary increased to $250,000.', kind: 'fact', entity_slug: 'people/dana-example' },
+              { fact: 'Dana Example prefers a 30-day refund policy.', kind: 'fact', entity_slug: 'people/dana-example' },
             ],
-            [true, true],
+            [true, true, true],
           );
           expect(out.called).toBe(true);
           expect(out.failed).toBe(false);
           expect(out.rows[0]?.dimension).toBe('role');
-          expect(out.rows[1]?.dimension).toBeUndefined();
+          expect(out.rows[1]?.dimension).toBe('compensation');
+          expect(out.rows[2]?.dimension).toBeUndefined();
           const enumVals = (seenSchemas[0] as { schema?: { properties?: { slots?: { items?: { properties?: { dimension?: { enum?: string[] } } } } } } })
             ?.schema?.properties?.slots?.items?.properties?.dimension?.enum;
-          expect(enumVals).toEqual(['location', 'employer', 'role']);
+          expect(enumVals).toEqual([...TAGGED_SLOT_DIMENSIONS]);
         } finally {
           __setChatTransportForTests(null);
           resetGateway();
