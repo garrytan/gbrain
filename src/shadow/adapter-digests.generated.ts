@@ -287,7 +287,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/handover-reads.ts", "fd912f844a019ed3d58eea140eb3afb2adde8e33a10a50c51c9f27180b90b7b8"],
 
-  ["store-members/head-blocker.ts", "7e919f1ac4e86aad6371912713ec7dae4c57a99effeb4da9c6c3fc26b97eb671"],
+  ["store-members/head-blocker.ts", "2d2382b9d30320fb9f6a90fc4edf43507851d7cb01782795e6c29df4cf678434"],
 
   ["store-members/housekeeping.ts", "55c62fc6804fee32558a39b2fbc2c8ed3a7681e4afc41cdb416c80d98c114731"],
 
@@ -395,7 +395,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-purge-scrubs.ts", "455a4d130c15752a9ab2127f2551919b81d10eb2bae7999c5af5a46708ce9c87"],
 
-  ["store-members/page-purge-sweep.ts", "1ce5c1a4c2ff24418641a7b6b172e57da0d4a744fa2aba7ff29f1785cd1396f4"],
+  ["store-members/page-purge-sweep.ts", "20320444feb2c6d47cb5043ab9fe6182521c4d843e4a63b4f11b8f1a73e45c6f"],
 
   ["store-members/page-purge.ts", "bd6e4037fd1b8c5f6c8df27066a0c5d63d3e3e11303462d380be7be6f8efa761"],
 
