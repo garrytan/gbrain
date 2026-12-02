@@ -75,12 +75,12 @@ import {
 export {
   restampIfDemotedToTitleTier,
   MAX_RATE_LIMIT_RETRIES,
-  RATE_LIMIT_FALLBACK_MS,
+  RATE_LIMIT_FALLBACK_MS, RATE_LIMIT_MAX_BACKOFF_MS,
   RATE_LIMIT_PAD_MS,
   RATE_LIMIT_JITTER,
   detect429FromCause,
   detectGatewayErrorFromCause,
-  parseRetryDelayMs,
+  extractRetryAfterHeader, parseRetryAfterHeaderMs, parseRetryDelayMs,
   RATE_LIMIT_ATTEMPT_FLOOR_MS,
   _setRateLimitFloorsForTests,
   rateLimitDelayMs,
@@ -91,7 +91,7 @@ export {
   transientBackoffMs,
   isTransientNetworkEmbedError,
 } from '../core/embed-retry.ts';
-export type { EmbedBatchWithBackoffOpts } from '../core/embed-retry.ts';
+export type { EmbedBatchWithBackoffOpts, ParseRetryDelayOpts } from '../core/embed-retry.ts';
 
 /** #3037: cap failure samples so a corpus-wide outage doesn't bloat --json. */
 const FAILURE_SAMPLE_CAP = 10;
