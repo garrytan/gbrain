@@ -20,6 +20,7 @@ import { readSpeakerOwners, sourceSpeakerOwnerStamp, speakerOwnerLabel } from '.
 import type { ConversationSegment } from './conversation-types.ts';
 import type { FactAttribution } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
+import { getMember } from '../access/members.ts';
 
 export const SPEAKER_UNKNOWN_NOTE = 'speaker unknown';
 
@@ -59,14 +60,9 @@ const listed = (value: unknown): unknown[] => {
  */
 export async function ownerCardNames(engine: BrainEngine, sourceId: string, identity: OwnerIdentity, label: string): Promise<string[]> {
   const raw: unknown[] = [];
-  if (identity.member) {
-    const [member] = await engine.executeRaw<{ display_name: string | null }>('SELECT display_name FROM access_members WHERE id = $1', [identity.member]);
-    raw.push(member?.display_name);
-  }
-  const [page] = await engine.executeRaw<{ title: string | null; aliases: unknown }>(
-    `SELECT title, frontmatter->'aliases' AS aliases FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL`,
-    [identity.entity.slug, identity.entity.source_id ?? sourceId]);
-  if (page) raw.push(page.title, ...listed(page.aliases));
+  if (identity.member) raw.push((await getMember(engine, identity.member))?.display_name);
+  const page = await engine.getPage(identity.entity.slug, { sourceId: identity.entity.source_id ?? sourceId });
+  if (page) raw.push(page.title, ...listed(page.frontmatter?.aliases));
   raw.push(...identity.identifiers.filter(i => i.kind !== 'member_link').map(i => i.value));
   const seen = new Set([label.toLowerCase()]);
   const names: string[] = [];
