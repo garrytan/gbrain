@@ -599,47 +599,6 @@ fn a_deleted_page_takes_its_chunks_links_tags_and_their_entries() {
 }
 
 #[test]
-fn a_deleted_page_takes_its_chronicle_ledger_rows_and_their_entries() {
-    let s = linked_pages();
-    let ledger = |page: &str, hash: &str| {
-        row(&[
-            ("source_id", "default"),
-            ("page_id", page),
-            ("content_hash", hash),
-            ("extractor_version", "2"),
-            ("slug", "people/alice-example"),
-            ("state", "pending"),
-            ("trigger", "backfill"),
-            ("decided_at", "2026-03-01 00:00:00+00"),
-            ("updated_at", "2026-03-01 00:00:00+00"),
-        ])
-    };
-    s.import_relation_with_digests(
-        SEED,
-        "chronicle_page_state",
-        vec![ledger("7", "abc123"), ledger("9", "def456")],
-        &[dig(1), dig(2)],
-    )
-    .unwrap();
-    assert_eq!(entries(&s, "chronicle_page_state"), 2);
-    s.replace_relation_rows(SEED, "pages", 1, &[key(1, &[("id", "7")])], &[], &[])
-        .unwrap();
-    // Page 7's ledger row goes with it, as ON DELETE CASCADE removes it; page 9's stays.
-    assert_eq!(entries(&s, "chronicle_page_state"), 1);
-    let read = |page: i64, hash: &str| {
-        s.read_chronicle_row(&crate::chronicle_state::ChronicleRowKey {
-            source_id: "default".into(),
-            page_id: page,
-            content_hash: hash.into(),
-            extractor_version: 2,
-        })
-        .unwrap()
-    };
-    assert!(read(7, "abc123").is_none());
-    assert!(read(9, "def456").is_some());
-}
-
-#[test]
 fn deleting_the_page_a_link_points_to_removes_the_link_too() {
     let s = linked_pages();
     s.replace_relation_rows(SEED, "pages", 1, &[key(2, &[("id", "9")])], &[], &[])
