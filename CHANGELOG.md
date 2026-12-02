@@ -10,6 +10,76 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.794.0] - 2026-12-02
+
+**CI test-sharding timing weights are refreshed from the December 1 nightly runs so unit, serial, and end-to-end shards stay balanced.**
+
+**Rewrite README.md so developers and AI-agent builders can understand and set up GBrain in minutes.**
+
+**Setting `GBRAIN_F6=1` extracts structured facts from conversation pages as soon as they are saved or synced, making new conversation facts queryable immediately without waiting for a bulk extraction run.**
+
+**`gbrain setup codex` now preserves `[mcp_servers.<name>.env]` and `[mcp_servers.<name>.tools.*]` subtables without triggering false ownership conflicts, and two timing flakes in child-tree termination and take-proposal deadline tests are fixed.**
+
+**Budget meters, pinned-question refreshes, and model recipes now price and support Gemini 4, Gemini 3.8 Flash, Claude Fable 5.2, GPT-6.1 Terra, DeepSeek V4.1 Flash, Grok 4.7, and Muse Spark 1.3 using verified vendor rates.**
+
+**Retired and staging underscore atom folders are now excluded by default across search, find, brainstorm, and sync, and local calibration and takes commands resolve `self` to the brain owner and aliases.**
+
+**The XML parser used by the S3 storage client moves to a patched release that closes a slow-input denial of service (GHSA-7cfw-w2rf-f3jc, GST-4737).**
+
+**Raise the skill picker full-catalog cap to 300, merge above-cap shortlists by score, restore the 4 KB skill body cap, and harden skill reference and selector handling.**
+
+**Sync personal skills across machines with owner-only follow, and share team skills through known-name and secret scrubbing with hash-bound proposals.**
+
+<!-- behavior-change: skills_loop_follow_share -->
+
+**History queries now surface all dated changes for an entity across ten single-valued slot dimensions and unslotted dated facts without regressing current-value queries.**
+
+### Changed
+- Updated `scripts/test-weights.json`, `scripts/serial-weights.json`, `scripts/e2e-weights.json`, and their `.metadata.json` files from the December 1, 2026 nightly Test (`46599895990`) and full E2E (`46589436638`) runs, reducing unweighted test shares to 0.34% (unit), 0.00% (serial), and 0.87% (E2E) with zero dead entries.
+
+- Replaced the long README with a concise overview, concrete Markdown-to-cited-answer example, side-by-side self-hosted and hosted quickstart, verified benchmark summary, and docs map.
+- Regenerated `llms-full.txt` to match the updated README.
+
+### Added
+- Opt-in inline conversation fact extraction under `GBRAIN_F6=1` across incremental page writes (`put_page`, `edit_page`, `capture`, `append_page`, `put_pages`) and incremental `sync` runs, covering both repo-less and git-backed brains.
+- Spend and runtime guardrails (`GBRAIN_F6_EXTRACT_CAP_USD`, `GBRAIN_F6_INCREMENTAL_TIMEOUT_MS`, `GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS`) that fail open on provider errors, missing API keys, exhausted budgets, or timeouts without rolling back committed page writes.
+- Fail-closed trust boundaries that keep inline extraction off for remote HTTP callers, subagents, confined writers, guest writes, internal repair writes, excluded pages, and managed local-stdio writes, while leaving default behavior unchanged with zero model calls when `GBRAIN_F6` is unset or off.
+
+- Added personal skill follow via `gbrain skills personal-source` and `gbrain skills follow-dir`, provisioning a dedicated `owner_only` skills source (`personal-skills` by default) on single-owner personal brains — repo-less, `--db-only`, or git-backed — without modifying the `default` memory source, while refusing shared or team brains and requiring one-time owner consent (`--yes`, exit 3 otherwise).
+- Added file-plane `skills.follow.enabled`, `skills.follow.publish`, and `skills.follow.source` settings (plus `--no-publish`) so `activate`, `undo`, and `retire` stay completely engine-free when disabled and perform non-blocking auto-publish, revision-checked rollback, and remote delete when enabled.
+- Added receiving-machine validation for followed skills that verifies SHA-256 hashes, enforces `audience: owner` in materialized `SKILL.md` frontmatter, runs lint, size, and secret checks before a dot-staged atomic swap, quarantines bad revisions (reported by `gbrain doctor` as `skill_follow_health`), removes deleted or revoked skills fail-closed, appends followed folders behind user harness folders so local skills win name clashes, and prints a one-line inspect or undo notice for remote-origin updates.
+- Enforced multi-credential owner isolation for `owner_only` skill sources so only credentials bound to the enabled brain owner (without an attested non-owner actor, room audience, or live slug fence) may read or publish, and revoking one owner credential leaves others working without widening access.
+- Added team skill sharing via `gbrain skills share` that scans against the brain's `known_names` roster and secret rules (failing closed when `known_names` is unreachable), previews exact outbound files, byte counts, and hashes with `--dry-run`, exits 3 (`confirmation_required`) without `--yes`, and writes a non-publishing proposal artifact (`proposed`) that publishers inspect (`--list`, `--show`), approve bound to immutable hashes (`--approve [--expect-hash <sha256>] --yes`), or reject (`--reject`). `gbrain skills check --target shared` now also runs the live `known_names` check.
+
+- Widened `SLOT_DIMENSIONS` and `slotHistoryDimension` beyond `role`, `employer`, and `location` to cover `team`, `manager`, `compensation`, `status`, `plan`, `valuation`, and `budget`, with alias normalization and expanded state-change cues for read-time validity windows while keeping multi-valued attributes (`pricing`, `address`, `policy`, `advisor`, `board`, `project`, `owner`, `education`, `relation`, `deadline`) out of single-valued slot ending.
+- Added a deterministic general temporal-history arm in `src/core/search/slot-history.ts` (`slotHistoryDimensions`, `isTemporalHistoryQuery`, `extractTemporalWindows`, and `readEntityDatedFacts`) so history, point-in-time, multi-year comparison, multi-dimension, typed-claim, and open-attribute queries retrieve an entity's dated stints even when facts carry no slot, while vetoing ended-fact admission on current-value queries and preserving read-policy visibility gates.
+
+### Fixed
+- `gbrain setup codex` now tolerates and preserves valid `[mcp_servers.<name>.tools.*]` tool-policy subtables and `[mcp_servers.<name>.env]` user environment override subtables across idempotent re-runs, surface or source updates, plain-serve adoption, and fresh installs, while preserving the server entry on `--remove` if user subtables would otherwise be orphaned and continuing to refuse foreign server overrides or conflicting brain and database selectors (`GBRAIN_HOME`, `GBRAIN_SOURCE`, `GBRAIN_BRAIN_ID`, `GBRAIN_DATABASE_URL`, `DATABASE_URL`, `HOME`).
+- `execFileBounded` with `killTree` now reads Linux process trees directly from `/proc` without depending on an external `ps` subprocess and re-scans live roots before `SIGKILL` escalation while keeping the child in its caller's process group, fixing the `test/reconcile-publish-opt-out-gst2250.test.ts` process-kill timing flake.
+- `runPhaseProposeTakes` now accepts an optional injected clock (`now`) so deadline-override unit tests in `test/propose-takes.test.ts` verify the 5 ms cap deterministically without depending on wall-clock scheduling jitter.
+
+- Added official vendor pricing and recipe entries for Gemini 4 (Neon, Carbon, Argon, and Hydrogen), Gemini 3.8 Flash, Claude Fable 5.2, GPT-6.1 Terra, DeepSeek V4.1 Flash, Grok 4.7, and Muse Spark 1.3, and refreshed cached-input rates so `google:gemini-4-neon` and other current frontier models meter accurately without `BUDGET_METER_NO_PRICING` warnings.
+- Resolved bare direct-provider model names (such as `gemini-4-neon`) during pricing lookup while keeping router and proxy prefixes isolated and blocking prototype-key lookups.
+- Added Gemini 4 and Gemini 3.8 Flash thinking-floor and default-thinking headroom support in the gateway and skill-resolver HTTP client, kept `gpt-6.1-terra` metered-only in OpenAI tier discovery so existing defaults stay unchanged, and added Claude Fable 5.2 to brainstorm judge output caps.
+
+- Default search, `gbrain find`, `gbrain lsd`, `gbrain brainstorm`, and future sync and import walks now skip retired and staging underscore-prefixed paths under `atoms/` (`atoms/_culled/`, `atoms/_merged/`, `atoms/_review/`, `atoms/_extraction-*`, and nested `atoms/**/_*`) without deleting existing pages or files on disk. Direct `get_page` reads, targeted `gbrain find 'atoms/_culled/*'`, `include_slug_prefixes`, and `sync.include_hidden` opt back in explicitly.
+- Local `gbrain calibration`, `gbrain lsd`, `gbrain brainstorm`, `gbrain think --with-calibration`, the `calibration_freshness` doctor check, and `gbrain takes scorecard|calibration|journal --who self` now resolve `self` through `emotional_weight.user_holder`, trusted-local owner identity, or `access.owner_member` and aggregate the owner's canonical slug, `self`, basename, and unique person-page aliases instead of staying stuck at zero resolved takes.
+- `calibration_profile` cold-start summaries now distinguish unresolved and undated bets from an unmapped holder and list existing take holders for trusted local runs when no takes match the resolved owner.
+- `gbrain takes grades --json` now coerces `take_id` and `row_num` from Postgres `bigint` values instead of throwing a JSON serialization error.
+- `gbrain takes scorecard --group-by holder` and `readForecastJournal` now batch belief-ledger coverage cut lookups and scan the journal once with O(N) grouping, eliminating per-take N+1 queries and duplicate full scans that caused 60-second timeouts on large brains.
+
+- `fast-xml-parser`, which the AWS SDK uses to read S3 responses, is pinned to 5.12.1 or newer.
+- 5.12.0 and older could spend quadratic time validating a crafted attribute list, which let one hostile XML response stall the process.
+- No settings or commands change; reinstall or upgrade to pick it up.
+
+- Raised `PICKER_FULL_CATALOG_MAX` from 150 to 300 so larger combined skill catalogs stay on the cacheable full-catalog picker prompt instead of falling back to a dynamic top-40 shortlist.
+- Replaced score-blind round-robin shortlist interleaving above 300 skills with score-merged top-K selection across all eligible catalogs (using size-normalized BM25F score descending, or signal-balanced global RRF when skill vectors are active) with caller catalog precedence and deterministic tie-breaking by skill name and id.
+- Restored `BODY_CAP_BYTES` from 12 KB back to 4 KB to prevent body-token inflation from diluting BM25F term specificity, while keeping `references/*.md` indexing, 256 triggers, compact 150-token OpenClaw blocks, and v2 tokenization intact.
+- Rejected `references/` symlinks whose resolved path sits under a nested `SKILL.md` inside the same skill folder, added `O_NONBLOCK` and `(dev, ino)` verification to `readHeadRegular` for skill and reference reads, prevented corrupt `receipt.json` files from triggering repeated sibling rebuilds in the hook lane, and normalized trailing punctuation and dotted skill IDs with direct-selector priority in `extractSelectorCandidates`.
+
+- Observed skill capture now caps concurrent detached hook runners at 4 per pass via batch cursor files while still delivering every newly observed save once.
+
 ## [0.60.793.0] - 2026-12-01
 
 **Pinned answers now cite paragraphs and flag sentences that newer notes contradict, and two new views list where your notes disagree about an entity and its dated history.**

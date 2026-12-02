@@ -14,7 +14,7 @@ model.
   Setup writes nothing for it otherwise.
 - **Words, plus meaning when the brain can embed.** Word matching (BM25F v2)
   over the catalog's names, descriptions, triggers, routing rows, bounded
-  `references/*.md` child docs, and the first 12 KB of each body, done on the
+  `references/*.md` child docs, and the first 4 KB of each body, done on the
   machine. When the brain has an embedding
   model, Claude Code and Codex turns also rank by meaning with
   [skill vectors](#skill-vectors), which sends each message to that
@@ -76,9 +76,9 @@ One catalog per skill set. Names are 1-64 characters of `a-z`, `0-9`, `_` and
 - `--scope project` marks a cloned repository's skills: their blocks show ids
   and names only, never their summaries, because the text came from someone else.
 - Bounds: 10,000 skills per catalog, 64 KB per SKILL.md, 64 MB of JSON. Each
-  skill indexes up to 256 triggers, 256 routing rows, the first 12 KB of its
+  skill indexes up to 256 triggers, 256 routing rows, the first 4 KB of its
   body, and up to 64 symlink-confined Markdown files under `references/`
-  (depth 1, 16 KB per file). JSON bodies are trimmed to the 12 KB the ranker
+  (depth 1, 16 KB per file). JSON bodies are trimmed to the 4 KB the ranker
   reads, and a snapshot over 8 MB is kept trimmed. An invalid JSON entry fails
   with `skill_source_invalid`, naming the entry and the field.
 - Several catalogs merge on one turn: `--catalog user --catalog project`.
@@ -860,8 +860,8 @@ What it does on each turn:
   hook lanes can call it. The OpenClaw plugin, the Pi extension and Hermes never
   do, whatever the config says; a library caller does only when it passes
   `router: true`.
-- **What it reads.** Every skill while the catalogs hold up to 150, else the top
-  40 of the word ranking; when no skill shares a word with the message there,
+- **What it reads.** Every skill while the catalogs hold up to 300, else the top
+  40 highest-scoring matches merged across catalogs; when no skill shares a word with the message there,
   it makes no call and the word matcher answers, with no fallback code.
   Descriptions come from `picker.json`, which each build writes beside the
   index (cut at 400 characters). A project catalog's skills are sent by id

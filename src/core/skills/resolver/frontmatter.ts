@@ -13,7 +13,7 @@ import { loadBoundedYaml } from '../../data-frontmatter.ts';
 import { oneLineDescription } from '../../skill-description.ts';
 
 export const SKILL_FILE_CAP_BYTES = 64 * 1024;
-export const BODY_CAP_BYTES = 12 * 1024;
+export const BODY_CAP_BYTES = 4 * 1024;
 export const REF_FILE_CAP_BYTES = 16 * 1024;
 export const REF_EXCERPT_BYTES = 1024;
 const MAX_REF_HEADINGS = 8;

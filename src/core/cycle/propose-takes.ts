@@ -236,6 +236,8 @@ export interface ProposeTakesOpts extends BasePhaseOpts {
   skipPagesWithFence?: boolean;
   /** Override the phase wall-clock deadline (tests). Default: 30 min. */
   deadlineMs?: number;
+  /** Inject epoch-ms clock for deterministic deadline tests (default Date.now). */
+  now?: () => number;
   /**
    * #4102 — `gbrain dream --phase propose_takes --once` bypasses the
    * `cycle.propose_takes.enabled` off switch for THIS call only (mirrors the
@@ -825,9 +827,10 @@ class ProposeTakesPhase extends BaseCyclePhase {
     // job-elapsed — the clean partial-exit below was unreachable and cycles
     // dead-lettered instead of banking work. Resolved to null = not enough
     // budget to start (see the honest-skip return after the provider probe).
+    const nowMs = opts.now ?? Date.now;
     const resolvedDeadlineMs =
-      opts.deadlineMs ?? resolveProposeTakesDeadlineMs(opts.deadlineAtMs, Date.now());
-    const phaseStartMs = Date.now();
+      opts.deadlineMs ?? resolveProposeTakesDeadlineMs(opts.deadlineAtMs, nowMs());
+    const phaseStartMs = nowMs();
     const proposalRunId = `propose-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}-${randomUUID().slice(0, 8)}`;
 
     const modelId = opts.model ?? getChatModel();
@@ -961,7 +964,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
     for (const page of pages) {
       // Phase deadline check. Break (not throw) so the phase returns a
       // partial result with deadline_hit:true; work already banked stays.
-      const elapsedMs = Date.now() - phaseStartMs;
+      const elapsedMs = nowMs() - phaseStartMs;
       if (elapsedMs > deadlineMs) {
         result.warnings.push(
           `phase deadline hit at page ${result.pages_scanned}/${pages.length} ` +
@@ -1027,7 +1030,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
           // #4494: configurable output caps (see resolution above).
           maxTokens: extractorMaxTokens,
           retryMaxTokens: extractorRetryMaxTokens,
-          ...phaseBoundedCallTimeout(callTimeout.value, deadlineMs - (Date.now() - phaseStartMs)),
+          ...phaseBoundedCallTimeout(callTimeout.value, deadlineMs - (nowMs() - phaseStartMs)),
           attributionRules, dateGrounding,
         });
       } catch (err) {

@@ -322,6 +322,79 @@ export function errorTurnOutput(err: ResolverError, opts: { shadow?: boolean; ca
 const PICKER_RENDER_RESERVE_MS = 20;
 const PICKER_FILE_CAP_BYTES = 16 * 1024 * 1024;
 
+interface ShortlistCand { c: number; doc: number; score: number; name: string; id: string }
+
+function cmpShortlist(a: ShortlistCand, b: ShortlistCand): number {
+  return b.score - a.score
+    || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    || (a.c - b.c);
+}
+
+/** Merge eligible shortlist candidates across catalogs by size-normalized BM25F score (or signal-balanced global RRF when vectors are active) with caller catalog precedence and deterministic tie-breaking. */
+function selectPickerShortlist(
+  loaded: readonly OpenedCatalog[],
+  ranks: readonly RankResult[],
+  cos: readonly (Float64Array | null)[],
+  others: boolean,
+  excluded: ReadonlySet<string>,
+  isShadowed: (id: string, c: number) => boolean,
+  offer: (c: number, doc: number) => void,
+  offeredSize: () => number,
+  check: () => void,
+): void {
+  const hasVectors = cos.some(Boolean);
+  if (!hasVectors && ranks.every(r => r.ranked.length === 0)) return;
+  let checked = 0;
+  const lexical: ShortlistCand[] = [];
+  loaded.forEach((l, c) => {
+    const scale = maxIdf(l.ix.n);
+    for (const r of ranks[c]!.ranked) {
+      if ((++checked & 255) === 0) check();
+      const m = l.ix.meta(r.doc);
+      if (m.dep || (others && m.aud) || excluded.has(m.id) || isShadowed(m.id, c)) continue;
+      lexical.push({ c, doc: r.doc, score: scale > 0 ? r.score / scale : r.score, name: m.name, id: m.id });
+    }
+  });
+  lexical.sort(cmpShortlist);
+  check();
+  if (!hasVectors) {
+    for (const item of lexical) {
+      if (offeredSize() >= PICKER_SHORTLIST) break;
+      offer(item.c, item.doc);
+    }
+    return;
+  }
+  const vecCands: ShortlistCand[] = [];
+  loaded.forEach((l, c) => {
+    const a = cos[c];
+    if (!a) return;
+    for (let d = 0; d < l.ix.n; d++) {
+      if ((++checked & 255) === 0) check();
+      if (a[d]! < 0) continue;
+      const m = l.ix.meta(d);
+      if (m.dep || (others && m.aud) || excluded.has(m.id) || isShadowed(m.id, c)) continue;
+      vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id });
+    }
+  });
+  vecCands.sort(cmpShortlist);
+  check();
+  const rrf = new Map<string, { item: ShortlistCand; rLex: number; rVec: number }>();
+  lexical.forEach((item, i) => { rrf.set(`${item.c}:${item.doc}`, { item, rLex: 1 / (RRF_K + i), rVec: 0 }); });
+  vecCands.forEach((item, i) => {
+    const k = `${item.c}:${item.doc}`;
+    const rVec = 1 / (RRF_K + i);
+    const prev = rrf.get(k);
+    if (prev) prev.rVec = rVec;
+    else rrf.set(k, { item, rLex: 0, rVec });
+  });
+  const merged = [...rrf.values()].map(({ item, rLex, rVec }) => ({ ...item, score: Math.max(rLex, rVec) + 0.25 * Math.min(rLex, rVec) }));
+  for (const item of merged.sort(cmpShortlist)) {
+    if (offeredSize() >= PICKER_SHORTLIST) break;
+    offer(item.c, item.doc);
+  }
+}
+
 /** A catalog's picker.json descriptions by id, or null when it is missing or from another build (the index's summaries are used then). */
 function readPickerDescriptions(home: string, c: OpenedCatalog): Map<string, string> | null {
   try {
@@ -484,16 +557,20 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       return [...score.keys()].sort((x, y) => score.get(y)! - score.get(x)! || tie(x, y)).map(d => wordAt.get(d) ?? { doc: d, score: 0, norm: 0 });
     };
 
+    const excluded = new Set([...input.exclude, ...(opts.hidden ?? [])]);
+    const isShadowed = (id: string, c: number): boolean => {
+      for (let k = 0; k < c; k++) if (loaded[k]!.ix.hasId(id, check)) return true;
+      return false;
+    };
     const offered = new Map<string, { c: number; doc: number }>();
     let pick: Extract<PickOutcome, { ok: true }> | null = null;
     if (pickerOn) {
       const descriptions = loaded.map(l => readPickerDescriptions(home, l));
-      const offer = (c: number, doc: number) => { const m = metaOf(c, doc); if (!m.dep && !(others && m.aud) && !offered.has(m.id)) offered.set(m.id, { c, doc }); };
+      const offer = (c: number, doc: number) => { const m = metaOf(c, doc); if (!m.dep && !(others && m.aud) && !excluded.has(m.id) && !isShadowed(m.id, c) && !offered.has(m.id)) offered.set(m.id, { c, doc }); };
       if (total <= PICKER_FULL_CATALOG_MAX) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
       else {
         await awaitVectors();
-        const lists = loaded.map((_, c) => fused(c, -Infinity));
-        for (let i = 0; i < Math.max(...lists.map(r => r.length)) && offered.size < PICKER_SHORTLIST; i++) loaded.forEach((_, c) => { const r = lists[c]![i]; if (r && offered.size < PICKER_SHORTLIST) offer(c, r.doc); });
+        selectPickerShortlist(loaded, ranks, cos, others, excluded, isShadowed, offer, () => offered.size, check);
       }
       const skills: PickerSkill[] = [...offered].map(([id, { c, doc }]) => ({ id, description: loaded[c]!.receipt.catalog.hints === 'names_only' ? '' : descriptions[c]?.get(id) ?? metaOf(c, doc).summary }));
       const r0 = performance.now();
@@ -536,7 +613,6 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       const fields = ranks[x.c]!.matchedFields(x.doc).fields;
       return STRENGTH_FIELDS.find(f => f !== 'body' && fields[f]?.length) ?? (near(x) ? 'vector' : 'body');
     };
-    const excluded = new Set([...input.exclude, ...(opts.hidden ?? [])]);
     const floor = MATCH_STRENGTHS.indexOf(input.min_match_strength ?? 'body');
     const window: Cand[] = [];
     const seen = new Set<string>();
@@ -551,13 +627,13 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
         if (!ranks[c]!.nameHits.has(r.doc)) continue;
         if ((++checked & 63) === 0) check();
         const m = metaOf(c, r.doc);
-        if (!seen.has(m.id) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
+        if (!seen.has(m.id) && !isShadowed(m.id, c) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
       }
       for (const d of exactDocs[c]!) {
         if (window.length >= kEff) break;
         if ((++checked & 63) === 0) check();
         const m = metaOf(c, d);
-        if (!seen.has(m.id) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: d, score: 0, id: m.id, explicit: true });
+        if (!seen.has(m.id) && !isShadowed(m.id, c) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: d, score: 0, id: m.id, explicit: true });
       }
     });
     if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit && window.length === 0) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
@@ -572,7 +648,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
         const r = order[c]![i];
         if (!r) return;
         const m = metaOf(c, r.doc);
-        if (!seen.has(m.id)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: false });
+        if (!seen.has(m.id) && !isShadowed(m.id, c)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: false });
       });
       check();
     }
