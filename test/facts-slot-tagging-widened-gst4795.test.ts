@@ -243,6 +243,7 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Scratch Studio — founded in 2020 — is headquartered in Denver.',
       'Scratch Games — a small studio — is headquartered in Denver.',
       'Actually, Scratch Studio is headquartered in Denver.',
+      'Actually, Scratch supports Linux; Acme Example is headquartered in Denver.',
       'Acme Example built a scheduler from scratch that runs in Denver.',
       'Alice Example works at Acme Example, which is not a bank, but a tech firm.',
       'Scratch is the coding platform the school uses.',
