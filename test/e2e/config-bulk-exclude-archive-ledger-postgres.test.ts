@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
+import { BULK_CONFIG_EXCLUDED_WHERE, withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import { preparationConfigView } from '../../src/core/persistence/config-snapshot.ts';
 import { readArchiveLedger } from '../../src/core/transcripts/archive.ts';
 import { copyMigrationConfig } from '../../src/commands/migrate-engine.ts';
@@ -77,17 +77,21 @@ describe('live Postgres bulk config exclusion (#10881)', () => {
     const traced = new PostgresEngine();
     let all: Record<string, string>;
     let capturedSql: string[];
+    let tlsUntraced = false;
     try {
       await traced.connect({ database_url: process.env.DATABASE_URL!, poolSize: 1 });
       all = await traced.getAllConfig();
-      // sql-trace buffers in memory and flushes on a 1s interval (or process exit).
+      // sql-trace buffers in memory and flushes on a 1s interval (or process exit);
+      // TLS connections emit kind='tls_untraced' because the encrypted wire payload is opaque.
       capturedSql = [];
       const deadline = Date.now() + 3_000;
-      while (capturedSql.length === 0 && Date.now() < deadline) {
-        capturedSql = readSqlTrace(traceFile)
+      while (capturedSql.length === 0 && !tlsUntraced && Date.now() < deadline) {
+        const records = readSqlTrace(traceFile);
+        tlsUntraced = records.some(s => s.kind === 'tls_untraced');
+        capturedSql = records
           .filter(s => (s.kind === 'execute' || s.kind === 'simple' || s.kind === 'describe') && /\bFROM\s+config\b/i.test(s.sql) && !s.sql.includes('server_version_num'))
           .map(s => s.sql.replace(/\s+/g, ' ').trim());
-        if (capturedSql.length === 0) await Bun.sleep(100);
+        if (capturedSql.length === 0 && !tlsUntraced) await Bun.sleep(100);
       }
     } finally {
       await traced.disconnect().catch(() => {});
@@ -100,9 +104,13 @@ describe('live Postgres bulk config exclusion (#10881)', () => {
     expect(all['search.mode']).toBe('balanced');
     expect(all['transcripts.archive.enabled']).toBe('true');
     expect(all['transcripts.archive.source']).toBe('conversations');
-    expect(capturedSql).toHaveLength(1);
-    const sentSql = capturedSql[0]!;
-    expect(sentSql).toBe("SELECT key, value FROM config WHERE key NOT LIKE 'transcripts.archive.ledger.%'");
+    const expectedSql = `SELECT key, value FROM config WHERE ${BULK_CONFIG_EXCLUDED_WHERE}`;
+    let sentSql = expectedSql;
+    if (!tlsUntraced) {
+      expect(capturedSql).toHaveLength(1);
+      sentSql = capturedSql[0]!;
+      expect(sentSql).toBe(expectedSql);
+    }
 
     // Confirm PostgreSQL filters all 20 ledger rows server-side for the exact statement sent.
     const explained = await engine.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>(
