@@ -82,11 +82,17 @@ the receipt, its file list and Bun's JUnit report). The first iteration's
 executed tests are the expected set: a later iteration that does not run one
 of them is an unexpected skip and fails. A `postgres-arm` iteration whose fresh
 database served no transaction fails too (the arm never connected), unless
-its test report records every test as skipped and the file's owning job sets
-its `GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh`
-and fails that lane on zero executed tests (the Rust addon that job builds,
-say): that file is not stressed. No other skip rule excuses an arm that never
-connected. Each
+its test report records every test as skipped, the file itself recorded that
+it skipped for that missing prerequisite (`notePrerequisiteSkip` in
+`test/helpers/prerequisite-skip.ts`, which writes the variable name and the
+file to `$GBRAIN_TEST_SKIP_MARKER_DIR/prerequisite-skips.txt`; Bun's JUnit
+report gives no skip reason), and the file's owning job sets its
+`GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh` and
+fails that lane on zero executed tests (the Rust addon that job builds, say):
+that file is not stressed. A job whose `if:` is always false does not count,
+nor does a receipt step or lane check with any `if:` other than an always-true
+one (`always()`, `success()`, `!cancelled()`, `true`). No other skip rule
+excuses an arm that never connected. Each
 iteration has a 15-minute wall cap (`GBRAIN_STRESS_ITERATION_TIMEOUT_MS`).
 Seeds: iteration `n` exports `GBRAIN_TEST_SEED=<base>+n-1`; the base is
 `--seed` or a hash of the commit and file, and `--randomize` passes it to
