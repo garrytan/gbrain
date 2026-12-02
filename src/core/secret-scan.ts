@@ -406,6 +406,17 @@ const CORE_PATTERNS: ReadonlyArray<CorePattern> = [
     validate: urlPasswordIsReal,
     since: SECURITY_WAVE_SINCE,
   },
+  // Password-manager share links carry the decryption key in the URL fragment
+  // (1Password `share.1password.com/s#<key>`, Bitwarden Send `/#<id>/<key>`);
+  // anyone holding the whole link can open the secret. Host-anchored, so SPA
+  // routes elsewhere never fire. The value is the whole link.
+  {
+    name: 'password_manager_share_link',
+    source:
+      'https:\\/\\/(?:share\\.1password\\.com\\/s(?:\\/[A-Za-z0-9_-]{1,64})?#|(?:send|vault)\\.bitwarden\\.(?:com|eu)\\/#\\/?(?:send\\/)?[A-Za-z0-9_-]{1,64}\\/)[A-Za-z0-9_-]{22,}',
+    flags: 'gi',
+    precheck: (line) => line.includes('#'),
+  },
   // HTTP Basic credentials. Two prebuilt two-group forms share the name: the
   // header form (`Authorization:` then `Basic`, value 4+ chars, so the short
   // `u:p` encoding fires) and the bare `Basic <value>` form (16+ chars). Both
