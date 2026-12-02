@@ -126,7 +126,7 @@ export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS 
     AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})
   AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug))
-  AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
+  AND (f.source_markdown_slug IS NOT NULL OR f.source <> ALL(ARRAY[${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')}]::text[])
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
 
 /** The comparable-embedding predicate: same model, current text hash, same dimensions. */

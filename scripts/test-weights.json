@@ -3448,7 +3448,6 @@
   "test/openclaw-plugin-manifest.test.ts": 2,
   "test/openclaw-route.test.ts": 711,
   "test/openclaw-send-guard.test.ts": 19165,
-  "test/openclaw-skill-plugin.test.ts": 360211,
   "test/opencode-json.test.ts": 37,
   "test/openrouter-reranker-recipe.test.ts": 1,
   "test/operation-context-sourceid-required.test.ts": 2,

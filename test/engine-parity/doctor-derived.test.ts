@@ -107,7 +107,8 @@ describe('doctor-derived reads', () => {
 
   parityTest(
     'the privacy_label_ignored check reads the same finding on each engine: honor_aliases off, the git sentence and the classify cap',
-    { methods: ['putPage', 'readIgnoredPrivacyLabelCounts', 'getConfig', 'setConfig', 'getSource', 'listSourceRecords'] },
+    // PGLite and Postgres run the raw-SQL scan and Rust the typed counts, so only the members both paths call are declared.
+    { methods: ['putPage', 'getConfig', 'setConfig'] },
     async (engine) => {
       const summary = (c: Awaited<ReturnType<typeof privacyLabelIgnoredCheck>>) => ({ status: c.status, message: c.message, details: c.details });
       await put(engine, 'notes/alias-only', { frontmatter: { access: 'private' } });

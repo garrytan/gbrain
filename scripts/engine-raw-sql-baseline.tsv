@@ -519,7 +519,6 @@ src/core/shared-skills/migration-export.ts	execute_raw	7
 src/core/shared-skills/migration-projection.ts	execute_raw	2
 src/core/shared-skills/migration.ts	execute_raw	1
 src/core/shared-skills/optimizer.ts	execute_raw	1
-src/core/shared-skills/policy.ts	execute_raw	1	GST-4236 G2: owner_only source policy owner_member_id read (master sync 26); converts with the shared-skills area in Track 2
 src/core/shared-skills/publication.ts	execute_raw	8
 src/core/shared-skills/restore.ts	execute_raw	25
 src/core/shared-skills/retention.ts	execute_raw	12

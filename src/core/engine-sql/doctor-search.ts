@@ -113,6 +113,7 @@ const PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int 
 const RETIRED_ATOMS_PATTERN = `${RETIRED_ATOMS_EXCLUDE_PREFIX.replace(/[%_\\]/g, '\\$&')}%`;
 // The retired underscore atom folders (`atoms/_*` and nested `atoms/**/_*`, the default exclude master #10869 made a
 // slug rule): the count of the `atoms/_` prefix is the same statement with the nested folders added to the slug match.
+// chunk-visibility-ok: counts pages that have a chunk (the EXISTS), for the exclude-policy audit
 const PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
        FROM pages p
        JOIN sources s ON s.id = p.source_id
