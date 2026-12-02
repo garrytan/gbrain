@@ -194,6 +194,7 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
     expect(slotHistoryDimension('Who has run the tests for Beacon Example over time?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who ran engineering tests at Acme Example in 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who ran product design tests at Acme Example in 2024?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Who ran engineering unit regression tests at Acme Example in 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who ran the marathon at Beacon Example before 2020?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who was heading to Austin before 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension("How long did Acme Example's benchmark run in 2024?", AS_OF)).toBeNull();
@@ -210,7 +211,7 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example started a new job at Beta Example.',
       'Alice Example started her new role as Principal Engineer.',
       'Alice Example started the operations lead role at Acme Example.',
-      "Scratch Austin — Acme Example's headquarters is in Denver.",
+      "Scratch the earlier location — Acme Example's headquarters is in Denver.",
       'Actually, scratch FreightCo; Acme Example uses ShipFast.',
       'We tried FreightCo; scratch that, Acme Example uses ShipFast.',
       'Alice Example does not live in Austin. In fact, she lives in Denver.',
@@ -238,6 +239,7 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example also works at Scratch Labs.',
       'Scratch Studio is headquartered in Denver.',
       'Scratch Studio — founded in 2020 — is headquartered in Denver.',
+      'Scratch Games — a small studio — is headquartered in Denver.',
       'Alice Example works at Acme Example, which is not a bank, but a tech firm.',
       'Scratch is the coding platform the school uses.',
       'The school uses Scratch to teach kids.',
@@ -279,7 +281,7 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       row(3, 'employer', 'Acme Example', '2023-01-01', 'c/1', 'Alice Example works at Acme Example.'),
       row(4, 'employer', 'Beta Example', '2024-05-01', 'c/2', 'Alice Example started a new job at Beta Example.'),
       row(5, 'location', 'Austin', '2023-01-01', 'c/1', 'Acme Example is headquartered in Austin.'),
-      row(6, 'location', 'Denver', '2024-06-01', 'c/2', 'Scratch Austin — Acme Example is headquartered in Denver.'),
+      row(6, 'location', 'Denver', '2024-06-01', 'c/2', 'Scratch that — Acme Example is headquartered in Denver.'),
       row(7, 'location', 'Zurich', '2025-01-01', 'c/3', 'Acme Example is not in Denver. In fact, its HQ is in Zurich.'),
       row(8, 'role', 'Engineer', '2023-01-01', 'c/1', 'Alice Example works as an Engineer.'),
       row(9, 'role', 'Architect', '2024-02-01', 'c/2', 'Alice Example built the platform from scratch as an Architect.'),
@@ -1245,6 +1247,8 @@ for (const backend of testBackends()) {
       await engine.executeRaw(
         'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
         "($1, 'companies/compound-scope-example', 'MarketCo was supplied by Compound Scope Example in 2023.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-15T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/compound-scope-example', 'Compound Scope Example regularly supplied OutboundCo with sensors in 2023.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-20T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/compound-scope-example', 'Two manufacturers supply Compound Scope Example with precision lenses in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-25T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example restocked office supplies in March 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-03-01T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example faced a supply chain shortage in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-01T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example migration was running late in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-15T00:00:00Z'::timestamptz)",
@@ -1267,8 +1271,10 @@ for (const backend of testBackends()) {
       expect(inboundVendors).not.toBeNull();
       const inboundVendorText = inboundVendors!.rows.map(r => r.fact).join('\n');
       expect(inboundVendorText).toContain('ShipFast');
+      expect(inboundVendorText).toContain('precision lenses');
       expect(inboundVendorText).not.toContain('RetailCo');
       expect(inboundVendorText).not.toContain('MarketCo');
+      expect(inboundVendorText).not.toContain('OutboundCo');
       expect(inboundVendorText).not.toContain('office supplies');
       expect(inboundVendorText).not.toContain('supply chain');
 
