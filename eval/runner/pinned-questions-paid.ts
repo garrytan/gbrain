@@ -581,6 +581,7 @@ export function judgeCheckPassesSecondary(
 export const JUDGE_CHECK_RUNNER_SOURCES = [
   '209ca79335425287d886d903e858a71ec5ad21c87b697d657a87c88f64e0e0dd',
   '65d80787d1091da03f3b549c1f8b45f21d3c9dffaecc8550161d2643a9a0bca4',
+  'ddf20494251b6e83cef72b8c1786bc177d62d9584350aea2c748e692fe95cd55',
 ] as const;
 
 export const STALE_PROBES_STAGE = 'stale-probes';
@@ -1543,7 +1544,7 @@ async function staleProbesMain(argv: readonly string[], models: readonly string[
   requirePaidFlags(argv, estimate);
   requireB1PaidWindow(argv, {
     what: `${CATEGORY}-${STALE_PROBES_STAGE}`,
-    models: judges,
+    models,
     ledgerPath: budgetOptionsFrom(argv).ledgerPath,
     budgetRunId: argValue(argv, '--budget-run-id'),
     requireWindowForAll: campaign === 'b1',
