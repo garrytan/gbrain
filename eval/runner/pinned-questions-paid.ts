@@ -578,7 +578,10 @@ export function judgeCheckPassesSecondary(
  * only to add the stale probes (preregistration amendment "Stale probes for the judge check", 2026-11-24), so that
  * receipt stays usable; readJudgeCheck still recomputes every rule label in it from the regenerated worlds.
  */
-export const JUDGE_CHECK_RUNNER_SOURCES = ['209ca79335425287d886d903e858a71ec5ad21c87b697d657a87c88f64e0e0dd'] as const;
+export const JUDGE_CHECK_RUNNER_SOURCES = [
+  '209ca79335425287d886d903e858a71ec5ad21c87b697d657a87c88f64e0e0dd',
+  '65d80787d1091da03f3b549c1f8b45f21d3c9dffaecc8550161d2643a9a0bca4',
+] as const;
 
 export const STALE_PROBES_STAGE = 'stale-probes';
 
@@ -826,6 +829,42 @@ export function measuredJudge(rows: ReadonlyArray<Pick<PaidRow, 'first' | 'refre
 export function judgeEstimateRows(output: string, key: string, judgeCheck?: string): PaidRow[] {
   if (judgeCheck && existsSync(judgeCheck)) return (JSON.parse(readFileSync(judgeCheck, 'utf8')) as { data?: { rows?: PaidRow[] } }).data?.rows ?? [];
   return readCheckpoint(join(output, 'checkpoint.ndjson')).filter(x => x.key === key).flatMap(x => x.rows);
+}
+
+/**
+ * Graded rows from an earlier paid receipt on the same judge prompt(s) and required judge model(s),
+ * used only to replace the unmeasured worst-case preflight estimate on an isolated-window pilot or
+ * judge-check launch (live spend enforcement stays strictly inside the SQLite budget ledger).
+ */
+export function readJudgeEstimateRows(
+  path: string,
+  opts: { models: readonly string[]; rubric?: JudgeRubric; secondaryRubric?: JudgeRubric },
+): PaidRow[] {
+  const rubric = opts.rubric ?? 'single-answer';
+  const refuse = (why: string): never => { throw new PaidArmRefusal(`${CATEGORY}: --judge-estimate-from ${path}: ${why}`); };
+  if (!existsSync(path)) return refuse('file does not exist');
+  const r = JSON.parse(readFileSync(path, 'utf8')) as StageReceipt;
+  const c = r.resolved_config;
+  if (r.category !== CATEGORY || c?.mode !== 'paid' || r.run_status !== 'completed') {
+    return refuse('must be a completed paid pinned-questions-paid receipt');
+  }
+  if (c.judge?.prompt_sha256 !== judgePromptSha256(rubric)) {
+    return refuse(`judge prompt_sha256 differs from ${rubric}`);
+  }
+  if (opts.secondaryRubric) {
+    if (c.judge?.secondary_rubric !== opts.secondaryRubric || c.judge?.secondary_prompt_sha256 !== judgePromptSha256(opts.secondaryRubric)) {
+      return refuse(`secondary judge prompt differs from ${opts.secondaryRubric}`);
+    }
+  }
+  const rows = r.data?.rows ?? [];
+  const neededJudges = [...new Set(opts.models.map(m => judgeFor(canonicalModel(m))))];
+  const matched: PaidRow[] = [];
+  for (const j of neededJudges) {
+    const jRows = rows.filter(row => row.judge_model === j);
+    if (!measuredJudge(jRows)) return refuse(`receipt has no measured judge calls for ${j}`);
+    matched.push(...jRows);
+  }
+  return matched;
 }
 
 export function estimateUsd(models: readonly string[], seeds: number, companies: number, maxOutputTokens?: number, judge: { outputTokens: number; callsPerAnswer: number } | null = null, opts: { secondaryRubric?: JudgeRubric } = {}): number {
@@ -1573,7 +1612,12 @@ async function main(): Promise<void> {
   requireStageDirectory(output, seeds);
   const pending = pendingUnits(output, key, models, seeds);
   const judgeCheck = stage === 'counted' ? argValue(argv, '--judge-check') : undefined;
-  const judge = measuredJudge(judgeEstimateRows(output, key, judgeCheck));
+  const judgeEstimateFrom = stage !== 'counted' ? argValue(argv, '--judge-estimate-from') : undefined;
+  const localJudgeRows = judgeEstimateRows(output, key, judgeCheck);
+  const estimateRows = localJudgeRows.length > 0 || !judgeEstimateFrom
+    ? localJudgeRows
+    : readJudgeEstimateRows(judgeEstimateFrom, { models, rubric, secondaryRubric });
+  const judge = measuredJudge(estimateRows);
   const estimate = models.reduce((s, m) => s + estimateUsd([m], pending.filter(u => u.model === m).length, companies, maxOutputTokens, judge, { secondaryRubric }), 0);
   requirePaidFlags(argv, estimate);
   requireB1PaidWindow(argv, {

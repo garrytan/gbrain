@@ -15,7 +15,7 @@ import { majority, panelFor, type PanelLabel } from '../../eval/runner/stats/pan
 import {
   B1_FRONTIER_MODELS_UNDER_TEST, B1_PINNED_QUESTIONS_MODELS_UNDER_TEST, B1_STAGE_SEEDS, WAIT_MS, secondaryBridgeFailed, EST_TOKENS, JUDGE_CALLS_PER_ANSWER, JUDGE_CHECK_RUNNER_SOURCES, probed, runStaleProbes, staleProbesEstimateUsd, buildStaleProbesReceipt, JUDGE_MAX_TOKENS, JUDGE_MIN_LABELS, PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT, PINNED_QUESTIONS_JUDGE_PROMPT, RUNNER_SOURCE_SHA256, bothValuesDisclosed, conflictAwareRuleLabels, estimateUsd, judgePromptFor, ledgerPriceId, measuredJudge, PINNED_QUESTIONS_MODELS_UNDER_TEST, STAGE_SEEDS, TRUNCATION_BAR, buildReceipt, canonicalModel, cohenKappa,
   familyOf, judgeAgreement, judgeAgreementSecondary, judgeCheckPasses, judgeCheckPassesSecondary, judgeFor, judgeUserMessage, modelRoles, parseJudgeLabels, requirePaidFlags, resolveCampaignRubrics, ruleLabels, unitTransient,
-  checkpointKey, combinedCost, harnessBlocked, recordProcessStart, requireClosedProcesses, requireStageSeeds, judgeEstimateRows, recordProcessCost, requireStageDirectory, receiptFile, servedWrongModel, outcomeOf, pendingUnits, readCheckpoint, recordingGenerateText, redactProviderText, requireJudgeCheck, requireProviderKeys, runPinnedQuestionsPaid, scoredCorrect, summarizePaid,
+  checkpointKey, combinedCost, harnessBlocked, recordProcessStart, requireClosedProcesses, requireStageSeeds, judgeEstimateRows, readJudgeEstimateRows, recordProcessCost, requireStageDirectory, receiptFile, servedWrongModel, outcomeOf, pendingUnits, readCheckpoint, recordingGenerateText, redactProviderText, requireJudgeCheck, requireProviderKeys, runPinnedQuestionsPaid, scoredCorrect, summarizePaid,
   type ChatTransport, type GradedAnswer, type PaidRow, type PaidRunResult, type StaleProbe,
 } from '../../eval/runner/pinned-questions-paid.ts';
 
@@ -1448,4 +1448,50 @@ describe('pinned-questions paid arm: B1 (Gemini 4 Neon, 300s wait, dual conflict
       rmSync(out, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test('readJudgeEstimateRows validates prompt SHA, paid completion, and required judge coverage for isolated-window preflight sizing', () => {
+    const d = mkdtempSync(join(tmpdir(), 'pq-b1-est-from-'));
+    try {
+      const u = { calls: 1, input_tokens: 400, output_tokens: 30, cache_read_tokens: 0, cache_write_tokens: 0 };
+      const g = { sentences: ['ok'], judge_labels: null, judge_error: null, answer_correct: true, rule_labels: {}, rule_correct: true, judge_usage: u };
+      const mkReceipt = (overrides: Record<string, unknown> = {}) => ({
+        category: 'pinned-questions-paid',
+        run_status: 'completed',
+        resolved_config: {
+          mode: 'paid',
+          stage: 'judge-check',
+          judge: {
+            rubric: 'conflict-aware',
+            prompt_sha256: createHash('sha256').update(PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT).digest('hex'),
+            secondary_rubric: 'single-answer',
+            secondary_prompt_sha256: createHash('sha256').update(PINNED_QUESTIONS_JUDGE_PROMPT).digest('hex'),
+          },
+        },
+        data: { rows: [{ model: 'google:gemini-4-neon', judge_model: 'openai:gpt-6.2-astra', first: g, refreshed: g }] },
+        ...overrides,
+      });
+      const goodPath = join(d, 'good.json');
+      writeFileSync(goodPath, JSON.stringify(mkReceipt()));
+      const rows = readJudgeEstimateRows(goodPath, { models: ['particle:particle-1'], rubric: 'conflict-aware', secondaryRubric: 'single-answer' });
+      expect(rows).toHaveLength(1);
+      const measured = measuredJudge(rows);
+      expect(estimateUsd(['particle:particle-1'], 1, 24, undefined, measured, { secondaryRubric: 'single-answer' })).toBeLessThan(1.0);
+      expect(estimateUsd(['particle:particle-1'], 1, 24, undefined, null, { secondaryRubric: 'single-answer' })).toBeGreaterThan(40.0);
+
+      // Missing judge coverage (Opus-only receipt cannot price Astra-judged particle-1)
+      const wrongJudgePath = join(d, 'wrong-judge.json');
+      writeFileSync(wrongJudgePath, JSON.stringify(mkReceipt({ data: { rows: [{ model: 'openai:gpt-6.2-sol', judge_model: 'anthropic:claude-opus-5-5', first: g, refreshed: g }] } })));
+      expect(() => readJudgeEstimateRows(wrongJudgePath, { models: ['particle:particle-1'], rubric: 'conflict-aware', secondaryRubric: 'single-answer' })).toThrow(/no measured judge calls for openai:gpt-6.2-astra/);
+
+      // Wrong rubric prompt SHA must refuse
+      expect(() => readJudgeEstimateRows(goodPath, { models: ['particle:particle-1'], rubric: 'single-answer' })).toThrow(/prompt_sha256 differs/);
+
+      // Keyless receipt must refuse
+      const keylessPath = join(d, 'keyless.json');
+      writeFileSync(keylessPath, JSON.stringify(mkReceipt({ resolved_config: { mode: 'keyless', judge: { prompt_sha256: createHash('sha256').update(PINNED_QUESTIONS_CONFLICT_AWARE_JUDGE_PROMPT).digest('hex') } } })));
+      expect(() => readJudgeEstimateRows(keylessPath, { models: ['particle:particle-1'], rubric: 'conflict-aware' })).toThrow(/completed paid/);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
 });
