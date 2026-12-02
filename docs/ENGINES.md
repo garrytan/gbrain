@@ -2639,7 +2639,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   under the same lock). A store with no seed record (an empty `store/` beside a `seed.json`, as a partial restore leaves) is refused with
   `store_unseeded`, and the store of another seed with `store_seed_mismatch`; either way the store is closed, the child names no evidence
   epoch, and it stays up with no engine and answers `unavailable` (`open_failed:store_unseeded` or `open_failed:store_seed_mismatch`
-  in the ledger), so nothing is compared against a store that is not the seed's. The seed check comes before the format move: a writable
+  in the ledger), so nothing is compared against a store that is not the seed's. A store the child cannot read (`rust_store_unreadable`) is refused the same way. A child refused for one of these three goes quiet once `seed.json` names another seed than the one it started under, so its watchdog restarts it and the new child opens the store the reseed made. The seed check comes before the format move: a writable
   open moves a seeded store from its native format to 19, so the engine first asks which seed the store holds through a read of the seed record that
   writes nothing and does not upgrade the store (`storedSeedIdAt`). A refused store stays byte for byte as it was, at its native format, where the build that seeded it still reads it; an
   accepted one is then opened the usual way, which makes the move, and is asked once more under the same lock. Only when the read-only

@@ -123,7 +123,7 @@ Rules for every method:
 - One process owns a brain. A second `open`, from this process or another, rejects `store_locked`
   while the first is open; nothing is waited for.
 - `FORMAT` is read before the records are opened. A `format_version` this build does not read
-  (`addon.formatVersions` lists them: the native line, then the one number 19 that only a seeded shadow store carries) rejects `format_unknown` and nothing is written. A missing
+  (`addon.formatVersions` lists them: the native line, with the one number 19, which only a seeded shadow store carries, below its newest) rejects `format_unknown` and nothing is written. A missing
   `FORMAT` is rebuilt from the records. Every format number, its upgrade and what an older build
   does with a newer brain are in [`docs/store/format.md`](docs/store/format.md).
 

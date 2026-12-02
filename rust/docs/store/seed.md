@@ -31,7 +31,7 @@ moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow s
 
 ### The store format a seed writes
 
-A store the seed writes is at store format 19 (`SEEDED_FORMAT_VERSION`), not at the native 7. The same
+A store the seed writes is at store format 19 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 20 today). The same
 transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
 then rewrites `FORMAT` to match (one call at a time, so concurrent calls on a store all succeed; a `FORMAT` that is missing from
 the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 19 refuses the store and cannot read it
@@ -60,7 +60,7 @@ cannot commit between the check and the read of the marks: row-level security is
 while the check reads the policy in the snapshot. A reconcile pass that cannot read the marks also leaves the follow
 coverage watermark invalid (`owner_only_marks_unreadable`) until a pass, or the resumed pass, reads them in full. A follow batch that
 invalidates the whole marks table (a page, fact, take or timeline delete or a source update: the trigger marks rows the
-arguments do not name), or names marks by a selector that is not a whole mark, closes the table while the primary's guard
+arguments do not name), or, from a login whose reads of the marks are limited, names marks by a selector that is not a whole mark, closes the table while the primary's guard
 is on (its held flag, or an owner-only source the follower login reads; the flag and the marks table are read from the
 catalog first, and a login that cannot read the sources counts as guarded): the follower stores one closure mark, the global
 mark `* shadow_closure` the primary never writes, carrying the primary's held flag. While it is stored the guard is on and a
