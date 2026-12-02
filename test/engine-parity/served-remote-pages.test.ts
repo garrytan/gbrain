@@ -77,6 +77,9 @@ parityTest('a remote caller counts pages and reads slug lists, page refs, live i
         grouped: await counts({}, true),
         second: await counts({ sourceId: 'second' }),
         federated: await counts({ sourceIds: ['default', 'second'] }),
+        // The read policy a remote caller's page counts carry (ops/stats-by.ts): the privacy floor, then the trust floor.
+        privacy: await counts({ untrusted: { excludePrivate: true } as never }),
+        floor: await counts({ untrusted: { excludePrivate: true, minTrust: 'agent_written', suppressFlagged: true } as never }),
       },
       slugs: {
         all: sorted(await as(() => engine.getAllSlugs())),
