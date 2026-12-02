@@ -13,10 +13,11 @@
  * (`byText`, `byId`). The deletes take no row lock: the store admits one write transaction at a time, so the transaction a
  * purge opens already serializes its writers.
  *
- * Answered here, without a store call, because the store keeps no such rows:
- * - `listPageSecretOccurrences`: the store keeps no secret store, so a page holds no occurrence.
- * `deletePurgedSlugStoreRows` answers `core_edit_notices: 0` (the store keeps no core edit notices) and `secretStore: false`, so
- * the purge has no secret store to scrub (persistence/purge-slug-stores.ts).
+ * Answered here, without a store call:
+ * - `listPageSecretOccurrences`: the Rust store reads the occurrences of the purged pages itself, in `deletePurgedSlugStoreRows`.
+ * `deletePurgedSlugStoreRows` answers `core_edit_notices: 0` (the store keeps no core edit notices). The store keeps a secret store and
+ * scrubs it in the same write (its occurrences and sealed originals, counted in `removed` when any went), so it answers `secretStore: false`
+ * and the purge runs no SQL scrub on top (persistence/purge-slug-stores.ts).
  */
 import type { BrainEngine } from '../../engine.ts';
 import { byId } from '../../engine-sql/page-purge-sweep.ts';

@@ -33,9 +33,10 @@ export async function scrubPurgedSlugStores(
     removed.secret_store_occurrence = secrets.occurrences;
     removed.secret_store = secrets.entries;
   } else if (!opts.ifPresent) {
-    // A brain that keeps no secret store (the Rust engine) holds nothing to purge: the receipt still names both stores, at 0.
-    removed.secret_store_occurrence = 0;
-    removed.secret_store = 0;
+    // A brain whose slug-store delete already ran the secret scrub itself (the Rust engine) names what went; otherwise the
+    // receipt still names both stores, at 0.
+    removed.secret_store_occurrence ??= 0;
+    removed.secret_store ??= 0;
   }
   return removed;
 }

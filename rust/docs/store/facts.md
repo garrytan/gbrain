@@ -472,12 +472,14 @@ Members whose SQL has no order (`RETURNING`, `UNION`) answer sorted, as the SQL 
 | `sweepPageTextsForClaims(sourceId, cursor, forms, chunkBytes)` | `{ last, deleted }`: one statement of the claim sweep over the source's unreferenced texts after the cursor, 4096 at most, bounded by `chunkBytes` before each text, deleting those whose lowered text holds a form and that no live staging recorded |
 | `listPageChangeReasons(sourceId, slug, pageId)`, `listRequestsRecordingReasons(sourceId, slug)` | `[{ reason }]` (NULL first, then byte order); `[{ id, principal_kind, principal_id }]` by sequence, first 10000 |
 | `deletePurgedSlugHolds(sourceId, pages)` | `{ write_gate_holds, write_gate_receipts }`: the holds of each page's slug in the source, with their dedupe keys, and the receipts of those holds. A page with `deletedAt` (ISO text) loses only holds last seen (the later of created and last seen) up to it; a slug named by several pages loses what any of them covers. The holds are read through the dedupe index by slug prefix, not by loading the table; the store keeps holds by slug alone, so a page id is not read and there is no candidate or recheck state to settle |
-| `deletePurgedSlugStoreRows(sourceId, slugs)` | `{ removed, secretStore }`: rows scrubbed from take proposals, open loops, page aliases, slug aliases and rename history; a slug named twice counts once |
-| `listPageSecretOccurrences(pageIds)` | `[]`, without a store call |
+| `deletePurgedSlugStoreRows(sourceId, slugs)` | `{ removed, secretStore }`: rows scrubbed from take proposals, open loops, page aliases, slug aliases and rename history, and the secret store's occurrences and sealed originals; a slug named twice counts once |
+| `listPageSecretOccurrences(pageIds)` | `[]`, without a store call: the occurrences are read inside `deletePurgedSlugStoreRows` |
 
-The store keeps no `core_edit_notices` and no secret store, so `deletePurgedSlugStoreRows` answers `core_edit_notices: 0` and
-`secretStore: false`, and `scrubPurgedSlugStores` then reports `secret_store_occurrence` and `secret_store` as 0 (it does so
-only when the caller did not pass `ifPresent`, which names a restored archive). `listPageSecretOccurrences` has nothing to
+The store keeps no `core_edit_notices`, so `deletePurgedSlugStoreRows` answers `core_edit_notices: 0`. It keeps a secret store and
+scrubs it in the same write: the occurrences of the slugs and of the purged pages (read by id while their rows still exist) and
+every sealed original nothing else references, counted as `secret_store_occurrence` and `secret_store` in `removed` when any went.
+It answers `secretStore: false`, so `scrubPurgedSlugStores` runs no SQL scrub on top and names the two stores at 0 only when the
+Rust answer did not name them (and only when the caller did not pass `ifPresent`, which names a restored archive). `listPageSecretOccurrences` has nothing to
 read. A text is needed while a manifest row names it or a live staging (a live state, or one an outstanding request names)
 recorded it; a text that is not UTF-8 refuses the claim sweep, as `convert_from` does. `sweepPurgedPage` itself still stops on
 the Rust engine at the statements of other units that it runs in the same transaction (`clearRebuildableCache`, the intent

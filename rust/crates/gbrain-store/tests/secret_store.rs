@@ -824,6 +824,49 @@ fn a_purge_takes_the_originals_only_the_purged_pages_held_and_leaves_the_rest() 
 }
 
 #[test]
+fn a_page_purge_sweep_removes_the_page_s_secret_occurrences_and_sealed_originals_and_counts_them() {
+    let (_dir, store) = brain("secret-sweep");
+    let (a, b) = (put(&store, "notes/a", "x"), put(&store, "notes/b", "y"));
+    let (only_a, shared, stale) = (
+        seal(&store, 1, "github_token"),
+        seal(&store, 2, "aws_access_key"),
+        seal(&store, 3, "bearer"),
+    );
+    let place = |entry: &str, page: u64, slug: &str| {
+        store
+            .insert_secret_occurrence(&occurrence(entry, "default", Some(page), Some(slug), "title"))
+            .unwrap();
+    };
+    place(&only_a, a, "notes/a");
+    place(&shared, a, "notes/a");
+    place(&shared, b, "notes/b");
+    // A place under a slug the page had before a rename still names the page by id.
+    place(&stale, a, "notes/older");
+
+    // The sweep runs before the page row is deleted, as the purge's orchestration does.
+    let out = store
+        .delete_purged_slug_store_rows("default", &["notes/a".to_owned()])
+        .unwrap();
+    assert_eq!(out["secretStore"], json!(false));
+    assert_eq!(out["removed"]["secret_store_occurrence"], json!(3));
+    assert_eq!(out["removed"]["secret_store"], json!(2));
+    assert_eq!(store.read_secret_entry(&only_a).unwrap(), None);
+    assert_eq!(store.read_secret_entry(&stale).unwrap(), None);
+    assert_eq!(
+        places(&store, &shared),
+        [(Some("notes/b".into()), Some(b), "title".into())],
+        "the other page's place and the original it still holds stay"
+    );
+    assert_eq!(
+        store
+            .find_secret_entry_by_mac("default", &mac_n(1))
+            .unwrap(),
+        None,
+        "the value key goes with its entry"
+    );
+}
+
+#[test]
 fn a_hard_delete_clears_the_page_id_of_what_it_leaves_and_a_rename_moves_only_the_pages_own_places()
 {
     let (_dir, store) = brain("secret-rename");
