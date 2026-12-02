@@ -29,7 +29,9 @@ import { join } from 'node:path';
 import { catalogStatus } from '../../../core/skills/resolver/build.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../../../core/skills/resolver/limits.ts';
 import { logsDir } from '../../../core/skills/resolver/paths.ts';
-import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
+import { OPENCLAW_ROUTER_MARGIN_MS, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
+import { readResolverSection, routerSettings } from '../../../core/skills/resolver/config.ts';
+import { routerTimeoutMs } from '../../../core/skills/resolver/router.ts';
 import { OPENCLAW_LOG_WINDOW_MS, readOpenclawLogTail, openclawAgentPolicy, openclawGuardRuns, openclawHostDrift, openclawLoaderVersion, openclawOwnerUnverified, openclawSkillLibDir, openclawSkillPluginDir, openclawSkillPluginRegistered, readOpenclawSkillState, type OpenclawPathReads } from '../../../core/setup/openclaw-skill-plugin.ts';
 import { catalogSkillIds, catalogSkills } from '../../../core/setup/skill-pins.ts';
 import { effectiveSendGuard, readSendGuardOptin, SEND_GUARD_PLUGIN_VERSION, sendGuardReinstall, type SendGuardMode } from '../../../core/setup/openclaw-send-guard.ts';
@@ -197,12 +199,15 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
   const recent = recentOpenclaw(home, now, configSince, ownerOnly);
   const guardRuns = openclawGuardRuns(loader, recent.running_version);
   const optin = readSendGuardOptin(home);
+  const rs = routerSettings(readResolverSection(home), 'openclaw');
+  const routerLive = rs.on && loader !== null && loader >= OPENCLAW_ROUTER_PLUGIN_VERSION && (recent.running_version === null || recent.running_version >= OPENCLAW_ROUTER_PLUGIN_VERSION);
+  const routerExtra = routerLive ? routerTimeoutMs('openclaw', rs) + OPENCLAW_ROUTER_MARGIN_MS : 0;
   for (const [id, a] of Object.entries(state?.agents ?? {})) {
     const s = existsSync(join(home, 'skill-index', a.catalog, 'receipt.json')) ? await catalogStatus(a.catalog, { home }) : null;
     const ids = a.mode !== 'off' && s ? catalogSkillIds(home, a.catalog) : null;
     const host = ids ? openclawHostDrift(id, [...ids], a.exclude_ids ?? []) : null;
     const policy = openclawAgentPolicy(id);
-    agents.push({ id, mode: a.mode, catalog: a.catalog, fresh: s ? s.fresh : null, stale_reason: s?.stale_reason ?? (s ? null : 'missing'), skills: s?.receipt?.skill_count ?? 0, deadline_ms: warmDeadlineMs(s?.receipt?.skill_count ?? 0), pins: a.pinned_ids.length,
+    agents.push({ id, mode: a.mode, catalog: a.catalog, fresh: s ? s.fresh : null, stale_reason: s?.stale_reason ?? (s ? null : 'missing'), skills: s?.receipt?.skill_count ?? 0, deadline_ms: warmDeadlineMs(s?.receipt?.skill_count ?? 0) + routerExtra, pins: a.pinned_ids.length,
       conversation_pins: a.conversation_pinned_ids?.length ?? 0, suggest_in: a.suggest_classes ?? ['owner', 'conversation'],
       listing: policy.listing, path_reads: policy.path_reads, verdict: null, ...(ids ? { host } : {}), owner_unverified: openclawOwnerUnverified(id, guardRuns ? a : { ...a, require_owner_sender: false }), require_owner_sender: !!a.require_owner_sender,
       send_guard: effectiveSendGuard(a.send_guard, optin === 'unreadable' || !!optin?.has(id)).mode, send_guard_allow: Array.isArray(a.send_guard_allow) ? a.send_guard_allow : [] });
@@ -240,7 +245,7 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
     const which = guardBehind(v.loader_version) ? `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`})` : `the plugin code the gateway ran on its newest logged turn (version ${v.running_version})`;
     problem = { code: 'skill_resolver_send_guard_outdated', agent: guarded.id, what: `agent ${guarded.id}: --send-guard ${guarded.send_guard} is set${guarded.send_guard_allow.length ? ` (--send-guard-allow ${guarded.send_guard_allow.join(', ')})` : ''}, but ${which} predates the send guard (version ${SEND_GUARD_PLUGIN_VERSION}), so no send, spend, delete or publish asks yet; run ${sendGuardReinstall(guarded.id, guarded.mode)} (keep the --workspace and --name flags you installed with), then restart the OpenClaw gateway once` };
   }
-  else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = { code: 'skill_resolver_plugin_outdated', what: `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), may not withdraw the owner's context on another person's turn, and its turn lines do not say whether the sender was a verified owner sender (owner_sender)` };
+  else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = { code: 'skill_resolver_plugin_outdated', what: `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill, opt-in skills.resolver.per_harness.openclaw.router), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), may not withdraw the owner's context on another person's turn, and its turn lines do not say whether the sender was a verified owner sender (owner_sender)` };
   else if (on.length && v.running_version !== null && v.running_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION) problem = { code: 'skill_resolver_plugin_outdated', what: `the gateway still runs older plugin code (${v.running_version ? `version ${v.running_version}` : 'from before version 6'}) on its newest logged turn, so it ignores newer settings until it restarts (the warning clears after the first turn on the new code)` };
   else if (on.length && v.library !== 'ok') problem = { code: v.library === 'mismatch' ? 'skill_resolver_library_mismatch' : 'skill_resolver_library_missing', what: `the library the state names is ${v.library}` };
   else if (on.some((a) => a.fresh === null)) problem = { code: 'skill_index_missing', what: 'an agent has no catalog' };

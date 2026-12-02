@@ -242,7 +242,7 @@
     "router": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Present only when the model picker was on for the turn (skills.resolver.router, and a caller allowed to start it: the command line or the Claude Code and Codex hook lanes). Says who answered, with which model, how long the turn waited for it in milliseconds, its estimated cost in USD, and why it fell back to the word matcher.",
+      "description": "Present only when the model picker was on for the turn (skills.resolver.router for the CLI and Claude Code/Codex hook lanes, or skills.resolver.per_harness.openclaw.router for the OpenClaw plugin, and a caller allowed to start it). Says who answered, with which model, how long the turn waited for it in milliseconds, its estimated cost in USD, and why it fell back to the word matcher.",
       "required": [
         "mode",
         "answered_by",

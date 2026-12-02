@@ -400,6 +400,8 @@ mod tests {
         //   the held record (meta keys, no page) when an existing store opens, and
         //   `owner_only_marks::check_mirror_at_open`, which writes only the owner-only mirror marker
         //   (a meta key, no page) when an existing seeded store opens;
+        // - `seed::mark_seeded_at_open`, which writes only the format record (a meta key, no page) when an
+        //   existing store that holds a seed manifest opens at the native number;
         // - the keyword test modules (`index_build/tests.rs`, `index_writer/tests.rs`), which are
         //   whole files under `#[cfg(test)]`;
         // - `keyed_index/tests.rs`, a whole file under `#[cfg(test)]` that writes what a format-8
@@ -408,6 +410,9 @@ mod tests {
         //   file passes `begin_write` on to the store it wraps (the store still wraps that handle);
         // - `seed/v0_60_766_tests.rs`, a whole file under `#[cfg(test)]` that writes an older
         //   addon's records into an empty record file before any store opens it;
+        // - `seed/format_tests.rs`, a whole file under `#[cfg(test)]` that writes a store's format record in a
+        //   closed record file, as the previous build left it, before any store opens it, and whose
+        //   `CrashAfterFirstCommit` wraps a record store to stop after its first commit (4 calls and definitions);
         // - `test_support.rs`'s `FaultyKv`, which wraps a record store in tests to make a write
         //   transaction fail like a disk and passes every call on (4 calls and definitions).
         let allowed: &[(&str, usize)] = &[
@@ -422,6 +427,8 @@ mod tests {
             ("owner_only_marks.rs", 2),
             ("page_body/purge_record.rs", 1),
             ("redb_kv.rs", 7),
+            ("seed.rs", 1),
+            ("seed/format_tests.rs", 5),
             ("seed/v0_60_766_tests.rs", 1),
             ("test_support.rs", 4),
             ("transactions.rs", 1),

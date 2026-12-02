@@ -49,19 +49,55 @@ export interface RankResult {
 }
 
 const ACKS = new Set([
-  'ok', 'okay', 'k', 'kk', 'thanks', 'thank you', 'thx', 'ty', 'tysm', 'yes', 'yep', 'yeah', 'yup', 'no', 'nope', 'sure', 'great', 'cool', 'nice',
-  'got it', 'sounds good', 'lgtm', 'perfect', 'done', 'awesome', 'ok thanks', 'okay thanks', 'thanks a lot', 'thank you so much', 'np', 'no problem',
+  'ok', 'okay', 'k', 'kk', 'okie', 'okey', 'oki', 'thanks', 'thank you', 'thx', 'thnx', 'thanx', 'tnx', 'tks', 'tx', 'ty', 'tysm', 'tyvm',
+  'yes', 'yep', 'yeah', 'yup', 'ya', 'yea', 'no', 'nope', 'nah', 'naw', 'sure', 'great', 'cool', 'nice', 'sweet', 'fine', 'good',
+  'got it', 'gotcha', 'sounds good', 'sounds great', 'sounds fair', 'looks good', 'looks great', 'makes sense', 'fair enough', 'all good', 'all set',
+  'lgtm', 'perfect', 'done', 'awesome', 'ok thanks', 'okay thanks', 'ok got it', 'got it thanks', 'thanks a lot', 'thanks so much', 'thanks a ton',
+  'thank you so much', 'thank you very much', 'appreciate it', 'much appreciated', 'np', 'no problem', 'no prob', 'no worries', 'my bad',
+  'lol', 'lmao', 'lmfao', 'haha', 'hahaha', 'hahahaha', 'hehe', 'heh', 'rofl', 'wow', 'woah', 'whoa', 'oof', 'yikes', 'meh', 'hmm', 'hm', 'mhm',
+  'oh', 'ah', 'ahh', 'ohh', 'bet', 'true', 'fair', 'agreed', 'same', 'indeed', 'totally', 'definitely', 'absolutely', 'exactly', 'for sure', 'of course', 'ofc',
+  'noted', 'roger', 'roger that', 'copy that', 'understood', 'ack', 'acknowledged', 'alright', 'aight', 'right on', 'good call', 'good stuff', 'nice one',
+  'love it', 'love that', 'works for me', 'that works', 'fine by me', 'will do', 'i see', 'uh huh', 'not bad', 'sorry', 'cheers', 'gg',
+  'nvm', 'never mind', 'nevermind', 'brb', 'gtg', 'ttyl', 'bye', 'goodbye', 'cya', 'see ya', 'see you', 'see you later', 'take care', 'gn', 'good night',
+  'hi', 'hey', 'hello', 'hiya', 'howdy', 'yo', 'sup', 'hi there', 'hey there', 'hello there',
+  'yw', 'youre welcome', 'you are welcome', 'im good', 'i am good', 'were good', 'we are good', 'we good',
+  'thats great', 'thats cool', 'thats nice', 'thats awesome', 'thats fair', 'thats true', 'thats fine',
+  'its fine', 'its good', 'its cool', 'its ok', 'its okay',
   'merci', 'merci beaucoup', 'oui', 'gracias', 'sí', 'si', 'vale', 'danke', 'danke schön', 'ja', 'obrigado', 'obrigada', 'grazie',
   '好的', '好', '谢谢', '嗯', '行', 'ありがとう', 'ありがとうございます', 'はい', '了解', '네', '감사합니다', '고마워', '좋아요', 'спасибо', 'да', 'ок', 'хорошо',
 ]);
 
-/** A whole-message acknowledgement from the small multilingual list (emoji-only counts too). */
+const ELONGATED_ACK_RE = /^(?:(?:ha){2,}h?|(?:he){2,}h?|lo+l+|lm+a+o+|o+k+a*y*|ye+s+|ye+a+h*|ye+p+|no+p*e*|ni+c+e+|hm+|ah+|oh+|mh+m+|wo+w+|yo+|he+y+|hi+)$/;
+const ACK_MAX_CHARS = 80;
+const ACK_MAX_TOKENS = 5;
+const ACK_MAX_UNITS = 3;
+
+const isAckUnit = (u: string): boolean => ACKS.has(u) || ELONGATED_ACK_RE.test(u);
+
+/** A whole-message acknowledgement or pure conversational reaction from the multilingual list (emoji-only counts too). Never matches slash commands, explicit skill selectors, or questions. */
 export function isAcknowledgement(message: string): boolean {
   const raw = message.normalize('NFKC').toLowerCase().trim();
-  if (!raw) return false;
-  const words = raw.replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (!raw || raw.length > ACK_MAX_CHARS) return false;
+  if (/^[/\$@]/.test(raw) || /(?:^|[^\p{L}\p{N}_])[$@][\p{L}\p{N}_-]/u.test(raw) || /[?？]/.test(raw)) return false;
+  if (extractSelectorCandidates(raw).some(c => /[\p{L}\p{N}]/u.test(c))) return false;
+  const words = raw
+    .replace(/(?<=[\p{L}\p{N}])['’](?=[\p{L}\p{N}])/gu, '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!words) return /\p{Extended_Pictographic}/u.test(raw);
-  return ACKS.has(words);
+  if (isAckUnit(words)) return true;
+  const tokens = words.split(' ');
+  if (tokens.length > ACK_MAX_TOKENS) return false;
+  const canSegment = (start: number, unitsLeft: number): boolean => {
+    if (start === tokens.length) return true;
+    if (unitsLeft === 0) return false;
+    for (let end = Math.min(tokens.length, start + 4); end > start; end--) {
+      if (isAckUnit(tokens.slice(start, end).join(' ')) && canSegment(end, unitsLeft - 1)) return true;
+    }
+    return false;
+  };
+  return canSegment(0, ACK_MAX_UNITS);
 }
 
 /**
