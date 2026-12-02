@@ -152,7 +152,7 @@ export const readBeliefHistoryRows: Member<'readBeliefHistoryRows'> = async (bra
   const rows: Array<Record<string, unknown>> = await storeCall({ member }, () => brain.readBeliefHistoryRows({
     sourceId: q.sourceId, slug: q.slug, subjectKey: q.subjectKey, afterId: q.afterId, limit: q.limit,
     recordedAfter: q.recordedAfter, recordedUntil: q.recordedUntil, subjectKeys: q.subjectKeys ? [...q.subjectKeys] : null,
-    beforeId: q.beforeId, descending: q.descending, floor,
+    beforeId: q.beforeId, descending: q.descending, remote: q.remote === true, takesHolders: q.takesHolders ? [...q.takesHolders] : null, grantedSources: q.grantedSources ? [...q.grantedSources] : null, floor,
   }));
   // PGLite answers timestamptz columns as dates.
   return rows.map(r => ({ ...r, recorded_at: asDate(r.recorded_at), source_time: asDate(r.source_time) }));

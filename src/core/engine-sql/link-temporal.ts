@@ -15,10 +15,12 @@
  */
 import { executeRawJsonb } from '../sql-query.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { retirementPrivacySql, type ResolverPrivacy } from './entity-reads.ts';
 import {
   privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privatePagesFilterFragment,
 } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { isRemoteCaller } from '../remote-caller.ts';
 import { temporalLinkJoinSql, temporalLinkTypes, TEMPORAL_LINK_SELECT_SQL } from '../link-validity.ts';
 import {
   buildRelationshipStateWrite, temporalKeys,
@@ -312,11 +314,39 @@ export interface RelationshipNoteRow {
 
 /**
  * The state relations of `subjects` with live targets. `excludePrivate` reads the world-scope state and hides private
- * targets and private-origin links.
+ * targets and private-origin links. A remote caller's read, whatever its `excludePrivate` (a relaxed brain forwards false),
+ * returns no date and does not read the stored relationship projection: it admits a link by its target and its origin page
+ * alone, both live and readable under the caller's page policy (none when `excludePrivate` is false), and every temporal
+ * column of its row is empty. So no row exists because of stored
+ * state and no date moves with a page the caller may not read; a link of any type is admitted, because the stored state is what
+ * names a state relationship. An in-process read (a CLI command, the ambient context, a compiled view) is as it was.
+ * `targetSources`, when given, keeps only relations whose target lives in one of those sources; left out, a target in any
+ * source is read. `originSources`, when given, keeps only links whose origin page lives in one of those sources (a link with no
+ * origin page stays): a second assertion of the same relationship from a page outside them adds no row, so the row count
+ * cannot tell the caller that page exists.
  */
 export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArray<{ slug: string; source_id: string }>,
-  opts: { excludePrivate: boolean }): Promise<RelationshipNoteRow[]> {
+  opts: { excludePrivate: boolean; targetSources?: readonly string[]; originSources?: readonly string[] }): Promise<RelationshipNoteRow[]> {
   if (!subjects.length) return [];
+  const targets = opts.targetSources ? [...opts.targetSources] : null;
+  const origins = opts.originSources ? [...opts.originSources] : null;
+  const where = sqlFragment`(f.source_id, f.slug) IN (SELECT s.source_id, s.slug FROM unnest(${subjects.map(s => s.source_id)}::text[], ${subjects.map(s => s.slug)}::text[]) AS s(source_id, slug))
+        AND t.deleted_at IS NULL
+        AND (${targets}::text[] IS NULL OR t.source_id = ANY(${targets}::text[]))
+        AND (${origins}::text[] IS NULL OR l.origin_page_id IS NULL
+             OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL AND lo.source_id = ANY(${origins}::text[])))`;
+  if (isRemoteCaller()) {
+    const callerPolicy = opts.excludePrivate
+      ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;
+    return rows<RelationshipNoteRow>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type,
+        NULL::text AS last_end, false AS end_upper_bound, NULL::text AS temporal_ranges, NULL::text AS temporal_semantics, NULL::boolean AS temporal_disputed,
+        NULL::int AS temporal_undated_past, NULL::text AS temporal_first_start, NULL::text AS temporal_recorded_at, NULL::text AS temporal_retired_at
+       FROM links l
+       JOIN pages f ON f.id = l.from_page_id
+       JOIN pages t ON t.id = l.to_page_id
+      WHERE ${where}
+        AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL))${callerPolicy}`);
+  }
   const privacy = opts.excludePrivate
     ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;
   const endPrivacy = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('xo'))}` : sqlFragment``;
@@ -332,8 +362,8 @@ export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArr
        JOIN pages f ON f.id = l.from_page_id
        JOIN pages t ON t.id = l.to_page_id
        ${trustedSql(temporalLinkJoinSql('l', opts.excludePrivate))}
-      WHERE (f.source_id, f.slug) IN (SELECT s.source_id, s.slug FROM unnest(${subjects.map(s => s.source_id)}::text[], ${subjects.map(s => s.slug)}::text[]) AS s(source_id, slug))
-        AND lr_t.semantics = 'state' AND t.deleted_at IS NULL${privacy}`);
+      WHERE ${where}
+        AND lr_t.semantics = 'state'${privacy}`);
 }
 
 /** What doctor's edge_validity counts, before the lag and settings it reads itself. */
@@ -479,9 +509,16 @@ export async function readReferrerPageDetails(exec: Exec, ids: readonly number[]
 
 /**
  * The date `referenced_by` reports for a live page, `COALESCE(effective_date, updated_at)`, as UTC text with
- * microseconds (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), or null for a missing or soft-deleted page (the newer-mentions cutoff).
+ * microseconds (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), or null for a missing or soft-deleted page (the newer-mentions cutoff),
+ * or for a page `privacy` hides (default `none`); the check and the read are one statement.
  */
-export async function readPageReferenceDate(exec: Exec, sourceId: string, slug: string): Promise<string | null> {
+export async function readPageReferenceDate(exec: Exec, sourceId: string, slug: string, privacy: ResolverPrivacy = 'none'): Promise<string | null> {
+  if (privacy !== 'none') {
+    const { text, params } = renderFragment(sqlFragment`SELECT to_char(COALESCE(p.effective_date, p.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS d
+         FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}`);
+    const [hit] = await exec.executeRaw<{ d: string | null }>(text, params);
+    return hit?.d ?? null;
+  }
   const [page] = await exec.executeRaw<{ d: string | null }>(
       `SELECT to_char(COALESCE(effective_date, updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS d
          FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [sourceId, slug]);

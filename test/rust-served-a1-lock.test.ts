@@ -210,7 +210,7 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     // The multi-user trunk's A1 pin lists the probe's one member as a hand read with no server guard: it reads the
     // host's brain id, no page data. Pin that row as it is, so the probe gate never reaches a member that reads pages.
     const probeRow = rows.find(r => r.member === 'readPersistenceBrainId');
-    expect(probeRow === undefined ? null : probeRow.hazard).toBe('host identity; no remote need');
+    expect(probeRow === undefined ? null : probeRow.hazard).toBe('host brain id, no page data; one remote read: the A1 swap probe token\'s only allowed call');
     const dir = 'src/core/rust-engine/served';
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
       .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, '')));

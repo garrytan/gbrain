@@ -75,7 +75,7 @@ fn a_fence_refuses_writes_survives_a_reopen_and_lifts_only_for_its_run() {
     fenced(put(&store, "notes/after-reopen"));
     assert!(
         store
-            .read_page_title("default", "notes/during")
+            .read_page_title("default", "notes/during", None)
             .unwrap()
             .is_none()
     );
@@ -169,7 +169,7 @@ fn an_explicit_transaction_open_before_the_install_finishes_first_and_every_late
         installer.join().unwrap().unwrap();
         assert!(
             store
-                .read_page_title("default", "notes/in-transaction")
+                .read_page_title("default", "notes/in-transaction", None)
                 .unwrap()
                 .is_some()
         );

@@ -19,10 +19,10 @@ export async function rethrowNamingRevisionSource(ctx: OperationContext, writeSo
   try {
     // The live page at this slug in every other unarchived source, in byte order of source id.
     const others = (await ctx.engine.listAllSources()).map(s => s.id).filter(id => id !== writeSource);
-    const candidates = others.length === 0 ? [] : (await ctx.engine.readTextMentionPages(others, [slug]))
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const candidates = others.length === 0 ? [] : (await ctx.engine.readTextMentionPages(others, [slug], { excludePrivate }))
       .map(r => ({ source_id: r.source_id }))
       .sort((a, b) => Buffer.compare(Buffer.from(a.source_id), Buffer.from(b.source_id)));
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     for (const { source_id: other } of candidates) {
       try { federatedSearchScope(ctx, other); } catch { continue; }
       const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId: other, excludePrivate });

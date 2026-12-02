@@ -96,6 +96,10 @@ pub const LEASE_LOST: &str = "lease_lost";
 /// its read before this error returned.
 pub const SNAPSHOT_CANCELLED: &str = "snapshot_cancelled";
 
+/// A read would return more than its fixed byte bound (`readTextMentionPages`: the projected rows pass 16 MiB). Nothing is
+/// returned; the caller lists fewer pages.
+pub const PROBE_TOO_LARGE: &str = "probe_too_large";
+
 /// A write to a row of a managed brain that its writer's scope does not cover (`write_scope.rs`,
 /// the SQL engines' `managed_writer_guard` trigger). The message is JSON
 /// `{message, table, constraint, detail}`; nothing was written.

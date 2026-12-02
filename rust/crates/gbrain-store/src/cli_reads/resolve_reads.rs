@@ -7,13 +7,13 @@ use crate::chunks::read_chunks;
 use crate::cli_reads::pg_text::pg_lower;
 use crate::cli_reads::reads::retired;
 use crate::error::{Result, StoreError};
-use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::keyword::{TRGM_SIMILARITY_THRESHOLD, real_to_js, sql_ilike, sql_like, trgm_similarity};
 use crate::link_queries::ranks;
 use crate::links::{in_links, out_links};
-use crate::pages::{all_pages, read_page};
+use crate::pages::{pages_of_source, read_page, read_page_by_id};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One `readLivePageTypes` row: a live page's slug and type.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -138,7 +138,7 @@ impl Store {
         let read = self.read()?;
         let pattern = format!("%{slug_fragment}%");
         let mut rows: Vec<(f32, TrigramCandidateRow)> = Vec::new();
-        for page in all_pages(&*read)? {
+        for page in pages_of_source(&*read, source_id)? {
             if page.source_id != source_id
                 || page.deleted_at_us.is_some()
                 || retired(&page.frontmatter)
@@ -173,19 +173,26 @@ impl Store {
         Ok(rows.into_iter().take(limit).map(|(_, row)| row).collect())
     }
 
-    /// `readPrefixCandidates(sourceId, { patterns } | { pattern })`: the live, non-retired pages of
-    /// the source whose slug matches any of the LIKE `patterns`, with their connection count
-    /// (inbound plus outbound ranking links, `rankingLinkSql`, plus every content chunk), most
-    /// connected first, ties by slug bytes, at most `limit`.
+    /// `readPrefixCandidates(sourceId, { patterns } | { pattern }, policy, countSources)`: the live,
+    /// non-retired pages of the source whose slug matches any of the LIKE `patterns` and that the
+    /// page policy (when given) does not hide, with their connection count (inbound plus outbound
+    /// ranking links, `rankingLinkSql`, plus every content chunk), most connected first, ties by
+    /// slug bytes, at most `limit`. Under a policy or `count_sources`, a ranking link counts only
+    /// when its other page is live, in `count_sources` (when given) and not hidden by the policy,
+    /// so a page the caller may not read never moves a count, the order or the limit.
     pub fn read_prefix_candidates(
         &self,
         source_id: &str,
         patterns: &[String],
         limit: usize,
+        policy: Option<&PrivacyPolicy>,
+        count_sources: Option<&[String]>,
     ) -> Result<Vec<PrefixCandidateRow>> {
         let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut other_ok: BTreeMap<u64, bool> = BTreeMap::new();
         let mut rows = Vec::new();
-        for page in all_pages(&*read)? {
+        for page in pages_of_source(&*read, source_id)? {
             if page.source_id != source_id
                 || page.deleted_at_us.is_some()
                 || retired(&page.frontmatter)
@@ -193,11 +200,62 @@ impl Store {
             {
                 continue;
             }
-            let ranked =
-                |links: Vec<crate::links::LinkRecord>| links.iter().filter(|l| ranks(l)).count();
-            let count = ranked(in_links(&*read, page.id)?)
-                + ranked(out_links(&*read, page.id)?)
-                + read_chunks(&*read, page.id)?.len();
+            if let Some(policy) = policy
+                && owner_only.page_hidden(&*read, &page, policy)?
+            {
+                continue;
+            }
+            let mut count = 0usize;
+            for (links, inbound) in [
+                (in_links(&*read, page.id)?, true),
+                (out_links(&*read, page.id)?, false),
+            ] {
+                for link in links.iter().filter(|l| ranks(l)) {
+                    let other = if inbound {
+                        link.from_page_id
+                    } else {
+                        link.to_page_id
+                    };
+                    let counts = if policy.is_none() && count_sources.is_none() {
+                        true
+                    } else {
+                        // The far page, and the page that authored the link when it has one, must both be live,
+                        // in the counted sources and admitted by the policy.
+                        let mut counted = true;
+                        for id in std::iter::once(other).chain(link.origin_page_id) {
+                            if !counted {
+                                break;
+                            }
+                            counted = if let Some(known) = other_ok.get(&id) {
+                                *known
+                            } else {
+                                let known = match read_page_by_id(&*read, id)? {
+                                    Some(o)
+                                        if o.deleted_at_us.is_none()
+                                            && count_sources
+                                                .is_none_or(|s| s.contains(&o.source_id)) =>
+                                    {
+                                        match policy {
+                                            Some(policy) => {
+                                                !owner_only.page_hidden(&*read, &o, policy)?
+                                            }
+                                            None => true,
+                                        }
+                                    }
+                                    _ => false,
+                                };
+                                other_ok.insert(id, known);
+                                known
+                            };
+                        }
+                        counted
+                    };
+                    if counts {
+                        count += 1;
+                    }
+                }
+            }
+            count += read_chunks(&*read, page.id)?.len();
             rows.push(PrefixCandidateRow {
                 slug: page.slug,
                 connection_count: i64::try_from(count).unwrap_or(i64::MAX),
@@ -212,43 +270,63 @@ impl Store {
         Ok(rows)
     }
 
-    /// `readPrefixDirs(sourceId, patterns)`: the distinct `split_part(slug, '/', 1)` of the live,
-    /// non-retired pages of the source whose slug matches any LIKE pattern, at most two (the SQL
-    /// sets no order; these come in byte order).
-    pub fn read_prefix_dirs(&self, source_id: &str, patterns: &[String]) -> Result<Vec<String>> {
+    /// `readPrefixDirs(sourceId, patterns, policy)`: the distinct `split_part(slug, '/', 1)` of the
+    /// live, non-retired pages of the source whose slug matches any LIKE pattern and that the page
+    /// policy (when given) does not hide, at most two (the SQL sets no order; these come in byte
+    /// order).
+    pub fn read_prefix_dirs(
+        &self,
+        source_id: &str,
+        patterns: &[String],
+        policy: Option<&PrivacyPolicy>,
+    ) -> Result<Vec<String>> {
         let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
         let mut dirs = BTreeSet::new();
-        for page in all_pages(&*read)? {
+        for page in pages_of_source(&*read, source_id)? {
             if page.source_id == source_id
                 && page.deleted_at_us.is_none()
                 && !retired(&page.frontmatter)
                 && patterns.iter().any(|p| sql_like(&page.slug, p))
             {
+                if let Some(policy) = policy
+                    && owner_only.page_hidden(&*read, &page, policy)?
+                {
+                    continue;
+                }
                 dirs.insert(page.slug.split('/').next().unwrap_or_default().to_string());
             }
         }
         Ok(dirs.into_iter().take(2).collect())
     }
 
-    /// `readPrefixTitleMatches(sourceId, patterns, title)`: the live, non-retired pages of the
-    /// source whose slug matches any LIKE pattern and whose lowered title equals the lowered
-    /// `title`, at most three (the SQL sets no order; these come in page order).
+    /// `readPrefixTitleMatches(sourceId, patterns, title, policy)`: the live, non-retired pages of
+    /// the source whose slug matches any LIKE pattern, whose lowered title equals the lowered
+    /// `title` and that the page policy (when given) does not hide, at most three (the SQL sets no
+    /// order; these come in page order). A hidden page never takes one of the three places.
     pub fn read_prefix_title_matches(
         &self,
         source_id: &str,
         patterns: &[String],
         title: &str,
+        policy: Option<&PrivacyPolicy>,
     ) -> Result<Vec<PrefixTitleRow>> {
         let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
         let wanted = pg_lower(title);
         let mut rows = Vec::new();
-        for page in all_pages(&*read)? {
+        for page in pages_of_source(&*read, source_id)? {
             if page.source_id == source_id
                 && page.deleted_at_us.is_none()
                 && !retired(&page.frontmatter)
                 && patterns.iter().any(|p| sql_like(&page.slug, p))
                 && pg_lower(&page.title) == wanted
             {
+                if let Some(policy) = policy
+                    && owner_only.page_hidden(&*read, &page, policy)?
+                {
+                    continue;
+                }
                 rows.push(PrefixTitleRow {
                     slug: page.slug,
                     title: page.title,

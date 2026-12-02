@@ -1,6 +1,6 @@
 /**
  * The brain server's scope for a remote caller's member call whose privacy, sources or row locks come from arguments the
- * client chose (lane L3, slices h0, g0, g1 and g2; coordinator rulings EMBER-L3-a1-hand, EMBER-L3-a1-guards, EMBER-L3-noclaim and
+ * client chose (lane L3, slices h0, g0, g1, g2 and g3; coordinator rulings EMBER-L3-a1-hand, EMBER-L3-a1-guards, EMBER-L3-noclaim and
  * EMBER-L3-served-findings). The server does not
  * trust those arguments. Before the member runs, it sets them from the call's frame:
  *  - every member's page privacy flag (`excludePrivate`) is the remote page privacy flag: true when the client sent
@@ -46,8 +46,32 @@
  * read; a version's writer is never answered (no member maps a version id to its page), so the caller quotes every remote
  * `replaced_because`; a private-only slug read also names each slug with no page row in a granted source; and a write
  * visibility probe refuses a source outside the grant and answers its two brain-wide bits as true.
- * The page check and the member's own read are two reads: a page whose readers change between them is answered as the
- * check saw it.
+ * Slice g3 adds the sixteen reads of group D , which answer by a slug, a prefix, a title or a page list the client named:
+ * a read of a source outside the grant answers nothing, and every other answers only pages the caller may read (the
+ * page check of the grant's sources, as get_page does). Six of them take the caller's page policy inside the read, so
+ * the policy applies before their ranking and their limit and in the one snapshot that reads the page: the prefix
+ * candidates (whose `connection_count` also counts a link only when its other page is live, in a granted source and
+ * readable), the prefix titles (limit 3), the seed titles (limit 2), the entity anchored pages (limit 10; an entity the
+ * caller may not read answers as a missing one), the page title and the page reference date. These run under `caller`
+ * whatever the client sent, as does `readPrefixDirs`; `listNameVariantCandidates` is answered by the caller-scoped
+ * `listVisibleNameVariantCandidates` under the page policy of the call. The two limited slug reads
+ * (`findExactBasenameCandidates`, `readLiveSlugs`) check their slugs first (`slugProbe`) and take at most 64 slugs of at
+ * most 4096 bytes. The title, alias, identity and text-mention list reads (`listLivePageTitles`, `listPageAliasNames`,
+ * `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) have no limit, so they drop the rows
+ * of unreadable pages after the read and no hidden row displaces a readable one. The identity read also sends no stored group id (`groupIdsOfTheAnswer`): the id of an
+ * automatic group hashes every member, so each remote row carries an id of the answer's own.
+ * Every list of a remote call is bounded before a scope reads for it (`boundedClientLists`): at most 16384 distinct entries, no
+ * string in a list over 4096 bytes and 16 MiB of strings in all; a prefix read takes at most 64 patterns and the seed read at most 64 types.
+ * A belief history read is judged by the store in the read itself (by the rule the caller's own reader applies, belief/history.ts
+ * remoteVisibleBeliefRows: page and link events only), before the limit and the cursor: no row, id, stub or marker of a
+ * hidden event crosses, and a slug, subject key, key list or time window that names only hidden events answers exactly like a
+ * missing one. What stays disclosed: the gaps in the ids of the readable rows, and the time the read takes. A soft-deleted page answers `[]`.
+ * Two losses fail closed: on a brain whose operator relaxed privacy for remote reads, the six natively filtered reads,
+ * `readPrefixDirs` and the take rows of a caller whose takes allow-list is wider than `world` answer less than get_page
+ * does; and a connection count under a policy needs the other page of a link to be live.
+ * The snapshot residual (accepted): a member that checks first and reads after (`findExactBasenameCandidates`,
+ * `readLiveSlugs`, the belief history slug check) and the unlimited reads filtered after the read answer a page as the
+ * check saw it, when its readers change between the check and the read.
  * `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`; anything else is `read`): both
  * run under the caller's access record, and the in-process subagent path sends `access`. For a source outside the grant
  * it answers true (hidden) without a read. Within the grant it still tells its caller whether a page it may not read
@@ -62,6 +86,7 @@ import { isScopeSourceConfig } from '../../sources-load.ts';
 import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../access/owner-only.ts';
 import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
+import { remoteVisibleBeliefRows, type RemoteBeliefRowFields } from '../../belief/history.ts';
 import type { BrainEngine } from '../../engine.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
@@ -120,7 +145,14 @@ export async function pageIdRefsInGrant<R extends Ref & { id: number | string }>
   return refs.filter(r => grant.has(r.source_id) || (extra.has(r.source_id) && core.has(Number(r.id))));
 }
 
-const obj = (given: unknown): Raw => (typeof given === 'object' && given !== null && !Array.isArray(given) ? { ...(given as Raw) } : {});
+/** A plain record (what a decoded frame holds for an object). A view over bytes, a list, a map and an instance of another class are not. */
+const isPlainRecord = (given: unknown): given is Raw => {
+  if (typeof given !== 'object' || given === null || Array.isArray(given)) return false;
+  const proto = Object.getPrototypeOf(given);
+  return proto === Object.prototype || proto === null;
+};
+/** A copy of a plain record, else an empty one: a spread of anything else would enumerate it (a view over bytes: one property for each byte). */
+const obj = (given: unknown): Raw => (isPlainRecord(given) ? { ...given } : {});
 const strings = (given: unknown): string[] => (Array.isArray(given) ? given.filter((x): x is string => typeof x === 'string') : []);
 const run = (...args: unknown[]): Verdict => ({ args });
 const empty = (answer: unknown): Verdict => ({ empty: answer });
@@ -187,7 +219,23 @@ const MAX_PRIVATE_SLUGS = 64;
 const MAX_SLUG_BYTES = 4096;
 const MAX_PROBE_BYTES = 64 << 20;
 const PAIR_BATCH = 1024;
+/** At most this many (source, slug) pairs in one alias or text-mention read: the store reads once for every pair. */
+const MAX_LISTED_PAIRS = 16 * PAIR_BATCH;
 const BATCH_BYTES = 1 << 20;
+/**
+ * At most this many slug bytes over all the (source, slug) pairs of one list read: the store copies a slug for every pair it
+ * reads, so the pair count alone (MAX_LISTED_PAIRS) would still let 16384 slugs of 4096 bytes cost 64 MiB.
+ */
+const MAX_LISTED_SLUG_BYTES = 16 << 20;
+/**
+ * At most this many patterns (or page types) in one prefix read: the resolver names two patterns for each directory, and
+ * the read compares every pattern with every page, so a longer list is no call of the resolver and only costs the brain.
+ */
+const MAX_PATTERNS = 64;
+/** The longest text outside a list (a phrase, a title, a pattern): no read takes a text this long. */
+const MAX_SCALAR_BYTES = 64 << 10;
+/** The most values (every array entry, object key, map and set member) one call may hold, so the walk of its arguments is bounded. */
+const MAX_CALL_NODES = 16 * MAX_LISTED_PAIRS;
 
 /**
  * The slugs among `slugs` with a page in one of `sources` that the caller may read, read a batch of pairs at a time (at
@@ -338,9 +386,272 @@ function refusedForm(member: string, what: string, reason: string, why: string):
     { reason, retryable: false, detail: `member=${member} via=served read=nothing` });
 }
 
+/**
+ * A client list as a copy that holds only strings. A text, a binary value, a map, an object or a list with an entry that is not
+ * a string is refused before any read: a store member spreads what it gets, so a lone text would become one entry for every
+ * character. Only the copy goes on to the store.
+ */
+function stringList(member: string, what: string, given: unknown, noun: string, most?: number): string[] {
+  if (!Array.isArray(given) || given.some(entry => typeof entry !== 'string')) {
+    throw refusedForm(member, what, 'invalid_argument', `the ${noun} argument is not a list of strings`);
+  }
+  if (most !== undefined && given.length > most) {
+    throw refusedForm(member, what, `too_many_${noun}`, `the list names more than ${most} entries`);
+  }
+  return [...given];
+}
+
+/**
+ * A query argument as a copy of a plain record. An omitted or null one is empty; a binary view, a list, a map or an instance of another
+ * class is refused before it is copied (a spread of a view over bytes makes one property for each byte).
+ */
+function recordArg(member: string, what: string, given: unknown, noun: string): Raw {
+  if (given === undefined || given === null) return {};
+  if (!isPlainRecord(given)) throw refusedForm(member, what, 'invalid_argument', `the ${noun} argument is not a plain record`);
+  return { ...given };
+}
+
+/**
+ * A source list argument narrowed to the grant, each source once. An omitted or null list is the whole grant; a text, a binary value, a
+ * map, an object or a list with an entry that is not a text is refused before any read, so a malformed list never widens to the grant.
+ */
+function sourceListArg(member: string, what: string, given: unknown, grant: Grant): string[] {
+  if (given === undefined || given === null) return [...grant];
+  return [...new Set(stringList(member, what, given, 'sourceIds').filter(id => grant.has(id)))];
+}
+
+/** A text argument: a string, or one of the other forms refused before any read. */
+function textArg(member: string, what: string, given: unknown, noun: string): string {
+  if (typeof given !== 'string') throw refusedForm(member, what, 'invalid_argument', `the ${noun} argument is not a text`);
+  return given;
+}
+
+/**
+ * The distinct client slugs of a list read, each at most MAX_SLUG_BYTES, with `sources` copies of every slug (one for each
+ * source the store reads them in) at most MAX_LISTED_SLUG_BYTES, and with `sources` times the distinct slugs at most
+ * MAX_LISTED_PAIRS when the store reads every (source, slug) pair. A list that passes a bound is refused before any read.
+ */
+function boundedListSlugs(member: string, what: string, slugs: unknown, sources: number, byPair: boolean): string[] {
+  const distinct = [...new Set(stringList(member, what, slugs, 'slugs'))];
+  let bytes = 0;
+  for (const slug of distinct) {
+    const size = Buffer.byteLength(slug, 'utf8');
+    if (size > MAX_SLUG_BYTES) throw refusedForm(member, what, 'slug_too_long', `a slug is longer than ${MAX_SLUG_BYTES} bytes`);
+    bytes += size;
+  }
+  if (byPair && sources * distinct.length > MAX_LISTED_PAIRS) {
+    throw refusedForm(member, what, 'probe_too_large', `its source and slug pairs pass ${MAX_LISTED_PAIRS}`);
+  }
+  if (sources * bytes > MAX_LISTED_SLUG_BYTES) {
+    throw refusedForm(member, what, 'probe_too_large', `its source and slug bytes pass ${MAX_LISTED_SLUG_BYTES}`);
+  }
+  return distinct;
+}
+
+/**
+ * The lists of one remote call's arguments, bounded before anything reads for the call (the scopes below take slugs, refs,
+ * patterns, keys and ids from lists the client chose, and every one of them reaches a native read): no list names more than
+ * MAX_LISTED_PAIRS distinct entries (a repeated entry counts once, as in boundedListSlugs) or more than MAX_LISTED_SLUG_BYTES
+ * entries, no string inside a list is longer than MAX_SLUG_BYTES bytes, and the strings of all the lists together are at
+ * most MAX_LISTED_SLUG_BYTES bytes (every entry of an object list counts one byte too, so the walk is bounded as well).
+ * A text outside a list (a phrase, a title) is at most MAX_SCALAR_BYTES bytes and counts toward a byte total of its own; a binary value
+ * counts its bytes and is not walked; the call holds at most MAX_CALL_NODES values in all. A call that passes a bound is refused.
+ */
+function boundedClientLists(member: string, args: readonly unknown[]): void {
+  const tooLarge = (why: string) => refusedForm(member, 'The call', 'probe_too_large', why);
+  let bytes = 0;
+  const charge = (n: number) => {
+    bytes += n;
+    if (bytes > MAX_LISTED_SLUG_BYTES) throw tooLarge(`its lists pass ${MAX_LISTED_SLUG_BYTES} bytes`);
+  };
+  let nodes = 0;
+  const count = (n: number) => {
+    nodes += n;
+    if (nodes > MAX_CALL_NODES) throw tooLarge(`it holds more than ${MAX_CALL_NODES} values`);
+  };
+  // The texts outside a list have a total of their own, so they never take from the lists' budget.
+  let scalarBytes = 0;
+  const text = (value: string, listed: boolean) => {
+    const size = Buffer.byteLength(value, 'utf8');
+    if (listed && size > MAX_SLUG_BYTES) throw refusedForm(member, 'The call', 'slug_too_long', `a list entry is longer than ${MAX_SLUG_BYTES} bytes`);
+    if (size > MAX_SCALAR_BYTES) throw refusedForm(member, 'The call', 'argument_too_long', `a text is longer than ${MAX_SCALAR_BYTES} bytes`);
+    if (!listed) {
+      scalarBytes += size;
+      if (scalarBytes > MAX_LISTED_SLUG_BYTES) throw tooLarge(`its texts pass ${MAX_LISTED_SLUG_BYTES} bytes`);
+    } else charge(size);
+  };
+  const stack: Array<{ node: unknown; listed: boolean }> = [];
+  const visit = (node: unknown, listed: boolean) => {
+    count(1);
+    stack.push({ node, listed });
+  };
+  for (const arg of args) visit(arg, false);
+  while (stack.length > 0) {
+    const { node, listed } = stack.pop()!;
+    if (typeof node === 'string') {
+      text(node, listed);
+    } else if (ArrayBuffer.isView(node) || node instanceof ArrayBuffer) {
+      // A decoded binary value is one value: its bytes are charged, and none of them is visited.
+      charge(node.byteLength);
+    } else if (Array.isArray(node)) {
+      if (node.length > MAX_LISTED_SLUG_BYTES) throw tooLarge(`a list names more than ${MAX_LISTED_SLUG_BYTES} entries`);
+      count(node.length);
+      const distinct = new Set<unknown>();
+      let objects = 0;
+      for (const item of node) {
+        if (typeof item === 'object' && item !== null) {
+          objects += 1;
+          charge(1);
+          stack.push({ node: item, listed: true });
+        } else {
+          if (typeof item === 'string') text(item, true);
+          else charge(8);
+          distinct.add(item);
+        }
+        if (objects + distinct.size > MAX_LISTED_PAIRS) throw tooLarge(`a list names more than ${MAX_LISTED_PAIRS} entries`);
+      }
+    } else if (node instanceof Map) {
+      count(2 * node.size);
+      for (const [key, value] of node) stack.push({ node: key, listed }, { node: value, listed });
+    } else if (node instanceof Set) {
+      count(node.size);
+      for (const value of node) stack.push({ node: value, listed });
+    } else if (typeof node === 'object' && node !== null) {
+      for (const key in node) {
+        if (!Object.hasOwn(node, key)) continue;
+        visit((node as Raw)[key], listed);
+      }
+    }
+  }
+}
+
+/** The patterns (or types) of a prefix read as a checked copy: a list of at most MAX_PATTERNS strings, else refused before any read. */
+function boundedPatterns(member: string, what: string, noun: 'patterns' | 'types', given: unknown): string[] {
+  return stringList(member, what, given, noun, MAX_PATTERNS);
+}
+
+/**
+ * The query of a name-variant read as a checked copy: the page types, slug patterns and probes are lists of at most
+ * MAX_PATTERNS strings and the limit is a finite number, else refused before any read.
+ */
+function variantQuery(member: string, what: string, q: unknown): { types: string[]; slugPatterns: string[]; probes: string[]; limit: number } {
+  const asked = recordArg(member, what, q, 'query');
+  if (typeof asked.limit !== 'number' || !Number.isFinite(asked.limit)) {
+    throw refusedForm(member, what, 'invalid_argument', 'the limit argument is not a number');
+  }
+  return {
+    types: boundedPatterns(member, what, 'types', asked.types),
+    slugPatterns: boundedPatterns(member, what, 'patterns', asked.slugPatterns),
+    probes: boundedPatterns(member, what, 'patterns', asked.probes),
+    limit: asked.limit,
+  };
+}
+
+/**
+ * The query of a belief history read as a checked copy: only the fields the read names go on to the store, the subject keys are a
+ * list of strings or null, and each other field is a text, a number, a flag or null, else refused before any read.
+ */
+function beliefQuery(asked: Raw): Raw {
+  const what = 'The belief history read';
+  const out: Raw = {};
+  for (const field of ['slug', 'subjectKey', 'recordedAfter', 'recordedUntil', 'afterId', 'beforeId', 'descending']) {
+    const value = asked[field];
+    if (value === undefined) continue;
+    if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) {
+      throw refusedForm('readBeliefHistoryRows', what, 'invalid_argument', `the ${field} argument is not a plain value`);
+    }
+    out[field] = value;
+  }
+  const keys = asked.subjectKeys;
+  if (keys !== undefined && keys !== null) out.subjectKeys = stringList('readBeliefHistoryRows', what, keys, 'subjectKeys');
+  else if (keys === null) out.subjectKeys = null;
+  return out;
+}
+
 /** A read keyed by one source `(sourceId, ...)`: a source outside the grant answers null and is not read. */
 const oneSource: ArgScope = (_e, grant, [sourceId, ...rest]) =>
   (typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, ...rest) : empty(null));
+
+/**
+ * The rows of a list answer whose page the caller may read in a granted source, in their order (the rows' slugs are
+ * checked a bounded batch at a time: readableRefKeys). `ref` names a row's page. An answer that is not a list stands.
+ */
+async function readableRows(engine: BrainEngine, grant: Grant, answer: unknown, ref: (row: unknown) => Ref): Promise<unknown> {
+  if (!Array.isArray(answer) || answer.length === 0) return answer;
+  const readable = await readableRefKeys(engine, grant, answer.map(ref));
+  return answer.filter(row => readable.has(refKey(ref(row))));
+}
+
+/**
+ * The identity group ids of one answer, replaced by ids of the answer's own. A stored id can encode the whole group (an
+ * automatic group is `dedupe-auto/` plus a hash of every member's source and slug, and a hand-named one names whatever its
+ * author chose), so one sent beside a readable member would let a caller test a guess at a member it may not read. Every
+ * caller of the read only compares the ids within the one answer (the pages of one identity are the same group), so each
+ * distinct stored id becomes `g1`, `g2`, ... in the order the answer first meets it: the same token for the readable members of
+ * a group, and nothing of the stored id. An automatic group keeps its `dedupe-auto/` prefix, the one thing the dedupe command
+ * reads from an id (a group the company sweep made is left out of its confirm); the kind says nothing of the members.
+ */
+function groupIdsOfTheAnswer(rows: unknown): unknown {
+  if (!Array.isArray(rows)) return rows;
+  const tokens = new Map<string, string>();
+  return rows.map(row => {
+    const stored = String((row as Raw).entity_id);
+    if (!tokens.has(stored)) tokens.set(stored, `${stored.startsWith('dedupe-auto/') ? 'dedupe-auto/' : ''}g${tokens.size + 1}`);
+    return { ...(row as Raw), entity_id: tokens.get(stored) };
+  });
+}
+
+const slugOf = (row: unknown): string => (typeof row === 'string' ? row : String((row as Raw).slug));
+
+/**
+ * A read keyed by one source `(sourceId, ...)` that answers pages by slug (a row, or the slug itself): a source outside
+ * the grant answers `answer` and is not read; each page the caller may not read is dropped from the answer. Only reads
+ * with no limit use it, so a dropped row never displaces a readable one.
+ */
+const sourceRows = (member: string, what: string, answer: unknown): ArgScope => (engine, grant, [sourceId, slugs, ...rest]) => {
+  if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty(answer);
+  const distinct = boundedListSlugs(member, what, slugs, 1, false);
+  return { args: [sourceId, distinct, ...rest], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: sourceId, slug: slugOf(row) })) };
+};
+
+/**
+ * A read keyed by a source list and a slug list `(sourceIds, slugs)` whose rows name their (source, slug): the sources
+ * are narrowed to the grant, and each row of a page the caller may not read is dropped. The store reads once for every
+ * (source, slug) pair, so the distinct sources of the grant times the distinct slugs may not pass MAX_LISTED_PAIRS: a
+ * longer pair list is refused before any read. The rows are bounded by the pages that exist.
+ */
+const sourcesRows = (member: string, what: string, inStore = false): ArgScope => (engine, grant, [sourceIds, slugs, ...rest]) => {
+  const sources = sourceListArg(member, what, sourceIds, grant);
+  if (sources.length === 0) return empty([]);
+  const distinct = boundedListSlugs(member, what, slugs, sources.length, true);
+  // A member that bounds its rows (a byte total) judges the caller's page policy in the store, before the bound counts a row: the
+  // client's own options are replaced, and the filter is on whatever the brain's read floor is, so a page the caller may not read
+  // adds nothing to the bound and the bound cannot tell it from an absent page. The filter below stays as the second layer.
+  return { args: [sources, distinct, ...(inStore ? [{ excludePrivate: true }] : rest)], mapAnswer: (rows: unknown) => readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) })) };
+};
+
+/**
+ * A limited existence read keyed by one source and a slug list `(sourceId, slugs, ...)` (the member stops after two
+ * slugs): the slugs are checked first, so a page the caller may not read never takes one of its places. At most
+ * MAX_PRIVATE_SLUGS slugs of at most MAX_SLUG_BYTES bytes each are taken, and a source outside the grant is not read.
+ */
+const slugProbe = (member: string, what: string): ArgScope => async (engine, grant, [sourceId, slugs, ...rest]) => {
+  if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
+  const list = stringList(member, what, slugs, 'slugs', MAX_PRIVATE_SLUGS);
+  if (list.some(slug => Buffer.byteLength(slug, 'utf8') > MAX_SLUG_BYTES)) throw refusedForm(member, what, 'slug_too_long', `a slug is longer than ${MAX_SLUG_BYTES} bytes`);
+  const readable = await readableRefKeys(engine, grant, [...new Set(list)].map(slug => ({ source_id: sourceId, slug })));
+  const kept = list.filter(slug => readable.has(refKey({ source_id: sourceId, slug })));
+  return kept.length > 0 ? run(sourceId, kept, ...rest) : empty([]);
+};
+
+/**
+ * A read of one page `(sourceId, slug)` whose page policy runs in the read itself (the trailing privacy argument is
+ * always `caller`): null for a page the caller may not read, a soft-deleted page, or a source outside the grant.
+ */
+const policyPage: ArgScope = (_e, grant, [sourceId, slug]) =>
+  (typeof sourceId === 'string' && grant.has(sourceId) && typeof slug === 'string' && Buffer.byteLength(slug, 'utf8') <= MAX_SLUG_BYTES
+    ? run(sourceId, slug, 'caller')
+    : empty(null));
 
 /** The principal kinds a remote caller writes as (served/remote-claim.ts claimedPrincipal). */
 const REMOTE_PRINCIPAL_KINDS: readonly string[] = ['oauth_client', 'legacy_token'];
@@ -438,12 +749,15 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     // An empty `referrerSources` reads no link target in either store, so the readable pages still answer their status.
     return kept.length > 0 ? run(kept, { ...s, referrerSources, excludePrivate: hidePrivate(s.excludePrivate, floor) }, ...rest) : empty({ status: [], links: [] });
   },
-  // The store read does not filter a target by source, so this member keeps its a1-arg-guards.tsv row.
+  // The subjects are granted and readable, and the store read keeps only links whose target lives in a granted source and whose
+  // link origin page lives in a granted source and is readable to the caller: each client list is narrowed to the grant, and left out
+  // it is the grant. An assertion from a page outside the grant adds no row, so the row count never tells the caller it exists. A row
+  // carries no date and the stored relationship state is not read, so no row or date depends on a page the caller may not read.
   listRelationshipNoteRows: async (engine, grant, [subjects, opts, ...rest], { floor }) => {
     const granted = grantedRefs(subjects, grant).filter((r): r is Raw & Ref => typeof r.slug === 'string');
     const readable = await readableRefKeys(engine, grant, granted);
     const kept = granted.filter(r => readable.has(refKey(r)));
-    return kept.length > 0 ? run(kept, privateOff(opts, floor), ...rest) : empty([]);
+    return kept.length > 0 ? run(kept, { ...privateOff(opts, floor), targetSources: narrowList(obj(opts).targetSources, grant), originSources: narrowList(obj(opts).originSources, grant) }, ...rest) : empty([]);
   },
   probePageTypes: (_e, grant, [sets, scope, ...rest], { floor }) => {
     const s = pageScope(scope, grant, floor);
@@ -593,7 +907,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     return sourceIds.length > 0 ? run({ ...o, sourceIds, remote: { excludePrivate: hidePrivate(obj(o.remote).excludePrivate, floor) } }, ...rest) : empty([]);
   },
   listNameVariantCardCandidates: (_e, grant, [sourceId, q, opts, ...rest], { floor }) =>
-    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, q, privateOff(opts, floor), ...rest) : empty([]),
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, variantQuery('listNameVariantCardCandidates', 'The name variant card read', q), privateOff(opts, floor), ...rest) : empty([]),
   // A backlinks target's source (ops/backlinks-paged.ts targetSource): only granted sources whose page the caller may read.
   // A slug longer than any page slug is refused before any read; each granted source is checked once, so the check
   // reads at most MAX_CLAIM_SOURCES (member-claim.ts) refs of at most MAX_SLUG_BYTES each, in bounded batches (readableRefKeys).
@@ -647,6 +961,92 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     }
     return { args: [sourceId, ...rest], mapAnswer: (answer: unknown) => (answer && typeof answer === 'object' ? { ...(answer as Raw), any_labelled: true, owner_only_any: true } : answer) };
   },
+  // Slice g3 (the sixteen reads that were pending rows, group D): a read by a slug, a prefix or a title answers only pages
+  // the caller may read in a granted source. A limited slug read checks its slugs first (slugProbe); the unlimited list reads
+  // drop the rows of unreadable pages after the read, so none displaces a readable one; six take the policy in the read.
+  findExactBasenameCandidates: slugProbe('findExactBasenameCandidates', 'The basename check'),
+  readLiveSlugs: slugProbe('readLiveSlugs', 'The live slug check'),
+  listLivePageTitles: sourceRows('listLivePageTitles', 'The page title list read', []),
+  listPageAliasNames: sourceRows('listPageAliasNames', 'The page alias name read', []),
+  // The page policy of these six runs in the read itself (the trailing privacy argument is always `caller`, whatever the
+  // client sent), before the ranking and the limit: a page the caller may not read cannot take a place, move a count or
+  // be named, and the policy check and the data read are one snapshot.
+  readPrefixCandidates: (_e, grant, [sourceId, q]) => {
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
+    const what = 'The prefix candidate read';
+    const asked = recordArg('readPrefixCandidates', what, q, 'query');
+    let patterns: Raw;
+    if ('patterns' in asked) patterns = { patterns: boundedPatterns('readPrefixCandidates', what, 'patterns', asked.patterns) };
+    else {
+      const pattern = textArg('readPrefixCandidates', what, asked.pattern, 'pattern');
+      if (Buffer.byteLength(pattern, 'utf8') > MAX_SLUG_BYTES) {
+        throw refusedForm('readPrefixCandidates', what, 'pattern_too_long', `the pattern is longer than ${MAX_SLUG_BYTES} bytes`);
+      }
+      patterns = { pattern };
+    }
+    return run(sourceId, { ...patterns, privacy: 'caller', countSources: [...grant] });
+  },
+  readPrefixTitleMatches: (_e, grant, [sourceId, patterns, title]) => {
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
+    const kept = boundedPatterns('readPrefixTitleMatches', 'The prefix title read', 'patterns', patterns);
+    return run(sourceId, kept, textArg('readPrefixTitleMatches', 'The prefix title read', title, 'title'), 'caller');
+  },
+  readSeedTitleSlugs: (_e, grant, [sourceId, types, title]) => {
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
+    const kept = boundedPatterns('readSeedTitleSlugs', 'The seed title read', 'types', types);
+    return run(sourceId, kept, textArg('readSeedTitleSlugs', 'The seed title read', title, 'title'), 'caller');
+  },
+  readPageAliasRows: sourcesRows('readPageAliasRows', 'The page alias read'),
+  readTextMentionPages: sourcesRows('readTextMentionPages', 'The text-mention read', true),
+  readPageTitle: policyPage,
+  readPageReferenceDate: policyPage,
+  readEntityIdentityIdsForPages: (engine, grant, [pages, ...rest]) => {
+    if (!Array.isArray(pages)) throw refusedForm('readEntityIdentityIdsForPages', 'The identity read', 'invalid_argument', 'the pages argument is not a list');
+    // Only the two fields the read names go on to the store.
+    const kept = pages
+      .filter((p): p is Raw => typeof p === 'object' && p !== null && typeof (p as Raw).sourceId === 'string' && typeof (p as Raw).slug === 'string' && grant.has((p as Raw).sourceId as string))
+      .map(p => ({ sourceId: p.sourceId as string, slug: p.slug as string }));
+    // The store reads every listed source with every listed slug, so the bounds of the alias read hold here too.
+    const reads = new Set(kept.map(p => p.sourceId as string)).size;
+    boundedListSlugs('readEntityIdentityIdsForPages', 'The identity read', kept.map(p => p.slug), reads, true);
+    return kept.length > 0
+      ? { args: [kept, ...rest], mapAnswer: async (rows: unknown) => groupIdsOfTheAnswer(await readableRows(engine, grant, rows, row => ({ source_id: String((row as Raw).source_id), slug: slugOf(row) }))) }
+      : empty([]);
+  },
+  // The entity page must be one the caller may read, else its title and the pages that name it stay unsaid; the anchored
+  // pages are then the ones it may read, taken before the order and the limit; a link anchors a page only when the page that
+  // authored it is one the caller may read in its grant (the grant goes with the call).
+  readEntityAnchoredPages: (_e, grant, [sourceId, entitySlug]) =>
+    (typeof sourceId === 'string' && grant.has(sourceId) && typeof entitySlug === 'string' && Buffer.byteLength(entitySlug, 'utf8') <= MAX_SLUG_BYTES
+      ? run(sourceId, entitySlug, 'caller', [...grant])
+      : empty({ entity: null, pages: [] })),
+  // A prefix directory is named only by a page the caller may read: the page policy runs in the read itself, so the
+  // two directories it answers are never taken by private ones.
+  readPrefixDirs: (_e, grant, [sourceId, patterns]) => {
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
+    return run(sourceId, boundedPatterns('readPrefixDirs', 'The prefix directory read', 'patterns', patterns), 'caller');
+  },
+  // The caller-scoped form of the same read (excludePrivate: the page policy the call is under).
+  listNameVariantCandidates: async (engine, grant, [sourceId, q], { floor }) =>
+    (typeof sourceId === 'string' && grant.has(sourceId) ? empty(await engine.listVisibleNameVariantCandidates(sourceId, variantQuery('listNameVariantCandidates', 'The name variant read', q), { excludePrivate: hidePrivate(undefined, floor) })) : empty([])),
+  // The store judges each event in the read itself (`remote`, page and link events only, and `grantedSources`: a link to or from a page of a source outside the grant is hidden: belief/history.ts remoteVisibleBeliefRows, in
+  // engine-sql/trust-tier-reads.ts and the Rust store), before the limit and the cursor apply. A hidden event takes no place in the page,
+  // moves no cursor and leaves no marker, so a subject key, key list, time window or cursor that holds only hidden events answers
+  // as one that matches nothing. A slug that names a page the caller may not read, or a source outside its grant, answers as a page
+  // with no history does. The server forces `remote` whatever the client sent (a `takesHolders` has no effect: no take event is read), and keeps the same rule over the
+  // rows it gets back (defence in depth; it drops none).
+  readBeliefHistoryRows: async (engine, grant, [spec]) => {
+    const asked = recordArg('readBeliefHistoryRows', 'The belief history read', spec, 'query');
+    if (typeof asked.sourceId !== 'string' || !grant.has(asked.sourceId)) return empty([]);
+    if (asked.slug !== null && asked.slug !== undefined) {
+      if (typeof asked.slug !== 'string' || Buffer.byteLength(asked.slug, 'utf8') > MAX_SLUG_BYTES) return empty([]);
+      const page = { source_id: asked.sourceId, slug: asked.slug };
+      if (!(await readableRefKeys(engine, grant, [page])).has(refKey(page))) return empty([]);
+    }
+    const limit = typeof asked.limit === 'number' && Number.isFinite(asked.limit) ? Math.min(Math.max(Math.trunc(asked.limit), 1), 10_000) : 1000;
+    const rows = await engine.readBeliefHistoryRows({ ...beliefQuery(asked), sourceId: asked.sourceId, limit, remote: true, grantedSources: [...grant] } as never) as unknown as Array<Raw & RemoteBeliefRowFields>;
+    return empty(await remoteVisibleBeliefRows(engine, rows));
+  },
   scanExactBatch: (_e, grant, [opts, ...rest], { floor }) => {
     const o = obj(opts);
     const s = narrowSources(o, grant);
@@ -664,6 +1064,8 @@ export function remoteArgScope(engine: object, member: string, plain: Member, is
     if (!isRemote()) return plain(...args);
     // A call with no claim names no grant: every scope gives the closed answer for the empty grant.
     const grant = grantedSources() ?? new Set<string>();
+    // The arguments of the call are bounded before any scope reads for it, with a grant or without one.
+    boundedClientLists(member, args);
     // The brain's remote read policy for the caller, resolved once per call (no page is read with no granted source).
     const floor = grant.size > 0 ? await resolveExcludePrivatePages(engine as BrainEngine, true) : true;
     const verdict = await scope(engine as BrainEngine, grant, args, { route, floor });

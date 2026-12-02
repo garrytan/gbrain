@@ -252,9 +252,9 @@ describe('engine parity: fail-soft reads on the search, put and entity paths', (
         date: r.slug === 'notes/undated' ? r.date instanceof Date : new Date(r.date as string).toISOString() }))
       .sort((a, b) => a.source.localeCompare(b.source) || a.slug.localeCompare(b.slug));
     expect(answer).toEqual([
-      { slug: 'meetings/one', source: SRC, title: 'Title of meetings/one', type: 'note', frontmatter: { topic: 'widgets' }, date: '2026-04-03T00:00:00.000Z' },
-      { slug: 'notes/undated', source: SRC, title: 'Title of notes/undated', type: 'note', frontmatter: { topic: 'widgets' }, date: true },
-      { slug: 'notes/other', source: 'second', title: 'Title of notes/other', type: 'note', frontmatter: { topic: 'widgets' }, date: '2026-04-07T00:00:00.000Z' },
+      { slug: 'meetings/one', source: SRC, title: 'Title of meetings/one', type: 'note', frontmatter: {}, date: '2026-04-03T00:00:00.000Z' },
+      { slug: 'notes/undated', source: SRC, title: 'Title of notes/undated', type: 'note', frontmatter: {}, date: true },
+      { slug: 'notes/other', source: 'second', title: 'Title of notes/other', type: 'note', frontmatter: {}, date: '2026-04-07T00:00:00.000Z' },
     ]);
     return answer;
   });

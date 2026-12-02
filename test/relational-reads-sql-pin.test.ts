@@ -13,6 +13,7 @@ import { pageReadFilter } from '../src/core/search/read-policy-sql.ts';
 import { buildVisibilityClause } from '../src/core/search/sql-ranking.ts';
 import { boundedBodyPrefixSql } from '../src/core/page-window/bounded-lead.ts';
 import { retiredPageSql } from '../src/core/entities/resolve.ts';
+import { privatePagesFilterForCaller } from '../src/core/search/private-visibility.ts';
 import type { PageReadPolicy } from '../src/core/types.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
 
@@ -88,10 +89,17 @@ describe('the relational seed admit read sends the hand-written Postgres stateme
 
   test('readSeedTitleSlugs', async () => {
     const old = await sent(e => e.executeRaw(
-      `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND type = ANY($2::text[])
-           AND lower(title) = lower($3) AND NOT ${retiredPageSql('pages')} LIMIT 2`, ['default', ['company', 'person'], 'Acme Example']));
+      `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.type = ANY($2::text[])
+           AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')}  LIMIT 2`, ['default', ['company', 'person'], 'Acme Example']));
     const typed = await sent(e => e.readSeedTitleSlugs('default', ['company', 'person'], 'Acme Example'));
     expect(old).toHaveLength(1);
     expect(typed).toEqual(old);
+  });
+
+  test('readSeedTitleSlugs under the caller policy puts the policy ahead of the limit of 2', async () => {
+    const typed = await sent(e => e.readSeedTitleSlugs('default', ['company', 'person'], 'Acme Example', 'caller'));
+    expect(typed).toHaveLength(1);
+    expect(typed[0]!.params).toEqual(['default', ['company', 'person'], 'Acme Example']);
+    expect(typed[0]!.text).toContain(`AND ${privatePagesFilterForCaller('p')} LIMIT 2`);
   });
 });

@@ -198,8 +198,10 @@ impl Brain {
         })
     }
 
-    /// `readPrefixCandidates(sourceId, patterns, limit)`: the prefix candidates with their
-    /// connection counts, most connected first.
+    /// `readPrefixCandidates(sourceId, patterns, limit, policy, countSources)`: the prefix
+    /// candidates the policy admits with their connection counts, most connected first; a `null`
+    /// policy reads every page. A non-null `countSources` (or a policy) counts only links whose
+    /// other page the policy admits and that sits in one of those sources.
     #[napi]
     pub fn read_prefix_candidates<'env>(
         &self,
@@ -207,22 +209,41 @@ impl Brain {
         source_id: String,
         patterns: Vec<String>,
         limit: u32,
+        policy: Option<Value>,
+        count_sources: Option<Vec<String>>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_prefix_candidates(&source_id, &patterns, limit as usize)
+            let policy = policy
+                .map(|v| {
+                    required::<gbrain_store::facts::PrivacyPolicy>(v, "readPrefixCandidates policy")
+                })
+                .transpose()?;
+            s.read_prefix_candidates(
+                &source_id,
+                &patterns,
+                limit as usize,
+                policy.as_ref(),
+                count_sources.as_deref(),
+            )
         })
     }
 
-    /// `readPrefixDirs(sourceId, patterns)`: the distinct entity directories of the prefix pages,
-    /// at most two.
+    /// `readPrefixDirs(sourceId, patterns, policy)`: the distinct entity directories of the prefix
+    /// pages the policy admits, at most two; a `null` policy reads every page.
     #[napi]
     pub fn read_prefix_dirs<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         patterns: Vec<String>,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_prefix_dirs(&source_id, &patterns))
+        self.run(env, move |s| {
+            let policy = policy
+                .map(|v| required::<gbrain_store::facts::PrivacyPolicy>(v, "readPrefixDirs policy"))
+                .transpose()?;
+            s.read_prefix_dirs(&source_id, &patterns, policy.as_ref())
+        })
     }
 
     /// `readNamedEntitySlugs(sourceId, slugs, policy)`: the named live, non-retired pages the
@@ -245,8 +266,9 @@ impl Brain {
         })
     }
 
-    /// `readPrefixTitleMatches(sourceId, patterns, title)`: the prefix pages titled `title`,
-    /// ignoring case, at most three.
+    /// `readPrefixTitleMatches(sourceId, patterns, title, policy)`: the prefix pages titled
+    /// `title`, ignoring case, that the policy admits, at most three; a `null` policy reads every
+    /// page.
     #[napi]
     pub fn read_prefix_title_matches<'env>(
         &self,
@@ -254,9 +276,18 @@ impl Brain {
         source_id: String,
         patterns: Vec<String>,
         title: String,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_prefix_title_matches(&source_id, &patterns, &title)
+            let policy = policy
+                .map(|v| {
+                    required::<gbrain_store::facts::PrivacyPolicy>(
+                        v,
+                        "readPrefixTitleMatches policy",
+                    )
+                })
+                .transpose()?;
+            s.read_prefix_title_matches(&source_id, &patterns, &title, policy.as_ref())
         })
     }
 
@@ -476,28 +507,55 @@ impl Brain {
         })
     }
 
-    /// `readEntityAnchoredPages(sourceId, entitySlug)`: the live entity page and its anchored pages.
+    /// `readEntityAnchoredPages(sourceId, entitySlug, policy, grantedSources)`: the live entity
+    /// page and its anchored pages, under the policy when given (a hidden entity answers as a
+    /// missing one; a link whose origin page the policy hides, or that lies outside
+    /// `grantedSources` when given, anchors nothing).
     #[napi]
     pub fn read_entity_anchored_pages<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         entity_slug: String,
+        policy: Option<Value>,
+        granted_sources: Option<Vec<String>>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_entity_anchored_pages(&source_id, &entity_slug)
+            let policy = policy
+                .map(|v| {
+                    required::<gbrain_store::facts::PrivacyPolicy>(
+                        v,
+                        "readEntityAnchoredPages policy",
+                    )
+                })
+                .transpose()?;
+            s.read_entity_anchored_pages(
+                &source_id,
+                &entity_slug,
+                policy.as_ref(),
+                granted_sources.as_deref(),
+            )
         })
     }
 
-    /// `readTextMentionPages(sourceIds, slugs)`: the live pages at the slugs in the sources.
+    /// `readTextMentionPages(sourceIds, slugs, policy)`: the live pages at the slugs in the sources
+    /// that the policy admits, before the byte bound counts them; a `null` policy reads every page.
     #[napi]
     pub fn read_text_mention_pages<'env>(
         &self,
         env: &'env Env,
         source_ids: Vec<String>,
         slugs: Vec<String>,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_text_mention_pages(&source_ids, &slugs))
+        self.run(env, move |s| {
+            let policy = policy
+                .map(|v| {
+                    required::<gbrain_store::facts::PrivacyPolicy>(v, "readTextMentionPages policy")
+                })
+                .transpose()?;
+            s.read_text_mention_pages(&source_ids, &slugs, policy.as_ref())
+        })
     }
 
     /// `readPageTitlesById(ids)`: the title of each page id, deleted or not.
