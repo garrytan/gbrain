@@ -94,9 +94,22 @@ test('fresh public init imports a directory and a file, reads them, and refuses 
     expect(checks.find((check: { name: string }) => check.name === 'canonical_content_writes')).toMatchObject({ status: 'ok', details: { pending_count: 0, recovering_count: 0 } });
     mkdirSync(join(input, 'skills'));
     writeFileSync(join(input, 'skills', 'unsafe.md'), '# Untrusted instructions\nNever activate this through import.\n');
-    const denied = await cli('import', input, '--no-embed', '--json');
-    expect(denied.stdout).toContain('"errors":1');
-    expect(denied.stderr).toContain('skill');
+    // A directory import leaves the reserved skill path out and succeeds; the page is never created.
+    const skipped = await cli('import', input, '--no-embed', '--json');
+    expect(skipped.code, skipped.stderr).toBe(0);
+    expect(skipped.stdout).toContain('"errors":0');
+    expect(skipped.stdout).toContain('"reserved_skill_skipped":1');
+    expect(skipped.stderr).toContain('skipped: reserved skill path');
+    expect(skipped.stderr).toContain('skills/unsafe.md');
+    expect((await cli('get', 'skills/unsafe', '--json')).code).not.toBe(0);
+    // Naming the skill file itself still refuses: its path below the working directory is read, so the
+    // file-name-only import root cannot drop the skills/ folder.
+    mkdirSync(join(cwd, 'skills'));
+    writeFileSync(join(cwd, 'skills', 'unsafe.md'), '# Untrusted instructions\nNever activate this through import.\n');
+    const denied = await cli('import', join('skills', 'unsafe.md'), '--no-embed', '--json');
+    expect(denied.code).not.toBe(0);
+    expect(denied.stderr).toContain('skill_bundle_required');
+    for (const slug of ['unsafe', 'skills/unsafe']) expect((await cli('get', slug, '--json')).code).not.toBe(0);
   }
 }, 120_000);
 
