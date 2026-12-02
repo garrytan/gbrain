@@ -1,0 +1,235 @@
+/**
+ * A member's own key on the protocol v3 wire (docs/designs/rust-engine/multi-user-server.md, "M2: per-user access",
+ * served member admission). The brain server admits a live key bound to an enabled member of a multi-user brain as a
+ * member principal whose every call is a remote caller's, and builds that principal's access record, member claim and
+ * grant from the store; nothing the client sends for them is used. The server keeps member keys off the wire until the
+ * server pins for the client-scoped reads land (test/fixtures/served-member-lists/a1-arg-guards.tsv): until then a member
+ * key is refused with a message that names the host's `gbrain serve --http`, which already serves members.
+ *
+ * Mode: the owner opens with GBRAIN_RUST_MULTIUSER=1 set in-run (after the preload); the test asserts its store reports
+ * `multiuser: true`. The member wire switch is injected (`memberWire`) so the admission itself is tested before it opens.
+ *
+ * 1. Protects:
+ *    - with the wire closed, a member key is refused (member_wire_closed) and names `gbrain serve --http`; an unbound key
+ *      (token_not_owner) and a removed member's key (token_invalid) are refused whether the wire is open or closed;
+ *    - the hello answer tells the client its connection is remote, so a local caller's call runs as a remote caller's
+ *      instead of refusing remote_mismatch; a raw frame that claims local trust still refuses remote_mismatch;
+ *    - a member's call runs under the store's record: the owner's private page and another member's page read null; the
+ *      client sends no record, and a raw frame that carries another record is refused access_mismatch;
+ *    - a member's call runs under the store's member claim: a frame that claims another source reads nothing there;
+ *    - a member's whole operation runs under the stored grant: a claimed admin scope or another member's binding never
+ *      applies;
+ *    - a member's CLI (a trusted local caller of a served client) sends its writes whole, under the stored grant;
+ *    - a revoked member key stops new work within the recheck interval.
+ * 2. Fails on: a server that admits a member key before the pins land, trusts a client's record, claim or grant for a
+ *    member, or never tells the client its connection is remote.
+ * 3. Seam: none below the engine: a real owner, a real v3 listener, real served connections and raw frames.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import * as net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { authenticateToken } from '../src/core/rust-engine/served/auth.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
+import { connectServed, type ServedConnection } from '../src/core/rust-engine/served/client.ts';
+import { byteBudget, encodeLengthFrame, readLengthFrames } from '../src/core/rust-engine/served/framing.ts';
+import { decodeError, decodeValue, encodeValue, type Wire } from '../src/core/rust-engine/owner-ipc/codec.ts';
+import { OWNER_RUN_OPERATION } from '../src/core/rust-engine/owner-ipc/forwarded-names.ts';
+import { withCallerAccess, type CallerAccess } from '../src/core/search/private-visibility.ts';
+import { withMemberClaim } from '../src/core/member-claim.ts';
+import { addMember, bindCredential, removeMember } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+
+const HAVE_ADDON = existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+const describeAddon = HAVE_ADDON ? describe : describe.skip;
+
+const saved = process.env.GBRAIN_RUST_MULTIUSER;
+const OWNER = 'alice-example';
+const MEMBER = 'bob-example';
+const GONE = 'carol-example';
+const NOTE = (body: string, frontmatter: Record<string, unknown>) => ({ type: 'note', title: 'Note', compiled_truth: body, timeline: '', frontmatter }) as never;
+let dir = '';
+let owner: RustEngine;
+let listener: ServedListener;
+let wireOpen = false;
+const keys = { bob: '', bobLater: '', bobLaterId: '', stray: '', carol: '' };
+const open: ServedConnection[] = [];
+
+type Failure = { code?: string; reason?: string; message?: string };
+const failure = (p: Promise<unknown>) => p.then(() => null, (e: Failure) => ({ code: e.code, reason: e.reason, message: e.message }));
+const url = () => `gbrain+tcp://127.0.0.1:${listener.port}`;
+async function connect(token: string): Promise<ServedConnection> { const c = await connectServed(url(), { token }); open.push(c); return c; }
+const bodyOf = async (slug: string) => (await owner.getPage(slug))?.compiled_truth ?? null;
+const textOf = (page: unknown) => (page as { compiled_truth?: string } | null)?.compiled_truth ?? 'null';
+
+/** A raw v3 peer that says hello with `token` and sends frames as given. */
+async function rawPeer(token: string) {
+  const socket = await new Promise<net.Socket>(resolve => { const s = net.createConnection({ host: '127.0.0.1', port: listener.port }, () => resolve(s)); s.on('error', () => {}); });
+  const queue: Record<string, unknown>[] = [];
+  const waiters: Array<(f: Record<string, unknown>) => void> = [];
+  readLengthFrames(socket, { maxFrameBytes: () => 1 << 26, budget: byteBudget(1 << 30), onFrame: f => { const w = waiters.shift(); if (w) w(f); else queue.push(f); }, onBad: () => {} });
+  const next = () => queue.length ? Promise.resolve(queue.shift()!) : new Promise<Record<string, unknown>>(r => waiters.push(r));
+  socket.write(encodeLengthFrame({ t: 'hello', v: 3, version: 3, caps: [], auth: { scheme: 'bearer', token } })!);
+  const hello = await next();
+  let id = 0;
+  const call = async (member: string, args: unknown[], extra: Record<string, unknown> = {}) => {
+    socket.write(encodeLengthFrame({ t: 'call', id: ++id, member, args: encodeValue(args), remote: true, ...extra })!);
+    const result = await next();
+    if (result.ok === true) return { ok: true as const, value: decodeValue(result.value as Wire) };
+    const error = decodeError(result.error as never) as Failure;
+    return { ok: false as const, code: error.code, reason: error.reason };
+  };
+  return { hello, call, close: () => socket.destroy() };
+}
+
+describeAddon('a member key on the protocol v3 wire', () => {
+  beforeAll(async () => {
+    process.env.GBRAIN_RUST_MULTIUSER = '1';
+    dir = mkdtempSync(join(tmpdir(), 'gbrain-member-token-'));
+    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => wireOpen } } });
+    await owner.connect({ engine: 'rust', database_path: dir } as never);
+    const e = owner as unknown as BrainEngine;
+    await addMember(e, OWNER);
+    await setOwner(e, OWNER);
+    await addMember(e, MEMBER);
+    await addMember(e, GONE);
+    const mint = async (name: string, member: string | null) => {
+      const minted = await mintLegacyToken(e, { name, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
+      if (member) await bindCredential(e, { kind: 'token', id: minted.id }, { member });
+      return minted;
+    };
+    keys.bob = (await mint('bob-key', MEMBER)).token;
+    const later = await mint('bob-later', MEMBER);
+    keys.bobLater = later.token;
+    keys.bobLaterId = later.id;
+    keys.stray = (await mint('stray-key', null)).token;
+    keys.carol = (await mint('carol-key', GONE)).token;
+    await removeMember(e, GONE);
+    await createRustSource(owner, 'team', {});
+    await owner.putPage('notes/bob-shared', NOTE('Shared.', { readable_by: [MEMBER] }));
+    await owner.putPage('notes/diary', NOTE('Diary.', { visibility: 'private' }));
+    await owner.putPage('notes/alice-only', NOTE('Alice.', { readable_by: [OWNER] }));
+    await owner.putPage('notes/team', NOTE('Team.', {}), { sourceId: 'team' } as never);
+    listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
+  }, 120_000);
+
+  afterAll(async () => {
+    for (const c of open.splice(0)) c.close();
+    await listener?.close().catch(() => undefined);
+    await owner?.disconnect().catch(() => undefined);
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+  });
+
+  test('the owner runs multi-user', () => {
+    expect(owner.openStore('member-token').multiuser).toBe(true);
+  });
+
+  test('until the server pins land a member key is refused, naming the host\'s serve --http; an unbound or removed member\'s key never gets in', async () => {
+    wireOpen = false;
+    const closed = await failure(connect(keys.bob));
+    expect({ code: closed?.code, reason: closed?.reason }).toEqual({ code: 'permission_denied', reason: 'member_wire_closed' });
+    expect(closed?.message).toContain('gbrain serve --http');
+    expect(closed?.message).not.toContain(keys.bob);
+    for (const open of [false, true]) {
+      wireOpen = open;
+      const stray = await failure(connect(keys.stray));
+      const carol = await failure(connect(keys.carol));
+      // The bearer check itself refuses a removed member's binding, so that key is not a valid token at all.
+      expect({ open, stray: stray?.reason, carol: carol?.reason }).toEqual({ open, stray: 'token_not_owner', carol: 'token_invalid' });
+    }
+  });
+
+  test('only an access-token key is a member key: the same bound grant presented as an OAuth client refuses token_not_owner', async () => {
+    const e = owner as unknown as BrainEngine;
+    const real = async (_engine: BrainEngine, token: string) => await new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).verifyAccessToken(token) as never;
+    const asClient = async (engine: BrainEngine, token: string) => ({ ...(await real(engine, token)) as object, principal: { kind: 'oauth_client', id: 'client-bob-example' } }) as never;
+    const asToken = await authenticateToken(e, keys.bob, { verify: real, memberWire: () => true }); // positive control: the access-token key is admitted
+    expect(asToken.kind).toBe('member_token');
+    const client = await failure(authenticateToken(e, keys.bob, { verify: asClient, memberWire: () => true }));
+    expect({ code: client?.code, reason: client?.reason }).toEqual({ code: 'permission_denied', reason: 'token_not_owner' });
+  });
+
+  test('the hello tells the client its connection is remote, so a local caller\'s call runs as remote; a frame claiming local trust still refuses', async () => {
+    wireOpen = true;
+    const c = await connect(keys.bob);
+    expect((c.hello as { floor?: unknown }).floor).toBe('remote');
+    expect(textOf(await c.request('call', 'getPage', ['notes/bob-shared', {}]))).toBe('Shared.');
+    const raw = await rawPeer(keys.bob);
+    expect(raw.hello.floor).toBe('remote');
+    expect(await raw.call('getPage', ['notes/bob-shared', {}], { remote: false })).toEqual({ ok: false, code: 'permission_denied', reason: 'remote_mismatch' });
+    raw.close();
+  });
+
+  test('a member\'s call runs under the store\'s record: the client sends none, and a frame carrying another is refused', async () => {
+    wireOpen = true;
+    const c = await connect(keys.bob);
+    const ownerView = { identity: [`member:${OWNER}`], owner: true, hidePrivate: false } as unknown as Partial<CallerAccess>;
+    const got = await withCallerAccess(ownerView, async () => ({
+      diary: textOf(await c.request('call', 'getPage', ['notes/diary', {}])),
+      alice: textOf(await c.request('call', 'getPage', ['notes/alice-only', {}])),
+      shared: textOf(await c.request('call', 'getPage', ['notes/bob-shared', {}])),
+    }));
+    expect(got).toEqual({ diary: 'null', alice: 'null', shared: 'Shared.' });
+    const raw = await rawPeer(keys.bob);
+    const claimed = await raw.call('getPage', ['notes/alice-only', {}], { access: encodeValue({ identity: [`member:${OWNER}`], owner: true, hidePrivate: false }) });
+    expect(claimed).toEqual({ ok: false, code: 'permission_denied', reason: 'access_mismatch' });
+    raw.close();
+  });
+
+  test('a member\'s call runs under the store\'s member claim: a frame claiming another source reads nothing there', async () => {
+    wireOpen = true;
+    const teamClaim = { clientId: 'bob-key', sourceId: 'team', allowedSources: ['default', 'team'] };
+    const c = await connect(keys.bob);
+    expect(textOf(await withMemberClaim(teamClaim, () => c.request('call', 'getPage', ['notes/team', { sourceId: 'team' }])))).toBe('null');
+    const raw = await rawPeer(keys.bob);
+    const got = await raw.call('getPage', ['notes/team', { sourceId: 'team' }], { claim: teamClaim });
+    expect({ ok: got.ok, text: got.ok ? textOf(got.value) : got.reason }).toEqual({ ok: true, text: 'null' });
+    raw.close();
+  });
+
+  test('a member\'s whole operation runs under the stored grant, never the claimed one', async () => {
+    wireOpen = true;
+    const c = await connect(keys.bob);
+    const asOwner = { clientId: 'bob-key', principal: { kind: 'legacy_token', id: 'forged' }, scopes: ['read', 'write', 'admin'], member: { id: OWNER, groups: [] }, sourceId: 'default' };
+    const run = (name: string, params: Record<string, unknown>) => failure(c.request('fn', OWNER_RUN_OPERATION, [name, params, { transport: 'http', sourceId: 'team' }, { auth: asOwner }]));
+    const own = await run('put_page', { slug: 'notes/bob-new', content: `---\ntitle: Note\nreadable_by: [${MEMBER}]\n---\nFresh.` });
+    const taken = await run('put_page', { slug: 'notes/alice-only', content: `---\ntitle: Note\nreadable_by: [${OWNER}]\n---\nTaken.` });
+    const doctor = await run('run_doctor', {});
+    expect({ own, takenRan: taken === null, doctor: doctor?.reason }).toEqual({ own: null, takenRan: false, doctor: 'scope_missing' });
+    expect({ fresh: await bodyOf('notes/bob-new'), alice: await bodyOf('notes/alice-only'), team: (await owner.getPage('notes/bob-new', { sourceId: 'team' } as never)) === null })
+      .toEqual({ fresh: 'Fresh.', alice: 'Alice.', team: true });
+  });
+
+  test('a member\'s CLI on a served client sends its write whole, and it lands under the stored grant', async () => {
+    wireOpen = true;
+    const client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: url(), token: keys.bob } });
+    await client.connect({ engine: 'rust', database_path: dir } as never);
+    try {
+      const ctx = { engine: client, config: { engine: 'rust' }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+      const put = (slug: string, body: string) => failure(Promise.resolve(operationsByName.put_page!.handler(ctx as never,
+        { slug, content: `---\ntitle: Note\nreadable_by: [${MEMBER}]\n---\n${body}` } as never)));
+      expect(await put('notes/bob-cli', 'From the CLI.')).toBeNull();
+      expect(await bodyOf('notes/bob-cli')).toBe('From the CLI.');
+    } finally { await client.disconnect().catch(() => undefined); }
+  });
+
+  test('a revoked member key stops new work within the recheck interval', async () => {
+    wireOpen = true;
+    const c = await connect(keys.bobLater);
+    expect(textOf(await c.request('call', 'getPage', ['notes/bob-shared', {}]))).toBe('Shared.');
+    await owner.revokeAccessToken(keys.bobLaterId);
+    await Bun.sleep(2_600);
+    const after = await failure(c.request('call', 'getPage', ['notes/bob-shared', {}]));
+    expect({ code: after?.code, reason: after?.reason }).toEqual({ code: 'permission_denied', reason: 'token_expired' });
+  }, 15_000);
+});

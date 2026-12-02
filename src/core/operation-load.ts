@@ -11,7 +11,7 @@
  */
 import { MULTIUSER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/forwarded-names.ts';
 import { brainMultiuserOf } from './rust-engine/brain-multiuser.ts';
-import { claimedAuth, finishRemoteWholeOperation, remoteWholeOperation, remoteWholeOperationForm, servedMultiuserClient } from './rust-engine/served/remote-whole-ops.ts';
+import { claimedAuth, finishRemoteWholeOperation, remoteWholeOperation, remoteWholeOperationForm, servedMultiuserClient, servedRemoteFloor } from './rust-engine/served/remote-whole-ops.ts';
 import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
 import { withEngineScope } from './engine-scope.ts';
@@ -226,10 +226,13 @@ function forwardedToOwner(name: string, scoped: Operation['handler']): Operation
   };
 }
 
-/** The handler, sent whole to the brain server when a remote caller runs it on a served client of a multi-user server. */
+/**
+ * The handler, sent whole to the brain server when a remote caller runs it on a served client of a multi-user server.
+ * A served client connected with a member key is always a remote caller (its server's hello says so).
+ */
 function remoteToServer(name: string, local: Operation['handler']): Operation['handler'] {
   return async (ctx, params) => {
-    const remote = ctx.remote !== false || isRemoteCaller();
+    const remote = ctx.remote !== false || isRemoteCaller() || servedRemoteFloor(ctx.engine);
     if ((ctx.engine?.kind as string) !== 'rust' || !remote || ctx.dryRun || !servedMultiuserClient(ctx.engine)
       || !remoteWholeOperationForm(name, params, claimedAuth(ctx))) return local(ctx, params);
     const { forwardRemoteWholeOperation } = await import('./rust-engine/owner-ipc/whole-op.ts');

@@ -2,7 +2,7 @@
 //! `releaseScope`.
 //!
 //! The server's hello handler (lane L3) hands the client's bearer token to `mintScope`; the store
-//! verifies it (`Store::authenticate_bearer`) and admits it through the owner gate
+//! verifies it (`Store::authenticate_bearer`) and admits it through the member gate
 //! (`Scope::from_principal`), and the binding keeps the `Scope` here, behind a handle (a `u64`
 //! the store mints). TypeScript holds the handle, never a scope's parts: there is no call that
 //! builds a scope from fields. Before each member call of that session the server calls
@@ -47,7 +47,7 @@ pub(crate) struct ScopeTable {
 fn refused() -> StoreError {
     StoreError::new(
         "permission_denied",
-        "this credential cannot open a multi-user session on this brain (only the brain owner's own key is admitted for now)",
+        "this credential cannot open a multi-user session on this brain",
     )
 }
 
@@ -101,7 +101,7 @@ fn parse_handle(handle: &str) -> Result<u64, StoreError> {
 
 #[napi]
 impl Brain {
-    /// `mintScope(bearer)`: verifies the token and admits it through the owner gate; resolves
+    /// `mintScope(bearer)`: verifies the token and admits it through the member gate; resolves
     /// `{ handle }` (a decimal string). Refuses `permission_denied` otherwise.
     #[napi]
     pub fn mint_scope<'env>(&self, env: &'env Env, bearer: String) -> napi::Result<Object<'env>> {
@@ -171,7 +171,7 @@ impl Brain {
 
     /// `scopeCallerRecord(handle, inputs)`: the caller record the store builds for a live session's principal
     /// (`gbrain_store::access_record`), from which every privacy policy of its calls is derived. Refuses
-    /// `permission_denied` for a dead handle.
+    /// `permission_denied` for a dead handle, and when the token is no longer bound to the session's member.
     #[napi]
     pub fn scope_caller_record<'env>(
         &self,
@@ -193,7 +193,7 @@ impl Brain {
             let principal = scope.principal().ok_or_else(refused)?;
             let inputs: RecordInputs =
                 crate::store_binding::required(inputs, "scopeCallerRecord inputs")?;
-            s.token_caller_record(principal.token_id(), &inputs)
+            s.scope_caller_record(principal, &inputs)
         })
     }
 

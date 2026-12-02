@@ -10,9 +10,10 @@
  * Who may send what:
  *  - Only the operations of REMOTE_WHOLE_OPERATIONS cross; the server refuses any other whole operation of a remote
  *    caller before it decodes its parameters.
- *  - Until per-user access lifts (ruling A1), only the brain owner's floor (an owner server token, or the local owner)
- *    may send one: any other principal is refused, so a remote whole operation never runs on a record or an authority a
- *    client built for someone else.
+ *  - Only the brain owner's floor (an owner server token, or the local owner) and a member key may send one: any
+ *    other principal is refused. A member key's operation runs under the grant and record the store holds for it
+ *    (served/session.ts memberWholeOperation), so a remote whole operation never runs on a record or an authority a
+ *    client built for someone else. Member keys stay off the wire until ruling A1 lifts (served/auth.ts).
  *  - For the owner's floor the caller's grant the client sends (`auth`) is a narrowing claim, as the access record is
  *    (B3): it can only take scopes away, and the server checks the operation's scope against it again (run_doctor
  *    needs admin).
@@ -33,6 +34,7 @@ import type { GuestChannels } from '../../guests/admission.ts';
 import { operationScopesAllowed } from '../../scope.ts';
 import { ownerIpcRefusal } from '../owner-ipc/routes.ts';
 import { OWNER_RUN_OPERATION } from '../owner-ipc/forwarded-names.ts';
+import { servedConnectionOf } from './store-returning.ts';
 
 /**
  * The closed list: each remote whole operation and the served parity file that proves it on both multi-user routes
@@ -137,6 +139,15 @@ export function servedMultiuserClient(engine: unknown): boolean {
   return !!caps && caps.has('served') && caps.has('multi_writer');
 }
 
+/**
+ * True for a served client whose brain server said, in its hello, that the connection's credential allows only remote
+ * callers (a member key, served/auth.ts): every operation it runs is a remote caller's, so its writes cross whole too.
+ */
+export function servedRemoteFloor(engine: unknown): boolean {
+  if (!engine || typeof engine !== 'object') return false;
+  return (servedConnectionOf(engine) as { hello?: { floor?: unknown } } | undefined)?.hello?.floor === 'remote';
+}
+
 /** The remote caller's grant a client sends as its narrowing claim: the AuthInfo without its bearer token. */
 export function claimedAuth(ctx: OperationContext): Record<string, unknown> | null {
   const auth = (ctx as { auth?: Record<string, unknown> }).auth;
@@ -207,7 +218,7 @@ export async function finishRemoteWholeOperation(name: string, ctx: OperationCon
 
 /**
  * The context a remote whole operation runs with on the brain server: `auth` from the caller's grant (a narrowing claim
- * of the owner's floor; served/session.ts admits no other principal), the plain context keys, a guest note's attribution
+ * of the owner's floor, or a member key's stored grant, which served/session.ts puts in place of the claimed one), the plain context keys, a guest note's attribution
  * channels, and nothing else. Refuses an operation off the closed list, a claim that is not a grant, a grant whose scopes
  * do not allow the operation, and guest attribution in any shape but the header and _meta.guest.
  */

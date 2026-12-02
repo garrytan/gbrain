@@ -1,4 +1,4 @@
-//! The owner gate and the per-call revalidation of [`Scope`].
+//! The member gate and the per-call revalidation of [`Scope`].
 
 use super::*;
 use crate::access_members::AccessMemberInsert;
@@ -57,34 +57,62 @@ fn the_owner_token_is_admitted_and_stays_admitted() {
 }
 
 #[test]
+fn a_key_bound_to_another_enabled_member_is_admitted_as_that_member() {
+    let s = brain();
+    let id = token(&s, "alice-key", "secret-alice", Some("alice-example"));
+    let p = s.authenticate_bearer("secret-alice").unwrap();
+    assert_eq!(p.token_id(), id);
+    assert_eq!(p.member_id(), Some("alice-example"));
+    let scope = Scope::from_principal(&s, &p).unwrap();
+    assert!(scope.is_principal());
+    assert_eq!(
+        scope.principal().and_then(|p| p.member_id()),
+        Some("alice-example")
+    );
+    scope.revalidate(&s).unwrap();
+}
+
+#[test]
 fn every_other_credential_gets_the_same_refusal() {
     let s = brain();
+    member(&s, "bob-example");
+    member(&s, "carol-example");
     token(&s, "owner-key", "secret-owner", Some("owner-example"));
-    token(&s, "alice-key", "secret-alice", Some("alice-example"));
     token(&s, "unbound-key", "secret-unbound", None);
+    token(&s, "bob-key", "secret-bob", Some("bob-example"));
+    token(&s, "carol-key", "secret-carol", Some("carol-example"));
+    token(&s, "ghost-key", "secret-ghost", Some("ghost-example"));
+    s.set_access_member_disabled("bob-example", true).unwrap();
+    s.tombstone_access_member("carol-example").unwrap();
     let unknown = denied(s.authenticate_bearer("no-such-secret"));
     let empty = denied(s.authenticate_bearer(""));
-    let other = denied(Scope::from_principal(
-        &s,
-        &s.authenticate_bearer("secret-alice").unwrap(),
-    ));
-    let unbound = denied(Scope::from_principal(
-        &s,
-        &s.authenticate_bearer("secret-unbound").unwrap(),
-    ));
-    assert_eq!([&empty, &other, &unbound], [&unknown, &unknown, &unknown]);
+    let scope_of =
+        |secret: &str| Scope::from_principal(&s, &s.authenticate_bearer(secret).unwrap());
+    let unbound = denied(scope_of("secret-unbound"));
+    let disabled = denied(scope_of("secret-bob"));
+    let tombstoned = denied(scope_of("secret-carol"));
+    let no_member = denied(scope_of("secret-ghost"));
+    assert_eq!(
+        [&empty, &unbound, &disabled, &tombstoned, &no_member],
+        [&unknown, &unknown, &unknown, &unknown, &unknown]
+    );
 }
 
 #[test]
 fn a_brain_with_no_live_owner_admits_nobody() {
     let s = store();
     member(&s, "owner-example");
+    member(&s, "alice-example");
     token(&s, "owner-key", "secret-owner", Some("owner-example"));
-    let p = s.authenticate_bearer("secret-owner").unwrap();
-    denied(Scope::from_principal(&s, &p));
+    token(&s, "alice-key", "secret-alice", Some("alice-example"));
+    let owner = s.authenticate_bearer("secret-owner").unwrap();
+    let alice = s.authenticate_bearer("secret-alice").unwrap();
+    denied(Scope::from_principal(&s, &owner));
+    denied(Scope::from_principal(&s, &alice));
     s.set_config(OWNER_MEMBER_KEY, "owner-example").unwrap();
     s.set_access_member_disabled("owner-example", true).unwrap();
-    denied(Scope::from_principal(&s, &p));
+    denied(Scope::from_principal(&s, &owner));
+    denied(Scope::from_principal(&s, &alice));
 }
 
 #[test]
@@ -103,6 +131,22 @@ fn a_change_after_admission_refuses_the_next_call() {
     let scope = Scope::from_principal(&s, &s.authenticate_bearer("secret-owner").unwrap()).unwrap();
     s.set_access_member_disabled("owner-example", true).unwrap();
     denied(scope.revalidate(&s));
+
+    // A member's key: its member disabled, its token revoked, the owner disabled.
+    for change in ["member", "revoke", "owner"] {
+        let s = brain();
+        let id = token(&s, "alice-key", "secret-alice", Some("alice-example"));
+        let scope =
+            Scope::from_principal(&s, &s.authenticate_bearer("secret-alice").unwrap()).unwrap();
+        match change {
+            "member" => s.set_access_member_disabled("alice-example", true).unwrap(),
+            "revoke" => {
+                s.revoke_access_token(&id).unwrap();
+            }
+            _ => s.set_access_member_disabled("owner-example", true).unwrap(),
+        }
+        denied(scope.revalidate(&s));
+    }
 
     // Owner moved to another member.
     let s = brain();
@@ -128,6 +172,37 @@ fn a_change_after_admission_refuses_the_next_call() {
     .unwrap()
     .expect("the token exists");
     denied(scope.revalidate(&s));
+}
+
+#[test]
+fn a_rebind_after_the_last_check_never_becomes_the_reader() {
+    // The server checks the scope, then asks for the caller record: two store calls. A rebind committed between them
+    // keeps the revision, so only the record build can see it; it refuses rather than read as the new member.
+    let s = brain();
+    member(&s, "bob-example");
+    let id = token(&s, "alice-key", "secret-alice", Some("alice-example"));
+    let p = s.authenticate_bearer("secret-alice").unwrap();
+    let scope = Scope::from_principal(&s, &p).unwrap();
+    let inputs = crate::access_record::RecordInputs::default();
+    let record = s
+        .scope_caller_record(scope.principal().unwrap(), &inputs)
+        .unwrap();
+    assert_eq!(
+        record["identity"],
+        serde_json::json!(["member:alice-example"])
+    );
+    scope.revalidate(&s).unwrap();
+    let bob = crate::jobs::CredentialBinding {
+        member: Some("bob-example".into()),
+        ..Default::default()
+    };
+    s.write_credential_binding(crate::jobs::CredentialKind::Token, &id, &bob)
+        .unwrap();
+    denied(s.scope_caller_record(scope.principal().unwrap(), &inputs));
+    denied(scope.revalidate(&s));
+    // The diagnostic read with no session still reports the binding as it is now.
+    let now = s.token_caller_record(&id, &inputs).unwrap();
+    assert_eq!(now["identity"], serde_json::json!(["member:bob-example"]));
 }
 
 #[test]

@@ -1,15 +1,15 @@
 /**
- * The owner-only session gate of both HTTP MCP surfaces (`gbrain serve --http` and the legacy bearer transport) on a Rust
+ * The member session gate of both HTTP MCP surfaces (`gbrain serve --http` and the legacy bearer transport) on a Rust
  * brain that runs multi-user ONLY through its own config row `engine.rust.multiuser` (I-0.v2), with the environment
  * switch unset (multi-user lane L6, finding "L3 config-route owner-only gate").
  *
  * Mode: the brain is seeded with the switch off, its config row is set to `true`, and it is reopened with
  * GBRAIN_RUST_MULTIUSER unset. The test asserts the environment switch is unset and the store reports `multiuser: true`.
  *
- * 1. Protects: on the config route, exactly as on the environment route, only the brain owner's own key gets in, each
- *    call in a principal session the store opened; another member's key and an unbound key are refused
- *    `permission_denied` before any tool runs and read nothing.
- * 2. Fails on: a gate that reads only the environment switch (a non-owner key reads the owner's page).
+ * 1. Protects: on the config route, exactly as on the environment route, a key bound to an enabled member (the owner's
+ *    or another member's) gets in, each call in a principal session the store opened; an unbound key is refused
+ *    `permission_denied` before any tool runs and reads nothing.
+ * 2. Fails on: a gate that reads only the environment switch (an unbound key reads the owner's page with no session).
  * 3. Existing coverage: rust-serve-http.serial.test.ts and rust-mcp-http-transport.serial.test.ts cover the
  *    environment route only.
  * 4. Seam: none below HTTP: the real apps, the real bearer check, the real store session.
@@ -60,7 +60,7 @@ async function call(port: number, bearer: string, name: string, args: Record<str
   return { status: response.status, isError: body.result?.isError === true, code, text: resultText };
 }
 
-describeAddon('the owner-only gate on a Rust brain multi-user through its config row only', () => {
+describeAddon('the member gate on a Rust brain multi-user through its config row only', () => {
   beforeAll(async () => {
     delete process.env.GBRAIN_RUST_MULTIUSER;
     const addon = await loadRustArmAddon();
@@ -103,23 +103,23 @@ describeAddon('the owner-only gate on a Rust brain multi-user through its config
   for (const surface of ['serve --http', 'legacy transport'] as const) {
     const port = () => (surface === 'serve --http' ? servePort : transport!.port!);
 
-    test(`${surface}: the owner's own key gets in, in a session the store opened and released`, async () => {
-      const before = sessionMark(sessions);
-      const r = await call(port(), 'secret-owner', 'get_page', { slug: 'notes/hello' });
-      expect({ status: r.status, isError: r.isError }).toEqual({ status: 200, isError: false });
-      expect(r.text).toContain(BODY);
-      // One session on the read lane, opened and released; none on the write lane; none left in the shared table.
-      expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 1, released: 1 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
-    });
-
-    test(`${surface}: another member's key and an unbound key are refused before any tool runs and read nothing`, async () => {
-      const before = sessionMark(sessions);
-      for (const bearer of ['secret-alice', 'secret-unbound']) {
+    for (const [who, bearer] of [['the owner\'s own key', 'secret-owner'], ['another member\'s key', 'secret-alice']] as const) {
+      test(`${surface}: ${who} gets in, in a session the store opened and released`, async () => {
+        const before = sessionMark(sessions);
         const r = await call(port(), bearer, 'get_page', { slug: 'notes/hello' });
-        expect({ bearer, isError: r.isError, code: r.code }).toEqual({ bearer, isError: true, code: 'permission_denied' });
-        expect(r.text).toContain("only the brain owner's own key is admitted");
-        expect(r.text).not.toContain(BODY);
-      }
+        expect({ status: r.status, isError: r.isError }).toEqual({ status: 200, isError: false });
+        expect(r.text).toContain(BODY);
+        // One session on the read lane, opened and released; none on the write lane; none left in the shared table.
+        expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 1, released: 1 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
+      });
+    }
+
+    test(`${surface}: an unbound key is refused before any tool runs and reads nothing`, async () => {
+      const before = sessionMark(sessions);
+      const r = await call(port(), 'secret-unbound', 'get_page', { slug: 'notes/hello' });
+      expect({ isError: r.isError, code: r.code }).toEqual({ isError: true, code: 'permission_denied' });
+      expect(r.text).toContain('cannot open a multi-user session on this brain');
+      expect(r.text).not.toContain(BODY);
       expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
     });
   }
