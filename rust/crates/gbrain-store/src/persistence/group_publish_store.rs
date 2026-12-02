@@ -23,8 +23,8 @@ use super::worktree_admission::released_deferred_in;
 use super::worktrees::{SourceBindingRecord, read_host_record, source_binding_key};
 use super::write_claim_terms::worktree_of;
 use super::{
-    WriteCompletion, all_requests, complete_write_row_in, extra_i64, extra_is_null, extra_time,
-    read_counter, request_by_id, write_counter,
+    WriteCompletion, all_requests, complete_write_row_in, distinct_keys, extra_i64, extra_is_null,
+    extra_time, read_counter, request_by_id, write_counter,
 };
 use crate::env::{Env, iso};
 use crate::error::{Result, StoreError};
@@ -444,7 +444,8 @@ pub(crate) fn group_write_in(
                     r.extra.insert("recovery_bytes".into(), json!(m.bytes));
                     write_request(tx, &r)?;
                 }
-                for key in counter_keys {
+                // A key named twice is one counter row: `WHERE key = ANY(..)` updates it once.
+                for key in &distinct_keys(counter_keys) {
                     if let Some(mut c) = read_counter(&*tx, key)? {
                         c.recovery_bytes += *total;
                         write_counter(tx, key, &c)?;
@@ -486,7 +487,7 @@ pub(crate) fn group_write_in(
                     cleared.push(json!(r.id));
                 }
             }
-            for key in counter_keys {
+            for key in &distinct_keys(counter_keys) {
                 if let Some(mut c) = read_counter(&*tx, key)? {
                     c.recovery_bytes -= freed;
                     write_counter(tx, key, &c)?;

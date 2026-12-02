@@ -737,7 +737,7 @@ pub(crate) fn write_counter(
 }
 
 /// The distinct keys of a `key=ANY($n::text[])` match, in byte order (`COLLATE "C"`).
-fn distinct_keys(keys: &[String]) -> Vec<String> {
+pub(crate) fn distinct_keys(keys: &[String]) -> Vec<String> {
     let mut out = keys.to_vec();
     out.sort();
     out.dedup();
