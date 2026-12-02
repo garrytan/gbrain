@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { execFileBounded } from '../src/core/bounded-child-exec.ts';
+import { execFileBounded, linuxStatIsDead } from '../src/core/bounded-child-exec.ts';
 import { commitPushChild } from '../src/core/git/reconcile.ts';
 import { reconcileSources } from '../src/commands/sources-git-reconcile.ts';
 import { runSources } from '../src/commands/sources.ts';
@@ -215,7 +215,7 @@ test('a commit-push child stopped at its bound leaves none of its descendants ru
   expect(Number.isInteger(grandchild) && grandchild > 0).toBe(true);
   const running = () => {
     try { process.kill(grandchild, 0); } catch { return false; }
-    try { const stat = readFileSync(`/proc/${grandchild}/stat`, 'utf8'); return !stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z'); } catch { return process.platform !== 'linux'; }
+    try { return !linuxStatIsDead(readFileSync(`/proc/${grandchild}/stat`, 'utf8')); } catch { return process.platform !== 'linux'; }
   };
   try { expect(running()).toBe(false); } finally { try { process.kill(grandchild, 'SIGKILL'); } catch { /* gone */ } }
 }, 60_000);
@@ -231,7 +231,7 @@ test('a stopped child settles only after a descendant that ignores SIGTERM and h
   expect(done.error).toMatchObject({ code: 'ETIMEDOUT' });
   const grandchild = Number(readFileSync(pidFile, 'utf8').trim());
   const gone = () => {
-    try { const stat = readFileSync(`/proc/${grandchild}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z'); } catch { /* not Linux or gone */ }
+    try { return linuxStatIsDead(readFileSync(`/proc/${grandchild}/stat`, 'utf8')); } catch { /* not Linux or gone */ }
     try { process.kill(grandchild, 0); return false; } catch { return true; }
   };
   try {
