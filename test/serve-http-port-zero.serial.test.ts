@@ -107,7 +107,7 @@ async function readBannerPort(
   const decoder = new TextDecoder();
   const deadline = Date.now() + limitMs;
   let port: number | undefined;
-  let pending: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
+  let pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']> | undefined;
   while (port === undefined && Date.now() < deadline) {
     pending ??= reader.read();
     const next = await Promise.race([pending, Bun.sleep(1000).then(() => null)]);
