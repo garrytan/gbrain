@@ -21,8 +21,11 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { existsSync } from 'node:fs';
 import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
-import { atomInputDigest } from '../src/core/cycle/extract-atoms-input.ts';
+import { extractAtomsInput, legacyAtomInputDigest } from '../src/core/cycle/extract-atoms-input.ts';
+import { managedAtomSession, readAtomOrigin, reuseManagedAtomCompletion } from '../src/core/persistence/atom-maintenance.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { sanitizeRemoteBody } from '../src/core/remote-body.ts';
 import { acceptProposal } from '../src/core/take-proposals.ts';
 import { renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
@@ -174,7 +177,9 @@ for (const backend of testBackends()) {
         expect(await countExtractAtomsBacklog(engine, 'default')).toBe(0);
 
         const drift = await computeAtomProvenanceDriftCheck(engine);
-        expect((drift.details as { drifted?: number }).drifted ?? 0).toBe(0);
+        expect(drift.status).toBe('ok');
+        expect((drift.details as { health?: string }).health).toBeUndefined();
+        expect((drift.details as { drifted?: number }).drifted).toBe(0);
       }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
     } finally {
       resetGateway();
@@ -267,7 +272,9 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
       expect(await liveAtoms(engine, sourceId), backend).toEqual(before);
       expect(await retiredAtomCount(engine, sourceId), backend).toBe(0);
       const drift = await computeAtomProvenanceDriftCheck(engine);
-      expect((drift.details as { drifted?: number }).drifted ?? 0, backend).toBe(0);
+      expect(drift.status, backend).toBe('ok');
+      expect((drift.details as { health?: string }).health, backend).toBeUndefined();
+      expect((drift.details as { drifted?: number }).drifted, backend).toBe(0);
     }), 240_000);
 
   test('honest zero-yield page reuses across a takes-only edit with 0 model calls', () =>
@@ -291,12 +298,12 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
       await run(engine, sourceId, copyingChat().chat);
       const before = await liveAtoms(engine, sourceId);
 
-      // Simulate exact v0.60.791.0 checkpoint shape: no atomCount/activationId/atomsContentHash,
+      // Simulate exact v0.60.791.0 checkpoint shape: no atomCount/activationId/atomsContentHash/destination,
       // and pre-#10886 inputSha256 computed over raw sanitizeRemoteBody (with dangling empty ## Takes).
-      const preFixDigest = atomInputDigest(sanitizeRemoteBody(WORLD_PAGE_BODY));
+      const preFixDigest = legacyAtomInputDigest(sanitizeRemoteBody(WORLD_PAGE_BODY));
       await engine.executeRaw(
         `UPDATE op_checkpoints
-            SET completed_keys = jsonb_build_array(((completed_keys->0) - 'atomCount' - 'activationId' - 'atomsContentHash') || jsonb_build_object('inputSha256', $2::text))
+            SET completed_keys = jsonb_build_array(((completed_keys->0) - 'atomCount' - 'activationId' - 'atomsContentHash' - 'destination') || jsonb_build_object('inputSha256', $2::text))
           WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'=$1`,
         [sourceId, preFixDigest],
       );
@@ -438,4 +445,126 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
       await run(engine, sourceId, reverted.chat);
       expect(reverted.prompts.length, backend).toBe(1);
     }), 180_000);
+
+  test('deactivating managed mode leaves extract_atoms_page_state digest null so classic mode re-extracts on date change', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, WORLD_PAGE_BODY, { date: '2026-01-15' });
+      const first = copyingChat();
+      await run(engine, sourceId, first.chat);
+      expect(first.prompts.length, backend).toBe(1);
+
+      // Deactivate managed persistence (switch back to classic mode) and change frontmatter date without changing prose.
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      try {
+        await engine.putPage(SLUG, { type: 'note', title: 'Launch review', compiled_truth: WORLD_PAGE_BODY, timeline: '', frontmatter: { date: '2026-07-01' } }, { sourceId });
+        const classic = copyingChat();
+        await run(engine, sourceId, classic.chat);
+        expect(classic.prompts.length, backend).toBe(1);
+      } finally {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      }
+    }), 120_000);
+
+  test('post-upgrade bare ## Takes heading followed by a takes fence does not falsely match legacyInputSha256', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      const bareHeading = `${WORLD_PAGE_BODY}\n\n## Takes`;
+      await putPage(engine, sourceId, bareHeading);
+      const first = copyingChat();
+      await run(engine, sourceId, first.chat);
+      expect(first.prompts.length, backend).toBe(1);
+
+      const withFenceUnderHeading = `${WORLD_PAGE_BODY}\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | Acme-example added EU billing. | take | brain | 0.7 | 2026-02 | test |\n<!--- gbrain:takes:end -->`;
+      await putPage(engine, sourceId, withFenceUnderHeading);
+      const second = copyingChat();
+      await run(engine, sourceId, second.chat);
+      expect(second.prompts.length, backend).toBe(1);
+    }), 120_000);
+
+  test('concurrent reuse race settles cleanly when a sibling drain already committed the same drainKey', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, WORLD_PAGE_BODY, { date: '2026-01-15' });
+      await run(engine, sourceId, copyingChat().chat);
+
+      await putPage(engine, sourceId, withExtraTake(WORLD_PAGE_BODY, 2), { date: '2026-01-15' });
+      const session = await managedAtomSession(engine, sourceId);
+      expect(session, backend).toBeTruthy();
+      const page = (await engine.getPage(SLUG, { sourceId }))!;
+      const input = extractAtomsInput({ kind: 'page', slug: SLUG, content: page.compiled_truth, contentHash: page.content_hash! }, 50_000);
+      const origin = (await readAtomOrigin(engine, session!, { kind: 'page', slug: SLUG, content: page.compiled_truth, contentHash: page.content_hash! }))!;
+      origin.inputSha256 = input.inputSha256;
+
+      // First caller wins the insert; second caller hits ON CONFLICT against the clean completion and still settles true.
+      const item = { slug: SLUG, content: page.compiled_truth, contentHash: page.content_hash! };
+      const firstReuse = await reuseManagedAtomCompletion(engine, session!, origin, item, input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256: input.legacyInputSha256 });
+      expect(firstReuse, backend).toBe(true);
+      const racingReuse = await reuseManagedAtomCompletion(engine, session!, origin, item, input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256: input.legacyInputSha256 });
+      expect(racingReuse, backend).toBe(true);
+    }), 120_000);
+
+  test('connector database-only completion does not skip file materialization after a canonical worktree claims the source', async () => {
+    for (const backend of testBackends()) {
+      await managedBrain(async ({ engine }) => {
+        const sourceId = 'conn-claim-10886';
+        const claimDir = mkdtempSync(join(tmpdir(), `gbrain-10886-claim-${backend}-`));
+        try {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          try {
+            await engine.executeRaw(
+              `INSERT INTO sources(id, name, local_path, config) VALUES($1, $1, $2, '{"kind":"slack"}'::jsonb)`,
+              [sourceId, claimDir],
+            );
+            await engine.putPage(SLUG, { type: 'note', title: 'Launch review', compiled_truth: WORLD_PAGE_BODY, timeline: '', frontmatter: {} }, { sourceId });
+          } finally {
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+          }
+
+          // Unbound connector extracts database-only (no worktree binding yet -> no atom files on disk).
+          const dbOnly = copyingChat();
+          expect((await run(engine, sourceId, dbOnly.chat)).status, backend).toBe('ok');
+          expect(dbOnly.prompts.length, backend).toBe(1);
+          const atomsAfterDb = await liveAtoms(engine, sourceId);
+          expect(atomsAfterDb.length, backend).toBeGreaterThan(0);
+          for (const atom of atomsAfterDb) {
+            expect(existsSync(join(claimDir, `${atom.slug}.md`)), backend).toBe(false);
+          }
+
+          // Claim a canonical worktree for this connector source (keeping the same source incarnation)
+          // and apply a takes-only edit. Reuse MUST NOT settle the owner run from the DB-only checkpoint.
+          await claimWorktree(engine, sourceId, claimDir);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          try {
+            await engine.putPage(SLUG, { type: 'note', title: 'Launch review', compiled_truth: withExtraTake(WORLD_PAGE_BODY, 2), timeline: '', frontmatter: {} }, { sourceId });
+          } finally {
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+          }
+
+          const afterClaim = copyingChat();
+          expect((await run(engine, sourceId, afterClaim.chat)).status, backend).toBe('ok');
+          expect(afterClaim.prompts.length, backend).toBe(1);
+          const atomsAfterClaim = await liveAtoms(engine, sourceId);
+          expect(atomsAfterClaim.length, backend).toBeGreaterThan(0);
+          for (const atom of atomsAfterClaim) {
+            expect(existsSync(join(claimDir, `${atom.slug}.md`)), `${backend} atom file materialized`).toBe(true);
+          }
+        } finally {
+          rmSync(claimDir, { recursive: true, force: true });
+        }
+      }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
+    }
+  }, 180_000);
+
+
+
+  test('sanitizeAtomPageBody stays linear on long blank-line runs with many takes fences', () => {
+    const blanks = '\n'.repeat(20_000);
+    const fences = Array.from({ length: 50 }, (_, i) => `\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| ${i + 1} | Take ${i + 1} | take | brain | 0.7 | 2026-02 | test |\n<!--- gbrain:takes:end -->`).join('');
+    const body = `${WORLD_PAGE_BODY}${blanks}${fences}`;
+    const t0 = performance.now();
+    const result = extractAtomsInput({ kind: 'page', slug: SLUG, content: body, contentHash: 'a'.repeat(64) }, 50_000);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(1_000);
+    const baseline = extractAtomsInput({ kind: 'page', slug: SLUG, content: WORLD_PAGE_BODY, contentHash: 'b'.repeat(64) }, 50_000);
+    expect(result.promptContent).not.toContain('## Takes');
+    expect(result.promptContent).toBe(baseline.promptContent);
+  });
 });

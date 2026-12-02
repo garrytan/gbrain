@@ -823,16 +823,20 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
           `Page ${p.origin.locator} in source ${row.source_id} is gone since atom batch ${row.request_id} was accepted, so the batch was not marked complete. Read the page to confirm; nothing more is extracted from a removed page.`,
           { fix: pageFix(row.source_id, p.origin.locator) });
         // #6503: a partial batch stamps nothing; its checkpoint below carries the disposition.
+        // Leave input_sha256 null on extract_atoms_page_state so deactivating the managed writer never lets classic reuse trust a managed scan.
         if (p.failure || !p.origin.partialInputChars) await writeAtomPageState(tx, row.source_id, { slug: p.origin.locator, content: snapshot.page.compiled_truth,
           contentHash: p.origin.contentHash, identity: { pageId: p.origin.pageId!, sourceIncarnation: row.source_incarnation,
-            revision: p.origin.revision! }, readAt: p.origin.readAt }, p.failure ? 'failure' : 'complete', p.origin.inputSha256);
+            revision: p.origin.revision! }, readAt: p.origin.readAt }, p.failure ? 'failure' : 'complete');
       }
       // #6325: one strike per completed failure of this content, counted on the checkpoint it advances.
       const prior = Array.isArray(p.expectedCheckpoint) ? p.expectedCheckpoint[0] as AtomCheckpoint | undefined : undefined;
       const attempts = p.attempts ?? (prior?.failure ? Number(prior.attempts ?? 1) : 0) + 1;
       const atomCount = activeAtomCount ?? committed.filter(child => child.kind === 'managed_atom_page').length;
+      const destination = row.worktree_id ? `worktree:${row.worktree_id}`
+        : row.authority.databaseOnlyReason === 'connector_database' ? 'connector_database' : 'database';
       const checkpoint = JSON.stringify([{ sourceId: row.source_id, incarnation: row.source_incarnation, requestId: row.request_id,
         kind: p.origin.kind, locator: p.origin.locator, pageId: p.origin.pageId, contentHash: p.origin.contentHash, withdrawnAt: p.origin.withdrawnAt ?? null,
+        destination,
         ...(p.origin.inputSha256 ? { inputSha256: p.origin.inputSha256 } : {}),
         ...(p.failure ? { failure: p.failure, attempts, ...(attempts >= MAX_DETERMINISTIC_FAILURES ? { held: true } : {}) }
           : p.origin.partialInputChars ? { partial: p.origin.partialInputChars }
@@ -990,11 +994,8 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
 
     const k = parseJsonb<Record<string, unknown>>(state.last_k);
     const lastContentHash = typeof k.contentHash === 'string' ? k.contentHash : null;
-    const lastWithdrawnAt = typeof k.withdrawnAt === 'string' ? k.withdrawnAt : null;
     const digestMatches = k.inputSha256 === origin.inputSha256 || (page.legacyInputSha256 != null && k.inputSha256 === page.legacyInputSha256);
-    if (!lastContentHash || k.locator !== origin.locator || k.partial != null || k.held != null
-      || !digestMatches
-      || (lastContentHash === origin.contentHash && lastWithdrawnAt === (origin.withdrawnAt ?? null))) {
+    if (!lastContentHash || k.locator !== origin.locator || k.partial != null || k.held != null || !digestMatches) {
       return false;
     }
 
@@ -1013,26 +1014,41 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
     if (gen) {
       if (Number(gen.pending_items) > 0) return false;
       const activeItems = gen.active_items ?? [];
-      if (!activeItems.length) return false;
       const liveSlugs = new Set(atoms.map(atom => atom.slug));
       if (liveSlugs.size !== activeItems.length || activeItems.some(slug => !liveSlugs.has(slug))) return false;
       if (!gen.input_pin?.startsWith(`${atomsContentHash}:${origin.pageId}:`)) return false;
     }
 
+    const sessionDestination = session.binding?.worktree_id ? `worktree:${session.binding.worktree_id}`
+      : session.authority.databaseOnlyReason === 'connector_database' ? 'connector_database' : 'database';
+    let priorDestination: string | null = typeof k.destination === 'string' ? k.destination : null;
     let expectedAtomCount = typeof k.atomCount === 'number' ? k.atomCount : null;
     let expectedActivationId = typeof k.activationId === 'string' ? k.activationId : null;
-    if (expectedAtomCount === null && typeof k.requestId === 'string' && UUID_RE.test(k.requestId)) {
-      const [receipt] = await tx.executeRaw<{ atoms: number | string | null; activation_id: string | null }>(
+    if ((expectedAtomCount === null || priorDestination === null) && typeof k.requestId === 'string' && UUID_RE.test(k.requestId)) {
+      const [receipt] = await tx.executeRaw<{ atoms: number | string | null; activation_id: string | null; worktree_id: string | null; db_only_reason: string | null }>(
         `SELECT CASE WHEN outcome ? 'atoms' THEN (outcome->>'atoms')::int ELSE NULL END AS atoms,
-                intent->>'activationId' AS activation_id
+                intent->>'activationId' AS activation_id,
+                worktree_id::text AS worktree_id,
+                authority->>'databaseOnlyReason' AS db_only_reason
            FROM persistence_requests
           WHERE source_id=$1 AND source_incarnation=$2::uuid AND request_id=$3::uuid AND state='committed'`,
         [session.sourceId, session.incarnation, k.requestId],
       );
       if (receipt) {
-        expectedAtomCount = receipt.atoms === null ? null : Number(receipt.atoms);
-        expectedActivationId = expectedAtomCount === 0 ? null : receipt.activation_id;
+        if (expectedAtomCount === null) {
+          expectedAtomCount = receipt.atoms === null ? null : Number(receipt.atoms);
+          expectedActivationId = expectedAtomCount === 0 ? null : receipt.activation_id;
+        }
+        if (priorDestination === null) {
+          priorDestination = receipt.worktree_id ? `worktree:${receipt.worktree_id}`
+            : receipt.db_only_reason === 'connector_database' ? 'connector_database' : 'database';
+        }
       }
+    }
+    if (priorDestination === null) {
+      if (sessionDestination !== 'database') return false;
+    } else if (priorDestination !== sessionDestination) {
+      return false;
     }
     if (expectedAtomCount === null && (atoms.length === 0 || !gen)) return false;
     if (expectedAtomCount !== null) {
@@ -1045,18 +1061,30 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
       ...k,
       contentHash: origin.contentHash,
       atomsContentHash,
+      destination: sessionDestination,
       inputSha256: origin.inputSha256,
       withdrawnAt: origin.withdrawnAt ?? null,
       ...(expectedAtomCount !== null ? { atomCount: expectedAtomCount } : {}),
       ...(expectedActivationId !== null ? { activationId: expectedActivationId } : {}),
     }]);
-    const rows = await tx.executeRaw<{ fingerprint: string }>(
-      `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
-        ON CONFLICT(op,fingerprint) DO NOTHING RETURNING fingerprint`,
+    const [settled] = await tx.executeRaw<{ inserted: boolean; completed_keys: unknown }>(
+      `WITH ins AS (
+         INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
+           ON CONFLICT(op,fingerprint) DO NOTHING
+         RETURNING true AS inserted, completed_keys
+       )
+       SELECT inserted, completed_keys FROM ins
+       UNION ALL
+       SELECT false AS inserted, completed_keys FROM op_checkpoints
+        WHERE op='managed-atoms' AND fingerprint=$1 AND NOT EXISTS (SELECT 1 FROM ins)`,
       [drainKey(session, origin), nextCheckpoint],
     );
-    if (!rows.length) return false;
-    await writeAtomPageState(tx, session.sourceId, pinnedItem, 'complete', origin.inputSha256);
+    if (!settled) return false;
+    if (!settled.inserted) {
+      const existing = parseJsonb<AtomCheckpoint[]>(settled.completed_keys)?.[0];
+      return Boolean(existing && existing.failure == null && existing.partial == null && existing.held == null);
+    }
+    await writeAtomPageState(tx, session.sourceId, pinnedItem, 'complete');
     return true;
   });
 }

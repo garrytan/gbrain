@@ -67,10 +67,37 @@ export interface ExtractAtomsInput {
   legacyInputSha256?: string;
 }
 
-const EMPTY_FENCE_HEADING_RE = [
-  /(?:^|(?:\r?\n)+)[ \t]*##[ \t]+facts[ \t]*(?:\r?\n)+[ \t]*$/i,
-  /(?:^|(?:\r?\n)+)[ \t]*##[ \t]+takes[ \t]*(?:\r?\n)+[ \t]*$/i,
+const EMPTY_FENCE_HEADING_LINE_RE = [
+  /^[ \t]*##[ \t]+facts[ \t]*$/i,
+  /^[ \t]*##[ \t]+takes[ \t]*$/i,
 ] as const;
+
+/**
+ * Strip a trailing `## Facts` / `## Takes` heading that directly preceded an empty-rendered
+ * fence, scanning backward in linear time over only the trailing whitespace and last line.
+ */
+function stripTrailingEmptyFenceHeading(text: string, pair: number): string | null {
+  const lineRe = EMPTY_FENCE_HEADING_LINE_RE[pair];
+  if (!lineRe) return null;
+  let end = text.length;
+  let sawNewline = false;
+  while (end > 0) {
+    const ch = text.charCodeAt(end - 1);
+    if (ch === 10 || ch === 13) { sawNewline = true; end--; }
+    else if (ch === 32 || ch === 9) end--;
+    else break;
+  }
+  if (!sawNewline || end === 0) return null;
+  const lineStart = text.lastIndexOf('\n', end - 1) + 1;
+  if (!lineRe.test(text.slice(lineStart, end))) return null;
+  let prefixEnd = lineStart;
+  while (prefixEnd > 0) {
+    const ch = text.charCodeAt(prefixEnd - 1);
+    if (ch === 10 || ch === 13) prefixEnd--;
+    else break;
+  }
+  return text.slice(0, prefixEnd);
+}
 
 /**
  * Sanitize a page body for atom extraction as a world reader sees it, while dropping
@@ -82,39 +109,34 @@ function sanitizeAtomPageBody(raw: string, omitRows?: ReadonlySet<number>): stri
   if (typeof raw !== 'string') return '';
   const body = stripMaterializedMarkers(sanitizeText(raw));
   const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
-  const output: string[] = [];
+  let output = '';
   let cursor = 0;
   let strippedHeading = false;
   for (const region of regions) {
     let before = body.slice(cursor, region.start);
     if (strippedHeading) {
-      before = before.replace(/^(?:\r?\n)+/, output.length > 0 && output[output.length - 1] !== '' ? '\n\n' : '');
+      before = before.replace(/^(?:\r?\n)+/, output.length > 0 ? '\n\n' : '');
       strippedHeading = false;
     }
     cursor = region.end;
     const text = body.slice(region.start, region.end);
     const replacement = region.pair === 0 ? renderFactsRegion(text, false, omitRows) : '';
+    const candidate = output + before;
     if (replacement === '') {
-      const headingRe = EMPTY_FENCE_HEADING_RE[region.pair];
-      const joined = output.join('') + before;
-      const trimmed = headingRe ? joined.replace(headingRe, '') : joined;
-      if (trimmed !== joined) {
-        output.length = 0;
-        output.push(trimmed);
+      const trimmed = stripTrailingEmptyFenceHeading(candidate, region.pair);
+      if (trimmed !== null) {
+        output = trimmed;
         strippedHeading = true;
         continue;
       }
     }
-    output.push(before);
-    if (replacement !== '') output.push(replacement);
+    output = replacement !== '' ? candidate + replacement : candidate;
   }
   let tail = truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt);
   if (strippedHeading) {
-    const prev = output.join('');
-    tail = tail.trim() === '' ? '' : tail.replace(/^(?:\r?\n)+/, prev.length > 0 ? '\n\n' : '');
+    tail = tail.trim() === '' ? '' : tail.replace(/^(?:\r?\n)+/, output.length > 0 ? '\n\n' : '');
   }
-  output.push(tail);
-  return output.join('').trimEnd();
+  return (output + tail).trimEnd();
 }
 
 /**
@@ -137,8 +159,7 @@ export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number,
     const body = sanitizeAtomPageBody(item.content, omitRows);
     const plan = planExtraction(body, watermark, { cap: maxInputChars, pipeline: 'extract_atoms', emptyTail: 'head' });
     const inputSha256 = atomInputDigest(body);
-    const rawSanitized = sanitizeRemoteBody(item.content, { omitRows });
-    const legacyInputSha256 = rawSanitized !== body ? atomInputDigest(rawSanitized) : undefined;
+    const legacyInputSha256 = legacyAtomInputDigest(sanitizeRemoteBody(item.content, { omitRows }));
     return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: body.length, plan, inputSha256, legacyInputSha256 };
   }
   const text = corpusTextForExtraction(item.filePath, item.content);
@@ -146,8 +167,13 @@ export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number,
   return { promptContent, truncated: promptContent.length < text.length, inputChars: text.length };
 }
 
-/** The digest of a page's model input, keyed by the extractor version so a prompt change re-extracts. */
+/** The digest of a page's model input, domain-separated from pre-#10886 unstripped digests. */
 export function atomInputDigest(body: string): string {
+  return createHash('sha256').update(`extract_atoms:${EXTRACTION_PIPELINE_VERSION.extract_atoms}:v2\0${body}`).digest('hex');
+}
+
+/** Pre-#10886 digest (over raw sanitizeRemoteBody), matched read-only against existing checkpoints on upgrade. */
+export function legacyAtomInputDigest(body: string): string {
   return createHash('sha256').update(`extract_atoms:${EXTRACTION_PIPELINE_VERSION.extract_atoms}\0${body}`).digest('hex');
 }
 
