@@ -53,7 +53,7 @@ fn embedded_one_owner_a_second_open_of_a_live_brain_is_refused_and_the_first_kee
 /// first keeps working. Twin of `embedded_one_owner_a_second_open_of_a_live_brain_is_refused_and_the_first_keeps_working`;
 /// pending on the server lane (the raw second-open refusal stays a permanent invariant of the raw store).
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn a_second_open_of_a_live_brain_becomes_a_client_and_the_first_keeps_working_multi_writer() {
     common::mu::pending_member::<()>(common::mu::L3_SERVER, "a second opener becomes a client")
         .unwrap_or_else(|e| panic!("{e}"));

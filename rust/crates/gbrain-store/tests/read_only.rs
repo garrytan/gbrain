@@ -145,7 +145,7 @@ fn embedded_one_owner_a_read_only_open_of_a_brain_open_for_writing_is_refused() 
 /// `store_locked`. Twin of `embedded_one_owner_a_read_only_open_of_a_brain_open_for_writing_is_refused`; pending on the
 /// server lane.
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn a_read_only_open_beside_a_writer_is_served_multi_writer() {
     common::mu::pending_member::<()>(
         common::mu::L3_SERVER,
