@@ -320,7 +320,8 @@ block leads with `skills_read` instead. A turn whose run OpenClaw already ended 
 `assertActive` check throws) commits nothing toward the session. Ranking runs
 in a worker thread with a 50 ms deadline, or 100 ms while the agent's catalog
 holds more than 500 skills (read from its build receipt, so the deadline
-follows skills added or removed without rerunning setup): a miss injects nothing, commits
+follows skills added or removed without rerunning setup), plus `router_timeout_ms` and
+100 ms while the [model picker](#model-picker-opt-in) is opted on for OpenClaw: a miss injects nothing, commits
 nothing and is logged as `timeout`; three misses in a row restart the worker.
 A retried attempt of the same run (same `runId`, or the same message id when
 OpenClaw sends one) resolves nothing new and commits nothing again: it gets
@@ -407,7 +408,8 @@ way every lane does, so a bad value makes setup refuse with
 the next `gbrain setup openclaw`.
 
 Each turn appends one line (agent, outcome, duration, error code, arm,
-suggested ids, the session class and each suggestion's OpenClaw source; never
+suggested ids, the session class, each suggestion's OpenClaw source and, with
+the model picker on, `router`, which `gbrain doctor` counts; never
 turn text) to `skill-index/logs/openclaw-<date>.jsonl`, and a `read` line
 when the model opens a skill, by `skills_read` or by `read` of its
 `SKILL.md` path, directly or through `dispatch_action` (counted once),
