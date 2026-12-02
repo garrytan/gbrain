@@ -49,9 +49,9 @@ import { buildSkillIndex, catalogStatus } from '../skills/resolver/build.ts';
 import { ResolverError } from '../skills/resolver/errors.ts';
 import { logsDir, skillIndexRoot } from '../skills/resolver/paths.ts';
 import { readDirSources } from '../skills/resolver/sources.ts';
-import { openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, resolveOpenclawWorkspace } from './brain-first.ts';
+import { canonicalizePath, openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, resolveOpenclawWorkspace } from './brain-first.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs, openclawSkillWorkerJs } from './openclaw-skill-plugin-code.ts';
-import { openclawPluginRegistered, runOpenclawCli } from './openclaw-turn-plugin.ts';
+import { openclawPluginLoadPathsCleanupArgv, openclawPluginRegistered, runOpenclawCli } from './openclaw-turn-plugin.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { catalogSkillPaths, pinnedBlockFor, type PinClass } from './skill-pins.ts';
 import { readResolverConfig } from './skill-resolver-config.ts';
@@ -141,7 +141,7 @@ export interface OpenclawSkillDeps {
   run?: Run;
 }
 
-export const openclawSkillPluginDir = (): string => join(openclawStateDir(), 'gbrain', OPENCLAW_SKILL_PLUGIN_ID);
+export const openclawSkillPluginDir = (): string => canonicalizePath(join(openclawStateDir(), 'gbrain', OPENCLAW_SKILL_PLUGIN_ID));
 export const openclawSkillStatePath = (home: string): string => join(home, OPENCLAW_SKILL_STATE_FILE);
 export const openclawSkillLibDir = (home: string): string => join(home, 'lib');
 
@@ -715,11 +715,15 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
   if (dryRun) {
     const changed = filesDiffer();
     const registered = openclawSkillPluginRegistered(dir);
+    const cleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir);
+    const commands = !changed && registered
+      ? (cleanup ? [cleanup] : [])
+      : [...(cleanup ? [cleanup] : []), ...installArgv(bin ?? 'openclaw', dir)];
     out.steps.push({ step: 'library', action: 'write', detail: `the Node library at ${openclawSkillLibDir(home)}/<sha256>.mjs` });
     out.steps.push({ step: 'state', action: 'write', detail: openclawSkillStatePath(home) });
     if (!opts.refreshOnly) {
       out.steps.push({ step: 'plugin', action: changed ? 'write' : 'keep', detail: `${OPENCLAW_SKILL_PLUGIN_ID} at ${dir}` });
-      out.steps.push({ step: 'install', action: changed || !registered ? 'run' : 'skip', detail: changed || !registered ? installArgv(bin ?? 'openclaw', dir).map(shown).join('; ') : 'already installed, enabled and allowed in OpenClaw' });
+      out.steps.push({ step: 'install', action: commands.length ? 'run' : 'skip', detail: commands.length ? commands.map(shown).join('; ') : 'already installed, enabled and allowed in OpenClaw' });
     }
     ownerNotes(mergeLatestSettings(built, prior, prior, explicit, tune));
     return done(out);
@@ -766,15 +770,18 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     return fail({ code: 'skill_resolver_plugin_not_installed', message: `The plugin could not be written to ${dir} (${(e as Error).message}).`, recovery: 'partial: the library, catalogs and state were written; the plugin files were not, and no OpenClaw command ran.' });
   }
   out.steps.push({ step: 'plugin', action: changed ? 'write' : 'keep', detail: `${OPENCLAW_SKILL_PLUGIN_ID} at ${dir}` });
-  const commands = installArgv(bin ?? 'openclaw', dir);
-  if (!changed && registered) out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; mode and pins are read from the state file, so nothing reloads' });
+  const cleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir);
+  const commands = !changed && registered
+    ? (cleanup ? [cleanup] : [])
+    : [...(cleanup ? [cleanup] : []), ...installArgv(bin ?? 'openclaw', dir)];
+  if (commands.length === 0) out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; mode and pins are read from the state file, so nothing reloads' });
   else {
     if (!bin) return fail({ code: 'skill_resolver_plugin_not_installed', message: `The plugin was written to ${dir}, but there is no openclaw on PATH, so OpenClaw has not installed it.`, commands: commands.map(shown), argv: commands[0], recovery: `partial: files written, 0 of ${commands.length} commands ran; run them on the OpenClaw host, restart the gateway, then gbrain doctor --only skill_resolver` });
     for (const [i, argv] of commands.entries()) {
       const r = run(argv);
       if (!r.ok) return fail({ code: 'skill_resolver_plugin_not_installed', message: `\`${shown(argv)}\` failed (${lastLine(r.output)}).`, commands: commands.slice(i).map(shown), argv: argv, recovery: `partial: files written, ${i} of ${commands.length} commands ran; run the rest, restart the gateway, then gbrain doctor --only skill_resolver` });
     }
-    out.steps.push({ step: 'install', action: 'run', detail: `installed, enabled and allowed with the openclaw CLI; restart the gateway once to load new plugin code` });
+    out.steps.push({ step: 'install', action: 'run', detail: !changed && registered ? 'deduplicated plugins.load.paths with the openclaw CLI; restart the gateway once if it is running' : 'installed, enabled and allowed with the openclaw CLI; restart the gateway once to load new plugin code' });
     const inspect = run([bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json']);
     const loaded = inspect.ok && inspect.output.includes('before_prompt_build') && /"status"\s*:\s*"loaded"|"imported"\s*:\s*true/.test(inspect.output) && !/"status"\s*:\s*"(?:error|disabled)"/.test(inspect.output);
     if (!loaded) return fail({ code: 'skill_resolver_plugin_not_installed', message: `\`openclaw plugins inspect ${OPENCLAW_SKILL_PLUGIN_ID} --runtime --json\` does not show the plugin loaded with before_prompt_build (${lastLine(inspect.output)}).`, commands: [shown([bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json'])], argv: [bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json'], recovery: `partial: files written, ${commands.length} of ${commands.length} commands ran, but OpenClaw does not load the plugin; check the inspect output, then gbrain doctor --only skill_resolver` });

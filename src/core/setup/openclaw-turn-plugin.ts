@@ -18,11 +18,65 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } f
 import { dirname, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { bunSpawnSync } from '../spawn.ts';
-import { openclawConfigPath, openclawStateDir, parseJson5ish, renderBrainFirstTurnRule, type BrainFirstAccess } from './brain-first.ts';
+import { canonicalizePath, openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, renderBrainFirstTurnRule, type BrainFirstAccess } from './brain-first.ts';
 
 export const OPENCLAW_TURN_PLUGIN_ID = 'gbrain-turn-rule';
 
 export interface OpenclawTurnPluginOutcome { action: 'write' | 'keep' | 'print' | 'remove' | 'skip'; path: string; detail: string; commands?: string[]; unchanged?: true }
+
+const canonicalOpenclawEntry = (entry: string): string => canonicalizePath(openclawPath(entry.trim()));
+
+/**
+ * Deduplicate OpenClaw's `plugins.load.paths` by canonical realpath. Entries
+ * resolving to `targetDir` are normalized to its canonical path, and duplicate
+ * entries resolving to the same canonical path collapse to one canonical entry
+ * while leaving unrelated single entries untouched in order.
+ */
+export function dedupeOpenclawPluginLoadPaths(paths: readonly unknown[], targetDir?: string): { paths: unknown[]; changed: boolean } {
+  const canonicalTarget = targetDir ? canonicalOpenclawEntry(targetDir) : null;
+  const resolved = paths.map((entry) => ({
+    entry,
+    canon: typeof entry === 'string' && entry.trim() !== '' ? canonicalOpenclawEntry(entry) : null,
+  }));
+  const counts = new Map<string, number>();
+  for (const r of resolved) {
+    if (r.canon !== null) counts.set(r.canon, (counts.get(r.canon) ?? 0) + 1);
+  }
+  const out: unknown[] = [];
+  const seen = new Set<string>();
+  let changed = false;
+  for (const { entry, canon } of resolved) {
+    if (canon === null) {
+      out.push(entry);
+      continue;
+    }
+    if (seen.has(canon)) {
+      changed = true;
+      continue;
+    }
+    seen.add(canon);
+    const keep = (canonicalTarget !== null && canon === canonicalTarget) || (counts.get(canon) ?? 0) > 1 ? canon : entry;
+    if (keep !== entry) changed = true;
+    out.push(keep);
+  }
+  return { paths: out, changed };
+}
+
+/**
+ * Return the `openclaw config set plugins.load.paths ... --strict-json` argv
+ * needed to collapse symlink-alias duplicates or canonicalize `dir` in
+ * openclaw.json, or null when `plugins.load.paths` is already clean.
+ */
+export function openclawPluginLoadPathsCleanupArgv(bin: string, dir: string): string[] | null {
+  try {
+    const cfg = parseJson5ish(readFileSync(openclawConfigPath(), 'utf8')) as { plugins?: { load?: { paths?: unknown } } } | undefined;
+    const paths = cfg?.plugins?.load?.paths;
+    if (!Array.isArray(paths)) return null;
+    const deduped = dedupeOpenclawPluginLoadPaths(paths, dir);
+    if (!deduped.changed) return null;
+    return [bin, 'config', 'set', 'plugins.load.paths', JSON.stringify(deduped.paths), '--strict-json'];
+  } catch { return null; } // silent-read-ok: an absent or unreadable openclaw.json holds no existing plugins.load.paths array to deduplicate
+}
 
 /** Whether OpenClaw's config already loads the plugin at dir, enables it, lets its plugin policy (plugins.enabled, allow, deny) load it and allows it conversation access (so no CLI call is needed). */
 export function openclawPluginRegistered(id: string, dir: string): boolean {
@@ -32,12 +86,14 @@ export function openclawPluginRegistered(id: string, dir: string): boolean {
     const entry = plugins?.entries?.[id];
     const paths = Array.isArray(plugins?.load?.paths) ? plugins!.load!.paths as unknown[] : [];
     const allowed = plugins?.enabled !== false && !(Array.isArray(plugins?.deny) && plugins!.deny.includes(id)) && !(Array.isArray(plugins?.allow) && plugins!.allow.length > 0 && !plugins!.allow.includes(id));
-    return allowed && !!entry && entry.enabled !== false && entry.hooks?.allowConversationAccess === true && paths.includes(dir);
+    const target = canonicalOpenclawEntry(dir);
+    const hasPath = paths.some((p) => typeof p === 'string' && p.trim() !== '' && canonicalOpenclawEntry(p) === target);
+    return allowed && !!entry && entry.enabled !== false && entry.hooks?.allowConversationAccess === true && hasPath;
   } catch { return false; }
 }
 
 export function openclawTurnPluginDir(): string {
-  return join(openclawStateDir(), 'gbrain', OPENCLAW_TURN_PLUGIN_ID);
+  return canonicalizePath(join(openclawStateDir(), 'gbrain', OPENCLAW_TURN_PLUGIN_ID));
 }
 
 const DESCRIPTION = 'Puts the GBrain brain-first rule next to every user turn (managed by gbrain setup openclaw).';
@@ -121,11 +177,17 @@ export function syncOpenclawTurnPlugin(opts: { access: BrainFirstAccess; dryRun:
   }
   const files = openclawTurnPluginFiles(opts.access);
   const bin = opts.openclawBin !== undefined ? opts.openclawBin : findOpenclaw();
-  const commands = installArgv(bin ?? 'openclaw', dir);
   const changed = Object.entries(files).some(([name, text]) => {
     try { return readFileSync(join(dir, name), 'utf8') !== text; } catch { return true; }
   });
-  if (opts.dryRun) return { action: changed ? 'write' : 'keep', path: dir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}${bin ? ', installed with the openclaw CLI' : ''}` };
+  if (opts.dryRun) {
+    const registered = openclawPluginRegistered(OPENCLAW_TURN_PLUGIN_ID, dir);
+    const cleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir);
+    const suffix = !changed && registered && !cleanup ? ', already installed, enabled and allowed in OpenClaw'
+      : !changed && registered && cleanup ? ', deduplicating plugins.load.paths with the openclaw CLI'
+        : bin ? ', installed with the openclaw CLI' : '';
+    return { action: changed ? 'write' : 'keep', path: dir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}${suffix}` };
+  }
   try {
     if (changed) {
       mkdirSync(dir, { recursive: true });
@@ -134,14 +196,22 @@ export function syncOpenclawTurnPlugin(opts: { access: BrainFirstAccess; dryRun:
   } catch (e) {
     return { action: 'print', path: dir, detail: `the plugin could not be written to ${dir} (${(e as Error).message})` };
   }
-  if (!changed && openclawPluginRegistered(OPENCLAW_TURN_PLUGIN_ID, dir)) return { action: 'keep', path: dir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, already installed, enabled and allowed in OpenClaw, so no openclaw command ran`, unchanged: true };
+  const registered = openclawPluginRegistered(OPENCLAW_TURN_PLUGIN_ID, dir);
+  const cleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir);
+  const commands = !changed && registered
+    ? (cleanup ? [cleanup] : [])
+    : [...(cleanup ? [cleanup] : []), ...installArgv(bin ?? 'openclaw', dir)];
+  if (commands.length === 0) return { action: 'keep', path: dir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, already installed, enabled and allowed in OpenClaw, so no openclaw command ran`, unchanged: true };
   if (!bin) return { action: 'print', path: dir, detail: `plugin written to ${dir}; no openclaw on PATH, so run these on the OpenClaw host, then restart the gateway`, commands: commands.map(shown) };
   const run = opts.run ?? runOpenclawCli;
   for (const [i, argv] of commands.entries()) {
     const r = run(argv);
     if (!r.ok) return { action: 'print', path: dir, detail: `\`${shown(argv)}\` failed (${r.output.split('\n').at(-1) ?? 'no output'}); run the rest yourself`, commands: commands.slice(i).map(shown) };
   }
-  return { action: changed ? 'write' : 'keep', path: dir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, installed and enabled; restart the gateway if it is running` };
+  const detail = !changed && registered
+    ? `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, deduplicated plugins.load.paths in OpenClaw; restart the gateway if it is running`
+    : `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, installed and enabled; restart the gateway if it is running`;
+  return { action: changed ? 'write' : 'keep', path: dir, detail };
 }
 
 /**

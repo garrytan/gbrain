@@ -20,7 +20,7 @@
  *
  * The text stays short on purpose: it is loaded into every turn.
  */
-import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
@@ -178,23 +178,53 @@ function openclawHome(): string {
   return explicit ? resolve(expandHome(explicit)) : home();
 }
 
+const MAX_SYMLINK_DEPTH = 40;
+
+/**
+ * Resolve symlinks on a path via fs.realpathSync. When the leaf (or trailing
+ * segments) does not exist yet, canonicalize the nearest existing ancestor
+ * directory and re-join the remaining segments.
+ */
+export function canonicalizePath(p: string, symlinkDepth = 0): string {
+  if (symlinkDepth > MAX_SYMLINK_DEPTH) return resolve(p);
+  try {
+    return realpathSync(p);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolve(p);
+    const abs = resolve(p);
+    try {
+      if (lstatSync(abs).isSymbolicLink()) {
+        const linkParent = canonicalizePath(dirname(abs), symlinkDepth);
+        return canonicalizePath(resolve(linkParent, readlinkSync(abs)), symlinkDepth + 1);
+      }
+    } catch (lstatErr) { // silent-read-ok: missing leaf segments fall through to ancestor canonicalization; non-missing errors return abs
+      const lstatCode = (lstatErr as NodeJS.ErrnoException)?.code;
+      if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') return abs;
+    }
+    const parent = dirname(abs);
+    if (parent === abs) return abs;
+    return join(canonicalizePath(parent, symlinkDepth), basename(abs));
+  }
+}
+
 /** An OpenClaw path setting: a leading ~ is OpenClaw's home, a relative path is from the current directory. */
 export function openclawPath(p: string): string {
   return resolve(p === '~' ? openclawHome() : p.startsWith('~/') ? join(openclawHome(), p.slice(2)) : p);
 }
 
-/** OpenClaw's state directory: OPENCLAW_STATE_DIR, else <OpenClaw home>/.openclaw (or .openclaw-<profile>). */
+/** OpenClaw's state directory: OPENCLAW_STATE_DIR, else <OpenClaw home>/.openclaw (or .openclaw-<profile>), canonicalized through symlinks. */
 export function openclawStateDir(): string {
   const explicit = process.env.OPENCLAW_STATE_DIR?.trim();
-  if (explicit) return openclawPath(explicit);
+  if (explicit) return canonicalizePath(openclawPath(explicit));
   const profile = process.env.OPENCLAW_PROFILE?.trim();
-  return join(openclawHome(), profile && profile !== 'default' ? `.openclaw-${profile}` : '.openclaw');
+  return canonicalizePath(join(openclawHome(), profile && profile !== 'default' ? `.openclaw-${profile}` : '.openclaw'));
 }
 
 /** openclaw.json: OPENCLAW_CONFIG_PATH, else <state dir>/openclaw.json. */
 export function openclawConfigPath(): string {
   const explicit = process.env.OPENCLAW_CONFIG_PATH?.trim();
-  return explicit ? openclawPath(explicit) : join(openclawStateDir(), 'openclaw.json');
+  return explicit ? canonicalizePath(openclawPath(explicit)) : join(openclawStateDir(), 'openclaw.json');
 }
 
 /** One JSON5 token: a double- or single-quoted string, a line or block comment, or a bare key before its colon. */
