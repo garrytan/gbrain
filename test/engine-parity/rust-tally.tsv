@@ -215,7 +215,7 @@ test/engine-parity/hard-delete-holds.test.ts	3	0
 test/engine-parity/harness-consumer-stop.test.ts	2	0
 test/engine-parity/held-fact-folder-rule.test.ts	1	0
 test/engine-parity/held-fence-cells.test.ts	5	0
-test/engine-parity/hidden-exact-identity.test.ts	9	1
+test/engine-parity/hidden-exact-identity.test.ts	10	0
 test/engine-parity/hidden-refusals-2.test.ts	12	0
 test/engine-parity/hidden-refusals.test.ts	5	0
 test/engine-parity/holding-page-purges.test.ts	3	0
@@ -223,7 +223,7 @@ test/engine-parity/hot-memory-meta.test.ts	3	0
 test/engine-parity/hot-memory-watermark.test.ts	2	0
 test/engine-parity/identity-auto-sweeps.test.ts	3	0
 test/engine-parity/identity-finder.test.ts	5	0
-test/engine-parity/ignored-privacy-label-reads.test.ts	3	0
+test/engine-parity/ignored-privacy-label-reads.test.ts	4	0
 test/engine-parity/imessage-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/import-command.test.ts	3	0
 test/engine-parity/import-folder-stamp.test.ts	5	0
@@ -247,7 +247,7 @@ test/engine-parity/keyword-visibility.test.ts	7	0
 test/engine-parity/known-names.test.ts	0	1	listKnownNames reaches the Rust store as raw SQL until a typed member lands
 test/engine-parity/label-guard-tiers.test.ts	2	0
 test/engine-parity/labelled-access-allowed.test.ts	2	0
-test/engine-parity/labelled-only-floor-stops.test.ts	0	2
+test/engine-parity/labelled-only-floor-stops.test.ts	2	0
 test/engine-parity/labelled-only-floors.test.ts	8	0
 test/engine-parity/labelled-only-for.test.ts	1	0
 test/engine-parity/labelled-only-policy.test.ts	29	0
@@ -261,7 +261,7 @@ test/engine-parity/link-read-options.test.ts	17	0
 test/engine-parity/link-reads.test.ts	16	0
 test/engine-parity/link-temporal.test.ts	23	0
 test/engine-parity/links-effect-rerun.test.ts	1	0
-test/engine-parity/links.test.ts	38	0
+test/engine-parity/links.test.ts	41	0
 test/engine-parity/list-reads.test.ts	2	0
 test/engine-parity/loop-mutes.test.ts	5	0
 test/engine-parity/managed-claims-on-rust.test.ts	6	0
@@ -338,8 +338,8 @@ test/engine-parity/page-vector-overflow.test.ts	2	0
 test/engine-parity/page-visibility.test.ts	8	0
 test/engine-parity/page-window-chunk-reads.test.ts	2	0
 test/engine-parity/page-withdrawal-overlay.test.ts	6	0
-test/engine-parity/page-write-readers.test.ts	1	0
-test/engine-parity/pages.test.ts	47	0
+test/engine-parity/page-write-readers.test.ts	5	1
+test/engine-parity/pages.test.ts	48	0
 test/engine-parity/persistence-binding-reads.test.ts	3	0
 test/engine-parity/persistence-declaration.test.ts	13	0
 test/engine-parity/persistence.test.ts	72	0
@@ -504,7 +504,7 @@ test/engine-parity/skill-pack-roots.test.ts	2	0
 test/engine-parity/slack-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/slot-ends-callers.test.ts	3	0
 test/engine-parity/slot-ends-refusal.test.ts	1	0
-test/engine-parity/slug-normalize.test.ts	3	10
+test/engine-parity/slug-normalize.test.ts	4	13
 test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/snapshot-body-generation.test.ts	3	0
 test/engine-parity/soak-counter-writes.test.ts	2	0
@@ -591,7 +591,7 @@ test/engine-parity/valid-time-member-reads.test.ts	3	0
 test/engine-parity/vector-candidate-window.test.ts	2	0
 test/engine-parity/vector-options.test.ts	4	0
 test/engine-parity/version-preimage.test.ts	4	0
-test/engine-parity/versions-raw.test.ts	23	0
+test/engine-parity/versions-raw.test.ts	24	0
 test/engine-parity/volunteer-events.test.ts	6	0
 test/engine-parity/wanted-links.test.ts	5	0
 test/engine-parity/wanted-markers.test.ts	4	0

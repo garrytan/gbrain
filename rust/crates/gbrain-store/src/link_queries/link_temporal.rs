@@ -1060,7 +1060,7 @@ fn check_one_of(field: &str, value: &str, allowed: &[&str]) -> Result<()> {
     }
 }
 
-fn check_no_nul(field: &str, value: &str) -> Result<()> {
+pub(super) fn check_no_nul(field: &str, value: &str) -> Result<()> {
     if value.contains('\0') {
         Err(invalid(format!("{field} must not contain a NUL byte")))
     } else {
@@ -1435,7 +1435,12 @@ pub(crate) fn remove_transition(
     Ok(true)
 }
 
-fn check_transition(kind: &str, occurred_on: &str, precision: &str, producer: &str) -> Result<()> {
+pub(super) fn check_transition(
+    kind: &str,
+    occurred_on: &str,
+    precision: &str,
+    producer: &str,
+) -> Result<()> {
     check_one_of("kind", kind, &KINDS)?;
     check_date("occurred_on", occurred_on)?;
     check_one_of("date_precision", precision, &PRECISIONS)?;
@@ -2413,7 +2418,7 @@ impl Store {
                 trust_tier: tier.as_str().to_owned(),
                 write_origin: page.write_origin.clone(),
                 flagged: crate::trust::activation_suppressed(read, "pages", page.id, tier)?,
-                frontmatter: Value::Object(page.frontmatter.clone()),
+                frontmatter: Value::Object((*page.frontmatter).clone()),
                 title: page.title,
             });
         }

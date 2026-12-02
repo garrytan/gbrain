@@ -181,8 +181,9 @@ async function hydrate(
   policy: PageReadPolicy & Pick<RelationalArmOpts, 'excludeSlugPrefixes' | 'includeSlugPrefixes'>,
 ): Promise<SearchResult[]> {
   if (rows.length === 0) return [];
+  // A hard-excluded slug (the default prefixes, the retired-atoms rule) never hydrates: the typed read applies the
+  // page read policy and visibility, and this applies the same hard excludes the SQL arms do (resolveHardExcludes).
   const hardExcludes = resolveHardExcludes(policy.excludeSlugPrefixes, policy.includeSlugPrefixes);
-  // Hard-excluded slugs (retired atoms folders included) are dropped from the typed read's rows: the exclusion is a slug-only predicate on rows already keyed by (source_id, slug).
   const pageRows = (await engine.readPageSynopses(rows.map(r => ({ source_id: r.source_id, slug: r.slug })), readPolicyOf(policy)))
     .filter(pr => !isHardExcludedSlug(pr.slug, hardExcludes));
   // Large pages: a bounded, withdrawal-overlaid prefix per row is sanitized, never the whole body.

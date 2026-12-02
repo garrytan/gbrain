@@ -62,13 +62,7 @@ interface TakeRow {
 async function readPredictions(engine: BrainEngine, q: JournalQuery): Promise<TakeRow[]> {
   const sources = q.sourceIds?.length ? q.sourceIds : q.sourceId ? [q.sourceId] : null;
   const holders = q.holders?.length ? q.holders : q.holder ? [q.holder] : null;
-  const read = (holder: string | null) => engine.readForecastPredictions({ sourceIds: sources, holder, about: q.about ?? null, since: q.since ?? null, until: q.until ?? null });
-  if (!holders || holders.length === 1) return read(holders?.[0] ?? null);
-  // Several holders (the owner's aliases): one typed read per holder, merged into the (source, slug, row) byte order the
-  // single read answers in. A take has one holder, so the reads never overlap.
-  const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-  return (await Promise.all([...new Set(holders)].map(read))).flat()
-    .sort((a, b) => byBytes(a.source_id, b.source_id) || byBytes(a.page_slug, b.page_slug) || a.row_num - b.row_num);
+  return engine.readForecastPredictions({ sourceIds: sources, holder: null, holders, about: q.about ?? null, since: q.since ?? null, until: q.until ?? null });
 }
 
 interface LedgerRow { source_id: string; slug: string; event_type: string; subject_key: string | null; at: string | Date }

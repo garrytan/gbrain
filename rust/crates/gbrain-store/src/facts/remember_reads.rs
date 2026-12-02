@@ -191,7 +191,7 @@ fn id_set(op: &str, ids: &[f64]) -> Result<BTreeSet<u64>> {
 }
 
 /// A `superseded_by` value: it must name a fact (`facts_superseded_by_fkey`).
-fn require_fact(tx: &dyn crate::kv::KvRead, id: i64) -> Result<u64> {
+pub(crate) fn require_fact(tx: &dyn crate::kv::KvRead, id: i64) -> Result<u64> {
     if id >= 1 && read_fact(tx, id as u64)?.is_some() {
         Ok(id as u64)
     } else {

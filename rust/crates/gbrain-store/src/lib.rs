@@ -42,6 +42,7 @@ pub mod format;
 pub mod git_gap_census;
 pub mod journal;
 pub(crate) mod jsonb;
+pub(crate) mod jsonb_exact;
 pub(crate) mod keyed_index;
 pub mod keys;
 pub mod keyspaces;
@@ -182,6 +183,7 @@ pub mod write_origin;
 mod write_receipt;
 pub(crate) mod write_scope;
 pub mod write_trust;
+mod write_watch;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -384,6 +386,8 @@ pub struct Store {
     /// Whether the records have one writer (no concurrent-writer statistics), read once at open:
     /// such a store's writes pre-fold, others fold (`keyword/prefold.rs`).
     pub(crate) one_writer: bool,
+    /// The writes in flight, by start time (`write_watch.rs`): what holds the cycle's listing instant back.
+    pub(crate) writes: Arc<write_watch::WriteWatch>,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -928,6 +932,7 @@ impl Store {
             replicas: Arc::new(replica::ReplicaSet::new(replica_settings)),
             prefold: Arc::new(keyword::PrefoldHint::default()),
             one_writer,
+            writes: Arc::new(write_watch::WriteWatch::default()),
         })
         .inspect(|store| {
             if needs_build && store.runs_builder {
@@ -963,6 +968,7 @@ impl Store {
             replicas: self.replicas.clone(),
             prefold: Arc::new(keyword::PrefoldHint::default()),
             one_writer: self.one_writer,
+            writes: Arc::clone(&self.writes),
         }
     }
 
@@ -1069,6 +1075,7 @@ impl Store {
             // the last step left it (`keyword/prefold.rs`).
             prefold: Arc::clone(&self.prefold),
             one_writer: self.one_writer,
+            writes: Arc::clone(&self.writes),
         }
     }
 
@@ -1269,6 +1276,9 @@ impl Store {
         } else {
             open_writes::OpenWrite::none()
         };
+        // Until this write commits or fails, a page it writes may not be visible to a reader, and carries the time it began
+        // (`write_watch.rs`; in multi-user mode the listing instant is held back by `open_writes.rs` above).
+        let _in_flight = self.writes.begin(self.env.now_micros());
         // The primary fence is judged again in every run: a state or lease change before a retry is seen.
         let fencer = self.fencer();
         let one_writer = self.one_writer;

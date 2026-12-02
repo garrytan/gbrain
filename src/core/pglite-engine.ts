@@ -16,7 +16,7 @@ import { createPageVersion, type VersionHistory } from './page-state/versions.ts
 import { moveSlugBindings, recordRenameAlias } from './page-state/rename-alias.ts';
 import { dropPhantomMigrationDuplicates } from './facts/ontology-rekey.ts';
 import { composablePgliteTransaction, refuseThroughEnclosing, runTransaction, transactionMemo, withStatementSignal } from './page-state/transactions.ts';
-import { configurePgliteCodecs, PgliteStatementCache, untilSettled } from './pglite-statements.ts';
+import { configurePgliteCodecs, inCallerTransaction, PgliteStatementCache, untilSettled } from './pglite-statements.ts';
 import { snapshotSchemaInputs } from './snapshot-schema-inputs.ts';
 import type {
   PageReadScope, PageReadPolicy, Page, PageInput, PageFilters, PageType, Chunk, ChunkInput, ChunkReuseRow, StaleChunkRow, StalePageRow,
@@ -1453,7 +1453,7 @@ export class PGLiteEngine implements BrainEngine {
   /** One connection: reserving it holds it for the callback (PgliteStatementCache.reserve), admitted and checkpoint-guarded like transaction(); a call into the engine from the callback is refused; inside a transaction, it is that handle. */
   async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
     const db = this.db;
-    if (this._pageTransaction) return untilSettled({ held: true }, async <R,>(sql: string, params?: unknown[]) => (await db.query(sql, params)).rows as R[], fn);
+    if (this._pageTransaction) return untilSettled({ held: true }, inCallerTransaction(async <R,>(sql: string, params?: unknown[]) => (await db.query(sql, params)).rows as R[]), fn);
     const work = this._dbWork, statements = this._statements;
     if (!work || !statements) throw new Error('PGLite not connected. Call connect() first.');
     statements.refuseReentry(); statements.refuseOutOfOrder();
@@ -5744,7 +5744,7 @@ export class PGLiteEngine implements BrainEngine {
   restoreManagedPersistence(prior: evalHarnessReads.ManagedPausePrior) { return evalHarnessReads.restoreManagedPersistence(this, prior); }
   withManagedPersistencePaused<T>(fn: () => Promise<T>) { return evalHarnessReads.withManagedPersistencePaused(this, fn); }
   async countMcpResolvedTakes(spec: takesReads.McpResolvedSpec) { return takesReads.countMcpResolvedTakes(this, spec); }
-  async listTopResolvedTakesForHolder(holder: string) { return takesReads.listTopResolvedTakesForHolder(this, holder); }
+  async listTopResolvedTakesForHolder(holder: string, holders?: readonly string[]) { return takesReads.listTopResolvedTakesForHolder(this, holder, holders); }
   async listAbandonedTakes() { return takesReads.listAbandonedTakes(this); }
   async listTakeSupersessionCandidates(sourceIds: readonly string[]) { return takesReads.listTakeSupersessionCandidates(this, sourceIds); }
   async listTakePointers(pageId: number) { return takesReads.listTakePointers(this, pageId); }

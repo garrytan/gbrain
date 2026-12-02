@@ -3,6 +3,7 @@
 
 use crate::env::parse_iso;
 use crate::error::{Result, StoreError};
+use crate::jsonb_exact::Exact;
 use crate::trust::RowTrust;
 use crate::write_receipt::{ActorColumns, WriteReceipt};
 use serde_json::{Map, Value};
@@ -106,12 +107,20 @@ impl<'a> Row<'a> {
         self.parse(col, |t| serde_json::from_str(t).ok())
     }
 
-    /// A `jsonb` that must be an object. NULL reads as `{}`.
-    pub fn object(&self, col: &str) -> Result<Map<String, Value>> {
-        match self.json(col)? {
-            None => Ok(Map::new()),
-            Some(Value::Object(map)) => Ok(map),
-            Some(_) => Err(self.bad(col, "is not a JSON object")),
+    /// A `jsonb` with Postgres's text kept beside the value when f64 would change its digits
+    /// (`1.50`, a 20-digit integer): see `jsonb_exact`.
+    pub fn exact_json(&self, col: &str) -> Result<Option<Exact<Value>>> {
+        self.parse(col, Exact::from_pg_text)
+    }
+
+    /// A `jsonb` that must be an object, with its text kept as [`Row::exact_json`] keeps it. NULL
+    /// reads as `{}`.
+    pub fn exact_object(&self, col: &str) -> Result<Exact<Map<String, Value>>> {
+        match self.exact_json(col)? {
+            None => Ok(Map::new().into()),
+            Some(value) => value
+                .into_object()
+                .ok_or_else(|| self.bad(col, "is not a JSON object")),
         }
     }
 

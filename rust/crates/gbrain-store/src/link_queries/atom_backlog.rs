@@ -80,7 +80,11 @@ fn hash_head(hash: &str) -> String {
 fn is_unmanaged_atom(page: &PageRecord) -> bool {
     page.deleted_at_us.is_none()
         && page.page_type == "atom"
-        && fm_text(&page.frontmatter, "managed_extraction").unwrap_or_default() != "true"
+        && page
+            .frontmatter
+            .field_text("managed_extraction")
+            .unwrap_or_default()
+            != "true"
 }
 
 impl Store {
@@ -102,7 +106,7 @@ impl Store {
             .iter()
             .filter(|p| is_unmanaged_atom(p))
             .filter_map(|p| {
-                let hash = fm_text(&p.frontmatter, "source_hash")?;
+                let hash = p.frontmatter.field_text("source_hash")?;
                 Some((p.source_id.as_str(), hash))
             })
             .collect();
@@ -125,10 +129,10 @@ impl Store {
             let Some(hash) = page.content_hash.as_deref() else {
                 continue;
             };
-            if fm_text(&page.frontmatter, "imported_from").as_deref() == Some("markdown-greenfield")
-                || fm_text(&page.frontmatter, "dream_generated").as_deref() == Some("true")
+            if page.frontmatter.field_text("imported_from").as_deref() == Some("markdown-greenfield")
+                || page.frontmatter.field_text("dream_generated").as_deref() == Some("true")
                 // A record-tier or private email says `extract_atoms: false` (src/core/google/ingest-tiers.ts).
-                || fm_text(&page.frontmatter, "extract_atoms").as_deref() == Some("false")
+                || page.frontmatter.field_text("extract_atoms").as_deref() == Some("false")
                 || (page.page_type == "source" && page.frontmatter.contains_key("raw"))
             {
                 continue;

@@ -1,13 +1,15 @@
 # The brain store: Page operations
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 These methods work on the pages of [Pages](pages.md). The one key they add is the retrieval record (family tag `p`, see
 "Retrieval records" below).
 
 Every date is an ISO string with microseconds (`2026-08-10T12:00:00.000123Z`) or `null`; the
 TypeScript members turn them into `Date` where PGLite returns one. Text sorts in byte order.
-There are no secondary indexes yet, except the keyed lookups that `findDuplicatePage` and `findDuplicatePages` read
-([keyed-index.md](keyed-index.md)): every other method scans the pages of its scope.
+The only secondary indexes are the keyed lookups ([keyed-index.md](keyed-index.md)), which `findDuplicatePage` and
+`findDuplicatePages` use; every other method scans the pages of its scope.
 
 A read scope (`PageReadScope`) is `{ sourceId?, sourceIds?, live?, excludePrivate?, minTrust?, suppressFlagged? }`. A non-empty `sourceIds`
 wins over a non-empty `sourceId`; with neither, every source. `live: true` also hides deleted pages,
@@ -26,7 +28,7 @@ The native `minTrust` (the page's stamped tier at or above the floor) and `suppr
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
-| `brain.readPageSnapshotsBatch(refs, { maxBytes?, includeDeleted? }?)` | `{ snapshots, covered }`. `snapshots[i]` is `readPageSnapshot` of ref `i` or `null`; `covered` counts the refs whose prior refs' `compiled_truth` + `timeline` bytes stay within `maxBytes` (the first ref always counts). A segmented page (NULL body) comes back with `compiled_truth` and `timeline` `null` and counts as 0 bytes; the TypeScript member decodes it with `toGetPage`, so reading its body throws `page_body_segmented` | `readPageSnapshotsBatch` |
+| `brain.readPageSnapshotsBatch(refs, { maxBytes?, includeDeleted? }?)` | `{ snapshots, covered }`. `snapshots[i]` is `readPageSnapshot` of ref `i` or `null`; `covered` counts the refs whose prior refs' `compiled_truth` + `timeline` bytes stay within `maxBytes` (the first ref always counts). A segmented page (NULL body) comes back with `compiled_truth` and `timeline` `null` and counts as 0 bytes; the TypeScript member decodes each snapshot with `toGetPage` and applies the withdrawal ledger as `readPageSnapshot` does (`store-members/page-withdrawals.ts`), so reading a segmented page's body throws `page_body_segmented` | `readPageSnapshotsBatch` |
 | `brain.findDuplicatePage(sourceId, { hash, frontmatterId?, excludeSlug? })` | `{ id, slug, content_hash }` or `null`: a live page with frontmatter `id` equal to `frontmatterId`, else one with `content_hash` equal to `hash`; lowest id wins | `findDuplicatePage` |
 | `brain.findDuplicatePages(sourceId, queries)` | one `findDuplicatePage` answer per query | `findDuplicatePages` |
 | `brain.softDeletePages(slugs, { sourceId? }?)` | slugs that turned deleted now, once each, in page id order. `updated_at` stays; the knowledge revision changes | `softDeletePages` |
@@ -40,7 +42,7 @@ The native `minTrust` (the page's stamped tier at or above the floor) and `suppr
 | `brain.listMarkdownPageSlugs(sourceId)` | the slugs of the source's markdown pages, deleted pages included, in byte order | `listMarkdownPageSlugs` |
 | `brain.listPrefixSampledPages({ prefixes, excludeSlugs?, staleBias?, staleThresholdDays?, sourceId?, sourceIds? })` | one domain-bank row per prefix: the live inline page under it (segmented pages are left out) with the most inbound links, then the lowest slug. With `staleBias`, a page never retrieved ranks first, then one last retrieved before `staleThresholdDays` (default 90) ago, then the rest; links and slug break ties | `listPrefixSampledPages` |
 | `brain.listCorpusSample({ n, excludeSlugs?, seed?, sourceId?, sourceIds? })` | up to `n` domain-bank rows of live inline pages (segmented pages are left out), in a shuffle fixed by `seed` | `listCorpusSample` |
-| `brain.bumpPageRetrievals(ids)` | the number of records written. Records now as the last retrieval of each listed page that exists, once per id; it skips an id that is not a page, and a page whose record is less than 5 minutes old | no TypeScript member: `bumpPageRetrievals` is named in no file under `src/`; the CLI bump `bumpLastRetrievedAt` (`src/core/last-retrieved.ts:206`) runs `BUMP_LAST_RETRIEVED_SQL` through `executeRaw` (`last-retrieved.ts:224`), which a Rust brain refuses |
+| `brain.bumpPageRetrievals(ids)` | the number of records written. Records now as the last retrieval of each listed page that exists, once per id; it skips an id that is not a page, and a page whose record is less than 5 minutes old | `bumpPageRetrievals` (`src/core/rust-engine/store-members/page-ops.ts`; an empty id list writes nothing); the CLI bump `bumpLastRetrievedAt` (`src/core/last-retrieved.ts`) calls it |
 | `brain.readAdmittedPageRefs(refs, scope)` | `[{ source_id, slug }]` for each ref whose live, unquarantined page of an unarchived source the read scope admits (the live filter always applies), in ref order | `readAdmittedPageRefs` |
 | `brain.readPageSynopses(refs, scope)` | `[{ page_id, slug, source_id, title, type, synopsis }]` for each ref whose page the read scope admits and the search visibility clause shows (live, served text projection, unarchived source, unquarantined, no `pinned_question`); `synopsis` is the first 65536 code points of the body, in ref order | `readPageSynopses` |
 | `brain.readSeedTitleSlugs(sourceId, types, title, policy)` | at most two slugs of live pages of the source whose type is listed, whose lowered title equals the lowered `title`, which are not retired (`retiredPageSql`) and that the page policy (when not `null`) does not hide, in page-key order (the SQL sets none); a hidden page is skipped before the limit of two | `readSeedTitleSlugs` |
@@ -62,7 +64,7 @@ The native `minTrust` (the page's stamped tier at or above the floor) and `suppr
 | `brain.readBriefEntityPages(sourceId, slugs, policy, { min_trust, suppress_flagged })` | `[{ slug, title, type }]` for the live pages of the source at the slugs that the page policy (when not `null`) and the eligibility admit (a page with no stamped tier reads as `unknown`; an unknown tier name is refused) (the proactive brief's entity pages) | `readBriefEntityPages` |
 | `brain.readBriefMeetingPages(sourceIds, startFrom, startTo, policy, { minTrust, suppressFlagged })` | `[{ slug, source_id, start, attendees, account }]` for the live meeting pages of the sources whose frontmatter `start` text lies in `[startFrom, startTo]` and that the page policy (when not `null`; the member passes the remote read floor) and the eligibility admit; `start` and `account` read as `->>` text, `attendees` as `->` JSON, in store scan order (the SQL sets none) (the proactive brief's calendar) | `readBriefMeetingPages` |
 | `brain.readBriefEmailAliasPages(sourceId, emails, policy, { minTrust, suppressFlagged })` | `[{ alias_norm, slug, title, type }]`: one row per alias row of the source whose alias is among `emails` and whose live page the page policy and eligibility admit, in alias, then slug, then origin byte order (the SQL sets none) (the brief's counterparty match) | `readBriefEmailAliasPages` |
-| `brain.readBriefWorldFacts(factIds, policy, { minTrust, suppressFlagged })` | `[{ id, fact, trust_tier, write_origin }]` for each listed id, once, whose fact is active, `world`, not hidden by the fact policy (when not `null`), a deleted page or quarantine, and eligible, in id order (the brief's open loops) | `readBriefWorldFacts` |
+| `brain.readBriefWorldFacts(factIds, policy, { minTrust, suppressFlagged })` | `[{ id, fact, trust_tier, write_origin }]` for each listed id, once, whose fact is active, `world`, not hidden by the fact policy (when not `null`), a deleted page, quarantine or a `needs_rederive` mark, and eligible, in id order (the brief's open loops) | `readBriefWorldFacts` |
 | `brain.readBriefEditPage(sourceId, slug, maxBytes, policy, { minTrust, suppressFlagged })` | `{ id, compiled_truth, timeline, trust_tier, write_origin }` of the live page at the slug in the source that the page policy (when not `null`) and the eligibility admit, else `null`; `compiled_truth` is `null` when its bytes plus the timeline's pass `maxBytes` (the brief's page edit) | `readBriefEditPage` |
 | `brain.readBriefTimelineEntry(pageId, since, policy, { minTrust, suppressFlagged })` | `{ id, date, summary, detail, created_at }` of the page's newest entry recorded at or after `since` and dated on or after its UTC date, under the event-page policy (when not `null`) and the projection eligibility, by `created_at`, then date, then id, else `null`. `created_at` is ISO with microseconds (the member returns a `Date`); a `since` that is not ISO UTC is refused | `readBriefTimelineEntry` |
 | `brain.readBriefPageVersions(pageId, since, maxBytes, limit)` | `[{ id, compiled_truth, timeline, snapshot_at, is_deleted }]` of the page's newest `limit` revisions snapshotted at or after `since`, by id descending; `compiled_truth` is `null` past `maxBytes` or on a segmented snapshot. `snapshot_at` is ISO with microseconds (the member returns a `Date`). The member refuses a `limit` that is not a positive integer with a `RangeError` before the call, as the SQL builder does | `readBriefPageVersions` |
@@ -93,8 +95,8 @@ outer catch of the retrieval reflex in `src/core/context/reflex.ts`.
 | `p 0x01 page_id` (u64 big-endian) | microseconds since the epoch (JSON integer) | `page_retrievals.last_retrieved_at` |
 
 `gbrain search`, `query`, `get` and `fetch` bump the retrieval time after they answer with `bumpLastRetrievedAt`
-(`src/core/last-retrieved.ts:206`), which sends SQL through `executeRaw`; a Rust brain refuses that, so on this tree no
-TypeScript caller writes the record that `brain.bumpPageRetrievals` keeps. A hard delete drops the page's record in the same transaction, as the
+(`src/core/last-retrieved.ts`), which calls the engine member `bumpPageRetrievals`, so on a Rust brain the record is
+written by `brain.bumpPageRetrievals`. A hard delete drops the page's record in the same transaction, as the
 `pages_forget_retrievals` trigger does on Postgres.
 
 ## Differences from Postgres
@@ -113,8 +115,13 @@ TypeScript caller writes the record that `brain.bumpPageRetrievals` keeps. A har
   `deletePurgedSlugStoreRows` does. Before the slug stores it drops the slug's write-gate holds in the source with the
   receipts of those holds (`trust::write_gate::delete_slug_holds`, the `deletePurgedSlugHolds` rule): `deletePages`
   drops every hold of the slug, `purgeDeletedPages` only the holds last seen up to the page's `deleted_at`, so a hold
-  that arrived after the soft delete stays. The single `deletePage` keeps the holds, as the SQL engines do. PGLite also
-  scrubs ratings, weights, the volunteer log, the gazetteer and core-edit notices, which this scrub does not touch.
+  that arrived after the soft delete stays. The same scrub (`scrub_purged_slugs`, `page_ops.rs`) also removes the
+  gazetteer entries (`mention_state::scrub_purged_entries`), the volunteer log (`volunteer_events::scrub_purged_slugs`)
+  and the retrieval logs, ratings and weights (`retrieval_feedback::scrub_purged_slugs`) that name the slug, and the
+  slug's secret store occurrences (`secret_store::purge_for_deleted_pages`). The single `deletePage` runs none of this:
+  it removes the page and its versions and nothing else (`pages.rs` `delete_page`), so it keeps the holds and every
+  one of these rows, as PGLite's plain `DELETE FROM pages` does. Core-edit notices, which PGLite scrubs, this scrub does
+  not touch.
 
 ## The purgeDeletedPages holds
 

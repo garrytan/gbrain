@@ -47,7 +47,7 @@ src/commands/doctor/checks/people-promotions.ts	execute_raw	2	#9906 people candi
 src/commands/doctor/checks/persistence-requests.ts	execute_raw	1
 src/commands/doctor/checks/pglite-worker.ts	sql_template	1
 src/commands/doctor/checks/postgres-tls.ts	execute_raw	1
-src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	2	GST-4709: scopeHasRepo checks sources + sync.repo_path in one SQL query without the 50-source listSources cap (master sync 26); the value counts read through the typed member readIgnoredPrivacyLabelCounts
+src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	2	master #10882 (GST-4709): the PGLite/Postgres path scans with restricted arms and a bounded candidate scan through executeRaw; the Rust engine reads the typed readIgnoredPrivacyLabelCounts member instead
 src/commands/doctor/checks/queue-assets.ts	execute_raw	2	master #10392 (GST-3977): the index audit's constraint read joins the index list; no typed engine member yet (sync 20)
 src/commands/doctor/checks/routing-federation.ts	execute_raw	1
 src/commands/doctor/checks/schema-function-bodies.ts	execute_raw	1
@@ -154,7 +154,7 @@ src/core/backup/quarantine.ts	execute_raw	9
 src/core/backup/snapshot.ts	execute_raw	5
 src/core/belief/backfill.ts	execute_raw	6
 src/core/belief/changes.ts	execute_raw	2
-src/core/belief/coverage-report.ts	execute_raw	9	GST-4658: batchSlugCuts batches slugCut over one ANY($3::text[]) pass to eliminate N+1 belief-ledger coverage queries in takes scorecard --group-by holder (master sync 26); converts with belief/coverage-report.ts
+src/core/belief/coverage-report.ts	execute_raw	9	GST-4658: batchSlugCuts batches slugCut over one ANY($3::text[]) pass (master); the Rust brain refuses it with engine_capability_missing until a typed batch member exists
 src/core/belief/identity.ts	execute_raw	2
 src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/page-at-time.ts	execute_raw	8
@@ -184,7 +184,7 @@ src/core/context/compile-view.ts	execute_raw	1
 src/core/context/corpus-source.ts	execute_raw	1
 src/core/contextual-retrieval-service.ts	execute_raw	3
 src/core/conversation-parser/llm-base.ts	execute_raw	2
-src/core/cycle/calibration-profile.ts	execute_raw	2	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder (master sync 26); converts with calibration-profile.ts
+src/core/cycle/calibration-profile.ts	execute_raw	2	GST-4658 (master): cold-start diagnostics over takes/take_horizons separating unresolved/undated bets from an unmapped holder; refused on the Rust brain until typed members exist
 src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
@@ -508,12 +508,13 @@ src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/dedup.ts	execute_raw	1
+src/core/search/fact-relevance.ts	execute_raw	1	GST-4534 (master): readEntityDatedFacts, the general dated-fact history read; the Rust brain refuses it with engine_capability_missing until a typed member exists
 src/core/search/projection-statistics.ts	execute_raw	11
 src/core/search/query-cache-gate.ts	execute_raw	2
 src/core/search/query-cache.ts	execute_raw	6
 src/core/search/safe-chunks.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
-src/core/shared-skills/catalog.ts	execute_raw	1	master sync 26: one raw read alongside the shared-skills area; converts with the shared-skills area in Track 2
+src/core/shared-skills/catalog.ts	execute_raw	1	GST-4236 G2 (master): the owner-only source status lookup behind list_shared_skills source_status; the Rust brain refuses it until a typed member exists
 src/core/shared-skills/compatibility.ts	execute_raw	2
 src/core/shared-skills/migration-export.ts	execute_raw	7
 src/core/shared-skills/migration-projection.ts	execute_raw	2

@@ -255,6 +255,8 @@ describe('storage shelf and fact pool lists', () => {
 });
 
 describe('forecast journal', () => {
+  // No source here has belief coverage, so the journal stops before it reads the ledger events (readPredictionLedgerEvents is
+  // pinned by list-reads.test.ts).
   parityTest('readForecastJournal lists predictions by (source, slug) byte order', { methods: ['putPage', 'getPage', 'addTakesBatch', 'readForecastPredictions', 'listTakeHorizons', 'readBeliefCoverageEvents', 'readLatestTakeGrades'] }, async (engine, backend) => {
     for (const id of MIXED_SOURCES) {
       await createSource(engine, backend, id);

@@ -468,6 +468,41 @@ fn newest(b: &memory_env::Brain, q: Value) -> Vec<Value> {
         .unwrap()
 }
 
+/// `markNeedsRederive` for facts: the rows a purge hid until they are re-derived.
+fn mark_rederive(b: &memory_env::Brain, ids: &[u64]) {
+    b.mark_needs_rederive(&args(json!({
+        "table": "facts", "ids": ids.iter().map(u64::to_string).collect::<Vec<_>>(),
+        "sourceId": "default", "reason": "purged", "hiddenNow": [],
+    })))
+    .unwrap();
+}
+
+#[test]
+fn entity_newest_facts_skip_rows_awaiting_rederive_before_the_window_is_cut() {
+    let b = brain("facts-trust-entity-newest-rederive");
+    // 51 facts, the 50 newest awaiting re-derivation: `projectionEligibleSql` hides them before the LIMIT,
+    // so the one older eligible fact still fills the window.
+    let rows: Vec<Value> = (0..51)
+        .map(|i| {
+            json!({ "fact": format!("f{i:02}"), "source": "s", "entity_slug": "people/a",
+                "valid_from": format!("2026-01-{:02}T00:00:00.000Z", i % 28 + 1), "visibility": "world",
+                "row_num": i })
+        })
+        .collect();
+    let out = b
+        .insert_facts(&args::<InsertFactsArgs>(
+            json!({ "rows": rows, "sourceId": "default" }),
+        ))
+        .unwrap();
+    let before = newest(&b, json!({ "sourceId": "default", "slugs": ["people/a"] }));
+    assert_eq!(before.len(), 50, "insert result: {out:?}");
+    let hidden: Vec<u64> = before.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+    mark_rederive(&b, &hidden);
+    let after = newest(&b, json!({ "sourceId": "default", "slugs": ["people/a"] }));
+    assert_eq!(after.len(), 1, "rows still shown after rederive mark");
+    assert!(!hidden.contains(&after[0]["id"].as_u64().unwrap()));
+}
+
 #[test]
 fn entity_newest_facts_rank_a_future_dated_fact_as_of_when_it_was_written() {
     let b = brain("facts-trust-entity-newest-future");

@@ -12,6 +12,7 @@
 //! projection's statements".
 
 use super::fence::{cells, in_play, opened};
+use super::withdrawal_guard::preserve_withdrawal;
 use super::{
     FactRecord, FenceContext, UNDATED_US, bigint, check_row, entity_rows, invalid, page_rows,
     read_fact, write_fact,
@@ -340,6 +341,9 @@ impl Store {
                     continue;
                 }
                 check_row(OP, &new)?;
+                // `SET` names a column the withdrawal guard watches, so the trigger runs on the row even when its
+                // value stays the same (`write_fact` runs the guard only for a changed one).
+                preserve_withdrawal(&*tx, &mut new)?;
                 write_fact(tx, trust, Some(&old), &new)?;
             }
             Ok(())
@@ -419,6 +423,9 @@ impl Store {
                     .clone()
                     .ok_or_else(|| super::not_null("visibility"))?;
                 check_row(OP, &new)?;
+                // `SET` names a column the withdrawal guard watches, so the trigger runs on the row even when its
+                // value stays the same (`write_fact` runs the guard only for a changed one).
+                preserve_withdrawal(&*tx, &mut new)?;
                 write_fact(tx, trust, Some(&old), &new)?;
             }
             Ok(())

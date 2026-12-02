@@ -256,11 +256,13 @@ impl OwnerOnlySources {
             OwnerOnlyForm::Off => Ok(false),
             OwnerOnlyForm::Closed => Ok(self.guarded()),
             // `gbrain_owner_only_lineage(t, id)`: while a global mark reads lineage closed, every concept
-            // and question is owner-only; otherwise the strict lineage decides.
+            // and question, and every row with a recorded input, is owner-only; otherwise the strict lineage decides.
             OwnerOnlyForm::Fn => {
                 self.refuse_unmirrored("page")?;
                 Ok(self.guarded()
-                    && ((self.closed && matches!(page.page_type.as_str(), "concept" | "question"))
+                    && ((self.closed
+                        && (matches!(page.page_type.as_str(), "concept" | "question")
+                            || has_inputs(read, "pages", &page.id.to_string())?))
                         || self.lineage_strict(read, page)?))
             }
         }
@@ -313,7 +315,9 @@ impl OwnerOnlySources {
             OwnerOnlyForm::Closed => Ok(self.guarded()),
             OwnerOnlyForm::Fn => {
                 self.refuse_unmirrored("fact")?;
-                Ok(self.guarded() && self.row_lineage(read, "facts", id, Some(source_id))?)
+                Ok(self.guarded()
+                    && ((self.closed && has_inputs(read, "facts", &id.to_string())?)
+                        || self.row_lineage(read, "facts", id, Some(source_id))?))
             }
         }
     }

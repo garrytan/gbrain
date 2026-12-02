@@ -2311,6 +2311,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(verdictsOf(inbox, 'addLinksBatch')).toEqual(PGX ? [COMPARED] : [['uncomparable', 'in_transaction']]); // bookkeeping the capture skips: compared
     }, 120_000);
 
+    test('the typed wanted-link write after a link write is bookkeeping: replaceWantedLinkRows after addLinksBatch never books the link sample in_transaction_later_write (in_transaction on PGLite, compared on Postgres)', async () => {
+      await ctx.reset(); await fillSeedFixture(primary());
+      const origin = await primary().getPage('people/alice-example');
+      const batch = [{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'mentions', context: 'x' }];
+      const { inbox, wrapped } = await rig({ random: () => 0 });
+      await wrapped.transaction(async (tx) => {
+        await tx.addLinksBatch(batch);
+        await tx.replaceWantedLinkRows({ pageId: Number(origin!.id), sourceId: 'default' }, { producers: ['body'], rows: [] });
+      });
+      await sampleOf(inbox, 'addLinksBatch');
+      // The Rust brain runs the links effect's wanted rows through this member; it is bookkeeping (JOURNAL_MEMBER_STATEMENTS), so the sample keeps the transaction's own verdict, never `in_transaction_later_write`: PGLite books it in_transaction, and the Postgres capture skips the bookkeeping and compares the link write.
+      expect(verdictsOf(inbox, 'addLinksBatch')).toEqual(PGX ? [COMPARED] : [['uncomparable', 'in_transaction']]);
+    }, 60_000);
+
     test('a callback that throws at once, after starting a sampled link write behind a slow call, rolls it back: nothing commits, and the write was booked in_transaction at its call (rolled_back on Postgres)', async () => {
       for (const viaLane of ctx.kind === 'postgres' ? [true, false] : [false]) {
         await ctx.reset(); await fillSeedFixture(primary());

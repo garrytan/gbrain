@@ -11,7 +11,6 @@ import { safeHexEqual } from '../core/timing-safe.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { rescopeClientGrant } from '../core/grants/service.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
-import { listTopResolvedTakesForHolders } from '../core/engine-sql/takes-reads.ts';
 import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-retention.ts';
 import { readMcpUsageCoverage } from '../core/mcp-usage.ts';
 import { VERSION } from '../version.ts';
@@ -345,8 +344,8 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
       // v0.36.1.0 ship state: surface the top resolved takes for the
       // holder as drill-down evidence. Per-pattern provenance is v0.37.
       // The holder's top 25 resolved takes (engine-sql/takes-reads.ts); `id` is the bigint id as text for res.json().
-      // The owner's aliases read per holder, then merge in the single read's order (weight, newest since_date, lowest id).
-      const takes = await listTopResolvedTakesForHolders(engine, resolvedOwner.holders.length > 1 ? resolvedOwner.holders : [holder]);
+      // Owner-holder aliases read together (two or more), as the calibration profile above does.
+      const takes = await engine.listTopResolvedTakesForHolder(holder, resolvedOwner.holders);
       res.json({
         pattern_statement: statement,
         pattern_index: idx + 1,

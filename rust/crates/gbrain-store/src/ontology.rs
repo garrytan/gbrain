@@ -431,7 +431,7 @@ impl Store {
                     "value": r.value,
                     "confidence": real(r.confidence),
                     "source": r.source_markdown_slug,
-                    "valid_from": iso(r.valid_from_us),
+                    "valid_from": r.valid_from().map(iso),
                     "valid_to": r.valid_until_us.map(iso),
                     "status": r.dim_status.as_deref().unwrap_or(ACTIVE),
                     "fact_id": r.id,

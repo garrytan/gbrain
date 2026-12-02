@@ -1,5 +1,7 @@
 # Facts store (`facts.rs`)
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 The `facts` table of the PGLite engine: facts, their supersession chains, page fences and
 typed claims. Each member gives the answer PGLite gives today, odd behavior included.
 
@@ -92,7 +94,8 @@ identity and the plain origin rule, any other `memory/members/` page by the empt
 origin (`lineageAccessSql`, `derived` true) and the privacy part. In the second form (`privateFactFilterForCaller`) the provenance part is the plain
 no-caller fragment, so lineage changes only the entity gate (the policy's `owner_read`) and the labelled-only conjunct. A labelled-only caller with lineage
 reads a fact on its own member page or on a provenance page (the fact's source and slug, a soft-deleted page included) that `page_labelled` passes
-(`fact_labelled`, `labelledOnlyFactSql`). An audience whose policy matches none of the reference renderings (including a labelled-only audience of several identities)
+(`fact_labelled`, `labelledOnlyFactSql`). An audience of several identities is served by the `listFacts*` list reads only (`PrivacyPolicy.audience`: every identity must read the
+pages of a fact; a labelled-only audience reads no fact). Any other read, and an audience whose policy matches none of the reference renderings,
 is refused with `engine_capability_missing` (row 32e-b-5; `src/core/rust-engine/store-members/private-provenance.ts`). The brain owner's lineage read (the opt-in off, no audience) is served: the member sends `ownerRead` and, with the first fact form only, `ownerLineage`; the plain form (`privateFactFilterForCaller`) is sent as `ownerRead` with `provenanceLineage` false, its provenance page judged with no identity. Both owner forms carry `callerRecord`, so the store judges folders by the owner's captured record, never by a prefix that became pending after the capture (`test/engine-parity/owner-captured-record.test.ts`). With `ownerLineage`,
 the store judges a provenance page that is neither the owner's member page nor another `memory/members/` page by the owner's
 identity under the owner read rule (`lineageAccessSql` in `privateProvenanceFilterUnderPolicy`), so the facts of the owner's own
@@ -183,7 +186,7 @@ counter is `M next_facts_id`.
 | `F 0x04 source source_markdown_slug id` | empty | Rows of a page. |
 | `F 0x05 source source_markdown_slug row_num` | id | `idx_facts_fence_key` (unique). |
 | `F 0x06 target referrer` | empty | `superseded_by` back-links, so a deleted row clears its referrers (`ON DELETE SET NULL`). |
-| `F 0x07 source entity dimension value_hash source_markdown_slug valid_from` | id | `idx_facts_ontology_stint_dedup` (unique). |
+| `F 0x07 source entity dimension value_hash source_markdown_slug valid_from` | id | `idx_facts_ontology_stint_dedup` (unique). A row with no `valid_from` writes no entry: Postgres counts NULLs distinct, so undated observations never collide, and the re-key duplicate drop never ranks them. |
 | `F 0x08 id` | `LoopRecord` (JSON) | One `open_loops` row. Its counter is `M next_open_loops_id`. |
 | `F 0x09 source dedup_key` | id | `open_loops_dedup` (unique). |
 | `F 0x0A source fact_id` | `AttemptRecord` (JSON) | One `fact_relink_attempts` row (primary key `(source_id, fact_id)`). `fact_id` is sign-flipped big-endian, so key order is numeric order. |
@@ -474,13 +477,17 @@ Members whose SQL has no order (`RETURNING`, `UNION`) answer sorted, as the SQL 
 | `sweepPageTextsForClaims(sourceId, cursor, forms, chunkBytes)` | `{ last, deleted }`: one statement of the claim sweep over the source's unreferenced texts after the cursor, 4096 at most, bounded by `chunkBytes` before each text, deleting those whose lowered text holds a form and that no live staging recorded |
 | `listPageChangeReasons(sourceId, slug, pageId)`, `listRequestsRecordingReasons(sourceId, slug)` | `[{ reason }]` (NULL first, then byte order); `[{ id, principal_kind, principal_id }]` by sequence, first 10000 |
 | `deletePurgedSlugHolds(sourceId, pages)` | `{ write_gate_holds, write_gate_receipts }`: the holds of each page's slug in the source, with their dedupe keys, and the receipts of those holds. A page with `deletedAt` (ISO text) loses only holds last seen (the later of created and last seen) up to it; a slug named by several pages loses what any of them covers. The holds are read through the dedupe index by slug prefix, not by loading the table; the store keeps holds by slug alone, so a page id is not read and there is no candidate or recheck state to settle |
-| `deletePurgedSlugStoreRows(sourceId, slugs)` | `{ removed, secretStore }`: rows scrubbed from take proposals, open loops, page aliases, slug aliases and rename history; a slug named twice counts once |
-| `listPageSecretOccurrences(pageIds)` | `[]`, without a store call |
+| `deletePurgedSlugStoreRows(sourceId, slugs)` | `{ removed, secretStore }`: rows scrubbed from take proposals, open loops, page aliases, slug aliases and rename history, and the secret store's occurrences and sealed originals; a slug named twice counts once |
+| `listPageSecretOccurrences(pageIds)` | `[]`, without a store call: the occurrences are read inside `deletePurgedSlugStoreRows` |
 
-The store keeps no `core_edit_notices` and no secret store, so `deletePurgedSlugStoreRows` answers `core_edit_notices: 0` and
-`secretStore: false`, and `scrubPurgedSlugStores` then reports `secret_store_occurrence` and `secret_store` as 0 (it does so
-only when the caller did not pass `ifPresent`, which names a restored archive). `listPageSecretOccurrences` has nothing to
-read. A text is needed while a manifest row names it or a live staging (a live state, or one an outstanding request names)
+The store keeps no `core_edit_notices`, so `deletePurgedSlugStoreRows` answers `core_edit_notices: 0`. It keeps a secret store (`secret_store.rs`, see [secret-store.md](secret-store.md); `purge` in it removes occurrences and the sealed originals nothing else references) and
+scrubs it in the same write: the occurrences of the slugs and of the purged pages (read by id while their rows still exist) and
+every sealed original nothing else references, counted as `secret_store_occurrence` and `secret_store` in `removed` when any went.
+It answers `secretStore: false`, so `scrubPurgedSlugStores` runs no SQL scrub on top and names the two stores at 0 only when the
+Rust answer did not name them (and only when the caller did not pass `ifPresent`, which names a restored archive). `listPageSecretOccurrences` has nothing to
+read. For no slugs `deletePurgedSlugStoreRows` answers `{ removed: {}, secretStore: false }` and `scrubPurgedSlugStores` returns `{}`; otherwise
+`scrubPurgedSlugStores` returns the `removed` counts it was given, plus the counts of the people-store sweep (`sweepPeopleStores`) when any went. This
+only says what the two calls answer; it adds no erasure beyond what the SQL scrub already removes. A text is needed while a manifest row names it or a live staging (a live state, or one an outstanding request names)
 recorded it; a text that is not UTF-8 refuses the claim sweep, as `convert_from` does. `sweepPurgedPage` itself still stops on
 the Rust engine at the statements of other units that it runs in the same transaction (`clearRebuildableCache`, the intent
 redaction, the generation ledger scrub), so `delete_page --purge` is guarded until those are served.
@@ -916,8 +923,8 @@ provenance page hides the row; then the entity, session, `since` (on `valid_from
   `trustRankSql` is.
 - `readEntityNewestFacts` reads the named entity slugs in one source: active rows, no audit source,
   `worldOnly` and the private-provenance policy for a remote caller, then `projectionEligibleSql` (a
-  soft-deleted page, a live quarantined provenance page, the trust floor). `valid_from` is the timestamptz
-  text Postgres prints. The caller collapses copies of one claim before its caps.
+  soft-deleted page, a live quarantined provenance page, a fact marked in `needs_rederive`, the trust floor),
+  all before the 50-row cut. `valid_from` is the timestamptz text Postgres prints. The caller collapses copies of one claim before its caps.
 - `listFactsForRelevance` serves the pool reads only. Its caller `collectFactCandidates` still makes
   other reads on the way (the word stems, the facts embedding column, the named-entity anchor and the
   nearest-vector arm); on Rust each of those is served or refused by the family that owns it.

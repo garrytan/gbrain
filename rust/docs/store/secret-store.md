@@ -75,7 +75,7 @@ The purge is not a member on the Rust brain: the store runs it inside `deletePag
 | `listTimelineDedupRows(pageId)` | every entry of the pages those rows belong to (`timeline_queries/redaction.rs`) |
 | `listVersionBodiesForRedaction(pageId)`, `countPageVersionRows(pageId)`, `setRetainedVersionBody(pageId, id, text, frontmatter)` | the page's retained versions |
 | `listChunkTextsForRedaction(pageId, purpose)`, `deleteChunksByIds(pageId, ids)` | chunk rows with their doc comments; the delete goes through `delete_chunks_matching` (postings and the records under a chunk follow) |
-| `setRedactedPageFields(pageId, fields)` | `write_page_setting_vector`: a changed field takes a new knowledge revision and clears the text projection seal, the keyword index and the projection queue follow |
+| `setRedactedPageFields(pageId, fields)` | `write_page_setting_vector`: a changed field takes a new knowledge revision and clears the text projection seal, the keyword index and the projection queue follow; a segmented page refuses `constraint_violation` (`pages_body_storage_chk`) with nothing written |
 | `readRawDataValue(pageId, id)`, `setRawDataValue(pageId, id, data)` | see below |
 | `setRedactedRowText(pageId, store, id, column, text)` | timeline: `put_entry` (the dedup key moves, a taken key refuses); facts: `write_fact` (the embedding goes); takes: `rewrite_take_column` (the embedding goes, a claim change counts in `claim_rev`); links: `put_link` (the keys stay) |
 

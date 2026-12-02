@@ -139,10 +139,11 @@ impl Store {
                 match serde_json::from_slice::<EventRecord>(v) {
                     Ok(e) => {
                         if let Some(value) = e.value {
+                            let key = e.subject_key;
                             out.push(PurgeProbeEvent {
                                 id: e.id,
                                 subject_kind: e.subject_kind,
-                                subject_key: e.subject_key,
+                                subject_key: key,
                                 value,
                             });
                             taken += 1;
@@ -316,8 +317,9 @@ mod tests {
 
     /// One event of `source` in `incarnation`; `value` is the jsonb text, None for SQL NULL.
     fn event(n: usize, source: &str, incarnation: &str, value: Option<&str>) -> EventInsert {
+        let ek = format!("{n:04x}");
         serde_json::from_value(serde_json::json!({
-            "event_key": format!("{n:04x}"), "source_id": source, "source_incarnation": incarnation,
+            "event_key": ek, "source_id": source, "source_incarnation": incarnation,
             "page_lifetime": null, "slug": "people/a", "subject_kind": "fact", "subject_key": format!("k{n}"),
             "event_type": "asserted", "origin": "live", "trust_tier": "owner", "writer_tier": null,
             "tier_basis": "row", "visibility": "world", "publication_id": PUB, "ord": 1,

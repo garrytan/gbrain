@@ -90,7 +90,6 @@ import {
   type CheckpointCross,
 } from './checkpoint.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
-import { getLatestCalibrationProfileForHolders } from '../engine-sql/calibration-profiles.ts';
 
 export { BudgetExhausted };
 
@@ -396,7 +395,11 @@ export async function loadCalibrationContext(
 ): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
   let row: { active_bias_tags: string[]; pattern_statements: string[] } | null;
   try {
-    row = await getLatestCalibrationProfileForHolders(engine, { holder: opts.holder, holders: opts.holders, sourceId: opts.sourceId || undefined });
+    row = await engine.getLatestCalibrationProfile({
+      holder: opts.holder,
+      ...(opts.holders && opts.holders.length > 1 ? { holders: opts.holders } : {}),
+      sourceId: opts.sourceId || undefined,
+    });
   } catch {
     // Pre-v0.36.1 brains: calibration_profiles table doesn't exist.
     return null;

@@ -13,12 +13,11 @@
 //!   zone. `since` must be the ISO form `Date#toISOString` gives.
 use crate::Store;
 use crate::aliases::alias_rows;
-use crate::cli_reads::entities::arrow_text;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::{
     OwnerOnlyCache, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine,
-    page_hidden, read_fact,
+    hidden_by_rederive, page_hidden, read_fact,
 };
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
@@ -152,13 +151,13 @@ impl Store {
             {
                 continue;
             }
-            let start = p.frontmatter.get("start").and_then(arrow_text);
+            let start = p.frontmatter.field_text("start");
             let Some(at) = start.as_deref() else { continue };
             if at < start_from || at > start_to || !page_admitted(&*read, &p, policy, &trust)? {
                 continue;
             }
             out.push(BriefMeetingPageRow {
-                account: p.frontmatter.get("account").and_then(arrow_text),
+                account: p.frontmatter.field_text("account"),
                 attendees: p
                     .frontmatter
                     .get("attendees")
@@ -225,6 +224,7 @@ impl Store {
                 || hidden_by_policy(&*read, &row, &policy, &mut owner_only)?
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_quarantine(&*read, &row)?
+                || hidden_by_rederive(&*read, &row)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;

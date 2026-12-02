@@ -243,6 +243,16 @@ impl Store {
                 "{OP_UPSERT}: trigger must be auto or backfill"
             )));
         }
+        // Read as the timestamp `setNextAttempt` reads, so a text that is none is refused before any row is touched and a
+        // stored one is always an instant the candidate reads can compare.
+        let next_attempt_at = w
+            .next_attempt_at
+            .as_deref()
+            .map(|t| {
+                crate::persistence::projection_queue::parse_timestamptz(t, "next_attempt_at")
+                    .map(crate::env::iso)
+            })
+            .transpose()?;
         let now = self.env.now_micros();
         self.write(|tx| {
             let key = row_key(
@@ -263,7 +273,7 @@ impl Store {
                     principal_id: w.principal_id.clone(),
                     request_id: w.request_id.clone(),
                     no_extract: w.no_extract,
-                    next_attempt_at: w.next_attempt_at.clone(),
+                    next_attempt_at: next_attempt_at.clone(),
                     cost_usd: None,
                     unpriced: false,
                     attempts: 0,
@@ -309,7 +319,7 @@ impl Store {
                     c.principal_id = w.principal_id.clone();
                     c.request_id = w.request_id.clone();
                     c.no_extract = w.no_extract;
-                    c.next_attempt_at = w.next_attempt_at.clone();
+                    c.next_attempt_at = next_attempt_at.clone();
                     c.decided_at = now;
                     c.updated_at = now;
                     c.campaign_id = None;

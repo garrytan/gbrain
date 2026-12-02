@@ -89,7 +89,7 @@ impl Store {
                 out.push(json!({
                     "source_id": page.source_id,
                     "slug": page.slug,
-                    "frontmatter": Value::Object(page.frontmatter.clone()),
+                    "frontmatter": Value::Object((*page.frontmatter).clone()),
                     "import_filename": page.import_filename,
                 }));
             }
@@ -113,7 +113,7 @@ impl Store {
                 out.push(json!({
                     "id": page.id,
                     "slug": page.slug,
-                    "frontmatter": Value::Object(page.frontmatter.clone()),
+                    "frontmatter": Value::Object((*page.frontmatter).clone()),
                     "import_filename": page.import_filename,
                 }));
             }

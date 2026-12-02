@@ -9,8 +9,9 @@
  * (rust/crates/gbrain-store/src/cli_reads/doctor_search.rs, rust/docs/store/cli-reads-doctor-search.md).
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
-import { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
+import { escapeLikePattern } from '../cjk.ts';
 import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
+import { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
 
@@ -109,11 +110,12 @@ const PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int 
          AND p.slug LIKE $1 ESCAPE '\\'
          AND p.source_id = ANY($2::text[])`;
 
-/** The LIKE pattern of the retired-atoms default exclude, escaped as the check escapes a prefix. */
-const RETIRED_ATOMS_PATTERN = `${RETIRED_ATOMS_EXCLUDE_PREFIX.replace(/[%_\\]/g, '\\$&')}%`;
-// The retired underscore atom folders (`atoms/_*` and nested `atoms/**/_*`, the default exclude master #10869 made a
-// slug rule): the count of the `atoms/_` prefix is the same statement with the nested folders added to the slug match.
-// chunk-visibility-ok: counts pages that have a chunk (the EXISTS), for the exclude-policy audit
+/**
+ * The retired-atoms prefix (`atoms/_`, source-boost.ts RETIRED_ATOMS_EXCLUDE_PREFIX) hides nested retired folders as
+ * well (`atoms/<kind>/_...`), so its count also takes the slugs of that shape (master's doctor read, GST-4658).
+ */
+const RETIRED_ATOMS_HIDDEN_PATTERN = `${escapeLikePattern(RETIRED_ATOMS_EXCLUDE_PREFIX)}%`;
+// chunk-visibility-ok: the exclude-policy audit count with the nested retired-atoms shape added
 const PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
        FROM pages p
        JOIN sources s ON s.id = p.source_id
@@ -142,8 +144,6 @@ export const DOCTOR_SEARCH_SQL = {
   segmentedRecentPagesInSources: SEGMENTED_RECENT_PAGES_IN_SOURCES_SQL,
   pagesHiddenByPrefix: PAGES_HIDDEN_BY_PREFIX_SQL,
   pagesHiddenByPrefixInSources: PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL,
-  pagesHiddenByRetiredAtoms: PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL,
-  pagesHiddenByRetiredAtomsInSources: PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL,
   gitImageHoldCounts: GIT_IMAGE_HOLD_COUNTS_SQL,
 } as const;
 
@@ -191,13 +191,9 @@ export async function countSegmentedRecentPages(raw: EngineRawRead, sourceIds: s
   return Number(row?.n ?? 0);
 }
 
-/**
- * Chunked pages search serves (live, projected, unarchived source, not quarantined or pinned) whose slug matches the LIKE
- * `pattern` (`\` escapes). The `atoms/_` default exclude (pattern `atoms/\_%`) also counts the nested retired
- * underscore atom folders (`atoms/%/_%`), as search's hard-exclude clause does.
- */
+/** Chunked pages search serves (live, projected, unarchived source, not quarantined or pinned) whose slug matches the LIKE `pattern` (`\` escapes). */
 export async function countPagesHiddenByPrefix(raw: EngineRawRead, pattern: string, sourceIds: string[] | null): Promise<number> {
-  const retired = pattern === RETIRED_ATOMS_PATTERN;
+  const retired = pattern === RETIRED_ATOMS_HIDDEN_PATTERN;
   const [row] = sourceIds
     ? await raw<{ n: string | number }>(retired ? PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL : PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL, [pattern, sourceIds])
     : await raw<{ n: string | number }>(retired ? PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL : PAGES_HIDDEN_BY_PREFIX_SQL, [pattern]);

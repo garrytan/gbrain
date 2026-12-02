@@ -235,7 +235,7 @@ describe('Rust engine on the store', () => {
     expect(await code(() => asLineage(() => engine.getRecentSalience({ days: 7 })))).toBeUndefined();
   });
 
-  withAddon('excludePrivate on the fact reads serves a reader identity and grant, its satisfied folder rules, a labelled-only grant and a lineage read, and refuses audiences', async () => {
+  withAddon('excludePrivate on the fact reads serves a reader identity and grant, its satisfied folder rules, a labelled-only grant and a lineage read, and an audience of several identities on the list reads (the other fact reads refuse it)', async () => {
     const { engine } = await open();
     await engine.putPage('notes/a', page);
     await engine.insertFacts([{ fact: 'f', entity_slug: 'people/a-example', source_markdown_slug: 'notes/a', row_num: 1, kind: 'fact', visibility: 'world', source: 'fence' }] as never, { source_id: 'default' });
@@ -252,18 +252,54 @@ describe('Rust engine on the store', () => {
       reader, folderRule: { ...reader, satisfiedRuleIds: ['default:team-notes'] }, labelledOnly: { ...reader, labelledOnly: true },
       lineage: { ...reader, lineage: true }, labelledLineage: { ...reader, labelledOnly: true, lineage: true },
     };
-    // This changes the fact policy text, and the store has no form for it.
+    // An audience of several identities changes the fact policy text (one readers test per identity). The list reads (listFactsSince
+    // here) judge it, one test per identity (PrivacyPolicy.audience); every other fact read has no form for it and refuses.
     const refused = {
       audience: { audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']] },
     };
+    const listsAudience = new Set(['listFactsSince']);
     for (const [name, read] of Object.entries(reads)) {
       for (const [kind, access] of Object.entries(served)) {
         expect([name, kind, await code(() => withCallerAccess(access, read))]).toEqual([name, kind, undefined]);
       }
       for (const [kind, access] of Object.entries(refused)) {
-        expect([name, kind, await code(() => withCallerAccess(access, read))]).toEqual([name, kind, 'engine_capability_missing']);
+        expect([name, kind, await code(() => withCallerAccess(access, read))]).toEqual([name, kind, listsAudience.has(name) ? undefined : 'engine_capability_missing']);
       }
     }
+  });
+
+  withAddon('an audience of two reads only what each of its members may read: facts on the list reads and a page snapshot, never a page or fact one member may not (no leak)', async () => {
+    const { engine } = await open();
+    const alice = 'member:alice-example';
+    const bob = 'member:bob-example';
+    const entities: Record<string, Record<string, unknown>> = {
+      'people/both': { readable_by: [alice, bob] }, 'people/alice': { readable_by: [alice] }, 'people/bob': { readable_by: [bob] },
+      'people/stranger': { readable_by: ['member:carol-example'] }, 'people/open': {}, 'people/private': { visibility: 'private' },
+    };
+    for (const [slug, frontmatter] of Object.entries(entities)) await engine.putPage(slug, { ...page, frontmatter } as never);
+    await engine.putPage('notes/source', page);
+    await engine.insertFacts(Object.keys(entities).map((slug, i) => ({ fact: `fact of ${slug}`, entity_slug: slug, source_markdown_slug: 'notes/source', row_num: i + 1, kind: 'fact', visibility: 'world', source: 'fence' })) as never, { source_id: 'default' });
+    const member = (id: string) => ({ identity: [id] });
+    const audience = { audience: [alice, bob], audienceIdentities: [[alice], [bob]] };
+    const facts = (access: object) => withCallerAccess(access, async () =>
+      (await engine.listFactsSince('default', new Date('2020-01-01T00:00:00Z'), { excludePrivate: true, visibility: ['world'] })).map(row => row.fact).sort());
+    const snapshot = (access: object, slug: string) => withCallerAccess(access, async () =>
+      (await engine.readPageSnapshot(slug, { sourceId: 'default', excludePrivate: true }))?.page.slug ?? null);
+    const byAlice = await facts(member(alice));
+    const byBob = await facts(member(bob));
+    const byBoth = await facts(audience);
+    // The audience reads what every member reads and no more; a fact only one member may read stays hidden from it.
+    expect(byAlice).toEqual(['fact of people/alice', 'fact of people/both', 'fact of people/open']);
+    expect(byBob).toEqual(['fact of people/bob', 'fact of people/both', 'fact of people/open']);
+    expect(byBoth).toEqual(['fact of people/both', 'fact of people/open']);
+    for (const fact of byBoth) expect([fact, byAlice.includes(fact), byBob.includes(fact)]).toEqual([fact, true, true]);
+    // The same for a page snapshot: the audience reads a page only when both members do.
+    for (const slug of Object.keys(entities)) {
+      const [a, b, both] = [await snapshot(member(alice), slug), await snapshot(member(bob), slug), await snapshot(audience, slug)];
+      expect([slug, both]).toEqual([slug, a !== null && b !== null ? slug : null]);
+    }
+    // A labelled-only audience has no member page to read a fact on: it reads none, as PGLite does.
+    expect(await facts({ ...audience, labelledOnly: true })).toEqual([]);
   });
 
   withAddon('readRemoteForgetTier under the remote floor serves no caller record, a restricted or unrestricted brain, the owner, a labelled-only caller and folder coverage, and refuses a labelled-only audience', async () => {

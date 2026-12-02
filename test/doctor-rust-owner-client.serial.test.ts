@@ -2,9 +2,10 @@
  * `gbrain doctor` and `doctor --fix` from a second process while `gbrain serve` owns a Rust brain
  * (docs/designs/RUST_ENGINE.md, "Maintenance path").
  *
- * Regression pin, not fail-first: this already passes on rust-engine/main 9063ea55b5. Doctor reaches a running Rust
- * owner as an owner-IPC engine client (src/core/rust-engine/owner-ipc/election.ts electOwner), not through an
- * administration request.
+ * Regression pin, first written to pass on rust-engine/main 9063ea55b5. Doctor reaches a running Rust owner as an
+ * owner-IPC engine client (src/core/rust-engine/owner-ipc/election.ts electOwner), not through an administration
+ * request. Fail-first for `owner_host_stale`: on rust-engine/main c98d7f8f80 it reported the owner socket's topologyStore
+ * refusal as a `warn` through the owner (`ok` with no owner); it now skips by name there.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: beside a running serve, `doctor --json` and `doctor --fix --json` exit as they do with no owner, with the
@@ -41,7 +42,7 @@ const LOCK_ID = 'gbrain-sync:default';
 const REAP_AGE_MS = 62_000;
 
 interface Run { exitCode: number; stdout: string; stderr: string }
-interface DoctorDoc { status: string; checks: Array<{ name: string; status: string; message?: string }> }
+interface DoctorDoc { status: string; checks: Array<{ name: string; status: string; message?: string; details?: { outcome?: string; reason?: string } }> }
 
 let root = '';
 let home = '';
@@ -142,6 +143,11 @@ describeRust('doctor from a second process while gbrain serve owns a Rust brain'
       expect(check(ownedDoc, 'connection')?.status).toBe('ok');
       expect(ownedDoc.status).toBe(doc(alone).status);
       expect(shape(ownedDoc)).toEqual(shape(doc(alone)));
+      // owner_host_stale reads the topology store, which the owner socket refuses by name: through the owner it skips by
+      // name, never a warning built from that refusal.
+      const host = check(ownedDoc, 'owner_host_stale');
+      expect({ status: host?.status, outcome: host?.details?.outcome, reason: host?.details?.reason })
+        .toEqual({ status: 'ok', outcome: 'skipped', reason: 'owner_ipc' });
     }
     expect(solo.plain.exitCode).toBe(0);
     expect(doc(solo.plain).checks.length).toBeGreaterThan(100);

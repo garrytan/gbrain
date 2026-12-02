@@ -176,7 +176,8 @@ fn key_of(f: &FactRecord, entity: Option<&String>, page: Option<&String>) -> Opt
         page?.clone(),
         f.dimension.clone()?,
         f.value_hash.clone()?,
-        f.valid_from_us,
+        // `valid_from IS NOT NULL`: an undated row is never ranked.
+        f.valid_from()?,
     ))
 }
 

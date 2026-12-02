@@ -7,7 +7,6 @@
 import type { BrainEngine } from '../../../core/engine.ts';
 import { startHeartbeat, type ProgressReporter } from '../../../core/progress.ts';
 import { resolveOwnerHolders } from '../../../core/owner-holder.ts';
-import { getLatestCalibrationProfileForHolders } from '../../../core/engine-sql/calibration-profiles.ts';
 import {
   extractEntityRefs,
   isGlobalBasenameEnabled,
@@ -18,7 +17,7 @@ import {
 // default search by the hard-exclude prefix policy. Reuses the canonical
 // exclude resolver + LIKE escaper + visibility clause so the doctor count can't
 // drift from what search actually filters.
-import { resolveHardExcludes, DEFAULT_HARD_EXCLUDES } from '../../../core/search/source-boost.ts';
+import { resolveHardExcludes, DEFAULT_HARD_EXCLUDES, RETIRED_ATOMS_EXCLUDE_PREFIX } from '../../../core/search/source-boost.ts';
 import { escapeLikePattern } from '../../../core/search/sql-ranking.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
@@ -363,10 +362,11 @@ export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sou
       configValue: await engine.getConfig('emotional_weight.user_holder'),
       remote: opts.remote !== false,
     });
+    const useList = resolvedOwner.holders.length > 1;
     // A remote caller's grant reads only its own sources' profiles.
-    const latest = await getLatestCalibrationProfileForHolders(engine, {
+    const latest = await engine.getLatestCalibrationProfile({
       holder: resolvedOwner.canonical,
-      holders: resolvedOwner.holders,
+      ...(useList ? { holders: resolvedOwner.holders } : {}),
       ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}),
     });
     const generated = latest?.generated_at;

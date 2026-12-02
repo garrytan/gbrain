@@ -66,7 +66,9 @@ async function filterOwnerOnlySkillSources(
   if (ctx.remote === false) return sourceIds;
   if (sourceIds !== null && sourceIds.length === 0) return sourceIds;
   if (await remoteCallerSpeaksAsLiveOwner(ctx, callerMemberId, slugFenced)) return sourceIds;
-  const rows = (await ctx.engine.listSourceRecords()).filter(r => !r.archived).map(r => ({ id: r.id, owner_only: isOwnerOnlySourceConfig(r.config) }));
+  // The typed routing read (id, archived, config) carries the owner-only test, so a Rust brain answers it too.
+  const rows = (await ctx.engine.listSourceRoutingRows()).filter(r => !r.archived)
+    .map(r => ({ id: r.id, owner_only: isOwnerOnlySourceConfig(r.config) }));
   const hidden = new Set(rows.filter(r => r.owner_only).map(r => r.id));
   if (hidden.size === 0) return sourceIds;
   if (sourceIds === null) return rows.filter(r => !r.owner_only).map(r => r.id);
@@ -123,7 +125,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
   if (auth.principal.kind === 'oauth_client') {
     const found = await ctx.engine.readOauthClient(auth.principal.id);
     const row = found && found.deleted_at == null
-      ? requireOauthClientColumns(found, ['scope', 'source_id', 'federated_read', 'allowed_operations', 'grant_revision']) as typeof found & { scope: string; source_id: string } : undefined;
+      ? requireOauthClientColumns(found, ['scope', 'source_id', 'federated_read', 'allowed_operations', 'grant_revision']) as typeof found & { scope: string; source_id: string; member_id?: string | null } : undefined;
     if (!row || !hasScope(row.scope.split(/\s+/), 'read') || row.allowed_operations != null && !row.allowed_operations.includes(operation)) {
       throw opError('permission_denied', 'The shared skill reader grant was revoked or narrowed.',
         `Client ${auth.principal.id} was deleted or no longer allows ${operation}. Ask the brain host's operator to restore its grant, then reconnect.`,

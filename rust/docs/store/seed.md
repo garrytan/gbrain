@@ -183,6 +183,19 @@ time zone at UTC). The decoders read `t`/`f` booleans, `YYYY-MM-DD HH:MM:SS[.f]+
 does not decode is `invalid_argument` with `seed <relation>.<column>`; every row error names the row
 (`<relation> row <n>: ...`) and fails the whole batch.
 
+A JSON column keeps the number text Postgres stored, not the nearest double: `1.50` stays `1.50`, a 20-digit integer
+keeps every digit, and `1e2` reads `100`, as `column::text` prints them. This holds for `sources.config`, the
+`frontmatter` of pages and page versions, `files.metadata`, `raw_data.data`, `edge_metadata`, `evidence`,
+`before_state`, `after_state`, the generation item `preimage`, token `permissions` and `domain_scorecards`
+(`jsonb_exact.rs`, `Exact<T>`). The store keeps the text beside the value only when the value would print other digits,
+so a column without such a number is stored as before. Reads that print the column's text (purge needle scans, generation
+scrubs, export byte counts, rename identity reads, the reconcile audit size, trust stamps and the private-origin checks)
+see Postgres's digits. Two such values are equal as jsonb `=` has it: scale does not count (`1.00` and `1`), every kept
+digit does. A number that passes through JavaScript (the addon boundary, TypeScript callers) still rounds to a double.
+A new page version holds the page's frontmatter as the plain value, as TypeScript's `createPageVersion` sends it
+(`JSON.stringify`): `1.50` reads `1.5`, and a fraction or an integer past 64 bits is a double. An integer that fits 64
+bits keeps all its digits in the Rust snapshot, where TypeScript rounds it past 2^53.
+
 The caller imports the relations in the order `seedPlan()` gives (`seed::plan`), because a row names rows of
 earlier relations. `seedPlan()` also gives each relation's primary key columns, so the caller reads each table in
 keyset batches in key order. The relations come in groups, each in its own file under `seed/`:
@@ -278,7 +291,7 @@ relation when that family reaches master, in the same PR as the store bridge tha
 | `context_volunteer_events`, `retrieval_feedback` | `rust-engine/collate-equal` | doctor volunteer counts and feedback history start empty |
 | `chronicle_judge_reservations` | `rust-engine/main` (`chronicle_ledger.rs`; not seeded) | the 24-hour judge cap restarts at zero |
 | `page_embedding_budget` | `rust-engine/main` | held large pages could embed without consent |
-| `derivation_inputs`, `needs_rederive` | `rust-engine/derivation-trust`; `derivation_inputs` also on `rust-engine/sweep-facts-rust` | rows derived from owner-only inputs, and rows the primary hides for re-derivation, show |
+| `derivation_inputs`, `needs_rederive` | `rust-engine/derivation-trust`; `derivation_inputs` also on `rust-engine/sweep-facts-rust` | rows derived from owner-only inputs, and rows the primary hides for re-derivation, show; `get_page` with `include_deleted` returns a purged page's retained body (`pageAwaitsRederive` finds no mark) |
 | `take_purges` | `rust-engine/page-purge-rust` (with the `putPage` purged-content guard) | a purged take or page can be written again |
 | `sync_identity_downgrades` (`op_checkpoints` rows of op `sync-identity-downgrade`) | `rust-engine/main`, `rust-engine/identity-downgrade-rust` | pending rename repairs are lost: the purge of deleted pages no longer holds the old page, so the repair can find nothing to restore |
 | `budget_ledger`, `budget_reservations` | key tag only on `rust-engine/main` | the resolver's daily budget restarts at zero |
@@ -432,7 +445,10 @@ A row sent with a digest gets a digest entry, written in the same write transact
 - Value: the 32-byte row digest, the generation (u64, big-endian), and the row's identity as JSON `{ column: text }`.
   The identity is the primary key columns plus the natural-key and parent columns the relation's family needs to find
   the row again (for example a link's `from_page_id` and `to_page_id`). It is how a row is removed later, by sort key
-  alone.
+  alone. A `guest_promotions` entry carries the link tuple (`guest_page_id`, `target_source_id`, `target_slug`) besides
+  the `id`, because the store keeps one promotion per tuple: the remover keeps it while another entry holds the same
+  tuple. An entry written without the tuple removes the promotion by `id`, and gets the tuple when a reconcile pass
+  rewrites it. The identity is not part of any digest.
 
 `importRelation` with digests stores an entry at generation 0 for every row it was given: stored, skipped and dropped.
 The entry records the primary row the caller read, whether or not the store could hold it, so a dropped row still counts

@@ -137,8 +137,8 @@ pub(crate) struct PageRecord {
     pub title: String,
     pub compiled_truth: PageText,
     pub timeline: PageText,
-    #[serde(deserialize_with = "crate::jsonb::de_map")]
-    pub frontmatter: Map<String, Value>,
+    /// Keys in jsonb order once read; Postgres's digits when f64 changed them (`jsonb_exact`).
+    pub frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     #[serde(default)]
     pub content_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,7 +223,7 @@ impl PageRecord {
             "title": self.title,
             "compiled_truth": self.compiled_truth,
             "timeline": self.timeline,
-            "frontmatter": crate::jsonb::order_map(self.frontmatter.clone()),
+            "frontmatter": crate::jsonb::order_map((*self.frontmatter).clone()),
             "content_hash": self.content_hash,
             "source_path": self.source_path,
             "knowledge_revision": self.knowledge_revision,
@@ -310,7 +310,7 @@ pub struct PutPageOptions {
 /// Which pages a read may see. Mirrors `PageSnapshotOptions`: `source_ids` wins when it is not
 /// empty. `exclude_private` is the page policy of `excludePrivate` (`facts/privacy.rs`
 /// `page_hidden`); `read_page_snapshot` and `resolve_slugs` read it, and a hidden page reads as
-/// missing. The other four fields are read by `read_page_snapshot` only:
+/// missing. The other five fields are read by `read_page_snapshot` only:
 /// - `resolve_alias`: a slug with no readable page follows the slug aliases of each source in
 ///   scope to their canonical page; an exact page always outranks an alias.
 /// - `require_unambiguous`: more than one readable candidate (exact or alias) is
@@ -318,6 +318,8 @@ pub struct PutPageOptions {
 /// - `require_live_source`: the page's source must exist and not be archived.
 /// - `preserve_exact_identity`: an alias of a source that has a page at the slug itself, in any
 ///   deleted state, is not followed.
+/// - `exact_slug`: the slug is read as sent, not lowercased, so a page a seed stored under a
+///   spelling with capitals is found by that spelling only, as PGLite's `WHERE slug=$1` finds it.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReadScope {
@@ -329,6 +331,7 @@ pub struct ReadScope {
     pub require_unambiguous: bool,
     pub require_live_source: bool,
     pub preserve_exact_identity: bool,
+    pub exact_slug: bool,
 }
 
 /// Options of `getTags`: the scope, `liveOnly` (a soft-deleted page has no tags) and the page
@@ -434,8 +437,8 @@ pub(crate) struct VersionRecord {
     #[serde(rename = "type")]
     pub page_type: String,
     pub tags: Vec<String>,
-    #[serde(deserialize_with = "crate::jsonb::de_map")]
-    pub frontmatter: Map<String, Value>,
+    /// Keys in jsonb order once read; Postgres's digits when f64 changed them (`jsonb_exact`).
+    pub frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     pub source_path: Option<String>,
     #[serde(default)]
     pub content_hash: Option<String>,
@@ -497,7 +500,7 @@ impl VersionRecord {
             "title": self.title,
             "type": self.page_type,
             "tags": self.tags,
-            "frontmatter": crate::jsonb::order_map(self.frontmatter.clone()),
+            "frontmatter": crate::jsonb::order_map((*self.frontmatter).clone()),
             "source_path": self.source_path,
             "content_hash": self.content_hash,
             "knowledge_revision": self.knowledge_revision,
@@ -550,7 +553,12 @@ pub fn validate_slug(slug: &str) -> Result<String> {
     }
     // The one slug normal form (`normalizeSlug`, src/core/utils.ts): lowercase, then Unicode NFC. NFC runs last because
     // lowercasing can leave a sequence that is not composed.
-    Ok(unicode_normalization::UnicodeNormalization::nfc(lower.as_str()).collect())
+    Ok(normal_slug(&lower))
+}
+
+/// `normalizeSlug`: lowercase, then Unicode NFC.
+fn normal_slug(slug: &str) -> String {
+    unicode_normalization::UnicodeNormalization::nfc(slug.to_lowercase().as_str()).collect()
 }
 
 fn blank(text: &str) -> bool {
@@ -759,7 +767,7 @@ fn stamp_page_trust(
     set: Option<(crate::trust::TrustTier, Option<Value>)>,
 ) -> Result<PageRecord> {
     use crate::trust::{
-        OriginStamp, StampRow, TrustTable, TrustTier, page_frontmatter_content, stamp,
+        OriginStamp, StampRow, TrustTable, TrustTier, page_frontmatter_content_exact, stamp,
     };
     let context = crate::write_trust::stamp_context::current()?;
     // `gbrain_stamp_revision_attribution` casts the request on every row written to `pages`.
@@ -781,8 +789,8 @@ fn stamp_page_trust(
                 || old.compiled_truth != record.compiled_truth
                 || old.timeline != record.timeline
                 || old.deleted_at_us != record.deleted_at_us
-                || page_frontmatter_content(&old.frontmatter)
-                    != page_frontmatter_content(&record.frontmatter);
+                || page_frontmatter_content_exact(&old.frontmatter)
+                    != page_frontmatter_content_exact(&record.frontmatter);
             match set {
                 None => (
                     StampRow::Update {
@@ -833,8 +841,8 @@ fn guard_guest_page(
                 || old.title != record.title
                 || old.compiled_truth != record.compiled_truth
                 || old.timeline != record.timeline
-                || crate::trust::page_frontmatter_content(&old.frontmatter)
-                    != crate::trust::page_frontmatter_content(&record.frontmatter),
+                || crate::trust::page_frontmatter_content_exact(&old.frontmatter)
+                    != crate::trust::page_frontmatter_content_exact(&record.frontmatter),
         },
     };
     let context = crate::write_trust::stamp_context::current()?;
@@ -1347,7 +1355,7 @@ pub(crate) fn put_page_in(
             title,
             compiled_truth: compiled_truth.into(),
             timeline: timeline.into(),
-            frontmatter,
+            frontmatter: frontmatter.into(),
             content_hash: Some(hash),
             chunker_version: Some(new_version),
             source_path: input.source_path.clone(),
@@ -1395,7 +1403,7 @@ pub(crate) fn put_page_in(
                 title,
                 compiled_truth: compiled_truth.into(),
                 timeline: timeline.into(),
-                frontmatter,
+                frontmatter: frontmatter.into(),
                 content_hash: Some(hash),
                 knowledge_revision,
                 text_projection_revision: projection,
@@ -1581,8 +1589,23 @@ impl Store {
     /// page is not visible in the scope.
     pub fn read_page_snapshot(&self, slug: &str, scope: &ReadScope) -> Result<Option<Value>> {
         let read = self.read()?;
-        let slug = slug.to_lowercase();
-        let Some(page) = snapshot_page(&*read, &slug, scope)? else {
+        let found = if scope.exact_slug {
+            snapshot_page(&*read, slug, scope)?
+        } else {
+            // The TypeScript read matches `p.slug = $1` on the spelling the caller sent (lowercased), so a page
+            // stored before slugs were composed keeps its lowercase-only decomposed key and a read by that
+            // spelling returns it, even beside a composed twin. A write stores the normal slug (lowercase, then
+            // NFC; `validate_slug`), so a read by another spelling of a composed page finds it by the normal
+            // spelling second.
+            let lower = slug.to_lowercase();
+            let normal = normal_slug(slug);
+            let mut found = snapshot_page(&*read, &lower, scope)?;
+            if found.is_none() && lower != normal {
+                found = snapshot_page(&*read, &normal, scope)?;
+            }
+            found
+        };
+        let Some(page) = found else {
             return Ok(None);
         };
         let incarnation = crate::sources::read_source(&*read, &page.source_id)?
@@ -2424,7 +2447,7 @@ impl VersionPreimage {
         let mut out = page.clone();
         out.title = self.title.clone();
         out.page_type = self.page_type.clone();
-        out.frontmatter = self.frontmatter.clone();
+        out.frontmatter = self.frontmatter.clone().into();
         out.tags = self.tags.clone();
         out.source_path = self.source_path.clone();
         // The snapshot's writer is the stored revision's only when the read is that revision, as the
@@ -2575,7 +2598,9 @@ fn snapshot_in_with(
         title: page.title.clone(),
         page_type: page.page_type.clone(),
         tags,
-        frontmatter: page.frontmatter.clone(),
+        // `createPageVersion` inserts `JSON.stringify` of the page it read, so a new version holds
+        // the digits of the value (a double), not the page's kept Postgres digits.
+        frontmatter: (*page.frontmatter).clone().into(),
         source_path: page.source_path.clone(),
         content_hash: page.content_hash.clone(),
         knowledge_revision: page.knowledge_revision.clone(),
@@ -3604,5 +3629,35 @@ mod tests {
 
         store.delete_page("a", None).unwrap();
         assert_eq!(stored_timeline(&store, page.id), None);
+    }
+
+    /// A legacy page keeps its lowercase-only decomposed key beside a composed twin; the TypeScript read matches
+    /// `p.slug = $1` exactly, so a read by the decomposed spelling gets the decomposed page, not the twin.
+    #[test]
+    fn a_decomposed_page_beside_its_composed_twin_reads_by_its_own_spelling() {
+        let store = crate::test_support::store();
+        let composed = "notes/caf\u{e9}";
+        let decomposed = "notes/cafe\u{301}";
+        let twin = put(&store, composed);
+        let legacy = put(&store, "notes/legacy-twin");
+        store
+            .write(|tx| {
+                let mut page = read_page(&*tx, DEFAULT_SOURCE, "notes/legacy-twin")?.unwrap();
+                tx.delete(&page_key(&page.source_id, &page.slug))?;
+                page.slug = decomposed.into();
+                write_page(tx, &page)
+            })
+            .unwrap();
+        assert_ne!(twin.id, legacy.id);
+        let id_of = |spelling: &str| {
+            store
+                .read_page_snapshot(spelling, &ReadScope::default())
+                .unwrap()
+                .map(|s| s["page"]["id"].as_u64().unwrap())
+        };
+        assert_eq!(id_of(decomposed), Some(legacy.id));
+        assert_eq!(id_of(composed), Some(twin.id));
+        // Capitals are lowered first: the caller's lowercase spelling still wins over the normal one.
+        assert_eq!(id_of("NOTES/CAFE\u{301}"), Some(legacy.id));
     }
 }

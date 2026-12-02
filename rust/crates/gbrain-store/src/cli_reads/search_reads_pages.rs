@@ -128,7 +128,7 @@ impl Store {
                 out.push(GeneratedPageRow {
                     id: page.id,
                     compiled_truth: page.compiled_truth.as_deref().map(String::from),
-                    frontmatter: page.frontmatter,
+                    frontmatter: page.frontmatter.into_inner(),
                 });
             }
         }

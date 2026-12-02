@@ -24,7 +24,6 @@ import { sourceScopeOpts, type OperationContext } from '../core/operations.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { GBrainError } from '../core/types.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
-import { getLatestCalibrationProfileForHolders } from '../core/engine-sql/calibration-profiles.ts';
 
 export interface CalibrationProfileRow {
   /** BIGSERIAL → string (postgres.js int8 wire shape; never Number() — int8
@@ -54,10 +53,10 @@ export async function getLatestProfile(
   opts: { holder: string; holders?: string[]; sourceId?: string; sourceIds?: string[] },
 ): Promise<CalibrationProfileRow | null> {
   // The typed member reads the row (`sourceIds` wins when non-empty, else `sourceId`); it returns `id` as text and
-  // `generated_at` as a `Date`. Owner aliases (`holders`, more than one) read the newest profile across them.
-  const row = await getLatestCalibrationProfileForHolders(engine, {
+  // `generated_at` as a `Date`. `holders` (owner-holder aliases, two or more) reads any of them.
+  const row = await engine.getLatestCalibrationProfile({
     holder: opts.holder,
-    ...(opts.holders ? { holders: opts.holders } : {}),
+    ...(opts.holders && opts.holders.length > 1 ? { holders: opts.holders } : {}),
     ...(opts.sourceIds && opts.sourceIds.length > 0 ? { sourceIds: opts.sourceIds } : { sourceId: opts.sourceId || undefined }),
   });
   return row as CalibrationProfileRow | null;

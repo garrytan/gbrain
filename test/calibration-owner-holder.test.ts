@@ -26,6 +26,7 @@ import { beliefBrain, beliefPage } from './helpers/belief-ledger.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import type { VoiceGateJudge } from '../src/core/calibration/voice-gate.ts';
+import { listLatestTakeGrades } from '../src/core/engine-sql/takes-reads.ts';
 
 let engine: PGLiteEngine;
 
@@ -259,6 +260,8 @@ describe('calibration / lsd / takes owner-holder resolution (GST-4658)', () => {
   test('gbrain takes grades --limit 100 --json serializes bigint take_id and row_num safely', async () => {
     const fakeEngine = {
       kind: 'postgres',
+      // The grades read is a typed member (engine-sql/takes-reads.ts): run its real statement over this fake's rows.
+      listLatestTakeGrades(f: Parameters<typeof listLatestTakeGrades>[1]) { return listLatestTakeGrades(fakeEngine as never, f); },
       async executeRaw() {
         return [{
           take_id: BigInt(42),

@@ -162,7 +162,8 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
   await requirePurgePathServed(ctx.engine, 'delete_page');
   let origin: (Origin & { deleted: boolean }) | null;
   try { origin = slug ? await originOf(ctx.engine, sourceId, slug) : null; }
-  catch {
+  catch (e) {
+    rethrowCapabilityMissing(e);
     const held = await submitPageMutation(ctx, { operation: 'delete_page', params: { ...p, purge: false, request_id: derivedRequestId(String(p.request_id)) } });
     return { ...held, purge_held: originUncheckedHold(sourceId, slug ?? String(p.slug), String(p.request_id)) };
   }

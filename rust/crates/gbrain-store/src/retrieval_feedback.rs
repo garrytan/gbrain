@@ -158,9 +158,11 @@ fn edge_ends_exist(read: &dyn KvRead, source_id: &str, edge_key: &str) -> Result
     Ok(page_row_exists(read, source_id, first)? && page_row_exists(read, source_id, last)?)
 }
 
-/// `LEAST(1, GREATEST(0, x))`.
+/// `LEAST(1, GREATEST(0, x))`. Postgres orders NaN above every number, so `GREATEST(0, NaN)` is NaN and
+/// `LEAST(1, NaN)` is 1: a NaN weight (`inf - inf` from an infinite `alpha`) clamps to 1, not to NaN, which the
+/// stored JSON could not read back.
 fn clamp01(x: f64) -> f64 {
-    x.clamp(0.0, 1.0)
+    if x.is_nan() { 1.0 } else { x.clamp(0.0, 1.0) }
 }
 
 /// The weight an edited page's learned weight reads at: half its deviation from neutral
@@ -664,4 +666,59 @@ pub(crate) fn remove_source_rows(tx: &mut dyn crate::kv::KvWrite, source_id: &st
         tx.delete(&k)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::{PageInput, PutPageOptions};
+
+    fn rate(store: &Store, event: &str, alpha: f32, rating: i32) -> Value {
+        let batch = RatingBatchInput {
+            event_id: event.into(),
+            client_id: "c".into(),
+            signal: "explicit".into(),
+            alpha,
+            targets: vec![RatingTargetInput {
+                kind: "page".into(),
+                source_id: "default".into(),
+                key: "notes/a".into(),
+                rating,
+                content_hash: None,
+            }],
+        };
+        store.apply_retrieval_ratings(&batch).unwrap()
+    }
+
+    /// `LEAST(1, GREATEST(0, NaN))` is 1 in Postgres: it orders NaN above every number, so `GREATEST(0, NaN)` is NaN
+    /// and `LEAST(1, NaN)` is 1. `alpha` of `+Infinity` (a `real` Postgres takes) makes `inf - inf` in the update.
+    #[test]
+    fn a_nan_weight_clamps_to_one_as_postgres_does_and_the_store_still_reads() {
+        assert_eq!(clamp01(f64::NAN), 1.0);
+        assert_eq!(clamp01(f64::INFINITY), 1.0);
+        assert_eq!(clamp01(f64::NEG_INFINITY), 0.0);
+        assert_eq!(clamp01(0.25), 0.25);
+
+        let store = crate::test_support::store();
+        let input: PageInput =
+            serde_json::from_value(json!({ "type": "note", "title": "A", "compiled_truth": "a" }))
+                .unwrap();
+        store
+            .put_page("notes/a", &input, &PutPageOptions::default())
+            .unwrap();
+        let events: Vec<RetrievalEventInput> =
+            serde_json::from_value(json!(["e1", "e2", "e3"].map(|id| json!({
+                "id": id, "client_id": "c", "op": "search",
+                "pages": [{ "source_id": "default", "slug": "notes/a", "content_hash": null,
+                            "rank": 1, "cited": false }],
+            }))))
+            .unwrap();
+        store.insert_retrieval_events(&events).unwrap();
+        // The weight is 0.5 (alpha 0 moves nothing); then `0.5 + inf * 4 / 4 - inf * 0.5` is `inf - inf`.
+        assert_eq!(rate(&store, "e1", 0.0, 5)[0]["weight_after"], 0.5);
+        assert_eq!(rate(&store, "e2", f32::INFINITY, 5)[0]["weight_after"], 1.0);
+        assert_eq!(rate(&store, "e3", f32::INFINITY, 5)[0]["weight_after"], 1.0);
+        let status = store.read_feedback_status().unwrap();
+        assert_eq!(status["highest"][0]["weight"], 1.0, "{status}");
+    }
 }

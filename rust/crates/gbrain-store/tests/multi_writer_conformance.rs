@@ -511,9 +511,10 @@ fn c03_two_claimers_of_one_write_never_both_claim() {
     assert_eq!(won.iter().flatten().count(), 1, "{won:?}");
     let renewing: Vec<usize> = (0..8)
         .filter(|&i| {
+            let token = format!("c0000000-0000-4000-8000-{i:012}");
             let stamp = ClaimStamp {
                 id: id.clone(),
-                token: token(i),
+                token,
                 lease_ms: 1000.0,
                 phase_json: None,
                 fence: None,
@@ -551,9 +552,10 @@ fn c03_two_claimers_of_one_write_never_both_claim_multi_writer() {
             ..ClaimableSpec::default()
         };
         let row = tx.store().select_claimable_write(&spec).unwrap()?;
+        let token = format!("c0000000-0000-4000-8000-{i:012}");
         let stamp = ClaimStamp {
             id: row["id"].as_str().unwrap().into(),
-            token: format!("c0000000-0000-4000-8000-{i:012}"),
+            token,
             lease_ms: 60_000.0,
             phase_json: None,
             fence: Some(f[i].clone()),

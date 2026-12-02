@@ -365,7 +365,7 @@ impl Store {
         Ok(
             read_page(&*read, source_id, slug)?.map(|page| PageLabelRow {
                 id: page.id,
-                frontmatter: page.frontmatter,
+                frontmatter: page.frontmatter.into_inner(),
             }),
         )
     }

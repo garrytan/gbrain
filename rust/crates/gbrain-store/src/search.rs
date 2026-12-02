@@ -15,9 +15,9 @@ use serde_json::Value;
 /// The options of `searchKeyword`: those of the keyword arm (`keyword::KeywordOptions`).
 pub type SearchOptions = crate::keyword::KeywordOptions;
 
-/// Whether `slug` falls under the hard-exclude `prefix`: a plain prefix, plus the retired underscore
-/// atom folders (`atoms/_*` and nested `atoms/**/_*`) that the `atoms/_` default stands for.
-/// The keyword arm, the vector arm and the page, chunk and link reads share it.
+/// Whether `slug` falls under the hard-exclude entry `prefix`: a plain slug prefix, except that
+/// `atoms/_` also hides a retired underscore folder at any depth under `atoms/`
+/// (`atoms/topic/_retired/x`), as the TypeScript hard-exclude clause does.
 pub(crate) fn slug_matches_hard_exclude(slug: &str, prefix: &str) -> bool {
     !prefix.is_empty()
         && (slug.starts_with(prefix)

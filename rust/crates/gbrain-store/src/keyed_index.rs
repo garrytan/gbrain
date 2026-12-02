@@ -207,7 +207,7 @@ fn page_entries(page: &PageRecord, out: &mut BTreeSet<Vec<u8>>) {
     if let Some(hash) = &page.content_hash {
         out.insert(hashed_entry(CONTENT_HASH, &[&page.source_id, hash], id));
     }
-    if let Some(fm_id) = crate::page_ops::fm_text(&page.frontmatter, "id") {
+    if let Some(fm_id) = page.frontmatter.field_text("id") {
         out.insert(hashed_entry(FRONTMATTER_ID, &[&page.source_id, &fm_id], id));
     }
 }

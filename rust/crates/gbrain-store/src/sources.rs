@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 mod archive;
+#[cfg(test)]
+mod owner_only_hold_tests;
 pub use archive::{
     ArchivedSource, ArchivedSourceListRow, ExpiredArchivedSource, SourceDeleteImpact,
 };
@@ -30,8 +32,7 @@ pub(crate) struct SourceRecord {
     /// When the sync anchor last advanced (`sources.last_sync_at`).
     #[serde(default)]
     pub last_sync_at_us: Option<i64>,
-    #[serde(deserialize_with = "crate::jsonb::de_map")]
-    pub config: Map<String, Value>,
+    pub config: crate::jsonb_exact::Exact<Map<String, Value>>,
     /// Changes when a source is deleted and created again; page snapshots carry it.
     pub incarnation: String,
     pub archived: bool,
@@ -92,7 +93,7 @@ impl From<SourceRecord> for SourceRow {
             name: r.name,
             local_path: r.local_path,
             last_sync_at: r.last_sync_at_us.map(iso),
-            config: r.config,
+            config: r.config.into_inner(),
             incarnation: r.incarnation,
         }
     }
@@ -124,7 +125,7 @@ impl From<SourceRecord> for SourceDetailRow {
             local_path: r.local_path,
             last_commit: r.last_commit,
             last_sync_at: r.last_sync_at_us.map(iso),
-            config: r.config,
+            config: r.config.into_inner(),
             created_at: iso(r.created_at_us),
             contextual_retrieval_mode: None,
             trust_frontmatter_overrides: false,
@@ -237,7 +238,7 @@ pub(crate) fn seed_default_source(tx: &mut dyn KvWrite, env: &dyn Env) -> Result
         name: Some(DEFAULT_SOURCE.into()),
         local_path: None,
         last_sync_at_us: None,
-        config,
+        config: config.into(),
         incarnation: env.new_uuid(),
         archived: false,
         created_at_us: env.now_micros(),
@@ -322,7 +323,7 @@ impl Store {
                     name: None,
                     local_path: None,
                     last_sync_at_us: None,
-                    config: Map::new(),
+                    config: Map::new().into(),
                     incarnation: self.env.new_uuid(),
                     archived: false,
                     created_at_us: self.env.now_micros(),
@@ -341,14 +342,15 @@ impl Store {
                 record.name = input.name.clone();
             }
             if input.local_path.is_some() {
-                crate::guest_sources::refuse_local_path_on_guest(&*tx, &input.id)?;
+                // The `UPDATE OF local_path` guard trigger: a source with a guest row takes no local path.
+                crate::guest_sources::refuse_local_path_on_guest(&*tx, &record.id)?;
                 record.local_path = input.local_path.clone();
             }
             if last_sync.is_some() {
                 record.last_sync_at_us = last_sync;
             }
             if let Some(config) = &input.config {
-                record.config = config.clone();
+                record.config = config.clone().into();
             }
             if sets_config && owner_only_config(&record.config) {
                 crate::owner_only_marks::hold(tx)?;
@@ -367,7 +369,7 @@ impl Store {
                 return Ok(false);
             };
             for (key, value) in patch {
-                record.config.insert(key.clone(), value.clone());
+                record.config.set(key.clone(), value.clone());
             }
             // The sources trigger holds on the new config only: opening an owner-only source holds nothing.
             if owner_only_config(&record.config) {
@@ -641,6 +643,78 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attaching_a_path_to_a_guest_source_is_refused_and_changes_nothing() {
+        let store = crate::test_support::store();
+        let guests = super::SourceInput {
+            id: "guests".into(),
+            ..Default::default()
+        };
+        store.upsert_source(&guests).unwrap();
+        store
+            .upsert_guest_source("guests", &["w".into()], "unknown")
+            .unwrap();
+        let refused = store
+            .attach_source_path("guests", "/tmp/repo", Some("renamed"), Some(true))
+            .unwrap_err();
+        assert!(
+            refused.message.contains("guest_source_database_only"),
+            "{refused:?}"
+        );
+        let record = super::read_source(&*store.read().unwrap(), "guests")
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.local_path, None);
+        assert_eq!(record.name, None);
+        assert!(record.config.is_empty());
+        // A source with no guest row takes the path.
+        store
+            .upsert_source(&super::SourceInput {
+                id: "plain".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            store
+                .attach_source_path("plain", "/tmp/other", None, None)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_path_on_a_guest_source_is_refused_as_the_guard_trigger_does() {
+        let store = crate::test_support::store();
+        let guests = super::SourceInput {
+            id: "guests".into(),
+            ..Default::default()
+        };
+        store.upsert_source(&guests).unwrap();
+        store
+            .upsert_guest_source("guests", &["w".into()], "unknown")
+            .unwrap();
+        let with_path = super::SourceInput {
+            local_path: Some("/tmp/repo".into()),
+            ..guests.clone()
+        };
+        let refused = store.upsert_source(&with_path).unwrap_err();
+        assert!(
+            refused.message.contains("guest_source_database_only"),
+            "{refused:?}"
+        );
+        let read = store.read().unwrap();
+        let record = super::read_source(&*read, "guests").unwrap().unwrap();
+        assert_eq!(record.local_path, None);
+        drop(read);
+        // A write that sets no path is no UPDATE OF local_path, and a non-guest source takes one.
+        store.upsert_source(&guests).unwrap();
+        let plain = super::SourceInput {
+            id: "plain".into(),
+            local_path: Some("/tmp/other".into()),
+            ..Default::default()
+        };
+        store.upsert_source(&plain).unwrap();
+    }
+
     use super::SourceRecord;
 
     #[test]

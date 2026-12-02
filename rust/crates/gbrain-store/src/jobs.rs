@@ -68,6 +68,7 @@
 mod access_tokens;
 mod attachments;
 mod checks;
+pub(crate) use checks::numeric_text;
 mod client_grants;
 mod credential_binding;
 mod doctor_credentials;

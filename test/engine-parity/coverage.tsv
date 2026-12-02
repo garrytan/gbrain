@@ -177,7 +177,7 @@ restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
 getPage	pages	yes	385	yes	yes	yes	serves
 readPageSnapshot	pages	yes	153	no	yes	yes	serves
-readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
+readPageSnapshotsBatch	pages	yes	11	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
 putPage	pages	yes	1690	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
@@ -357,7 +357,7 @@ countForeignEdges	link_reads	yes	1	no	yes	yes	serves
 listLivePageSummaries	link_reads	yes	3	no	yes	yes	serves
 countInboundLinks	link_reads	yes	5	no	yes	yes	serves
 readEntityInboundEdges	link_reads	yes	2	no	yes	yes	serves
-listLinkEndpointPages	link_reads	yes	1	no	yes	yes	serves
+listLinkEndpointPages	link_reads	yes	3	no	yes	yes	serves
 listPagesTitledIn	link_reads	yes	9	no	yes	yes	serves
 wordLexemes	link_reads	yes	4	no	yes	yes	serves
 readLinkContextMatches	link_reads	yes	2	no	yes	yes	serves
@@ -470,11 +470,11 @@ listSweepDeferredPages	extraction	no	0	no	-	-	-
 listPageRefsForSlugs	extraction	yes	1	no	yes	yes	serves
 addLink	links	yes	238	yes	yes	yes	serves
 addLinksBatch	links	yes	49	yes	yes	yes	serves
-replaceDerivedLinks	links	yes	19	no	yes	yes	serves
-replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
+replaceDerivedLinks	links	yes	21	no	yes	yes	serves
+replaceDerivedLinksBatch	links	yes	3	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	1	yes	yes	yes	serves
-getLinks	links	yes	52	yes	yes	yes	serves
+getLinks	links	yes	55	yes	yes	yes	serves
 getBacklinks	links	yes	22	yes	yes	yes	serves
 listLinkSources	links	yes	3	yes	yes	yes	serves
 findByTitleFuzzy	links	yes	6	no	yes	yes	serves
@@ -796,7 +796,7 @@ listLiveEmbedSegments	segmented_body	yes	1	no	yes	yes	serves
 listSegmentChunkRows	segmented_body	yes	1	no	yes	yes	serves
 listInlineVersionTexts	versions	yes	2	no	yes	yes	serves
 createVersion	versions	yes	103	no	yes	yes	serves
-getVersions	versions	yes	42	no	yes	yes	serves
+getVersions	versions	yes	43	no	yes	yes	serves
 readLatestVersionId	versions	yes	1	no	yes	yes	serves
 readLatestVersionIdAtTier	versions	yes	1	no	yes	yes	serves
 stampVersionChangeReason	versions	yes	1	no	yes	yes	serves
@@ -824,7 +824,7 @@ listVisiblePageSlugs	stats_ingest	yes	1	no	yes	yes	serves
 readPagesForVersionHistory	stats_ingest	yes	1	no	yes	yes	serves
 logIngest	stats_ingest	yes	11	no	yes	yes	serves
 getIngestLog	stats_ingest	yes	3	no	yes	yes	serves
-updateSlug	sync_aliases	yes	57	no	yes	yes	serves
+updateSlug	sync_aliases	yes	58	no	yes	yes	serves
 rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	4	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
@@ -2129,7 +2129,7 @@ sharedSkillPackTablePresent	write_misc	yes	3	no	yes	yes	serves
 listSharedSkillPackRoots	write_misc	yes	4	no	yes	yes	serves
 hasSharedSkillPack	write_misc	yes	1	no	yes	yes	serves
 isSharedSkillPackMember	write_misc	yes	2	no	yes	yes	serves
-readPageFileAliases	write_misc	yes	2	no	yes	yes	serves
+readPageFileAliases	write_misc	yes	3	no	yes	yes	serves
 readPageTombstoneSourcePath	write_misc	yes	1	no	yes	yes	serves
 getWorktreeBinding	write_misc	yes	48	no	yes	yes	serves
 listHostTopologyRows	write_misc	yes	2	no	yes	yes	serves
@@ -2360,8 +2360,8 @@ resolveCaseSensitiveAliases	alias_fanout_reads	yes	5	no	yes	yes	serves
 readPageTitle	alias_fanout_reads	yes	3	no	yes	yes	serves
 readPageAliasRows	alias_fanout_reads	yes	10	no	yes	yes	serves
 readEntityAliasRows	alias_fanout_reads	yes	2	no	yes	yes	serves
-listSlugAliases	alias_fanout_reads	yes	7	no	yes	yes	serves
-readLiveSlugAliases	alias_fanout_reads	yes	3	no	yes	yes	serves
+listSlugAliases	alias_fanout_reads	yes	8	no	yes	yes	serves
+readLiveSlugAliases	alias_fanout_reads	yes	4	no	yes	yes	serves
 readSourceSlugProbe	alias_fanout_reads	yes	1	no	yes	yes	serves
 readStoredSlugSpellings	alias_fanout_reads	yes	1	no	yes	yes	serves
 readRowSecurityTables	alias_fanout_reads	yes	2	no	yes	yes	serves

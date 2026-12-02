@@ -43,6 +43,3 @@ index. `opts` is the arm's options (`limit`, `offset`, `type`, `types`, `sources
 search over its own word postings (`T`), which no TypeScript member called; format 14 dropped those postings and
 their upkeep on every chunk write, and its upgrade deletes them in one write transaction (`legacy_postings.rs`).
 The TypeScript `searchKeyword` member is unchanged, and it runs the arm and its retries (`keyword.md`).
-A `hardExcludes` prefix (default `test/`, `attachments/`, `.raw/` and `atoms/_`) hides a slug that starts with it; the
-`atoms/_` prefix also hides the retired underscore atom folders nested below `atoms/` (`atoms/**/_*`). The arm, the
-vector search, `listPages` and the chunk and link reads share this match (`slug_matches_hard_exclude` in `search.rs`).

@@ -47,6 +47,7 @@ function scopeFilter(scope: ProjectionReadinessScope): SqlFragment {
   if (scope.pageKind) filters.push(sqlFragment`p.page_kind = ${scope.pageKind}`);
   if (scope.types) filters.push(sqlFragment`p.type = ANY(${scope.types}::text[])`);
   for (const prefix of (scope.excludeSlugPrefixes ?? []).filter(Boolean)) {
+    // The retired-atoms rule hides any nested `_` segment under `atoms/` (source-boost.ts isRetiredAtomSlug), not just a prefix.
     filters.push(prefix === RETIRED_ATOMS_EXCLUDE_PREFIX
       ? sqlFragment`NOT (starts_with(p.slug, 'atoms/') AND strpos(p.slug, '/_') > 0)`
       : sqlFragment`LEFT(p.slug, LENGTH(${prefix}::text)) <> ${prefix}`);
