@@ -30,7 +30,7 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { opError } from '../ops/contract.ts';
 import { createProgress, type ProgressOptions } from '../progress.ts';
-import { hardenedGitSync } from '../hardened-git.ts';
+import { hardenedGitSync, operatorConfigCoreSymlinks } from '../hardened-git.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
 import { digest, sha256 } from './digest.ts';
 import { isPhysicalRootMetadata } from './root-metadata.ts';
@@ -157,7 +157,9 @@ type TrackedKind = 'file' | 'symlink';
 /** Whether this checkout writes tracked symlinks as small regular files holding the target (`core.symlinks=false`, Git for Windows' default). */
 function symlinksCheckedOutAsFiles(canonical: string): boolean {
   const read = hardenedGitSync(canonical, ['config', '--no-includes', '--bool', '--get', 'core.symlinks'], { timeoutMs: 5_000, maxBytes: 4096 });
-  return read.ok && read.stdout.toString('utf8').trim() === 'false';
+  if (read.ok) return read.stdout.toString('utf8').trim() === 'false';
+  if (read.reason === 'exit' && read.status === 1) return operatorConfigCoreSymlinks() === false;
+  return false;
 }
 
 /** A repository-relative path that names a file under the checkout: no empty, `.` or `..` segment and not absolute. */

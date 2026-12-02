@@ -15,6 +15,8 @@
 import { embedBatch } from './embedding.ts';
 import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { BudgetExhausted } from './budget/budget-tracker.ts';
+import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { serr } from './console-prefix.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { noteEmbedApiResponse } from './embed-stall.ts';
@@ -262,10 +264,15 @@ export async function embedBatchWithBackoff(
  * item) together with the refusal; a batch with nothing usable still throws.
  */
 export async function embedBatchKeepingUsable(texts: string[], opts: EmbedBatchWithBackoffOpts = {}):
-  Promise<{ vectors: (Float32Array | null)[]; refused?: EmbeddingZeroNormError }> {
+  Promise<{ vectors: (Float32Array | null)[]; refused?: EmbeddingZeroNormError; partial?: PartialEmbedProgress & { error: BudgetExhausted } }> {
   try {
     return { vectors: await embedBatchWithBackoff(texts, opts) };
   } catch (e) {
+    if (e instanceof BudgetExhausted) {
+      const partial = readPartialEmbedProgress(e);
+      if (partial && partial.completed > 0 && partial.vectors.length === texts.length) return { vectors: partial.vectors, partial: { ...partial, error: e } };
+      throw e;
+    }
     if (!isEmbeddingZeroNormError(e) || e.failures.length === texts.length) throw e;
     return { vectors: e.vectors, refused: e };
   }

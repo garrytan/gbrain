@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { execFileSync } from '../core/spawn.ts';
 import { hardenedGitSync } from '../core/hardened-git.ts';
@@ -15,15 +15,31 @@ export function relativeInside(root: string, path: string): string | null {
   return rel && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`) ? rel : null;
 }
 
-/** `file`'s path from the top of the Git work tree around it, or null outside one. */
-function gitWorktreeRelative(file: string): string | null {
-  const top = hardenedGitSync(dirname(file), ['rev-parse', '--show-toplevel'], { timeoutMs: 10_000, maxBytes: 64 * 1024 });
+/** Resolve symlinked parent prefixes (e.g. macOS `/tmp` -> `/private/tmp`) without following a symlink leaf. */
+function canonicalPathPreserveLeaf(path: string): string {
+  const abs = resolve(path);
+  try {
+    return join(realpathSync(dirname(abs)), basename(abs));
+  } catch {
+    return abs;
+  }
+}
+
+/** Realpath of the Git work tree containing `dir`, or null outside one. */
+function gitWorktreeTop(dir: string): string | null {
+  const top = hardenedGitSync(dir, ['rev-parse', '--show-toplevel'], { timeoutMs: 10_000, maxBytes: 64 * 1024 });
   if (!top.ok) return null;
   try {
-    return relativeInside(realpathSync(top.stdout.toString('utf8').trim()), file);
+    return realpathSync(top.stdout.toString('utf8').trim());
   } catch {
     return null;
   }
+}
+
+/** `file`'s path from the top of the Git work tree around it, or null outside one. */
+function gitWorktreeRelative(file: string): string | null {
+  const top = gitWorktreeTop(dirname(resolve(file)));
+  return top ? relativeInside(top, canonicalPathPreserveLeaf(file)) : null;
 }
 
 /** Bound canonical root for `sourceId`, or null when the source has no local worktree binding. */
@@ -51,11 +67,13 @@ export function excludeManagedReservedSkillPaths(
   opts: { dir: string; slugRoot?: string; boundRoot: string | null; heldPaths?: { has(path: string): boolean } },
 ): { files: string[]; excluded: string[] } {
   const excluded: string[] = [];
+  const inputWorktreeTop = gitWorktreeTop(opts.dir);
   const files = allFiles.filter(abs => {
     const rel = opts.slugRoot ? relative(opts.slugRoot, abs) : relative(opts.dir, abs);
     if (opts.heldPaths?.has(rel)) return true;
     const canonical = opts.boundRoot ? relativeInside(opts.boundRoot, abs) : null;
-    const reserved = [canonical, rel].find(path => path && isReservedSkillBundlePath(path));
+    const inputGitRel = inputWorktreeTop ? relativeInside(inputWorktreeTop, canonicalPathPreserveLeaf(abs)) : null;
+    const reserved = [canonical, inputGitRel, rel].find(path => path && isReservedSkillBundlePath(path));
     if (reserved) excluded.push(reserved);
     return !reserved;
   });

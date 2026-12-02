@@ -99,20 +99,26 @@ export async function estimateEmbedBackfillUsd(engine: BrainEngine, scope: Embed
     const { estimateCostFromChars, lookupEmbeddingPrice } = await import('./embedding-pricing.ts');
     const { loadPricingOverrides } = await import('./budget/budget-tracker.ts');
     const { overrideFor } = await import('./budget/reservation-cost.ts');
+    const { buildContextualPrefix, modeRequiresWrapper } = await import('./embedding-context.ts');
     const model = getEmbeddingModel(), price = lookupEmbeddingPrice(model);
     const rate = overrideFor(model, await loadPricingOverrides(engine))?.input ?? (price.kind === 'known' ? price.pricePerMTok : null);
     if (rate === null) return null;
     const params = scope.sourceId ? [scope.sourceId] : [];
     const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
-    const wrapper = `CASE WHEN p.contextual_retrieval_mode IS NOT NULL AND p.contextual_retrieval_mode <> 'none' AND c.chunk_source IS DISTINCT FROM 'fenced_code'
-      AND btrim(COALESCE(p.title, '')) <> '' THEN LEAST(length(btrim(p.title)), 300) + 21 ELSE 0 END`;
-    const chunks = await engine.executeRaw<{ chars: number | string }>(
-      `SELECT COALESCE(SUM(length(c.chunk_text) + ${wrapper}), 0)::bigint AS chars FROM content_chunks c JOIN pages p ON p.id = c.page_id
-        WHERE p.deleted_at IS NULL${scope.all ? '' : ' AND c.embedding IS NULL'}${bySource}`, params);
+    const chunks = await engine.executeRaw<{ title: string | null; mode: import('./types.ts').CRMode | null; chars: number | string; wrappable: number | string }>(
+      `SELECT p.title, p.contextual_retrieval_mode AS mode, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
+          COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
+        FROM content_chunks c JOIN pages p ON p.id = c.page_id
+        WHERE p.deleted_at IS NULL${scope.all ? '' : ' AND c.embedding IS NULL'}${bySource}
+        GROUP BY p.id, p.title, p.contextual_retrieval_mode`, params);
     const chunkless = scope.all ? [] : await engine.executeRaw<{ chars: number | string }>(
       `SELECT COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
         WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id)${bySource}`, params);
-    const chars = Number(chunks[0]?.chars ?? 0) + Number(chunkless[0]?.chars ?? 0);
+    const chunkChars = chunks.reduce((sum, row) => {
+      const prefix = row.mode && modeRequiresWrapper(row.mode) ? buildContextualPrefix(row.title ?? '', null) : null;
+      return sum + Number(row.chars ?? 0) + (prefix ? prefix.length * Number(row.wrappable ?? 0) : 0);
+    }, 0);
+    const chars = chunkChars + Number(chunkless[0]?.chars ?? 0);
     return estimateCostFromChars(chars, rate);
   } catch {
     return null;

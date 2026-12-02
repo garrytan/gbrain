@@ -16,6 +16,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { collectSyncableFiles } from '../src/commands/import.ts';
+import { singleFileReservedSkillRefusal } from '../src/commands/import-reserved-paths.ts';
 import { worktreeManifest } from '../src/core/persistence/worktree-manifest.ts';
 import { flushTopologyTree } from '../src/core/persistence/topology-filesystem.ts';
 import { runManagedSourceClone } from '../src/core/persistence/topology-clone.ts';
@@ -23,10 +24,13 @@ import { topologyPrincipal } from '../src/core/persistence/topology-locks.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { embedStaleForSource } from '../src/core/embed-stale.ts';
+import { withBudgetTracker } from '../src/core/ai/gateway.ts';
+import { __resetOperatorGitConfigForTests } from '../src/core/hardened-git.ts';
 import { requireEmbedBackfillConsent, estimateEmbedBackfillUsd } from '../src/core/embed-consent.ts';
 import { embedCostStopVerdict, noteEmbedCostStop, type EmbedCostStopFields } from '../src/core/embed-cost-cap.ts';
-import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
+import { BudgetExhausted, BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { runEmbed, type EmbedResult } from '../src/commands/embed.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -442,4 +446,213 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
     expect(verdict).toContain('0.0490');
     expect(verdict).toContain('0.0020');
   }, 120_000);
+
+  test('Blocker 1: metered multi-chunk page banks and charges first split on cap stop, and resume sends only remaining chunks', async () => {
+    const lite = new PGLiteEngine();
+    try {
+      await lite.connect({});
+      await lite.initSchema();
+      // >128KB compiled_truth triggers per-page metering (PageEmbedGrant) in planPageEmbedding.
+      // Exceed PAGE_INLINE_MAX_BYTES (1 MiB) with clean prose so planPageEmbedding issues a real PageEmbedGrant row.
+      const body = '# Split Metered Page\n\n'
+        + Array.from({ length: 180 }, (_, i) => `## Section ${i}\n\nEngineering milestone note ${i} covering architecture design, sync durability, and search indexing. `.repeat(60)).join('\n\n');
+      const imported = await importFromContent(lite, 'docs/split-metered.md', body, { noEmbed: true, sourceId: 'default' });
+      const page = (await lite.getPage(imported.slug, { sourceId: 'default' }))!;
+      const chunks = await lite.executeRaw<{ chunk_index: number; len: number }>(
+        'SELECT chunk_index, length(chunk_text) AS len FROM content_chunks WHERE page_id = $1 ORDER BY chunk_index',
+        [page.id],
+      );
+      expect(chunks.length).toBeGreaterThan(100);
+
+      const seenInputs: string[][] = [];
+      __setEmbedTransportForTests(async ({ values }) => {
+        seenInputs.push([...values]);
+        const tokens = values.reduce((n, v) => n + Math.max(1, Buffer.byteLength(v, 'utf8')), 0);
+        return {
+          values,
+          embeddings: values.map(() => new Array(1536).fill(0.01)),
+          usage: { tokens },
+          warnings: [],
+        };
+      });
+
+      // Cap at ~60% of the first 100-chunk slice so withAdmittedEmbedBatch MUST split mid-batch, pay for the first
+      // prefix, hit BudgetExhausted on the remainder, persist the paid prefix, and book spend on page_embedding_budget.
+      const sliceBytes = chunks.slice(0, 60).reduce((s, c) => s + Number(c.len) + 50, 0);
+      const capUsd = (sliceBytes * 0.13) / 1_000_000;
+      const tightTracker = new BudgetTracker({
+        label: 'split-partial-test',
+        maxCostUsd: capUsd,
+        auditPath: '/dev/null',
+        capSource: 'user',
+      });
+      const firstRun = await withBudgetTracker(tightTracker, () =>
+        embedStaleForSource(lite, 'default', { concurrency: 1, batchSize: 2000 }),
+      );
+
+      expect(tightTracker.totalSpent).toBeGreaterThan(0);
+      expect(tightTracker.totalSpent).toBeLessThanOrEqual(capUsd + 1e-6);
+      expect(firstRun.embedded).toBeGreaterThan(0);
+      expect(firstRun.embedded).toBeLessThan(chunks.length);
+      const afterFirst = await lite.executeRaw<{ chunk_index: number; has_vec: boolean }>(
+        'SELECT chunk_index, embedding IS NOT NULL AS has_vec FROM content_chunks WHERE page_id = $1 ORDER BY chunk_index',
+        [page.id],
+      );
+      const embeddedFirst = afterFirst.filter(r => r.has_vec).length;
+      const remainingFirst = afterFirst.filter(r => !r.has_vec).length;
+      expect(embeddedFirst).toBe(firstRun.embedded);
+      expect(remainingFirst).toBe(chunks.length - firstRun.embedded);
+      const [ledger] = await lite.executeRaw<{ spent_usd: number; reserved_usd: number }>(
+        'SELECT spent_usd, reserved_usd FROM page_embedding_budget WHERE page_id = $1',
+        [page.id],
+      );
+      const firstLedgerSpent = Number(ledger?.spent_usd ?? 0);
+      expect(firstLedgerSpent).toBeGreaterThan(0);
+      expect(Number(ledger?.reserved_usd ?? 0)).toBe(0);
+
+      // Resume with ample budget: must send ONLY the remaining chunks, never re-billing the already-embedded prefix.
+      seenInputs.length = 0;
+      const resumeTracker = new BudgetTracker({
+        label: 'split-partial-resume',
+        maxCostUsd: 1.0,
+        auditPath: '/dev/null',
+        capSource: 'user',
+      });
+      const secondRun = await withBudgetTracker(resumeTracker, () =>
+        embedStaleForSource(lite, 'default', { concurrency: 1, batchSize: 2000 }),
+      );
+      expect(secondRun.embedded).toBe(remainingFirst);
+      expect(seenInputs.flat()).toHaveLength(remainingFirst);
+      const [ledgerAfter] = await lite.executeRaw<{ spent_usd: number; reserved_usd: number }>(
+        'SELECT spent_usd, reserved_usd FROM page_embedding_budget WHERE page_id = $1',
+        [page.id],
+      );
+      expect(Number(ledgerAfter?.spent_usd ?? 0)).toBeGreaterThan(firstLedgerSpent);
+      expect(Number(ledgerAfter?.reserved_usd ?? 0)).toBe(0);
+    } finally {
+      __setEmbedTransportForTests(null);
+      await lite.disconnect();
+    }
+  }, 60_000);
+
+  test('Blocker 2: estimateEmbedBackfillUsd collapses title whitespace identically to buildContextualPrefix', async () => {
+    const lite = new PGLiteEngine();
+    try {
+      await lite.connect({});
+      await lite.initSchema();
+      await lite.putPage('docs/whitespace-title', {
+        title: 'A B',
+        type: 'note',
+        compiled_truth: '# A B\n\nBody text for estimation parity.\n',
+        timeline: '',
+        frontmatter: {},
+      }, { sourceId: 'default' });
+      const page = (await lite.getPage('docs/whitespace-title', { sourceId: 'default' }))!;
+      await lite.executeRaw("UPDATE pages SET contextual_retrieval_mode = 'title' WHERE id = $1", [page.id]);
+      await lite.upsertChunks('docs/whitespace-title', [
+        { chunk_index: 0, chunk_text: 'Chunk body zero.', token_count: 10, chunk_source: 'compiled_truth' },
+        { chunk_index: 1, chunk_text: 'Chunk body one.', token_count: 10, chunk_source: 'compiled_truth' },
+      ], { sourceId: 'default' });
+
+      const compactEst = await estimateEmbedBackfillUsd(lite, {});
+      expect(compactEst).not.toBeNull();
+
+      await lite.executeRaw('UPDATE pages SET title = $1 WHERE id = $2', ['A' + ' '.repeat(300) + 'B', page.id]);
+      const paddedEst = await estimateEmbedBackfillUsd(lite, {});
+      expect(paddedEst).toBeCloseTo(compactEst!, 12);
+
+      // A title that sanitizes to empty ('</context>   ') adds zero wrapper chars.
+      await lite.executeRaw('UPDATE pages SET title = $1 WHERE id = $2', ['', page.id]);
+      const emptyEst = await estimateEmbedBackfillUsd(lite, {});
+      await lite.executeRaw('UPDATE pages SET title = $1 WHERE id = $2', ['</context>   ', page.id]);
+      const strippedEst = await estimateEmbedBackfillUsd(lite, {});
+      expect(strippedEst).toBeCloseTo(emptyEst!, 12);
+    } finally {
+      await lite.disconnect();
+    }
+  }, 60_000);
+});
+
+describe('Blocker 3 & 4 regressions: external skills dir + symlink prefix + global core.symlinks=false', () => {
+  test('Blocker 3: directory import inside external repo skills/ skips reserved files, and single-file through symlinked prefix still refuses', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-ext-skills-'));
+    const home = join(tmp, 'home');
+    const bound = join(tmp, 'bound');
+    const extRepo = join(tmp, 'ext-repo');
+    const symlinkPrefix = join(tmp, 'symlink-prefix');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(bound, { recursive: true });
+    mkdirSync(join(extRepo, 'skills', 'nested-skill'), { recursive: true });
+    git(bound, 'init', '-q', '-b', 'main');
+    writeFileSync(join(bound, 'readme.md'), '# Bound\n\nMain source.\n');
+    git(bound, 'add', '.');
+    gitCommit(bound, 'init bound');
+
+    git(extRepo, 'init', '-q', '-b', 'main');
+    writeFileSync(join(extRepo, 'skills', 'nested-skill', 'SKILL.md'), '# Skill\n\nDo not import as ordinary page.\n');
+    git(extRepo, 'add', '.');
+    gitCommit(extRepo, 'init ext');
+    symlinkSync(extRepo, symlinkPrefix);
+
+    try {
+      const initRes = await runCli(home, tmp, 'init', '--pglite', '--no-embedding');
+      expect(initRes.code, initRes.stderr).toBe(0);
+      const addRes = await runCli(home, tmp, 'sources', 'add', 'bound-src', '--path', bound);
+      expect(addRes.code, addRes.stderr).toBe(0);
+
+      // 3a: importing the subfolder inside skills/ of an external git repo skips SKILL.md cleanly
+      const dirRes = await runCli(home, tmp, 'import', join(extRepo, 'skills', 'nested-skill'), '--source', 'bound-src', '--no-embed', '--json');
+      expect(dirRes.code, dirRes.stderr).toBe(0);
+      const parsed = JSON.parse(dirRes.stdout.slice(dirRes.stdout.indexOf('{')));
+      expect(parsed.imported).toBe(0);
+      expect(parsed.errors).toBe(0);
+      expect(parsed.reserved_skill_skipped).toBe(1);
+
+      // 3b: single-file refusal resolves symlinked parent prefixes (like macOS /tmp -> /private/tmp) to catch skills/ in the enclosing worktree
+      const symlinkPrefixRefusal = singleFileReservedSkillRefusal(join(symlinkPrefix, 'skills', 'nested-skill', 'SKILL.md'), bound);
+      expect(symlinkPrefixRefusal).toMatchObject({ code: 'skill_bundle_required' });
+      const singleRes = await runCli(home, tmp, 'import', join(extRepo, 'skills', 'nested-skill', 'SKILL.md'), '--source', 'bound-src', '--no-embed', '--json');
+      expect(singleRes.code).not.toBe(0);
+      expect(singleRes.stderr).toContain('skill_bundle_required');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('Blocker 4: global core.symlinks=false matches native symlink digest while explicit local core.symlinks=true overrides global', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-global-symlinks-'));
+    const repo = join(tmp, 'repo');
+    const globalCfg = join(tmp, 'gitconfig');
+    mkdirSync(join(repo, 'notes'), { recursive: true });
+    writeFileSync(globalCfg, '[core]\n\tsymlinks = false\n');
+    try {
+      git(repo, 'init', '-q', '-b', 'main');
+      writeFileSync(join(repo, 'notes', 'real.md'), '# Real\n');
+      symlinkSync('real.md', join(repo, 'notes', 'link.md'));
+      git(repo, 'add', '.');
+      gitCommit(repo, 'track symlink');
+      // Remove any repo-local core.symlinks so global config decides, then replace link with Git's stub file.
+      try { git(repo, 'config', '--local', '--unset-all', 'core.symlinks'); } catch {}
+      rmSync(join(repo, 'notes', 'link.md'));
+      writeFileSync(join(repo, 'notes', 'link.md'), 'real.md');
+
+      const expected = `symlink:${createHash('sha256').update('real.md').digest('hex')}`;
+      withEnv({ GIT_CONFIG_GLOBAL: globalCfg }, () => {
+        __resetOperatorGitConfigForTests();
+        const m = worktreeManifest(repo, { withFiles: true });
+        expect(m.files!['notes/link.md']).toBe(expected);
+      });
+
+      // Local core.symlinks=true explicitly overrides global false -> stub is hashed as an untagged regular file.
+      git(repo, 'config', '--local', 'core.symlinks', 'true');
+      withEnv({ GIT_CONFIG_GLOBAL: globalCfg }, () => {
+        __resetOperatorGitConfigForTests();
+        const m = worktreeManifest(repo, { withFiles: true });
+        expect(m.files!['notes/link.md']).toBe(createHash('sha256').update('real.md').digest('hex'));
+      });
+    } finally {
+      __resetOperatorGitConfigForTests();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

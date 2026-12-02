@@ -33,7 +33,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { z } from 'zod';
 
-import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, capBatchItems, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, truncateEmbedInputs, withAdmittedEmbedBatch } from './embed-batch-plan.ts';
+import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, capBatchItems, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, runAdmittedEmbedBatches, splitEmbedHalf, truncateEmbedInputs, withAdmittedEmbedBatch } from './embed-batch-plan.ts';
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
 import { failedCallUsage, recordOnTracker } from './budget-record.ts';
@@ -1664,10 +1664,8 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
   const batches = typeof perCall === 'number' && Number.isSafeInteger(perCall) && perCall > 0
     ? planned.flatMap(batch => capBatchItems(batch, perCall)) : planned;
 
-  const allEmbeddings: Float32Array[] = [];
-  for (const batch of batches) {
-    allEmbeddings.push(...await embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, resolveTarget, opts));
-  }
+  const allEmbeddings = await runAdmittedEmbedBatches(batches, truncated.length, sent,
+    batch => embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, resolveTarget, opts));
   return screenEmbeddings(truncated, sent, allEmbeddings, `${recipe.id}:${modelId}`);
 }
 
@@ -1830,8 +1828,7 @@ async function embedSubBatch(
     // batch to make forward progress without dropping work.
     if (isTokenLimitError(err) && texts.length > MIN_SUB_BATCH) {
       shrinkOnMiss(recipe);
-      const mid = Math.ceil(texts.length / 2);
-      return [...await embedSubBatch(texts.slice(0, mid), model, providerOpts, expectedDims, recipe, modelId, requestedModelId, opts), ...await embedSubBatch(texts.slice(mid), model, providerOpts, expectedDims, recipe, modelId, requestedModelId, opts)];
+      return splitEmbedHalf(texts, slice => embedSubBatch(slice, model, providerOpts, expectedDims, recipe, modelId, requestedModelId, opts));
     }
     reportEmbeddingAuthFailure(recipe, err);
     throw normalizeAIError(err, `embed(${recipe.id}:${modelId})`, redactKeys, embeddingModelNotFoundHint());
@@ -1913,7 +1910,7 @@ export async function embedMultimodal(
   const mmModelId = `${recipe.id}:${parsed.modelId}`;
   const charsPerToken = Math.max(recipe.touchpoints.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN, 1);
   const estimatedInputTokens = inputs.reduce((n, input) => n + (input.kind === 'text' ? Math.ceil(input.text.length / charsPerToken) : MULTIMODAL_IMAGE_TOKEN_CEILING), 0);
-  const reservation = await admitSingleEmbedReservation(tracker, { modelId: mmModelId, estimatedInputTokens, maxOutputTokens: 0, kind: 'embed', label: 'gateway.multimodal' });
+  const reservation = await admitSingleEmbedReservation(tracker, { modelId: mmModelId, estimatedInputTokens, maxOutputTokens: 0, kind: 'embed', label: 'gateway.multimodal' }, opts.abortSignal);
   const usage: { tokens: number | null } = { tokens: 0 };
   try {
     const out = await embedMultimodalUnmetered(inputs, opts, usage);

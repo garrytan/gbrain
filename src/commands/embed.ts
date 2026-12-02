@@ -36,7 +36,7 @@ import { slog, serr } from '../core/console-prefix.ts';
 import { embedBudgetStopVerdict, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
 import { embedCostCap, embedCostStopVerdict, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
-import { loadPricingOverrides } from '../core/budget/budget-tracker.ts';
+import { BudgetExhausted, loadPricingOverrides } from '../core/budget/budget-tracker.ts';
 import { filterOutEmbedSkipped, isEmbedSkipped } from '../core/embed-skip.ts';
 import { runSlidingPool } from '../core/worker-pool.ts';
 import { isAborted, anySignal, AbortError } from '../core/abort-check.ts';
@@ -1258,7 +1258,7 @@ async function embedPage(
     return;
   }
   result.embedded += install.installed;
-  if (failed > 0) {
+  if (failed > 0 && !(firstError instanceof BudgetExhausted && signal?.aborted)) {
     recordFailure(result, failed, slug, firstError);
     serr(`  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${toEmbed.length - failed}`);
     await healAndReportOverLength(engine, slug, page.source_id, firstError, toEmbed.map(c => c.chunk_text), serr);
@@ -1454,7 +1454,7 @@ async function embedAll(
         return;
       }
       result.embedded += install.installed;
-      if (failed > 0) {
+      if (failed > 0 && !(firstError instanceof BudgetExhausted && signal?.aborted)) {
         recordFailure(result, failed, page.slug, firstError);
         serr(`\n  ${page.slug}: ${failed} chunk(s) failed to embed; embedded the other ${toEmbed.length - failed}`);
         await healAndReportOverLength(engine, page.slug, pageSourceId, firstError, toEmbed.map(c => c.chunk_text), serr);
@@ -2160,7 +2160,7 @@ async function embedAllStale(
           }));
           if (!install.complete && install.installed === 0) return;
           result.embedded += install.installed;
-          if (failed > 0) {
+          if (failed > 0 && !(firstError instanceof BudgetExhausted && effectiveSignal.aborted)) {
             recordFailure(result, failed, slug, firstError);
             serr(`\n  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${stale.length - failed}`);
             await healAndReportOverLength(engine, slug, keySourceId, firstError, stale.map(c => c.chunk_text), serr);
@@ -2274,11 +2274,11 @@ async function embedAllStale(
 async function embedPageTexts(
   texts: string[],
   opts: EmbedBatchWithBackoffOpts = {},
-): Promise<{ embeddings: (Float32Array | null)[]; failed: number; firstError?: unknown }> {
+): Promise<{ embeddings: (Float32Array | null)[]; failed: number; firstError?: unknown; partial?: import('../core/ai/embed-batch-plan.ts').PartialEmbedProgress }> {
   try {
     // #4616: the gateway already isolated degenerate items; keep the rest.
-    const { vectors, refused } = await embedBatchKeepingUsable(texts, opts);
-    return { embeddings: vectors, failed: refused?.failures.length ?? 0, firstError: refused };
+    const { vectors, refused, partial } = await embedBatchKeepingUsable(texts, opts);
+    return { embeddings: vectors, failed: refused?.failures.length ?? (partial ? texts.length - partial.completed : 0), firstError: refused ?? partial?.error, ...(partial ? { partial } : {}) };
   } catch (e: unknown) {
     if (opts.abortSignal?.aborted || isAIInvocationPolicyError(e)) throw e; // shutdown or a spend refusal, not a chunk problem
     if (isEmbeddingZeroNormError(e)) throw e; // nothing usable: fanning out would re-send the same inputs

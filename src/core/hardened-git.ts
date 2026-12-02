@@ -50,6 +50,7 @@ export const noLazyFetchEnv = (): NodeJS.ProcessEnv => lazyFetchOff ? NO_LAZY_FE
 
 const OPERATOR_CONFIG_TTL_MS = 30_000;
 let operatorConfig: { key: string; at: number; values: string[] } | null = null;
+let operatorSymlinksConfig: { key: string; at: number; value: boolean | null } | null = null;
 
 /**
  * #7584: the `safe.directory` entries in the operator's system and global Git config, in Git's order, read from `/` so no
@@ -86,7 +87,27 @@ function rememberOperatorConfig(key: string, stdout: Buffer | null): string[] {
   return values;
 }
 
-export function __resetOperatorGitConfigForTests(): void { operatorConfig = null; }
+/**
+ * The operator's system/global `core.symlinks` boolean, read from `/` so no repository config takes part.
+ * Returns `false` when operator config disables symlinks, `true` when enabled, or `null` when unset/unreadable.
+ */
+export function operatorConfigCoreSymlinks(): boolean | null {
+  const key = operatorConfigKey();
+  if (operatorSymlinksConfig?.key === key && Date.now() - operatorSymlinksConfig.at < OPERATOR_CONFIG_TTL_MS) {
+    return operatorSymlinksConfig.value;
+  }
+  const run = spawnSync('git', ['config', '--includes', '--bool', '--get', 'core.symlinks'], {
+    ...operatorConfigOptions(),
+    env: { ...gitChildEnv(), LC_ALL: 'C' },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const out = run.status === 0 ? run.stdout.toString('utf8').trim() : '';
+  const value = out === 'false' ? false : out === 'true' ? true : null;
+  operatorSymlinksConfig = { key, at: Date.now(), value };
+  return value;
+}
+
+export function __resetOperatorGitConfigForTests(): void { operatorConfig = null; operatorSymlinksConfig = null; }
 
 /**
  * System and global config stay off and every `GIT_*` variable is dropped, except the operator's `safe.directory` entries
