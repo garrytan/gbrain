@@ -279,6 +279,93 @@ describe('confinement', () => {
 });
 
 describe('remove', () => {
+  test('retires a deleted destination including its shared-only ledger without touching sibling installs (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const sibling = tmp('gb-bridge-sibling-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    for (const target of [dest, sibling]) {
+      applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: target, slugs: ['alpha'], mode: 'full' }), APPLY(target, statePath));
+    }
+    const before = loadBridgeState({ statePath });
+    rmSync(dest, { recursive: true });
+
+    removeHarnessBridge({
+      harness: 'claude-code', destDir: dest, slugs: null, statePath, dryRun: true, nowIso: '2026-08-16T00:00:00Z',
+    });
+    expect(loadBridgeState({ statePath })).toEqual(before);
+
+    removeHarnessBridge({
+      harness: 'claude-code', destDir: dest, slugs: null, statePath, dryRun: false, nowIso: '2026-08-16T00:00:00Z',
+    });
+    expect(findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest })).toBeUndefined();
+    expect(findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest: sibling })).toEqual(
+      findBridgeEntry(before, { harness: 'claude-code', dest: sibling }),
+    );
+    expect(existsSync(dest)).toBe(false);
+    expect(readFileSync(join(sibling, 'conventions', 'style.md'), 'utf8')).toBe('convention content\n');
+  });
+
+  test('retires an already shared-only entry after dest deletion while preserving an existing dest (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' }), APPLY(dest, statePath));
+    const remove = (opts: { slugs?: string[] | null; dryRun?: boolean } = {}) => removeHarnessBridge({
+      harness: 'claude-code', destDir: dest, slugs: opts.slugs ?? null, statePath, dryRun: opts.dryRun ?? false, nowIso: '2026-08-16T00:00:00Z',
+    });
+
+    remove();
+    expect(readFileSync(join(dest, 'conventions', 'style.md'), 'utf8')).toBe('convention content\n');
+    const sharedOnlyBytes = readFileSync(statePath, 'utf8');
+    // Existing destination: re-running keeps shared-only entry untouched.
+    remove();
+    expect(readFileSync(statePath, 'utf8')).toBe(sharedOnlyBytes);
+
+    rmSync(dest, { recursive: true });
+    // Dry run does not modify ledger bytes.
+    remove({ dryRun: true });
+    expect(readFileSync(statePath, 'utf8')).toBe(sharedOnlyBytes);
+    // Requesting an unowned explicit skill does not silently retire the entry.
+    const unowned = remove({ slugs: ['ghost'] });
+    expect(unowned.notOwned).toEqual(['ghost']);
+    expect(readFileSync(statePath, 'utf8')).toBe(sharedOnlyBytes);
+    // Full remove retires the absent shared-only destination.
+    remove();
+    expect(loadBridgeState({ statePath }).entries).toEqual([]);
+  });
+
+  test('explicit skill removal on a deleted dest retains unselected skills and retires after the last owned skill (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha', 'beta'], mode: 'full' }), APPLY(dest, statePath));
+    rmSync(dest, { recursive: true });
+
+    removeHarnessBridge({ harness: 'claude-code', destDir: dest, slugs: ['alpha'], statePath, nowIso: '2026-08-16T00:00:00Z' });
+    const mid = findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest });
+    expect(Object.keys(mid?.written ?? {}).sort()).toEqual(['_shared', 'beta']);
+
+    removeHarnessBridge({ harness: 'claude-code', destDir: dest, slugs: ['beta'], statePath, nowIso: '2026-08-16T00:00:00Z' });
+    expect(loadBridgeState({ statePath }).entries).toEqual([]);
+  });
+
+  test('does not retire a shared-only ledger when dest is a dangling symlink (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' }), APPLY(dest, statePath));
+    const remove = () => removeHarnessBridge({
+      harness: 'claude-code', destDir: dest, slugs: null, statePath, nowIso: '2026-08-16T00:00:00Z',
+    });
+    remove();
+    const before = readFileSync(statePath, 'utf8');
+    rmSync(dest, { recursive: true });
+    symlinkSync(`${dest}-missing`, dest);
+    remove();
+    expect(readFileSync(statePath, 'utf8')).toBe(before);
+  });
+
   test('removes ledger-owned files only; user files and shared deps survive', () => {
     const root = fixtureRoot();
     const dest = tmp('gb-bridge-dest-');
