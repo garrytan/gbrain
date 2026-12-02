@@ -19,7 +19,8 @@
  *    holds ends by the caller's deadline and commits nothing, and the owner's activation outside a transaction runs on a
  *    store handle with that deadline. An owner-socket call whose native write waits for a held page key past
  *    `deadline_at` gets the store's own answer, `timeout` reason `key_wait`, not the owner timer's `outcome_unknown`,
- *    and nothing of it is saved. A transaction keeps its configured budget when the client's deadline is later; a deadline past
+ *    and nothing of it is saved. After `outcome_unknown` (a commit the store took whose answer comes past the owner's
+ *    grace) the next read shows the write fully saved or fully absent, never half. A transaction keeps its configured budget when the client's deadline is later; a deadline past
  *    setTimeout's limit is kept and does not end a transaction at once; the binding gets no deadline past its horizon. In single-user mode no store
  *    handle takes a deadline (owner socket and in process).
  * 2. Fails on: an owner that sets only its reply timer from `deadline_at` (the store handle never takes the deadline);
@@ -41,7 +42,8 @@
  *    checks activation's wiring only: activation reads the flag key by a scan, not a keyed read, so it cannot be made to
  *    wait on a held key on demand. Test (14) makes a page write wait on the page key a transaction's rerun holds, and
  *    hands the engine's answer to the owner 100 ms late: the store's key wait and the owner's timer end at the same
- *    deadline_at, and the lag makes that race come out one way.
+ *    deadline_at, and the lag makes that race come out one way. Test (15) delays the answer of the store's commit, after
+ *    the real commit, past the owner's grace.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -60,6 +62,7 @@ import { MAX_TIMER_DELAY_MS } from '../src/core/rust-engine/owner-ipc/timer.ts';
 import { withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { withReadDeadline } from '../src/core/read-deadline.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+import { OWNER_NATIVE_ANSWER_GRACE_MS } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { createSource } from './engine-parity/harness.ts';
 import { rustActivate, rustPack, rustPublicationFlag, rustWritePack } from '../src/core/shared-skills/rust-publication.ts';
 
@@ -398,6 +401,35 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     expect({ code: err?.code, reason: err?.reason, nativeAnswer, saved: (await owner.getPage(slug))?.title })
       .toEqual({ code: 'timeout', reason: 'key_wait', nativeAnswer: { code: 'timeout', reason: 'key_wait' }, saved: 'Holder kept' });
     expect(answeredAt - deadlineAt).toBeLessThanOrEqual(ANSWER_MARGIN_MS);
+  }, 30_000);
+
+  test('(15) a commit the store already took that settles past the grace ends outcome_unknown; the next read shows the write fully saved or fully absent, never half', async () => {
+    const { engine, connection, close } = await ownerClient(dir);
+    closers.push(close);
+    const slug = 'notes/grace-taken';
+    const proto = ((await loadRustArmAddon()).Brain as unknown as { prototype: { commitTransaction(): Promise<unknown> } }).prototype;
+    const original = proto.commitTransaction;
+    let committed = false;
+    // The store takes the commit, then its answer comes back past the owner's grace (the gap this pins).
+    proto.commitTransaction = async function (this: unknown) {
+      const position = await original.call(this);
+      committed = true;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, deadlineAt + OWNER_NATIVE_ANSWER_GRACE_MS + 500 - Date.now())));
+      return position;
+    };
+    // Far enough for the import to reach its commit before the deadline.
+    const deadlineAt = Date.now() + 3_000;
+    let err = null as { code?: unknown; reason?: unknown } | null;
+    try {
+      await statement(deadlineAt, () => connection.request('fn', 'importFromContent',
+        [slug, '---\ntitle: Grace taken\ntype: note\ntags: [grace-tag]\n---\nCommitted before the deadline, answered after the grace.\n', {}]))
+        .catch((e: unknown) => { err = e as never; });
+    } finally { proto.commitTransaction = original; }
+    // The owner holds a read that would confirm the write until the write has settled, so this read is final.
+    const parts = [(await engine.getPage(slug)) !== null, (await engine.getChunks(slug)).length > 0, (await engine.getTags(slug)).includes('grace-tag')];
+    expect({ code: err?.code, reason: err?.reason, committed }).toEqual({ code: 'owner_unavailable', reason: 'outcome_unknown', committed: true });
+    expect(parts.every((part) => part === parts[0])).toBe(true);
+    expect(parts).toEqual([true, true, true]);
   }, 30_000);
 
   test('(6) a served-transaction statement waiting on a key a younger transaction holds ends timeout key_wait at its deadline; no rerun, nothing kept', async () => {

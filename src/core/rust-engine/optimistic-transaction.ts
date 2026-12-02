@@ -28,7 +28,7 @@ import { transactionAborted } from '../postgres-engine/transaction-abort.ts';
 import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
 import { setDeadlineTimer } from './owner-ipc/timer.ts';
-import { nativeCallDeadline, nativeDeadlineAt } from './native-call-deadline.ts';
+import { nativeCallDeadline, nativeDeadlineAt, noteNativeDeadlineInstalled } from './native-call-deadline.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
@@ -129,7 +129,9 @@ export function transactionDeadlineAt(): number | undefined {
   const ms = local === undefined ? rustTransactionDeadlineMs() : undefined;
   const own = local ?? (ms === undefined ? undefined : Date.now() + ms);
   const sent = nativeCallDeadline();
-  return nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
+  const deadlineAt = nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
+  if (sent !== undefined && deadlineAt !== undefined) noteNativeDeadlineInstalled();
+  return deadlineAt;
 }
 
 function deadlineError(member: string): Error {
@@ -349,5 +351,7 @@ export function brainWithCallDeadline(brain: StoreBrain): StoreBrain {
   const own = callDeadline().deadlineAt;
   const sent = nativeCallDeadline();
   const deadlineAt = nativeDeadlineAt(own === undefined ? sent : sent === undefined ? own : Math.min(own, sent));
-  return deadlineAt !== undefined && typeof brain.withDeadline === 'function' ? carryFoldersUnseeded(brain, brain.withDeadline(deadlineAt) as StoreBrain) : brain;
+  if (deadlineAt === undefined || typeof brain.withDeadline !== 'function') return brain;
+  if (sent !== undefined) noteNativeDeadlineInstalled();
+  return carryFoldersUnseeded(brain, brain.withDeadline(deadlineAt) as StoreBrain);
 }

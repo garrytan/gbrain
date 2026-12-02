@@ -8,8 +8,11 @@
  *   and a free permit goes to the connections in turn (round-robin, FIFO inside one connection; a call an orphan holds
  *   back, below, is passed over until it may run), so one client that floods the owner does not starve another. At its
  *   `deadline_at` a call ends with `timeout`: reason `not_started` when it never left the queue, `outcome_unknown` when
- *   it was running (the store does not observe the abort, so a running write can still commit). A `cancel` frame ends
- *   it with nothing more sent.
+ *   it was running (the store does not observe the abort, so a running write can still commit). A running call whose
+ *   store work took the deadline itself (multi-user mode, native-call-deadline.ts) ends there in the store, so the
+ *   owner waits up to OWNER_NATIVE_ANSWER_GRACE_MS past `deadline_at` for that answer and sends it (`timeout` reason
+ *   `key_wait`: nothing committed; or what the call returned); `outcome_unknown` comes only when the grace runs out. A
+ *   `cancel` frame ends it with nothing more sent.
  * - Every call runs under its own AbortController: the request signal of the call (request-signal.ts), any
  *   AbortSignal argument the client sent, and the read deadline of the caller are restored in the owner.
  * - A permit is released only when the engine call itself settles, never when its reply is sent early (a timeout or
@@ -53,7 +56,7 @@ import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import type { BrainEngine } from '../../engine.ts';
 import { withRequestSignal } from '../../request-signal.ts';
 import { withReadDeadline } from '../../read-deadline.ts';
-import { withNativeCallDeadline } from '../native-call-deadline.ts';
+import { withNativeCallDeadline, type NativeDeadlineMark } from '../native-call-deadline.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { withMemberClaim, type MemberClaim } from '../../member-claim.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';
@@ -77,6 +80,15 @@ import { IMPORT_CLIENT_FILE } from '../served/client-files.ts';
 import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, SERVED_STORE_KEYS } from '../served/store-returning.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
 import { remoteMemberPolicy } from '../served/remote-member-policy.ts';
+
+/**
+ * How long past `deadline_at` the owner waits for a running call's own answer when its store work took that deadline
+ * (`NativeDeadlineMark`). The store's key wait ends at `deadline_at` itself (it polls every 2 ms), then rolls back and
+ * returns through N-API in milliseconds; a second covers a busy event loop or a GC pause by a wide margin. It is half
+ * the clients' own grace (CLIENT_DEADLINE_GRACE_MS, 2 s, in client.ts and served/client.ts), so the owner's answer,
+ * the store's or `outcome_unknown` when the grace runs out, reaches the client before the client gives up by itself.
+ */
+export const OWNER_NATIVE_ANSWER_GRACE_MS = 1_000;
 
 /** Whole operations only a protocol v3 session sends. */
 const V3_ONLY_OPERATIONS: ReadonlySet<string> = new Set([IMPORT_CLIENT_FILE, SERVED_STORE_CALL, SERVED_STORE_KEYS, SERVED_BRAIN_CALL]);
@@ -787,8 +799,9 @@ export async function serveOwnerEngine(
     let access: CallerAccess | null, claim: MemberClaim | null;
     try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); claim = frameMemberClaim(member, frame.claim); } catch (error) { refuse(error); return; }
     // The store work runs under the caller's deadline too (native-call-deadline.ts): a multi-user key wait ends at it.
+    const native: NativeDeadlineMark = { installed: false };
     const invoke = () => runAsOwnerClientCall(() => withNativeCallDeadline(deadlineAt,
-      () => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args))));
+      () => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args)), native));
     // The call runs under the caller's access record (re-checked by withCallerAccess) or none, its claim (member-claim.ts, never inherited),
     // exempt from the owner's host-fence refusal (fence-dispatch.ts), and a v3 call inside its session's scope (served/session.ts).
     const scoped = () => withMemberClaim(claim, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
@@ -799,7 +812,7 @@ export async function serveOwnerEngine(
       if (Date.now() >= deadlineAt) { expire(call, true); return; }
       const ms = Math.max(0, deadlineAt - Date.now());
       call.deadlineMs = ms;
-      call.timer = setDeadlineTimer(() => {
+      const timeOut = () => {
         if (call.done) return;
         const queued = call.queued;
         // A call still queued behind an orphan never ran, but it cannot say the orphan did not commit either.
@@ -808,6 +821,12 @@ export async function serveOwnerEngine(
         call.reply({ t: 'result', id, ok: false, error: served ? served.encodeError(timedOut) : encodeError(timedOut) });
         leaveQueue(call);
         controller.abort(timeoutReason());
+      };
+      call.timer = setDeadlineTimer(() => {
+        // A running call whose store work took this deadline ends there in the store: its own answer (sent when it
+        // settles, answerCall) says whether anything committed. outcome_unknown only when it has not come in the grace.
+        if (!call.done && !call.queued && native.installed) { call.timer = setDeadlineTimer(timeOut, OWNER_NATIVE_ANSWER_GRACE_MS, { unref: true }); return; }
+        timeOut();
       }, ms, { unref: true });
     }
     Object.assign(call, { seq: ++admitted, queued: true, released: false });

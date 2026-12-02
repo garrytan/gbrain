@@ -9,7 +9,10 @@
  * (`callDeadline`), so in multi-user mode a store key wait that reaches it ends `timeout` (reason `key_wait`) before
  * the call is admitted, and nothing of that call commits. A transaction the call opens takes the earlier of it and the
  * transaction's own budget. A commit the native store has already taken is not stopped: it can still finish after the
- * deadline, while the owner's reply timer answers the caller `timeout` reason `outcome_unknown`.
+ * deadline. The owner gives each call it dispatches a `NativeDeadlineMark`; `brainWithCallDeadline` and
+ * `transactionDeadlineAt` set it when the call's store work takes the sent deadline, and the owner's reply timer then
+ * waits a bounded grace for the native answer (owner-ipc/server.ts, OWNER_NATIVE_ANSWER_GRACE_MS) before it answers
+ * `timeout` reason `outcome_unknown`.
  *
  * Any finite deadline is kept. The deadline a store handle or transaction begin is given (`nativeDeadlineAt`, applied
  * after every source is combined) is capped NATIVE_DEADLINE_HORIZON_MS (ten years) ahead: the binding cannot convert
@@ -30,11 +33,26 @@ export function nativeDeadlineAt(at: number | undefined): number | undefined {
   return Math.min(at, Date.now() + NATIVE_DEADLINE_HORIZON_MS);
 }
 
-/** Runs `fn` with the native call deadline `deadlineAt` (the earlier one when a deadline is already set); none: `fn` as is. */
-export function withNativeCallDeadline<T>(deadlineAt: number | undefined, fn: () => T): T {
+/** One dispatched call's mark: `installed` once a store handle or transaction of the call took the sent deadline. */
+export interface NativeDeadlineMark { installed: boolean }
+
+const marks = new AsyncLocalStorage<NativeDeadlineMark>();
+
+/**
+ * Runs `fn` with the native call deadline `deadlineAt` (the earlier one when a deadline is already set); none: `fn` as
+ * is. With `mark`, the store work of `fn` sets it when it takes the deadline (`noteNativeDeadlineInstalled`).
+ */
+export function withNativeCallDeadline<T>(deadlineAt: number | undefined, fn: () => T, mark?: NativeDeadlineMark): T {
   if (typeof deadlineAt !== 'number' || !Number.isFinite(deadlineAt)) return fn();
   const outer = store.getStore();
-  return store.run(outer === undefined ? deadlineAt : Math.min(outer, deadlineAt), fn);
+  const run = () => store.run(outer === undefined ? deadlineAt : Math.min(outer, deadlineAt), fn);
+  return mark ? marks.run(mark, run) : run();
+}
+
+/** Marks the dispatched call this work runs for: its store work now ends by the sent deadline. No mark: nothing. */
+export function noteNativeDeadlineInstalled(): void {
+  const mark = marks.getStore();
+  if (mark) mark.installed = true;
 }
 
 /** The epoch-millisecond deadline of the client call this work runs for, or undefined. */
