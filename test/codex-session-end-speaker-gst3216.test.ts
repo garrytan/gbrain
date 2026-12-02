@@ -81,6 +81,13 @@ describe.skipIf(process.platform === 'win32')('Codex SessionEnd speaker', () => 
     expect(await sessionEnd('orchestrate', 'worker-ps.json', NUMBERED, true)).toEqual(AGENT);
     expect(await sessionEnd('work', 'owner-ps.json', NUMBERED, true)).toEqual({ kind: 'owner' });
     expect(await sessionEnd('orchestrate', 'worker-ps-x.json', 'task', true, 'codex', { x: '999 1 bogus' })).toEqual(AGENT);
+    // An inherited x stays exported unless unset; a process table larger than the exec limit then never reaches awk.
+    const big = Array.from({ length: 3 }, () => Bun.spawn(['/bin/sh', '-c', 'sleep 60', '_', ...Array.from({ length: 9 }, () => 'a'.repeat(120_000))], { stdio: ['ignore', 'ignore', 'ignore'] }));
+    try {
+      expect(await sessionEnd('orchestrate', 'worker-ps-x-big.json', 'task', true, 'codex', { x: '1' })).toEqual(AGENT);
+    } finally {
+      for (const p of big) p.kill();
+    }
   });
 
   test('a prompt of any length keeps the npm wrapper matched and the launcher in view', async () => {
