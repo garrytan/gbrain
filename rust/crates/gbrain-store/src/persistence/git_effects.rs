@@ -7,7 +7,7 @@
 //! so an effect whose claim moved changes nothing. The store keeps no persistence protocol
 //! setting, so the protocol predicate always holds.
 
-use super::effect_worker::{has_parked, pg_uuid};
+use super::effect_worker::{after, delay_us, has_parked, pg_uuid};
 use super::effects::{effect_by_id, write_effect};
 use super::write_claim_terms::worktree_of;
 use super::{all_requests, extra_is_null, extra_time};
@@ -140,7 +140,7 @@ fn git_effect_write_in(
     let now = env.now_micros();
     match what {
         GitEffectWrite::YieldToPublications { claims, delay_ms } => {
-            let delay_us = (delay_ms * 1000.0).round() as i64;
+            let delay_us = delay_us(*delay_ms)?;
             for claim in claims {
                 let (id, token) = claim_key(claim)?;
                 // `e.execution_token=t.token`: a null token matches no row.
@@ -156,7 +156,7 @@ fn git_effect_write_in(
                 e.claim_expires_at_us = None;
                 e.claim_owner = None;
                 e.error_code = Some("publication_pending".into());
-                e.next_attempt_at_us = now + delay_us;
+                e.next_attempt_at_us = after(now, delay_us)?;
                 e.updated_at_us = now;
                 write_effect(tx, &e)?;
             }
@@ -313,5 +313,31 @@ mod tests {
         .unwrap();
         assert_eq!(stored(&s, 1).state, "failed");
         assert_eq!(stored(&s, 2).state, "committed");
+    }
+
+    #[test]
+    fn a_yield_delay_no_timestamp_can_hold_refuses_before_any_effect_changes() {
+        for delay_ms in [1e30, -1e30, 9.3e15, f64::MAX] {
+            let s = store();
+            seed(&s, &[effect(1, json!({})), effect(2, json!({}))]);
+            let err = s
+                .git_effect_write(&GitEffectWrite::YieldToPublications {
+                    claims: claims(&[1, 2]),
+                    delay_ms,
+                })
+                .unwrap_err();
+            assert!(err.message.contains("out of range"), "{delay_ms}: {err}");
+            for id in [1, 2] {
+                assert_eq!(stored(&s, id).state, "running", "{delay_ms}");
+            }
+        }
+        let s = store();
+        seed(&s, &[effect(1, json!({}))]);
+        s.git_effect_write(&GitEffectWrite::YieldToPublications {
+            claims: claims(&[1]),
+            delay_ms: 5_000.0,
+        })
+        .unwrap();
+        assert_eq!(stored(&s, 1).state, "queued");
     }
 }
