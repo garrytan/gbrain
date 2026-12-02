@@ -52,6 +52,7 @@ import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { utcDate } from './cycle-date.ts';
 import { isConfigTruthy } from '../config.ts';
+import { backoffMarker, backoffUntil, markerAttempt } from './triage-backoff.ts';
 
 /**
  * Bump when the judge prompt or the JSON output shape changes. Old verdicts
@@ -455,6 +456,14 @@ export async function defaultEvidenceRetriever(
   }
 }
 
+/** dream_verdicts key for a take's unparseable-judge backoff marker (#10938); the 24h x 2^n backoff is the triage one. */
+function gradeBackoffKey(takeId: number, promptVersion: string, sig: string): [string, string] {
+  return [`grade_takes:take:${takeId}`, `${promptVersion}:${sig}`];
+}
+
+/** Output-token ceiling of one judge call; the budget pre-check estimates with the same value. */
+const JUDGE_MAX_OUTPUT_TOKENS = 600;
+
 /**
  * Production judge — calls gateway.chat with the GRADE_TAKE_PROMPT.
  * chatFn is injectable so tests can drive the parse path without the gateway
@@ -477,7 +486,7 @@ export async function defaultJudge(input: {
   const result = await chatFn({
     messages: [{ role: 'user', content: prompt }],
     ...(input.modelHint ? { model: input.modelHint } : {}),
-    maxTokens: 600,
+    maxTokens: JUDGE_MAX_OUTPUT_TOKENS,
     allowFallback: false,
   });
   const parsed = parseJudgeOutput(result.text);
@@ -487,7 +496,7 @@ export async function defaultJudge(input: {
     // indistinguishable from a genuine evidence-based verdict (#3910). The
     // per-take catch turns this into a warning and retries next cycle — the
     // same policy the loop already applies to thrown judge errors.
-    throw new Error(`judge output parse failed: unparseable judge response (${result.text.length} chars)`);
+    throw new Error(`judge output parse failed: unparseable judge response (${result.text.length} chars, stop_reason=${result.stopReason}, output_tokens=${result.usage.output_tokens}/${JUDGE_MAX_OUTPUT_TOKENS})`);
   }
   return parsed;
 }
@@ -686,6 +695,13 @@ class GradeTakesPhase extends BaseCyclePhase {
         continue;
       }
 
+      // #10938: a parse failure is not a verdict, but without a record every
+      // cycle pays to judge the same take again. Skip while its backoff holds.
+      const marker = await Promise.resolve().then(() => engine.getDreamVerdict(...gradeBackoffKey(take.id, promptVersion, sig))).catch(() => null);
+      if (backoffUntil(marker, judgeModelId, 0)) {
+        continue;
+      }
+
       // Budget pre-check. #2811: the input estimate is size-derived — real
       // evidence blocks vary from a one-line no-evidence note to the 4k cap,
       // and the old fixed 1200 underestimated a full block by ~2x.
@@ -694,7 +710,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         estimatedInputTokens: Math.ceil(
           (GRADE_TAKE_PROMPT.length + take.claim.length + evidence.length) / 4,
         ),
-        maxOutputTokens: 400,
+        maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS,
       });
       if (!budget.allowed) {
         result.budget_exhausted = true;
@@ -726,6 +742,11 @@ class GradeTakesPhase extends BaseCyclePhase {
           break;
         }
         result.warnings.push(detail);
+        if (msg.startsWith('judge output parse failed')) {
+          const attempt = markerAttempt(marker, judgeModelId, 0) + 1;
+          await Promise.resolve().then(() => engine.putDreamVerdict(...gradeBackoffKey(take.id, promptVersion, sig),
+            backoffMarker('unparseable', attempt, judgeModelId, 0))).catch(() => undefined);
+        }
         continue;
       }
       result.judge_calls_succeeded += 1;
