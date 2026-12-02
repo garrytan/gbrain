@@ -2287,4 +2287,36 @@ mod tests {
         assert_eq!(count("proposal", "[2.500]"), 1);
         assert_eq!(count("completeness", "8675309.00}"), 1);
     }
+
+    /// A seeded item's preimage keeps Postgres's digits, and the table probe prints them: `1.50` stays `1.50` in
+    /// `derived_generation_items.preimage::text` (a probe that printed the parsed value would show `1.5`).
+    #[test]
+    fn the_purge_probe_prints_a_seeded_preimage_with_its_digits() {
+        let store = store();
+        let row = activation("op1", 1.0);
+        store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap();
+        let id = store
+            .read()
+            .and_then(|read| source_records(&*read, "default"))
+            .unwrap()[0]
+            .id;
+        let preimage = crate::jsonb_exact::Exact::<Value>::from_pg_text(r#"{"n": 1.50}"#).unwrap();
+        let seeded = store
+            .write(|tx| seed_item(tx, id, "notes/seeded", "published", Some(preimage.clone())))
+            .unwrap();
+        assert!(seeded);
+        let count = |needle: &str| {
+            let probe: crate::facts::purge_plan::PurgeProbeArgs = serde_json::from_value(json!({
+                "table": "derived_generation_items", "sourceId": "default", "scoped": false,
+                "columns": ["preimage"], "rows": 100,
+                "needles": [{ "text": needle, "lower": needle, "escaped": needle }],
+            }))
+            .unwrap();
+            store.count_purge_probe(&probe).unwrap()
+        };
+        assert_eq!(count(r#""n": 1.50}"#), 1);
+        assert_eq!(count(r#""n": 1.5}"#), 0);
+    }
 }
