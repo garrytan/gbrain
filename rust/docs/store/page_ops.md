@@ -113,8 +113,13 @@ written by `brain.bumpPageRetrievals`. A hard delete drops the page's record in 
   `deletePurgedSlugStoreRows` does. Before the slug stores it drops the slug's write-gate holds in the source with the
   receipts of those holds (`trust::write_gate::delete_slug_holds`, the `deletePurgedSlugHolds` rule): `deletePages`
   drops every hold of the slug, `purgeDeletedPages` only the holds last seen up to the page's `deleted_at`, so a hold
-  that arrived after the soft delete stays. The single `deletePage` keeps the holds, as the SQL engines do. PGLite also
-  scrubs ratings, weights, the volunteer log, the gazetteer and core-edit notices, which this scrub does not touch.
+  that arrived after the soft delete stays. The same scrub (`scrub_purged_slugs`, `page_ops.rs`) also removes the
+  gazetteer entries (`mention_state::scrub_purged_entries`), the volunteer log (`volunteer_events::scrub_purged_slugs`)
+  and the retrieval logs, ratings and weights (`retrieval_feedback::scrub_purged_slugs`) that name the slug, and the
+  slug's secret store occurrences (`secret_store::purge_for_deleted_pages`). The single `deletePage` runs none of this:
+  it removes the page and its versions and nothing else (`pages.rs` `delete_page`), so it keeps the holds and every
+  one of these rows, as PGLite's plain `DELETE FROM pages` does. Core-edit notices, which PGLite scrubs, this scrub does
+  not touch.
 
 ## The purgeDeletedPages holds
 
