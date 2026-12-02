@@ -18,6 +18,7 @@ import { detectAgentLaunched, hookAncestry, type AncestorProcess } from '../src/
 setDefaultTimeout(60_000);
 
 const SPEAKER = resolve(import.meta.dir, '../src/core/context/session-speaker.ts');
+const BIG = 'Brief:\n' + 'x'.repeat(20_000);
 const NUMBERED = 'Plan:\n1. read the code\n2. Use codex to check\n' + Array.from({ length: 12 }, (_, i) => `${i + 3}. step`).join('\n');
 let dir: string;
 
@@ -35,18 +36,26 @@ beforeAll(() => {
     "import { writeFileSync } from 'node:fs';",
     "writeFileSync(process.env.PROBE_OUT!, JSON.stringify(resolveSessionSpeaker({ env: process.env })));", ''].join('\n'));
   writeFileSync(join(dir, 'bin', 'gbrain'), ['#!/bin/sh', 'sleep 0.5', `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(dir, 'probe.ts'))}`, ''].join('\n'));
-  for (const f of ['codex', 'gbrain']) chmodSync(join(dir, 'bin', f), 0o755);
+  // The npm install: a node entry script that runs the native binary as its child with the same arguments.
+  const pkg = join(dir, 'node_modules', '@openai', 'codex');
+  mkdirSync(join(pkg, 'bin'), { recursive: true });
+  mkdirSync(join(pkg, 'vendor', 'codex'), { recursive: true });
+  writeFileSync(join(pkg, 'vendor', 'codex', 'codex'), readFileSync(join(dir, 'bin', 'codex')));
+  writeFileSync(join(pkg, 'bin', 'codex.js'), `const r = require('node:child_process').spawnSync(${JSON.stringify(join(pkg, 'vendor', 'codex', 'codex'))}, process.argv.slice(2), { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`);
+  writeFileSync(join(dir, 'bin', 'codex-npm'), ['#!/bin/sh', `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(pkg, 'bin', 'codex.js'))} "$@"`, ''].join('\n'));
+  for (const f of ['codex', 'gbrain', 'codex-npm']) chmodSync(join(dir, 'bin', f), 0o755);
+  chmodSync(join(pkg, 'vendor', 'codex', 'codex'), 0o755);
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-async function sessionEnd(stage: 'orchestrate' | 'work', name: string, prompt = 'task', viaPs = false): Promise<unknown> {
+async function sessionEnd(stage: 'orchestrate' | 'work', name: string, prompt = 'task', viaPs = false, codex = 'codex'): Promise<unknown> {
   const out = join(dir, name);
   const hook = buildCodexSessionEndCommand(join(dir, 'bin', 'gbrain'));
   const env: Record<string, string | undefined> = { ...process.env, HOOK_CMD: viaPs ? hook.replaceAll('/proc/$p/stat', '/nonexistent/$p/stat') : hook, PROBE_OUT: out };
   delete env.GBRAIN_SESSION_AGENT;
   delete env.GBRAIN_HOOK_ANCESTRY;
   // Started in the background of a shell that exits at once, so the fake codex leaves the test runner's ancestry.
-  const started = spawnSync('/bin/sh', ['-c', '"$0" exec "$1" "$2" </dev/null >/dev/null 2>&1 &', join(dir, 'bin', 'codex'), stage, prompt], { env, stdio: 'ignore' });
+  const started = spawnSync('/bin/sh', ['-c', '"$0" exec "$1" "$2" </dev/null >/dev/null 2>&1 &', join(dir, 'bin', codex), stage, prompt], { env, stdio: 'ignore' });
   expect(started.status).toBe(0);
   for (let i = 0; i < 150 && !existsSync(out); i++) await Bun.sleep(100);
   return JSON.parse(readFileSync(out, 'utf8'));
@@ -71,6 +80,12 @@ describe.skipIf(process.platform === 'win32')('Codex SessionEnd speaker', () => 
   test('without /proc (macOS) one ps snapshot gives the same verdicts', async () => {
     expect(await sessionEnd('orchestrate', 'worker-ps.json', NUMBERED, true)).toEqual(AGENT);
     expect(await sessionEnd('work', 'owner-ps.json', NUMBERED, true)).toEqual({ kind: 'owner' });
+  });
+
+  test('a prompt of any length keeps the npm wrapper matched and the launcher in view', async () => {
+    expect(await sessionEnd('work', 'owner-npm.json', BIG, false, 'codex-npm')).toEqual({ kind: 'owner' });
+    expect(await sessionEnd('work', 'owner-npm-ps.json', BIG, true, 'codex-npm')).toEqual({ kind: 'owner' });
+    expect(await sessionEnd('orchestrate', 'worker-big.json', BIG)).toEqual(AGENT);
   });
 });
 
