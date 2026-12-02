@@ -910,6 +910,7 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_SEED_PG17_URL: postgresql://postgres:postgres@localhost:5433/gbrain_test
+          GBRAIN_TEST_REQUIRE_SEED_PG17: '1'
           GBRAIN_PGBOUNCER_URL: postgresql://postgres:postgres@localhost:55433/gbrain_test?prepare=false
           GBRAIN_TEST_SEED_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
