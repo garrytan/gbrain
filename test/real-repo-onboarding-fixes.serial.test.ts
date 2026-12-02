@@ -498,6 +498,8 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
       expect(firstRun.embedded).toBeLessThan(chunks.length);
       expect(firstRun.budgetExhausted).toBeInstanceOf(BudgetExhausted);
       expect(firstRun.complete).toBe(false);
+      expect(firstRun.aborted).toBe(false);
+      expect(firstRun.remaining).toBe(chunks.length - firstRun.embedded);
       const afterFirst = await lite.executeRaw<{ chunk_index: number; has_vec: boolean }>(
         'SELECT chunk_index, embedding IS NOT NULL AS has_vec FROM content_chunks WHERE page_id = $1 ORDER BY chunk_index',
         [page.id],

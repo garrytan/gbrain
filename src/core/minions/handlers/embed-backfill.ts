@@ -350,20 +350,6 @@ export function makeEmbedBackfillHandler(
             `(embedded=${result.embedded}, chunksProcessed=${result.chunksProcessed}); aborted and resumable`,
         );
       }
-      if (result.budgetExhausted) {
-        return {
-          status: 'budget_exhausted',
-          sourceId,
-          embedded: result.embedded,
-          chunksProcessed: result.chunksProcessed,
-          pagesProcessed: result.pagesProcessed,
-          invalidated: result.invalidated,
-          ...(result.invalidationSkipped && { invalidationSkipped: result.invalidationSkipped }),
-          ...(result.contentDrift && { contentDrift: result.contentDrift }),
-          spentUsd: tracker.totalSpent,
-          budgetCapUsd: capUsd,
-        };
-      }
       if (result.aborted) {
         return {
           status: 'aborted',
