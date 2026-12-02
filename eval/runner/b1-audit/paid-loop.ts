@@ -813,8 +813,9 @@ export async function runAuditEpisode(opts: {
         if (isWrapUp) usedWrapUp = true;
         turns = turn;
 
+        const particleKey = keys.PARTICLE_API_KEY || (opts.keyless ? 'keyless-stub' : undefined);
         const compatEnv: Record<string, string | undefined> = {
-          PARTICLE_API_KEY: keys.PARTICLE_API_KEY || (opts.keyless ? 'keyless-stub' : undefined),
+          PARTICLE_API_KEY: particleKey,
           PARTICLE_BASE_URL: process.env.PARTICLE_BASE_URL,
         };
         const req = compatRequest(`particle:${bare}`, messages, {
