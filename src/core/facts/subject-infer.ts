@@ -168,7 +168,7 @@ export async function inferFactSubject(engine: BrainEngine, sourceId: string, in
   const candidates: Array<{ query: string; sentenceStart?: true }> = [
     ...[...new Set(input.fact.match(SLUG_IN_TEXT_RE) ?? [])].map(query => ({ query })),
     ...digitNames.map(({ query }) => ({ query })),
-    ...extractCandidates(input.fact).filter(c => !c.weak).map(shedOpener).filter(c => !insideDigitName(c.query)),
+    ...extractCandidates(input.fact).filter(c => !c.weak && !isElidedArticleWord(c.query)).map(shedOpener).filter(c => !insideDigitName(c.query)),
   ];
   const resolved = new Set<string>();
   const subjects = new Set<string>();
@@ -210,6 +210,11 @@ export async function inferFactSubject(engine: BrainEngine, sourceId: string, in
 function shedOpener<T extends { query: string }>(c: T): T {
   const [first, ...rest] = c.query.split(/\s+/);
   return rest.length && SENTENCE_OPENERS.has(first!.toLowerCase()) ? { ...c, query: rest.join(' ') } : c;
+}
+
+/** "L'utilisateur": a French elided article capitalises a common word; it is no name ("L'Oréal" keeps its capital). */
+function isElidedArticleWord(query: string): boolean {
+  return /^[Ll]['’]\p{Ll}/u.test(query);
 }
 
 function isNonName(query: string): boolean {
