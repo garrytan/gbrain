@@ -38,6 +38,7 @@ import { resolveOwnedDestination } from '../owned-folder/destination.ts';
 import { commitOwnedBatch, readOwnedState, writeOwnedState } from '../owned-folder/writer.ts';
 import { acquireCommitLock, COMMIT_LOCK_ENV, commitAndPush } from '../git/commit-push.ts';
 import { git } from '../git/git-run.ts';
+import { literalPathspecs } from '../git-env.ts';
 
 export { proveStoredSpeakerOwner, spliceSpeakerOwnerFrontmatter } from './speaker-backfill-proof.ts';
 export const IDENTITY_BACKFILL_INTENT = 'managed_maintenance_identity_backfill';
@@ -126,7 +127,7 @@ async function fileLocation(engine: BrainEngine, source: Source, page: StoredPag
       'Fix the Git repository permissions or safe.directory configuration before retrying.');
   }
   const repo = top.stdout.trim();
-  const tracked = git(repo, ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', path]);
+  const tracked = git(repo, ['ls-files', '--error-unmatch', '--', ...literalPathspecs([path])]);
   if (tracked.code === 0) return { mode: 'google_git' as const, path, root: dir, rel, repo };
   if (tracked.code === 1) return { mode: 'google_file' as const, path, root: dir, rel };
   throw opError('git_unavailable', `Could not check Git tracking state for ${path}: ${tracked.stderr.trim() || 'git ls-files failed'}`,
