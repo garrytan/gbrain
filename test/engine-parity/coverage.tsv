@@ -179,13 +179,13 @@ getPage	pages	yes	380	yes	yes	yes	serves
 readPageSnapshot	pages	yes	153	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1637	yes	yes	yes	serves
+putPage	pages	yes	1638	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	3	yes	yes	yes	serves
-softDeletePage	pages	yes	398	yes	yes	yes	serves
+softDeletePage	pages	yes	399	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
@@ -2099,8 +2099,8 @@ hasGuestSourceRow	cli_reads_import	yes	6	no	yes	yes	serves
 upsertGuestSource	cli_reads_import	yes	7	no	yes	yes	serves
 listGuestNotes	cli_reads_import	yes	1	no	yes	yes	serves
 claimGuestNotePublication	cli_reads_import	yes	1	no	yes	yes	serves
-insertGuestMark	cli_reads_import	yes	2	no	yes	yes	serves
-readGuestMarks	cli_reads_import	yes	3	no	yes	yes	serves
+insertGuestMark	cli_reads_import	yes	3	no	yes	yes	serves
+readGuestMarks	cli_reads_import	yes	4	no	yes	yes	serves
 readGuestPromotionKept	cli_reads_import	yes	1	no	yes	yes	serves
 linkGuestPromotion	cli_reads_import	yes	2	no	yes	yes	serves
 readGuestDeleteCheck	cli_reads_import	yes	2	no	yes	yes	serves

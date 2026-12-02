@@ -23,6 +23,11 @@ import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { addGroup, addMember, bindCredential } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { initGuestSource } from '../../src/core/guests/sources.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { HIDDEN, seedEntityBrain } from '../helpers/served-remote-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createSource, parityArms } from './harness.ts';
@@ -142,3 +147,53 @@ parityTest('a remote caller reads a page seal state as the in-process read does'
   return { world: await read(asWorld), alice: await read(asAlice) };
 });
 
+/** The tool result as a remote caller sees it, without per-arm fields: its JSON (or text), or its error. */
+function reply(out: { isError?: boolean; content?: Array<{ text?: string }> }): unknown {
+  const text = (out.content ?? []).map(c => c.text ?? '').join('\n');
+  if (out.isError === true) return { error: text };
+  let body: unknown;
+  try { body = JSON.parse(text.split('\n')[0]!); } catch { return { text }; }
+  // Clock-derived fields and the stamp's save date differ from arm to arm; everything else must match byte for byte.
+  const clock = new Set([...PER_ARM, 'effective_date', 'updated_at_iso', 'chunk_id', 'deleted_at', 'ingested_at', 'salience_touched_at',
+    'content_hash', 'revision', 'knowledge_revision', 'text_projection_revision', 'score']);
+  const strip = (v: unknown): unknown => typeof v === 'string' ? v.replace(/saved \d{4}-\d{2}-\d{2}/g, 'saved <date>')
+    : Array.isArray(v) ? v.map(strip)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !clock.has(k)).map(([k, x]) => [k, strip(x)])) : v;
+  return strip(body);
+}
+
+parityTest('a remote member reads guest notes through get_page, search and list_pages, a soft-deleted one included, as the in-process read does', {
+  methods: ['putPage', 'insertGuestMark', 'softDeletePage', 'readGuestMarks'],
+  timeout: 240_000,
+}, async (engine: BrainEngine, backend) => {
+  // The guest-note fixture of guest-note-save.test.ts: a broker token listed on the guest source saves two notes for bob-example.
+  for (const id of ['alice-example', 'bob-example']) await addMember(engine, id);
+  await addGroup(engine, 'team-a', ['bob-example']);
+  await setOwner(engine, 'alice-example');
+  await createSource(engine, backend, 'guests');
+  const actsFor = ['member:bob-example', 'group:team-a', 'guest'];
+  const minted = await mintLegacyToken(engine, { name: 'broker', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['guests'] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { mayActFor: actsFor });
+  await initGuestSource(engine, 'guests', [`legacy_token:${minted.id}`]);
+  const broker = { token: minted.token, clientId: 'broker', clientName: 'broker', principal: { kind: 'legacy_token', id: minted.id }, member: null,
+    mayActFor: actsFor, readsUnscoped: true, scopes: ['read', 'write'], sourceId: 'guests', allowedSources: ['guests'], hasSourceGrant: true,
+    takesHoldersAllowList: ['world'], attest: null };
+  for (const [slug, title] of [['notes/guest-live', 'Guest live'], ['notes/guest-gone', 'Guest gone']] as const) {
+    const content = ['---', 'type: note', `title: ${title}`, 'readable_by: [alice-example, bob-example]', 'guest_group: team-a', 'guest_sender: Bob Example',
+      'saved_at: 2026-11-13T10:00:00Z', '---', '# A note', '', 'Bob wrote this zqguestnote.'].join('\n');
+    const put = await dispatchToolCall(engine, 'put_page', { slug, content }, { remote: true, transport: 'http', auth: broker, sourceId: 'guests',
+      takesHoldersAllowList: ['world'], onBehalfOf: { header: 'bob-example' }, guest: { requestMeta: { guest: { sender_label: 'Bob Example', group: 'team-a' } } } } as never);
+    expect(put.isError ?? false).toBe(false);
+  }
+  await engine.softDeletePage('notes/guest-gone', { sourceId: 'guests' });
+  // bob-example reads on the stdio member path, the path labelled-only-reads.test.ts uses for a remote member.
+  const call = async (op: string, params: Record<string, unknown>) => reply(await dispatchToolCall(engine, op, params,
+    { remote: true, transport: 'stdio', sourceId: 'guests', stdioMember: 'bob-example' } as never));
+  const answer = {
+    live: await call('get_page', { slug: 'notes/guest-live' }),
+    gone: await call('get_page', { slug: 'notes/guest-gone', include_deleted: true }),
+    search: await call('search', { query: 'zqguestnote' }),
+    list: await call('list_pages', { include_deleted: true }),
+  };
+  return answer;
+});
