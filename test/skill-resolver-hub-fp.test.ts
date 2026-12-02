@@ -1000,4 +1000,122 @@ describe('giant-hub trigger-hoisting FP suppression (GST-4711)', () => {
     writeFileSync(badRefPath, badRef);
     expect(() => IndexReader.open(badRefPath)).toThrow(/skill_index_incompatible|damaged/i);
   });
+
+  test('F1 regressions: ordinary leaf single-keyword recall (M<=16), trigger-only ref description isolation, and wrapped unbulleted When-to-use prose', async () => {
+    // 1. Ordinary leaf skills (M<=16) preserve single-keyword recall >= default top_gate (0.6)
+    const home = tmp('skres-f1-leaf-home-');
+    const root = tmp('skres-f1-leaf-dir-');
+    mkdirSync(join(root, 'weather-check'), { recursive: true });
+    writeFileSync(
+      join(root, 'weather-check', 'SKILL.md'),
+      [
+        '---',
+        'name: weather-check',
+        'description: Local meteorological observations',
+        'triggers:',
+        '  - "is it going to rain"',
+        '  - "umbrella today"',
+        '  - "temperature outside"',
+        '  - "wind advisory alert"',
+        '  - "storm warning check"',
+        '---',
+        '# Weather Check',
+        '',
+      ].join('\n'),
+    );
+    mkdirSync(join(root, 'cluster-ops'), { recursive: true });
+    writeFileSync(
+      join(root, 'cluster-ops', 'SKILL.md'),
+      [
+        '---',
+        'name: cluster-ops',
+        'description: Infrastructure fleet automation',
+        'triggers:',
+        '  - "drain kubernetes node"',
+        '  - "vacuum postgres table"',
+        '  - "inspect ingress route"',
+        '  - "restart worker daemon"',
+        '  - "rotate secret bundle"',
+        '  - "check replica lag"',
+        '  - "scale compute pool"',
+        '  - "prune container images"',
+        '  - "audit firewall rules"',
+        '  - "backup volume snapshot"',
+        '---',
+        '# Cluster Ops',
+        '',
+      ].join('\n'),
+    );
+    for (let i = 0; i < 60; i++) {
+      mkdirSync(join(root, `filler-${i}`), { recursive: true });
+      writeFileSync(join(root, `filler-${i}`, 'SKILL.md'), `---\nname: filler-${i}\ndescription: General catalog filler helper ${i}\n---\n`);
+    }
+    await buildSkillIndex({ catalog: 'f1leaf', dirs: [root], harness: 'openclaw' }, { home });
+    for (const [query, expected] of [
+      ['rain?', 'weather-check'],
+      ['need an umbrella', 'weather-check'],
+      ['temperature', 'weather-check'],
+      ['kubernetes', 'cluster-ops'],
+    ] as const) {
+      const res = await resolveSkills({ message: query, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['f1leaf'] });
+      expect(res.output.suggestions[0]?.id).toBe(expected);
+      expect(res.output.block_reason).toBeNull();
+    }
+
+    // 2. Trigger-only reference doc has empty description/body (never duplicates bullet #1 into description)
+    const trigOnlyBullets = [
+      '- maple tree',
+      ...Array.from({ length: 15 }, (_, i) => `- lot a${i}`),
+      '- orchid bloom',
+      ...Array.from({ length: 15 }, (_, i) => `- lot b${i}`),
+    ];
+    const trigOnlyMd = ['## When to use', ...trigOnlyBullets, ''].join('\n');
+    const parsedTrigOnly = parseReferenceDoc(trigOnlyMd, 'index');
+    expect(parsedTrigOnly.description).toBe('');
+    expect(parsedTrigOnly.body).toBe('');
+    expect(parsedTrigOnly.triggers.length).toBe(32);
+    expect(parsedTrigOnly.triggers).toContain('maple tree');
+    expect(parsedTrigOnly.triggers).toContain('orchid bloom');
+
+    const home2 = tmp('skres-f1-trigonly-home-');
+    const root2 = tmp('skres-f1-trigonly-dir-');
+    mkdirSync(join(root2, 'botanical-hub', 'references'), { recursive: true });
+    writeFileSync(join(root2, 'botanical-hub', 'SKILL.md'), '---\nname: botanical-hub\ndescription: Miscellaneous field archive\n---\n# Botanical Hub\n');
+    writeFileSync(join(root2, 'botanical-hub', 'references', 'index.md'), trigOnlyMd);
+    for (let i = 0; i < 24; i++) {
+      mkdirSync(join(root2, `pad-${i}`), { recursive: true });
+      writeFileSync(join(root2, `pad-${i}`, 'SKILL.md'), `---\nname: pad-${i}\ndescription: Pad helper ${i}\n---\n`);
+    }
+    await buildSkillIndex({ catalog: 'f1trig', dirs: [root2], harness: 'openclaw' }, { home: home2 });
+    const crossTwo = await resolveSkills({ message: 'maple orchid', harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home: home2, catalogs: ['f1trig'] });
+    expect(crossTwo.output.suggestions.map(s => s.id)).not.toContain('botanical-hub');
+
+    // 3. Soft-wrapped unbulleted When-to-use prose joins into one phrase, and cap-skipped bullets do not leak continuations
+    const wrappedProse = [
+      '# Sky Guide',
+      '',
+      '## When to use',
+      'Check when the user asks about outdoor',
+      'skies or local visibility conditions.',
+      '',
+      'Trailing body paragraph outside triggers.',
+      '',
+    ].join('\n');
+    const parsedWrappedProse = parseReferenceDoc(wrappedProse, 'sky-guide');
+    expect(parsedWrappedProse.triggers).toContain('Check when the user asks about outdoor skies or local visibility conditions.');
+    expect(parsedWrappedProse.triggers.join(' ')).not.toContain('Trailing body paragraph');
+    expect(parsedWrappedProse.body).toContain('Trailing body paragraph outside triggers.');
+
+    const nearCap = [
+      '# Cap Guard',
+      '',
+      '## When to use',
+      `- ${'alpha '.repeat(86).trim()}`,
+      `- ${'beta '.repeat(10).trim()}`,
+      '  leaked continuation words',
+      '',
+    ].join('\n');
+    const parsedNearCap = parseReferenceDoc(nearCap, 'cap-guard');
+    expect(parsedNearCap.triggers.join(' ')).not.toContain('leaked continuation words');
+  });
 });

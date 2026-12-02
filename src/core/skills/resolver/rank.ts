@@ -448,7 +448,7 @@ function createSparseScorer(ix: IndexReader, qIx: readonly ActiveQueryTerm[], ex
     markDedupe(qi: number): void {
       dedupeGen[qi] = curDedupeGen;
     },
-    evalPhrase(u: number, rawQis: number[], M: number): { psi: number; qis: number[] } {
+    evalPhrase(u: number, rawQis: number[], M: number, isHub: boolean): { psi: number; qis: number[] } {
       curDedupeGen = bump(dedupeGen, curDedupeGen);
       const qis: number[] = [];
       for (const qi of rawQis) {
@@ -465,12 +465,15 @@ function createSparseScorer(ix: IndexReader, qIx: readonly ActiveQueryTerm[], ex
         hitIdf += q.weight * q.idf;
         if (q.direct) directHits++;
       }
-      const totalIdf = ix.phraseIdf[u]!;
-      const cov = totalIdf > 0 ? Math.min(1, hitIdf / totalIdf) : 0;
-      const covPow = M <= PHRASE_COV_RAMP_START
-        ? PHRASE_COV_POW_MIN
-        : Math.min(PHRASE_COV_POW_MAX, PHRASE_COV_POW_MIN + ((PHRASE_COV_POW_MAX - PHRASE_COV_POW_MIN) * Math.log(M / PHRASE_COV_RAMP_START)) / PHRASE_COV_RAMP_SPAN);
-      let psi = Math.pow(cov, covPow);
+      let psi = 1;
+      if (isHub || nDirect > 2 || directHits === 0) {
+        const totalIdf = ix.phraseIdf[u]!;
+        const cov = totalIdf > 0 ? Math.min(1, hitIdf / totalIdf) : 0;
+        const covPow = M <= PHRASE_COV_RAMP_START
+          ? PHRASE_COV_POW_MIN
+          : Math.min(PHRASE_COV_POW_MAX, PHRASE_COV_POW_MIN + ((PHRASE_COV_POW_MAX - PHRASE_COV_POW_MIN) * Math.log(M / PHRASE_COV_RAMP_START)) / PHRASE_COV_RAMP_SPAN);
+        psi = Math.pow(cov, covPow);
+      }
       if (M > HUB_PHRASE_BASE) {
         const logExcess = Math.log(M / HUB_PHRASE_BASE);
         const hubAlpha = Math.min(1, logExcess / HUB_PHRASE_SPAN);
@@ -595,7 +598,7 @@ export function rankIndex(ix: IndexReader, message: string, check: () => void = 
     if (parentPhrases) {
       for (const ph of parentPhrases) {
         if ((++steps & 255) === 0) check();
-        const { psi, qis } = scorer.evalPhrase(ph.u, ph.qis, M);
+        const { psi, qis } = scorer.evalPhrase(ph.u, ph.qis, M, isHub);
         if (psi <= 0) continue;
         const isRoute = ix.phraseKind[ph.u] === 1;
         const add = (isRoute ? p.w.routing : p.w.triggers) * psi;
@@ -681,7 +684,7 @@ export function rankIndex(ix: IndexReader, message: string, check: () => void = 
         let trigQis: number[] = [];
         let phTerms: SparseTerm[] | undefined;
         if (ph) {
-          const { psi, qis } = scorer.evalPhrase(ph.u, ph.qis, M);
+          const { psi, qis } = scorer.evalPhrase(ph.u, ph.qis, M, isHub);
           if (psi > 0) {
             const add = p.w.triggers * psi;
             phTerms = qis.map(qi => ({ qi, t: add }));
