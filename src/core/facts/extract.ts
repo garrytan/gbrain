@@ -299,10 +299,11 @@ export interface ExtractInput {
   /** #8064: the agent (session-speaker label) that wrote the turn's user side; the owner when absent. */
   userSpeaker?: string;
   /**
-   * GST-3216 PR 3: the speaker label the page proves is the brain's owner (a trusted speaker_owner marker, with a turn
-   * by that label in this window), and the owner's entity slug. The agent line above takes precedence.
+   * GST-3216 PR 3: the speaker label the page proves is the brain's owner (a trusted speaker_owner marker), the owner's
+   * entity slug, and the owner card (the owner's name, aliases and email addresses) so the extractor knows the owner when
+   * others name them. The agent line above takes precedence.
    */
-  owner?: { label: string; entity: string };
+  owner?: { label: string; entity: string; names?: string[] };
   /** Optional pre-embedding admission selector for extracted fact tiers. */
   notabilityAdmission?: {
     allowed: readonly FactNotability[];
@@ -665,7 +666,9 @@ export async function extractFactsFromTurnWithOutcome(
   const speakerLine = input.userSpeaker
     ? `The user turns below were written by the automated agent "${input.userSpeaker}", not by the brain's owner: phrase their claims as "Agent ${input.userSpeaker} …" and attribute them "other".\n`
     : input.owner
-      ? `The brain's owner is the speaker labelled ${JSON.stringify(input.owner.label)} in this conversation. Set entity to ${JSON.stringify(input.owner.entity)} for that speaker's first-person claims about themselves.\n`
+      ? input.owner.names?.length
+        ? `The brain's owner is the speaker labelled ${JSON.stringify(input.owner.label)} in this conversation, also known as ${input.owner.names.map(n => JSON.stringify(n)).join(', ')}. Set entity to ${JSON.stringify(input.owner.entity)} for that speaker's first-person claims about themselves and for what other speakers say about the owner under any of those names. A speaker with another label is never the owner, even when its name looks like one of these.\n`
+        : `The brain's owner is the speaker labelled ${JSON.stringify(input.owner.label)} in this conversation. Set entity to ${JSON.stringify(input.owner.entity)} for that speaker's first-person claims about themselves.\n`
       : '';
   const userContent = `${dateLine}${speakerLine}<turn>\n${cleaned}\n</turn>\n\nExtract up to ${cap} facts.${
     input.entityHints && input.entityHints.length

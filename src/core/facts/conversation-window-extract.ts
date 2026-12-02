@@ -75,9 +75,8 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   const sessionId = `${CONVERSATION_FACTS_SOURCE_PREFIX}:${page.slug}`;
   let extracted: ExtractedFact[];
   const owner = await conversationOwner(run.engine, run.sourceId, page);
-  const ownerSpoke = owner.label !== null && seg.messages.some(m => m.speaker === owner.label);
   const input: ExtractInput = { turnText: text, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
-    entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(ownerSpoke ? { owner: { label: owner.label!, entity: owner.entity } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };
+    entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(owner.label !== null ? { owner: { label: owner.label, entity: owner.entity, ...(owner.names ? { names: owner.names } : {}) } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };
   if (run.extractor) {
     extracted = await run.extractor(input);
   } else {

@@ -58,13 +58,17 @@ test('the owner line rides the window\'s user message; the system prompt is unch
     await extractFactsFromTurnWithOutcome(base);
     await extractFactsFromTurnWithOutcome({ ...base, owner: { label: 'User', entity: OWNER } });
     await extractFactsFromTurnWithOutcome({ ...base, owner: { label: 'User', entity: OWNER }, userSpeaker: 'agent-example' });
+    await extractFactsFromTurnWithOutcome({ ...base, owner: { label: 'User', entity: OWNER, names: ['Alice Example', 'alice@example.com'] } });
   } finally { __setChatTransportForTests(null); resetGateway(); }
-  expect(sent).toHaveLength(3);
+  expect(sent).toHaveLength(4);
   expect(new Set(sent.map(s => s.system)).size).toBe(1);
   const line = 'The brain\'s owner is the speaker labelled "User" in this conversation. Set entity to "memory/owner" for that speaker\'s first-person claims about themselves.\n';
   expect(sent[0]!.content.startsWith('<turn>')).toBe(true);
   expect(sent[1]!.content).toBe(line + sent[0]!.content);
   expect(sent[2]!.content).not.toContain('The brain\'s owner is the speaker');
+  expect(sent[3]!.content).toBe('The brain\'s owner is the speaker labelled "User" in this conversation, also known as "Alice Example", "alice@example.com". '
+    + 'Set entity to "memory/owner" for that speaker\'s first-person claims about themselves and for what other speakers say about the owner under any of those names. '
+    + 'A speaker with another label is never the owner, even when its name looks like one of these.\n' + sent[0]!.content);
 });
 
 describe('guardOwnerFact', () => {
@@ -133,7 +137,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation facts 
     const rows = await extract(SESSION, [{ fact: 'The owner moved to Lisbon', entity_slug: OWNER, attributed_to: 'user' },
       { fact: 'The owner is training for a marathon', entity_slug: OWNER, attributed_to: 'assistant' }]);
     expect(subjects(rows)).toEqual([[OWNER, false], [OWNER, false]]);
-    expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: OWNER }]);
+    expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: OWNER, names: ['Owner'] }]);
   });
 
   test('with an owner member, the owner\'s facts land on the member page, even before that page exists', async () => {
@@ -155,12 +159,22 @@ for (const backend of testBackends()) describe(`[${backend}] conversation facts 
     await transcript(session(true, 'alice-example'));
     const marked = await extract(SESSION, [{ fact: 'The owner moved to Lisbon', entity_slug: 'network/alice-example', attributed_to: 'user' },
       { fact: 'The owner is training for a marathon', entity_slug: 'cohorts/2026/alice-example', attributed_to: 'assistant' }]);
-    expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: 'memory/members/alice-example' }]);
+    expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: 'memory/members/alice-example', names: ['alice@example.com'] }]);
     expect(subjects(marked)).toEqual([['memory/members/alice-example', false], ['memory/members/alice-example', false]]);
     await importFromContent(engine, MEETING, meeting, { noEmbed: true, sourceId: 'default' });
     const unmarked = await extract(MEETING, [{ fact: 'The owner\'s car is a hatchback', entity_slug: 'contacts/alice-example', attributed_to: 'other' }]);
     expect(subjects(unmarked)).toEqual([[null, true]]);
     expect(await engine.executeRaw('SELECT slug, content_hash FROM pages WHERE slug = ANY($1::text[]) ORDER BY slug', [listed])).toEqual(before);
+  });
+
+  test('the owner card: the member\'s name, the owner page\'s title and aliases and the owner\'s email, so a claim naming the owner by an alias lands on the owner', async () => {
+    await addMember(engine, 'alice-example', { name: 'Alice Example', email: 'alice@example.com' });
+    await setOwner(engine, 'alice-example');
+    await importFromContent(engine, 'memory/members/alice-example', ['---', 'type: person', 'title: Alice Example', 'aliases: [Ally, "A. Example", User, ally]', '---', '', 'The owner.', ''].join('\n'), { noEmbed: true, sourceId: 'default' });
+    await transcript(session(true, 'alice-example'));
+    const rows = await extract(SESSION, [{ fact: 'Ally is training for a marathon', entity_slug: 'memory/members/alice-example', attributed_to: 'assistant' }]);
+    expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: 'memory/members/alice-example', names: ['Alice Example', 'Ally', 'A. Example', 'alice@example.com'] }]);
+    expect(subjects(rows)).toEqual([['memory/members/alice-example', false]]);
   });
 
   test('the same transcript with no marker, or a marker a remote caller wrote: speaker unknown', async () => {

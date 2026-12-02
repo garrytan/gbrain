@@ -15,8 +15,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
-import { ownerIdentity } from '../identity/owner.ts';
-import { readSpeakerOwners, sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
+import { ownerIdentity, type OwnerIdentity } from '../identity/owner.ts';
+import { readSpeakerOwners, sourceSpeakerOwnerStamp, speakerOwnerLabel } from '../identity/speaker-owner.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import type { FactAttribution } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
@@ -26,14 +26,58 @@ export const SPEAKER_UNKNOWN_NOTE = 'speaker unknown';
 /**
  * The owner entity a page's facts may land on, the other pages that also count as the owner (each person page carrying
  * an owner identifier, such as a directory entry; never edited), and the owner's speaker label when the page proves it.
+ * `names` is the owner card the extractor gets on such a page: the owner's name, aliases and email addresses, so it
+ * knows the owner when other speakers name them. It never proves who spoke; only the label does.
  */
-export interface ConversationOwner { entity: string; also: string[]; label: string | null }
+export interface ConversationOwner { entity: string; also: string[]; label: string | null; names?: string[] }
+
+/** Names on the owner card at most: a page's aliases list can be long, and the line rides every window. */
+export const OWNER_CARD_NAMES_CAP = 8;
+
+async function sourceIdentity(engine: BrainEngine, sourceId: string): Promise<OwnerIdentity> {
+  const stamp = await sourceSpeakerOwnerStamp(engine, sourceId);
+  return ownerIdentity(engine, stamp?.member ? { member: stamp.member } : {});
+}
+
+const ownerOf = (identity: OwnerIdentity): Omit<ConversationOwner, 'label'> =>
+  ({ entity: identity.entity.slug, also: identity.pages.map(p => p.slug).filter(slug => slug !== identity.entity.slug) });
 
 /** The owner for a source's pages: the identity of the member the source belongs to, else of the brain's owner. */
 export async function sourceOwner(engine: BrainEngine, sourceId: string): Promise<Omit<ConversationOwner, 'label'>> {
-  const stamp = await sourceSpeakerOwnerStamp(engine, sourceId);
-  const identity = await ownerIdentity(engine, stamp?.member ? { member: stamp.member } : {});
-  return { entity: identity.entity.slug, also: identity.pages.map(p => p.slug).filter(slug => slug !== identity.entity.slug) };
+  return ownerOf(await sourceIdentity(engine, sourceId));
+}
+
+const listed = (value: unknown): unknown[] => {
+  const parsed = typeof value === 'string' && value.startsWith('[') ? (() => { try { return JSON.parse(value); } catch { return value; } })() : value;
+  return Array.isArray(parsed) ? parsed : [parsed];
+};
+
+/**
+ * The owner card: the owner member's display name, the owner page's title and frontmatter aliases (the page in the
+ * conversation's source when the owner page has none of its own), and the owner's email identifiers, each a short
+ * single-line name, without the speaker label itself, at most OWNER_CARD_NAMES_CAP.
+ */
+export async function ownerCardNames(engine: BrainEngine, sourceId: string, identity: OwnerIdentity, label: string): Promise<string[]> {
+  const raw: unknown[] = [];
+  if (identity.member) {
+    const [member] = await engine.executeRaw<{ display_name: string | null }>('SELECT display_name FROM access_members WHERE id = $1', [identity.member]);
+    raw.push(member?.display_name);
+  }
+  const [page] = await engine.executeRaw<{ title: string | null; aliases: unknown }>(
+    `SELECT title, frontmatter->'aliases' AS aliases FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL`,
+    [identity.entity.slug, identity.entity.source_id ?? sourceId]);
+  if (page) raw.push(page.title, ...listed(page.aliases));
+  raw.push(...identity.identifiers.filter(i => i.kind !== 'member_link').map(i => i.value));
+  const seen = new Set([label.toLowerCase()]);
+  const names: string[] = [];
+  for (const value of raw) {
+    const name = speakerOwnerLabel(value);
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    names.push(name);
+    if (names.length === OWNER_CARD_NAMES_CAP) break;
+  }
+  return names;
 }
 
 /** Whether a subject is the owner: the owner entity or another page that counts as the owner. */
@@ -42,7 +86,11 @@ export const isOwnerSubject = (owner: Omit<ConversationOwner, 'label'>, slug: st
 
 export async function conversationOwner(engine: BrainEngine, sourceId: string, page: Pick<Page, 'slug'>): Promise<ConversationOwner> {
   const [read] = await readSpeakerOwners(engine, [{ source_id: sourceId, slug: page.slug }]);
-  return { ...await sourceOwner(engine, sourceId), label: read?.status === 'trusted' ? read.marker!.label : null };
+  const identity = await sourceIdentity(engine, sourceId);
+  if (read?.status !== 'trusted') return { ...ownerOf(identity), label: null };
+  const label = read.marker!.label;
+  const names = await ownerCardNames(engine, sourceId, identity, label);
+  return { ...ownerOf(identity), label, ...(names.length ? { names } : {}) };
 }
 
 /** One fact row after the guard; `inferred` marks a subject mention inference supplied. A kept owner fact goes to the owner entity. */
