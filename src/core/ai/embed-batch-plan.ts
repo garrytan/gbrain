@@ -132,6 +132,41 @@ export function embedRequestCeilings(texts: ReadonlyArray<string>, modelStr: str
     .map(batch => embedRequestMaxInputTokens(batch, recipe, parsed.modelId));
 }
 
+/** Admit a single (non-splittable) embedding reservation on `tracker`, waiting for in-flight settlements under a cap. */
+export async function admitSingleEmbedReservation(
+  tracker: import('../budget/budget-tracker.ts').BudgetTracker | null,
+  hold: import('../budget/budget-tracker.ts').BudgetEstimate,
+  signal?: AbortSignal,
+): Promise<import('../budget/budget-tracker.ts').BudgetReservation | undefined> {
+  const admission = await admitEmbedReservation(tracker, hold, { signal });
+  return admission.kind === 'admitted' ? admission.reservation : undefined;
+}
+
+/** Admit an embedding reservation on `tracker`, waiting for settlements or requesting a split under a cap. */
+export async function admitEmbedReservation(
+  tracker: import('../budget/budget-tracker.ts').BudgetTracker | null,
+  hold: import('../budget/budget-tracker.ts').BudgetEstimate,
+  opts?: { allowSplit?: boolean; signal?: AbortSignal },
+): Promise<import('../budget/budget-tracker.ts').BudgetAdmission> {
+  if (!tracker) return { kind: 'admitted', reservation: undefined };
+  return tracker.cap !== undefined ? tracker.admitReservation(hold, opts) : { kind: 'admitted', reservation: tracker.reserve(hold) };
+}
+
+/** Admit an embedding sub-batch under `tracker`, splitting recursively across input boundaries when a cap needs smaller requests. */
+export async function withAdmittedEmbedBatch<T>(
+  tracker: import('../budget/budget-tracker.ts').BudgetTracker | null,
+  texts: string[],
+  hold: import('../budget/budget-tracker.ts').BudgetEstimate,
+  signal: AbortSignal | undefined,
+  runHalf: (slice: string[]) => Promise<T[]>,
+  runAdmitted: (reservation: import('../budget/budget-tracker.ts').BudgetReservation | undefined) => Promise<T[]>,
+): Promise<T[]> {
+  const admission = await admitEmbedReservation(tracker, hold, { allowSplit: texts.length > 1, signal });
+  if (admission.kind !== 'split') return runAdmitted(admission.reservation);
+  const mid = Math.ceil(texts.length / 2);
+  return [...await runHalf(texts.slice(0, mid)), ...await runHalf(texts.slice(mid))];
+}
+
 /** The most input tokens one rerank request can bill: the query is sent beside every document. */
 export function rerankRequestMaxInputTokens(query: string, documents: ReadonlyArray<string>): number {
   return documents.reduce((sum, document) => sum + Buffer.byteLength(query, 'utf8') + Buffer.byteLength(document, 'utf8'), 0);

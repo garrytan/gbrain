@@ -282,6 +282,18 @@ class MeteredStepTracker extends BudgetTracker {
     return this.parent?.reserve(estimate);
   }
 
+  /** A step tracker carries no cap of its own, so the caller's cap is the one its calls run under. */
+  override get cap(): number | undefined { return super.cap ?? this.parent?.cap; }
+  override get capSource(): BudgetTracker['capSource'] { return super.capSource ?? this.parent?.capSource; }
+
+  override async admitReservation(estimate: Parameters<BudgetTracker['admitReservation']>[0], opts?: Parameters<BudgetTracker['admitReservation']>[1]): ReturnType<BudgetTracker['admitReservation']> {
+    if (!this.parent) return super.admitReservation(estimate, opts);
+    const decision = await this.parent.admitReservation(estimate, opts);
+    if (decision.kind === 'split') return decision;
+    try { super.reserve(estimate); } catch (error) { this.parent.release(decision.reservation); throw error; }
+    return decision;
+  }
+
   override release(reservation: ReturnType<BudgetTracker['reserve']>): void {
     this.parent?.release(reservation);
   }
