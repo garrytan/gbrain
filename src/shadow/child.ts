@@ -292,6 +292,11 @@ async function openRustStore(
   }
 }
 
+/** Whether `opened` was refused for the seed its store held (`refusedUnder`) and seed.json now names another seed: a reseed replaced that store. */
+function reseededSinceRefusal(opened: OpenedStore, shadowDir: string): boolean {
+  return opened.refusedUnder !== undefined && (readSeedRecord(shadowDir)?.seed_id ?? null) !== opened.refusedUnder;
+}
+
 /**
  * The follow chains a caller gave up waiting for (an apply that has not ended). While one is open the child is unhealthy by itself: it stops heartbeating, so the supervisor's
  * watchdog restarts it, whether or not later reads or reruns reach a stall of their own (a later rerun waits for a barrier behind the same chain and never reaches the lock).
@@ -464,9 +469,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   };
   const heartbeat = setInterval(() => {
     if (openTimedOut || stalled.size >= SHADOW_CHILD_STALL_LIMIT) return; // wedged in native work: go quiet so the watchdog restarts this child
-    if (opened.seedChanged()) return; // a takeover found a new seed this child can never open: go quiet so a new child opens it
-    // A store refused for holding no seed or another seed: once seed.json names another seed (a reseed replaced the store), go quiet the same way.
-    if (opened.refusedUnder !== undefined && (readSeedRecord(shadowDir)?.seed_id ?? null) !== opened.refusedUnder) return;
+    if (opened.seedChanged() || reseededSinceRefusal(opened, shadowDir)) return; // a takeover found a new seed this child can never open, or a reseed replaced a store refused for its seed: go quiet so a new child opens it
     retryAdmission();
     follow.tick();
     if (wedged.open()) return; // the follow chain is stuck: no heartbeat until it recovers
