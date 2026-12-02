@@ -17,10 +17,11 @@
 //!   row test. A page is owner-only when its source is, when `owner_only_marks` names it (a hard
 //!   delete of its owner-only input marked it, `owner_only_marks.rs`), or when it is a concept or a
 //!   question with a `concept-provenance` / `synthesized_from` link to a page in an owner-only
-//!   source. A fact is owner-only when its source is, or when it is marked. Any row (a page, fact,
-//!   take or timeline row) is owner-only, too, when its recorded inputs (`derivation_inputs`, followed
-//!   transitively, `derivation_inputs.rs`) reach a marked row or a page, fact, take or timeline row
-//!   held in an owner-only source.
+//!   source. A fact is owner-only when its source is, or when it is marked. A take or a timeline entry is
+//!   owner-only when it is marked (the seed copies those marks, `owner_only_marks.rs`), and only while the guard
+//!   is on. Any row (a page, fact, take or timeline row) is owner-only, too, when its recorded inputs
+//!   (`derivation_inputs`, followed transitively, `derivation_inputs.rs`) reach a marked row or a page, fact,
+//!   take or timeline row held in an owner-only source.
 //!
 //! This is the one owner-only implementation: [`OwnerOnlySources`] holds the rule, a read that
 //! judges many pages reads the sources once into it, and [`fact_owner_only`] is the one-shot
@@ -31,11 +32,12 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 use crate::Result;
+use crate::error::{SHADOW_RESEED_REQUIRED, StoreError};
 use crate::facts::concept_inputs;
 use crate::facts::read_fact;
 use crate::generations::{has_inputs, lineage_reaches};
 use crate::kv::KvRead;
-use crate::owner_only_marks::{any_marked, is_marked, is_row_marked, timeline_rows};
+use crate::owner_only_marks::{any_marked, is_marked, is_text_marked, mirror_gap, timeline_rows};
 use crate::pages::{PageRecord, read_page_by_id};
 use crate::sources::{all_sources, read_source};
 use crate::takes::read_take;
@@ -97,6 +99,37 @@ pub(crate) fn fact_owner_only(
     }
 }
 
+/// [`OwnerOnlySources::row_hidden`] for one row of `table`, for a read that judges rows one at a time.
+pub(crate) fn row_owner_only(
+    read: &dyn KvRead,
+    form: OwnerOnlyForm,
+    table: &str,
+    id: u64,
+) -> Result<bool> {
+    if form == OwnerOnlyForm::Off {
+        return Ok(false);
+    }
+    OwnerOnlySources::read(read)?.row_hidden(read, form, table, id)
+}
+
+/// A read refused because this store was seeded by code that did not keep the owner-only state the read needs.
+/// The one place the refusal is built: the code is `shadow_reseed_required`, the message names what was read (`what`),
+/// the mirror marker the store holds (`found`) and the one it needs, and the next step. Nothing was read or changed.
+pub(crate) fn reseed_required(what: &str, found: &str) -> StoreError {
+    StoreError::new(
+        SHADOW_RESEED_REQUIRED,
+        format!(
+            "shadow_reseed_required: this shadow copy cannot answer a non-owner read of a {what}. Its owner-only mirror \
+             marker is {found}, and this build needs {need}: the seed that wrote it did not copy the owner-only marks, so \
+             the copy cannot tell which rows the primary hides. Nothing was read or changed. See \
+             rust/docs/store/seed.md#shadow_reseed_required. Ask the brain owner to confirm an authoritative primary and \
+             approve replacing this shadow copy, then follow the documented shadow reseed steps; do not delete an \
+             authoritative Rust brain.",
+            need = crate::owner_only_marks::MIRROR_VERSION_TEXT,
+        ),
+    )
+}
+
 /// The ids of the owner-only sources (`isOwnerOnlySourceConfig`), read once per query and passed
 /// to the page tests.
 pub(crate) struct OwnerOnlySources {
@@ -107,6 +140,10 @@ pub(crate) struct OwnerOnlySources {
     /// A global mark is stored (`owner_only_marks::lineage_closed`): SQL reads lineage closed, so every concept and
     /// question reads as owner-only. Reads only: [`Self::lineage_strict`], which decides delete marks, ignores it.
     closed: bool,
+    /// The seed that wrote this store did not copy the owner-only marks (`owner_only_marks::mirror_gap`): the mirror
+    /// marker it holds, or `absent`. A non-owner read in the function form refuses with `shadow_reseed_required`
+    /// instead of guessing; the closed form already hides everything while the guard is on.
+    mirror_gap: Option<String>,
 }
 
 impl OwnerOnlySources {
@@ -121,6 +158,7 @@ impl OwnerOnlySources {
             ids,
             marked: any_marked(read)?,
             closed: crate::owner_only_marks::lineage_closed(read)?,
+            mirror_gap: mirror_gap(read)?,
         })
     }
 
@@ -157,7 +195,7 @@ impl OwnerOnlySources {
     /// fact, take or timeline row held in an owner-only source.
     fn derived_from_owner_only(&self, read: &dyn KvRead, table: &str, id: &str) -> Result<bool> {
         lineage_reaches(read, table, id, &mut |t, row_id| {
-            Ok(is_row_marked(read, t, row_id)? || self.input_owner_only(read, t, row_id)?)
+            Ok(is_text_marked(read, t, row_id)? || self.input_owner_only(read, t, row_id)?)
         })
     }
 
@@ -199,33 +237,12 @@ impl OwnerOnlySources {
         source_id: Option<&str>,
     ) -> Result<bool> {
         let id_text = id.to_string();
-        if is_row_marked(read, table, &id_text)?
+        if is_text_marked(read, table, &id_text)?
             || source_id.is_some_and(|s| table == "facts" && self.holds(s))
         {
             return Ok(true);
         }
         self.derived_from_owner_only(read, table, &id_text)
-    }
-
-    /// `ownerOnlyTimelineSql(alias, form)` (and the take form) for a caller that is not the owner: the row's own
-    /// owner-only test; its page is tested apart. The closed form hides every row while the brain holds an owner-only
-    /// source or a mark. The function form hides a row that is marked or derived (by its recorded inputs) from an
-    /// owner-only row, and, while a global mark reads lineage closed, any row with a recorded input (v328's `closed`
-    /// mode, which counts every row with a recorded input as owner-only).
-    pub(crate) fn row_hidden(
-        &self,
-        read: &dyn KvRead,
-        form: OwnerOnlyForm,
-        table: &str,
-        id: u64,
-    ) -> Result<bool> {
-        match form {
-            OwnerOnlyForm::Off => Ok(false),
-            OwnerOnlyForm::Closed => Ok(self.guarded()),
-            OwnerOnlyForm::Fn => Ok(self.guarded()
-                && ((self.closed && has_inputs(read, table, &id.to_string())?)
-                    || self.row_lineage(read, table, id, None)?)),
-        }
     }
 
     /// `ownerOnlyPageSql(alias, form)` for a caller that is not the owner.
@@ -240,9 +257,43 @@ impl OwnerOnlySources {
             OwnerOnlyForm::Closed => Ok(self.guarded()),
             // `gbrain_owner_only_lineage(t, id)`: while a global mark reads lineage closed, every concept
             // and question is owner-only; otherwise the strict lineage decides.
-            OwnerOnlyForm::Fn => Ok(self.guarded()
-                && ((self.closed && matches!(page.page_type.as_str(), "concept" | "question"))
-                    || self.lineage_strict(read, page)?)),
+            OwnerOnlyForm::Fn => {
+                self.refuse_unmirrored("page")?;
+                Ok(self.guarded()
+                    && ((self.closed && matches!(page.page_type.as_str(), "concept" | "question"))
+                        || self.lineage_strict(read, page)?))
+            }
+        }
+    }
+
+    /// The refusal of a function-form read on a store whose seed did not copy the owner-only marks.
+    fn refuse_unmirrored(&self, what: &str) -> Result<()> {
+        match &self.mirror_gap {
+            Some(found) => Err(reseed_required(what, found)),
+            None => Ok(()),
+        }
+    }
+
+    /// `gbrain_owner_only_lineage(table, id)` for a row that is not a page: marked (by the seed, or by the store's own
+    /// delete of an owner-only input), or derived from an owner-only row ([`Self::row_lineage`]), and only while the
+    /// guard is on, as SQL's function is. A mark of a row alone never turns the guard on. Only the function form reads
+    /// it: the closed form already hides every row while the guard is on, and the off form tests nothing.
+    pub(crate) fn row_hidden(
+        &self,
+        read: &dyn KvRead,
+        form: OwnerOnlyForm,
+        table: &str,
+        id: u64,
+    ) -> Result<bool> {
+        match form {
+            OwnerOnlyForm::Off => Ok(false),
+            OwnerOnlyForm::Closed => Ok(self.guarded()),
+            OwnerOnlyForm::Fn => {
+                self.refuse_unmirrored(row_label(table))?;
+                Ok(self.guarded()
+                    && ((self.closed && has_inputs(read, table, &id.to_string())?)
+                        || self.row_lineage(read, table, id, None)?))
+            }
         }
     }
 
@@ -261,11 +312,24 @@ impl OwnerOnlySources {
             OwnerOnlyForm::Off => Ok(false),
             OwnerOnlyForm::Closed => Ok(self.guarded()),
             OwnerOnlyForm::Fn => {
+                self.refuse_unmirrored("fact")?;
                 Ok(self.guarded() && self.row_lineage(read, "facts", id, Some(source_id))?)
             }
         }
     }
 }
+
+/// What a refusal calls the row of `table`.
+fn row_label(table: &str) -> &'static str {
+    match table {
+        "takes" => "take",
+        "timeline_entries" => "timeline entry",
+        _ => "fact",
+    }
+}
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod wire_tests {

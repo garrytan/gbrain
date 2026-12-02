@@ -27,8 +27,13 @@ import { DIGEST_SESSION_SETTINGS, digestQuery, primaryKey, quoteIdent, type Dige
 import type { SeedDigest, SeedEntry, SeedFollowResult, SeedImportResult, SeedIntervalDigest, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
-import { lockOwnerOnlyMarks } from './read-pool.ts';
+import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksState } from './marks-probe.ts';
+import { outsideQuery } from './read-pool.ts';
 import { primaryTables } from './seed-gaps.ts';
+import {
+  DEFAULT_SEED_LOCK_TIMEOUT_MS, SeedReadsLimitedError, checkTablesInSnapshot, discoverSeedTables, lockNames, readFinishLine, readsCompleteExpr, readsLimitedError, refuseLimitedReads,
+  relationTables, unselectable, type SeedTables,
+} from './seed-reads.ts';
 import { nextGeneration } from './follower.ts';
 import {
   newRelationProgress, readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, storeIdentity, summarizeProgress,
@@ -36,7 +41,7 @@ import {
   type SeedProgressRelation, type SeedProgressSummary,
 } from './seed-progress.ts';
 import {
-  DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, SEED_RECORD_VERSION, ownerOnlyMarksUnreadable, primaryOwnerOnlyHeld, relationRead, seedRecordPath,
+  DEFAULT_SEED_BATCH_ROWS, DEFAULT_SEED_BUDGET_MS, SEED_RECORD_VERSION, marksReadableExpr, marksUnreadableInSnapshot, ownerOnlyMarksUnreadable, primaryOwnerOnlyHeld, relationRead, seedRecordPath,
   type SeedRecord, type SeedRelationRecord, type SeedTarget,
 } from './seed.ts';
 
@@ -188,6 +193,8 @@ export interface PieceSeedOptions {
   signal?: AbortSignal;
   /** Per-piece client deadline; tests lower it. */
   pieceDeadlineMs?: number;
+  /** How long a piece waits for its table locks (seed-reads.ts); defaults to `DEFAULT_SEED_LOCK_TIMEOUT_MS`. */
+  lockTimeoutMs?: number;
   onEvent?: (e: PieceEvent) => void;
   faults?: PieceFaults;
   /** The keyset range of a count, in rows (a test shrinks it); defaults to `SEED_COUNT_RANGE_ROWS`. */
@@ -331,6 +338,8 @@ class PieceRunner {
   /** Count ranges finished in this run: finalization advances without copying a row. */
   private runCounted = 0;
   private limits = new Map<string, number>();
+  /** The tables the current piece found and locked (seed-reads.ts); null for a preflight piece. */
+  private found: SeedTables | null = null;
   private avgRowBytes = new Map<string, number>();
 
   constructor(private readonly primary: BrainEngine, private readonly target: PieceTarget, private readonly opts: PieceSeedOptions) {
@@ -418,25 +427,47 @@ class PieceRunner {
       const pg = hasCapability(this.primary, 'postgres_admin');
       const seen: { backend: { pid: number; xs: string } | null } = { backend: null };
       try {
-        const value = await this.primary.transaction(async tx => {
-          // A piece of the marks locks them as its first statement (read-pool.ts lockOwnerOnlyMarks): under a repeatable
-          // read login default the first read fixes the snapshot, and a policy committed after it filters the marks read
-          // while the check below still reads the old policy. The lock waits under the deadline signal.
-          const marks = relation === 'owner_only_marks' && this.pre?.tables.has('owner_only_marks');
-          if (marks) await lockOwnerOnlyMarks(digestQuery(pg ? fencedTx(tx, signal) : tx));
+        const marks = relation === 'owner_only_marks' && this.pre?.tables.has('owner_only_marks');
+        // A piece of the marks probes them outside its transaction and locks them as its first statement (marks-probe.ts):
+        // under a repeatable read login default the first read fixes the snapshot, and a policy committed after it filters
+        // the marks read while the check below still reads the old policy. The probe is asked again inside the snapshot, and
+        // a change it finds ends the attempt before any row is read (`retryOnce`). The lock waits under the deadline signal.
+        // Every piece but the preflight's catalog reads also asks the v328 reads-complete test of each table of the schema
+        // (seed-reads.ts): tables found outside the transaction, locked ACCESS SHARE with the marks as its first
+        // statements (a policy change needs ACCESS EXCLUSIVE, so it waits for the piece), found again in the snapshot, and
+        // refused when any is not read in full. A table the login cannot select is refused without a lock attempt.
+        const guarded = relation !== 'preflight';
+        const attempt = async (): Promise<T> => {
+          const before: MarksState | null = marks ? await probeOwnerOnlyMarks(outsideQuery(this.primary)) : null;
+          const found = guarded ? await discoverSeedTables(outsideQuery(this.primary)) : null;
+          if (found && unselectable(found).length) throw new SeedReadsLimitedError(unselectable(found), found.role, found.schema, this.reachedStore() ? 'partial' : 'none');
+          return this.primary.transaction(async tx => {
+          const names = found ? lockNames(found, before === 'present_lockable') : before === 'present_lockable' ? [MARKS_TABLE] : [];
+          if (names.length) {
+            const first = digestQuery(pg ? fencedTx(tx, signal) : tx);
+            if (found) await first(`SET LOCAL lock_timeout = '${Math.max(1, Math.round(this.opts.lockTimeoutMs ?? DEFAULT_SEED_LOCK_TIMEOUT_MS))}ms'`);
+            await lockTables(first, names);
+          }
           const settings = [`set_config('statement_timeout', '${deadline}', true)`, `set_config('idle_in_transaction_session_timeout', '${SEED_IDLE_TIMEOUT_MS}', true)`];
           if (pg && this.pre?.serverVersion >= 170000) settings.push(`set_config('transaction_timeout', '${SEED_PIECE_SERVER_TIMEOUT_MS}', true)`);
           const [row] = await tx.executeRaw<{ pid?: number | string; xs?: string }>(`SELECT ${settings.join(', ')}${pg ? `, pg_backend_pid() AS pid, ${SEED_XACT_START_SQL} AS xs` : ''}`);
           if (pg && row?.pid !== undefined && row.xs) seen.backend = { pid: Number(row.pid), xs: row.xs };
           await tx.executeRaw(DIGEST_SESSION_SETTINGS);
           // A piece of the marks refuses a login that cannot read every mark.
-          if (marks && await ownerOnlyMarksUnreadable(digestQuery(tx))) throw this.marksUnreadable(phase);
+          if (before !== null && await marksUnreadableInSnapshot(digestQuery(tx), await checkMarksInSnapshot(digestQuery(tx), before))) throw this.marksUnreadable(phase);
+          this.found = found;
+          if (found) {
+            await checkTablesInSnapshot(digestQuery(tx), found);
+            await refuseLimitedReads(digestQuery(tx), found, this.reachedStore() ? 'partial' : 'none');
+          }
           // On Postgres every statement of the piece carries the deadline signal, so the driver fences it and a deadline
           // cancel is confirmed (the shrink path) instead of ending as an unconfirmed cancel.
           const piece = pg ? fencedTx(tx, signal) : tx;
           await this.opts.faults?.inPiece?.(relation, piece);
           return fn(piece);
-        }, { readOnly: true, signal });
+          }, { readOnly: true, signal });
+        };
+        const value = marks || guarded ? await retryOnce(attempt) : await attempt();
         const ms = this.clock() - t0;
         this.notePiece(ms);
         return { ok: true, value, ms };
@@ -546,7 +577,7 @@ class PieceRunner {
       removeSeedProgress(this.opts.dir);
       return { record, path, resumed };
     } catch (e) {
-      const cause = e instanceof SeedStop ? e.code : 'error';
+      const cause = e instanceof SeedStop ? e.code : e instanceof SeedReadsLimitedError ? e.code : 'error';
       try { this.endRun(cause); } catch { /* the stop below names the cause */ }
       throw e;
     }
@@ -564,6 +595,25 @@ class PieceRunner {
         ? `Check the shadow store (gbrain engine shadow status), then ${SEED_RESUME_STEP}: an import call whose receipt could not be read is never taken as not committed.`
         : `Free disk space or fix the shadow directory's permissions, then ${SEED_RESUME_STEP}: the last durable checkpoint is kept, and an import call it did not record is settled from the store.`,
       { errno: safeCode(e), phase: reason }, reason, this.progress ? summarizeProgress(this.progress) : undefined);
+  }
+
+  /** One keyset piece of `relation`; the marks are read with the check that this login reads every one of them, in the same statement. */
+  private async readOf(relation: string, phase: string, tx: BrainEngine, read: DigestPlan, cursor: readonly string[] | null, upper: readonly string[], limit: number): ReturnType<typeof readPiece> {
+    const marks = relation === 'owner_only_marks' && this.pre?.tables.has(relation);
+    const guard = marks ? await marksReadableExpr(digestQuery(tx)) : this.found ? readsCompleteExpr(this.found) : null;
+    const piece = await readPiece(tx, read, cursor, upper, limit, this.pieceMaxBytes, this.rowCapBytes, guard ?? undefined);
+    if (guard !== null && piece.guard !== true) throw marks ? this.marksUnreadable(phase) : await this.readsLimited(tx, relation);
+    return piece;
+  }
+
+  /** True once a row, or a hold, may have reached the store: a refusal then leaves a partial seed (`outcome: 'partial'`). */
+  private reachedStore(): boolean {
+    return this.runRows > 0 || Object.values(this.progress?.relations ?? {}).some(r => r.rows_read > 0);
+  }
+
+  /** The refusal for a read whose own statement found the login's reads of a table limited (the tables are asked again). */
+  private readsLimited(tx: BrainEngine, relation: string): Promise<SeedReadsLimitedError> {
+    return readsLimitedError(digestQuery(tx), this.found!, relationTables(relation), this.reachedStore() ? 'partial' : 'none');
   }
 
   private marksUnreadable(phase: string): SeedStop {
@@ -610,6 +660,8 @@ class PieceRunner {
     const { serverVersion, tables, reads, oid, schema, gapCandidates, unreadable, held } = piece.value;
     // Before anything is written: a login whose reads of the marks row-level security limits would copy only some.
     if (unreadable) throw this.marksUnreadable('preflight');
+    // Likewise a login whose reads of any other table row-level security limits (or that cannot select it): refused before a row.
+    await refuseLimitedReads(outsideQuery(this.primary), await discoverSeedTables(outsideQuery(this.primary)), this.reachedStore() ? 'partial' : 'none');
     for (const r of reads.values()) {
       if (!r.digested) {
         throw new SeedStop('seed_import_failed', `${r.relation} has a key the store's digest entries cannot sort, so a piece seed cannot prove where it stopped; nothing was copied`,
@@ -887,7 +939,7 @@ class PieceRunner {
       });
       return { rows: committed.size, unmatched: committed.size - matched, result: total };
     } catch (e) {
-      if (e instanceof SeedStop) throw e;
+      if (e instanceof SeedStop || e instanceof SeedReadsLimitedError) throw e;
       throw this.importFailure(intent.relation, e, 'recount');
     } finally {
       await scratch?.close().catch(() => undefined);
@@ -907,7 +959,7 @@ class PieceRunner {
       this.opts.diskFloor?.();
       const limit = Math.max(SEED_PIECE_MIN_ROWS, this.batchRows);
       const from = after;
-      const res = await this.piece(intent.relation, 'replaying an interrupted import of', tx => readPiece(tx, read, from, intent.last_key, limit, this.pieceMaxBytes, this.rowCapBytes));
+      const res = await this.piece(intent.relation, 'replaying an interrupted import of', tx => this.readOf(intent.relation, 'replaying', tx, read, from, intent.last_key, limit));
       if (!res.ok) throw this.stop('seed_piece_timeout', `re-reading an interrupted import of ${intent.relation} did not finish inside the piece cap`, { phase: 'replay', relation: intent.relation, code: res.code }, 'replay');
       const rows = res.value.rows;
       const last = rows.length < limit && !res.value.truncated;
@@ -935,7 +987,7 @@ class PieceRunner {
         this.checkpoint();
       }
     } catch (e) {
-      if (e instanceof SeedStop) throw e;
+      if (e instanceof SeedStop || e instanceof SeedReadsLimitedError) throw e;
       throw this.checkpointFailure('receipt_read', e);
     }
     const sum: SeedFollowResult = { upserted: 0, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
@@ -1022,10 +1074,11 @@ class PieceRunner {
     const { read } = info;
     if (rel.state === 'pending') {
       const upper = await this.piece(relation, 'reading the finish line of', async tx => {
-        const keys = read.key.map((k, i) => `t.${quoteIdent(k.name)}::text AS ${quoteIdent(`k${i}`)}`).join(', ');
-        const desc = read.key.map(k => `${collate(k, `t.${quoteIdent(k.name)}`)} DESC`).join(', ');
-        const [row] = await tx.executeRaw<Record<string, string>>(`SELECT ${keys} FROM ${quoteIdent(relation)} AS t${read.filter ? ` WHERE (${read.filter})` : ''} ORDER BY ${desc} LIMIT 1`);
-        return row ? read.key.map((_, i) => row[`k${i}`]!) : null;
+        const marks = relation === 'owner_only_marks' && this.pre?.tables.has(relation);
+        const guard = marks ? await marksReadableExpr(digestQuery(tx)) : this.found ? readsCompleteExpr(this.found) : null;
+        const line = await readFinishLine(tx, read, relation, guard);
+        if (!line) throw marks ? this.marksUnreadable('finish_line') : await this.readsLimited(tx, relation);
+        return line.upper;
       });
       if (!upper.ok) throw this.stop('seed_piece_timeout', `reading the highest key of ${relation} did not finish inside the piece cap`, { phase: 'finish_line', relation, code: upper.code }, 'one_row');
       rel.upper = upper.value;
@@ -1038,7 +1091,7 @@ class PieceRunner {
       this.stopIfDue('copying', relation);
       this.opts.diskFloor?.();
       const limit = this.limits.get(relation) ?? this.startLimit();
-      const result = await this.piece(relation, 'copying', tx => readPiece(tx, read, rel.cursor, rel.upper!, limit, this.pieceMaxBytes, this.rowCapBytes));
+      const result = await this.piece(relation, 'copying', tx => this.readOf(relation, 'copying', tx, read, rel.cursor, rel.upper!, limit));
       if (!result.ok) {
         // A timeout: drop to the minimum, then halve down to one row. A one-row timeout, or too many timeouts in a row, stops.
         timeouts += 1;
@@ -1236,7 +1289,8 @@ class PieceRunner {
       this.stopIfDue('counting', table);
       const res = await this.piece(table, 'counting', async tx => {
         if (!key) {
-          const agg = await tx.executeRaw<{ n: string }>(`SELECT count(*)::bigint::text AS n FROM ${quoteIdent(table)} AS t${filter ? ` WHERE ${filter}` : ''}`, params);
+          const agg = await tx.executeRaw<{ n: string; g?: string }>(`SELECT count(*)::bigint::text AS n${this.countGuard()} FROM ${quoteIdent(table)} AS t${filter ? ` WHERE ${filter}` : ''}`, params);
+          await this.countGuarded(tx, table, agg);
           return { n: agg.length === 1 ? Number(agg[0]!.n) : NaN, last: null as string[] | null, full: false };
         }
         // The range is bounded by the primary key alone (the range'th key past the cursor), and the filter is applied
@@ -1254,8 +1308,9 @@ class PieceRunner {
           c.cursor ? `(${order}) > (${keyParams(key, shift + 1)})` : '',
           upper ? `(${order}) <= (${keyParams(key, shift + cursor.length + 1)})` : '',
         ].filter(Boolean);
-        const agg = await tx.executeRaw<{ n: string }>(
-          `SELECT count(*)::bigint::text AS n FROM ${quoteIdent(table)} AS t${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`, [...params, ...cursor, ...(upper ?? [])]);
+        const agg = await tx.executeRaw<{ n: string; g?: string }>(
+          `SELECT count(*)::bigint::text AS n${this.countGuard()} FROM ${quoteIdent(table)} AS t${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`, [...params, ...cursor, ...(upper ?? [])]);
+        await this.countGuarded(tx, table, agg);
         return { n: agg.length === 1 ? Number(agg[0]!.n) : NaN, last: upper, full: upper !== null };
       });
       if (!res.ok) {
@@ -1275,6 +1330,16 @@ class PieceRunner {
       this.opts.onEvent?.({ kind: 'count', relation: name, rows: c.n });
       if (c.done) return;
     }
+  }
+
+  /** The reads-complete test as a column of a count, so the count and its test are one statement (see `readOf`). */
+  private countGuard(): string {
+    const g = this.found ? readsCompleteExpr(this.found) : null;
+    return g ? `, coalesce((${g}), false)::text AS g` : '';
+  }
+
+  private async countGuarded(tx: BrainEngine, table: string, agg: { g?: string }[]): Promise<void> {
+    if (this.found && readsCompleteExpr(this.found) && agg[0]?.g !== 'true') throw await this.readsLimited(tx, table);
   }
 
   private countUnknown(name: string, table: string, code: string | null): SeedStop {
@@ -1422,7 +1487,7 @@ export class RowTooLarge extends Error {
  * One keyset piece. The first row is always returned, even over `maxBytes` (a piece holds at least one row), unless it is
  * over `rowCap`: its payload is then never sent (the query returns its size, not its columns) and `RowTooLarge` is thrown.
  */
-export async function readPiece(tx: BrainEngine, plan: DigestPlan, cursor: readonly string[] | null, upper: readonly string[], limit: number, maxBytes: number = SEED_PIECE_MAX_BYTES, rowCap: number = SEED_PIECE_MAX_BYTES): Promise<{ rows: KeysetRow[]; truncated: boolean }> {
+export async function readPiece(tx: BrainEngine, plan: DigestPlan, cursor: readonly string[] | null, upper: readonly string[], limit: number, maxBytes: number = SEED_PIECE_MAX_BYTES, rowCap: number = SEED_PIECE_MAX_BYTES, guard?: string): Promise<{ rows: KeysetRow[]; truncated: boolean; guard?: boolean }> {
   const order = keyOrder(plan.key);
   const n = plan.key.length;
   const where = [
@@ -1438,13 +1503,19 @@ export async function readPiece(tx: BrainEngine, plan: DigestPlan, cursor: reado
     ...plan.key.map((_, i) => `w.k${i}`),
     ...plan.columns.map((_, i) => `CASE WHEN w.__rb > ${cap} THEN NULL ELSE w.c${i} END AS c${i}`),
   ].join(', ');
-  const sql = `SELECT ${shown}, w.__rb, w.__cb, w.__n, w.__rn FROM (SELECT b.*, (${rowBytes}) AS __rb, sum(${rowBytes}) OVER (ORDER BY b.__rn ROWS UNBOUNDED PRECEDING) AS __cb, count(*) OVER () AS __n`
+  const inner = `SELECT ${shown}, w.__rb, w.__cb, w.__n, w.__rn FROM (SELECT b.*, (${rowBytes}) AS __rb, sum(${rowBytes}) OVER (ORDER BY b.__rn ROWS UNBOUNDED PRECEDING) AS __cb, count(*) OVER () AS __n`
     + ` FROM (SELECT p.*, row_number() OVER () AS __rn FROM (${base}) AS p) AS b) AS w WHERE w.__rn = 1 OR w.__cb <= ${budget} ORDER BY w.__rn`;
-  const rows = await tx.executeRaw<Record<string, string | null>>(sql, [...(cursor ?? []), ...upper]);
+  // With `guard`, the same statement also answers whether the login reads every row it should (an owner-only marks piece): a
+  // role membership revoked between a check and the read beside it would hide rows, so the test rides in the read itself.
+  const sql = guard ? `SELECT coalesce((${guard}), false)::text AS __guard, r.* FROM (SELECT 1) AS g LEFT JOIN LATERAL (${inner}) AS r ON true ORDER BY r.__rn` : inner;
+  const all = await tx.executeRaw<Record<string, string | null>>(sql, [...(cursor ?? []), ...upper]);
+  const guarded = guard ? all[0]?.__guard === 'true' : undefined;
+  const rows = guard ? all.filter(r => r.__rn !== null && r.__rn !== undefined) : all;
   if (rows.length && Number(rows[0]!.__rb) > cap) throw new RowTooLarge(Number(rows[0]!.__rb), cap);
   const total = rows.length ? Number(rows[0]!.__n) : 0;
   return {
     truncated: rows.length < total,
+    guard: guarded,
     rows: rows.map(r => {
       const values: Record<string, string | null> = {};
       plan.columns.forEach((c, i) => { values[c.name] = r[`c${i}`] ?? null; });

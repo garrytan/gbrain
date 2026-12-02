@@ -68,11 +68,33 @@ export const DEFAULT_SOURCE_BOOSTS: Record<string, number> = {
  * historical content users expect to find, so it is DEMOTED via
  * DEFAULT_SOURCE_BOOSTS (`archive/`: 0.5) instead of hidden.
  */
+/**
+ * Underscore-prefixed retired/staging folders and stubs under `atoms/`
+ * (`atoms/_culled/`, `atoms/_merged/`, `atoms/_review/`, `atoms/_extraction-*`,
+ * and nested `atoms/<sub...>/_*`). Excluded from default search, `gbrain find`,
+ * and `brainstorm`/`lsd` domain-bank sampling; opt back in via
+ * `include_slug_prefixes: ['atoms/_']` or a targeted `gbrain find 'atoms/_culled/*'`.
+ */
+export const RETIRED_ATOMS_EXCLUDE_PREFIX = 'atoms/_';
+
 export const DEFAULT_HARD_EXCLUDES: string[] = [
   'test/',
   'attachments/',
   '.raw/',
+  RETIRED_ATOMS_EXCLUDE_PREFIX,
 ];
+
+/** True when a slug is inside an underscore-prefixed retired/staging folder or stub under `atoms/`. */
+export function isRetiredAtomSlug(slug: string): boolean {
+  return slug.startsWith('atoms/') && slug.includes('/_');
+}
+
+/** True when a slug matches any hard-exclude prefix (including nested underscore segments under `atoms/` for `atoms/_`). */
+export function isHardExcludedSlug(slug: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((p) =>
+    p.length > 0 && (slug.startsWith(p) || (p === RETIRED_ATOMS_EXCLUDE_PREFIX && isRetiredAtomSlug(slug))),
+  );
+}
 
 /**
  * Parse GBRAIN_SOURCE_BOOST env var.

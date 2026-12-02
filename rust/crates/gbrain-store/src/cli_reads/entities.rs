@@ -5,7 +5,7 @@
 //! Frontmatter values are read as PostgreSQL's `->>` reads them (see [`arrow_text`]).
 
 use crate::Store;
-use crate::access_rules::stamped;
+use crate::access_rules::{pending_covers, stamped};
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
 use crate::cli_reads::pg_text::{pg_lower, regex_char_matches};
 use crate::env::{iso, parse_iso};
@@ -702,8 +702,10 @@ impl Store {
                     .any(|k| p.frontmatter.contains_key(*k))
             })
         {
-            // `p.folder_rule_ids IS NULL`: a page a folder rule covers is not an unprotected label.
-            if stamped(&*read, &p.source_id, &p.slug)? {
+            // `NOT folderRestrictedSql(p)`: a page a folder rule or pending folder prefix covers is not an unprotected label.
+            if stamped(&*read, &p.source_id, &p.slug)?
+                || pending_covers(&*read, &p.source_id, &p.slug)?
+            {
                 continue;
             }
             rows.push(LabelPageRow {

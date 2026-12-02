@@ -684,6 +684,24 @@ export async function listTopResolvedTakesForHolder(tx: Raw, holder: string): Pr
     resolved_quality: r.resolved_quality ?? null, since_date: r.since_date ?? null }));
 }
 
+/**
+ * The 25 heaviest active resolved takes across the owner's holder aliases (`resolveOwnerHolders().holders`): the single
+ * read of each holder, merged in its order (weight, then newest `since_date` with a null first, then the lowest id) and
+ * cut to 25. One holder is the single read. Composed over the member so the three engines answer it alike.
+ */
+export async function listTopResolvedTakesForHolders(
+  reader: { listTopResolvedTakesForHolder(holder: string): Promise<HolderResolvedTakeRow[]> },
+  holders: readonly string[],
+): Promise<HolderResolvedTakeRow[]> {
+  if (holders.length === 1) return reader.listTopResolvedTakesForHolder(holders[0]!);
+  const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+  const rows = (await Promise.all([...new Set(holders)].map((holder) => reader.listTopResolvedTakesForHolder(holder)))).flat();
+  return rows.sort((a, b) =>
+    b.weight - a.weight
+    || (a.since_date === b.since_date ? 0 : a.since_date === null ? -1 : b.since_date === null ? 1 : byBytes(b.since_date, a.since_date))
+    || (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0)).slice(0, 25);
+}
+
 /** An abandoned high-conviction take as the calibration abandoned-threads card shows it. */
 export interface AbandonedTakeRow {
   id: number;

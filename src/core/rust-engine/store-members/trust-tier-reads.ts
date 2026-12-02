@@ -16,8 +16,8 @@
  *  - `readBeliefHistoryRows` and `listVisibleBeliefLifetimes` for a caller whose remote read floor is not the page
  *    policy of no readers (a labelled-only caller);
  *  - `listValidTimeIdentities` under `excludePrivate`, and `pickValidTimeEdition` always, for a caller whose page or
- *    snapshot policy is neither the no-caller one nor the canonical one for its reader identity and private-readable
- *    sources (a labelled-only, owner, audience or lineage caller; the pick reports every row's visibility);
+ *    snapshot policy is neither the no-caller one, the canonical one for its reader identity and private-readable
+ *    sources, nor a labelled-only caller's (an owner, audience or lineage caller; the pick reports every row's visibility);
  *  - `pickValidTimeEdition` on a date that is not `YYYY-MM-DD`, rather than guess at Postgres's text order, and over
  *    a history PGLite would have pruned (more large inline versions than it keeps, a segmented version, a long
  *    holding page): the store never prunes, so its answer would count editions PGLite no longer has and miss the gap

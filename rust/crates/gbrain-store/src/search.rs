@@ -15,6 +15,15 @@ use serde_json::Value;
 /// The options of `searchKeyword`: those of the keyword arm (`keyword::KeywordOptions`).
 pub type SearchOptions = crate::keyword::KeywordOptions;
 
+/// Whether `slug` falls under the hard-exclude `prefix`: a plain prefix, plus the retired underscore
+/// atom folders (`atoms/_*` and nested `atoms/**/_*`) that the `atoms/_` default stands for.
+/// The keyword arm, the vector arm and the page, chunk and link reads share it.
+pub(crate) fn slug_matches_hard_exclude(slug: &str, prefix: &str) -> bool {
+    !prefix.is_empty()
+        && (slug.starts_with(prefix)
+            || (prefix == "atoms/_" && slug.starts_with("atoms/") && slug.contains("/_")))
+}
+
 impl Store {
     /// `searchKeyword(query, opts)`: exactly what `searchKeywordArm(query, query, opts)` answers.
     pub fn search_keyword(&self, query: &str, options: &SearchOptions) -> Result<Vec<Value>> {

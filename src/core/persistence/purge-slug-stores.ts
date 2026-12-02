@@ -1,5 +1,6 @@
 import type { SlugStoreScrubber } from '../engine-sql/purge-slug-stores.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
+import { scrubCapturedPages } from './capture-scrub.ts';
 
 export type { SlugStoreScrubber };
 
@@ -24,6 +25,8 @@ export async function scrubPurgedSlugStores(
   if (!slugs.length) return {};
   const { removed, secretStore } = await engine.deletePurgedSlugStoreRows(sourceId, slugs, { ifPresent: opts.ifPresent });
   for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
+  // The shadow write capture's copies of the pages (old bodies included), while a Postgres shadow runs; not a receipt store (it exists only while a shadow runs).
+  await scrubCapturedPages(engine, sourceId, slugs, opts.pageIds ?? []);
   if (secretStore) {
     const onPages = [...opts.secretOccurrences ?? [], ...(await pageSecretOccurrences(engine, opts.pageIds ?? [])).map(o => o.id)];
     const secrets = await (await import('../secret-store/store.ts')).purgeSecretsForSlugs(engine, sourceId, slugs, onPages);

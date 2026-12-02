@@ -93,6 +93,7 @@ pub const KEYWORD_KINDS: &[KeyKind] = &[
     k(keys::KW_CHUNK_PENDING, "keyword_chunk_pending"),
     k(keys::KW_PAGE_PENDING, "keyword_page_pending"),
     k(keys::KW_PENDING_COUNT, "keyword_pending_count"),
+    k(keys::KW_PREFOLD_CURSOR, "keyword_prefold_cursor"),
 ];
 
 /// Every top-level tag, in tag-byte order. The tags `keys.rs` lists first, with no family

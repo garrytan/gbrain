@@ -87,16 +87,44 @@ response.
 ## Freshness
 
 Staleness is computed when you read, not when something writes. Each answer
-sentence records what it cites: a page revision, a fact, a timeline entry or
-a take. On every read gbrain checks those against the current brain. A
-sentence is stale when its evidence:
+sentence records what it cites, which is a paragraph of a page, a fact, a timeline
+entry or a take. On every read gbrain checks those against the current brain.
+A sentence is stale when its evidence:
 
-- was edited, renamed away or made private (the page's revision changed);
+- was edited, renamed away or made private, so the cited paragraph is no longer
+  in the page, or the page's frontmatter, type or slug changed. An edit to
+  another paragraph of the same page leaves the sentence fresh. Answers
+  written before paragraph citations cite the whole page, so any edit to it
+  stales them until the next refresh;
 - was soft-deleted or hard-deleted, or its source was archived;
 - was forgotten, superseded, or expired because its `valid_until` passed;
 - is a fact whose source page the content-quality gate has since quarantined;
 - is a take that was deactivated or changed, or a timeline entry that was removed;
-- can't be found or verified (a sentence with no citation is always stale).
+- can't be found or verified (a sentence with no citation is always stale);
+- is contradicted (`contradicted`): its evidence is unchanged, but a page in
+  the pin's scope changed after the answer, or a fact newer than it, states
+  another value for something the sentence states. See below.
+
+### Contradicted sentences
+
+A sentence about an entity reads stale with reason `contradicted` when newer
+evidence gives another value for the same attribute. "Acme example builds
+widgets in Lisbon" is contradicted by a later note saying "Acme example
+builds widgets in Porto", or by a newer fact with the same typed slot
+(`dimension`) or typed claim (metric, unit, period) and another value. The
+check is deterministic and makes no model call. An attribute is the words in
+front of a capitalized or numeric value in a sentence that names the entity.
+A newer note that repeats the cited value, or says something unrelated, flags
+nothing. Notes about other entities never count.
+
+The sentence carries `conflicts[]`, up to three, each with `kind`
+(`paragraph` or `fact`), `page_slug`, `paragraph_id`, `anchor`
+(`<page>#<paragraph id>`), `fact_id`, `event_ts`, `entity`,
+`attribute`, `value` and `quote`. The receipt counts these sentences in
+`sentences.contradicted` (they are counted in `sentences.stale` too). A
+contradicted answer refreshes in full rather than by editing. To see every
+value the brain holds for an entity, use `gbrain conflicts <slug>`
+([entity views](entity-views.md)).
 
 `context_pack` returns only the fresh sentences of pinned answers for the
 entities you asked about, in an optional `pinned_questions` field, and counts
@@ -183,7 +211,7 @@ Scheduled refreshes run in the `standing_questions` cycle phase (part of
 | `cycle.standing_questions.budget_usd` | `1.00` | Spend cap per run (`0` spends nothing) |
 | `cycle.standing_questions.max_per_cycle` | `5` | Refreshes per run |
 | `cycle.standing_questions.cooldown_days` | `1` | Minimum days between scheduled refreshes of one pin |
-| `cycle.standing_questions.max_output_tokens` | `2000` | Output cap of one refresh call; an answer longer than this fails `answer_too_long` |
+| `cycle.standing_questions.max_output_tokens` | `8192` | Output cap of one refresh call (also reserved up front by the budget meter, fitting ~5 Opus 5.5 refreshes per $1.00 run; raise `consent.preapprove.paid.max_usd_per_run` if below ~$0.20 or lower this cap); an answer longer than this fails `answer_too_long` |
 | `cycle.standing_questions.allow_unpriced` | `false` | Let a model with no known price run uncapped |
 | `cycle.standing_questions.enabled` | `true` | `false` stops the phase |
 | `models.standing_questions` | deep tier | The answer model |

@@ -19,6 +19,7 @@
 import { budgetRowAppliesFilter } from '../page-size-policy.ts';
 import { projectionClassSql, textClassSql } from '../page-state/projection-class.ts';
 import { waitingTextProjectionFilter } from '../search/safe-chunks.ts';
+import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import {
   COVERAGE_COUNT_CAP, COVERAGE_COUNT_TIMEOUT_MS, type CoverageRelevance, type ProjectionRebuildProgress, type ScopedCount,
 } from '../search/retrieval-coverage.ts';
@@ -45,7 +46,11 @@ function scopeFilter(scope: ProjectionReadinessScope): SqlFragment {
   if (scope.sourceIds?.length === 0) filters.push(sqlFragment`FALSE`);
   if (scope.pageKind) filters.push(sqlFragment`p.page_kind = ${scope.pageKind}`);
   if (scope.types) filters.push(sqlFragment`p.type = ANY(${scope.types}::text[])`);
-  for (const prefix of scope.excludeSlugPrefixes ?? []) filters.push(sqlFragment`LEFT(p.slug, LENGTH(${prefix}::text)) <> ${prefix}`);
+  for (const prefix of (scope.excludeSlugPrefixes ?? []).filter(Boolean)) {
+    filters.push(prefix === RETIRED_ATOMS_EXCLUDE_PREFIX
+      ? sqlFragment`NOT (starts_with(p.slug, 'atoms/') AND strpos(p.slug, '/_') > 0)`
+      : sqlFragment`LEFT(p.slug, LENGTH(${prefix}::text)) <> ${prefix}`);
+  }
   return joinFragments(filters, ' AND ');
 }
 

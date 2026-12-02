@@ -5,6 +5,9 @@ import type { Action } from '../agent-output.ts';
 import { policyFix } from './fixes.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
+import { ownerMemberId } from '../access/owner.ts';
+import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
+import { currentCallerAccess } from '../search/private-visibility.ts';
 import { currentVerifiedLocalWriter } from '../persistence/identity.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
@@ -38,6 +41,38 @@ export function skillPrincipal(ctx: OperationContext): string {
     'Connect through an authenticated MCP client (OAuth client or access token), or use the gbrain CLI on the brain host; shared skills apply per-principal grants, so anonymous connections are refused.');
 }
 function intersect(original: string[], live: string[]): string[] { return original.filter(v => live.includes(v)); }
+
+async function remoteCallerSpeaksAsLiveOwner(
+  ctx: OperationContext,
+  callerMemberId: string | null,
+  slugFenced: boolean,
+): Promise<boolean> {
+  const access = currentCallerAccess();
+  if (access.actor || access.audience !== null || ctx.viaSubagent === true) return false;
+  if (slugFenced || ctx.allowedSlugPrefixes != null || ctx.auth?.boundSlugPrefixes != null || ctx.auth?.fenceProjectionDegraded) return false;
+  if (ctx.auth?.principal && await ctx.engine.readWriterSlugFence(ctx.auth.principal) != null) return false;
+  const owner = await ownerMemberId(ctx.engine);
+  if (!owner || !callerMemberId || callerMemberId !== owner) return false;
+  const liveOwner = await ctx.engine.readLiveMember('member', owner);
+  return liveOwner !== null && liveOwner.id === owner;
+}
+
+async function filterOwnerOnlySkillSources(
+  ctx: OperationContext,
+  sourceIds: string[] | null,
+  callerMemberId: string | null,
+  slugFenced: boolean,
+): Promise<string[] | null> {
+  if (ctx.remote === false) return sourceIds;
+  if (sourceIds !== null && sourceIds.length === 0) return sourceIds;
+  if (await remoteCallerSpeaksAsLiveOwner(ctx, callerMemberId, slugFenced)) return sourceIds;
+  const rows = (await ctx.engine.listSourceRecords()).filter(r => !r.archived).map(r => ({ id: r.id, owner_only: isOwnerOnlySourceConfig(r.config) }));
+  const hidden = new Set(rows.filter(r => r.owner_only).map(r => r.id));
+  if (hidden.size === 0) return sourceIds;
+  if (sourceIds === null) return rows.filter(r => !r.owner_only).map(r => r.id);
+  return sourceIds.filter(id => !hidden.has(id));
+}
+
 export async function authorizeSkillRead(ctx: OperationContext, operation: string): Promise<OperationContext> {
   if (ctx.remote === false) return ctx;
   const auth = ctx.auth;
@@ -63,9 +98,15 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     }
     const scopes = (auth?.scopes ?? verified.grant.scopes).filter(value =>
       hasScope(verified.grant.scopes, value) && hasScope(row.grant_ceiling.scopes, value));
-    return { ...ctx, ...(ids === null ? {} : { sourceId: ids[0] ?? '__denied__' }), auth: {
+    const stdioMember = ctx.stdioMember !== undefined
+      ? (ctx.stdioMember?.trim() || null)
+      : ((await ctx.engine.getConfig('mcp.stdio_member'))?.trim() || null);
+    const liveStdioSlugFence = await ctx.engine.readWriterSlugFence(verified.principal);
+    const slugFenced = verified.grant.slugPrefixes != null || row.grant_ceiling.slugPrefixes != null || liveStdioSlugFence != null;
+    const filteredIds = await filterOwnerOnlySkillSources(ctx, ids, stdioMember, slugFenced);
+    return { ...ctx, ...(filteredIds === null ? {} : { sourceId: filteredIds[0] ?? '__denied__' }), auth: {
       token: '', clientId: verified.principal.id, ...auth, scopes, allowedOperations: operations,
-      ...(ids === null ? {} : { allowedSources: ids }),
+      ...(filteredIds === null ? {} : { allowedSources: filteredIds }),
     } };
   }
   if (!auth || !auth.principal || auth.grantProjectionDegraded || auth.fenceProjectionDegraded || !hasScope(auth.scopes, 'read') ||
@@ -78,6 +119,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
   let liveScopes = auth.scopes;
   let liveOperations = auth.allowedOperations;
   let grantRevision = auth.grantRevision;
+  let callerMemberId: string | null = null;
   if (auth.principal.kind === 'oauth_client') {
     const found = await ctx.engine.readOauthClient(auth.principal.id);
     const row = found && found.deleted_at == null
@@ -87,6 +129,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
         `Client ${auth.principal.id} was deleted or no longer allows ${operation}. Ask the brain host's operator to restore its grant, then reconnect.`,
         { fix: grantFix('oauth_client', `Shows whether client ${auth.principal.id} still exists and which operations it allows.`) });
     }
+    callerMemberId = row.member_id ?? null;
     liveSources = [...new Set([row.source_id, ...(row.federated_read ?? [])])].filter(Boolean);
     liveScopes = auth.scopes.filter(scope => hasScope(row.scope.split(/\s+/), scope));
     liveOperations = auth.allowedOperations == null ? row.allowed_operations : row.allowed_operations == null ? auth.allowedOperations : intersect(auth.allowedOperations, row.allowed_operations);
@@ -104,6 +147,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
         'This access token\'s stored permissions are malformed, so gbrain will not guess which sources it may read. Ask the brain host\'s operator to reissue the token.',
         { fix: grantFix('legacy_token', 'Shows the active tokens and clients so the operator can reissue this one.') });
     }
+    callerMemberId = await ctx.engine.readCredentialMemberId({ kind: 'token', id: auth.principal.id });
     const parsed = authSourcesFromGrant(tokenGrant);
     const currentOperations = tokenGrant.allowedOperations;
     if (currentOperations != null && !currentOperations.includes(operation)) {
@@ -115,6 +159,8 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     liveOperations = auth.allowedOperations == null ? currentOperations : currentOperations == null ? auth.allowedOperations : intersect(auth.allowedOperations, currentOperations);
     liveSources = parsed.allowedSources ?? [parsed.sourceId];
   }
+  const liveSlugFence = await ctx.engine.readWriterSlugFence(auth.principal);
+  liveSources = (await filterOwnerOnlySkillSources(ctx, liveSources, callerMemberId, liveSlugFence != null)) ?? liveSources;
   const scope = sourceScopeOpts(ctx);
   const allowed = intersect(scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : []), liveSources);
   return { ...ctx, sourceId: allowed[0] ?? '__denied__', auth: { ...auth, allowedSources: allowed, scopes: liveScopes, allowedOperations: liveOperations, grantRevision } };

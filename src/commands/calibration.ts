@@ -23,7 +23,8 @@ import { runPhaseCalibrationProfile } from '../core/cycle/calibration-profile.ts
 import { sourceScopeOpts, type OperationContext } from '../core/operations.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { GBrainError } from '../core/types.ts';
-import { resolveOwnerHolder } from '../core/owner-holder.ts';
+import { resolveOwnerHolders } from '../core/owner-holder.ts';
+import { getLatestCalibrationProfileForHolders } from '../core/engine-sql/calibration-profiles.ts';
 
 export interface CalibrationProfileRow {
   /** BIGSERIAL → string (postgres.js int8 wire shape; never Number() — int8
@@ -50,12 +51,13 @@ export interface CalibrationProfileRow {
 /** Source-scoped read of the latest profile row for a holder. */
 export async function getLatestProfile(
   engine: BrainEngine,
-  opts: { holder: string; sourceId?: string; sourceIds?: string[] },
+  opts: { holder: string; holders?: string[]; sourceId?: string; sourceIds?: string[] },
 ): Promise<CalibrationProfileRow | null> {
   // The typed member reads the row (`sourceIds` wins when non-empty, else `sourceId`); it returns `id` as text and
-  // `generated_at` as a `Date`.
-  const row = await engine.getLatestCalibrationProfile({
+  // `generated_at` as a `Date`. Owner aliases (`holders`, more than one) read the newest profile across them.
+  const row = await getLatestCalibrationProfileForHolders(engine, {
     holder: opts.holder,
+    ...(opts.holders ? { holders: opts.holders } : {}),
     ...(opts.sourceIds && opts.sourceIds.length > 0 ? { sourceIds: opts.sourceIds } : { sourceId: opts.sourceId || undefined }),
   });
   return row as CalibrationProfileRow | null;
@@ -151,10 +153,12 @@ export async function runCalibration(
   config: GBrainConfig,
 ): Promise<void> {
   const { opts } = parseArgs(args);
-  const holder = resolveOwnerHolder({
+  const resolvedOwner = await resolveOwnerHolders(engine, {
     override: opts.holder,
     configValue: await engine.getConfig('emotional_weight.user_holder'),
+    remote: false,
   });
+  const holder = resolvedOwner.canonical;
   // Resolve --source / GBRAIN_SOURCE / .gbrain-source so the (now reachable, #2035)
   // calibration command targets the right source in a multi-source brain instead
   // of always reading `default`. No signal → 'default' (prior behavior).
@@ -213,7 +217,7 @@ export async function runCalibration(
   if (opts.regenerate) {
     process.stderr.write(`[calibration] regenerating profile for holder=${holder}...\n`);
     const ctx = ctxFromCli(engine, config, sourceId);
-    const result = await runPhaseCalibrationProfile(ctx, { holder });
+    const result = await runPhaseCalibrationProfile(ctx, { holder: opts.holder });
     if (result.status === 'fail') {
       process.stderr.write(`[calibration] regenerate failed: ${result.error?.message ?? 'unknown'}\n`);
       process.exit(1);
@@ -221,7 +225,7 @@ export async function runCalibration(
     process.stderr.write(`[calibration] ${result.summary}\n`);
   }
 
-  const profile = await getLatestProfile(engine, { holder, sourceId });
+  const profile = await getLatestProfile(engine, { holder, holders: resolvedOwner.holders, sourceId });
 
   if (opts.json) {
     process.stdout.write(JSON.stringify(profile, null, 2) + '\n');
@@ -238,21 +242,22 @@ export async function runCalibration(
  */
 export async function getCalibrationProfileOp(
   ctx: OperationContext,
-  params: { holder?: string },
+  params: { holder?: string | null },
 ): Promise<CalibrationProfileRow | null> {
-  const holder = resolveOwnerHolder({
-    override: params.holder,
-    configValue: await ctx.engine.getConfig('emotional_weight.user_holder'),
-  });
-  if (typeof holder !== 'string' || holder.length === 0) {
+  if (params.holder !== undefined && params.holder !== null && (typeof params.holder !== 'string' || params.holder.trim().length === 0)) {
     throw new GBrainError(
       'INVALID_HOLDER',
       'get_calibration_profile.holder must be a non-empty string',
       'pass holder="<slug>" or omit to default to the owner holder (config emotional_weight.user_holder, else "self")',
     );
   }
+  const resolvedOwner = await resolveOwnerHolders(ctx.engine, {
+    override: params.holder ?? undefined,
+    configValue: await ctx.engine.getConfig('emotional_weight.user_holder'),
+    remote: ctx.remote !== false,
+  });
   const scope = sourceScopeOpts(ctx);
-  return getLatestProfile(ctx.engine, { holder, ...scope });
+  return getLatestProfile(ctx.engine, { holder: resolvedOwner.canonical, holders: resolvedOwner.holders, ...scope });
 }
 
 export const __testing = {

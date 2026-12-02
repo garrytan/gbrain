@@ -166,6 +166,19 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expectExit(await runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: b.env, timeoutMs: 110_000 }), 0);
   });
 
+  test('GST-4377: a multi-agent run that asks for the send guard but skips an agent with no skill directory fails closed and names it', async () => {
+    const b = box();
+    const ops = join(b.state, 'workspace-ops');
+    mkdirSync(ops, { recursive: true });
+    writeFileSync(join(b.state, 'openclaw.json'), JSON.stringify({ agents: { list: [{ id: 'main', workspace: join(b.state, 'workspace') }, { id: 'ops', workspace: ops }] } }));
+    const r = await setup(b, ['--skill-loading', 'resolve', '--all-agents', '--send-guard', 'ask', '--workspace', join(b.state, 'workspace')]);
+    expect(r.exitCode, r.stdout + r.stderr).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('skill_resolver_setup_incomplete');
+    expect(r.stdout + r.stderr).toContain('the send guard included, were not applied to ops.');
+    expect(readState(b).agents.main.send_guard).toBe('ask');
+    expect(readState(b).agents.ops).toBeUndefined();
+  });
+
   test('GST-4004: doctor does not let a memory audience logged before OpenClaw\'s config last changed clear the owner warning', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
@@ -284,10 +297,10 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
     expect(readState(b).agents.main.path_reads).toBe('none');
     await pin(b, 'deploy-service');
-    expect(readState(b).agents.main.pinned_block).toContain('To use one, load it with skills_read({name})');
+    expect(readState(b).agents.main.pinned_block).toContain('Load: skills_read({name})');
     const out = drive(b, [['turn', { text: 'triage the email inbox', ctx: OWNER }]]);
-    expect(out[0].appendContext).toContain('To use one, load it with skills_read({name})');
-    expect(out[0].appendContext).not.toContain('read the SKILL.md at its path');
+    expect(out[0].appendContext).toContain('Load: skills_read({name})');
+    expect(out[0].appendContext).not.toContain('read(path)');
   });
 
   test('a non-main agent kept to its workspace with no workspace entry reads only OpenClaw\'s default workspace for it, never any path', async () => {

@@ -32,6 +32,7 @@ import { logsDir } from '../../../core/skills/resolver/paths.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
 import { OPENCLAW_LOG_WINDOW_MS, readOpenclawLogTail, openclawAgentPolicy, openclawGuardRuns, openclawHostDrift, openclawLoaderVersion, openclawOwnerUnverified, openclawSkillLibDir, openclawSkillPluginDir, openclawSkillPluginRegistered, readOpenclawSkillState, type OpenclawPathReads } from '../../../core/setup/openclaw-skill-plugin.ts';
 import { catalogSkillIds, catalogSkills } from '../../../core/setup/skill-pins.ts';
+import { effectiveSendGuard, readSendGuardOptin, SEND_GUARD_PLUGIN_VERSION, sendGuardReinstall, type SendGuardMode } from '../../../core/setup/openclaw-send-guard.ts';
 import { openclawConfigPath } from '../../../core/setup/brain-first.ts';
 
 /** A deadline-miss rate above this blocks go-live (the plan's bar) and warns here. */
@@ -62,7 +63,9 @@ export interface OpenclawSkillView {
     /** Live, on dmScope main, with no owner_sender_ids and no require_owner_sender, and not every recent turn had a memory audience: another person's DM may count as the owner's. */
     owner_unverified: boolean;
     /** --require-owner-sender is set in state (enforced only once a logged turn shows the gateway running version 6 or later). */
-    require_owner_sender: boolean }>;
+    require_owner_sender: boolean;
+    /** GST-4377: the send guard the plugin applies (off unless set or opted in) and the tools scheduled runs may use without asking. */
+    send_guard: SendGuardMode; send_guard_allow: string[] }>;
   recent: { turns: number; outcomes: Record<string, number>; errors: Record<string, number>; deadline_misses: number; miss_rate: number | null;
     /** Nearest-rank percentiles of the resolved turns' logged durations across every agent, null with none logged. */
     latency: { p50_ms: number; p95_ms: number; p99_ms: number } | null;
@@ -81,6 +84,9 @@ export interface OpenclawSkillView {
     owner_skills_outside_owner: number;
     /** The skill ids behind that count (at most 20). */
     owner_skills_outside_owner_ids: string[];
+    /** Index rebuild events logged in the last 24 hours, and their breakdown by structured rebuild_cause (unrecorded for pre-v14 lines). */
+    rebuilds: number;
+    rebuilds_by_cause: Record<string, number>;
     /** The plugin code version the gateway ran on the newest turn it logged (0: a version from before turns recorded it), null with no turn logged. */
     running_version: number | null };
 }
@@ -88,7 +94,7 @@ export interface OpenclawSkillView {
 /** `configSince`: when OpenClaw's config last changed; a memory audience logged before it says nothing about the gateway the config now describes (GST-4004). `ownerOnly`: per agent, whether a skill id is kept to the owner. */
 function recentOpenclaw(home: string, now: number, configSince: number, ownerOnly: Map<string, (id: string) => boolean>): OpenclawSkillView['recent'] {
   const recent: OpenclawSkillView['recent'] = { turns: 0, outcomes: {}, errors: {}, deadline_misses: 0, miss_rate: null, latency: null, missed_deadlines_ms: [], reads: 0, reads_of_suggested: 0, by_session_class: {}, by_source: {}, by_audience: {}, by_agent_audience: {},
-    by_owner_sender: { owner: 0, other: 0, unrecorded: 0 }, group_owner_turns: 0, owner_skills_outside_owner: 0, owner_skills_outside_owner_ids: [], running_version: null };
+    by_owner_sender: { owner: 0, other: 0, unrecorded: 0 }, group_owner_turns: 0, owner_skills_outside_owner: 0, owner_skills_outside_owner_ids: [], rebuilds: 0, rebuilds_by_cause: {}, running_version: null };
   const cls = (v: unknown) => (recent.by_session_class[typeof v === 'string' && v ? v : 'unknown'] ??= { turns: 0, suggested: 0, would_suggest: 0, reads: 0, reads_of_suggested: 0 });
   const src = (v: unknown) => (recent.by_source[typeof v === 'string' && v ? v : 'unknown'] ??= { suggested: 0, would_suggest: 0, reads: 0, reads_of_suggested: 0 });
   const dir = logsDir(home);
@@ -103,7 +109,7 @@ function recentOpenclaw(home: string, now: number, configSince: number, ownerOnl
     } catch { continue; }
     for (const line of text.split('\n')) {
       if (!line) continue;
-      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown; code?: unknown; ms?: unknown; deadline_ms?: unknown; suggested?: unknown; session_class?: unknown; audience?: unknown; owner_sender?: unknown; source?: unknown; sources?: unknown };
+      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown; rebuild_cause?: unknown; code?: unknown; ms?: unknown; deadline_ms?: unknown; suggested?: unknown; session_class?: unknown; audience?: unknown; owner_sender?: unknown; source?: unknown; sources?: unknown };
       try { j = JSON.parse(line); } catch { continue; }
       if (typeof j.outcome !== 'string' || typeof j.at !== 'string' || now - Date.parse(j.at) > OPENCLAW_LOG_WINDOW_MS) continue;
       if (typeof j.agent === 'string') recent.running_version = Number(j.plugin) || 0;
@@ -113,7 +119,13 @@ function recentOpenclaw(home: string, now: number, configSince: number, ownerOnl
         if (j.suggested === true) { recent.reads_of_suggested++; c.reads_of_suggested++; s.reads_of_suggested++; }
         continue;
       }
-      if (['rebuilt', 'compaction', 'refreshed'].includes(j.outcome)) continue;
+      if (j.outcome === 'rebuilt') {
+        recent.rebuilds++;
+        const cause = typeof j.rebuild_cause === 'string' && j.rebuild_cause ? j.rebuild_cause : 'unrecorded';
+        recent.rebuilds_by_cause[cause] = (recent.rebuilds_by_cause[cause] ?? 0) + 1;
+        continue;
+      }
+      if (['compaction', 'refreshed'].includes(j.outcome)) continue;
       if (j.session_class !== undefined || j.outcome !== 'error') {
         const c = cls(j.session_class);
         c.turns++;
@@ -184,6 +196,7 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
   }
   const recent = recentOpenclaw(home, now, configSince, ownerOnly);
   const guardRuns = openclawGuardRuns(loader, recent.running_version);
+  const optin = readSendGuardOptin(home);
   for (const [id, a] of Object.entries(state?.agents ?? {})) {
     const s = existsSync(join(home, 'skill-index', a.catalog, 'receipt.json')) ? await catalogStatus(a.catalog, { home }) : null;
     const ids = a.mode !== 'off' && s ? catalogSkillIds(home, a.catalog) : null;
@@ -191,7 +204,8 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
     const policy = openclawAgentPolicy(id);
     agents.push({ id, mode: a.mode, catalog: a.catalog, fresh: s ? s.fresh : null, stale_reason: s?.stale_reason ?? (s ? null : 'missing'), skills: s?.receipt?.skill_count ?? 0, deadline_ms: warmDeadlineMs(s?.receipt?.skill_count ?? 0), pins: a.pinned_ids.length,
       conversation_pins: a.conversation_pinned_ids?.length ?? 0, suggest_in: a.suggest_classes ?? ['owner', 'conversation'],
-      listing: policy.listing, path_reads: policy.path_reads, verdict: null, ...(ids ? { host } : {}), owner_unverified: openclawOwnerUnverified(id, guardRuns ? a : { ...a, require_owner_sender: false }), require_owner_sender: !!a.require_owner_sender });
+      listing: policy.listing, path_reads: policy.path_reads, verdict: null, ...(ids ? { host } : {}), owner_unverified: openclawOwnerUnverified(id, guardRuns ? a : { ...a, require_owner_sender: false }), require_owner_sender: !!a.require_owner_sender,
+      send_guard: effectiveSendGuard(a.send_guard, optin === 'unreadable' || !!optin?.has(id)).mode, send_guard_allow: Array.isArray(a.send_guard_allow) ? a.send_guard_allow : [] });
   }
   for (const a of agents) {
     const seen = recent.by_agent_audience[a.id];
@@ -205,7 +219,7 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
 /** One line for doctor's message, and the problem to warn about (null when healthy). */
 export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; problem: { code: string; what: string; agent?: string } | null } {
   const on = v.agents.filter((a) => a.mode !== 'off');
-  const agents = v.agents.map((a) => `${a.id} ${a.mode}, ${a.skills} skills, ${a.fresh === null ? 'no catalog' : a.fresh ? 'fresh' : `stale (${a.stale_reason})`}, ${a.pins} pinned${a.conversation_pins ? ` (+${a.conversation_pins} for conversations)` : ''}${a.verdict ? `, ${a.verdict}` : ''}`).join('; ');
+  const agents = v.agents.map((a) => `${a.id} ${a.mode}, ${a.skills} skills, ${a.fresh === null ? 'no catalog' : a.fresh ? 'fresh' : `stale (${a.stale_reason})`}, ${a.pins} pinned${a.conversation_pins ? ` (+${a.conversation_pins} for conversations)` : ''}${a.verdict ? `, ${a.verdict}` : ''}${a.send_guard !== 'off' ? `, send guard ${a.send_guard}${a.send_guard_allow.length ? ` (scheduled runs may use ${a.send_guard_allow.join(', ')})` : ''}` : ''}`).join('; ');
   const r = v.recent;
   const miss = r.miss_rate === null ? '' : `, deadline misses ${(r.miss_rate * 100).toFixed(1)}%`;
   const latency = r.latency ? `, p50/p95/p99 ${r.latency.p50_ms}/${r.latency.p95_ms}/${r.latency.p99_ms} ms` : '';
@@ -219,7 +233,13 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
   const reachableByPath = (a: OpenclawSkillView['agents'][number]) => a.verdict === LISTING_OFF_RESOLVER_LIVE && a.path_reads === 'any';
   const drift = on.find((a) => a.host && ((a.host.cut.length && !reachableByPath(a)) || a.host.hidden.length));
   const names = (ids: string[]) => `${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` and ${ids.length - 5} more` : ''}`;
+  const guarded = v.agents.find((a) => a.send_guard !== 'off');
+  const guardBehind = (n: number | null) => n === null || n < SEND_GUARD_PLUGIN_VERSION;
   if (on.length && v.plugin !== 'installed') problem = { code: 'skill_resolver_plugin_not_installed', what: v.plugin === 'absent' ? 'the plugin files are missing' : "OpenClaw's config does not load, enable and allow the plugin" };
+  else if (guarded && (guardBehind(v.loader_version) || (v.running_version !== null && guardBehind(v.running_version)))) {
+    const which = guardBehind(v.loader_version) ? `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`})` : `the plugin code the gateway ran on its newest logged turn (version ${v.running_version})`;
+    problem = { code: 'skill_resolver_send_guard_outdated', agent: guarded.id, what: `agent ${guarded.id}: --send-guard ${guarded.send_guard} is set${guarded.send_guard_allow.length ? ` (--send-guard-allow ${guarded.send_guard_allow.join(', ')})` : ''}, but ${which} predates the send guard (version ${SEND_GUARD_PLUGIN_VERSION}), so no send, spend, delete or publish asks yet; run ${sendGuardReinstall(guarded.id, guarded.mode)} (keep the --workspace and --name flags you installed with), then restart the OpenClaw gateway once` };
+  }
   else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = { code: 'skill_resolver_plugin_outdated', what: `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), may not withdraw the owner's context on another person's turn, and its turn lines do not say whether the sender was a verified owner sender (owner_sender)` };
   else if (on.length && v.running_version !== null && v.running_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION) problem = { code: 'skill_resolver_plugin_outdated', what: `the gateway still runs older plugin code (${v.running_version ? `version ${v.running_version}` : 'from before version 6'}) on its newest logged turn, so it ignores newer settings until it restarts (the warning clears after the first turn on the new code)` };
   else if (on.length && v.library !== 'ok') problem = { code: v.library === 'mismatch' ? 'skill_resolver_library_mismatch' : 'skill_resolver_library_missing', what: `the library the state names is ${v.library}` };

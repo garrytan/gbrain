@@ -39,6 +39,8 @@ import { hybridSearch, hybridSearchCached } from '../search/hybrid.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { fetchFar, type CloseRef, type FarPage } from './domain-bank.ts';
 import { StructuredAgentError } from '../errors.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { classifyBrainstormError } from './error-classify.ts';
 import {
   runJudge,
@@ -87,7 +89,8 @@ import {
   type BrainstormCheckpoint,
   type CheckpointCross,
 } from './checkpoint.ts';
-import { resolveOwnerHolder } from '../owner-holder.ts';
+import { resolveOwnerHolders } from '../owner-holder.ts';
+import { getLatestCalibrationProfileForHolders } from '../engine-sql/calibration-profiles.ts';
 
 export { BudgetExhausted };
 
@@ -389,11 +392,11 @@ export async function previewCostAndWait(opts: {
  */
 export async function loadCalibrationContext(
   engine: BrainEngine,
-  opts: { holder: string; sourceId?: string }
+  opts: { holder: string; holders?: string[]; sourceId?: string }
 ): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
   let row: { active_bias_tags: string[]; pattern_statements: string[] } | null;
   try {
-    row = await engine.getLatestCalibrationProfile({ holder: opts.holder, sourceId: opts.sourceId || undefined });
+    row = await getLatestCalibrationProfileForHolders(engine, { holder: opts.holder, holders: opts.holders, sourceId: opts.sourceId || undefined });
   } catch {
     // Pre-v0.36.1 brains: calibration_profiles table doesn't exist.
     return null;
@@ -403,6 +406,33 @@ export async function loadCalibrationContext(
   const patterns = Array.isArray(row.pattern_statements) ? row.pattern_statements : [];
   if (tags.length === 0) return null; // codex #8 cold-start gate
   return { active_bias_tags: tags, pattern_statements: patterns };
+}
+
+async function resolveBrainstormCalibrationContext(
+  engine: BrainEngine,
+  config: { emotional_weight?: { user_holder?: string } },
+  opts: { holderOverride?: string; sourceId?: string },
+): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
+  let dbUserHolder: string | null = null;
+  if (typeof engine.getConfig === 'function') {
+    try {
+      dbUserHolder = await engine.getConfig('emotional_weight.user_holder');
+    } catch (err) {
+      // silent-read-ok: pre-config schema lacks config table; fall back to file config and rethrow real errors
+      rethrowCapabilityRefusal(err);
+      if (!isMissingSchemaObject(err, 'table', 'config')) throw err;
+    }
+  }
+  const resolvedOwner = await resolveOwnerHolders(engine, {
+    override: opts.holderOverride,
+    configValue: dbUserHolder ?? config.emotional_weight?.user_holder ?? null,
+    remote: false,
+  });
+  return loadCalibrationContext(engine, {
+    holder: resolvedOwner.canonical,
+    holders: resolvedOwner.holders,
+    sourceId: opts.sourceId,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -739,11 +769,7 @@ async function _runBrainstormInner(
   }
 
   // ---- Phase 3: calibration context (cold-start fallback) ----
-  const holder = resolveOwnerHolder({ override: opts.holderOverride, configValue: config.emotional_weight?.user_holder });
-  const calibContext = await loadCalibrationContext(engine, {
-    holder,
-    sourceId: opts.sourceId,
-  });
+  const calibContext = await resolveBrainstormCalibrationContext(engine, config, opts);
   const activeBiasTags = calibContext?.active_bias_tags ?? null;
   if (!activeBiasTags) {
     stderr(`[${profile.label}] calibration cold-start, judging without bias context.\n`);

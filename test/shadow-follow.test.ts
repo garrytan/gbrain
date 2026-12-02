@@ -36,7 +36,7 @@ let primary: PGLiteEngine;
 let addon: RustAddon;
 const dirs: string[] = [];
 
-const STOP_COMMAND = 'gbrain engine shadow stop --delete';
+const RESEED_COMMAND = 'gbrain engine shadow reseed --plan';
 const ON = { version: 1, enabled: true, started_at: 'x', sample_rate: 0, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as unknown as ShadowState;
 /** The record a seed wrote before follow existed: no `digests` field, and a store with no digest entries. */
 /**
@@ -74,15 +74,14 @@ describe('a seed written before shadow follow existed', () => {
       expect(await runEngineShadow(['status', '--json'], { ...deps, ...json.deps })).toBe(0);
       const follower = JSON.parse(json.out.join('\n')).follower;
       expect(follower.state).toBe('needs_reseed');
-      expect(follower.action).toContain(STOP_COMMAND);
-      expect(follower.action).toContain('gbrain engine shadow seed');
-      expect(follower.action).toContain('gbrain engine shadow start --plan');
-      expect(follower.action).toContain('gbrain engine shadow start --yes --expect <plan_hash>');
+      expect(follower.action).toContain(RESEED_COMMAND);
+      expect(follower.action).toContain('gbrain engine shadow reseed --yes --expect <plan_hash>');
+      expect(follower.action).not.toContain('stop --delete');
       const md = capture();
       expect(await runEngineShadow(['status'], { ...deps, ...md.deps })).toBe(0);
       const text = md.out.join('\n');
       expect(text).toContain('needs a reseed');
-      expect(text).toContain(STOP_COMMAND);
+      expect(text).toContain(RESEED_COMMAND);
     });
   });
 
@@ -90,7 +89,7 @@ describe('a seed written before shadow follow existed', () => {
     await inLegacyBrain(async (_dir, deps) => {
       const run = capture();
       expect(await runEngineShadow(['reconcile'], { ...deps, ...run.deps })).toBe(1);
-      expect(run.err.join('\n')).toContain(STOP_COMMAND);
+      expect(run.err.join('\n')).toContain(RESEED_COMMAND);
     });
   });
 
@@ -175,7 +174,7 @@ describe('a seed written before shadow follow existed', () => {
     try { expect((await rust.getPage('people/dora-example'))?.title).toBe('Dora Example'); } finally { await rust.disconnect(); }
   }, 120_000);
 
-  test('a brain seeded before follow is reseeded end to end: status says so, stop --delete and seed work, and then follow runs', async () => {
+  test('a brain seeded before follow is reseeded end to end: status says so, stop --delete and seed still work, and then follow runs', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-shadow-reseed-'));
     dirs.push(home);
     await fillSeedFixture(primary);
@@ -219,7 +218,7 @@ describe('a seed written before shadow follow existed', () => {
     });
   }, 180_000);
 
-  test('the reseed steps status prints turn shadow mode back on when run, in order, through the real gbrain command', async () => {
+  test('the reseed steps status prints run in order through the real gbrain command, and shadow mode started afterwards follows', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-shadow-printed-steps-'));
     dirs.push(home);
     const databasePath = join(home, 'brain.pglite');
@@ -249,10 +248,10 @@ describe('a seed written before shadow follow existed', () => {
     const before = await status();
     expect(before.follower.state).toBe('needs_reseed');
 
-    // The steps are the ones status prints, in the order it prints them: `gbrain engine shadow <args>`, up to a comma, a bracket or "to turn".
+    // The steps are the ones status prints, in the order it prints them: `gbrain engine shadow <args>`, up to a bracket.
     const printed: string = before.follower.action;
     const steps = [...printed.matchAll(/gbrain engine shadow ([^(,]+?)(?= \(|,| to turn|$)/g)].map((m) => m[1]!);
-    expect(steps).toEqual(['stop --delete', 'seed', 'start --plan', 'start --yes --expect <plan_hash>']);
+    expect(steps).toEqual(['reseed --plan', 'reseed --yes --expect <plan_hash>']);
 
     let planHash: string | null = null;
     for (const step of steps) {
@@ -262,6 +261,12 @@ describe('a seed written before shadow follow existed', () => {
       expect({ step, code: run.code, err: run.err.split('\n').filter((l) => l && unexpectedSeedLine(l)) }).toEqual({ step, code: 0, err: [] });
       if (step.includes('--plan')) planHash = /plan_hash: ([0-9a-f]+)/.exec(run.out)?.[1] ?? null;
     }
+
+    // This brain's shadow mode was off, so the reseed left it off (it only turns shadow mode back on when it was on): start it, plan first.
+    const startPlan = await gbrain(['engine', 'shadow', 'start', '--plan']);
+    expect(startPlan.code).toBe(0);
+    const started = await gbrain(['engine', 'shadow', 'start', '--yes', '--expect', /plan_hash: ([0-9a-f]+)/.exec(startPlan.out)![1]!]);
+    expect(started.code, started.err).toBe(0);
 
     // Shadow mode is on, and a process that opens the brain starts the follower (status moves off needs_reseed and stopped).
     const on = await status();

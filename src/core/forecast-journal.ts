@@ -18,7 +18,7 @@
  * walk); without a recorded time, the take's since_date, never certified.
  */
 import type { BrainEngine } from './engine.ts';
-import { coverageAt, coverageIntervals } from './belief/coverage-report.ts';
+import { batchSlugCuts, coverageIntervals, finishCoverageAt, resolveCoverageInterval, type CoverageInterval } from './belief/coverage-report.ts';
 import { takeClaimHash } from './belief/keys.ts';
 import { gradeJudgeMeasured } from './cycle/grade-takes-measured.ts';
 import { readTakeHorizons, type HorizonBasis } from './takes-horizon.ts';
@@ -36,7 +36,7 @@ export interface JournalEntry {
 }
 export interface JournalTotals { predictions: number; resolved: number; unresolved: number; open: number; overdue: number; undated: number; certified_prediction_times: number }
 export interface JournalQuery {
-  sourceId?: string; sourceIds?: string[]; holder?: string; about?: string; since?: string; until?: string;
+  sourceId?: string; sourceIds?: string[]; holder?: string; holders?: string[]; about?: string; since?: string; until?: string;
   state?: JournalState; asOf?: Date; limit?: number;
 }
 export interface ScorecardGroup {
@@ -61,7 +61,14 @@ interface TakeRow {
 
 async function readPredictions(engine: BrainEngine, q: JournalQuery): Promise<TakeRow[]> {
   const sources = q.sourceIds?.length ? q.sourceIds : q.sourceId ? [q.sourceId] : null;
-  return engine.readForecastPredictions({ sourceIds: sources, holder: q.holder ?? null, about: q.about ?? null, since: q.since ?? null, until: q.until ?? null });
+  const holders = q.holders?.length ? q.holders : q.holder ? [q.holder] : null;
+  const read = (holder: string | null) => engine.readForecastPredictions({ sourceIds: sources, holder, about: q.about ?? null, since: q.since ?? null, until: q.until ?? null });
+  if (!holders || holders.length === 1) return read(holders?.[0] ?? null);
+  // Several holders (the owner's aliases): one typed read per holder, merged into the (source, slug, row) byte order the
+  // single read answers in. A take has one holder, so the reads never overlap.
+  const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+  return (await Promise.all([...new Set(holders)].map(read))).flat()
+    .sort((a, b) => byBytes(a.source_id, b.source_id) || byBytes(a.page_slug, b.page_slug) || a.row_num - b.row_num);
 }
 
 interface LedgerRow { source_id: string; slug: string; event_type: string; subject_key: string | null; at: string | Date }
@@ -82,7 +89,17 @@ async function recordedPredictionTimes(engine: BrainEngine, rows: TakeRow[]): Pr
   const out = new Map<string, PredictionTime>();
   if (!rows.length) return out;
   const sources = [...new Set(rows.map(r => r.source_id))];
-  const events: LedgerRow[] = await engine.readPredictionLedgerEvents(sources, [...new Set(rows.map(r => r.page_slug))]);
+  const intervals = new Map<string, CoverageInterval[]>();
+  const coveredSources: string[] = [];
+  for (const id of sources) {
+    const ivs = await coverageIntervals(engine, id);
+    intervals.set(id, ivs);
+    if (ivs.length > 0) coveredSources.push(id);
+  }
+  if (!coveredSources.length) return out;
+  const coveredSet = new Set(coveredSources);
+  const coveredSlugs = [...new Set(rows.filter(r => coveredSet.has(r.source_id)).map(r => r.page_slug))];
+  const events: LedgerRow[] = await engine.readPredictionLedgerEvents(coveredSources, coveredSlugs);
   const created = new Map<string, string>();
   const firstTakeEvent = new Map<string, { type: string; at: string }>();
   for (const e of events) {
@@ -91,38 +108,72 @@ async function recordedPredictionTimes(engine: BrainEngine, rows: TakeRow[]): Pr
     const key = `${page}\u0000${String((JSON.parse(e.subject_key!) as unknown[])[2])}`;
     if (!firstTakeEvent.has(key)) firstTakeEvent.set(key, { type: e.event_type, at: iso(e.at)! });
   }
-  const intervals = new Map<string, Awaited<ReturnType<typeof coverageIntervals>>>();
-  for (const id of sources) intervals.set(id, await coverageIntervals(engine, id));
   const watchedSince = (sourceId: string, slug: string, at: string) => {
     const open = intervals.get(sourceId)!.at(-1);
     return !!open && !open.stopped_at && open.started_at <= at
       && !open.restores.some(r => r.at > at) && !open.drift.some(d => d.slug === slug && d.to > at);
   };
+  interface Candidate { key: string; sourceId: string; slug: string; at: string; interval: CoverageInterval; t: number }
+  const seenKeys = new Set<string>();
+  const candidates: Candidate[] = [];
+  const cutsNeeded = new Map<string, { sourceId: string; interval: CoverageInterval; slugs: Set<string> }>();
   for (const r of rows) {
+    if (!coveredSet.has(r.source_id)) continue;
     const page = `${r.source_id}\u0000${r.page_slug}`;
     const key = `${page}\u0000${takeClaimHash(r.claim, r.kind, r.holder)}`;
-    if (out.has(key)) continue;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
     const first = firstTakeEvent.get(key);
     const pageCreated = created.get(page);
     const at = first?.type === 'take.asserted' ? first.at
       : first?.type === 'take.transferred' || !pageCreated || !watchedSince(r.source_id, r.page_slug, pageCreated) ? null
       : pageCreated;
     if (!at) continue;
-    const coverage = await coverageAt(engine, r.source_id, at, r.page_slug);
+    const found = resolveCoverageInterval(intervals.get(r.source_id)!, r.source_id, at);
+    if (!found.ok) continue;
+    candidates.push({ key, sourceId: r.source_id, slug: r.page_slug, at, interval: found.interval, t: found.t });
+    const bucketKey = `${r.source_id}\u0000${found.interval.started_id}`;
+    let bucket = cutsNeeded.get(bucketKey);
+    if (!bucket) {
+      bucket = { sourceId: r.source_id, interval: found.interval, slugs: new Set<string>() };
+      cutsNeeded.set(bucketKey, bucket);
+    }
+    bucket.slugs.add(r.page_slug);
+  }
+  const cutMaps = new Map<string, Map<string, string>>();
+  for (const [bucketKey, bucket] of cutsNeeded) {
+    cutMaps.set(bucketKey, await batchSlugCuts(engine, bucket.sourceId, bucket.interval, [...bucket.slugs]));
+  }
+  for (const c of candidates) {
+    const bucketKey = `${c.sourceId}\u0000${c.interval.started_id}`;
+    const cut = cutMaps.get(bucketKey)?.get(c.slug) ?? null;
+    const coverage = finishCoverageAt(c.interval, c.sourceId, c.t, c.slug, cut);
     if (!coverage.ok) continue;
-    out.set(key, { at, basis: 'recorded', certified: coverage.certified });
+    out.set(c.key, { at: c.at, basis: 'recorded', certified: coverage.certified });
   }
   return out;
 }
 
-/** The journal: entries (filtered by `state`, then capped by `limit`) and totals over every prediction the other filters match. */
-export async function readForecastJournal(engine: BrainEngine, q: JournalQuery = {}): Promise<{ as_of: string; entries: JournalEntry[]; totals: JournalTotals }> {
+async function readForecastJournalInternal(
+  engine: BrainEngine,
+  q: JournalQuery & { includeGrades?: boolean } = {},
+): Promise<{ as_of: string; entries: JournalEntry[]; totals: JournalTotals }> {
   const asOf = q.asOf ?? new Date();
   const today = asOf.toISOString().slice(0, 10);
   const rows = await readPredictions(engine, q);
-  const horizons = await readTakeHorizons(engine, rows.map(r => Number(r.id)));
+  if (rows.length === 0) {
+    return {
+      as_of: asOf.toISOString(),
+      entries: [],
+      totals: { predictions: 0, resolved: 0, unresolved: 0, open: 0, overdue: 0, undated: 0, certified_prediction_times: 0 },
+    };
+  }
+  const takeIds = rows.map(r => Number(r.id));
+  const horizons = await readTakeHorizons(engine, takeIds);
   const recorded = await recordedPredictionTimes(engine, rows);
-  const grades = new Map((await engine.readLatestTakeGrades(rows.map(r => Number(r.id)))).map(g => [Number(g.take_id), {
+  const grades = q.includeGrades === false
+    ? new Map<number, NonNullable<JournalEntry['grade']>>()
+    : new Map((await engine.readLatestTakeGrades(takeIds)).map(g => [Number(g.take_id), {
       verdict: g.verdict, confidence: Number(g.confidence), applied: g.applied, judge_model_id: g.judge_model_id,
       judge_measured: gradeJudgeMeasured(g.judge_model_id, g.prompt_version), graded_at: iso(g.graded_at)!,
     }]));
@@ -149,6 +200,11 @@ export async function readForecastJournal(engine: BrainEngine, q: JournalQuery =
   return { as_of: asOf.toISOString(), entries: q.limit === undefined ? filtered : filtered.slice(0, q.limit), totals };
 }
 
+/** The journal: entries (filtered by `state`, then capped by `limit`) and totals over every prediction the other filters match. */
+export async function readForecastJournal(engine: BrainEngine, q: JournalQuery = {}): Promise<{ as_of: string; entries: JournalEntry[]; totals: JournalTotals }> {
+  return readForecastJournalInternal(engine, { ...q, includeGrades: true });
+}
+
 function wilson95(k: number, n: number): [number, number] | null {
   if (n === 0) return null;
   const z = 1.959963984540054, p = k / n, d = 1 + z * z / n;
@@ -165,19 +221,34 @@ function wilson95(k: number, n: number): [number, number] | null {
  * group's own base rate), citations (resolutions naming a source), the open,
  * overdue and undated counts, and low_n when n < minN.
  */
-export async function scorecardGroups(engine: BrainEngine, q: JournalQuery & { groupBy: 'holder' | 'source'; minN?: number }): Promise<ScorecardGroup[]> {
+/** Single-pass grouped scorecard + journal totals (avoids scanning the journal twice or loading unused grade cache rows). */
+export async function readScorecardGroups(
+  engine: BrainEngine,
+  q: JournalQuery & { groupBy: 'holder' | 'source'; minN?: number },
+): Promise<{ as_of: string; groups: ScorecardGroup[]; totals: JournalTotals }> {
   const asOf = q.asOf ?? new Date();
-  const { entries } = await readForecastJournal(engine, { ...q, state: undefined, limit: undefined, asOf });
+  const { as_of, entries, totals } = await readForecastJournalInternal(engine, {
+    ...q,
+    state: undefined,
+    limit: undefined,
+    asOf,
+    includeGrades: false,
+  });
   const byKey = new Map<string, JournalEntry[]>();
   for (const e of entries) {
     const key = q.groupBy === 'holder' ? e.holder : e.source_id;
-    byKey.set(key, [...(byKey.get(key) ?? []), e]);
+    let bucket = byKey.get(key);
+    if (!bucket) {
+      bucket = [];
+      byKey.set(key, bucket);
+    }
+    bucket.push(e);
   }
   const scored = (e: JournalEntry) => e.resolution?.quality === 'correct' || e.resolution?.quality === 'incorrect';
   const pooledN = entries.filter(scored).length;
   const pooled = pooledN ? entries.filter(e => e.resolution?.quality === 'correct').length / pooledN : 0.5;
   const minN = q.minN ?? SCORECARD_DEFAULT_MIN_N;
-  return [...byKey.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, group]) => {
+  const groups = [...byKey.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, group]) => {
     const resolved = group.filter(scored);
     const outcome = (e: JournalEntry) => e.resolution!.quality === 'correct' ? 1 : 0;
     const n = resolved.length;
@@ -204,4 +275,9 @@ export async function scorecardGroups(engine: BrainEngine, q: JournalQuery & { g
       low_n: n < minN,
     };
   });
+  return { as_of, groups, totals };
+}
+
+export async function scorecardGroups(engine: BrainEngine, q: JournalQuery & { groupBy: 'holder' | 'source'; minN?: number }): Promise<ScorecardGroup[]> {
+  return (await readScorecardGroups(engine, q)).groups;
 }

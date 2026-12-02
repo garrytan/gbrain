@@ -30,6 +30,7 @@ test/engine-parity/brief-reads.test.ts	6	0
 test/engine-parity/budget-ledger-writes.test.ts	2	0
 test/engine-parity/calibration-profiles.test.ts	5	0
 test/engine-parity/caller-typed-reads.test.ts	8	0
+test/engine-parity/captured-record-fact-reads.test.ts	16	0
 test/engine-parity/checkpoint-validation.test.ts	5	0
 test/engine-parity/chronicle-backfill-done.test.ts	2	0
 test/engine-parity/chronicle-backfill.test.ts	2	0
@@ -239,7 +240,8 @@ test/engine-parity/keyword-visibility.test.ts	7	0
 test/engine-parity/known-names.test.ts	0	1	listKnownNames reaches the Rust store as raw SQL until a typed member lands
 test/engine-parity/label-guard-tiers.test.ts	2	0
 test/engine-parity/labelled-access-allowed.test.ts	2	0
-test/engine-parity/labelled-only-floor-stops.test.ts	0	7
+test/engine-parity/labelled-only-floor-stops.test.ts	0	2
+test/engine-parity/labelled-only-floors.test.ts	8	0
 test/engine-parity/labelled-only-for.test.ts	1	0
 test/engine-parity/labelled-only-policy.test.ts	29	0
 test/engine-parity/labelled-only-reads.test.ts	11	0
@@ -272,6 +274,7 @@ test/engine-parity/meetings-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/meetings-sync.test.ts	1	0
 test/engine-parity/memory-mutation-reads.test.ts	6	0
 test/engine-parity/memory-proposal-reads.test.ts	3	0
+test/engine-parity/memory-recall-dates.test.ts	9	0
 test/engine-parity/mention-coverage-private.test.ts	5	0
 test/engine-parity/mention-coverage.test.ts	10	0
 test/engine-parity/mention-pass.test.ts	4	0
@@ -295,6 +298,7 @@ test/engine-parity/op-checkpoint.test.ts	2	0
 test/engine-parity/open-loops.test.ts	7	0
 test/engine-parity/open-pages.test.ts	5	0
 test/engine-parity/orphan-lifetimes.test.ts	1	0
+test/engine-parity/owner-captured-record.test.ts	2	0
 test/engine-parity/owner-fact-reads.test.ts	2	0
 test/engine-parity/owner-lineage-plain-fact-forms.test.ts	1	0
 test/engine-parity/owner-only-marks.test.ts	1	1
@@ -447,7 +451,7 @@ test/engine-parity/served-remote-g1-body.test.ts	1	0
 test/engine-parity/served-remote-g1-brief.test.ts	1	0
 test/engine-parity/served-remote-g1-core-block.test.ts	2	0
 test/engine-parity/served-remote-g1-exact-scan.test.ts	1	0
-test/engine-parity/served-remote-g1-facts-recall.test.ts	4	0
+test/engine-parity/served-remote-g1-facts-recall.test.ts	3	1
 test/engine-parity/served-remote-g1-household-members.test.ts	1	0
 test/engine-parity/served-remote-g1-link-notes.test.ts	2	0
 test/engine-parity/served-remote-g1-search-probes.test.ts	2	0

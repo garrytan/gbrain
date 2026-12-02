@@ -351,6 +351,12 @@ pub struct Store {
     /// True when the open-time scan could not store the member-access flag and this process reads
     /// it as `'1'` (`access_flag::scan_at_open`).
     pub(crate) flag_assumed: bool,
+    /// A read-only open met an older native store it could not mark: every read of this handle sees the brain as held
+    /// (`owner_only_marks::mark_native_at_open`, `AssumedHeldRead`).
+    pub(crate) held_assumed: bool,
+    /// A read-only open met a store an older build followed after this build seeded it and could not record that: every
+    /// read of this handle sees the mirror marker as `owner_only_marks::MIRROR_DROPPED` (`DroppedMirrorRead`).
+    pub(crate) mirror_dropped_assumed: bool,
     /// The brain directory, when the store was opened on one (`open_dir`, `open_dir_read_only`):
     /// the snapshot copies its `FORMAT` (`snapshot.rs`). `None` over `open_kv`.
     pub(crate) dir: Option<PathBuf>,
@@ -372,6 +378,12 @@ pub struct Store {
     pub(crate) primary: Arc<primary::PrimarySlot>,
     /// Replica acks (`replica.rs`), shared with bound and sibling stores.
     pub(crate) replicas: Arc<replica::ReplicaSet>,
+    /// The keyword pre-fold's hint (`keyword/prefold.rs`): a cache, checked at every step, that
+    /// only a store with one writer uses.
+    pub(crate) prefold: Arc<keyword::PrefoldHint>,
+    /// Whether the records have one writer (no concurrent-writer statistics), read once at open:
+    /// such a store's writes pre-fold, others fold (`keyword/prefold.rs`).
+    pub(crate) one_writer: bool,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -758,6 +770,8 @@ impl Store {
             kv.set_id_reservation(multiuser_on);
         }
         let mut log_enabled = false;
+        let mut held_assumed = false;
+        let mut mirror_dropped_assumed = false;
         let (stored, created) = match stored {
             Some(stored) if stored.format_version == LOG_FORMAT_VERSION => {
                 format::check_version_in(stored.format_version, known)?;
@@ -784,6 +798,7 @@ impl Store {
                 } else {
                     stored
                 };
+                (held_assumed, mirror_dropped_assumed) = open_native_marks(&*kv, fail_closed)?;
                 (stored, false)
             }
             Some(stored) => {
@@ -802,7 +817,7 @@ impl Store {
                 } else {
                     stored
                 };
-                owner_only_marks::mark_native_at_open(&*kv)?;
+                (held_assumed, mirror_dropped_assumed) = open_native_marks(&*kv, fail_closed)?;
                 (stored, false)
             }
             None => {
@@ -867,6 +882,7 @@ impl Store {
         if multiuser_on && !read_only && !fail_closed && kv.last_commit_time()?.is_none() {
             kv.begin_write()?.commit()?;
         }
+        let one_writer = kv.occ_stats().is_none();
         let commit_log_on = kv.commit_log_enabled();
         // A logged brain whose records hold a primary lease starts fail-closed (`primary.rs`); any
         // other store is never armed and reads nothing more.
@@ -901,6 +917,8 @@ impl Store {
             builder: Mutex::new(None),
             runs_builder: options.keyword_index_builder,
             flag_assumed,
+            held_assumed,
+            mirror_dropped_assumed,
             dir: None,
             stamp_rows: multiuser.write_origin && origin.is_some(),
             origin,
@@ -908,6 +926,8 @@ impl Store {
             open_writes: Arc::default(),
             primary: Arc::new(primary::PrimarySlot::new(primary_state)),
             replicas: Arc::new(replica::ReplicaSet::new(replica_settings)),
+            prefold: Arc::new(keyword::PrefoldHint::default()),
+            one_writer,
         })
         .inspect(|store| {
             if needs_build && store.runs_builder {
@@ -930,6 +950,8 @@ impl Store {
             builder: Mutex::new(None),
             runs_builder: false,
             flag_assumed: self.flag_assumed,
+            held_assumed: self.held_assumed,
+            mirror_dropped_assumed: self.mirror_dropped_assumed,
             dir: self.dir.clone(),
             origin: self.origin.clone(),
             stamp_rows: self.stamp_rows,
@@ -939,6 +961,8 @@ impl Store {
             open_writes: self.open_writes.clone(),
             primary: self.primary.clone(),
             replicas: self.replicas.clone(),
+            prefold: Arc::new(keyword::PrefoldHint::default()),
+            one_writer: self.one_writer,
         }
     }
 
@@ -1030,6 +1054,8 @@ impl Store {
             builder: Mutex::new(None),
             runs_builder: false,
             flag_assumed: self.flag_assumed,
+            held_assumed: self.held_assumed,
+            mirror_dropped_assumed: self.mirror_dropped_assumed,
             dir: self.dir.clone(),
             origin: self.origin.clone(),
             stamp_rows: self.stamp_rows,
@@ -1039,6 +1065,10 @@ impl Store {
             open_writes: self.open_writes.clone(),
             primary: self.primary.clone(),
             replicas: self.replicas.clone(),
+            // One hint for the brain's writes, in a transaction or not: the walk goes on where
+            // the last step left it (`keyword/prefold.rs`).
+            prefold: Arc::clone(&self.prefold),
+            one_writer: self.one_writer,
         }
     }
 
@@ -1130,8 +1160,22 @@ impl Store {
         };
         // A process whose open-time scan could not store the member-access flag reads it as '1'
         // everywhere, the privacy policies' own reads of it included (`access_flag.rs`).
-        Ok(if self.flag_assumed {
+        let read = if self.flag_assumed {
             access_flag::AssumedFlagRead::wrap(read)
+        } else {
+            read
+        };
+        // A read-only open of an older native store could not record the owner-only hold: this handle reads it as held
+        // (`owner_only_marks::mark_native_at_open`).
+        let read = if self.held_assumed {
+            owner_only_marks::AssumedHeldRead::wrap(read)
+        } else {
+            read
+        };
+        // A read-only open of a store an older build followed could not record it: this handle reads the marker it
+        // would have written (`owner_only_marks::check_mirror_at_open`).
+        Ok(if self.mirror_dropped_assumed {
+            owner_only_marks::DroppedMirrorRead::wrap(read)
         } else {
             read
         })
@@ -1186,16 +1230,37 @@ impl Store {
             let meta = self.meta_scope(&trust);
             let _trust = crate::write_trust::stamp_context::open(trust);
             let fencer = self.fencer();
-            return tx.statement(|w| {
+            // On one writer a statement stages and steps as a write of its own does, under the
+            // hint it shares with the store that opened the transaction (`keyword/prefold.rs`).
+            // A rollback that takes the statement back takes its step's cursor record back with
+            // it. Concurrent writers fold as before.
+            let one_writer = self.one_writer;
+            let ticket = self.prefold.ticket();
+            let upkeep = if one_writer {
+                keyword::Upkeep::Prefold {
+                    hint: &self.prefold,
+                    ticket,
+                }
+            } else {
+                keyword::Upkeep::Fold
+            };
+            let out = tx.statement(|w| {
                 let fence = fencer.fence(&*w)?;
                 // Each statement reads the scope and the lease fences again.
                 let scope = self.write_context.scope(|| self.env.now_micros());
-                let value = write_chain(w, &scope, &mut f)?;
+                let value = write_chain(w, &scope, upkeep, &mut f)?;
                 if let Some(meta) = with_fence(meta.meta(), fence) {
                     w.set_commit_meta(meta);
                 }
                 Ok(value)
             });
+            if one_writer {
+                match &out {
+                    Ok(_) => self.prefold.publish(ticket),
+                    Err(_) => self.prefold.reset(),
+                }
+            }
+            return out;
         }
         // Multi-user mode: the write is open from here until it commits or gives up, every rerun
         // included, so the cycle's listing instant stays before its stamps (`open_writes.rs`).
@@ -1206,6 +1271,7 @@ impl Store {
         };
         // The primary fence is judged again in every run: a state or lease change before a retry is seen.
         let fencer = self.fencer();
+        let one_writer = self.one_writer;
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;
         // One absolute deadline for every run (multi-user mode only; `None` waits as before).
@@ -1218,6 +1284,15 @@ impl Store {
             } else {
                 self.kv.begin_write_locked(&locked)?
             };
+            let ticket = self.prefold.ticket();
+            let upkeep = if one_writer {
+                keyword::Upkeep::Prefold {
+                    hint: &self.prefold,
+                    ticket,
+                }
+            } else {
+                keyword::Upkeep::Fold
+            };
             let outcome = {
                 let _clock = crate::env::transaction_clock::open(self.env.clone());
                 let trust = stamp_trust()?;
@@ -1227,9 +1302,9 @@ impl Store {
                 let body = std::time::Instant::now();
                 // Each attempt reads the scope and the lease fences again.
                 let scope = self.write_context.scope(|| self.env.now_micros());
-                match fence
-                    .and_then(|fence| write_chain(&mut *tx, &scope, &mut f).map(|v| (v, fence)))
-                {
+                match fence.and_then(|fence| {
+                    write_chain(&mut *tx, &scope, upkeep, &mut f).map(|v| (v, fence))
+                }) {
                     Ok((value, fence)) => {
                         commit_profile::note_write_body(body);
                         if let Some(meta) = with_fence(meta.meta(), fence) {
@@ -1243,6 +1318,11 @@ impl Store {
                     Err(e) => Err(e),
                 }
             };
+            // The pre-fold's cursor moves only with a kept commit; any failure forgets the hint.
+            match &outcome {
+                Ok(_) => self.prefold.publish(ticket),
+                Err(_) => self.prefold.reset(),
+            }
             match outcome {
                 Err(e) if e.code == error::WRITE_CONFLICT => {
                     attempt += 1;
@@ -1489,6 +1569,25 @@ fn activate_log(
     Ok(current)
 }
 
+/// The open-time owner-only checks of an existing store (`owner_only_marks::mark_native_at_open` and
+/// `check_mirror_at_open`): whether this handle must read the store as held, and whether it must read the
+/// mirror marker as dropped. A fail-closed open (`primary.rs`) writes nothing, so it records neither: it
+/// reads a store without the native-store marker as held, which hides more and shows nothing, and the next
+/// open that may write records the marks.
+fn open_native_marks(kv: &dyn Kv, fail_closed: bool) -> Result<(bool, bool)> {
+    if fail_closed {
+        let unmarked = kv
+            .snapshot()?
+            .get(&owner_only_marks::native_key())?
+            .is_none();
+        return Ok((unmarked, false));
+    }
+    Ok((
+        owner_only_marks::mark_native_at_open(kv)?,
+        owner_only_marks::check_mirror_at_open(kv)?,
+    ))
+}
+
 /// Runs `f` on the store's write handle chain over `inner`: every `Store::write` run (one OCC
 /// attempt, or one bound statement) goes through it, and it ends the run's handle work before
 /// the run is kept. Today the chain is
@@ -1501,6 +1600,7 @@ fn activate_log(
 fn write_chain<T>(
     inner: &mut dyn KvWrite,
     scope: &write_scope::WriteScope,
+    upkeep: keyword::Upkeep<'_>,
     f: &mut impl FnMut(&mut dyn KvWrite) -> Result<T>,
 ) -> Result<T> {
     // The engine swap's fence, read on this run's own transaction so the read joins its read set.
@@ -1509,7 +1609,7 @@ fn write_chain<T>(
     let value = {
         let mut flagging = access_flag::FlaggingWriter(&mut keyed);
         let mut guard = write_scope::ScopeGuardWriter::new(&mut flagging, scope);
-        let mut indexing = keyword::IndexingWriter::new(&mut guard);
+        let mut indexing = keyword::IndexingWriter::new(&mut guard, upkeep);
         let value = f(&mut indexing)?;
         indexing.flush()?;
         value
@@ -1559,8 +1659,9 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// loop mutes off the take purge prefix (`facts/key_split.rs`), 7 to 8 moves the shared-skill
 /// token secret off the member links' prefix (`access_key_split.rs`), 8 or 9 to 12 builds the keyed
 /// lookups (`keyed_index.rs`), 12 to 13 writes nothing (a brain before 13 has no pending keyword
-/// record, `keyword/pending.rs`) and 13 or older to 14 deletes the legacy word postings
-/// (`legacy_postings.rs`). The format record is re-read inside the transaction:
+/// record, `keyword/pending.rs`), 13 or older to 14 deletes the legacy word postings
+/// (`legacy_postings.rs`) and 14 to 20 writes nothing (a brain before 20 has no pre-folded
+/// keyword key, `keyword/prefold.rs`). The format record is re-read inside the transaction:
 /// another handle on the same records may have upgraded the brain first.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
@@ -1650,6 +1751,9 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     if base < legacy_postings::DROPPED_AT_FORMAT {
         legacy_postings::delete_all(&mut *tx)?;
     }
+    // Format 20 lets the pre-fold (`keyword/prefold.rs`) write a pending document's posting keys
+    // ahead of its forward record. A brain before 20 has no such key, so the step writes nothing:
+    // only the number moves, and a build that stops at 14 refuses the brain.
     match stored.log.as_mut() {
         Some(log) => log.base_format = target,
         None => stored.format_version = target,
@@ -1975,6 +2079,12 @@ mod older_build_tests {
     }
 
     fn assert_refused(dir: &Path, known: &[u32], version: u32) {
+        // The message names the base formats only, not the commit log format (`format::check_version_in`).
+        let named: Vec<u32> = known
+            .iter()
+            .copied()
+            .filter(|v| *v != LOG_FORMAT_VERSION)
+            .collect();
         let before = files(dir);
         let err = Store::open_dir_in(dir, OpenOptions::default(), known)
             .err()
@@ -1983,7 +2093,7 @@ mod older_build_tests {
         assert_eq!(
             err.message,
             format!(
-                "this brain has store format {version}, newer than the formats this build opens ({known:?}); nothing was changed"
+                "this brain has store format {version}, newer than the formats this build opens ({named:?}); nothing was changed"
             )
         );
         let after = files(dir);
@@ -2158,10 +2268,11 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list: every format from 1 to 9, then 12, 13 and its own (formats 10 and
-        // 11 belong to other lanes and are not opened).
+        // This build's own list: every format from 1 to 9, then 12, 13, 14 and its own (formats 10,
+        // 11, 15, 17 and 19 belong to other lanes, 16 is void and 18 is the commit log format, which
+        // `OPENED_FORMATS` lists and `FORMAT_VERSIONS` does not).
         let mut own: Vec<u32> = (1..=9).collect();
-        own.extend([12, 13, FORMAT_VERSION]);
+        own.extend([12, 13, 14, FORMAT_VERSION]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }

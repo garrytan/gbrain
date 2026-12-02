@@ -114,8 +114,9 @@ export interface LedgerMembers {
   /**
    * Whether a page known by its slug sits under an applied folder rule, a pending or invalid folder prefix, or the
    * database role cannot read the folder access tables. A failed read throws; callers that count it as restricted catch.
+   * `timeoutMs` bounds the read on a SQL engine (the Rust store answers from one snapshot and takes no deadline).
    */
-  isFolderRestricted(sourceId: string, slug: string): Promise<boolean>;
+  isFolderRestricted(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<boolean>;
 
   /** Each source with folder access state and its newest applied folder-rule revision (null when none is applied), by source id. */
   listAppliedPolicyRevisions(): Promise<AppliedPolicyRevision[]>;

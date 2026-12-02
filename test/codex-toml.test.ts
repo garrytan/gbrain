@@ -325,4 +325,135 @@ describe('replaceCodexTomlTable', () => {
     expect(codexToml.replaceCodexTomlTable(config, ['mcp_servers', 'gbrain'], { command: '/opt/example/launcher' })).toBe('unlocatable');
     expect(readFileSync(config, 'utf8')).toBe(original);
   });
+
+  test('preserveSubtables keeps [mcp_servers.gbrain.tools.*] and [mcp_servers.gbrain.env] verbatim across replace, remove, and syncSubtable', () => {
+    const config = tmpConfig();
+    writeFileSync(config, [
+      '# gbrain setup (gbrain): owned',
+      '[mcp_servers.gbrain]',
+      'command = "/opt/example/gbrain"',
+      'args = ["serve"]',
+      '',
+      '# user overrides',
+      '[mcp_servers.gbrain.env]',
+      'GBRAIN_HOME = "/opt/example/home"',
+      'CUSTOM_VAR = "keep"',
+      '',
+      '# gskills guard',
+      '[mcp_servers.gbrain.tools.put_page]',
+      'approval_mode = "prompt"',
+      '',
+    ].join('\n'));
+
+    const inspected = codexToml.inspectCodexTomlTable(config, ['mcp_servers', 'gbrain']);
+    expect(inspected.hasOwnHeader).toBe(true);
+    expect(inspected.subtables).toEqual({
+      env: { GBRAIN_HOME: '/opt/example/home', CUSTOM_VAR: 'keep' },
+      tools: { put_page: { approval_mode: 'prompt' } },
+    });
+
+    expect(codexToml.replaceCodexTomlTable(
+      config,
+      ['mcp_servers', 'gbrain'],
+      { command: '/opt/example/launcher', args: ['serve', '--surface', 'verbs'] },
+      'gbrain setup (gbrain): owned',
+      {
+        preserveSubtables: ['env', 'tools'],
+        syncSubtable: {
+          key: 'env',
+          managedKeys: new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID']),
+          values: { GBRAIN_HOME: '/opt/example/home', GBRAIN_SOURCE: 'wiki' },
+        },
+      },
+    )).toBe('replaced');
+
+    const text = readFileSync(config, 'utf8');
+    expect(text).toContain('# user overrides\n[mcp_servers.gbrain.env]');
+    expect(text).toContain('CUSTOM_VAR = "keep"');
+    expect(text).toContain('# gskills guard\n[mcp_servers.gbrain.tools.put_page]\napproval_mode = "prompt"');
+    const parsed = Bun.TOML.parse(text) as any;
+    expect(parsed.mcp_servers.gbrain).toEqual({
+      command: '/opt/example/launcher',
+      args: ['serve', '--surface', 'verbs'],
+      env: { GBRAIN_HOME: '/opt/example/home', GBRAIN_SOURCE: 'wiki', CUSTOM_VAR: 'keep' },
+      tools: { put_page: { approval_mode: 'prompt' } },
+    });
+
+    expect(codexToml.removeCodexTomlTable(config, ['mcp_servers', 'gbrain'], {
+      preserveSubtables: ['env', 'tools'],
+      syncSubtable: {
+        key: 'env',
+        managedKeys: new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID']),
+        values: {},
+        dropIfEmpty: true,
+      },
+    })).toBe('removed');
+    const afterRemove = Bun.TOML.parse(readFileSync(config, 'utf8')) as any;
+    expect(afterRemove.mcp_servers.gbrain).toEqual({
+      env: { CUSTOM_VAR: 'keep' },
+      tools: { put_page: { approval_mode: 'prompt' } },
+    });
+
+    // When [mcp_servers.gbrain.env] holds only managed keys, dropIfEmpty removes the empty header too.
+    const managedOnly = tmpConfig();
+    writeFileSync(managedOnly, [
+      '[mcp_servers.gbrain]',
+      'command = "/opt/example/launcher"',
+      'args = ["serve"]',
+      '',
+      '[mcp_servers.gbrain.env]',
+      'GBRAIN_HOME = "/opt/example/home"',
+      'GBRAIN_SOURCE = "wiki"',
+      '',
+    ].join('\n'));
+    expect(codexToml.removeCodexTomlTable(managedOnly, ['mcp_servers', 'gbrain'], {
+      preserveSubtables: ['env', 'tools'],
+      syncSubtable: {
+        key: 'env',
+        managedKeys: new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID']),
+        values: {},
+        dropIfEmpty: true,
+      },
+    })).toBe('removed');
+    expect(readFileSync(managedOnly, 'utf8')).toBe('');
+
+    // Quoted/spaced headers and single-quoted keys are located and synced cleanly.
+    const quoted = tmpConfig();
+    writeFileSync(quoted, [
+      '[ mcp_servers."gbrain" ]',
+      'command = "/opt/example/launcher"',
+      'args = ["serve"]',
+      '',
+      '[ mcp_servers."gbrain".env ]',
+      `'GBRAIN_HOME' = "/opt/example/home"`,
+      'USER_VAR = "keep"',
+      '',
+    ].join('\n'));
+    expect(codexToml.replaceCodexTomlTable(
+      quoted,
+      ['mcp_servers', 'gbrain'],
+      { command: '/opt/example/launcher', args: ['serve', '--surface', 'verbs'] },
+      'gbrain setup (gbrain): owned',
+      {
+        preserveSubtables: ['env', 'tools'],
+        syncSubtable: {
+          key: 'env',
+          managedKeys: new Set(['GBRAIN_HOME', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID']),
+          values: { GBRAIN_HOME: '/opt/example/home', GBRAIN_SOURCE: 'wiki' },
+        },
+      },
+    )).toBe('replaced');
+    expect((Bun.TOML.parse(readFileSync(quoted, 'utf8')) as any).mcp_servers.gbrain.env).toEqual({
+      GBRAIN_HOME: '/opt/example/home',
+      GBRAIN_SOURCE: 'wiki',
+      USER_VAR: 'keep',
+    });
+
+    // Dotted-key subtable definition is NOT reported as appendable subtables (appending [mcp_servers.gbrain] would fail TOML parse).
+    const dotted = tmpConfig();
+    writeFileSync(dotted, 'mcp_servers.gbrain.tools.search.approval_mode = "prompt"\n');
+    const dottedInsp = codexToml.inspectCodexTomlTable(dotted, ['mcp_servers', 'gbrain']);
+    expect(dottedInsp.hasOwnHeader).toBe(false);
+    expect(dottedInsp.subtables).toBeUndefined();
+  });
 });

@@ -41,7 +41,7 @@ async function ask(engine: BrainEngine, op: string, params: Record<string, unkno
 
 parityTest('a remote query for the values of one slot lists the readable ones of an unbacked name key, never a private one', {
   methods: ['putPage', 'insertFacts', 'listPoolUnbackedKeys', 'listReadablePageSlugs'], timeout: 240_000,
-}, async (engine: BrainEngine) => {
+}, async (engine: BrainEngine, backend) => {
   await engine.putPage('notes/slotmarkprivatepage', page('Hidden holder', { visibility: 'private' }));
   const slot = (entity: string, fact: string, n: number, role: string, extra: Record<string, unknown> = {}) => ({
     fact, kind: 'fact', entity_slug: entity, visibility: 'world', source: CONVERSATION, source_session: 'slot-session', row_num: n,
@@ -56,6 +56,16 @@ parityTest('a remote query for the values of one slot lists the readable ones of
   ] as never, { source_id: SRC });
   const roles = async (question: string) => {
     const out = await ask(engine, 'query', { query: question, expand: false, use_cache: false, limit: 50, token_budget: 5500 });
+    if (backend === 'rust' && out.error) {
+      // Named stop (sync 26, master GST-4534): the slot history now also reads one entity's dated facts through the
+      // entity_dated arm of listFactsForRelevance, which the Rust store refuses: it needs the withdrawal-ledger ended-fact
+      // predicate, as the entity_ended arm does. A capability refusal takes the in-test pin: assert it and rethrow it.
+      // Owner: the multi-user trunk (Rust entity_dated arm); remove this branch when the Rust store serves the arm.
+      const refusal = JSON.parse(out.text) as { code?: string; message?: string };
+      expect(refusal.code).toBe('engine_capability_missing');
+      expect(refusal.message).toContain('the dated-facts arm');
+      throw Object.assign(new Error(refusal.message), refusal);
+    }
     expect(out.error).toBe(false);
     return out.text;
   };

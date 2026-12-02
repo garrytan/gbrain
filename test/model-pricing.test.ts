@@ -142,11 +142,9 @@ describe('CANONICAL_PRICING — table integrity', () => {
         expect(Number.isFinite(p.cache_write)).toBe(true);
         expect(p.cache_write).toBeGreaterThan(p.input);
       }
-      // Non-Anthropic rows deliberately carry NO cache fields until their
-      // provider's cache pricing is verified — consumers fall back to the
-      // input rate (documented in ModelPricing).
+      // Only Anthropic bills a prompt-cache-write surcharge; non-Anthropic rows
+      // may carry verified cache_read discounts (checked < input above) but no cache_write.
       if (!key.startsWith('anthropic:')) {
-        expect(p.cache_read).toBeUndefined();
         expect(p.cache_write).toBeUndefined();
       }
     }
@@ -166,8 +164,10 @@ describe('canonicalLookup — id normalization', () => {
     expect(canonicalLookup('anthropic/claude-opus-4-8')).toMatchObject({ input: 5.0, output: 25.0 });
   });
 
-  test('non-anthropic bare id → miss (preserves prior null contract)', () => {
-    expect(canonicalLookup('gpt-5')).toBeUndefined();
+  test('non-anthropic bare direct-provider id → hit; unpriced bare id → miss', () => {
+    expect(canonicalLookup('gpt-5')).toEqual(CANONICAL_PRICING['openai:gpt-5']);
+    expect(canonicalLookup('gemini-4-neon')).toEqual(CANONICAL_PRICING['google:gemini-4-neon']);
+    expect(canonicalLookup('gemini-3-pro')).toBeUndefined();
   });
 
   test('nested OpenRouter id with NO declared entry → MISS (markup ≠ native pricing)', () => {
@@ -237,9 +237,9 @@ describe('DRIFT GUARD — derived views stay equal to canonical (re-hardcode tri
   });
 
   test('A-N1: DeepSeek rows carry the vendor PEAK rates; legacy flash id stays in lockstep with deepseek-flash', () => {
-    expect(CANONICAL_PRICING['deepseek:deepseek-flash']).toEqual({ input: 0.30, output: 1.20 });
+    expect(CANONICAL_PRICING['deepseek:deepseek-flash']).toEqual({ input: 0.30, output: 1.20, cache_read: 0.006 });
     expect(CANONICAL_PRICING['deepseek:deepseek-v4-flash']).toEqual(CANONICAL_PRICING['deepseek:deepseek-flash']);
-    expect(CANONICAL_PRICING['deepseek:deepseek-v4-pro']).toEqual({ input: 1.32, output: 3.96 });
+    expect(CANONICAL_PRICING['deepseek:deepseek-v4-pro']).toEqual({ input: 1.32, output: 3.96, cache_read: 0.044 });
   });
 
   test('A-N1: every deepseek recipe chat/expansion model is priced and the touchpoint costs equal canonical deepseek-flash', async () => {
@@ -310,11 +310,21 @@ describe('canonicalLookup — case-insensitive fallback (#4123 / TODOS case-sens
 
   test('no two canonical keys collide case-insensitively (folded-view safety pin)', () => {
     const folded = new Map<string, string>();
+    const bareDirect = new Map<string, string>();
+    const routers = new Set(['openrouter', 'litellm', 'together']);
     for (const key of Object.keys(CANONICAL_PRICING)) {
       const lower = key.toLowerCase();
       const prior = folded.get(lower);
       expect(prior === undefined || prior === key).toBe(true);
       folded.set(lower, key);
+      const colon = lower.indexOf(':');
+      const provider = lower.slice(0, colon);
+      const tail = lower.slice(colon + 1);
+      if (!routers.has(provider) && !tail.includes('/')) {
+        const priorBare = bareDirect.get(tail);
+        expect(priorBare === undefined || priorBare === key, `bare tail collision: ${priorBare} vs ${key}`).toBe(true);
+        bareDirect.set(tail, key);
+      }
     }
   });
 });
