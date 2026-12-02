@@ -180,7 +180,7 @@ let assertActiveCalls = 0;
 const h = {};
 m.register({ on: (e, f) => { h[e] = f; } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-await sleep(500);
+await sleep(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 worker startup wait in ms, unrelated to catalog threshold
 const out = [];
 const logLineCount = () => { try { return readdirSync(process.env.DRIVE_LOG_DIR).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(process.env.DRIVE_LOG_DIR, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
 const waitForLogLines = async (n) => { const deadline = Date.now() + 30_000; while (logLineCount() < n && Date.now() < deadline) await sleep(20); };
@@ -2722,7 +2722,7 @@ const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
 const h = {};
 m.register({ on: (e, f) => { h[e] = f; } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-await sleep(500);
+await sleep(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 worker startup wait in ms, unrelated to catalog threshold
 const out = [];
 const logLineCount = () => { try { return readdirSync(process.env.DRIVE_LOG_DIR).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(process.env.DRIVE_LOG_DIR, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
 const waitForLogLines = async (n) => { const deadline = Date.now() + 30_000; while (logLineCount() < n && Date.now() < deadline) await sleep(20); };
@@ -2894,14 +2894,13 @@ process.exit(0);
     const script = join(b.root, 'drive-reload.mjs');
     writeFileSync(script, String.raw`
 import { pathToFileURL } from 'node:url';
-import { readFileSync, writeFileSync } from 'node:fs';
-const [dir, receiptPath, fixturePath] = process.argv.slice(2);
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [dir, receiptPath, fixturePath, logDir, targetLines] = process.argv.slice(2);
 const real = JSON.parse(readFileSync(fixturePath, 'utf8'));
 const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
 const h = {};
 m.register({ on: (e, f) => { h[e] = f; } });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-await sleep(400);
 const turn = (text, s) => h.before_prompt_build({ prompt: text, messages: [] }, { ...real.first_turn.ctx, runId: 'r-' + s, sessionKey: 'agent:main:' + s, inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } });
 await turn('triage the email inbox', 'rl-1');
 await turn('sync my calendar events', 'rl-2');
@@ -2910,10 +2909,12 @@ const r = readFileSync(receiptPath, 'utf8');
 writeFileSync(receiptPath, r + ' ');
 await turn('deploy the service now', 'rl-3');
 await turn('triage the email inbox again', 'rl-4');
-await sleep(300);
+const lineCount = () => { try { return readdirSync(logDir).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(logDir, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
+const deadline = Date.now() + 10_000;
+while (lineCount() < Number(targetLines) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 20));
 process.exit(0);
 `);
-    const reloadRun = Bun.spawnSync([NODE!, script, pluginDir(b), receipt, join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json')], {
+    const reloadRun = Bun.spawnSync([NODE!, script, pluginDir(b), receipt, join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'), join(gbrainHome(b), 'skill-index', 'logs'), String(beforeReload + 4)], {
       env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '2000' },
       stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
     });
