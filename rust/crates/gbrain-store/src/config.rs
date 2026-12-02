@@ -7,6 +7,11 @@ use crate::{Store, keys};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Bulk config reads (`getAllConfig`) exclude conversation archive ledger rows, matching the
+/// SQL engines' `WHERE key NOT LIKE 'transcripts.archive.ledger.%'`. Single-key `get_config`,
+/// `list_config_keys`, and `get_config_values` remain unfiltered.
+pub const BULK_EXCLUDED_CONFIG_PREFIX: &str = "transcripts.archive.ledger.";
+
 /// One row of `getConfigValues`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigValueRow {
@@ -30,7 +35,11 @@ pub(crate) fn read_config(read: &dyn KvRead, key: &str) -> Result<Option<String>
     }
 }
 
-fn scan_config(read: &dyn KvRead, prefix: &str) -> Result<Vec<(String, String)>> {
+fn scan_config(
+    read: &dyn KvRead,
+    prefix: &str,
+    exclude_prefix: Option<&str>,
+) -> Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     let mut bad = false;
     scan_prefix(
@@ -38,9 +47,17 @@ fn scan_config(read: &dyn KvRead, prefix: &str) -> Result<Vec<(String, String)>>
         &keys::text(keys::CONFIG, &[prefix]),
         false,
         &mut |k, v| {
-            match (std::str::from_utf8(&k[1..]), std::str::from_utf8(v)) {
-                (Ok(key), Ok(value)) => out.push((key.to_string(), value.to_string())),
-                _ => bad = true,
+            match std::str::from_utf8(&k[1..]) {
+                Ok(key) => {
+                    if exclude_prefix.is_some_and(|ex| key.starts_with(ex)) {
+                        return true;
+                    }
+                    match std::str::from_utf8(v) {
+                        Ok(value) => out.push((key.to_string(), value.to_string())),
+                        Err(_) => bad = true,
+                    }
+                }
+                Err(_) => bad = true,
             }
             true
         },
@@ -88,15 +105,18 @@ impl Store {
     pub fn list_config_keys(&self, prefix: &str) -> Result<Vec<String>> {
         config_key(prefix)?;
         Ok(self
-            .scan_config(&*self.read()?, prefix)?
+            .scan_config(&*self.read()?, prefix, None)?
             .into_iter()
             .map(|(key, _)| key)
             .collect())
     }
 
-    /// Every config entry. Mirrors `getAllConfig`.
+    /// Every config entry except bulk-excluded archive ledger rows. Mirrors `getAllConfig`.
     pub fn get_all_config(&self) -> Result<BTreeMap<String, String>> {
-        Ok(self.scan_config(&*self.read()?, "")?.into_iter().collect())
+        Ok(self
+            .scan_config(&*self.read()?, "", Some(BULK_EXCLUDED_CONFIG_PREFIX))?
+            .into_iter()
+            .collect())
     }
 
     /// `getConfigValues(keys)`: the stored `{key, value}` rows of the named keys, ordered by key,
@@ -125,8 +145,13 @@ impl Store {
 
     /// `scan_config` with the member-access flag read as `'1'` when the open-time scan could not
     /// store it (`Store::flag_assumed`).
-    fn scan_config(&self, read: &dyn KvRead, prefix: &str) -> Result<Vec<(String, String)>> {
-        let mut rows = scan_config(read, prefix)?;
+    fn scan_config(
+        &self,
+        read: &dyn KvRead,
+        prefix: &str,
+        exclude_prefix: Option<&str>,
+    ) -> Result<Vec<(String, String)>> {
+        let mut rows = scan_config(read, prefix, exclude_prefix)?;
         let flag = crate::access_flag::RESTRICTIONS_PRESENT_KEY;
         if self.flag_assumed && flag.starts_with(prefix) {
             rows.retain(|(key, _)| key != flag);

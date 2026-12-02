@@ -10,7 +10,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import { loadConfig, loadConfigWithEngine } from './config.ts';
-import { loadConfigSnapshot } from './config-snapshot.ts';
+import { BULK_CONFIG_EXCLUDED_PREFIX, isBulkConfigExcludedKey, loadConfigSnapshot } from './config-snapshot.ts';
 import { assessContentSanity, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, type ContentSanityResult } from './content-sanity.ts';
 import { carryStoredQuarantineOverride, dropClassifierMarkers, hasCurrentQuarantineOverride, QUARANTINE_OVERRIDE_KEY, withQuarantineOverride } from './quarantine-override.ts';
 import { logContentSanityAssessment } from './audit/content-sanity-audit.ts';
@@ -77,9 +77,12 @@ async function readImportSanityConfig(engine: BrainEngine): Promise<ImportSanity
   // One whole-table read answers the DB config lift and the write-gate keys (#6007 statement budget).
   const snapshot = await loadConfigSnapshot(engine);
   const reader = snapshot ? {
-    getConfig: async (key: string) => snapshot[key] ?? null,
+    getConfig: async (key: string) => isBulkConfigExcludedKey(key) ? engine.getConfig(key) : snapshot[key] ?? null,
     getAllConfig: async () => snapshot,
-    listConfigKeys: async (prefix: string) => Object.keys(snapshot).filter(key => key.startsWith(prefix)),
+    listConfigKeys: async (prefix: string) =>
+      prefix === '' || BULK_CONFIG_EXCLUDED_PREFIX.startsWith(prefix) || isBulkConfigExcludedKey(prefix)
+        ? engine.listConfigKeys(prefix)
+        : Object.keys(snapshot).filter(key => key.startsWith(prefix)),
   } : engine;
   const readKey = async (key: string) => { try { return await reader.getConfig(key); } catch { return null; } };
   const gateKeys = Promise.all([readKey('write_gate.external_mode'), readKey('write_gate.agent_mode')]);
