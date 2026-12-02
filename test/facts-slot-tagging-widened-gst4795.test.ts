@@ -165,7 +165,10 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
     expect(isFactEntityPage('teams/atlas-example/weekly-sync', null)).toBe(false);
     expect(isFactEntityPage('projects/example/status-notes', 'note')).toBe(false);
     expect(isFactEntityPage('projects/atlas-example/standup', 'meeting')).toBe(false);
+    expect(isFactEntityPage('companies/acme-example', 'note')).toBe(true);
+    expect(isFactEntityPage('notes/random-note', 'note')).toBe(false);
     expect(isFactEntityPage('teams/atlas-example', 'team')).toBe(true);
+    expect(isFactEntityPage('teams/atlas-example', 'note')).toBe(true);
     expect(isFactEntityPage('teams/atlas-example', null)).toBe(true);
     expect(isFactEntityPage('products/atlas-product', 'product')).toBe(true);
     expect(isFactEntityPage('vendors/freightco', 'vendor')).toBe(true);
