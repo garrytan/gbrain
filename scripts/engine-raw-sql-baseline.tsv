@@ -47,6 +47,7 @@ src/commands/doctor/checks/people-promotions.ts	execute_raw	2	#9906 people candi
 src/commands/doctor/checks/persistence-requests.ts	execute_raw	1
 src/commands/doctor/checks/pglite-worker.ts	sql_template	1
 src/commands/doctor/checks/postgres-tls.ts	execute_raw	1
+src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	2	GST-4709: scopeHasRepo checks sources + sync.repo_path in one SQL query without the 50-source listSources cap (master sync 26); the value counts read through the typed member readIgnoredPrivacyLabelCounts
 src/commands/doctor/checks/queue-assets.ts	execute_raw	2	master #10392 (GST-3977): the index audit's constraint read joins the index list; no typed engine member yet (sync 20)
 src/commands/doctor/checks/routing-federation.ts	execute_raw	1
 src/commands/doctor/checks/schema-function-bodies.ts	execute_raw	1
@@ -101,6 +102,9 @@ src/commands/serve-health.ts	execute_raw	1
 src/commands/serve-http-metrics.ts	execute_raw	1
 src/commands/serve-http-webhooks.ts	execute_raw	3
 src/commands/serve-http.ts	sql_template	1
+src/commands/skill-brain-bridge.ts	execute_raw	15	GST-4236 G2/G6: sources, persistence_brain, unmanaged precondition checks, unpolicied-source lockdown, and access_members lookups alongside sources/shared-skills raw SQL; converts with Track 2
+src/commands/skill-follow.ts	execute_raw	6	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
+src/commands/skill-share.ts	execute_raw	7	GST-4236 G6: shared_skill_packs, cross-host persistence_requests pending lookup, and atomic FOR UPDATE proposal status transitions in config alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/sources-add-next.ts	execute_raw	1
 src/commands/sources-canonical.ts	execute_raw	1
 src/commands/sources-git-reconcile.ts	execute_raw	1
@@ -150,7 +154,7 @@ src/core/backup/quarantine.ts	execute_raw	9
 src/core/backup/snapshot.ts	execute_raw	5
 src/core/belief/backfill.ts	execute_raw	6
 src/core/belief/changes.ts	execute_raw	2
-src/core/belief/coverage-report.ts	execute_raw	8
+src/core/belief/coverage-report.ts	execute_raw	9	GST-4658: batchSlugCuts batches slugCut over one ANY($3::text[]) pass to eliminate N+1 belief-ledger coverage queries in takes scorecard --group-by holder (master sync 26); converts with belief/coverage-report.ts
 src/core/belief/identity.ts	execute_raw	2
 src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/page-at-time.ts	execute_raw	8
@@ -180,6 +184,7 @@ src/core/context/compile-view.ts	execute_raw	1
 src/core/context/corpus-source.ts	execute_raw	1
 src/core/contextual-retrieval-service.ts	execute_raw	3
 src/core/conversation-parser/llm-base.ts	execute_raw	2
+src/core/cycle/calibration-profile.ts	execute_raw	2	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder (master sync 26); converts with calibration-profile.ts
 src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
@@ -317,6 +322,7 @@ src/core/ops/trust.ts	execute_raw	1
 src/core/oversized-backfill.ts	execute_raw	6
 src/core/owned-folder/destination.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the default source's local_path and config
 src/core/owned-folder/status.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the owned-folder sources' rows for pages_in
+src/core/owner-holder.ts	execute_raw	3	GST-4658: trusted-local owner-page lookup and unique page_aliases lookup alongside identity/owner.ts; converts when owner-identity/alias reads move behind typed engine methods
 src/core/page-body/segment-derive.ts	execute_raw	25
 src/core/page-body/segment-facts.ts	execute_raw	1
 src/core/page-body/splice.ts	execute_raw	1
@@ -507,11 +513,13 @@ src/core/search/query-cache-gate.ts	execute_raw	2
 src/core/search/query-cache.ts	execute_raw	6
 src/core/search/safe-chunks.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
+src/core/shared-skills/catalog.ts	execute_raw	1	master sync 26: one raw read alongside the shared-skills area; converts with the shared-skills area in Track 2
 src/core/shared-skills/compatibility.ts	execute_raw	2
 src/core/shared-skills/migration-export.ts	execute_raw	7
 src/core/shared-skills/migration-projection.ts	execute_raw	2
 src/core/shared-skills/migration.ts	execute_raw	1
 src/core/shared-skills/optimizer.ts	execute_raw	1
+src/core/shared-skills/policy.ts	execute_raw	1	GST-4236 G2: owner_only source policy owner_member_id read (master sync 26); converts with the shared-skills area in Track 2
 src/core/shared-skills/publication.ts	execute_raw	8
 src/core/shared-skills/restore.ts	execute_raw	25
 src/core/shared-skills/retention.ts	execute_raw	12

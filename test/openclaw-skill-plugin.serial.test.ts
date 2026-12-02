@@ -38,7 +38,7 @@ import { runCli } from './helpers/cli-spawn.ts';
 import { openclawCatalogName } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
-import { SEND_GUARD_LIST_DIGEST } from '../src/core/setup/openclaw-send-guard.ts';
+import { SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST } from '../src/core/setup/openclaw-send-guard.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 import { NODE, cleanupBoxes, type Box, skill, box, setup, expectExit, calls, gbrainHome, statePath, pluginDir, readState, OWNER, WITHDRAWN, CONVERSATION, drive, logLines } from './helpers/openclaw-skill-plugin-fixture.ts';
 
@@ -414,13 +414,13 @@ describe.skipIf(!NODE)('every skill source OpenClaw loads', () => {
     expect(readState(b).agents.main).toMatchObject({ path_reads: 'workspace', workspace_dir: realpathSync(join(b.state, 'workspace')) });
     const out = drive(b, [['turn', { text: 'create and send a customer invoice', session: 'agent:main:w1' }], ['turn', { text: 'triage the email inbox', session: 'agent:main:w2' }]]);
     expect(out[0].appendContext).toContain('invoice-maker');
-    expect(out[0].appendContext).toContain('To use one, load it with skills_read({name})');
+    expect(out[0].appendContext).toContain('Load: skills_read({name})');
     expect(out[1].appendContext).toContain('email-triage');
-    expect(out[1].appendContext).toContain('To use one, read the SKILL.md at its path with read before acting');
+    expect(out[1].appendContext).toContain('Load: read(path); else skills_read({name})');
     expect((await runCli(['skills', 'pin', 'add', 'invoice-maker', '--catalog', 'openclaw-main'], { env: b.env })).exitCode).toBe(0);
     const pinned = readState(b).agents.main.pinned_block;
-    expect(pinned).toContain('To use one, load it with skills_read({name})');
-    expect(pinned).not.toContain('read the SKILL.md at its path');
+    expect(pinned).toContain('Load: skills_read({name})');
+    expect(pinned).not.toContain('read(path)');
   });
 
   test('listing off (maxSkillsPromptChars 0) with the resolver live: doctor reads "listing off, resolver live", splits counts by session class and source, names the gbrain home, and a load cut a path read still reaches does not warn', async () => {
@@ -1089,14 +1089,14 @@ describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
   test('saves the mode and allow list per agent with the pinned list, records the opt-in, and shows them in --status --json and doctor; bad values refuse', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'resolve', '--send-guard', 'ask', '--send-guard-allow', 'send_email']), 0);
-    expect(readState(b).agents.main).toMatchObject({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST } });
+    expect(readState(b).agents.main).toMatchObject({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST } });
     const optin = join(gbrainHome(b), 'openclaw-send-guard.json');
     expect(Object.keys(JSON.parse(readFileSync(optin, 'utf8')).agents)).toEqual(['main']);
     expect((statSync(optin).mode & 0o777).toString(8)).toBe('600');
     const status = async () => { const r = await runCli(['setup', 'openclaw', '--status', '--json'], { env: b.env }); expectExit(r, 0); return JSON.parse(r.stdout); };
     const first = await status();
-    expect(first.plugin).toMatchObject({ installed_code_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running_code_version: null, send_guard_min_code_version: 13 });
-    expect(first.send_guard_list).toMatchObject({ version: 1, digest: SEND_GUARD_LIST_DIGEST });
+    expect(first.plugin).toMatchObject({ installed_code_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running_code_version: null, send_guard_min_code_version: 13 }); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 send_guard_min_code_version stays at SEND_GUARD_PLUGIN_VERSION (13)
+    expect(first.send_guard_list).toMatchObject({ version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST });
     expect(first.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], plugin_code_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, enforced: false, summary: 'reminder only' })]);
     const human = await runCli(['setup', 'openclaw', '--status'], { env: b.env });
     expect(human.stdout).toContain('agent main: reminder only; send guard ask; scheduled runs may use send_email');

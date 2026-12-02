@@ -50,6 +50,7 @@ export interface IgnoredPrivacyLabelRow { key: string; raw: string; is_string: b
 const PRIVACY_LABEL_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
           WHERE p.deleted_at IS NULL 
             AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL AND NOT (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
+    AND NOT (p.frontmatter ? 'readable_by') AND NOT (p.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug) OR (SELECT gbrain_access_state_unreadable()))
     AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
     AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
     AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
@@ -65,6 +66,7 @@ const PRIVACY_LABEL_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
 const PRIVACY_LABEL_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
           WHERE p.deleted_at IS NULL AND p.source_id = ANY($1::text[])
             AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL AND NOT (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
+    AND NOT (p.frontmatter ? 'readable_by') AND NOT (p.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug) OR (SELECT gbrain_access_state_unreadable()))
     AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
     AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
     AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
@@ -83,7 +85,7 @@ const PRIVACY_LABEL_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages 
  * reads as private, so the alias predicate after the visibility test is cut and the alias values count as ignored too.
  */
 const ALIAS_CUT_START = "p.frontmatter->>'visibility' IS NULL";
-const ALIAS_CUT_END = "\n    AND p.frontmatter->>'pinned_question' IS NULL";
+const ALIAS_CUT_END = "\n    AND NOT (p.frontmatter ? 'readable_by')";
 function withoutAliasPredicate(sql: string): string {
   const start = sql.indexOf(ALIAS_CUT_START) + ALIAS_CUT_START.length;
   const end = sql.indexOf(ALIAS_CUT_END);

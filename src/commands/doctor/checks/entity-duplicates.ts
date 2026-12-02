@@ -25,6 +25,7 @@ import type { Check } from '../../doctor.ts';
 import { NAME_TITLE_TOKENS, hasLeadingTitle, stripLeadingTitles } from '../../../core/entities/name-variants.ts';
 import { resolveNameVariant, VARIANT_ROW_COLUMNS } from '../../../core/verbs/entity-variants.ts';
 import { doctorVerify } from '../check-fix.ts';
+import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { DUPLICATE_KINDS, findDuplicateGroups } from '../../../core/entities/duplicates.ts';
 import { decidedSets, identityDrift, type IdentityDrift } from '../../../core/entities/identity-decisions.ts';
 import { AUTO_DECIDED_BY, autoLinksSince, collapsesSince } from '../../../core/entities/evidence/auto.ts';
@@ -54,7 +55,7 @@ async function runPersonTitleDuplicates(ctx: DoctorContext): Promise<Check[]> {
     let scanned = 0;
     let capped = false;
     for (const sourceId of sources) {
-      if (scanned >= PAIR_SCAN_CAP) { capped = true; break; }
+      if (capped) break;
       const stubs = await engine.listUnretiredPagesBySlugPattern(sourceId, PREFIXES, PAIR_SCAN_CAP - scanned + 1);
       if (stubs.length > PAIR_SCAN_CAP - scanned) capped = true;
       for (const stub of stubs.slice(0, PAIR_SCAN_CAP - scanned)) {
@@ -76,9 +77,23 @@ async function runPersonTitleDuplicates(ctx: DoctorContext): Promise<Check[]> {
         p.canonical_links = n.get(`${p.source_id}:${p.canonical}`) ?? 0;
       }
     }
-    const scope = capped ? ` Examined the first ${PAIR_SCAN_CAP} titled person pages only; rerun with --source <id> to cover the rest.` : '';
+    const scope = capped
+      ? sources.length > 1
+        ? ` Examined the first ${PAIR_SCAN_CAP} titled person pages only; rerun with --source <id> to inspect each source separately (each source is also capped at ${PAIR_SCAN_CAP}).`
+        : ` Examined the first ${PAIR_SCAN_CAP} titled person pages in slug order only; remaining titled person pages were not checked, so health is unknown.`
+      : '';
     if (!pairs.length) {
-      checks.push({ name: 'person_title_duplicates', status: 'ok', message: `No title-prefixed person page pairs with an unprefixed page (${scanned} titled page(s) examined).${scope}`, details: { scanned, capped, pairs: [] } });
+      if (capped) {
+        checks.push({
+          name: 'person_title_duplicates',
+          status: 'warn',
+          message: `No title-prefixed person page pairs found in the first ${scanned} titled page(s), but the scan cap was reached.${scope}`,
+          details: { scanned, capped, pairs: [], ...boundUnknownDetails('pair_scan_cap') },
+          fix_unavailable_reason: 'operator_judgement',
+        });
+        return checks;
+      }
+      checks.push({ name: 'person_title_duplicates', status: 'ok', message: `No title-prefixed person page pairs with an unprefixed page (${scanned} titled page(s) examined).`, details: { scanned, capped, pairs: [] } });
       return checks;
     }
     const shown = pairs.slice(0, SHOWN).map(p => `${p.source_id}:${p.stub} (${p.stub_links} inbound) -> ${p.canonical} (${p.canonical_links} inbound)`).join('; ');

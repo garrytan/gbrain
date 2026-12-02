@@ -23,6 +23,8 @@ import { buildSkillIndex, resolveSkills, type TurnOutput } from './resolver/inde
 import { readReceipt } from './resolver/catalog-files.ts';
 import { readDirSources, type SkillRecord } from './resolver/sources.ts';
 import { resolverHome } from './resolver/paths.ts';
+import type { KnownPerson } from '../ops/known-names.ts';
+import { scanKnownNames, type NameHit } from './sync-bundle.ts';
 
 export const CHECK_SCHEMA_VERSION = 1 as const;
 export const SKILL_MD_MAX_BYTES = 16 * 1024;
@@ -56,7 +58,7 @@ export interface CheckResult {
   routing: { own_phrases: number; phrases_skipped: number; routed: number; examples: number; examples_routed: number; misses: string[] };
   overlap: OverlapRow[];
   overlap_mode: 'advisory';
-  privacy: { secrets: { file: string; line: number; pattern: string }[]; names: number; names_source: 'unavailable' };
+  privacy: { secrets: { file: string; line: number; pattern: string }[]; names: number; names_source: 'g8' | 'unavailable'; name_hits?: NameHit[] };
   lint: LintFinding[];
   inventory: InventoryFile[];
   inventory_sha256: string;
@@ -176,7 +178,7 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 }
 const skillWords = (s: Pick<SkillRecord, 'name' | 'description' | 'triggers'>) => tokens([s.name, s.description, ...s.triggers].join(' '));
 
-export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string; extraDirs?: readonly string[] }
+export interface CheckOptions { harness?: CheckHarness | null; target?: CheckTarget; examples?: readonly string[]; env: NodeJS.ProcessEnv; home?: string; extraDirs?: readonly string[]; knownNames?: readonly KnownPerson[] | null; live?: boolean }
 
 export async function checkSkill(dirArg: string, opts: CheckOptions): Promise<CheckResult> {
   return (await checkSkillBytes(dirArg, opts)).result;
@@ -189,7 +191,7 @@ export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promi
   const home = opts.home ?? resolverHome(opts.env);
   const harness = opts.harness ?? null;
   const target = opts.target ?? 'local';
-  const inv = skillInventory(dir);
+  const inv = skillInventory(dir, { live: opts.live });
   const base = lintSkill(dir, inv.files, inv.contents);
   const ex = readExamples(dir, opts.examples ?? []);
   const lint = [...inv.lint, ...base.lint, ...ex.lint];
@@ -238,12 +240,22 @@ export async function checkSkillBytes(dirArg: string, opts: CheckOptions): Promi
     }
   }
 
-  const failed = lint.some(l => l.level === 'error') || secrets.length > 0;
+  const namesSource: 'g8' | 'unavailable' = Array.isArray(opts.knownNames) ? 'g8' : 'unavailable';
+  const nameHits = namesSource === 'g8' ? scanKnownNames(inv.files, inv.contents, opts.knownNames!) : [];
+  if (target === 'shared') {
+    if (namesSource === 'unavailable') {
+      lint.push({ code: 'skill_names_unavailable', level: 'error', message: 'Known person names could not be checked (names_source: unavailable); a shared skill must pass the G8 names check.' });
+    } else if (nameHits.length > 0) {
+      lint.push({ code: 'skill_names_detected', level: 'error', message: nameHits.length + ' known person name hit(s) found; replace real names with generic placeholders before sharing.' });
+    }
+  }
+  const failed = lint.some(l => l.level === 'error') || secrets.length > 0 || (target === 'shared' && (namesSource === 'unavailable' || nameHits.length > 0));
   const weakRouting = (routing.own_phrases > 0 && routing.routed * 2 < routing.own_phrases) || (routing.examples > 0 && routing.examples_routed * 2 < routing.examples);
   const overlapping = overlap.some(o => o.score >= OVERLAP_ADVISORY || (o.stolen.length > 0 && o.stolen.length / Math.max(1, o.tested) >= STOLEN_SHARE_ADVISORY));
   const verdict: CheckResult['verdict'] = failed ? 'fail' : weakRouting || overlapping ? 'advisory' : 'pass';
   const inventory_sha256 = inventoryHash(inv.files);
-  const body = { schema_version: CHECK_SCHEMA_VERSION, verdict, name: base.name && NAME_RE.test(base.name) ? base.name : null, dir, target, harness, catalog: hd.catalog, ranker: 'words' as const, routing, overlap, overlap_mode: 'advisory' as const, privacy: { secrets, names: 0, names_source: 'unavailable' as const }, lint, inventory: inv.files, inventory_sha256 };
+  const privacy = { secrets, names: nameHits.length, names_source: namesSource, ...(nameHits.length ? { name_hits: nameHits } : {}) };
+  const body = { schema_version: CHECK_SCHEMA_VERSION, verdict, name: base.name && NAME_RE.test(base.name) ? base.name : null, dir, target, harness, catalog: hd.catalog, ranker: 'words' as const, routing, overlap, overlap_mode: 'advisory' as const, privacy, lint, inventory: inv.files, inventory_sha256 };
   const result: CheckResult = { ...body, receipt_sha256: sha256(JSON.stringify(body)) };
   return { result, contents: inv.contents };
 }

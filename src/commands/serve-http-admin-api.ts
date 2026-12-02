@@ -10,7 +10,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { rescopeClientGrant } from '../core/grants/service.ts';
-import { resolveOwnerHolder } from '../core/owner-holder.ts';
+import { resolveOwnerHolders } from '../core/owner-holder.ts';
+import { listTopResolvedTakesForHolders } from '../core/engine-sql/takes-reads.ts';
 import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-retention.ts';
 import { readMcpUsageCoverage } from '../core/mcp-usage.ts';
 import { VERSION } from '../version.ts';
@@ -326,8 +327,9 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
   app.get('/admin/api/calibration/pattern/:id', requireAdmin, async (req: Request, res: Response) => {
     try {
       const { getLatestProfile } = await import('./calibration.ts');
-      const holder = resolveOwnerHolder({ override: (req.query.holder as string) || undefined, configValue: await engine.getConfig('emotional_weight.user_holder') });
-      const profile = await getLatestProfile(engine, { holder });
+      const resolvedOwner = await resolveOwnerHolders(engine, { override: typeof req.query.holder === 'string' && req.query.holder.trim() ? req.query.holder : undefined, configValue: await engine.getConfig('emotional_weight.user_holder'), remote: false });
+      const holder = resolvedOwner.canonical;
+      const profile = await getLatestProfile(engine, { holder, holders: resolvedOwner.holders });
       if (!profile) {
         res.status(404).json({ error: 'no_profile' });
         return;
@@ -343,7 +345,8 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
       // v0.36.1.0 ship state: surface the top resolved takes for the
       // holder as drill-down evidence. Per-pattern provenance is v0.37.
       // The holder's top 25 resolved takes (engine-sql/takes-reads.ts); `id` is the bigint id as text for res.json().
-      const takes = await engine.listTopResolvedTakesForHolder(holder);
+      // The owner's aliases read per holder, then merge in the single read's order (weight, newest since_date, lowest id).
+      const takes = await listTopResolvedTakesForHolders(engine, resolvedOwner.holders.length > 1 ? resolvedOwner.holders : [holder]);
       res.json({
         pattern_statement: statement,
         pattern_index: idx + 1,
@@ -359,8 +362,8 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
   app.get('/admin/api/calibration/profile', requireAdmin, async (req: Request, res: Response) => {
     try {
       const { getLatestProfile } = await import('./calibration.ts');
-      const holder = resolveOwnerHolder({ override: (req.query.holder as string) || undefined, configValue: await engine.getConfig('emotional_weight.user_holder') });
-      const profile = await getLatestProfile(engine, { holder });
+      const resolvedOwner = await resolveOwnerHolders(engine, { override: typeof req.query.holder === 'string' && req.query.holder.trim() ? req.query.holder : undefined, configValue: await engine.getConfig('emotional_weight.user_holder'), remote: false });
+      const profile = await getLatestProfile(engine, { holder: resolvedOwner.canonical, holders: resolvedOwner.holders });
       res.json(profile);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'unknown' });
@@ -376,9 +379,9 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
         renderAbandonedThreadsCard,
         renderPatternStatementsCard,
       } = await import('../core/calibration/svg-renderer.ts');
-      const holder = resolveOwnerHolder({ override: (req.query.holder as string) || undefined, configValue: await engine.getConfig('emotional_weight.user_holder') });
+      const resolvedOwner = await resolveOwnerHolders(engine, { override: typeof req.query.holder === 'string' && req.query.holder.trim() ? req.query.holder : undefined, configValue: await engine.getConfig('emotional_weight.user_holder'), remote: false });
       const type = req.params.type;
-      const profile = await getLatestProfile(engine, { holder });
+      const profile = await getLatestProfile(engine, { holder: resolvedOwner.canonical, holders: resolvedOwner.holders });
 
       res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
       res.setHeader('Cache-Control', 'private, max-age=60');

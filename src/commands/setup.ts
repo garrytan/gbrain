@@ -27,8 +27,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { removeHermesTurnHook, syncHermesTurnHook } from '../core/setup/hermes-turn-hook.ts';
 import { hermesMcpStep } from './setup-hermes-mcp.ts';
 import { removeOpenclawTurnPlugin, syncOpenclawTurnPlugin } from '../core/setup/openclaw-turn-plugin.ts';
-import { describeOpenclawSkill, operatorRuleProblem, readOpenclawSkillState, removeOpenclawSkillPlugin, syncOpenclawSkillPlugin, type OpenclawSkillResult, type OpenclawSkillTuning } from '../core/setup/openclaw-skill-plugin.ts';
-import { parseSendGuardFlags } from '../core/setup/openclaw-send-guard.ts';
+import { describeOpenclawSkill, operatorRuleProblem, readOpenclawSkillState, removeOpenclawSkillPlugin, syncOpenclawSkillPlugin, type OpenclawSkillResult, type OpenclawSkillTuning, type OpenclawSuggestClass } from '../core/setup/openclaw-skill-plugin.ts';
+import { parseSendGuardFlags, validateSendGuardAllow } from '../core/setup/openclaw-send-guard.ts';
 import { runOpenclawSendGuardStatus } from './setup-openclaw-status.ts';
 import { describePiSkill, readPiSkillState, removePiSkillExtension, syncPiSkillExtension } from '../core/setup/pi-skill-extension.ts';
 import { hasTurnRuleHook, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnRuleHarness } from '../core/setup/turn-hook.ts';
@@ -320,7 +320,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     if (problem) return `${flag} ${problem} (an empty value clears it)`;
   }
   const suggestClasses = suggestIn === undefined ? undefined : [...new Set(suggestIn.split(',').map((s) => s.trim()))];
-  if (suggestClasses && (!suggestClasses.length || suggestClasses.some((c) => c !== 'owner' && c !== 'conversation'))) return '--suggest-in takes owner, conversation or owner,conversation (the session classes that get skill suggestions; relay, cron, heartbeat, webhook and internal turns never do)';
+  if (suggestClasses && (!suggestClasses.length || suggestClasses.some((c) => !['owner', 'conversation', 'cron', 'relay'].includes(c)))) return '--suggest-in takes owner, conversation, cron and/or relay (default owner,conversation; cron enables isolated agentTurn crons and relay enables relay turns as read-only non-owner suggestions; heartbeat, webhook and internal turns never get suggestions)';
   if (liveFraction !== undefined && !(/^(0(\.\d+)?|1(\.0+)?)$/.test(liveFraction))) return '--live-fraction must be a number from 0 to 1 (the share of sessions that see suggestions; the rest are logged as control)';
   if (pinsRoute !== undefined && pinsRoute !== 'system' && pinsRoute !== 'first_turn') return '--pins-route must be system (appendSystemContext, every turn) or first_turn (appendContext on a session\'s first turn and after compaction)';
   if (owners.some((o) => !/^[\x21-\x7e]{1,128}$/.test(o))) return '--owner-sender needs a sender id';
@@ -328,7 +328,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   const bothWays = ownerSkillsAdd.filter((n) => ownerSkillsRemove.includes(n));
   if (bothWays.length) return `pass --owner-skill or --no-owner-skill for ${bothWays.join(', ')}, not both`;
   const tuningGiven = liveFraction !== undefined || pinsRoute !== undefined || owners.length > 0 || ownerSkillsAdd.length > 0 || ownerSkillsRemove.length > 0 || suggestIn !== undefined || rule !== undefined || talkRule !== undefined || requireOwner !== undefined || Object.keys(guard).length > 0;
-  const openclawTuning = { ...(liveFraction !== undefined ? { live_fraction: Number(liveFraction) } : {}), ...(pinsRoute ? { pins_route: pinsRoute as 'system' | 'first_turn' } : {}), ...(owners.length ? { owner_sender_ids: owners } : {}), ...(suggestClasses ? { suggest_classes: suggestClasses as Array<'owner' | 'conversation'> } : {}),
+  const openclawTuning = { ...(liveFraction !== undefined ? { live_fraction: Number(liveFraction) } : {}), ...(pinsRoute ? { pins_route: pinsRoute as 'system' | 'first_turn' } : {}), ...(owners.length ? { owner_sender_ids: owners } : {}), ...(suggestClasses ? { suggest_classes: suggestClasses as OpenclawSuggestClass[] } : {}),
     ...(rule !== undefined ? { operator_rule: rule } : {}), ...(talkRule !== undefined ? { conversation_operator_rule: talkRule } : {}), ...(requireOwner !== undefined ? { require_owner_sender: requireOwner } : {}),
     ...(ownerSkillsAdd.length ? { owner_skills_add: [...new Set(ownerSkillsAdd)] } : {}), ...(ownerSkillsRemove.length ? { owner_skills_remove: [...new Set(ownerSkillsRemove)] } : {}), ...guard };
   const chosenLoading = flagLoading ?? (envLoading || undefined);
@@ -336,13 +336,14 @@ function parseFlags(args: string[]): SetupFlags | string {
   const dropGuard = (flagLoading === 'off' || flagLoading === 'spring') && !args.includes('--remove') && guard.send_guard === 'off' && !guard.send_guard_allow && Object.keys(openclawTuning).length === 1;
   if (openclaw && args.includes('--status') && (tuningGiven || flagLoading !== undefined || args.includes('--skills-index-only') || args.includes('--remove'))) return '--status only reads the send guard state, so it takes no --skill-loading, --skills-index-only, --remove or setting flags; nothing was written';
   if (tuningGiven && !dropGuard && (chosenLoading === 'off' || chosenLoading === 'spring' || args.includes('--remove'))) return `${tuningFlags} cannot be set while turning the OpenClaw skill resolver off (only --send-guard off, which drops the guard with it); nothing was written`;
+  const openclawStateAgents = openclaw && (tuningGiven || guard.send_guard_allow?.length) ? readOpenclawSkillState(configDir())?.agents ?? {} : {};
   if (tuningGiven && !dropGuard && chosenLoading !== 'resolve' && chosenLoading !== 'shadow') {
-    const stateAgents = readOpenclawSkillState(configDir())?.agents ?? {};
-    const off = agentFlags.filter((id) => (stateAgents[id]?.mode ?? 'off') === 'off');
+    const off = agentFlags.filter((id) => (openclawStateAgents[id]?.mode ?? 'off') === 'off');
     if (args.includes('--all-agents')) return `${tuningFlags} with --all-agents can switch the resolver on for agents that have it off: pass --skill-loading resolve (or shadow) to choose that, or name the agents with --agent; nothing was written`;
     if (off.length) return `the OpenClaw skill resolver is not on for agent ${off.join(', ')}, so ${tuningFlags} would switch it on there: pass --skill-loading resolve (or shadow) to choose that; nothing was written`;
-    if (!Object.values(stateAgents).some((a) => a.mode !== 'off')) return `the OpenClaw skill resolver is not on for any agent here, so ${tuningFlags} would not be kept: pass them with --skill-loading resolve (or shadow); nothing was written`;
+    if (!Object.values(openclawStateAgents).some((a) => a.mode !== 'off')) return `the OpenClaw skill resolver is not on for any agent here, so ${tuningFlags} would not be kept: pass them with --skill-loading resolve (or shadow); nothing was written`;
   }
+  if (openclaw) { const allowErr = validateSendGuardAllow(guard, { agents: agentFlags.length ? agentFlags : args.includes('--all-agents') ? 'all' : null, stateAgents: openclawStateAgents, defaultToMain: chosenLoading === 'resolve' || chosenLoading === 'shadow' }); if (allowErr) return allowErr; }
   const cursor = positionals[0] === 'cursor';
   const skillResolver = !resolverHarness || chosenLoading === undefined || (cursor && chosenLoading === 'spring') ? undefined : chosenLoading === 'resolve' ? 'on' as const : chosenLoading === 'shadow' ? 'shadow' as const : 'off' as const;
   // resolve replaces the spring index (on Cursor the pins sit beside it, so neither run removes the other): the skills block is decided as off, explicitly, so GBRAIN_SKILL_LOADING=resolve is never read as a block mode.
@@ -1156,12 +1157,9 @@ function resolverRefusal(r: ResolverSetupResult): OperationError {
 async function openclawSkillFor(flags: SetupFlags, refreshOnly = false): Promise<OpenclawSkillResult | null> {
   const home = configDir();
   const agents = flags.agents ?? null;
-  if (flags.skillResolver === 'off' || (flags.remove && flags.skillResolver === undefined)) {
-    return removeOpenclawSkillPlugin({ home, agents: Array.isArray(agents) ? agents : null, dryRun: flags.dryRun, remove: flags.skillResolver !== 'off', dropGuard: flags.openclawTuning?.send_guard === 'off' });
-  }
+  if (flags.remove || flags.skillResolver === 'off') return removeOpenclawSkillPlugin({ home, agents: Array.isArray(agents) ? agents : null, dryRun: flags.dryRun, remove: flags.remove, dropGuard: flags.openclawTuning?.send_guard === 'off' });
   if (flags.skillResolver === undefined && !readOpenclawSkillState(home)) return null;
-  return syncOpenclawSkillPlugin({ mode: flags.skillResolver === 'on' ? 'live' : flags.skillResolver === 'shadow' ? 'shadow' : null, agents, home,
-    gbrainBin: flags.gbrainBin ?? resolveGbrainBin() ?? '', gbrainHomeEnv: process.env.GBRAIN_HOME?.trim() || null, dryRun: flags.dryRun, refreshOnly, tuning: flags.openclawTuning });
+  return syncOpenclawSkillPlugin({ mode: flags.skillResolver === 'on' ? 'live' : flags.skillResolver === 'shadow' ? 'shadow' : null, agents, home, gbrainBin: flags.gbrainBin ?? resolveGbrainBin() ?? '', gbrainHomeEnv: process.env.GBRAIN_HOME?.trim() || null, dryRun: flags.dryRun, refreshOnly, tuning: flags.openclawTuning });
 }
 
 function openclawSkillRefusal(r: OpenclawSkillResult): OperationError {
@@ -1281,8 +1279,8 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   if ('error' in target) {
     return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
   }
-  let instructions: BrainFirstOutcome | null;
-  let skills: SkillsBlockOutcome | null;
+  const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
+  let instructions: BrainFirstOutcome | null, skills: SkillsBlockOutcome | null;
   if (flags.remove) {
     instructions = removeBrainFirstFor(harness, where, flags);
     skills = removeSkillsFor(harness, where, flags);
@@ -1305,7 +1303,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   // A 'print' outcome installed nothing and already names the step that does, so it is reported, not verified.
   const check = !off && !flags.dryRun && instructions?.decision.value === 'accepted' && !flags.noHooks && process.env.GBRAIN_HOOKS !== '0' && turnHook && turnHook.action !== 'print' && turnHook.action !== 'remove' && !('unchanged' in turnHook && turnHook.unchanged) ? verifyTurnHook(harness, { projectDir }) : null;
   const resolver = harness === 'claude-code' || harness === 'codex' || harness === 'hermes' ? await resolverFor(harness, flags, flags.gbrainBin ?? resolveGbrainBin() ?? '') : null;
-  const skillPlugin = harness === 'openclaw' ? await openclawSkillFor(flags) : null;
+  const skillPlugin = earlyOff ?? (harness === 'openclaw' ? await openclawSkillFor(flags) : null);
   const openclawMcp = harness === 'openclaw' && !flags.remove ? openclawStarterEntry(flags.name) : null;
   const cursorPins = harness === 'cursor' && projectDir ? await cursorPinsFor(flags, projectDir) : null;
   const code = instructions?.action === 'preserve' || hermesMcp?.action === 'error' || skillsFailed(skills) || (check && !check.ok) || resolver?.error || cursorPins?.error ? 1 : 0;
@@ -1444,9 +1442,10 @@ async function runSkillsIndexOnly(flags: SetupFlags, out: Out): Promise<number> 
   if (!isBrainFirstHarness(harness)) {
     return refuse(opError('invalid_params', `--skills-index-only needs a harness with an instruction file: ${BRAIN_FIRST_HARNESSES.join(', ')}`, 'Pass the harness whose skills index to refresh, e.g. gbrain setup claude-code --skills-index-only.'), out);
   }
+  const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags, true) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
   const outcomes = refreshSkillsIndexes(harness, { mode: flags.skillLoading, launcher: flags.gbrainBin, dryRun: flags.dryRun });
   const resolver = harness === 'claude-code' || harness === 'codex' || harness === 'hermes' ? await resolverFor(harness, flags, flags.gbrainBin ?? resolveGbrainBin() ?? '') : null;
-  const skillPlugin = harness === 'openclaw' ? await openclawSkillFor(flags, true) : null;
+  const skillPlugin = earlyOff ?? (harness === 'openclaw' ? await openclawSkillFor(flags, true) : null);
   const code = outcomes.some((o) => o.action === 'preserve') || resolver?.error ? 1 : 0;
   if (out.json) {
     await writeJsonDocument(`${JSON.stringify({ harness, dry_run: flags.dryRun, skills_index_only: true, skills: outcomes, ...(resolver ? { skill_resolver: resolver } : {}), ...(skillPlugin ? { skill_resolver: skillPlugin } : {}) }, null, 2)}\n`, (t) => process.stdout.write(t));

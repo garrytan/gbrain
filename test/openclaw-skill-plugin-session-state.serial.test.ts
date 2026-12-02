@@ -297,10 +297,10 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
     expect(readState(b).agents.main.path_reads).toBe('none');
     await pin(b, 'deploy-service');
-    expect(readState(b).agents.main.pinned_block).toContain('To use one, load it with skills_read({name})');
+    expect(readState(b).agents.main.pinned_block).toContain('Load: skills_read({name})');
     const out = drive(b, [['turn', { text: 'triage the email inbox', ctx: OWNER }]]);
-    expect(out[0].appendContext).toContain('To use one, load it with skills_read({name})');
-    expect(out[0].appendContext).not.toContain('read the SKILL.md at its path');
+    expect(out[0].appendContext).toContain('Load: skills_read({name})');
+    expect(out[0].appendContext).not.toContain('read(path)');
   });
 
   test('a non-main agent kept to its workspace with no workspace entry reads only OpenClaw\'s default workspace for it, never any path', async () => {

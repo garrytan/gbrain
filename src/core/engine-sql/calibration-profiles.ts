@@ -104,6 +104,32 @@ export async function getLatestCalibrationProfile(tx: Raw, spec: LatestCalibrati
   return { ...row, id: String(row.id), generated_at: row.generated_at instanceof Date ? row.generated_at : new Date(row.generated_at) };
 }
 
+/** A reader of the newest profile one spec admits: the engine's `getLatestCalibrationProfile` member. */
+export interface LatestCalibrationProfileReader {
+  getLatestCalibrationProfile(spec: LatestCalibrationProfileSpec): Promise<CalibrationProfileRow | null>;
+}
+
+/**
+ * The newest profile across the owner's holder aliases (`resolveOwnerHolders().holders`): one typed read per holder,
+ * then the newest of them by `generated_at`, then the highest id, as the single read orders. With one holder (or none
+ * listed) it is the single read of `spec.holder`. Composed over the member so the three engines answer it alike.
+ */
+export async function getLatestCalibrationProfileForHolders(
+  reader: LatestCalibrationProfileReader,
+  spec: LatestCalibrationProfileSpec & { holders?: readonly string[] },
+): Promise<CalibrationProfileRow | null> {
+  const { holders, ...single } = spec;
+  if (!holders || holders.length < 2) return reader.getLatestCalibrationProfile(single);
+  const rows = (await Promise.all([...new Set(holders)].map((holder) => reader.getLatestCalibrationProfile({ ...single, holder }))))
+    .filter((row): row is CalibrationProfileRow => row !== null);
+  const newest = (a: CalibrationProfileRow, b: CalibrationProfileRow): number => {
+    const byTime = b.generated_at.getTime() - a.generated_at.getTime();
+    if (byTime !== 0) return byTime;
+    return BigInt(b.id) > BigInt(a.id) ? 1 : BigInt(b.id) < BigInt(a.id) ? -1 : 0;
+  };
+  return rows.sort(newest)[0] ?? null;
+}
+
 /**
  * Whether the latest profile of the source and holder (`generated_at DESC, id DESC`) already holds this scorecard and
  * model. The REAL columns compare as `$n::real`; a missing profile reads as false.

@@ -34,6 +34,8 @@ import { getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { namedEntity } from './entity-anchor.ts';
 import type { FactPoolScope, FactPoolFilters, RelevanceVector } from '../engine-sql/facts-trust.ts';
+/** The ended-fact predicate (master #10865 exported it from here; entity-views.ts composes it into its timeline read). */
+export { ENDED_FACT_SQL } from '../engine-sql/facts-trust.ts';
 import { CALLED_OFF } from '../engine-sql/facts-recall.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './saved-facts-match.ts';
@@ -258,6 +260,33 @@ export async function countUncomparableFacts(engine: BrainEngine, scope: FactPoo
 export async function readSlotRows(engine: BrainEngine, scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
   if (!slots.length) return [];
   return engine.listSlotRows(scope, slots);
+}
+
+/** Maximum dated facts read per branch for one entity in the general temporal-history arm. */
+export const MAX_ENTITY_DATED_FACTS = 200;
+
+/**
+ * GST-4534: readable dated facts (`valid_from IS NOT NULL`) of one entity across all its keys (active rows plus
+ * ended non-retired-conversation-slot rows under ENDED_FACT_SQL), enforcing the exact pool read policy and active
+ * dim_status (quarantined ontology rows excluded). When `allowedDimensions` is non-empty, slotted rows are restricted
+ * to those dimensions while unslotted rows (`dimension IS NULL`) stay eligible.
+ */
+export async function readEntityDatedFacts(
+  engine: BrainEngine,
+  scope: FactPoolScope,
+  sourceId: string,
+  slugs: readonly string[],
+  opts: { allowedDimensions?: readonly string[]; limit?: number; targetWindows?: ReadonlyArray<{ start: string; end: string }> } = {},
+): Promise<FactCandidate[]> {
+  if (!slugs.length) return [];
+  const rows = await engine.listFactsForRelevance({ arm: 'entity_dated', scope, vector: null, entity: { sourceId, slug: slugs[0]! },
+    dated: { slugs, allowedDimensions: opts.allowedDimensions, targetWindows: opts.targetWindows }, limit: opts.limit ?? MAX_ENTITY_DATED_FACTS });
+  const byId = new Map<number, FactCandidate>();
+  for (const r of rows as unknown as FactCandidate[]) {
+    const id = Number(r.id);
+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true });
+  }
+  return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);
 }
 
 /**

@@ -31,6 +31,7 @@ import { writeFileDurable } from '../core/skills/resolver/fsutil.ts';
 import { resolverHome } from '../core/skills/resolver/paths.ts';
 import { treeFingerprint, treeHash, treeStat } from '../core/skills/tree-fingerprint.ts';
 import { lockSkill } from '../core/skills/versions.ts';
+import { startSaveHooksBatch } from '../core/skills/save-hooks.ts';
 import { readSaves, recordSkillSave, type SaveRecord } from './skill-save-log.ts';
 
 export const OBSERVE_HARNESSES = ['claude-code', 'codex'] as const;
@@ -147,8 +148,9 @@ export function observeSkills(opts: { harnesses?: readonly ObserveHarness[]; env
     for (const [d, s] of Object.entries(state.skills)) if (!roots.some(r => d.startsWith(r.dir + sep)) && Object.keys(nextSkills).length < STATE_SKILLS_MAX) nextSkills[d] = s;
     const keptRoots = Object.fromEntries(Object.entries(state.roots).filter(([d]) => observable.has(d) || Object.keys(nextSkills).some(k => k.startsWith(d + sep))));
     writeFileDurable(stateFile(env), JSON.stringify({ skill_observe: 1, roots: keptRoots, skills: Object.fromEntries(Object.entries(nextSkills).slice(0, STATE_SKILLS_MAX)) }) + '\n');
-    return result;
   } finally { lock.release(); }
+  if (result.logged.length) startSaveHooksBatch(result.logged.map(l => l.cursor), env);
+  return result;
 }
 
 /**
@@ -166,7 +168,7 @@ function logChange(dir: string, name: string, event: 'saved' | 'deleted', existe
     if (freshPending(rec, now)) { result.skipped.push({ dir, reason: 'a save into this folder is in progress' }); return null; }
     if (existsSync(join(dir, 'SKILL.md')) !== (event === 'saved')) { result.skipped.push({ dir, reason: 'the folder changed during capture' }); return null; }
     if (event === 'saved' ? (isFinished(rec) && rec!.event !== 'deleted' && rec!.tree_sha256 === treeFingerprint(dir)) : rec?.event === 'deleted') return 'recorded';
-    const saved = recordSkillSave({ saver: 'observed', event, dir, existed, extra: { skill: name }, env });
+    const saved = recordSkillSave({ saver: 'observed', event, dir, existed, startHooks: false, extra: { skill: name }, env });
     result.logged.push({ event: saved.event, skill: saved.skill, dir, cursor: saved.cursor });
     return saved;
   } catch (e) {

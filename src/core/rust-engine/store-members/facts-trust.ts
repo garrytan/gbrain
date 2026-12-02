@@ -42,6 +42,7 @@ type Row = Record<string, unknown>;
 export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (brain, q) => {
   const member = 'listFactsForRelevance';
   if (q.arm === 'entity_ended') refuseMember(member, 'the history arm reads the withdrawal ledger');
+  if (q.arm === 'entity_dated') refuseMember(member, 'the dated-facts arm reads the withdrawal ledger and the day windows');
   const ftsConfig = q.arm === 'keyword' ? storeFtsConfig(member, 'the keyword arm in FTS language') : undefined;
   if (q.vector && q.vector.type !== 'halfvec') refuseMember(member, 'a vector-typed facts embedding column');
   const pool = poolArgs(member, q.scope, q.filters);

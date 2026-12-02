@@ -28,7 +28,7 @@ import { fenceTranscriptText, neutralizeToolCalls, quoteLabel } from '../search/
 import { renderTakesBlock } from './sanitize.ts';
 import { buildThinkSystemPrompt, buildThinkUserMessage } from './prompt.ts';
 import { resolveCitations, type ParsedCitation } from './cite-render.ts';
-import { resolveOwnerHolder } from '../owner-holder.ts';
+import { resolveOwnerHolders } from '../owner-holder.ts';
 import { resolveModel } from '../model-config.ts';
 import { chat as gatewayChat, probeChatModel, isThinkingModel, type ChatResult } from '../ai/gateway.ts';
 import { withDefaultChatPhase } from '../ai/chat-usage.ts';
@@ -622,6 +622,44 @@ async function embedThinkQuestion(engine: BrainEngine, opts: RunThinkOpts, warni
     return undefined;
   }
 }
+async function loadThinkCalibrationBlock(
+  engine: BrainEngine,
+  opts: RunThinkOpts,
+  warnings: string[],
+): Promise<{ holder: string; patternStatements: string[]; activeBiasTags: string[]; brier?: number | null } | undefined> {
+  try {
+    const { getLatestProfile } = await import('../../commands/calibration.ts');
+    const resolvedOwner = await resolveOwnerHolders(engine, {
+      override: opts.calibrationHolder,
+      configValue: await engine.getConfig('emotional_weight.user_holder'),
+      remote: opts.remote !== false,
+    });
+    const profile = await getLatestProfile(engine, {
+      holder: resolvedOwner.canonical,
+      holders: resolvedOwner.holders,
+      ...(opts.allowedSources?.length
+        ? { sourceIds: opts.allowedSources }
+        : opts.sourceId
+          ? { sourceId: opts.sourceId }
+          : {}),
+    });
+    if (profile) {
+      return {
+        holder: profile.holder,
+        patternStatements: profile.pattern_statements,
+        activeBiasTags: profile.active_bias_tags,
+        brier: profile.brier,
+      };
+    }
+    warnings.push('NO_CALIBRATION_PROFILE');
+  } catch (err) {
+    // D6: code-only on the wire; raw exception text goes to server logs.
+    warnings.push('CALIBRATION_FETCH_FAILED');
+    process.stderr.write(`[think] calibration fetch failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+  return undefined;
+}
+
 /**
  * Run the think pipeline. Returns a ThinkResult — caller decides whether
  * to print, persist as synthesis page, or surface as MCP response.
@@ -709,34 +747,9 @@ export async function runThink(
   // v0.36.1.0 (E1) — optional calibration profile retrieval. When enabled
   // and a profile exists, inject it per D22 (after retrieval, before question).
   // When enabled and no profile, fall back to baseline + warn.
-  let calibrationBlockOpts:
-    | { holder: string; patternStatements: string[]; activeBiasTags: string[]; brier?: number | null }
-    | undefined;
-  if (opts.withCalibration) {
-    try {
-      const { getLatestProfile } = await import('../../commands/calibration.ts');
-      const profile = await getLatestProfile(engine, {
-        holder: resolveOwnerHolder({
-          override: opts.calibrationHolder,
-          configValue: await engine.getConfig('emotional_weight.user_holder'),
-        }),
-      });
-      if (profile) {
-        calibrationBlockOpts = {
-          holder: profile.holder,
-          patternStatements: profile.pattern_statements,
-          activeBiasTags: profile.active_bias_tags,
-          brier: profile.brier,
-        };
-      } else {
-        warnings.push('NO_CALIBRATION_PROFILE');
-      }
-    } catch (err) {
-      // D6: code-only on the wire; raw exception text goes to server logs.
-      warnings.push('CALIBRATION_FETCH_FAILED');
-      process.stderr.write(`[think] calibration fetch failed: ${err instanceof Error ? err.message : String(err)}\n`);
-    }
-  }
+  const calibrationBlockOpts = opts.withCalibration
+    ? await loadThinkCalibrationBlock(engine, opts, warnings)
+    : undefined;
 
   // v0.40.2.0 — trajectory injection for temporal / knowledge_update
   // intents. Default ON (Eng D1). `think.trajectory_enabled` config flag

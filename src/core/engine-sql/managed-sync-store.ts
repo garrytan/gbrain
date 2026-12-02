@@ -263,8 +263,8 @@ export const SYNC_STATEMENTS = {
   // Carried requests, the checkout heads and the converged watermark (sync-pass-carried.ts, sync-pass-readers.ts, sync-pass-batch.ts).
   open_pass_requests: { kind: 'read', sql: `SELECT id::text AS id FROM persistence_requests WHERE source_id=$1 AND state IN ('queued','running','recovering')
       AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND (intent->>'passId'=$2 OR id=ANY($3::uuid[])) ORDER BY sequence LIMIT $4` },
-  settle_carried: { kind: 'read', sql: `SELECT id::text AS id, state, intent->>'kind' AS kind, intent ? 'renameFrom' AS renamed, outcome->>'status' AS status,
-      COALESCE((outcome->>'noop')::boolean, false) AS noop, (outcome->>'chunks')::int AS chunks FROM persistence_requests WHERE id=ANY($1::uuid[]) ORDER BY sequence` },
+  settle_carried: { kind: 'read', sql: `SELECT id::text AS id, slug, page_id, state, intent->>'kind' AS kind, intent ? 'renameFrom' AS renamed, outcome->>'status' AS status,
+      outcome->>'revision' AS revision, COALESCE((outcome->>'noop')::boolean, false) AS noop, (outcome->>'chunks')::int AS chunks FROM persistence_requests WHERE id=ANY($1::uuid[]) ORDER BY sequence` },
   checkout_heads: { kind: 'read', sql: `SELECT b.source_id, h.local_path, b.relative_path
     FROM persistence_source_bindings b JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$2::uuid
     WHERE b.source_id=ANY($1::text[])` },
@@ -354,8 +354,8 @@ export const SYNC_STATEMENTS = {
   inflight_open_work: { kind: 'read', sql: `SELECT 1 FROM persistence_requests r WHERE r.source_id=$1 AND (r.state IN ('queued','running','recovering') AND (r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[]))
         OR EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.kind='git' AND e.state IN ('queued','running')
           AND (r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[]) OR e.data->>'relative_path'=ANY($3::text[])))) LIMIT 1` },
-  inflight_committed: { kind: 'read', sql: `SELECT id::text AS id, intent->>'kind' AS kind, intent->>'sourcePath' AS source_path,
-    intent ? 'renameFrom' AS renamed FROM persistence_requests WHERE id=ANY($1::uuid[]) AND state='committed'` },
+  inflight_committed: { kind: 'read', sql: `SELECT id::text AS id, slug, page_id, intent->>'kind' AS kind, intent->>'sourcePath' AS source_path,
+    intent ? 'renameFrom' AS renamed, COALESCE((outcome->>'noop')::boolean, false) AS noop, outcome->>'revision' AS revision FROM persistence_requests WHERE id=ANY($1::uuid[]) AND state='committed'` },
   open_inflight_request: { kind: 'read', sql: `SELECT r.id FROM persistence_requests r WHERE r.source_id=$1 AND r.state IN ('queued','running','recovering')
     AND (r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[])) ORDER BY r.sequence LIMIT 1` },
   legacy_markers_insert: { kind: 'write', sql: `INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at)

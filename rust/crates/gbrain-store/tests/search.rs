@@ -278,31 +278,45 @@ fn sources_scope_search_and_archived_sources_are_hidden() {
 }
 
 /// The caller names the hidden slug prefixes (`hardExcludes`; the TypeScript member passes
-/// `test/`, `attachments/` and `.raw/` unless asked otherwise) and exact slugs to leave out.
+/// `test/`, `attachments/`, `.raw/` and `atoms/_` unless asked otherwise) and exact slugs to leave out.
 #[test]
 fn hard_excludes_and_excluded_slugs_hide_pages() {
     let dir = TempDir::new("search-excludes");
     let store = open(&dir);
-    for slug in ["test/fixture", "attachments/pdf", ".raw/blob", "notes/real"] {
+    for slug in [
+        "test/fixture",
+        "attachments/pdf",
+        ".raw/blob",
+        "atoms/_retired/old",
+        "atoms/topic/_staging/draft",
+        "notes/real",
+    ] {
         put(&store, slug, "needle");
     }
     let mut every = slugs(&find(&store, "needle"));
     every.sort();
     assert_eq!(
         every,
-        [".raw/blob", "attachments/pdf", "notes/real", "test/fixture"]
+        [
+            ".raw/blob",
+            "atoms/_retired/old",
+            "atoms/topic/_staging/draft",
+            "attachments/pdf",
+            "notes/real",
+            "test/fixture"
+        ]
     );
     let hidden = store
         .search_keyword(
             "needle",
-            &search_opts(json!({"hardExcludes": ["test/", "attachments/", ".raw/"]})),
+            &search_opts(json!({"hardExcludes": ["test/", "attachments/", ".raw/", "atoms/_"]})),
         )
         .unwrap();
     assert_eq!(slugs(&hidden), ["notes/real"]);
     let back = store
         .search_keyword(
             "needle",
-            &search_opts(json!({"hardExcludes": ["attachments/", ".raw/"]})),
+            &search_opts(json!({"hardExcludes": ["attachments/", ".raw/", "atoms/_"]})),
         )
         .unwrap();
     let mut back = slugs(&back);
@@ -312,7 +326,7 @@ fn hard_excludes_and_excluded_slugs_hide_pages() {
         .search_keyword(
             "needle",
             &search_opts(json!({
-                "hardExcludes": ["attachments/", ".raw/"],
+                "hardExcludes": ["attachments/", ".raw/", "atoms/_"],
                 "excludeSlugs": ["notes/real"],
             })),
         )

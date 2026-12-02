@@ -32,6 +32,8 @@ export interface ConversationWindowRun {
   signal: AbortSignal | undefined;
   /** Injected per-segment extractor (BrainBench decision 15); undefined runs the production fail-hard extractor. */
   extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
+  /** Skip per-fact embedding calls (e.g. incremental sync with --no-embed). */
+  noEmbed?: boolean;
   /** The run's counters: a window whose slot-tagging call failed adds one to `slot_tagging_failed`. */
   result: { slot_tagging_failed?: number };
 }
@@ -71,7 +73,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   const sessionId = `${CONVERSATION_FACTS_SOURCE_PREFIX}:${page.slug}`;
   let extracted: ExtractedFact[];
   const input: ExtractInput = { turnText: text, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
-    entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP };
+    entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(run.noEmbed ? { embedding: null } : {}) };
   if (run.extractor) {
     extracted = await run.extractor(input);
   } else {

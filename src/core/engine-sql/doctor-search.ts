@@ -10,6 +10,7 @@
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
+import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
 
@@ -108,6 +109,25 @@ const PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int 
          AND p.slug LIKE $1 ESCAPE '\\'
          AND p.source_id = ANY($2::text[])`;
 
+/** The LIKE pattern of the retired-atoms default exclude, escaped as the check escapes a prefix. */
+const RETIRED_ATOMS_PATTERN = `${RETIRED_ATOMS_EXCLUDE_PREFIX.replace(/[%_\\]/g, '\\$&')}%`;
+// The retired underscore atom folders (`atoms/_*` and nested `atoms/**/_*`, the default exclude master #10869 made a
+// slug rule): the count of the `atoms/_` prefix is the same statement with the nested folders added to the slug match.
+const PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
+       FROM pages p
+       JOIN sources s ON s.id = p.source_id
+       WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
+         AND p.deleted_at IS NULL AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
+         AND (p.slug LIKE $1 ESCAPE '\\' OR p.slug LIKE 'atoms/%/\\_%' ESCAPE '\\')`;
+// chunk-visibility-ok: the same statement scoped to the caller's sources
+const PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
+       FROM pages p
+       JOIN sources s ON s.id = p.source_id
+       WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
+         AND p.deleted_at IS NULL AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
+         AND (p.slug LIKE $1 ESCAPE '\\' OR p.slug LIKE 'atoms/%/\\_%' ESCAPE '\\')
+         AND p.source_id = ANY($2::text[])`;
+
 /** The statement of each read, for the test that pins them to the text the checks built. */
 export const DOCTOR_SEARCH_SQL = {
   orphanedAliasCounts: ORPHANED_ALIAS_COUNTS_SQL,
@@ -121,6 +141,8 @@ export const DOCTOR_SEARCH_SQL = {
   segmentedRecentPagesInSources: SEGMENTED_RECENT_PAGES_IN_SOURCES_SQL,
   pagesHiddenByPrefix: PAGES_HIDDEN_BY_PREFIX_SQL,
   pagesHiddenByPrefixInSources: PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL,
+  pagesHiddenByRetiredAtoms: PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL,
+  pagesHiddenByRetiredAtomsInSources: PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL,
   gitImageHoldCounts: GIT_IMAGE_HOLD_COUNTS_SQL,
 } as const;
 
@@ -168,11 +190,16 @@ export async function countSegmentedRecentPages(raw: EngineRawRead, sourceIds: s
   return Number(row?.n ?? 0);
 }
 
-/** Chunked pages search serves (live, projected, unarchived source, not quarantined or pinned) whose slug matches the LIKE `pattern` (`\` escapes). */
+/**
+ * Chunked pages search serves (live, projected, unarchived source, not quarantined or pinned) whose slug matches the LIKE
+ * `pattern` (`\` escapes). The `atoms/_` default exclude (pattern `atoms/\_%`) also counts the nested retired
+ * underscore atom folders (`atoms/%/_%`), as search's hard-exclude clause does.
+ */
 export async function countPagesHiddenByPrefix(raw: EngineRawRead, pattern: string, sourceIds: string[] | null): Promise<number> {
+  const retired = pattern === RETIRED_ATOMS_PATTERN;
   const [row] = sourceIds
-    ? await raw<{ n: string | number }>(PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL, [pattern, sourceIds])
-    : await raw<{ n: string | number }>(PAGES_HIDDEN_BY_PREFIX_SQL, [pattern]);
+    ? await raw<{ n: string | number }>(retired ? PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL : PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL, [pattern, sourceIds])
+    : await raw<{ n: string | number }>(retired ? PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL : PAGES_HIDDEN_BY_PREFIX_SQL, [pattern]);
   return Number(row?.n ?? 0);
 }
 

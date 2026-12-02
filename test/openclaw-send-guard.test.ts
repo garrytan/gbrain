@@ -14,8 +14,8 @@ import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
-import { effectiveSendGuard, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
+import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { describeSendGuardStatus, effectiveSendGuard, normalizeSendGuardToolName, parseSendGuardFlags, readSendGuardOptin, recordSendGuardOptin, SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST, sendGuardEntry, sendGuardStatus, sendGuardToolNames } from '../src/core/setup/openclaw-send-guard.ts';
 import { operations } from '../src/core/operations.ts';
 import { removeOpenclawSkillPlugin } from '../src/core/setup/openclaw-skill-plugin.ts';
 
@@ -28,7 +28,7 @@ const NODE = Bun.which('node');
 const OWNER = '424242';
 const STRANGER = '777001';
 
-type Step = { event: Record<string, unknown>; ctx?: Record<string, unknown>; resolve?: string; throwRequester?: boolean } | { rm: string } | { write: [string, string] };
+type Step = { event: Record<string, unknown>; ctx?: Record<string, unknown>; omitAgentId?: boolean; resolve?: string; throwRequester?: boolean } | { rm: string } | { write: [string, string] };
 
 interface Box { r: string; home: string; statePath: string; optinPath: string }
 
@@ -65,7 +65,8 @@ function drive(b: Box, steps: Step[], policy?: { map: string; answer: string | n
     'for (const s of JSON.parse(stepsJson)) {',
     '  if (s.rm) { rmSync(s.rm, { force: true }); continue; }',
     '  if (s.write) { writeFileSync(s.write[0], s.write[1]); continue; }',
-    "  const ctx = { agentId: 'main', sessionId: 's1', ...(s.ctx || {}) };",
+    "  const base = s.omitAgentId ? { sessionId: 's1' } : { agentId: 'main', sessionId: 's1' };",
+    "  const ctx = { ...base, ...(s.ctx || {}) };",
     "  if (s.throwRequester) Object.defineProperty(ctx, 'requester', { get() { throw new Error('boom'); } });",
     '  const r = await h.before_tool_call(s.event, ctx);',
     "  const fn = r && r.requireApproval && typeof r.requireApproval.onResolution === 'function';",
@@ -92,17 +93,21 @@ const msg = (params: Record<string, unknown>) => ({ toolName: 'message', params,
 
 describe('the pinned action list', () => {
   test('is versioned and digested, names each class, and never lists one of GBrain\'s own tools', () => {
-    expect(SEND_GUARD_LIST.version).toBe(1);
-    expect(SEND_GUARD_LIST_DIGEST).toMatch(/^[0-9a-f]{64}$/);
+    expect(SEND_GUARD_LIST.version).toBe(2);
+    expect(SEND_GUARD_LIST_DIGEST).toBe('3e607ce1832257a907a6d5b16ce4a5bdb3922cf67f44ab115de08104f5255363');
     expect(new Set(SEND_GUARD_LIST.tools.map((t) => t.class))).toEqual(new Set(['send', 'spend', 'delete', 'publish']));
     for (const t of SEND_GUARD_LIST.tools) expect(t.source).toBeTruthy();
     const own = new Set(operations.map((o) => o.name));
     expect(SEND_GUARD_LIST.tools.filter((t) => own.has(t.name)).map((t) => t.name)).toEqual([]);
-    const names = SEND_GUARD_LIST.tools.map((t) => t.name);
+    const names = sendGuardToolNames();
     expect(new Set(names).size).toBe(names.length);
+    const compact = names.map((n) => n.toLowerCase().replace(/[-_\s]+/g, ''));
+    expect(new Set(compact).size).toBe(compact.length);
     const actions = SEND_GUARD_LIST.message;
     expect(Object.keys(actions.actions).filter((a) => actions.passive.includes(a))).toEqual([]);
     for (const a of actions.in_conversation) expect(actions.actions[a]).toBe('send');
+    const cron = SEND_GUARD_LIST.cron;
+    expect(Object.keys(cron.actions).filter((a) => cron.passive.includes(a))).toEqual([]);
   });
 
   test('the flags: one mode from off, ask or owner-direct, an allow list of listed tools or none', () => {
@@ -131,10 +136,15 @@ describe('the pinned action list', () => {
     expect(recordSendGuardOptin(b.home, { main: { send_guard: 'ask' }, other: { send_guard: 'off' } })).toEqual(['main']);
     expect(recordSendGuardOptin(b.home, { main: { send_guard: 'off' } })).toEqual([]);
     expect([...(readSendGuardOptin(b.home) as Set<string>)]).toEqual(['main']);
-    writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST } }));
-    const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: 13 });
-    expect(live.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST }, enforced: true, summary: 'locked (ask)', plugin_code_version: 13 })]);
-    expect(live.send_guard_list).toMatchObject({ version: 1, digest: SEND_GUARD_LIST_DIGEST });
+    writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST } }));
+    const live = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: true, codeVersion: OPENCLAW_SKILL_PLUGIN_CODE_VERSION }); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 exercises the SEND_GUARD_PLUGIN_VERSION (13) floor explicitly
+    expect(live.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST }, enforced: true, summary: 'locked (ask)', plugin_code_version: 13 })]); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 asserts the SEND_GUARD_PLUGIN_VERSION (13) floor fixture
+    const v13Running = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running: 13, registered: true, codeVersion: OPENCLAW_SKILL_PLUGIN_CODE_VERSION }); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=13 tests v13 gateway running behind v14 install
+    expect(v13Running.agents[0]).toMatchObject({ enforced: true, enforced_list_version: 1, list_update_pending: true });
+    expect(describeSendGuardStatus(v13Running).join('\n')).toContain('list v1 active until gateway restarts for list v2');
+    const v14Running = sendGuardStatus({ statePath: b.statePath, home: b.home, loader: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, registered: true, codeVersion: OPENCLAW_SKILL_PLUGIN_CODE_VERSION });
+    expect(v14Running.agents[0]).toMatchObject({ enforced: true, enforced_list_version: SEND_GUARD_LIST.version, list_update_pending: false });
+    expect(live.send_guard_list).toMatchObject({ version: SEND_GUARD_LIST.version, digest: SEND_GUARD_LIST_DIGEST });
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 12, running: 12, registered: true, codeVersion: 13 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: null, registered: true, codeVersion: 13 }).agents[0]!.enforced).toBe(false);
     expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 13, running: 13, registered: false, codeVersion: 13 }).agents[0]).toMatchObject({ enforced: false, summary: 'reminder only' });
@@ -230,7 +240,7 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     ]);
     const text = JSON.stringify(got.logs);
     for (const leak of [OWNER, 'alice-example', 'Hello', 'quarterly', secret, '49.99']) expect(text).not.toContain(leak);
-    expect(got.logs[0]).toEqual(expect.objectContaining({ guard: 'send', agent: 'main', owner_sender: true, list: 1, plugin: '13' }));
+    expect(got.logs[0]).toEqual(expect.objectContaining({ guard: 'send', agent: 'main', owner_sender: true, list: SEND_GUARD_LIST.version, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION) }));
   });
 
   test('owner-direct: only a user turn from a verified owner sender goes straight through, by host-derived fields alone', () => {
@@ -370,5 +380,194 @@ describe.skipIf(!NODE)('the send guard under Node', () => {
     const allowed = drive(b4, [{ event: email(), ctx: user(OWNER) }], { map, answer: null });
     expect(allowed.out[0].block).toBe(true);
     expect(allowed.policyCalls).toBe(1);
+  });
+
+  test('GST-4608: agent id lookup checks event.agentId and sessionKey, and fails closed when unknown while any agent is guarded', () => {
+    const b = box();
+    const doc = JSON.parse(agentState({ send_guard: 'off' }));
+    doc.agents.work = { ...doc.agents.main, catalog: 'openclaw-work', send_guard: 'ask' };
+    writeFileSync(b.statePath, JSON.stringify(doc));
+    recordSendGuardOptin(b.home, { work: { send_guard: 'ask' } });
+    const got = drive(b, [
+      { event: { ...email(), agentId: 'work' }, omitAgentId: true, ctx: { trigger: 'user', requester: { channel: 'chat', senderId: STRANGER } } },
+      { event: email(), omitAgentId: true, ctx: { trigger: 'user', requester: { channel: 'chat', senderId: STRANGER }, sessionKey: 'agent:work:chat:direct:u1' } },
+      { event: email(), omitAgentId: true, ctx: { trigger: 'user', requester: { channel: 'chat', senderId: STRANGER } } },
+    ]);
+    expect(got.out.map((o) => !!o?.requireApproval)).toEqual([true, true, true]);
+    expect(got.logs.map((l) => [l.agent, l.decision, l.reason])).toEqual([
+      ['work', 'asked', 'ask'],
+      ['work', 'asked', 'ask'],
+      ['unknown', 'asked', 'send_guard_agent_unknown'],
+    ]);
+    // When no agent has a guard set or opted in, a missing agent id still passes untouched.
+    const bOff = box();
+    writeFileSync(bOff.statePath, agentState({ send_guard: 'off' }));
+    const quiet = drive(bOff, [{ event: email(), omitAgentId: true, ctx: { trigger: 'user', requester: { channel: 'chat', senderId: STRANGER } } }]);
+    expect(quiet).toMatchObject({ out: [null], logs: [] });
+  });
+
+  test('GST-4608: unreadable or unknown send_guard mode never honors send_guard_allow exemptions', () => {
+    const b = box();
+    writeFileSync(b.statePath, agentState({ send_guard: 'strict', send_guard_allow: ['send_email'] }));
+    recordSendGuardOptin(b.home, { main: { send_guard: 'ask' } });
+    const unknownMode = drive(b, [
+      { event: email(), ctx: { trigger: 'cron', agentId: 'main' } },
+      { event: email(), ctx: { trigger: 'heartbeat', agentId: 'main' } },
+    ]);
+    expect(unknownMode.out.map((o) => !!o?.requireApproval)).toEqual([true, true]);
+    expect(unknownMode.logs.map((l) => [l.decision, l.reason])).toEqual([
+      ['asked', 'send_guard_mode_unknown'],
+      ['asked', 'send_guard_mode_unknown'],
+    ]);
+    expect(sendGuardStatus({ statePath: b.statePath, home: b.home, loader: 14, running: 14, registered: true, codeVersion: 14 }).agents[0]).toMatchObject({
+      effective: 'ask', effective_reason: 'send_guard_mode_unknown', send_guard_allow: [],
+    });
+
+    const unset = JSON.parse(agentState({ send_guard_allow: ['send_email'] }));
+    delete unset.agents.main.send_guard;
+    writeFileSync(b.statePath, JSON.stringify(unset));
+    const unsetMode = drive(b, [{ event: email(), ctx: { trigger: 'cron', agentId: 'main' } }]);
+    expect(unsetMode.out[0]?.requireApproval).toBeDefined();
+    expect(unsetMode.logs[0]).toMatchObject({ decision: 'asked', reason: 'send_guard_unset' });
+  });
+
+  test('GST-4608: OpenClaw cron tool asks on mutating/wake/unknown actions and lets read-only actions through', () => {
+    expect(SEND_GUARD_LIST.version).toBe(2);
+    expect(sendGuardToolNames()).toContain('cron');
+    const b = box();
+    writeFileSync(b.statePath, agentState({ send_guard: 'ask' }));
+    const cron = (params: Record<string, unknown>, name = 'cron') => ({ toolName: name, params, toolCallId: 'cr1' });
+    const quiet = drive(b, [
+      { event: cron({ action: 'status' }), ctx: user(STRANGER) },
+      { event: cron({ action: 'list' }), ctx: user(STRANGER) },
+      { event: cron({ action: 'get', jobId: 'j1' }), ctx: user(STRANGER) },
+      { event: cron({ action: 'runs', jobId: 'j1' }), ctx: user(STRANGER) },
+      { event: cron({ action: 'show', jobId: 'j1' }), ctx: user(STRANGER) },
+      { event: cron({ action: 'read', jobId: 'j1' }), ctx: user(STRANGER) },
+    ]);
+    expect(quiet).toMatchObject({ out: [null, null, null, null, null, null], logs: [] });
+
+    const active = drive(b, [
+      { event: cron({ action: 'add', job: { name: 'nightly-digest', delivery: { mode: 'announce', channel: 'chat', to: 'room-1' } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'update', jobId: 'j1', patch: { delivery: { mode: 'webhook', to: 'https://example.invalid/hook' } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'remove', jobId: 'j1' }), ctx: user(STRANGER) },
+      { event: cron({ action: 'run', jobId: 'j1' }), ctx: user(STRANGER) },
+      { event: cron({ action: 'wake', text: 'ping' }), ctx: user(STRANGER) },
+      { event: cron({ action: 'unknown-op' }), ctx: user(STRANGER) },
+      { event: cron({}), ctx: user(STRANGER) },
+    ]);
+    expect(active.out.every((o) => !!o?.requireApproval)).toBe(true);
+    expect(active.logs.map((l) => [l.tool, l.action ?? null, l.class, l.decision])).toEqual([
+      ['cron', 'add', 'send', 'asked'],
+      ['cron', 'update', 'send', 'asked'],
+      ['cron', 'remove', 'delete', 'asked'],
+      ['cron', 'run', 'send', 'asked'],
+      ['cron', 'wake', 'send', 'asked'],
+      ['cron', 'unknown', 'send', 'asked'],
+      ['cron', null, 'send', 'asked'],
+    ]);
+    expect(active.out[2].requireApproval.title).toStartWith('Delete: cron remove');
+
+    // Webhook URLs in cron delivery must display origin only (no userinfo, path, query, or hash) across title, description, and scope.
+    const hookUrl = ['https://', 'alice', ':', 'tokval', '@hooks.example.com:8443/v1/notify?token=abc#frag'].join('');
+    const badUrl = ['https://', 'alice', ':', 'pwval', '@bad host/hidden?k=1'].join('');
+    const singleSlashUrl = ['https:', 'alice', ':', 'slashpw', '@hooks.example.com/v2/secret?k=s1'].join('');
+    const schemelessUrl = 'hooks.example.com/services/T1/B2/secretpath';
+    const hookAsk = drive(b, [
+      { event: cron({ action: 'add', job: { name: 'notify', delivery: { mode: 'webhook', to: hookUrl } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'add', job: { name: 'bad', delivery: { mode: 'webhook', webhook: badUrl } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'add', job: { name: 'single-slash', delivery: { mode: 'webhook', to: singleSlashUrl } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'add', job: { name: 'schemeless', delivery: { mode: 'webhook', to: schemelessUrl } } }), ctx: user(STRANGER) },
+      { event: cron({ action: 'add', job: { name: 'opaque-webhook', delivery: { mode: 'webhook', to: 'opaque-secret-token' } } }), ctx: user(STRANGER) },
+    ]);
+    const cardJson = JSON.stringify(hookAsk.out[0]?.requireApproval);
+    expect(cardJson).toContain('https://hooks.example.com:8443');
+    for (const leaked of ['alice', 'tokval', '/v1/notify', 'token=abc', '#frag']) expect(cardJson).not.toContain(leaked);
+    const badJson = JSON.stringify(hookAsk.out[1]?.requireApproval);
+    expect(badJson).toContain('[redacted-url]');
+    expect(badJson).not.toContain('pwval');
+    expect(badJson).not.toContain('hidden');
+    const singleJson = JSON.stringify(hookAsk.out[2]?.requireApproval);
+    expect(singleJson).toContain('https://hooks.example.com');
+    for (const leaked of ['alice', 'slashpw', '/v2/secret', 'k=s1']) expect(singleJson).not.toContain(leaked);
+    const schemelessJson = JSON.stringify(hookAsk.out[3]?.requireApproval);
+    expect(schemelessJson).toContain('hooks.example.com');
+    for (const leaked of ['/services', 'secretpath']) expect(schemelessJson).not.toContain(leaked);
+    const opaqueJson = JSON.stringify(hookAsk.out[4]?.requireApproval);
+    expect(opaqueJson).toContain('[redacted-url]');
+    expect(opaqueJson).not.toContain('opaque-secret-token');
+
+    writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['cron'] }));
+    const allowed = drive(b, [{ event: cron({ action: 'add', job: { name: 'digest' } }), ctx: { trigger: 'cron', agentId: 'main' } }]);
+    expect(allowed.out).toEqual([null]);
+    expect(allowed.logs[0]).toMatchObject({ tool: 'cron', decision: 'allowed-scheduled' });
+  });
+
+  test('GST-4608: tool-name normalization handles case, hyphens, camelCase, whitespace and namespace prefixes consistently', () => {
+    expect(normalizeSendGuardToolName('send email')).toBe('send_email');
+    expect(normalizeSendGuardToolName('send_email-2')).toBe('send_email');
+    expect(normalizeSendGuardToolName('endemail')).toBeNull();
+    expect(parseSendGuardFlags(['--send-guard', 'ask', '--send-guard-allow', 'send email', '--send-guard-allow', 'delete_file-2', '--send-guard-allow', ' CreatePayment ', '--send-guard-allow', 'CRON'])).toEqual({
+      send_guard: 'ask', send_guard_allow: ['create_payment', 'cron', 'delete_file', 'send_email'],
+    });
+    expect(parseSendGuardFlags(['--send-guard', 'ask', '--send-guard-allow', 'endemail'])).toContain('is not');
+    expect(parseSendGuardFlags(['--send-guard', 'off', '--send-guard-allow', 'send_email'])).toContain('active --send-guard');
+    const b = box();
+    writeFileSync(b.statePath, agentState({ send_guard: 'ask' }));
+    const matched = drive(b, [
+      { event: email({}, 'gmail__send-email'), ctx: user(STRANGER) },
+      { event: email({}, 'gmail__sendEmail'), ctx: user(STRANGER) },
+      { event: email({}, '  GMAIL__SEND_EMAIL  '), ctx: user(STRANGER) },
+      { event: { toolName: 'mcp__stripe__createPayment', params: { amount: '12' } }, ctx: user(STRANGER) },
+      { event: { toolName: 'chat:post-message', params: { to: 'room-1' } }, ctx: user(STRANGER) },
+      { event: { toolName: 'social/postTweet', params: { text: 'hello' } }, ctx: user(STRANGER) },
+      { event: { toolName: 'files.delete-file-2', params: { id: 'f1' } }, ctx: user(STRANGER) },
+      { event: { toolName: '  MESSAGE  ', params: { action: 'send', target: '999', message: 'hi' } }, ctx: user(STRANGER) },
+      { event: { toolName: ' CRON ', params: { action: 'ADD' } }, ctx: user(STRANGER) },
+    ]);
+    expect(matched.out.every((o) => !!o?.requireApproval)).toBe(true);
+    expect(matched.logs.map((l) => l.class)).toEqual(['send', 'send', 'send', 'spend', 'send', 'publish', 'delete', 'send', 'send']);
+
+    const gbrainOwn = drive(b, [
+      { event: email({}, 'gbrain:send_email'), ctx: user(STRANGER) },
+      { event: email({}, '  GBRAIN__SEND_EMAIL  '), ctx: user(STRANGER) },
+      { event: email({}, 'mcp__gbrain__sendEmail'), ctx: user(STRANGER) },
+      { event: { toolName: 'gbrain/delete_file', params: {} }, ctx: user(STRANGER) },
+    ]);
+    expect(gbrainOwn).toMatchObject({ out: [null, null, null, null], logs: [] });
+
+    // Look-alike and nested MCP server names (g-brain, g_brain, gbrain-2, evil.gbrain.*, acme__gbrain__*) are NOT GBrain and MUST ask.
+    const lookAlike = drive(b, [
+      { event: email({}, 'g-brain__send_email'), ctx: user(STRANGER) },
+      { event: email({}, 'g_brain__send_email'), ctx: user(STRANGER) },
+      { event: email({}, 'gbrain-2__send_email'), ctx: user(STRANGER) },
+      { event: email({}, 'mcp__g-brain__sendEmail'), ctx: user(STRANGER) },
+      { event: { toolName: 'gbrain-2:create_payment', params: { amount: '10' } }, ctx: user(STRANGER) },
+      { event: email({}, 'evil.gbrain.send_email'), ctx: user(STRANGER) },
+      { event: email({}, 'acme__gbrain__send_email'), ctx: user(STRANGER) },
+      { event: { toolName: 'mcp.evil.gbrain.create_payment', params: { amount: '10' } }, ctx: user(STRANGER) },
+    ]);
+    expect(lookAlike.out.every((o) => !!o?.requireApproval)).toBe(true);
+    expect(lookAlike.logs.map((l) => l.class)).toEqual(['send', 'send', 'send', 'send', 'spend', 'send', 'send', 'spend']);
+
+    // Dormant v13 send_guard_allow stored when send_guard was off or unset must NOT resurrect when enabling --send-guard ask.
+    const fromUnset = sendGuardEntry({ send_guard: 'ask' }, { send_guard_allow: ['message'] });
+    expect(fromUnset.send_guard).toBe('ask');
+    expect(fromUnset.send_guard_allow).toBeUndefined();
+    const fromOff = sendGuardEntry({ send_guard: 'ask' }, { send_guard: 'off', send_guard_allow: ['message'] });
+    expect(fromOff.send_guard).toBe('ask');
+    expect(fromOff.send_guard_allow).toBeUndefined();
+    const fromActive = sendGuardEntry({ send_guard: 'owner-direct' }, { send_guard: 'ask', send_guard_allow: ['message'] });
+    expect(fromActive.send_guard_allow).toEqual(['message']);
+    const explicitNew = sendGuardEntry({ send_guard: 'ask', send_guard_allow: ['cron'] }, { send_guard_allow: ['message'] });
+    expect(explicitNew.send_guard_allow).toEqual(['cron']);
+
+    writeFileSync(b.statePath, agentState({ send_guard: 'ask', send_guard_allow: ['send_email'] }));
+    const schedNorm = drive(b, [
+      { event: email({}, 'gmail__sendEmail'), ctx: { trigger: 'cron', agentId: 'main' } },
+      { event: email({}, 'gmail__send-email'), ctx: { trigger: 'cron', agentId: 'main' } },
+    ]);
+    expect(schedNorm.out).toEqual([null, null]);
+    expect(schedNorm.logs.map((l) => l.decision)).toEqual(['allowed-scheduled', 'allowed-scheduled']);
   });
 });

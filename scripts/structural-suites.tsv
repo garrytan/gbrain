@@ -295,7 +295,7 @@ test/openclaw-plugin-manifest.test.ts	bundled-skill reference closure (nothing b
 test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugin ∪ exclusions, disjoint)	9	readFileSync
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin-session-classes.serial.test.ts	(file-level)	21	readFileSync
+test/openclaw-skill-plugin-session-classes.serial.test.ts	(file-level)	25	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
@@ -504,6 +504,9 @@ test/skillpack-scaffold.test.ts	runScaffold — IRON-RULE regressions (R1, R2)	3
 test/skillpack-scaffold.test.ts	runScaffold — happy path	3	readFileSync
 test/skillpack-scrub-legacy.test.ts	runScrubLegacy	8	readFileSync
 test/skillpack-writer-guard.test.ts	(file-level)	6	readFileSync
+test/skills-loop-follow.test.ts	G2 --db-only brain, thin-client bridge, and real CLI subprocess exit codes	8	readFileSync
+test/skills-loop-follow.test.ts	G2 personal-source provisioning and two-machine follow loop	4	readFileSync
+test/skills-loop-observe.test.ts	observed capture	16	readFileSync
 test/skills-loop-observe.test.ts	skill-saved hooks	10	readFileSync
 test/skills-loop-retire.test.ts	retire	6	readFileSync
 test/skills-loop-retire.test.ts	review follow-ups	3	readFileSync

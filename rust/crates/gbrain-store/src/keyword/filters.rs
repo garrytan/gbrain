@@ -246,7 +246,7 @@ impl<'a> PageFilter<'a> {
                 .is_some_and(|s| !s.contains(&page.source_id))
             || o.hard_excludes
                 .iter()
-                .any(|p| !p.is_empty() && page.slug.starts_with(p.as_str()))
+                .any(|p| crate::search::slug_matches_hard_exclude(&page.slug, p.as_str()))
             || !o
                 .where_fields
                 .iter()

@@ -5,7 +5,7 @@ mod common;
 
 use common::{TempDir, open};
 use gbrain_store::Store;
-use gbrain_store::access_rules::AccessRuleRecord;
+use gbrain_store::access_rules::{AccessRuleRecord, PendingCoverageRecord};
 use gbrain_store::cli_reads::entities::{
     MentionDueQuery, MentionDueSinceQuery, MentionIndexRecount, MentionIndexStatusQuery,
     NameVariantCandidateQuery, SiblingCandidateQuery,
@@ -444,6 +444,29 @@ fn label_pages_leave_out_a_page_a_folder_rule_covers() {
         elsewhere.len(),
         1,
         "a source with no access state has no stamped pages"
+    );
+
+    // A pending folder prefix (folder_rule_ids NULL until apply finishes) hides the page too.
+    store
+        .put_access_pending_coverage(PendingCoverageRecord {
+            source_id: "default".into(),
+            prefix: "pending/".into(),
+            reason: "pending".into(),
+            revision: Some(1),
+            detail: None,
+        })
+        .unwrap();
+    put(&store, "default", "pending/label", label("pending-covered"));
+    let pending_check = store
+        .read_ignored_privacy_label_pages(
+            "default",
+            &scope(json!({"slugs": ["notes/label", "pending/label"]})),
+        )
+        .unwrap();
+    assert_eq!(
+        pending_check.len(),
+        1,
+        "the page under pending/ is covered by a pending folder prefix"
     );
 }
 

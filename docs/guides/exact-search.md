@@ -55,7 +55,7 @@ are masked in the index, so a secret never matches.
   command.
 
 `excluded_slug_prefixes` lists the prefixes ranked search also hides
-(`test/`, `attachments/`, `.raw/`, plus `GBRAIN_SEARCH_EXCLUDE`). Pages under
+(`test/`, `attachments/`, `.raw/`, `atoms/_`, plus `GBRAIN_SEARCH_EXCLUDE`). Pages under
 them are out of scope and do not make the scan incomplete.
 
 ## Scope and privacy
