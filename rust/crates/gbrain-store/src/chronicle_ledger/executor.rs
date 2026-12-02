@@ -594,6 +594,15 @@ impl Store {
 
     /// `finish(key, f)`: records the outcome while the row is still at attempt `f.attempt`.
     pub fn chronicle_finish(&self, k: &ChronicleKeyTuple, f: &ChronicleFinish) -> Result<()> {
+        // The ledger's states (`chronicle_page_state_state_check`); any other is refused with no column changed.
+        if !matches!(
+            f.state.as_str(),
+            "pending" | "skipped" | "extracted" | "failed"
+        ) {
+            return Err(StoreError::invalid(
+                "finish: state must be pending, skipped, extracted or failed",
+            ));
+        }
         let next = f
             .next_attempt_at
             .as_ref()
