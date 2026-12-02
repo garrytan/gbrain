@@ -2242,9 +2242,10 @@ The preview lists a retired atom only when all of these hold:
   (a `stale-atoms` retirement is never listed);
 - its origin is still there: a live page of the same source (`source_slug`), or
   a transcript (`source_path`);
-- no live atom of the same origin carries a different source hash, and no live
-  atom generation that retired this atom currently owns a live replacement atom
-  (so neither a newer-hash nor a same-hash live replacement is revived as a
+- no live atom of the same origin carries a different source hash, and no atom
+  generation that retired this atom has a live successor of the same owner (at
+  the same or a later generation) that owns a live atom of this origin (so
+  neither a newer-hash nor a same-hash live replacement is revived as a
   duplicate);
 - it belongs to the origin's most recently retired generation (its source hash
   is the hash of the origin's latest `managed-reextract` retirement), so an older
