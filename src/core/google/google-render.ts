@@ -16,6 +16,7 @@ import { renderAttachmentInspection, threadAttachmentReceipts } from './attachme
 import { emailCitation } from '../output/scaffold.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
+import { cleanSpeaker, EMAIL_THREAD_SPEAKER_CLEAN } from '../conversation-parser/builtins.ts';
 import { DEFAULT_CONTACTS_DIR, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 
 // ── Noise + signature rules (recipes/email-to-brain.md, now code) ───────────
@@ -315,7 +316,7 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
     ...(signature ? [`noise: signature-request`] : []),
   ];
   if (owner) {
-    const turns = thread.messages.map((m) => ({ label: m.from || m.fromAddress, owner: m.labelIds.includes('SENT') }));
+    const turns = thread.messages.map((m) => ({ label: cleanSpeaker(m.from || m.fromAddress, EMAIL_THREAD_SPEAKER_CLEAN), owner: m.labelIds.includes('SENT') }));
     const marker = speakerOwnerFromTurns(turns, 'gmail_sent', owner.member);
     if (marker) fm.push(`speaker_owner: ${JSON.stringify(marker)}`);
   }

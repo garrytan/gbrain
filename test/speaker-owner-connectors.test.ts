@@ -16,6 +16,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { bindMemberSource } from '../src/core/access/member-sources.ts';
 import { sourceSpeakerOwnerStamp, readSpeakerOwners } from '../src/core/identity/speaker-owner.ts';
 import { renderThreadPage } from '../src/core/google/google-render.ts';
+import { parseConversation } from '../src/core/conversation-parser/parse.ts';
 import type { GmailMessageMeta } from '../src/core/google/types.ts';
 import { renderMeetingPage } from '../src/core/meetings/render.ts';
 import { runIMessageSync } from '../src/core/imessage/imessage-source.ts';
@@ -41,9 +42,16 @@ const marker = (messages: GmailMessageMeta[], member: string | null = null) => {
 };
 
 describe('Gmail thread pages', () => {
-  test('the SENT messages are the owner\'s, under their From line', () => {
-    expect(marker([mail('1', 'Bob Example <bob@example.com>', 'bob@example.com'), mail('2', 'Owner Example <owner@example.com>', ACCOUNT, ['SENT'])], 'alice-example'))
-      .toEqual({ label: 'Owner Example <owner@example.com>', basis: 'gmail_sent', turns: 1, member: 'alice-example' });
+  test('the SENT messages are the owner\'s, under their From line as the page\'s parser reads it', () => {
+    const messages = [mail('1', 'Bob Example <bob@example.com>', 'bob@example.com'), mail('2', '"Owner Example" <owner@example.com>', ACCOUNT, ['SENT'])];
+    expect(marker(messages, 'alice-example')).toEqual({ label: 'Owner Example', basis: 'gmail_sent', turns: 1, member: 'alice-example' });
+    const page = renderThreadPage({ threadId: 't1', account: ACCOUNT, messages }, { member: 'alice-example' })!;
+    const body = page.markdown.slice(page.markdown.indexOf('\n---\n', 4) + 5);
+    expect(parseConversation(body, {}).messages.map(m => m.speaker)).toEqual(['Bob Example', 'Owner Example']);
+  });
+
+  test('an inbound message whose From display name matches the owner\'s under another address: speaker-unknown', () => {
+    expect(marker([mail('1', 'Owner Example <owner@example.com>', ACCOUNT, ['SENT']), mail('2', 'Owner Example <someone@example.com>', 'someone@example.com')])).toBeUndefined();
   });
 
   test('an inbound message whose From line copies the owner\'s address is not an owner turn', () => {
