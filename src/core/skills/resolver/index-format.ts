@@ -214,6 +214,9 @@ export class IndexReader {
   private readonly fd: number;
   private readonly metaOnly: boolean;
   private readonly metaCache = new Map<number, SkillMeta>();
+  private readonly decoder = new TextDecoder();
+  private idSet: Set<string> | null = null;
+  private idLookups = 0;
 
   private constructor(fd: number, header: IndexHeader, metaOnly: boolean) {
     this.fd = fd;
@@ -339,9 +342,48 @@ export class IndexReader {
     let m = this.metaCache.get(doc);
     if (!m) {
       const a = this.metaOff[doc]!;
-      m = JSON.parse(new TextDecoder().decode(this.read(this.header.sections.meta[0] + a, this.metaOff[doc + 1]! - a))) as SkillMeta;
+      m = JSON.parse(this.decoder.decode(this.read(this.header.sections.meta[0] + a, this.metaOff[doc + 1]! - a))) as SkillMeta;
       this.metaCache.set(doc, m);
     }
     return m;
+  }
+
+  /** True when this index contains a skill with the given id. Binary-searches id-sorted indexes and switches to a single bulk meta read on heavy scans or unsorted indexes. */
+  hasId(id: string, check?: () => void): boolean {
+    if (this.n === 0) return false;
+    if (this.idSet) return this.idSet.has(id);
+    if (++this.idLookups > 64) return this.loadIdSet(check).has(id);
+    let lo = 0;
+    let hi = this.n - 1;
+    let loId: string | null = null;
+    let hiId: string | null = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const midId = this.meta(mid).id;
+      if ((loId !== null && midId < loId) || (hiId !== null && midId > hiId)) return this.loadIdSet(check).has(id);
+      if (midId === id) return true;
+      if (midId < id) { lo = mid + 1; loId = midId; } else { hi = mid - 1; hiId = midId; }
+    }
+    return false;
+  }
+
+  private loadIdSet(check?: () => void): Set<string> {
+    const ids = new Set<string>();
+    const [off, len] = this.header.sections.meta;
+    const raw = this.read(off, len);
+    for (let d = 0; d < this.n; d++) {
+      if ((d & 255) === 0) check?.();
+      let m = this.metaCache.get(d);
+      if (!m) {
+        const a = this.metaOff[d]!;
+        const b = this.metaOff[d + 1]!;
+        if (a > b || b > len) throw incompatible('a damaged metadata table');
+        m = JSON.parse(this.decoder.decode(raw.subarray(a, b))) as SkillMeta;
+        this.metaCache.set(d, m);
+      }
+      ids.add(m.id);
+    }
+    this.idSet = ids;
+    return ids;
   }
 }

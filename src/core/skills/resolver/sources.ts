@@ -149,21 +149,24 @@ export function readRegularWithRetry(
   let curSt = st;
   for (let attempt = 0; attempt < 2; attempt++) {
     let head: { bytes: Buffer; size: number; mtimeMs: number } | null = null;
+    let errCode: string | undefined;
     try {
       head = reader(curReal, cap, curSt);
     } catch (e) {
-      const code = (e as NodeJS.ErrnoException | null)?.code;
-      if (code !== 'ENOENT' && !(code === 'ELOOP' && curReal !== full)) return { head: null, real: curReal, raced: false };
+      if (e instanceof ResolverError) throw e;
+      errCode = (e as NodeJS.ErrnoException | null)?.code;
+      if (errCode !== 'ENOENT' && errCode !== 'ELOOP') return { head: null, real: curReal, raced: false };
     }
     if (head) return { head, real: curReal, raced: false };
     try {
       const nextReal = realpathSync(full);
       const nextSt = statSync(nextReal);
       if (!nextSt.isFile() || !allowTarget(nextReal, nextSt)) return { head: null, real: curReal, raced: false };
-      if (nextReal === curReal && nextSt.dev === curSt.dev && nextSt.ino === curSt.ino) return { head: null, real: curReal, raced: false };
+      if (errCode !== 'ENOENT' && nextReal === curReal && nextSt.dev === curSt.dev && nextSt.ino === curSt.ino) return { head: null, real: curReal, raced: false };
       curReal = nextReal;
       curSt = nextSt;
     } catch (e) {
+      if (e instanceof ResolverError) throw e;
       const code = (e as NodeJS.ErrnoException | null)?.code;
       return { head: null, real: curReal, raced: code === 'ENOENT' };
     }
@@ -221,10 +224,11 @@ function readSkillReferences(
   try {
     lstatSync(refRoot);
     rootReal = realpathSync(refRoot);
-    if (!allowed(rootReal) || !statSync(rootReal).isDirectory() || hasNestedSkill(rootReal, true)) return {};
+    if (!allowed(rootReal) || !statSync(rootReal).isDirectory()) return {};
   } catch { // silent-read-ok: optional references/ folder may be absent or a broken symlink
     return {};
   }
+  if (hasNestedSkill(rootReal, true)) return {};
   const visited = new Set<string>([rootReal]);
   const seenFiles = new Set<string>();
   const queue: [string, number][] = [[refRoot, 0]];
@@ -379,6 +383,7 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
           }
           if (!st.isFile() || name !== 'SKILL.md' || (harness === 'claude-code' && depth !== 1)) continue;
           if (++files > MAX_SKILLS) throw tooLarge(`more than ${MAX_SKILLS} SKILL.md files`);
+          const prevReal = real;
           const skillRead = readRegularWithRetry(
             full,
             real,
@@ -386,8 +391,8 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
             SKILL_FILE_CAP_BYTES,
             (tr, ts) => ts.isFile() && (inside(tr) || basename(tr) === 'SKILL.md'),
           );
-          if (!skillRead.head) {
-            if (skillRead.raced) fp.files.push([skillRead.real, -1, -1]);
+          if (!skillRead.head || dirname(skillRead.real) !== dirname(prevReal)) {
+            if (skillRead.raced || skillRead.head) fp.files.push([skillRead.real, -1, -1]);
             skipped.push({ reason: 'unreadable', path: skillRead.real });
             continue;
           }

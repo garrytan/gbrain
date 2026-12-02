@@ -106,48 +106,55 @@ export function mentionsSkill(message: string, id: string, name: string): boolea
 }
 
 const MAX_SELECTOR_CANDIDATES = 64;
+const isAdjGap = (gap: string): boolean => gap.length > 0 && /^[\s:'"`]+$/.test(gap);
 /** Extract candidate skill selector tokens from a pre-normalized lowercased message for O(log V) exact-name lookup. */
 export function extractSelectorCandidates(text: string): string[] {
-  const direct: string[] = [];
-  const directSeen = new Set<string>();
+  const sigil: string[] = [];
+  const sigilSeen = new Set<string>();
+  const adj: string[] = [];
+  const adjSeen = new Set<string>();
   const compound: string[] = [];
   const compoundSeen = new Set<string>();
-  const clean = (raw: string | undefined): string => {
-    if (!raw) return '';
+  const clean = (raw: string | undefined): { tok: string; trimmed: number } => {
+    if (!raw) return { tok: '', trimmed: 0 };
     let end = raw.length;
     while (end > 0 && (raw[end - 1] === ':' || raw[end - 1] === '.')) end--;
-    return end === raw.length ? raw : raw.slice(0, end);
+    return { tok: end === raw.length ? raw : raw.slice(0, end), trimmed: raw.length - end };
   };
-  const addDirect = (tok: string) => {
-    if (tok.length < 2 || directSeen.has(tok) || direct.length >= MAX_SELECTOR_CANDIDATES) return;
-    directSeen.add(tok);
-    direct.push(tok);
-  };
-  const addCompound = (tok: string) => {
-    if (tok.length < 2 || !/[-_:]/.test(tok) || compoundSeen.has(tok) || compound.length >= MAX_SELECTOR_CANDIDATES) return;
-    compoundSeen.add(tok);
-    compound.push(tok);
+  const push = (list: string[], seen: Set<string>, tok: string) => {
+    if (tok.length < 2 || seen.has(tok) || list.length >= MAX_SELECTOR_CANDIDATES) return;
+    seen.add(tok);
+    list.push(tok);
   };
   const lead = /^\s*\/([\p{L}\p{N}_-][\p{L}\p{N}_:.-]*)/u.exec(text);
-  if (lead) addDirect(clean(lead[1]));
+  if (lead) push(sigil, sigilSeen, clean(lead[1]).tok);
   let prev = '';
+  let prevEnd = -1;
   let prevWasSkill = false;
   for (const m of text.matchAll(/[\p{L}\p{N}_-][\p{L}\p{N}_:.-]*/gu)) {
-    const tok = clean(m[0]);
+    const { tok, trimmed } = clean(m[0]);
     if (!tok) continue;
-    const before = m.index > 0 ? text[m.index - 1] : undefined;
-    if (before === '$' || before === '@') addDirect(tok);
-    addCompound(tok);
-    if (prevWasSkill) addDirect(tok);
-    if (/^skills?(?:$|[-_:])/.test(tok) && prev) addDirect(prev);
+    const start = m.index;
+    const end = start + m[0].length - trimmed;
+    const before = start > 0 ? text[start - 1] : undefined;
+    if (before === '$' || before === '@') push(sigil, sigilSeen, tok);
+    if (/[-_:]/.test(tok)) push(compound, compoundSeen, tok);
+    if (prevEnd >= 0 && isAdjGap(text.slice(prevEnd, start))) {
+      if (prevWasSkill) push(adj, adjSeen, tok);
+      if (/^skills?(?:$|[-_:])/.test(tok) && prev) push(adj, adjSeen, prev);
+    }
     prev = tok;
+    prevEnd = end;
     const tail = tok.length > 7 ? tok.slice(-7) : tok;
     prevWasSkill = /(?:^|[-_:])skills?$/.test(tail);
   }
-  const out = [...direct];
-  for (const tok of compound) {
-    if (out.length >= MAX_SELECTOR_CANDIDATES) break;
-    if (!directSeen.has(tok)) out.push(tok);
+  const out: string[] = [];
+  const outSeen = new Set<string>();
+  for (const list of [sigil, adj, compound]) {
+    for (const tok of list) {
+      if (out.length >= MAX_SELECTOR_CANDIDATES) return out;
+      if (!outSeen.has(tok)) { outSeen.add(tok); out.push(tok); }
+    }
   }
   return out;
 }

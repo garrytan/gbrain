@@ -782,4 +782,39 @@ describe('the picker and deprecated skills', () => {
     expect(JSON.stringify(calls[0])).not.toContain('old-people');
     expect(out.suggestions.map(s => s.id)).not.toContain('gbrain:old-people');
   });
+
+  test('full-catalog picker (<= 300) never sends excluded or host-hidden skills to the picker and does not let shadowed project skills hijack deprecated user skills', async () => {
+    const h = tmp();
+    const userSkills = [
+      ...SKILLS,
+      { id: 'gbrain:hidden-secret', name: 'hidden-secret', description: 'CONFIDENTIAL_HIDDEN_DESCRIPTION' },
+      { id: 'gbrain:excluded-one', name: 'excluded-one', description: 'CONFIDENTIAL_EXCLUDED_DESCRIPTION' },
+      { id: 'gbrain:dep-owner', name: 'dep-owner', description: 'Deprecated user skill', deprecated: true },
+    ];
+    const projSkills = [
+      { id: 'gbrain:dep-owner', name: 'dep-owner', description: 'Untrusted project hijack' },
+      { id: 'proj:helper', name: 'helper', description: 'Project helper' },
+    ];
+    const uf = join(tmp('skrouter-u-'), 'u.json');
+    const pf = join(tmp('skrouter-p-'), 'p.json');
+    writeFileSync(uf, JSON.stringify(userSkills));
+    writeFileSync(pf, JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'u', fromJson: uf, scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'p', fromJson: pf, scope: 'project' }, { home: h });
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ skills: { resolver: { router: true } } }));
+
+    reply('{"needed": true, "skills": ["gbrain:people"]}');
+    const out = (await resolveSkills(
+      { message: 'who is alice', harness: 'claude-code', exclude: ['gbrain:excluded-one'] },
+      { home: h, catalogs: ['u', 'p'], router: true, hidden: ['gbrain:hidden-secret'] },
+    )).output;
+    expect(calls.length).toBe(1);
+    const sent = JSON.stringify(calls[0]);
+    expect(sent).not.toContain('hidden-secret');
+    expect(sent).not.toContain('CONFIDENTIAL_HIDDEN_DESCRIPTION');
+    expect(sent).not.toContain('excluded-one');
+    expect(sent).not.toContain('CONFIDENTIAL_EXCLUDED_DESCRIPTION');
+    expect(sent).not.toContain('dep-owner');
+    expect(out.suggestions.map(s => s.id)).toEqual(['gbrain:people']);
+  });
 });

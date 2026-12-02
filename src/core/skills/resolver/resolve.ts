@@ -371,6 +371,7 @@ function selectPickerShortlist(
     if (!a) return;
     for (let d = 0; d < l.ix.n; d++) {
       if ((++checked & 255) === 0) check();
+      if (a[d]! < 0) continue;
       const m = l.ix.meta(d);
       if (m.dep || (others && m.aud) || excluded.has(m.id) || isShadowed(m.id, c)) continue;
       vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id });
@@ -557,29 +558,15 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
     };
 
     const excluded = new Set([...input.exclude, ...(opts.hidden ?? [])]);
-    let ownerById: Map<string, number> | null = null;
     const isShadowed = (id: string, c: number): boolean => {
-      if (c === 0 || loaded.length <= 1) return false;
-      if (!ownerById) {
-        ownerById = new Map();
-        let scanned = 0;
-        for (let k = 0; k < loaded.length - 1; k++) {
-          const l = loaded[k]!;
-          for (let d = 0; d < l.ix.n; d++) {
-            if ((++scanned & 255) === 0) check();
-            const m = l.ix.meta(d);
-            if (!m.dep && !(others && m.aud) && !ownerById.has(m.id)) ownerById.set(m.id, k);
-          }
-        }
-      }
-      const owner = ownerById.get(id);
-      return owner !== undefined && owner < c;
+      for (let k = 0; k < c; k++) if (loaded[k]!.ix.hasId(id, check)) return true;
+      return false;
     };
     const offered = new Map<string, { c: number; doc: number }>();
     let pick: Extract<PickOutcome, { ok: true }> | null = null;
     if (pickerOn) {
       const descriptions = loaded.map(l => readPickerDescriptions(home, l));
-      const offer = (c: number, doc: number) => { const m = metaOf(c, doc); if (!m.dep && !(others && m.aud) && !offered.has(m.id)) offered.set(m.id, { c, doc }); };
+      const offer = (c: number, doc: number) => { const m = metaOf(c, doc); if (!m.dep && !(others && m.aud) && !excluded.has(m.id) && !isShadowed(m.id, c) && !offered.has(m.id)) offered.set(m.id, { c, doc }); };
       if (total <= PICKER_FULL_CATALOG_MAX) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
       else {
         await awaitVectors();

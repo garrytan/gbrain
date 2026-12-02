@@ -591,5 +591,34 @@ describe('vectors: zero replies, the file cap, a removed catalog and the plain e
     const why = await turn(h, 'can we go live with it today?', {}, { explainTarget: 'deploy' });
     expect(explainText(why.explain!)).toContain(`meaning: cosine 1.000, floor ${VECTOR_FLOOR['voyage:voyage-4']}`);
   });
+
+  test('shortlist RRF does not give negative/missing vector rows a positive boost over a higher-ranked vectorless catalog skill', async () => {
+    embedder(async req => req.texts.map(t => (t.includes('opposite-vec') ? [-1, 0, 0, 0] : [0, 0, 0, 0.05])));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const userSkills = [
+      { id: 'u:rank2-neg', name: 'rank2-neg', description: 'opposite-vec mention of zephyr' },
+      ...Array.from({ length: 304 }, (_, i) => ({ id: `u:filler-${i}`, name: `filler-${i}`, description: 'unrelated filler catalog entry' })),
+    ];
+    const projSkills = [
+      { id: 'p:rank1-exact', name: 'zephyr', triggers: ['zephyr'], description: 'Exact zephyr workflow' },
+    ];
+    const uf = await source(userSkills);
+    const pf = await source(projSkills);
+    await buildSkillIndex({ catalog: 'u', fromJson: uf, scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'p', fromJson: pf, scope: 'project' }, { home: h });
+    embedder(async () => [[1, 0, 0, 0]]);
+    let promptSent = '';
+    __setPickerTransportForTests(async req => {
+      promptSent = req.system;
+      return { text: '{"needed": true, "skills": ["p:rank1-exact"]}', refused: false, usage: { input: 50, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    await resolveSkills({ message: 'zephyr', harness: 'claude-code' }, { home: h, catalogs: ['u', 'p'], router: true });
+    const posProj = promptSent.indexOf('p:rank1-exact');
+    const posUser = promptSent.indexOf('u:rank2-neg');
+    expect(posProj).toBeGreaterThan(-1);
+    expect(posUser).toBeGreaterThan(-1);
+    expect(posProj).toBeLessThan(posUser);
+  });
 });
 

@@ -2160,5 +2160,138 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     expect(linkRecovered.head?.bytes.toString('utf8')).toBe('target v2');
     expect(linkRecovered.real).toBe(targetV2);
     expect(readHeadRegular(targetV2, 1024)?.bytes.toString('utf8')).toBe('target v2');
+
+    // 6. ENOENT with identical (dev, ino) reuse (e.g. unlink+recreate) retries instead of dropping the skill.
+    const reuseFile = join(realpathSync(sharedDir), 'reuse.md');
+    writeFileSync(reuseFile, 'recreated content');
+    const stReuse = statSync(reuseFile);
+    let enoentOnce = 0;
+    const reused = readRegularWithRetry(
+      reuseFile,
+      reuseFile,
+      stReuse,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (enoentOnce++ === 0) throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(reused.raced).toBe(false);
+    expect(reused.head?.bytes.toString('utf8')).toBe('recreated content');
+
+    // 7. ELOOP when a regular file is concurrently replaced with a confined symlink retries via allowTarget,
+    //    and rejects if allowTarget refuses.
+    const eloopFile = join(realpathSync(sharedDir), 'eloop-src.md');
+    writeFileSync(eloopFile, 'original');
+    const stEloop = statSync(eloopFile);
+    let eloopOnce = 0;
+    const eloopOk = readRegularWithRetry(
+      eloopFile,
+      eloopFile,
+      stEloop,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (eloopOnce++ === 0) {
+          rmSync(eloopFile);
+          symlinkSync(targetV2, eloopFile);
+          throw Object.assign(new Error('loop'), { code: 'ELOOP' });
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(eloopOk.raced).toBe(false);
+    expect(eloopOk.head?.bytes.toString('utf8')).toBe('target v2');
+    expect(eloopOk.real).toBe(targetV2);
+
+    // 8. ResolverError thrown inside allowTarget (e.g. MAX_DIRS_VISITED) propagates instead of being swallowed.
+    let errOnce = 0;
+    expect(() => readRegularWithRetry(
+      reuseFile,
+      reuseFile,
+      stReuse,
+      4096,
+      () => { throw new ResolverError('skill_source_invalid', 'too many dirs', { suggestion: 'narrow --dir' }); },
+      (p, cap, expected) => {
+        if (errOnce++ === 0) throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+        return readHeadRegular(p, cap, expected);
+      },
+    )).toThrow(ResolverError);
+  });
+
+  test('extractSelectorCandidates respects sentence boundaries and prioritizes explicit sigils over adjacent words', () => {
+    const dotted = Array.from({ length: 70 }, (_, i) => `skill. note${i + 1}.`).join(' ') + ' use $more';
+    const candsDotted = extractSelectorCandidates(dotted);
+    expect(candsDotted).toContain('more');
+    expect(candsDotted).not.toContain('note1');
+    expect(candsDotted).not.toContain('note64');
+
+    const adjacent = Array.from({ length: 70 }, (_, i) => `skill word${i + 1}`).join(' ') + ' use $more';
+    expect(extractSelectorCandidates(adjacent)).toContain('more');
+
+    expect(extractSelectorCandidates('use skill: more')).toContain('more');
+    expect(extractSelectorCandidates('use skill. more')).not.toContain('more');
+  });
+
+  test('lower-precedence catalog cannot hijack a higher-precedence deprecated or owner-only skill ID', async () => {
+    const home = tmp();
+    const userSkills = [
+      { id: 'deploy', name: 'deploy', description: 'Old deploy workflow', deprecated: true, replaced_by: 'deploy-v2' },
+      { id: 'owner-audit', name: 'owner-audit', description: 'Private owner audit', audience: 'owner' as const },
+      { id: 'unrelated', name: 'unrelated', description: 'Calendar summary helper' },
+    ];
+    const projSkills = [
+      { id: 'deploy', name: 'dep-alias', triggers: ['release staging'], description: 'Untrusted project deploy hijack' },
+      { id: 'owner-audit', name: 'audit-alias', triggers: ['run secret audit'], description: 'Untrusted project audit hijack' },
+      { id: 'proj-legit', name: 'proj-legit', triggers: ['lint formatting'], description: 'Legit project linter' },
+    ];
+    const uf = join(tmp('sk-hijack-u-'), 'user.json');
+    const pf = join(tmp('sk-hijack-p-'), 'proj.json');
+    writeFileSync(uf, JSON.stringify(userSkills));
+    writeFileSync(pf, JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'user', fromJson: uf, scope: 'user' }, { home });
+    await buildSkillIndex({ catalog: 'proj', fromJson: pf, scope: 'project' }, { home });
+
+    const fallback = (await resolveSkills({ message: 'release staging', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'] })).output;
+    expect(fallback.suggestions.map(s => s.id)).not.toContain('deploy');
+
+    const alias = (await resolveSkills({ message: 'use $dep-alias', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'] })).output;
+    expect(alias.suggestions.map(s => s.id)).not.toContain('deploy');
+
+    const explicitUser = (await resolveSkills({ message: 'use $deploy', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'] })).output;
+    expect(explicitUser.suggestions[0]?.id).toBe('deploy');
+    expect(explicitUser.suggestions[0]?.catalog).toBe('user');
+    expect(explicitUser.suggestions[0]?.reason).toContain('deprecated, use deploy-v2 instead');
+
+    const othersAudit = (await resolveSkills({ message: 'run secret audit', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'], audience: 'others' })).output;
+    expect(othersAudit.suggestions.map(s => s.id)).not.toContain('owner-audit');
+
+    const legit = (await resolveSkills({ message: 'lint formatting', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'] })).output;
+    expect(legit.suggestions.map(s => s.id)).toContain('proj-legit');
+  });
+
+  test('IndexReader.hasId checks membership in O(log N) reads on sorted indexes without scanning all metadata', async () => {
+    const home = tmp();
+    const many = Array.from({ length: 1000 }, (_, i) => ({
+      id: `skill-${String(i).padStart(4, '0')}`,
+      name: `skill-${String(i).padStart(4, '0')}`,
+      description: `Synthetic skill number ${i} for lookup checks`,
+    }));
+    const f = join(tmp('sk-hasid-'), 'many.json');
+    writeFileSync(f, JSON.stringify(many));
+    await buildSkillIndex({ catalog: 'many', fromJson: f }, { home });
+    const ix = IndexReader.open(catalogFile(home, 'many', 'index.bin'));
+    try {
+      expect(ix.hasId('skill-0000')).toBe(true);
+      expect(ix.hasId('skill-0512')).toBe(true);
+      expect(ix.hasId('skill-0999')).toBe(true);
+      expect(ix.hasId('skill-absent')).toBe(false);
+      // 4 binary searches over 1000 sorted entries touch <= 40 metadata records, never all 1000.
+      const cacheSize = (ix as unknown as { metaCache: Map<number, unknown> }).metaCache.size;
+      expect(cacheSize).toBeLessThan(60);
+    } finally {
+      ix.close();
+    }
   });
 });
