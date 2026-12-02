@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2570/2608
+# covered: 2572/2610
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -56,7 +56,7 @@
 # purge_plan: 4/4
 # projection_rebuild: 32/36
 # facts_repair: 76/77
-# facts_trust: 56/57
+# facts_trust: 57/58
 # facts_recall: 14/14
 # facts_conversation: 31/31
 # belief_ledger: 21/21
@@ -110,7 +110,7 @@
 # shared_skill_members: 17/17
 # brief_reads: 6/6
 # reflex_reads: 3/3
-# doctor_derived: 29/29
+# doctor_derived: 30/30
 # doctor_persistence: 37/37
 # doctor_pages: 19/19
 # doctor_search: 11/11
@@ -147,17 +147,17 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	330	yes	yes	yes	serves
+getPage	pages	yes	331	yes	yes	yes	serves
 readPageSnapshot	pages	yes	147	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	11	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1547	yes	yes	yes	serves
+putPage	pages	yes	1549	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	378	yes	yes	yes	serves
+softDeletePage	pages	yes	379	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
@@ -261,7 +261,7 @@ listLiveSourceIncarnations	pages	yes	3	no	yes	yes	serves
 readAttendanceWindow	pages	yes	3	no	yes	yes	serves
 listEmailAliasPages	pages	yes	1	no	yes	yes	serves
 readUploadSessionByRequest	pages	yes	1	no	yes	yes	serves
-readSourceIncarnationArchived	pages	yes	3	no	yes	yes	serves
+readSourceIncarnationArchived	pages	yes	4	no	yes	yes	serves
 listEnabledLabelledOnlyMemberIds	pages	yes	1	no	yes	yes	serves
 readChatCensusRows	pages	yes	3	no	yes	yes	serves
 readWhoCanReadRows	pages	yes	5	no	yes	yes	serves
@@ -806,12 +806,12 @@ replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
-getConfig	config	yes	65	no	yes	yes	serves
-setConfig	config	yes	109	no	yes	yes	serves
+getConfig	config	yes	66	no	yes	yes	serves
+setConfig	config	yes	110	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
-listConfigKeys	config	yes	5	no	yes	yes	serves
-getAllConfig	config	yes	2	no	yes	yes	serves
-getConfigValues	config	yes	10	no	yes	yes	serves
+listConfigKeys	config	yes	6	no	yes	yes	serves
+getAllConfig	config	yes	3	no	yes	yes	serves
+getConfigValues	config	yes	11	no	yes	yes	serves
 readStoredConfigValue	config	yes	6	no	yes	yes	serves
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	2	no	yes	yes	serves
@@ -993,7 +993,7 @@ insertWithdrawalEffects	persistence_journal	yes	12	no	yes	yes	serves
 insertRemirrorEffects	persistence_journal	yes	2	no	yes	yes	serves
 readRemirrorEffects	persistence_journal	yes	1	no	yes	yes	serves
 listSourceCheckpointRecords	persistence_journal	yes	3	no	yes	yes	serves
-insertOpCheckpointIfAbsent	persistence_journal	yes	4	no	yes	yes	serves
+insertOpCheckpointIfAbsent	persistence_journal	yes	5	no	yes	yes	serves
 replaceOpCheckpointAtVersion	persistence_journal	yes	1	no	yes	yes	serves
 upsertFenceTrendRunRecord	persistence_journal	yes	1	no	yes	yes	serves
 addSoakCounterEvent	persistence_journal	yes	2	no	yes	yes	serves
@@ -2561,8 +2561,8 @@ listLiveGenerationRetirements	doctor_derived	yes	2	no	yes	yes	serves
 listHeldGenerations	doctor_derived	yes	2	no	yes	yes	serves
 listOrphanGenerationCandidates	doctor_derived	yes	1	no	yes	yes	serves
 readAtomProvenanceCounts	doctor_derived	yes	1	no	yes	yes	serves
-listBodyRecheckGroups	doctor_derived	yes	1	no	yes	yes	serves
-countReusedManagedAtoms	doctor_derived	yes	1	no	yes	yes	serves
+listBodyRecheckGroups	doctor_derived	yes	2	no	yes	yes	serves
+countReusedManagedAtoms	doctor_derived	yes	2	no	yes	yes	serves
 readBodyRecheckPage	doctor_derived	yes	1	no	yes	yes	serves
 listBodyRecheckVersions	doctor_derived	yes	1	no	yes	yes	serves
 readExtractRollup7d	doctor_derived	yes	3	no	yes	yes	serves
