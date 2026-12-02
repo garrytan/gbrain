@@ -22,7 +22,7 @@ import type { ConversationSegment } from './conversation-types.ts';
 import { renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
 import { extractFactsFromTurnWithOutcome, type ExtractInput, type ExtractedFact } from './extract.ts';
 import { keepQuietClaims, keptQuiet } from './keep-quiet.ts';
-import { isFactWithdrawn } from './withdrawal.ts';
+import { isFactPurged, isFactWithdrawn } from './withdrawal.ts';
 import { tagSlots } from './slot-tagging.ts';
 import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
 
@@ -113,7 +113,17 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   })));
   // GST-3170: a fact restating a claim its speaker asked to keep quiet is stored private, unless the claim was withdrawn
   // or purged at any visibility: the guards match the row's own visibility, so narrowing must never bring one back.
-  const guarded = inferred.map((row, i) => guardOwnerFact(row, owner, seg, isNullLikeEntity(extracted[i]!.entity_slug)));
+  // GST-3216: a claim withdrawn or purged under the subject the extractor named stays gone when the guard moves it.
+  const kept: number[] = [];
+  const guarded: typeof inferred = [];
+  for (const [i, row] of inferred.entries()) {
+    const next = guardOwnerFact(row, owner, seg, isNullLikeEntity(extracted[i]!.entity_slug));
+    const from = row.entity_slug ?? null;
+    if (from && from !== next.entity_slug && (await isFactPurged(run.engine, run.sourceId, visibility, row.fact, from)
+      || await isFactWithdrawn(run.engine, run.sourceId, visibility, row.fact, from))) continue;
+    kept.push(i);
+    guarded.push(next);
+  }
   const quiet = visibility === 'world' ? keepQuietClaims(quietFrom) : [];
   const rows = await Promise.all(guarded.map(async row => keptQuiet(row.fact, quiet)
     && !await isFactWithdrawn(run.engine, run.sourceId, null, row.fact, row.entity_slug ?? null) ? { ...row, visibility: 'private' as const } : row));
@@ -123,8 +133,11 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   // BrainBench's injected extractor.
   if (run.extractor) return { extracted: extracted.length, rows, resolution };
   const exact: boolean[] = [];
-  for (const [i, row] of rows.entries()) exact.push(!!row.entity_slug && (!extracted[i]!.entity_slug
-    || (await resolveStrictEntityReference(run.engine, run.sourceId, raws[i]!)).slug === row.entity_slug));
+  for (const [k, row] of rows.entries()) {
+    const i = kept[k]!;
+    exact.push(!!row.entity_slug && (!extracted[i]!.entity_slug
+      || (await resolveStrictEntityReference(run.engine, run.sourceId, raws[i]!)).slug === row.entity_slug));
+  }
   const tagged = await tagSlots(run.engine, run.sourceId, rows, exact, run.signal, unbacked);
   if (tagged.failed) {
     run.result.slot_tagging_failed = (run.result.slot_tagging_failed ?? 0) + 1;

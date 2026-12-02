@@ -42,17 +42,24 @@ async function sourceIdentity(engine: BrainEngine, sourceId: string): Promise<Ow
 }
 
 /**
- * The owner entity and every other page that counts as the owner: each person page carrying an owner identifier, the
- * reserved memory/owner page and the owner member's page, so a fact the extractor files on any owner home is guarded.
+ * The owner entity and every other page that counts as the owner, in the conversation's source: a fact names a page of
+ * its own source, so a page at the owner page's slug in another source is someone else. The entity is the owner page when
+ * it lives in this source, else the one person page here carrying an owner identifier, else the owner member's page (or
+ * memory/owner). The other homes are each person page here carrying an owner identifier, the reserved memory/owner page
+ * and the owner member's page, so a fact the extractor files on any owner home is guarded.
  */
-const ownerOf = (identity: OwnerIdentity): Omit<ConversationOwner, 'label'> => {
-  const homes = [...identity.pages.map(p => p.slug), RESERVED_OWNER_SLUG, ...(identity.member ? [`${MEMBER_PAGE_PREFIX}${identity.member}`] : [])];
-  return { entity: identity.entity.slug, also: [...new Set(homes)].filter(slug => slug !== identity.entity.slug) };
+const ownerOf = (identity: OwnerIdentity, sourceId: string): Omit<ConversationOwner, 'label'> => {
+  const pages = identity.pages.filter(p => p.source_id === sourceId).map(p => p.slug);
+  const fallback = identity.member ? `${MEMBER_PAGE_PREFIX}${identity.member}` : RESERVED_OWNER_SLUG;
+  const entity = identity.entity.source_id === null || identity.entity.source_id === sourceId ? identity.entity.slug
+    : pages.length === 1 ? pages[0]! : fallback;
+  const homes = [...pages, RESERVED_OWNER_SLUG, fallback];
+  return { entity, also: [...new Set(homes)].filter(slug => slug !== entity) };
 };
 
 /** The owner for a source's pages: the identity of the member the source belongs to, else of the brain's owner. */
 export async function sourceOwner(engine: BrainEngine, sourceId: string): Promise<Omit<ConversationOwner, 'label'>> {
-  return ownerOf(await sourceIdentity(engine, sourceId));
+  return ownerOf(await sourceIdentity(engine, sourceId), sourceId);
 }
 
 const listed = (value: unknown): unknown[] => {
@@ -90,10 +97,10 @@ export const isOwnerSubject = (owner: Omit<ConversationOwner, 'label'>, slug: st
 export async function conversationOwner(engine: BrainEngine, sourceId: string, page: Pick<Page, 'slug'>): Promise<ConversationOwner> {
   const [read] = await readSpeakerOwners(engine, [{ source_id: sourceId, slug: page.slug }]);
   const identity = await sourceIdentity(engine, sourceId);
-  if (read?.status !== 'trusted') return { ...ownerOf(identity), label: null };
+  if (read?.status !== 'trusted') return { ...ownerOf(identity, sourceId), label: null };
   const label = read.marker!.label;
   const names = await ownerCardNames(engine, sourceId, identity, label);
-  return { ...ownerOf(identity), label, ...(names.length ? { names } : {}) };
+  return { ...ownerOf(identity, sourceId), label, ...(names.length ? { names } : {}) };
 }
 
 /** One fact row after the guard; `inferred` marks a subject mention inference supplied. A kept owner fact goes to the owner entity. */
