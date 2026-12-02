@@ -233,6 +233,8 @@ describe('test:stress runner', () => {
     ['a receipt step switched off with a quoted if: key', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        "if": false\n')}${CHECK_STEP}`],
     ['a job switched off with a quoted if: key', `jobs:\n  claims:\n    'if': false\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
     ['a require-executed check that runs before the receipt step', `jobs:\n  claims:\n    steps:\n${CHECK_STEP}${RUN_STEP}`],
+    ['a require-executed check commented out inside its run block', `jobs:\n  claims:\n    steps:\n${RUN_STEP}      - run: |\n          # bun scripts/require-executed-tests.ts dir fixture-lane\n          echo off\n`],
+    ['a receipt command commented out inside its run block', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('        run: bash', '        run: |\n          # bash').replace(' bun test test/needs-bin.test.ts\n', ' bun test test/needs-bin.test.ts\n          echo off\n')}${CHECK_STEP}`],
   ] as const) {
     test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
       const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
