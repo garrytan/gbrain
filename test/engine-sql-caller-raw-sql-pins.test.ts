@@ -139,6 +139,20 @@ interface Pin {
   texts: string[] | (() => string[]);
 }
 
+/** The one statement of the anchored-pages read under the caller's page policy; `granted` is the source filter of a link's origin page. */
+const anchoredCallerText = (granted: string) => `WITH e AS (
+         SELECT p.id, p.title FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}
+       ), a AS (
+         SELECT q.id, q.slug, COALESCE(q.effective_date, q.updated_at) AS anchored_at FROM pages q, e
+          WHERE q.source_id = $3 AND q.deleted_at IS NULL AND q.slug <> $4
+            AND q.type NOT IN ('question', 'synthesis') AND NOT (q.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${privatePagesFilterForCaller('q')}
+            AND (q.compiled_truth ~* ($5::text || concat_ws('|', $6::text, CASE WHEN char_length(e.title) >= 3 THEN regexp_replace(e.title, $7::text, $8::text, 'g') END) || $9::text)
+                 OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND ${rankingLinkSql('l')}
+                   AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND og.deleted_at IS NULL ${granted} AND ${privatePagesFilterForCaller('og')}))))
+          ORDER BY anchored_at DESC, q.id DESC LIMIT ${MAX_ANCHORED})
+       SELECT e.id AS entity_id, e.title AS entity_title, a.id AS page_id, a.slug AS page_slug
+         FROM e LEFT JOIN a ON true ORDER BY a.anchored_at DESC NULLS LAST, a.id DESC`;
+
 const PINS: Pin[] = [
   {
     from: 'src/core/guests/sources.ts:96 initGuestSource, at dded7edc51',
@@ -2029,53 +2043,65 @@ const PINS: Pin[] = [
        ORDER BY score DESC, slug COLLATE "C" ASC
        LIMIT 5`],
   },
-  {
-    from: 'src/core/entities/resolve.ts:686 findPrefixCandidates (the text sort keys gain COLLATE "C" so Postgres sorts by byte like PGLite and the store)',
-    case: { method: 'readPrefixCandidates', variant: 'patterns', run: e => e.readPrefixCandidates('default', { patterns: ['people/alice', 'people/alice-%'] }) },
-    texts: () => [`SELECT p.slug,
-              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})
-               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})
+  ...(['patterns', 'pattern'] as const).flatMap(form => (['none', 'caller'] as const).map((privacy): Pin => {
+    // The caller variant is the remote one (slice g3): the page policy runs before the sort and the limit, and a counted
+    // link needs a readable other page, and a readable origin page when it has one, in a granted source. Each of the four source lists (far page, then origin page, for the inbound and then the outbound count) binds first
+    // ($1 to $4) because they sit in the select list ahead of the page source.
+    const scoped = privacy === 'caller';
+    const live = (alias: string, column: string, n: number) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.id = l.${column} AND ${alias}.deleted_at IS NULL AND ${alias}.source_id = ANY($${n}::text[]) AND ${privatePagesFilterForCaller(alias)})`;
+    const other = (end: string, n: number) => (scoped ? ` AND ${live('o', end, n)} AND (l.origin_page_id IS NULL OR ${live('og', 'origin_page_id', n + 1)})` : '');
+    const at = scoped ? 4 : 0;
+    const policy = scoped ? `AND ${privatePagesFilterForCaller('p')}` : '';
+    const wide = form === 'patterns';
+    return {
+      from: `${wide ? 'src/core/entities/resolve.ts:686 findPrefixCandidates' : 'src/core/entities/resolve.ts:769 tryPrefixExpansion'} (privacy ${privacy}; the text sort keys gain COLLATE "C" so Postgres sorts by byte like PGLite and the store)`,
+      case: { method: 'readPrefixCandidates', variant: `${form}-${privacy}`, run: e => e.readPrefixCandidates('default', { ...(wide ? { patterns: ['people/alice', 'people/alice-%'] } : { pattern: 'people/alice-%' }), ...(scoped ? { privacy: 'caller' as const, countSources: ['default'] } : {}) }) },
+      texts: () => [wide
+        ? `SELECT p.slug,
+              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')}${other('from_page_id', 1)})
+               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')}${other('to_page_id', 3)})
                + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                 AS connection_count
        FROM pages p
-       WHERE p.source_id = $1
+       WHERE p.source_id = $${at + 1}
          AND p.deleted_at IS NULL
          AND NOT ${retiredPageSql('p')}
-         AND p.slug LIKE ANY($2::text[])
+         AND p.slug LIKE ANY($${at + 2}::text[]) ${policy}
        ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
-       LIMIT 10`],
-  },
-  {
-    from: 'src/core/entities/resolve.ts:769 tryPrefixExpansion (the text sort keys gain COLLATE "C" so Postgres sorts by byte like PGLite and the store)',
-    case: { method: 'readPrefixCandidates', variant: 'pattern', run: e => e.readPrefixCandidates('default', { pattern: 'people/alice-%' }) },
-    texts: () => [`SELECT p.slug,
-                ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})
-                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})
+       LIMIT 10`
+        : `SELECT p.slug,
+                ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')}${other('from_page_id', 1)})
+                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')}${other('to_page_id', 3)})
                  + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                   AS connection_count
          FROM pages p
-         WHERE p.source_id = $1
+         WHERE p.source_id = $${at + 1}
            AND p.deleted_at IS NULL
            AND NOT ${retiredPageSql('p')}
-           AND p.slug LIKE $2
+           AND p.slug LIKE $${at + 2} ${policy}
          ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
          LIMIT 5`],
-  },
-  {
-    from: 'src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs',
-    case: { method: 'readPrefixDirs', variant: 'default', run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%']) },
-    texts: () => [`SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND slug LIKE ANY($2::text[])
+    };
+  })),
+  ...([
+    ['none', () => ''],
+    ['caller', () => `AND ${privatePagesFilterForCaller('p')}`],
+    ['floor', () => `AND ${remoteReadFloorSql('p')}`],
+  ] as const).map(([privacy, predicate]): Pin => ({
+    from: `src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs (privacy ${privacy}; the page policy is slice g3's, so a remote caller reads only directories of pages it may read)`,
+    case: { method: 'readPrefixDirs', variant: privacy, run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%'], privacy) },
+    texts: () => [`SELECT DISTINCT split_part(p.slug, '/', 1) AS dir FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} AND p.slug LIKE ANY($2::text[]) ${predicate()}
         LIMIT 2`],
-  },
-  {
-    from: 'src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles',
-    case: { method: 'readPrefixTitleMatches', variant: 'default', run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme') },
-    texts: () => [`SELECT slug, title FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')}
-          AND slug LIKE ANY($2::text[]) AND lower(title) = lower($3)
+  })),
+  ...(['none', 'caller'] as const).map((privacy): Pin => ({
+    from: `src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles (privacy ${privacy}; the page policy is slice g3's, applied before the limit of 3)`,
+    case: { method: 'readPrefixTitleMatches', variant: privacy, run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme', privacy) },
+    texts: () => [`SELECT p.slug, p.title FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')}
+          AND p.slug LIKE ANY($2::text[]) AND lower(p.title) = lower($3) ${privacy === 'caller' ? `AND ${privatePagesFilterForCaller('p')}` : ''}
         LIMIT 3`],
-  },
+  })),
   ...([
     ['none', () => ''],
     ['caller', () => `AND ${privatePagesFilterForCaller('p')}`],
@@ -2829,6 +2855,17 @@ const PINS: Pin[] = [
          FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`],
   },
   {
+    from: 'src/core/mentions/newer-mentions.ts:77 readNewerMentions (the entity page date under the caller\'s page policy: one statement, so no check can pass and the read then answer for a changed page; slice g3)',
+    case: { method: 'readPageReferenceDate', variant: 'caller', run: e => e.readPageReferenceDate('default', 'people/alice-example', 'caller') },
+    texts: () => [`SELECT to_char(COALESCE(p.effective_date, p.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS d
+         FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
+  },
+  {
+    from: 'src/core/search/alias-fanout.ts:146 (the page title under the caller\'s page policy: one statement, a hidden or soft-deleted page answers no title; slice g3)',
+    case: { method: 'readPageTitle', variant: 'caller', run: e => e.readPageTitle('default', 'people/alice-example', 'caller') },
+    texts: () => [`SELECT p.title FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
+  },
+  {
     from: 'src/core/search/saved-facts-match.ts:58 headStems (the english configuration; at d1ec6f64c1)',
     case: { method: 'matchHeadStems', variant: 'default', run: e => e.matchHeadStems(['widget'], ['widgets']) },
     texts: [`SELECT h, ARRAY(SELECT t.i FROM unnest($2::text[]) WITH ORDINALITY AS t(term, i)
@@ -2879,6 +2916,16 @@ const PINS: Pin[] = [
        AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? '${PINNED_QUESTION_MARKER}')
        AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND ${rankingLinkSql('l')})))
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${MAX_ANCHORED}`],
+  },
+  {
+    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy: ONE statement, so the entity check and the anchored read share a snapshot; the entity must be readable, the policy applies before the order and the limit, and a link anchors a page only when its origin page is absent, or readable and in the granted sources; slice g3 round 2)',
+    case: { method: 'readEntityAnchoredPages', variant: 'caller', run: e => e.readEntityAnchoredPages('default', 'people/alice-example', 'caller') },
+    texts: () => [anchoredCallerText('')],
+  },
+  {
+    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy and a claim\'s granted sources: the origin of a link must lie in them too; slice g3 pass 2)',
+    case: { method: 'readEntityAnchoredPages', variant: 'caller-granted', run: e => e.readEntityAnchoredPages('default', 'people/alice-example', 'caller', ['default']) },
+    texts: () => [anchoredCallerText('AND og.source_id = ANY($10::text[])')],
   },
   {
     from: 'src/commands/doctor/checks/foreign-writers.ts:135 repositories (the host\'s bound roots; at a597e7a6c6)',
@@ -3065,10 +3112,18 @@ const PINS: Pin[] = [
     texts: () => [privateOnlySlugsSql('AND p.source_id = $2', true)],
   },
   {
-    from: 'src/core/verbs/entity-text-mentions.ts:103 probe (the text-mention pages; at efeb078093)',
+    from: 'src/core/verbs/entity-text-mentions.ts:103 probe (the text-mention pages; at efeb078093; since review pass 11 the text is no longer the caller text: it projects the frontmatter to the keys the callers read and bounds the rows to 16 MiB; since review pass 12 the statement is built as a fragment so the page policy of the caller can sit in `kept`, ahead of the byte total, and its parameters are numbered in order of appearance: the keys are $1, the sources $2, the slugs $3; the default text is otherwise unchanged)',
     case: { method: 'readTextMentionPages', variant: 'default', run: e => e.readTextMentionPages(['default'], ['notes/a']) },
-    texts: [`SELECT slug, source_id, title, type, frontmatter, COALESCE(effective_date, updated_at) AS date
-       FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])`],
+    texts: [`WITH kept AS (
+       SELECT slug, source_id, title, type, COALESCE(effective_date, updated_at) AS date,
+              (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(frontmatter) = 'object' THEN frontmatter ELSE '{}'::jsonb END) AS f WHERE f.key = ANY($1::text[])) AS frontmatter
+         FROM pages WHERE deleted_at IS NULL AND source_id = ANY($2::text[]) AND slug = ANY($3::text[])
+     ), total AS (
+       SELECT COALESCE(SUM(octet_length(slug) + octet_length(source_id) + COALESCE(octet_length(title), 0) + COALESCE(octet_length(type), 0)
+                           + octet_length(frontmatter::text)), 0)::bigint AS bytes FROM kept
+     )
+     SELECT total.bytes, kept.slug, kept.source_id, kept.title, kept.type, kept.frontmatter, kept.date
+       FROM total LEFT JOIN kept ON total.bytes <= $4::bigint`],
   },
   {
     from: 'src/core/search/evidence-delivery.ts:416 selectLongPages (the long-page size preflight with the timeline; at efeb078093)',
@@ -3385,21 +3440,25 @@ const PINS: Pin[] = [
     texts: () => [`SELECT p.slug, p.type FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) ${predicate()}`],
   })),
-  {
-    from: 'src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs',
-    case: { method: 'readPrefixDirs', variant: 'default', run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%']) },
-    texts: () => [`SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND slug LIKE ANY($2::text[])
+  ...([
+    ['none', () => ''],
+    ['caller', () => `AND ${privatePagesFilterForCaller('p')}`],
+    ['floor', () => `AND ${remoteReadFloorSql('p')}`],
+  ] as const).map(([privacy, predicate]): Pin => ({
+    from: `src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs (privacy ${privacy}; the page policy is slice g3's, so a remote caller reads only directories of pages it may read)`,
+    case: { method: 'readPrefixDirs', variant: privacy, run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%'], privacy) },
+    texts: () => [`SELECT DISTINCT split_part(p.slug, '/', 1) AS dir FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} AND p.slug LIKE ANY($2::text[]) ${predicate()}
         LIMIT 2`],
-  },
-  {
-    from: 'src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles',
-    case: { method: 'readPrefixTitleMatches', variant: 'default', run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme') },
-    texts: () => [`SELECT slug, title FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')}
-          AND slug LIKE ANY($2::text[]) AND lower(title) = lower($3)
+  })),
+  ...(['none', 'caller'] as const).map((privacy): Pin => ({
+    from: `src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles (privacy ${privacy}; the page policy is slice g3's, applied before the limit of 3)`,
+    case: { method: 'readPrefixTitleMatches', variant: privacy, run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme', privacy) },
+    texts: () => [`SELECT p.slug, p.title FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')}
+          AND p.slug LIKE ANY($2::text[]) AND lower(p.title) = lower($3) ${privacy === 'caller' ? `AND ${privatePagesFilterForCaller('p')}` : ''}
         LIMIT 3`],
-  },
+  })),
   {
     from: 'src/core/sync-dispatch-read.ts:51 syncDispatchRow',
     case: { method: 'readSyncDispatchRow', variant: 'default', run: e => e.readSyncDispatchRow('default') },

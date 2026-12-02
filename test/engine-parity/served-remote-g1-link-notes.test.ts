@@ -41,7 +41,7 @@ const CLAIM = { clientId: 'link-notes-client', sourceId: 'default', allowedSourc
 const worldOnly = <T>(fn: () => Promise<T>) =>
   withRemoteCaller(true, () => withCallerAccess({ identity: [], audience: null, audienceIdentities: [] }, () => withMemberClaim(CLAIM, fn)));
 
-parityTest('a remote world-only read of the relationship note that names the company a person left, never a private one', {
+parityTest('a remote world-only read of the relationship note names no dated relationship, and its rows name the readable company only', {
   methods: ['putPage', 'addLink', 'writeManualLinkTransitions', 'listRelationshipNoteRows'], timeout: 240_000,
 }, async (engine: BrainEngine) => {
   await engine.putPage('people/notemark-alice', page('Notemark Alice', 'person'));
@@ -51,11 +51,14 @@ parityTest('a remote world-only read of the relationship note that names the com
     await engine.addLink('people/notemark-alice', to, 'works at', 'works_at', 'manual');
     await writeManualTransitions(engine, { from: 'people/notemark-alice', to, linkType: 'works_at', sourceId: 'default' }, { validFrom: '2020-01-01', validUntil: '2022-06-30' });
   }
-  const notes = await worldOnly(() => loadRelationshipNotes(engine, [{ slug: 'people/notemark-alice', source_id: 'default', summary: 'Alice summary.' }], { excludePrivate: true }));
-  const note = notes.get(relationshipNoteKey('default', 'people/notemark-alice')) ?? '';
-  expect(note).toContain('notemark-open-co');
-  expect(note).not.toContain('notemark-hidden-co');
-  return { note };
+  const subjects = [{ slug: 'people/notemark-alice', source_id: 'default', summary: 'Alice summary.' }];
+  const notes = await worldOnly(() => loadRelationshipNotes(engine, subjects, { excludePrivate: true }));
+  // A remote row carries no date, so the note has no ended relationship to name (and no stale-summary warning): it reads nothing.
+  expect(notes.get(relationshipNoteKey('default', 'people/notemark-alice'))).toBeUndefined();
+  const rows = await worldOnly(() => engine.listRelationshipNoteRows(subjects, { excludePrivate: true }));
+  expect(rows.map(r => r.to_slug)).toEqual(['companies/notemark-open-co']);
+  expect(JSON.stringify(rows)).not.toMatch(/notemark-hidden-co|2020-01-01|2022-06-30/);
+  return { notes: [...notes.entries()], rows: rows.map(r => r.to_slug) };
 });
 
 parityTest('a remote world-only read of the record metadata carries the amends link to a readable record, never one to a private page or from a private referrer', {

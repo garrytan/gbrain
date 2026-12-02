@@ -10,7 +10,8 @@
  */
 import type { CaseSensitiveAliasRow, EntityAliasRow, PageAliasRow, SlugAliasRow, TitleHitRow } from '../../engine-sql/alias-fanout-reads.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
+import type { ResolverPrivacy } from '../../engine-sql/entity-reads.ts';
 
 /** Live pages of the sources with a listed type whose lower-cased title is asked, by source then slug. */
 export const findPagesByTitles: StoreMember<
@@ -33,8 +34,10 @@ export const resolveCaseSensitiveAliases: StoreMember<[aliasNorms: readonly stri
   };
 
 /** The title of the page at `(sourceId, slug)`, soft-deleted pages included; null with no page. */
-export const readPageTitle: StoreMember<[sourceId: string, slug: string], string | null> = (brain, sourceId, slug) =>
-  storeCall({ member: 'readPageTitle', slug, sourceId }, () => brain.readPageTitle(sourceId, slug));
+export const readPageTitle: StoreMember<[sourceId: string, slug: string, privacy?: ResolverPrivacy], string | null> = (brain, sourceId, slug, privacy = 'none') => {
+  const policy = retirementHopPolicy(privacy, 'readPageTitle');
+  return storeCall({ member: 'readPageTitle', slug, sourceId }, () => brain.readPageTitle(sourceId, slug, policy ?? null));
+};
 
 /** Every alias row of the listed slugs in the listed sources, by source, slug, alias, then origin. */
 export const readPageAliasRows: StoreMember<[sourceIds: readonly string[], slugs: readonly string[]], PageAliasRow[]> =

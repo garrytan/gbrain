@@ -39,6 +39,7 @@ import {
   type OpenLoopRow,
 } from '../loops/loops-store.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 
 const STALE_AFTER_MS = 24 * 3_600_000;
 
@@ -202,7 +203,7 @@ async function deepLinksFor(
       // source-scoped so the composite (source_id, slug) unique index serves
       // the lookup — a slug-only predicate would sequential-scan pages.
       const sourceIds = [...new Set(loops.map((l) => l.source_id))];
-      const rows = await ctx.engine.readTextMentionPages(sourceIds, slugs);
+      const rows = await ctx.engine.readTextMentionPages(sourceIds, slugs, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote) });
       for (const r of rows) {
         // `frontmatter->>'account'` read any scalar as text.
         const raw = r.frontmatter?.account;

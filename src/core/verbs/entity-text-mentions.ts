@@ -100,7 +100,7 @@ async function probe(
     hits.set(key, r);
   }
   if (!hits.size) return { pages: [], total: 0, capped: false };
-  const meta = await engine.readTextMentionPages(sources, [...new Set([...hits.values()].map(h => h.slug))]).catch((err: unknown) => {
+  const meta = await engine.readTextMentionPages(sources, [...new Set([...hits.values()].map(h => h.slug))], { excludePrivate: opts.excludePrivate }).catch((err: unknown) => {
     // A capability refusal is not "no pages": the engine cannot serve the read at all.
     rethrowCapabilityRefusal(err);
     return [];

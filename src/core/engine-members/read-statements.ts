@@ -205,10 +205,10 @@ export interface ReadStatementMembers {
   readTrigramCandidates(sourceId: string, q: TrigramCandidateQuery): Promise<TrigramCandidateRow[]>;
   /** The resolver's prefix candidates (slug LIKE a pattern, or any of the patterns), most connected first. */
   readPrefixCandidates(sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]>;
-  /** The distinct entity directories of the resolver's live, non-retired prefix pages, at most two. */
-  readPrefixDirs(sourceId: string, patterns: readonly string[]): Promise<string[]>;
+  /** The distinct entity directories of the resolver's live, non-retired prefix pages that `privacy` admits (default `none`), at most two. */
+  readPrefixDirs(sourceId: string, patterns: readonly string[], privacy?: ResolverPrivacy): Promise<string[]>;
   /** The resolver's live, non-retired prefix pages whose title is `title` ignoring case, at most three. */
-  readPrefixTitleMatches(sourceId: string, patterns: readonly string[], title: string): Promise<PrefixTitleRow[]>;
+  readPrefixTitleMatches(sourceId: string, patterns: readonly string[], title: string, privacy?: ResolverPrivacy): Promise<PrefixTitleRow[]>;
   /** The resolver's live, non-retired pages among `slugs` that `privacy` admits, by slug, at most five. */
   readNamedEntitySlugs(sourceId: string, slugs: readonly string[], privacy: ResolverPrivacy): Promise<string[]>;
   /**
@@ -250,7 +250,7 @@ export interface ReadStatementMembers {
   /** The type and frontmatter of the live page at `slug` in the source, or null; `timeoutMs` bounds Postgres (default 1 s). */
   readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<IgnoredLabelPageRow | null>;
   /** The live entity page, then up to 10 newest live pages that name it as a word or link to it (search/entity-anchor.ts). */
-  readEntityAnchoredPages(sourceId: string, entitySlug: string): Promise<EntityAnchoredPages>;
+  readEntityAnchoredPages(sourceId: string, entitySlug: string, privacy?: ResolverPrivacy, grantedSources?: readonly string[]): Promise<EntityAnchoredPages>;
   /** The title of each page id, deleted or not, in no set order. */
   readPageTitlesById(ids: readonly number[]): Promise<Array<{ id: number; title: string }>>;
   /** `{ has_visual }` of the image page row at `slug` when it is sealed past the safe-chunk fence, else null (importImageFile). */
@@ -261,8 +261,11 @@ export interface ReadStatementMembers {
   readPrefixAnchoredPages(sourceId: string, prefix: string): Promise<Array<{ id: number; slug: string }>>;
   /** The slugs whose every in-scope page row (live unless `includeDeleted`) the caller's page policy hides, in no set order. */
   readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
-  /** The live pages at `slugs` in `sourceIds` with title, type, frontmatter and `COALESCE(effective_date, updated_at)` as `date` (the entity card's text mentions). */
-  readTextMentionPages(sourceIds: readonly string[], slugs: readonly string[]): Promise<TextMentionPageRow[]>;
+  /**
+   * The live pages at `slugs` in `sourceIds` with title, type, frontmatter and `COALESCE(effective_date, updated_at)` as `date` (the entity card's text
+   * mentions). `excludePrivate` leaves out the pages the caller's page policy hides before the byte bound counts them.
+   */
+  readTextMentionPages(sourceIds: readonly string[], slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<TextMentionPageRow[]>;
   /** The retrieval reflex's alias live recheck: the live pages in the scope at `slugs`, as (slug, source_id), in no set order. */
   readReflexLiveKeys(scope: ReflexScope, slugs: readonly string[]): Promise<Array<{ slug: string; source_id: string }>>;
   /** The retrieval reflex's candidate pages in the scope that `match` names, with the bounded body prefix (engine-sql/reflex-reads.ts). */

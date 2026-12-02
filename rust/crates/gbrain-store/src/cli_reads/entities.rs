@@ -14,10 +14,10 @@ use crate::facts::{OwnerOnlyCache, PrivacyPolicy, like, page_hidden};
 use crate::kv::KvRead;
 use crate::link_queries::ranks;
 use crate::links::out_links;
-use crate::pages::{PageRecord, all_pages, read_page_by_id};
+use crate::pages::{PageRecord, all_pages, pages_of_source, read_page_by_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The frontmatter keys whose values gbrain reads as privacy labels (`PRIVACY_LABEL_KEYS`).
 const PRIVACY_LABEL_KEYS: &[&str] = &["access", "confidentiality"];
@@ -878,21 +878,45 @@ impl Store {
             }))
     }
 
-    /// `readEntityAnchoredPages(sourceId, entitySlug)`: the live entity page at the slug, then up to
-    /// ten other live pages of the source (no question, synthesis or pinned-question page) whose
-    /// compiled truth names the entity as a word (`~* '\m(name|...)\M'`, see [`names_as_word`]) or
-    /// that link to the entity page by a ranking link, by `COALESCE(effective_date, updated_at)`
-    /// newest first, then by id descending.
+    /// `readEntityAnchoredPages(sourceId, entitySlug, policy)`: the live entity page at the slug,
+    /// then up to ten other live pages of the source (no question, synthesis or pinned-question
+    /// page) whose compiled truth names the entity as a word (`~* '\m(name|...)\M'`, see
+    /// [`names_as_word`]) or that link to the entity page by a ranking link, by
+    /// `COALESCE(effective_date, updated_at)` newest first, then by id descending. Under a page
+    /// policy an entity page the policy hides is no entity (no entity, no pages; a missing entity answers the same), and a hidden page
+    /// is dropped before the order and the limit, so it never takes one of the ten places. Under a policy a ranking link
+    /// anchors a page only when the page that authored it (its origin), if it has one, is live, not hidden by the policy and, when
+    /// `granted_sources` is given, in one of those sources (the engine statement does the same; neither reads the grant without a
+    /// policy).
     pub fn read_entity_anchored_pages(
         &self,
         source_id: &str,
         entity_slug: &str,
+        policy: Option<&PrivacyPolicy>,
+        granted_sources: Option<&[String]>,
     ) -> Result<EntityAnchoredPages> {
         let read = self.read()?;
-        let pages = all_pages(&*read)?;
-        let entity = pages.iter().find(|p| {
-            p.source_id == source_id && p.slug == entity_slug && p.deleted_at_us.is_none()
-        });
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut origin_ok: BTreeMap<u64, bool> = BTreeMap::new();
+        // The entity is one key lookup, and a hidden or missing entity under a policy answers before any other page is read; only
+        // the pages of this source are read after that, never the pages of every source.
+        let entity_page =
+            crate::get_json::<PageRecord>(&*read, &crate::keys::page(source_id, entity_slug))?
+                .filter(|p| p.deleted_at_us.is_none());
+        let mut entity = entity_page.as_ref();
+        if let (Some(e), Some(policy)) = (entity, policy)
+            && owner_only.page_hidden(&*read, e, policy)?
+        {
+            entity = None;
+        }
+        // Under a policy the read names pages only for an entity the policy admits, so a hidden
+        // entity and a missing one answer the same.
+        if policy.is_some() && entity.is_none() {
+            return Ok(EntityAnchoredPages {
+                entity: None,
+                pages: Vec::new(),
+            });
+        }
         let mut names: Vec<Vec<char>> = Vec::new();
         let tail = entity_slug.rsplit('/').next().unwrap_or(entity_slug);
         let title = entity.map(|e| e.title.as_str()).filter(|t| !t.is_empty());
@@ -902,6 +926,7 @@ impl Store {
                 names.push(chars);
             }
         }
+        let pages = pages_of_source(&*read, source_id)?;
         let mut hits: Vec<&PageRecord> = Vec::new();
         for p in &pages {
             if p.source_id != source_id
@@ -917,13 +942,46 @@ impl Store {
                 .compiled_truth
                 .as_deref()
                 .is_some_and(|text| names_as_word(text, &names));
-            let linked = match entity {
-                Some(e) if !named => out_links(&*read, p.id)?
-                    .iter()
-                    .any(|l| l.to_page_id == e.id && ranks(l)),
-                _ => false,
-            };
+            let mut linked = false;
+            if let (Some(e), false) = (entity, named) {
+                for l in out_links(&*read, p.id)? {
+                    if l.to_page_id != e.id || !ranks(&l) {
+                        continue;
+                    }
+                    // A link whose origin the caller may not read is evidence it may not see.
+                    let admitted = match (policy, l.origin_page_id) {
+                        (Some(policy), Some(origin)) => {
+                            if let Some(known) = origin_ok.get(&origin) {
+                                *known
+                            } else {
+                                let known = match read_page_by_id(&*read, origin)? {
+                                    Some(o)
+                                        if o.deleted_at_us.is_none()
+                                            && granted_sources
+                                                .is_none_or(|s| s.contains(&o.source_id)) =>
+                                    {
+                                        !owner_only.page_hidden(&*read, &o, policy)?
+                                    }
+                                    _ => false,
+                                };
+                                origin_ok.insert(origin, known);
+                                known
+                            }
+                        }
+                        _ => true,
+                    };
+                    if admitted {
+                        linked = true;
+                        break;
+                    }
+                }
+            }
             if named || linked {
+                if let Some(policy) = policy
+                    && owner_only.page_hidden(&*read, p, policy)?
+                {
+                    continue;
+                }
                 hits.push(p);
             }
         }
@@ -1019,7 +1077,7 @@ impl Store {
         prefix: &str,
     ) -> Result<Vec<AnchoredPageRow>> {
         let read = self.read()?;
-        let mut hits: Vec<PageRecord> = all_pages(&*read)?
+        let mut hits: Vec<PageRecord> = pages_of_source(&*read, source_id)?
             .into_iter()
             .filter(|p| {
                 p.source_id == source_id
@@ -1044,33 +1102,120 @@ impl Store {
             .collect())
     }
 
-    /// `readTextMentionPages(sourceIds, slugs)`: each live page whose source is among `source_ids`
-    /// and whose slug is among `slugs`, with `COALESCE(effective_date, updated_at)` as `date`, in
-    /// store scan order (the SQL sets no order).
+    /// `readTextMentionPages(sourceIds, slugs, { excludePrivate })`: each live page whose source is
+    /// among `source_ids` and whose slug is among `slugs`, with `COALESCE(effective_date,
+    /// updated_at)` as `date`, in store scan order (the SQL sets no order). `exclude_private` leaves
+    /// out the pages the page policy hides before the byte bound counts them, so a page the caller
+    /// may not read adds no byte and can neither flip the bound nor be told from an absent page.
     pub fn read_text_mention_pages(
         &self,
         source_ids: &[String],
         slugs: &[String],
+        exclude_private: Option<&PrivacyPolicy>,
     ) -> Result<Vec<TextMentionPageRow>> {
         let read = self.read()?;
-        Ok(all_pages(&*read)?
-            .into_iter()
-            .filter(|p| {
-                p.deleted_at_us.is_none()
-                    && source_ids.contains(&p.source_id)
-                    && slugs.contains(&p.slug)
-            })
-            .map(|p| TextMentionPageRow {
+        // Sets, so a repeated source or slug is read once, in the order the page keys (`P source \0 slug`) are stored: the
+        // answer keeps the store scan order. Only the pages asked for are read: a short list is one key lookup for every
+        // (source, slug) pair; a long one scans only the listed sources, never the whole store.
+        let source_ids: BTreeSet<&String> = source_ids.iter().collect();
+        let slugs: BTreeSet<&String> = slugs.iter().collect();
+        // Each page is projected the moment it is read and its body dropped with the record, so a read holds the rows asked for
+        // and never a page body (a page body may be hundreds of kilobytes, and the list may name thousands of pages). Only the
+        // frontmatter keys the callers read are kept (`TEXT_MENTION_FRONTMATTER_KEYS`), and the bytes the rows add up to are
+        // bounded: a read that passes `TEXT_MENTION_MAX_BYTES` returns nothing and refuses.
+        let mut bytes = 0usize;
+        let mut project = |p: PageRecord| -> Result<Option<TextMentionPageRow>> {
+            if let Some(policy) = exclude_private
+                && page_hidden(&*read, &p, policy)?
+            {
+                return Ok(None);
+            }
+            let mut frontmatter = Map::new();
+            for key in TEXT_MENTION_FRONTMATTER_KEYS {
+                if let Some(value) = p.frontmatter.get(*key) {
+                    frontmatter.insert((*key).to_owned(), value.clone());
+                }
+            }
+            let kept = serde_json::to_string(&frontmatter).map_or(0, |text| text.len());
+            bytes = bytes
+                .saturating_add(p.slug.len())
+                .saturating_add(p.source_id.len())
+                .saturating_add(p.title.len())
+                .saturating_add(p.page_type.len())
+                .saturating_add(kept);
+            if bytes > TEXT_MENTION_MAX_BYTES {
+                return Err(StoreError::new(
+                    crate::error::PROBE_TOO_LARGE,
+                    format!(
+                        "the pages the probe lists hold more than {TEXT_MENTION_MAX_BYTES} bytes of slugs, titles and frontmatter: list fewer pages"
+                    ),
+                ));
+            }
+            Ok(Some(TextMentionPageRow {
                 date: iso(p.effective_date_us.unwrap_or(p.updated_at_us)),
                 slug: p.slug,
                 source_id: p.source_id,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
-            })
-            .collect())
+                frontmatter,
+            }))
+        };
+        let wanted = |p: &PageRecord| {
+            p.deleted_at_us.is_none()
+                && source_ids.contains(&p.source_id)
+                && slugs.contains(&p.slug)
+        };
+        let mut pages = Vec::new();
+        if source_ids.len().saturating_mul(slugs.len()) <= TEXT_MENTION_LOOKUPS {
+            for source in &source_ids {
+                for slug in &slugs {
+                    if let Some(page) =
+                        crate::get_json::<PageRecord>(&*read, &crate::keys::page(source, slug))?
+                        && wanted(&page)
+                    {
+                        pages.extend(project(page)?);
+                    }
+                }
+            }
+        } else {
+            for source in &source_ids {
+                let mut failure = None;
+                crate::kv::scan_prefix(
+                    &*read,
+                    &crate::keys::page(source, ""),
+                    false,
+                    &mut |_, v| {
+                        match serde_json::from_slice::<PageRecord>(v) {
+                            // Only a live page of a listed slug is kept, and only its projection.
+                            Ok(page) if wanted(&page) => match project(page) {
+                                Ok(row) => pages.extend(row),
+                                Err(e) => failure = Some(e),
+                            },
+                            Ok(_) => {}
+                            Err(e) => failure = Some(StoreError::from(e)),
+                        }
+                        failure.is_none()
+                    },
+                )?;
+                if let Some(e) = failure {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(pages)
     }
 }
+
+/// The frontmatter keys a text-mention caller reads: `account` (the loops) and `quarantine` (the entity text-mention verb). Every other
+/// key is dropped in the store, so a page's frontmatter never reaches the caller's memory.
+const TEXT_MENTION_FRONTMATTER_KEYS: &[&str] = &["account", "quarantine"];
+
+/// The most bytes (slugs, source ids, titles, types and projected frontmatter) the rows of one `readTextMentionPages` may add up to
+/// (the 16 MiB of `MAX_LISTED_SLUG_BYTES` in src/core/ops/remote-arg-scope.ts); a read that passes it refuses with `probe_too_large`.
+const TEXT_MENTION_MAX_BYTES: usize = 16 << 20;
+
+/// At most this many (source, slug) pairs are read by key lookup in `readTextMentionPages`; a longer list scans the listed sources.
+const TEXT_MENTION_LOOKUPS: usize = 4096;
 
 /// `text LIKE ANY(patterns)` (`ILIKE ANY` when `fold`).
 fn any_like(text: &str, patterns: &[String], fold: bool) -> Result<bool> {

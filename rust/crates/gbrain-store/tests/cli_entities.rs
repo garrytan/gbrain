@@ -586,7 +586,7 @@ fn entity_anchored_pages_name_or_link_the_entity_newest_first() {
     link("notes/linked", "works_at");
     link("notes/amends", "amends");
     let anchored = store
-        .read_entity_anchored_pages("default", "people/nova-example")
+        .read_entity_anchored_pages("default", "people/nova-example", None, None)
         .unwrap();
     let entity = anchored.entity.unwrap();
     assert_eq!(entity.title, "Nova Example");
@@ -594,7 +594,7 @@ fn entity_anchored_pages_name_or_link_the_entity_newest_first() {
     assert_eq!(slugs, ["notes/linked", "notes/tail", "notes/title"]);
     // No live entity page: only the slug tail names it, and no link counts.
     let missing = store
-        .read_entity_anchored_pages("default", "people/missing")
+        .read_entity_anchored_pages("default", "people/missing", None, None)
         .unwrap();
     assert!(missing.entity.is_none() && missing.pages.is_empty());
     // Titles read each page id once; an id outside integer is refused.
@@ -760,6 +760,7 @@ fn text_mention_pages_read_live_pages_at_the_slugs_in_the_sources() {
         .read_text_mention_pages(
             &["default".into(), "other".into()],
             &["notes/a".into(), "notes/gone".into(), "notes/never".into()],
+            None,
         )
         .unwrap();
     let got: Vec<(&str, &str, &str)> = rows
@@ -775,10 +776,28 @@ fn text_mention_pages_read_live_pages_at_the_slugs_in_the_sources() {
     assert_eq!(rows[0].frontmatter.get("quarantine"), Some(&json!(false)));
     assert!(
         store
-            .read_text_mention_pages(&[], &["notes/a".into()])
+            .read_text_mention_pages(&[], &["notes/a".into()], None)
             .unwrap()
             .is_empty()
     );
+    // A list too long for key lookups scans only the listed sources and answers the same rows in the same order, and a
+    // repeated source or slug is read once.
+    let long: Vec<String> = (0..2100)
+        .map(|n| format!("notes/pad-{n}"))
+        .chain(["notes/gone".into(), "notes/a".into(), "notes/a".into()])
+        .collect();
+    let scanned = store
+        .read_text_mention_pages(
+            &["other".into(), "default".into(), "default".into()],
+            &long,
+            None,
+        )
+        .unwrap();
+    let scanned: Vec<(&str, &str)> = scanned
+        .iter()
+        .map(|r| (r.source_id.as_str(), r.slug.as_str()))
+        .collect();
+    assert_eq!(scanned, vec![("default", "notes/a"), ("other", "notes/a")]);
 }
 
 #[test]

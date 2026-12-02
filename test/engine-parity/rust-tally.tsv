@@ -21,9 +21,16 @@ test/engine-parity/attest-rights.test.ts	1	0
 test/engine-parity/attested-actor-link.test.ts	1	0
 test/engine-parity/backlinks-hidden-target.test.ts	3	0
 test/engine-parity/backup-readiness-callers.test.ts	3	0
+test/engine-parity/belief-history-remote-foreign-subjects.test.ts	1	0
+test/engine-parity/belief-history-remote-named-subjects.test.ts	3	0
+test/engine-parity/belief-history-remote-page-link-only.test.ts	1	0
+test/engine-parity/belief-history-remote-read.test.ts	6	0
+test/engine-parity/belief-history-remote-rename.test.ts	1	0
+test/engine-parity/belief-history-remote-reused-old-slug.test.ts	1	0
 test/engine-parity/belief-ledger.test.ts	13	0
 test/engine-parity/belief-purge-ledger.test.ts	7	0
 test/engine-parity/belief-purge-probes.test.ts	8	0
+test/engine-parity/belief-reconcile-cause-copy.test.ts	2	0
 test/engine-parity/bench-save-repro.test.ts	3	0
 test/engine-parity/bound-write.test.ts	3	0
 test/engine-parity/brief-reads.test.ts	6	0
@@ -252,7 +259,7 @@ test/engine-parity/lifecycle.test.ts	10	1
 test/engine-parity/lineage-fact-reads.test.ts	14	0
 test/engine-parity/link-read-options.test.ts	17	0
 test/engine-parity/link-reads.test.ts	16	0
-test/engine-parity/link-temporal.test.ts	22	0
+test/engine-parity/link-temporal.test.ts	23	0
 test/engine-parity/links-effect-rerun.test.ts	1	0
 test/engine-parity/links.test.ts	38	0
 test/engine-parity/list-reads.test.ts	2	0
@@ -312,6 +319,7 @@ test/engine-parity/page-extraction-state.test.ts	4	0
 test/engine-parity/page-fence-writes.test.ts	7	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
 test/engine-parity/page-mutation-reads.test.ts	5	0
+test/engine-parity/page-policy-reads.test.ts	7	0
 test/engine-parity/page-purge-holds.test.ts	4	0
 test/engine-parity/page-purge-journal.test.ts	7	0
 test/engine-parity/page-purge-probes.test.ts	7	0
@@ -375,6 +383,8 @@ test/engine-parity/refusal-swallow-sites.test.ts	9	0
 test/engine-parity/refusal-swallow-sources.test.ts	4	0
 test/engine-parity/refusal-swallows-lane4.test.ts	2	0
 test/engine-parity/relational-reads.test.ts	4	0
+test/engine-parity/relationship-note-origin-dates.test.ts	4	0
+test/engine-parity/relationship-note-origin-source.test.ts	1	0
 test/engine-parity/remember-members.test.ts	9	0
 test/engine-parity/remember-meta.test.ts	3	0
 test/engine-parity/remember-supersede.test.ts	3	0
@@ -410,7 +420,7 @@ test/engine-parity/repair-visibility-default.test.ts	7	0
 test/engine-parity/request-index-states.test.ts	1	0
 test/engine-parity/request-tools-persist.test.ts	1	0
 test/engine-parity/resident-projection.test.ts	2	0
-test/engine-parity/resolve-reads.test.ts	7	0
+test/engine-parity/resolve-reads.test.ts	8	0
 test/engine-parity/restriction-flag-reads.test.ts	3	0
 test/engine-parity/retention-purge.test.ts	10	0
 test/engine-parity/retrieval-coverage.test.ts	17	0
@@ -545,6 +555,8 @@ test/engine-parity/takes-prepare.test.ts	5	0
 test/engine-parity/takes-txn-rerun.test.ts	6	0
 test/engine-parity/takes.test.ts	32	0
 test/engine-parity/telemetry.test.ts	10	0
+test/engine-parity/text-mention-cap-oracle.test.ts	1	0
+test/engine-parity/text-mention-pages-bounded.test.ts	2	0
 test/engine-parity/think-gather-takes.test.ts	1	0
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts	4	0
 test/engine-parity/tie-purge-files-links-facts.test.ts	4	1

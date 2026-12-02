@@ -65,7 +65,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await beliefBrain(async b => {
         await b.put('companies/acme-example', beliefPage({ facts: ['Acme sells widgets'] }));
         await b.put('companies/acme-example', beliefPage({ facts: ['Acme sells widgets', 'Acme payroll is late'] }));
-        expect((await remote(b, 'companies/acme-example')).some(e => JSON.stringify(e.value ?? {}).includes('payroll'))).toBe(true);
+        // A remote history holds page and link events only, so the world claim is not shown even before it is made private;
+        // the local read shows it (the forced probe below).
+        expect((await remote(b, 'companies/acme-example')).some(e => e.subject_kind === 'fact')).toBe(false);
+        expect((await local(b, 'companies/acme-example')).some(e => e.visibility === 'world' && JSON.stringify(e.value ?? {}).includes('payroll'))).toBe(true);
         await b.put('companies/acme-example', beliefPage({ facts: ['Acme sells widgets', { claim: 'Acme payroll is late', visibility: 'private' }] }));
         const leaked = (await remote(b, 'companies/acme-example')).filter(e => JSON.stringify(e.value ?? {}).includes('payroll'));
         expect(leaked).toEqual([]);
