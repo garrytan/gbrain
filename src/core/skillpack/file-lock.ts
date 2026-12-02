@@ -14,7 +14,7 @@
  * finish in seconds). Liveness is mtime only, never pid, for the reason
  * page-lock.ts gives.
  */
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -79,7 +79,8 @@ function tryReclaimAndAcquire(path: string, body: string, staleMs: number): bool
   const gatePath = `${path}.reclaim`;
   const gateToken = randomUUID();
   if (!createExclusiveLock(gatePath, `${process.pid}\n${gateToken}\n`)) {
-    if (isStaleLock(gatePath, staleMs)) reclaimLockFileAtomic(gatePath);
+    // Fail closed while another reclaim gate exists instead of age-reclaiming
+    // the gate itself, which would allow two contenders to race on the main lock.
     return false;
   }
   try {
@@ -115,6 +116,18 @@ function tryAcquire(path: string, staleMs: number): FileLock | null {
  * Take the lock at `path`, polling until `timeoutMs` elapses. Throws
  * `code` (an OperationError) naming the lock file when it stays held.
  */
+function lockHeldError(
+  path: string,
+  code: 'skillpack_workspace_locked' | 'skillpack_state_locked',
+  staleMs: number,
+): OperationError {
+  const gatePath = `${path}.reclaim`;
+  const hint = existsSync(gatePath)
+    ? `Wait for it to finish and run the command again. If no gbrain skillpack command is running, remove the abandoned reclaim gate ${gatePath} before retrying.`
+    : `Wait for it to finish and run the command again. If no gbrain skillpack command is running, the lock is left from a crash and is reclaimed after ${Math.round(staleMs / 60000)} minutes.`;
+  return new OperationError(code, `Another gbrain skillpack command holds ${path}.`, hint);
+}
+
 export async function acquireFileLock(
   path: string,
   opts: { code: 'skillpack_workspace_locked' | 'skillpack_state_locked'; timeoutMs?: number; staleMs?: number },
@@ -125,8 +138,7 @@ export async function acquireFileLock(
     const lock = tryAcquire(path, staleMs);
     if (lock) return lock;
     if (Date.now() >= deadline) {
-      throw new OperationError(opts.code, `Another gbrain skillpack command holds ${path}.`,
-        `Wait for it to finish and run the command again. If no gbrain skillpack command is running, the lock is left from a crash and is reclaimed after ${Math.round(staleMs / 60000)} minutes.`);
+      throw lockHeldError(path, opts.code, staleMs);
     }
     await new Promise(resolve => setTimeout(resolve, 50));
   }
@@ -146,8 +158,7 @@ export function acquireFileLockSync(
     if (lock) return lock;
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      throw new OperationError(opts.code, `Another gbrain skillpack command holds ${path}.`,
-        `Wait for it to finish and run the command again. If no gbrain skillpack command is running, the lock is left from a crash and is reclaimed after ${Math.round(staleMs / 60000)} minutes.`);
+      throw lockHeldError(path, opts.code, staleMs);
     }
     Atomics.wait(syncSleepCell, 0, 0, Math.min(50, remaining));
   }
