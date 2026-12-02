@@ -563,7 +563,7 @@ impl Store {
             .transpose()?;
         self.update_row(k, |r| {
             r.next_attempt_at = at.clone();
-            true
+            Ok(true)
         })
     }
 
@@ -576,11 +576,19 @@ impl Store {
     ) -> Result<()> {
         self.update_row(k, |r| {
             if r.cost_attempts.contains(&attempt) {
-                return false;
+                return Ok(false);
             }
-            r.cost_usd = Some(r.cost_usd.unwrap_or(0.0) + cost_usd);
+            // The sum is a NUMERIC in SQL; a total this store cannot hold as a finite amount is refused before the
+            // amount or the attempt marker is written.
+            let total = r.cost_usd.unwrap_or(0.0) + cost_usd;
+            if !total.is_finite() {
+                return Err(StoreError::invalid(
+                    "addAttemptCost: value out of range: overflow",
+                ));
+            }
+            r.cost_usd = Some(total);
             r.cost_attempts.push(attempt);
-            true
+            Ok(true)
         })
     }
 
@@ -594,7 +602,7 @@ impl Store {
         let now = self.env.now_micros();
         self.update_row(k, |r| {
             if r.attempts != f.attempt {
-                return false;
+                return Ok(false);
             }
             r.state = f.state.clone();
             r.reason = f.reason.clone();
@@ -615,21 +623,21 @@ impl Store {
             }
             r.judge_input_failures += f.failures;
             r.updated_at = now;
-            true
+            Ok(true)
         })
     }
 
     fn update_row(
         &self,
         k: &ChronicleKeyTuple,
-        change: impl Fn(&mut LedgerRecord) -> bool,
+        change: impl Fn(&mut LedgerRecord) -> Result<bool>,
     ) -> Result<()> {
         let Some(key) = tuple_key(k) else {
             return Ok(());
         };
         self.write(|tx| {
             if let Some(mut r) = get_json::<LedgerRecord>(&*tx, &key)?
-                && change(&mut r)
+                && change(&mut r)?
             {
                 put_json(tx, &key, &r)?;
             }
