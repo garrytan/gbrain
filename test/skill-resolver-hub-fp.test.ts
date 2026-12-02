@@ -842,4 +842,162 @@ describe('giant-hub trigger-hoisting FP suppression (GST-4711)', () => {
       capIx.close();
     }
   });
+
+  test('round-2 review regressions: strip ref trigger bullets from refBody, preserve 1-word comma routes, smooth M=17 query-focus ramp, two-pass 40-ref trigger fairness, and IndexReader body integrity', async () => {
+    // 1. parseReferenceDoc excludes extracted trigger bullets from body while keeping ordinary prose, stopping cross-bullet FP in refBody
+    const bulletLines = [
+      '- compass calibration procedure',
+      '- hinge lubrication interval',
+      '- spindle alignment tolerance',
+      ...Array.from({ length: 17 }, (_, i) => `- fixture adjustment case ${i} verification`),
+    ];
+    const refMd = [
+      '# Workshop Checklist',
+      '',
+      '## When to use',
+      ...bulletLines,
+      '',
+      '## Steps',
+      'Verify bench telemetry before closing the inspection ticket.',
+      '',
+    ].join('\n');
+    const parsedRef = parseReferenceDoc(refMd, 'workshop-checklist');
+    expect(parsedRef.triggers).toEqual(expect.arrayContaining(['compass calibration procedure', 'hinge lubrication interval', 'spindle alignment tolerance']));
+    expect(parsedRef.body).not.toContain('compass calibration procedure');
+    expect(parsedRef.body).not.toContain('hinge lubrication interval');
+    expect(parsedRef.body).toContain('Verify bench telemetry');
+
+    const home1 = tmp('skres-r2-refbody-home-');
+    const root1 = tmp('skres-r2-refbody-dir-');
+    mkdirSync(join(root1, 'workshop-hub', 'references'), { recursive: true });
+    writeFileSync(join(root1, 'workshop-hub', 'SKILL.md'), '---\nname: workshop-hub\ndescription: General workshop reference hub\n---\n# Workshop Hub\n');
+    writeFileSync(join(root1, 'workshop-hub', 'references', 'checklist.md'), refMd);
+    for (let r = 0; r < 4; r++) {
+      writeFileSync(join(root1, 'workshop-hub', 'references', `station-${r}.md`), `# Station ${r}\n\nRoutine maintenance log for station ${r}.\n`);
+    }
+    for (let i = 0; i < 24; i++) {
+      mkdirSync(join(root1, `leaf-${i}`), { recursive: true });
+      writeFileSync(join(root1, `leaf-${i}`, 'SKILL.md'), `---\nname: leaf-${i}\ndescription: Unrelated helper module ${i}\n---\n`);
+    }
+    await buildSkillIndex({ catalog: 'r2ref', dirs: [root1], harness: 'openclaw' }, { home: home1 });
+    const crossBullet = await resolveSkills({ message: 'compass hinge spindle', harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home: home1, catalogs: ['r2ref'] });
+    expect(crossBullet.output.suggestions.map(s => s.id)).not.toContain('workshop-hub');
+    const exactBullet = await resolveSkills({ message: 'compass calibration procedure', harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home: home1, catalogs: ['r2ref'] });
+    expect(exactBullet.output.suggestions[0]?.id).toBe('workshop-hub');
+
+    // 2. splitRoutingPhrases preserves 1-word unquoted comma routes, skips bare stopwords like "or", and tolerates unbalanced inch quotes
+    expect(splitRoutingPhrases('"inspect disk", "repair disk", diagnostics')).toEqual([
+      'inspect disk',
+      'repair disk',
+      'diagnostics',
+    ]);
+    expect(splitRoutingPhrases('"inspect disk", "repair disk", or "format volume"')).toEqual([
+      'inspect disk',
+      'repair disk',
+      'format volume',
+    ]);
+    expect(splitRoutingPhrases('10" pipe; check pressure')).toEqual([
+      '10" pipe',
+      'check pressure',
+    ]);
+
+    // 3. Smooth hub query-focus ramp: a 17-trigger leaf skill still clears default top_gate=0.6 on a chatty prompt
+    const home3 = tmp('skres-r2-m17-home-');
+    const root3 = tmp('skres-r2-m17-dir-');
+    mkdirSync(join(root3, 'cert-rotator'), { recursive: true });
+    const seventeenTrigs = [
+      'rotate certificate',
+      ...Array.from({ length: 16 }, (_, i) => `renew credential bundle ${i}`),
+    ];
+    writeFileSync(
+      join(root3, 'cert-rotator', 'SKILL.md'),
+      `---\nname: cert-rotator\ndescription: Manage deployment secrets\ntriggers:\n${seventeenTrigs.map(t => `  - "${t}"`).join('\n')}\n---\n# Cert Rotator\n`,
+    );
+    for (let i = 0; i < 40; i++) {
+      mkdirSync(join(root3, `svc-${i}`), { recursive: true });
+      writeFileSync(join(root3, `svc-${i}`, 'SKILL.md'), `---\nname: svc-${i}\ndescription: Service helper ${i} for queue diagnostics\n---\n`);
+    }
+    await buildSkillIndex({ catalog: 'r2m17', dirs: [root3], harness: 'openclaw' }, { home: home3 });
+    const chatty = await resolveSkills(
+      { message: 'could you rotate certificate on staging before demo tomorrow morning thanks buddy', harness: 'openclaw', top_k: 3, min_match_strength: 'description' },
+      { home: home3, catalogs: ['r2m17'] },
+    );
+    expect(chatty.output.suggestions[0]?.id).toBe('cert-rotator');
+    expect(chatty.output.block_reason).toBeNull();
+
+    // 4. Two-pass ref-trigger admission: 40 refs x 8 bullets (320 > 256) never starves late files of their own filename trigger
+    const home4 = tmp('skres-r2-40ref-home-');
+    const root4 = tmp('skres-r2-40ref-dir-');
+    mkdirSync(join(root4, 'mega-refs', 'references'), { recursive: true });
+    writeFileSync(join(root4, 'mega-refs', 'SKILL.md'), '---\nname: mega-refs\ndescription: Multi-workflow handbook\n---\n# Mega Refs\n');
+    for (let i = 0; i < 40; i++) {
+      const slug = `runbook-${String(i).padStart(2, '0')}`;
+      const bullets = Array.from({ length: 8 }, (_, b) => `- handle workflow ${i} scenario ${b} alpha`).join('\n');
+      writeFileSync(join(root4, 'mega-refs', 'references', `${slug}.md`), `# Topic ${i}\n\n## When to use\n${bullets}\n`);
+    }
+    for (let i = 0; i < 15; i++) {
+      mkdirSync(join(root4, `extra-${i}`), { recursive: true });
+      writeFileSync(join(root4, `extra-${i}`, 'SKILL.md'), `---\nname: extra-${i}\ndescription: Extra tool ${i}\n---\n`);
+    }
+    await buildSkillIndex({ catalog: 'r2refs40', dirs: [root4], harness: 'openclaw' }, { home: home4 });
+    const lateRef = await resolveSkills(
+      { message: 'open runbook 39', harness: 'openclaw', top_k: 3, min_match_strength: 'description' },
+      { home: home4, catalogs: ['r2refs40'] },
+    );
+    expect(lateRef.output.suggestions[0]?.id).toBe('mega-refs');
+
+    // 5. IndexReader rejects zero/NaN avg/refAvg and cross-skill phraseRef corruption as skill_index_incompatible
+    const corruptDir = tmp('skres-r2-corrupt-');
+    const { bytes: validBytes } = encodeIndex([
+      {
+        id: 'sk-a', name: 'sk-a', description: 'Alpha skill', triggers: ['alpha trigger'], routing: [], body: 'alpha body',
+        refs: [{ triggers: ['alpha ref'], description: 'alpha child', body: 'alpha child body' }],
+      },
+      {
+        id: 'sk-b', name: 'sk-b', description: 'Beta skill', triggers: ['beta trigger'], routing: [], body: 'beta body',
+        refs: [{ triggers: ['beta ref'], description: 'beta child', body: 'beta child body' }],
+      },
+    ], 'T');
+    const headerLen = new DataView(validBytes.buffer, validBytes.byteOffset, validBytes.byteLength).getUint32(8, true);
+    const headerJson = JSON.parse(new TextDecoder().decode(validBytes.subarray(44, 44 + headerLen)));
+    const sec = headerJson.sections as Record<string, [number, number]>;
+
+    // 5a: zero avg[0] and NaN refAvg[0]
+    const badAvg = new Uint8Array(validBytes);
+    new DataView(badAvg.buffer).setFloat64(sec.avg![0], 0, true);
+    const badAvgPath = join(corruptDir, 'bad-avg.bin');
+    writeFileSync(badAvgPath, badAvg);
+    expect(() => IndexReader.open(badAvgPath)).toThrow(/skill_index_incompatible|damaged/i);
+
+    const badRefAvg = new Uint8Array(validBytes);
+    new DataView(badRefAvg.buffer).setFloat64(sec.refAvg![0], Number.NaN, true);
+    const badRefAvgPath = join(corruptDir, 'bad-ref-avg.bin');
+    writeFileSync(badRefAvgPath, badRefAvg);
+    expect(() => IndexReader.open(badRefAvgPath)).toThrow(/skill_index_incompatible|damaged/i);
+
+    // 5b: phraseRef pointing to another skill's ref
+    const badRef = new Uint8Array(validBytes);
+    const prView = new DataView(badRef.buffer, sec.phraseRef![0], sec.phraseRef![1]);
+    const pdView = new DataView(badRef.buffer, sec.phraseDoc![0], sec.phraseDoc![1]);
+    const rdView = new DataView(badRef.buffer, sec.refDoc![0], sec.refDoc![1]);
+    let patched = false;
+    for (let u = 0; u < headerJson.n_phrases; u++) {
+      const rp = prView.getUint32(u * 4, true);
+      if (rp > 0) {
+        const owner = pdView.getUint32(u * 4, true);
+        for (let c = 0; c < headerJson.n_refs; c++) {
+          if (rdView.getUint32(c * 4, true) !== owner) {
+            prView.setUint32(u * 4, c + 1, true);
+            patched = true;
+            break;
+          }
+        }
+        if (patched) break;
+      }
+    }
+    expect(patched).toBe(true);
+    const badRefPath = join(corruptDir, 'bad-pref.bin');
+    writeFileSync(badRefPath, badRef);
+    expect(() => IndexReader.open(badRefPath)).toThrow(/skill_index_incompatible|damaged/i);
+  });
 });

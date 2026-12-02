@@ -23,10 +23,14 @@ const PHRASE_COV_POW_MIN = 0.35;
 const PHRASE_COV_POW_MAX = 1.5;
 const PHRASE_COV_RAMP_START = 2;
 const HUB_PHRASE_BASE = 16;
+const HUB_PHRASE_FULL = 64;
+const HUB_PHRASE_SPAN = Math.log(HUB_PHRASE_FULL / HUB_PHRASE_BASE);
 const PHRASE_COV_RAMP_SPAN = Math.log(HUB_PHRASE_BASE / PHRASE_COV_RAMP_START);
 const HUB_PHRASE_LAM1 = 1.0;
 const HUB_PHRASE_LAM2 = 0.5;
 const REF_CHILD_BASE = 4;
+const REF_CHILD_FULL = 8;
+const REF_CHILD_SPAN = Math.log(REF_CHILD_FULL / REF_CHILD_BASE);
 const REF_CHILD_LAM1 = 1.0;
 const REF_CHILD_LAM2 = 0.6;
 const QUERY_FOCUS_BASE1 = 3;
@@ -469,13 +473,14 @@ function createSparseScorer(ix: IndexReader, qIx: readonly ActiveQueryTerm[], ex
       let psi = Math.pow(cov, covPow);
       if (M > HUB_PHRASE_BASE) {
         const logExcess = Math.log(M / HUB_PHRASE_BASE);
+        const hubAlpha = Math.min(1, logExcess / HUB_PHRASE_SPAN);
         const m = qis.length;
         if (m === 1 || directHits === 0) {
           psi *= 1 / (1 + HUB_PHRASE_LAM1 * logExcess);
-          if (nDirect > QUERY_FOCUS_BASE1) psi *= Math.pow(QUERY_FOCUS_BASE1 / nDirect, QUERY_FOCUS_POW1);
+          if (nDirect > QUERY_FOCUS_BASE1) psi *= Math.pow(QUERY_FOCUS_BASE1 / nDirect, QUERY_FOCUS_POW1 * hubAlpha);
         } else if (m === 2) {
           psi *= 1 / (1 + HUB_PHRASE_LAM2 * logExcess);
-          if (nDirect > QUERY_FOCUS_BASE2) psi *= Math.pow(QUERY_FOCUS_BASE2 / nDirect, QUERY_FOCUS_POW2);
+          if (nDirect > QUERY_FOCUS_BASE2) psi *= Math.pow(QUERY_FOCUS_BASE2 / nDirect, QUERY_FOCUS_POW2 * hubAlpha);
         }
       }
       return { psi, qis };
@@ -659,13 +664,14 @@ export function rankIndex(ix: IndexReader, message: string, check: () => void = 
         }
         if (C > REF_CHILD_BASE && childTerms.length > 0) {
           const logC = Math.log(C / REF_CHILD_BASE);
+          const refAlpha = Math.min(1, logC / REF_CHILD_SPAN);
           let factor = 1;
           if (childTerms.length === 1 || childDirectHits === 0) {
             factor *= 1 / (1 + REF_CHILD_LAM1 * logC);
-            if (nDirect > QUERY_FOCUS_BASE1) factor *= Math.pow(QUERY_FOCUS_BASE1 / nDirect, QUERY_FOCUS_POW1);
+            if (nDirect > QUERY_FOCUS_BASE1) factor *= Math.pow(QUERY_FOCUS_BASE1 / nDirect, QUERY_FOCUS_POW1 * refAlpha);
           } else if (childTerms.length === 2) {
             factor *= 1 / (1 + REF_CHILD_LAM2 * logC);
-            if (nDirect > QUERY_FOCUS_BASE2) factor *= Math.pow(QUERY_FOCUS_BASE2 / nDirect, QUERY_FOCUS_POW2);
+            if (nDirect > QUERY_FOCUS_BASE2) factor *= Math.pow(QUERY_FOCUS_BASE2 / nDirect, QUERY_FOCUS_POW2 * refAlpha);
           }
           if (factor < 1) for (const ct of childTerms) ct.t *= factor;
         }

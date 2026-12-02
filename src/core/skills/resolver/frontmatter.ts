@@ -29,6 +29,7 @@ export interface ReferenceDoc {
   triggers: string[];
   description: string;
   body: string;
+  primaryTriggerCount?: number;
 }
 
 export interface SkillDoc {
@@ -197,6 +198,7 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
 
   const headings: string[] = [];
   const triggerSectionLines: string[] = [];
+  const bodyLines: string[] = [];
   let fenceChar = '';
   let fenceLen = 0;
   let inTriggerSection = false;
@@ -211,6 +213,7 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
         fenceChar = '';
         fenceLen = 0;
       }
+      bodyLines.push(line);
       continue;
     }
     const fmLine = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
@@ -221,6 +224,7 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
         fenceChar = marker[0]!;
         fenceLen = marker.length;
       }
+      bodyLines.push(line);
       continue;
     }
     const hm = /^(#{1,6})\s+(.*)$/.exec(trimmed);
@@ -237,9 +241,13 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
       sawTriggerBullet = false;
       sawBlankAfterTrigger = false;
       if (level <= 3 && heading && !GENERIC_REF_HEADINGS.has(lower) && headings.length < MAX_REF_HEADINGS) headings.push(heading);
+      if (!inTriggerSection) bodyLines.push(line);
       continue;
     }
-    if (!inTriggerSection) continue;
+    if (!inTriggerSection) {
+      bodyLines.push(line);
+      continue;
+    }
     if (!trimmed) {
       if (sawTriggerLine) sawBlankAfterTrigger = true;
       continue;
@@ -263,10 +271,12 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
         continue;
       } else {
         inTriggerSection = false;
+        bodyLines.push(line);
         continue;
       }
     } else if (sawBlankAfterTrigger && !isBullet) {
       inTriggerSection = false;
+      bodyLines.push(line);
       continue;
     } else if (!isBullet && trimmed.endsWith(':')) {
       sawBlankAfterTrigger = false;
@@ -286,12 +296,15 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
       }
     }
   }
-  for (const h of headings) addTrigger(h);
+  if (headings.length > 0) addTrigger(headings[0]!);
+  const primaryTriggerCount = triggers.length;
+  for (let i = 1; i < headings.length; i++) addTrigger(headings[i]!);
   for (const line of triggerSectionLines) addTrigger(line);
 
+  const proseBody = bodyLines.join('\n').trim();
   const yamlDesc = fm && typeof fm.description === 'string' ? cleanText(fm.description) : '';
   const whenToUse = fm ? cleanText(fm.when_to_use ?? fm['when-to-use'] ?? '') : '';
-  const firstDesc = yamlDesc || cleanText(oneLineDescription(raw, bodyText));
+  const firstDesc = yamlDesc || cleanText(oneLineDescription(raw, proseBody || bodyText));
   const description = whenToUse ? `${firstDesc} ${whenToUse}`.trim() : firstDesc;
-  return { triggers, description, body: sliceUtf8(bodyText, REF_EXCERPT_BYTES) };
+  return { triggers, description, body: sliceUtf8(proseBody, REF_EXCERPT_BYTES), primaryTriggerCount };
 }

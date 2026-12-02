@@ -102,7 +102,7 @@ export function splitRoutingPhrases(raw: string): string[] {
   let inQuote = false;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i]!;
-    if (ch === '"') { inQuote = !inQuote; cur += ch; }
+    if (ch === '"' && (inQuote || s.indexOf('"', i + 1) !== -1)) { inQuote = !inQuote; cur += ch; }
     else if (!inQuote && (ch === ';' || ch === '|')) {
       const t = cur.trim();
       if (t) segments.push(t);
@@ -124,8 +124,13 @@ export function splitRoutingPhrases(raw: string): string[] {
         const residualTerms = lexTerms(residual);
         if (residualTerms.length === 0 || quoted.every(q => lexTerms(q).length >= 2)) {
           out.push(...quoted);
-          if (residualTerms.length >= 2) {
-            const extra = residual.replace(/[,]+/g, ' ').replace(/\s+/g, ' ').trim();
+          if (residual.includes(',')) {
+            for (const piece of residual.split(',')) {
+              const extra = piece.replace(/\s+/g, ' ').trim();
+              if (extra && lexTerms(extra).length >= 1) out.push(extra);
+            }
+          } else if (residualTerms.length >= 2) {
+            const extra = residual.replace(/\s+/g, ' ').trim();
             if (extra) out.push(extra);
           }
           continue;
@@ -605,13 +610,21 @@ export class IndexReader {
       this.refLens = new Uint32Array(this.read(...s.refLens).buffer);
       this.refPostOff = new Uint32Array(this.read(...s.refPostOff).buffer);
       this.terms = new TextDecoder().decode(this.read(...s.terms));
-      for (let u = 0; u < header.n_phrases; u++) {
-        if (this.phraseDoc[u]! >= this.n || this.phraseRef[u]! > header.n_refs || this.phraseKind[u]! > 1) {
-          throw incompatible('a damaged phrase metadata table');
-        }
+      for (let f = 0; f < this.avg.length; f++) {
+        if (!Number.isFinite(this.avg[f]!) || this.avg[f]! <= 0) throw incompatible('a damaged field-length table');
+      }
+      for (let f = 0; f < this.refAvg.length; f++) {
+        if (!Number.isFinite(this.refAvg[f]!) || this.refAvg[f]! <= 0) throw incompatible('a damaged reference-length table');
       }
       for (let c = 0; c < header.n_refs; c++) {
         if (this.refDoc[c]! >= this.n) throw incompatible('a damaged reference metadata table');
+      }
+      for (let u = 0; u < header.n_phrases; u++) {
+        const doc = this.phraseDoc[u]!;
+        const rp = this.phraseRef[u]!;
+        if (doc >= this.n || rp > header.n_refs || this.phraseKind[u]! > 1 || (rp > 0 && this.refDoc[rp - 1]! !== doc)) {
+          throw incompatible('a damaged phrase metadata table');
+        }
       }
     }
   }

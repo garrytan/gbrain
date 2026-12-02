@@ -252,8 +252,7 @@ function readSkillReferences(
   const bodies: string[] = [];
   let bodyBytes = 0;
   const refs: ReferenceDoc[] = [];
-  let childTrigAssoc = 0;
-  const maxChildTrigAssoc = MAX_REF_TRIGGERS * 4;
+  const pending: Array<{ parsed: ReferenceDoc; childDesc: string; childBody: string }> = [];
   let refCount = 0;
   let subdirsQueued = 0;
 
@@ -317,14 +316,6 @@ function readSkillReferences(
       fp.files.push([real, head.size, head.mtimeMs]);
       const stemName = name.slice(0, -3);
       const parsed = parseReferenceDoc(text, stemName);
-      const childTriggers: string[] = [];
-      for (const t of parsed.triggers) {
-        const c = cut(t, MAX_TRIGGER_CHARS);
-        if (!c) continue;
-        const key = c.toLowerCase();
-        const admitted = seenTrig.has(key) || (seenTrig.size < MAX_REF_TRIGGERS && (seenTrig.add(key), triggers.push(c), true));
-        if (admitted && childTrigAssoc < maxChildTrigAssoc) { childTriggers.push(c); childTrigAssoc++; }
-      }
       let childDesc = '';
       if (parsed.description && descChars < MAX_REF_DESC_CHARS) {
         const chunk = cut(parsed.description, MAX_REF_DESC_CHARS - descChars);
@@ -337,8 +328,50 @@ function readSkillReferences(
         const chunk = buf.length <= rem ? parsed.body : buf.subarray(0, rem).toString('utf8').replace(/\uFFFD+$/, '');
         if (chunk) { bodies.push(chunk); bodyBytes += Buffer.byteLength(chunk, 'utf8') + 1; childBody = chunk; }
       }
-      if (childTriggers.length || childDesc || childBody) refs.push({ triggers: childTriggers, description: childDesc, body: childBody });
+      pending.push({ parsed, childDesc, childBody });
     }
+  }
+  const childTrigs: string[][] = pending.map(() => []);
+  const childSeen: Set<string>[] = pending.map(() => new Set());
+  let dupAssoc = 0;
+  const maxDupAssoc = MAX_REF_TRIGGERS * 3;
+  const admit = (idx: number, rawTrig: string) => {
+    const c = cut(rawTrig, MAX_TRIGGER_CHARS);
+    if (!c) return;
+    const key = c.toLowerCase();
+    if (childSeen[idx]!.has(key)) return;
+    if (!seenTrig.has(key)) {
+      if (seenTrig.size >= MAX_REF_TRIGGERS) return;
+      seenTrig.add(key);
+      triggers.push(c);
+      childSeen[idx]!.add(key);
+      childTrigs[idx]!.push(c);
+    } else if (dupAssoc < maxDupAssoc) {
+      dupAssoc++;
+      childSeen[idx]!.add(key);
+      childTrigs[idx]!.push(c);
+    }
+  };
+  let maxSec = 0;
+  for (let i = 0; i < pending.length; i++) {
+    const p = pending[i]!.parsed;
+    const nPrimary = p.primaryTriggerCount ?? p.triggers.length;
+    for (let j = 0; j < nPrimary; j++) admit(i, p.triggers[j]!);
+    const sec = p.triggers.length - nPrimary;
+    if (sec > maxSec) maxSec = sec;
+  }
+  for (let slot = 0; slot < maxSec; slot++) {
+    for (let i = 0; i < pending.length; i++) {
+      const p = pending[i]!.parsed;
+      const nPrimary = p.primaryTriggerCount ?? p.triggers.length;
+      const t = p.triggers[nPrimary + slot];
+      if (t !== undefined) admit(i, t);
+    }
+  }
+  for (let i = 0; i < pending.length; i++) {
+    const { childDesc, childBody } = pending[i]!;
+    const ct = childTrigs[i]!;
+    if (ct.length || childDesc || childBody) refs.push({ triggers: ct, description: childDesc, body: childBody });
   }
   return {
     ...(triggers.length ? { refTriggers: triggers } : {}),
