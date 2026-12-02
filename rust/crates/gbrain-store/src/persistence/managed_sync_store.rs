@@ -165,6 +165,11 @@ pub(super) fn op_row(
     get_json::<HousekeepingRow>(read, &parent_key(op, fingerprint)?)
 }
 
+/// The float8 cast's refusal of a value no double holds.
+fn float8_out_of_range() -> StoreError {
+    StoreError::invalid("value out of range for type double precision")
+}
+
 /// `completed_keys->0`: the first element, or None for an empty or non-array value.
 pub(super) fn first(row: &HousekeepingRow) -> Option<&Value> {
     row.completed_keys.as_array().and_then(|a| a.first())
@@ -437,12 +442,26 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
                 .into_iter()
                 .filter(|(fingerprint, _)| fingerprint.starts_with(&prefix))
                 .collect();
-            let usd: f64 = matched
-                .iter()
-                .filter_map(|(_, row)| {
-                    first_text(row, "usd").and_then(|n| n.trim().parse::<f64>().ok())
-                })
-                .sum();
+            // `sum((completed_keys->0->>'usd')::numeric)::float8`: a null amount adds nothing, text that is not a
+            // number is the numeric cast's error, and a total (or a lone amount) no double holds is the float8
+            // cast's error.
+            let mut usd = 0.0_f64;
+            let mut infinite_input = false;
+            for (_, row) in &matched {
+                let Some(amount) = first_text(row, "usd") else {
+                    continue;
+                };
+                let n = crate::jobs::numeric_text(&amount)?;
+                let said_infinity = amount.to_ascii_lowercase().contains("inf");
+                if n.is_infinite() && !said_infinity {
+                    return Err(float8_out_of_range());
+                }
+                infinite_input |= n.is_infinite();
+                usd += n;
+            }
+            if usd.is_infinite() && !infinite_input {
+                return Err(float8_out_of_range());
+            }
             rows(vec![json!({ "usd": usd, "rows": matched.len() })])
         }
 
