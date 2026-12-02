@@ -156,7 +156,11 @@ fn a_managed_atom_a_run_reused_at_the_pages_content_is_counted_not_grouped() {
     };
     // Before any checkpoint every drifted atom is a group.
     assert_eq!(store.count_reused_managed_atoms().unwrap(), 0);
-    assert_eq!(store.list_body_recheck_groups().unwrap().len(), 3);
+    let drifted = vec![
+        json!({"page_id": origin, "sh": "eeeeeeeeeeeeeeee", "n": 1}),
+        json!({"page_id": origin, "sh": "ffffffffffffffff", "n": 2}),
+    ];
+    assert_eq!(store.list_body_recheck_groups().unwrap(), drifted);
     // A failed run is not a reuse.
     store
         .write_op_checkpoint_record(
@@ -166,6 +170,7 @@ fn a_managed_atom_a_run_reused_at_the_pages_content_is_counted_not_grouped() {
         )
         .unwrap();
     assert_eq!(store.count_reused_managed_atoms().unwrap(), 0);
+    assert_eq!(store.list_body_recheck_groups().unwrap(), drifted);
     // A whole run that reused the atoms at the page's current content is.
     store
         .write_op_checkpoint_record(
