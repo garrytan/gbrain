@@ -283,6 +283,9 @@ export async function runWriteOverheadBenchmark(opts: {
 }): Promise<WriteOverheadReceipt> {
   const startedAt = new Date().toISOString();
   const repeats = opts.repeats ?? DEFAULT_WRITE_OVERHEAD_REPEATS;
+  if (!Number.isInteger(repeats) || repeats <= 0) {
+    throw new Error(`write-overhead: --repeats must be a positive integer (got ${repeats})`);
+  }
   const auditSeeds = [...(opts.auditSeeds ?? DEFAULT_AUDIT_OVERHEAD_SEEDS)];
   const pqSeeds = [...(opts.pqSeeds ?? DEFAULT_PQ_OVERHEAD_SEEDS)];
   const weeklyLogsPerEntity = opts.weeklyLogsPerEntity ?? 45;
@@ -395,7 +398,7 @@ export async function runWriteOverheadBenchmark(opts: {
     n_scored: nTotal,
     completion_rate: nTotal > 0 ? 1 : 0,
     errors: [],
-    publishable: passesZeroNet && !opts.allowSameBuildForTest,
+    publishable: passesZeroNet && !opts.allowSameBuildForTest && repeats >= DEFAULT_WRITE_OVERHEAD_REPEATS,
     accounting: {
       planned: nTotal,
       attempted: nTotal,

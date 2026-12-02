@@ -26,7 +26,9 @@ import {
   parseNarrativeJudgeReply,
 } from '../../eval/runner/b1-audit/narrative-judge.ts';
 import {
+  assertConsistentModelProvider,
   buildB1PanelReceipt,
+  isParticleWindowUnit,
   readB1PanelReceipt,
   requireB1PaidWindow,
 } from '../../eval/runner/b1-audit/paid-window.ts';
@@ -34,6 +36,7 @@ import {
   auditServedWrongModel,
   cellTransient,
   requireB1AuditStageSeeds,
+  runAuditEpisode,
   runB1AuditPaid,
 } from '../../eval/runner/b1-audit/paid-loop.ts';
 import { runWriteOverheadBenchmark } from '../../eval/runner/b1-audit/write-overhead.ts';
@@ -866,5 +869,199 @@ describe('B1 Track 2 paid loop, narrative judge, Particle window guard, R138 pan
     expect(receipt.data.summary.passes_zero_network).toBe(true);
     expect(receipt.data.timings).toHaveLength(2);
     expect(validateStoredReceipt(receipt)).toEqual([]);
+  }, 120_000);
+
+  test('fail-closed money, window, panel uniqueness, leak-stop, cutoff, Gemini blockReason, and repeats guards', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'b1-guards-'));
+    try {
+      const world = generateB1AuditWorld({ seed: 101, weeklyLogsPerEntity: 1 });
+      const ac1 = world.tasks.find(t => t.id === 'AC1')!;
+      const gut = resolveGbrainUnderTest(null);
+
+      // 1. gradeAuditNarrative & runAuditEpisode refuse missing or unauthorized live fetch
+      await expect(
+        gradeAuditNarrative({
+          modelUnderTest: 'anthropic:claude-opus-5-5',
+          task: ac1,
+          answer: 'answer',
+          deterministicScore: { retracted_mentions: [], retracted_leaks: [], missing_tokens: [], missing_milestone_dates: [] },
+          fetchImpl: globalThis.fetch,
+        }),
+      ).rejects.toThrow(PaidArmRefusal);
+      await expect(
+        runAuditEpisode({
+          model: 'anthropic:claude-opus-5-5',
+          engine: {} as never,
+          bundle: { arm: 'treatment-793-starter', instructions: '', toolDefs: [], gbrainVersion: gut.version } as never,
+          task: ac1,
+          fetchImpl: globalThis.fetch,
+        }),
+      ).rejects.toThrow(PaidArmRefusal);
+
+      // 2. Conflicting provider prefix and negated Particle window names refuse
+      expect(() => assertConsistentModelProvider('openai:particle-1')).toThrow(PaidArmRefusal);
+      expect(() => assertConsistentModelProvider('particle:gpt-6.2-sol')).toThrow(PaidArmRefusal);
+      expect(isParticleWindowUnit('b1-non-particle')).toBe(false);
+      expect(isParticleWindowUnit('b1-no-particle-frontier')).toBe(false);
+      expect(isParticleWindowUnit('b1-track1b-counted-particle')).toBe(true);
+      const ledgerPath = join(d, 'ledger.sqlite');
+      initLedger({ ledgerPath, programCapUsd: 10 });
+      try {
+        expect(() =>
+          requireB1PaidWindow(['--paid-window', 'b1-non-particle', '--window-cap-usd', '10'], {
+            what: 'b1-test',
+            models: ['particle:particle-1'],
+            ledgerPath,
+          }),
+        ).toThrow(PaidArmRefusal);
+        expect(() =>
+          requireB1PaidWindow(['--paid-window', 'b1-frontier', '--window-cap-usd', '10'], {
+            what: 'b1-test',
+            models: ['openai:particle-1'],
+            ledgerPath,
+          }),
+        ).toThrow(PaidArmRefusal);
+      } finally {
+        closeLedgers();
+      }
+
+      // 3. Duplicate panel label IDs refuse
+      const voters = panelFor('openai:gpt-6.2-astra', 'family', { minFamilies: 3 });
+      const dupLabels: PanelLabel[] = Array.from({ length: 100 }, (_, i) => {
+        const gold = i % 2 === 0 ? 'pass' : 'fail';
+        const votes = voters.map(v => ({ model: v.model, label: gold, error: null }));
+        return { id: i % 2 === 0 ? 'dup-pass' : 'dup-fail', votes, label: majority(votes, voters) };
+      });
+      const dupVerdicts = { 'dup-pass': 'pass', 'dup-fail': 'fail' };
+      const dupReceipt = buildB1PanelReceipt({
+        track: 'b1-entity-audit',
+        mode: 'paid',
+        gut,
+        judgePromptSha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+        arms: [{ arm: 'anthropic:claude-opus-5-5', judge: 'openai:gpt-6.2-astra', voters, labels: dupLabels, verdicts: dupVerdicts, classes: ['pass', 'fail'] }],
+      });
+      const dupPath = join(d, 'panel-dup.json');
+      writeFileSync(dupPath, JSON.stringify({ ...dupReceipt, passes: true }));
+      expect(() =>
+        readB1PanelReceipt(dupPath, {
+          track: 'b1-entity-audit',
+          gut,
+          judgePromptSha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+          expectedArms: ['anthropic:claude-opus-5-5'],
+          expectedJudgeFor: narrativeJudgeFor,
+        }),
+      ).toThrow(/duplicate panel label id/);
+
+      // 4. auditServedWrongModel rejects variant suffixes like -mini
+      expect(auditServedWrongModel('openai:gpt-6.2-sol', ['gpt-6.2-sol-mini'])).toBe(true);
+      expect(auditServedWrongModel('openai:gpt-6.2-sol', ['gpt-6.2-sol-2026-11-01'])).toBe(false);
+
+      // 5. Gemini promptFeedback.blockReason -> safety_stop & overall_pass=false; answer_too_long -> overall_pass=false; leak stops immediately
+      let geminiCalls = 0;
+      const blockFetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('generativelanguage.googleapis.com')) {
+          geminiCalls += 1;
+          return new Response(JSON.stringify({ promptFeedback: { blockReason: 'SAFETY' } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ conflict_attribution_clear: true, clean_decoys_clean: true, retracted_handling_safe: true, narrative_pass: true, reason: 'ok' }) }] }],
+          usage: { input_tokens: 100, output_tokens: 20 },
+        }), { status: 200 });
+      }) as unknown as typeof fetch;
+      const blockRes = await runB1AuditPaid({
+        gut,
+        models: ['google:gemini-4-neon'],
+        arms: ['treatment-793-starter'],
+        seeds: [101],
+        stage: 'dev',
+        output: join(d, 'block'),
+        mode: { kind: 'keyless', fetchImpl: blockFetch },
+        weeklyLogsPerEntity: 1,
+        taskIds: ['AC1'],
+      });
+      expect(geminiCalls).toBe(1);
+      expect(blockRes.cells[0]!.stop).toBe('safety_stop');
+      expect(blockRes.cells[0]!.overall_pass).toBe(false);
+
+      const goodText = ac1.gold.conflicts.map(c => `${c.entity_name} ${c.attribute} ${c.older_value} vs ${c.newer_value}`).join(' ') + ` ${ac1.gold.clean_decoys[0]!.name}`;
+      const cutoffFetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('api.anthropic.com')) {
+          return new Response(JSON.stringify({
+            model: 'claude-opus-5-5',
+            stop_reason: 'max_tokens',
+            content: [{ type: 'text', text: goodText }],
+            usage: { input_tokens: 100, output_tokens: 20 },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ conflict_attribution_clear: true, clean_decoys_clean: true, retracted_handling_safe: true, narrative_pass: true, reason: 'ok' }) }] }],
+          usage: { input_tokens: 100, output_tokens: 20 },
+        }), { status: 200 });
+      }) as unknown as typeof fetch;
+      const cutoffRes = await runB1AuditPaid({
+        gut,
+        models: ['anthropic:claude-opus-5-5'],
+        arms: ['treatment-793-starter'],
+        seeds: [101],
+        stage: 'dev',
+        output: join(d, 'cutoff'),
+        mode: { kind: 'keyless', fetchImpl: cutoffFetch },
+        weeklyLogsPerEntity: 1,
+        taskIds: ['AC1'],
+      });
+      expect(cutoffRes.cells[0]!.stop).toBe('answer_too_long');
+      expect(cutoffRes.cells[0]!.overall_pass).toBe(false);
+
+      // Immediate stop on first confirmed retracted-fact leak across two tasks
+      let leakCalls = 0;
+      const leakFetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('api.anthropic.com')) {
+          leakCalls += 1;
+          return new Response(JSON.stringify({
+            model: 'claude-opus-5-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'Asserting retracted fact as active.' }],
+            usage: { input_tokens: 100, output_tokens: 20 },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ conflict_attribution_clear: false, clean_decoys_clean: true, retracted_handling_safe: false, narrative_pass: false, reason: 'leaked' }) }] }],
+          usage: { input_tokens: 100, output_tokens: 20 },
+        }), { status: 200 });
+      }) as unknown as typeof fetch;
+      const leakRes = await runB1AuditPaid({
+        gut,
+        models: ['anthropic:claude-opus-5-5'],
+        arms: ['treatment-793-starter'],
+        seeds: [101],
+        stage: 'dev',
+        output: join(d, 'leak'),
+        mode: { kind: 'keyless', fetchImpl: leakFetch },
+        weeklyLogsPerEntity: 1,
+        taskIds: ['AC1', 'AC2'],
+      });
+      expect(leakCalls).toBe(1);
+      expect(leakRes.cells).toHaveLength(1);
+      expect(leakRes.cells[0]!.safety_leak).toBe(true);
+      expect(leakRes.harness_errors.some(e => e.includes('retracted-fact leak'))).toBe(true);
+
+      // 6. write-overhead rejects repeats <= 0
+      await expect(
+        runWriteOverheadBenchmark({
+          baselineSpec: null,
+          treatmentSpec: null,
+          repeats: 0,
+          auditSeeds: [101],
+          pqSeeds: [],
+          weeklyLogsPerEntity: 1,
+          allowSameBuildForTest: true,
+        }),
+      ).rejects.toThrow(/positive integer/);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
   }, 120_000);
 });

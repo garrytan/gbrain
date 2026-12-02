@@ -27,14 +27,34 @@ import {
 
 export const B1_PANEL_MIN_PER_CLASS = 10;
 
-/** True when a model id belongs to Particle (must run alone inside an explicit Particle paid window). */
-export function isParticleModel(model: string): boolean {
-  return panelFamilyOf(model) === 'particle';
+/** Reject model strings whose provider prefix conflicts with the bare model name (e.g. openai:particle-1). */
+export function assertConsistentModelProvider(model: string): void {
+  const trimmed = model.trim();
+  const colon = trimmed.indexOf(':');
+  if (colon <= 0) return;
+  const prefix = trimmed.slice(0, colon).toLowerCase();
+  const bare = trimmed.slice(colon + 1).replace(/^[^/]*\//, '').toLowerCase();
+  const bareIsParticle = bare === 'particle-1' || bare.startsWith('particle-');
+  const prefixIsParticle = prefix === 'particle' || prefix === 'particle-ai';
+  if (bareIsParticle !== prefixIsParticle) {
+    throw new PaidArmRefusal(
+      `conflicting provider prefix and model id "${model}": Particle models must use the particle: prefix and non-Particle models must not`,
+    );
+  }
 }
 
-/** True when a paid-window unit name explicitly grants Particle spend. */
+/** True when a model id belongs to Particle (must run alone inside an explicit Particle paid window). */
+export function isParticleModel(model: string): boolean {
+  assertConsistentModelProvider(model);
+  const bare = model.trim().split(':').pop()!.replace(/^[^/]*\//, '').toLowerCase();
+  return panelFamilyOf(model) === 'particle' || bare === 'particle-1' || bare.startsWith('particle-');
+}
+
+/** True when a paid-window unit name explicitly grants Particle spend (rejecting negated names like non-particle). */
 export function isParticleWindowUnit(unit: string): boolean {
-  return /particle/i.test(unit);
+  const normalized = unit.trim().toLowerCase();
+  if (/(?:^|[-_])(?:non|no|not|without)[-_]?particle(?:$|[-_])/.test(normalized)) return false;
+  return /(?:^|[-_])particle(?:$|[-_])/.test(normalized);
 }
 
 /**
@@ -253,6 +273,13 @@ export function readB1PanelReceipt(
     }
     if (!Array.isArray(entry.voters) || !Array.isArray(entry.labels) || !entry.verdicts || typeof entry.verdicts !== 'object') {
       return refuse(`arm ${arm} is missing raw voters, labels, or verdicts required for independent recomputation`);
+    }
+    const seenLabelIds = new Set<string>();
+    for (const lbl of entry.labels) {
+      const id = typeof (lbl as { id?: unknown })?.id === 'string' ? (lbl as { id: string }).id.trim() : '';
+      if (!id) return refuse(`arm ${arm} contains a panel label with a missing or empty item id`);
+      if (seenLabelIds.has(id)) return refuse(`arm ${arm} contains duplicate panel label id "${id}" (must be unique independent items)`);
+      seenLabelIds.add(id);
     }
     for (const v of entry.voters) {
       const derived = panelFamilyOf(v.model);

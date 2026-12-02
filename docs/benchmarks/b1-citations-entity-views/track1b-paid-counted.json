@@ -549,9 +549,16 @@
         "mean_output_tokens": 358.08229166666666
       },
       "judge": {
+        "scope": "primary conflict-aware judge calls (first + refreshed across 960 questions)",
         "calls": 1920,
         "mean_input_tokens": 540.5572916666666,
         "mean_output_tokens": 29.682291666666668
+      },
+      "judge_secondary": {
+        "scope": "secondary single-answer bridge judge calls (refreshed across 960 questions; combined judge total = 2,880 calls)",
+        "calls": 960,
+        "mean_input_tokens": 439.234375,
+        "mean_output_tokens": 42.65416666666667
       }
     }
   },

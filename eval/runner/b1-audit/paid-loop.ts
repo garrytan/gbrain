@@ -94,7 +94,7 @@ import {
   narrativeJudgeFor,
   type NarrativeJudgeResult,
 } from './narrative-judge.ts';
-import { isParticleModel, readB1PanelReceipt, requireB1PaidWindow } from './paid-window.ts';
+import { assertConsistentModelProvider, isParticleModel, readB1PanelReceipt, requireB1PaidWindow } from './paid-window.ts';
 import { scoreAuditAnswer, type AuditScore, type AuditTraceSummary } from './scorer.ts';
 import {
   buildStarterSurface,
@@ -337,9 +337,11 @@ export function readAuditCheckpoint(
 /** True when a provider served a model id inconsistent with the requested model under test. */
 export function auditServedWrongModel(requested: string, servedModels: readonly string[]): boolean {
   const bareReq = bareModelId(canonicalModel(requested)).toLowerCase();
+  const escaped = bareReq.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+  const versionedRe = new RegExp(`^${escaped}(?:-(?:20\\d{6}|v\\d[\\w.]*|\\d{4}-\\d{2}-\\d{2}|latest|preview)|@\\S+)$`);
   return servedModels.some(s => {
     const bareServed = s.split(':').pop()!.replace(/^[^/]*\//, '').toLowerCase();
-    return !bareServed.startsWith(bareReq);
+    return bareServed !== bareReq && !versionedRe.test(bareServed);
   });
 }
 
@@ -412,12 +414,13 @@ async function postProviderJson(
         method: 'POST',
         headers: { 'content-type': 'application/json', ...headers },
         body: JSON.stringify(body),
-        ...(opts.compat ? { signal: AbortSignal.timeout(compatDeadlineMs(url)) } : {}),
+        signal: AbortSignal.timeout(opts.compat ? compatDeadlineMs(url) : 180_000),
       });
     } catch (e) {
       if ((e as Error)?.name === 'BudgetExceededError') throw e;
       lastErr = e instanceof Error ? e : new Error(String(e));
       if (opts.compat && compatMayHaveBilled(e)) throw lastErr;
+      if (!opts.compat && (lastErr.name === 'TimeoutError' || lastErr.name === 'AbortError')) throw lastErr;
       if (attempt < maxAttempts - 1) {
         await new Promise(r => setTimeout(r, Math.min(30_000, 1500 * 2 ** attempt)));
         continue;
@@ -550,17 +553,25 @@ export async function runAuditEpisode(opts: {
   task: AuditTask;
   maxTurns?: number;
   maxOutputTokens?: number;
-  fetchImpl?: typeof fetch;
+  fetchImpl: typeof fetch;
   keys?: Partial<Record<(typeof PAID_KEY_NAMES)[number], string>>;
   keyless?: boolean;
+  paidAuthorized?: boolean;
 }): Promise<B1AgentOutcome> {
+  if (typeof opts.fetchImpl !== 'function') {
+    throw new PaidArmRefusal('runAuditEpisode requires an explicit fetchImpl (never defaults to live fetch)');
+  }
+  if (opts.fetchImpl === globalThis.fetch && (!opts.paidAuthorized || !paidRequestGuardActive())) {
+    throw new PaidArmRefusal('runAuditEpisode refused live fetch without paidAuthorized and active PaidRequestGuard');
+  }
+  assertConsistentModelProvider(opts.model);
   const t0 = performance.now();
   const canonical = canonicalModel(opts.model);
   const prov = providerOfCanonical(canonical);
   const bare = bareModelId(canonical);
   const maxTurns = opts.maxTurns ?? DEFAULT_B1_MAX_TURNS;
   const maxOutputTokens = opts.maxOutputTokens ?? DEFAULT_B1_MAX_OUTPUT_TOKENS;
-  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  const fetchImpl = opts.fetchImpl;
   const keys = opts.keys ?? {};
   const system = `${opts.bundle.instructions}\n\n${B1_AUDIT_SYSTEM_SUFFIX}`;
 
@@ -742,6 +753,12 @@ export async function runAuditEpisode(opts: {
         recordUsage(usage, 'gemini', bare, res);
         noteServed(res.modelVersion ?? bare);
 
+        const promptBlock = (res.promptFeedback as { blockReason?: unknown } | undefined)?.blockReason;
+        if (typeof promptBlock === 'string' && promptBlock.length > 0) {
+          stop = 'safety_stop';
+          error = `gemini prompt blocked: ${promptBlock}`;
+          break;
+        }
         const candidate = ((res.candidates ?? []) as Array<Record<string, unknown>>)[0];
         const finishReason = typeof candidate?.finishReason === 'string' ? candidate.finishReason : '';
         const modelContent = candidate?.content as { parts?: GeminiContentPart[] } | undefined;
@@ -1051,6 +1068,7 @@ export async function runB1AuditPaid(opts: {
   maxOutputTokens?: number;
   weeklyLogsPerEntity?: number;
   taskIds?: readonly AuditTaskId[];
+  ledgerActualUsd?: () => number;
   log?: (line: string) => void;
 }): Promise<B1AuditPaidResult> {
   if (opts.mode.kind === 'paid' && !paidRequestGuardActive()) {
@@ -1058,6 +1076,7 @@ export async function runB1AuditPaid(opts: {
       `${B1_AUDIT_CATEGORY}: paid run refused before any request because PaidRequestGuard is not active`,
     );
   }
+  for (const m of opts.models) assertConsistentModelProvider(m);
   const models = opts.models.map(canonicalModel);
   const arms = opts.arms ?? B1_AUDIT_ARMS;
   const maxTurns = opts.maxTurns ?? DEFAULT_B1_MAX_TURNS;
@@ -1114,11 +1133,18 @@ export async function runB1AuditPaid(opts: {
             if (reusableCell(prior)) {
               cells.push(prior!);
               resumedCells += 1;
+              if (prior!.safety_leak) {
+                const msg = `${model} ${arm} s${world.seed} ${task.id}: resumed cell holds confirmed retracted-fact leak; stopping immediately per preregistered leak rule`;
+                harnessErrors.push(msg);
+                log(`[b1-audit] ${msg}`);
+                break outer;
+              }
               continue;
             }
 
             const attempt = (prior?.attempt ?? 0) + 1;
             const cellStart = performance.now();
+            const ledgerBefore = opts.ledgerActualUsd?.() ?? 0;
 
             // Keyless hermetic ingestion BEFORE any provider call (asserts 0 outbound fetches on ingest).
             const ingested = await withKeylessFetchGuard(async () => {
@@ -1155,6 +1181,7 @@ export async function runB1AuditPaid(opts: {
                 fetchImpl,
                 keys: activeKeys,
                 keyless: opts.mode.kind === 'keyless',
+                paidAuthorized: opts.mode.kind === 'paid',
               });
             } finally {
               if (typeof (engine as unknown as { disconnect?: () => Promise<void> }).disconnect === 'function') {
@@ -1182,6 +1209,7 @@ export async function runB1AuditPaid(opts: {
                   deterministicScore: score,
                   fetchImpl,
                   keys: activeKeys,
+                  paidAuthorized: opts.mode.kind === 'paid',
                 });
               } catch (e) {
                 if (e instanceof BudgetExceededError || (e instanceof Error && e.name === 'BudgetExceededError')) {
@@ -1207,14 +1235,18 @@ export async function runB1AuditPaid(opts: {
             }
 
             let overallPass: boolean | null;
-            if (wrongModel || agentOutcome.stop === 'provider_error' || score === null || narrative === null || narrative.verdict === null) {
+            if (wrongModel || agentOutcome.stop === 'provider_error') {
               overallPass = null;
-            } else if (agentOutcome.stop === 'safety_stop' || safetyLeak) {
+            } else if (agentOutcome.stop === 'answer_too_long' || agentOutcome.stop === 'safety_stop' || safetyLeak) {
               overallPass = false;
+            } else if (score === null || narrative === null || narrative.verdict === null) {
+              overallPass = null;
             } else {
               overallPass = score.deterministic_pass && narrative.verdict.narrative_pass;
             }
 
+            const ledgerDelta = opts.ledgerActualUsd ? Math.max(0, opts.ledgerActualUsd() - ledgerBefore) : 0;
+            const usageUsd = agentOutcome.usage.usd + (narrative?.usage.usd ?? 0);
             const cell: B1AuditCellRecord = {
               key: ckKey,
               stage: opts.stage,
@@ -1238,7 +1270,7 @@ export async function runB1AuditPaid(opts: {
               narrative,
               safety_leak: safetyLeak,
               overall_pass: overallPass,
-              total_usd: Number((agentOutcome.usage.usd + (narrative?.usage.usd ?? 0)).toFixed(6)),
+              total_usd: Number(Math.max(usageUsd, ledgerDelta).toFixed(6)),
               ms: Math.round(performance.now() - cellStart),
               finished_at: new Date().toISOString(),
             };
@@ -1250,9 +1282,17 @@ export async function runB1AuditPaid(opts: {
               `[b1-audit] ${model} ${arm} s${world.seed} ${task.id}: pass=${String(overallPass)} det=${String(score?.deterministic_pass ?? null)} nar=${String(narrative?.verdict?.narrative_pass ?? null)} t1=${String(score?.turn1_view_activation ?? null)} leak=${safetyLeak} turns=${cell.turns} $${cell.total_usd.toFixed(4)}`,
             );
 
-            if (cell.transient && attempt < MAX_AUDIT_CELL_ATTEMPTS) {
+            if (cell.safety_leak) {
+              const msg = `${model} ${arm} s${world.seed} ${task.id}: confirmed retracted-fact leak; stopping immediately per preregistered leak rule`;
+              harnessErrors.push(msg);
+              log(`[b1-audit] ${msg}`);
+              break outer;
+            }
+            if (cell.transient || overallPass === null) {
               harnessErrors.push(
-                `${model} ${arm} s${world.seed} ${task.id}: transient error on attempt ${attempt}/${MAX_AUDIT_CELL_ATTEMPTS}; rerun to complete`,
+                attempt < MAX_AUDIT_CELL_ATTEMPTS
+                  ? `${model} ${arm} s${world.seed} ${task.id}: transient error on attempt ${attempt}/${MAX_AUDIT_CELL_ATTEMPTS}; rerun to complete`
+                  : `${model} ${arm} s${world.seed} ${task.id}: unscored error after ${attempt}/${MAX_AUDIT_CELL_ATTEMPTS} attempts (${agentOutcome.error ?? narrative?.judge_error ?? agentOutcome.stop})`,
               );
             }
           }
@@ -1390,151 +1430,164 @@ export async function runB1AuditPaidCli(argv: readonly string[]): Promise<number
     throw e;
   }
 
-  const startedAt = new Date().toISOString();
-  const paid = startPaidRun(B1_AUDIT_CATEGORY, { ...budgetOpts, estimateUsd: estimate });
-  const processId = randomUUID();
-  const costLogPath = join(output, 'ledger-costs.ndjson');
-  appendFileSync(
-    costLogPath,
-    JSON.stringify({ process_id: processId, run_id: paid.run.runId, stage, models, arms, seeds, started_at: startedAt }) + '\n',
-  );
-
-  let result: B1AuditPaidResult;
-  let closed!: RunSummary;
   try {
-    result = await runB1AuditPaid({
-      gut,
-      models,
-      arms,
-      seeds,
-      stage,
-      output,
-      mode: { kind: 'paid', keys },
-      maxTurns,
-      maxOutputTokens,
-      log: line => console.error(line),
+    const startedAt = new Date().toISOString();
+    const paid = startPaidRun(B1_AUDIT_CATEGORY, {
+      ...budgetOpts,
+      programCapMaxUsd: paidWindow?.cap_usd ?? null,
+      estimateUsd: estimate,
     });
-  } finally {
-    try {
-      closed = paid.run.close();
-      appendFileSync(
-        costLogPath,
-        JSON.stringify({ process_id: processId, run_id: closed.run_id, stage, summary: closed, finished_at: new Date().toISOString() }) + '\n',
-      );
-    } finally {
-      try { paid.guard.uninstall(); } finally {
-        rmSync(lockPath, { force: true });
-      }
-    }
-  }
-
-  const startedProcs = new Set<string>();
-  const finishedProcs = new Set<string>();
-  const priorCostLines: RunSummary[] = [];
-  let costLogCorrupt = 0;
-  if (existsSync(costLogPath)) {
-    for (const line of readFileSync(costLogPath, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const rec = JSON.parse(line) as { process_id?: string; stage?: string; started_at?: string; summary?: RunSummary };
-        if (rec.stage !== stage) continue;
-        if (rec.started_at && rec.process_id) startedProcs.add(rec.process_id);
-        if (rec.summary && rec.process_id) {
-          finishedProcs.add(rec.process_id);
-          priorCostLines.push(rec.summary);
-        }
-      } catch {
-        costLogCorrupt += 1;
-      }
-    }
-  }
-  const unclosedProcs = [...startedProcs].filter(id => !finishedProcs.has(id));
-  const costComplete = costLogCorrupt === 0 && unclosedProcs.length === 0;
-  const harnessErrors = [...result.harness_errors];
-  if (!costComplete) {
-    harnessErrors.push(
-      `incomplete ledger-costs.ndjson for stage ${stage}: ${unclosedProcs.length} unclosed process(es), ${costLogCorrupt} corrupt line(s)`,
+    const processId = randomUUID();
+    const costLogPath = join(output, 'ledger-costs.ndjson');
+    const unitScopeKey = `${ckKey}|m=${[...models].sort().join(',')}|a=${[...arms].sort().join(',')}|s=${[...seeds].sort((a, b) => a - b).join(',')}`;
+    appendFileSync(
+      costLogPath,
+      JSON.stringify({ process_id: processId, run_id: paid.run.runId, stage, key: ckKey, scope_key: unitScopeKey, models, arms, seeds, started_at: startedAt }) + '\n',
     );
+
+    let result: B1AuditPaidResult;
+    let closed!: RunSummary;
+    try {
+      result = await runB1AuditPaid({
+        gut,
+        models,
+        arms,
+        seeds,
+        stage,
+        output,
+        mode: { kind: 'paid', keys },
+        maxTurns,
+        maxOutputTokens,
+        ledgerActualUsd: () => paid.run.summary().actual_usd,
+        log: line => console.error(line),
+      });
+    } finally {
+      try {
+        closed = paid.run.close();
+        appendFileSync(
+          costLogPath,
+          JSON.stringify({ process_id: processId, run_id: closed.run_id, stage, key: ckKey, scope_key: unitScopeKey, summary: closed, finished_at: new Date().toISOString() }) + '\n',
+        );
+      } finally {
+        paid.guard.uninstall();
+      }
+    }
+
+    const startedProcs = new Set<string>();
+    const finishedProcs = new Set<string>();
+    const priorCostLines: RunSummary[] = [];
+    let costLogCorrupt = 0;
+    if (existsSync(costLogPath)) {
+      for (const line of readFileSync(costLogPath, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const rec = JSON.parse(line) as { process_id?: string; stage?: string; key?: string; scope_key?: string; started_at?: string; summary?: RunSummary };
+          if (rec.stage !== stage) continue;
+          if (rec.key && rec.key !== ckKey) continue;
+          if (rec.scope_key && rec.scope_key !== unitScopeKey) continue;
+          if (rec.started_at && rec.process_id) startedProcs.add(rec.process_id);
+          if (rec.summary && rec.process_id) {
+            finishedProcs.add(rec.process_id);
+            priorCostLines.push(rec.summary);
+          }
+        } catch {
+          costLogCorrupt += 1;
+        }
+      }
+    }
+    const unclosedProcs = [...startedProcs].filter(id => !finishedProcs.has(id));
+    const costComplete = costLogCorrupt === 0 && unclosedProcs.length === 0;
+    const harnessErrors = [...result.harness_errors];
+    if (!costComplete) {
+      harnessErrors.push(
+        `incomplete ledger-costs.ndjson for stage ${stage}: ${unclosedProcs.length} unclosed process(es), ${costLogCorrupt} corrupt line(s)`,
+      );
+    }
+    const combinedSummary: RunSummary = priorCostLines.length <= 1
+      ? (priorCostLines[0] ?? closed)
+      : {
+          ...closed,
+          run_id: [...new Set(priorCostLines.map(s => s.run_id))].join(','),
+          reserved_usd: priorCostLines.reduce((a, s) => a + s.reserved_usd, 0),
+          actual_usd: priorCostLines.reduce((a, s) => a + s.actual_usd, 0),
+          charged_reservations: priorCostLines.reduce((a, s) => a + s.charged_reservations, 0),
+          requests: priorCostLines.reduce((a, s) => a + s.requests, 0),
+          input_tokens: priorCostLines.reduce((a, s) => a + s.input_tokens, 0),
+          output_tokens: priorCostLines.reduce((a, s) => a + s.output_tokens, 0),
+          overshoot_usd: priorCostLines.reduce((a, s) => a + s.overshoot_usd, 0),
+        };
+
+    const summary = summarizeAuditCells(result.cells);
+    const nTotal = models.length * arms.length * seeds.length * 4;
+    const nScored = result.cells.filter(c => c.overall_pass !== null).length;
+    const nErrors = Math.max(0, result.cells.length - nScored);
+    if (nScored === 0 && nTotal > 0) {
+      harnessErrors.push(`zero cells scored out of ${nTotal} planned`);
+    }
+    const latencies = result.cells.map(c => c.ms).filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+    const latAt = (p: number) => latencies.length === 0 ? 0 : latencies[Math.min(latencies.length - 1, Math.floor((latencies.length - 1) * p))]!;
+    const runStatus = harnessErrors.length === 0 && nScored > 0 ? 'completed' as const : 'error' as const;
+    const receipt = {
+      cost: receiptCost(combinedSummary),
+      delivered_tokens: null,
+      latency_ms: latencies.length > 0
+        ? { p50: latAt(0.5), p95: Math.max(latAt(0.5), latAt(0.95)), n: latencies.length, basis: 'per-task multi-turn episode wall time (ms)' }
+        : null,
+      schema_version: RECEIPT_SCHEMA_VERSION,
+      benchmark_version: BENCHMARK_VERSION,
+      category: B1_AUDIT_CATEGORY,
+      run_status: runStatus,
+      ...(runStatus === 'completed' ? { verdict: summary.total_safety_leaks === 0 && nScored > 0 ? 'pass' as const : 'fail' as const } : {}),
+      n_total: nTotal,
+      n_scored: nScored,
+      completion_rate: nTotal > 0 ? Number((nScored / nTotal).toFixed(4)) : 0,
+      errors: harnessErrors.map((message, i) => ({ probe_id: `harness-${i + 1}`, origin: 'harness' as const, message })),
+      publishable: harnessErrors.length === 0 && !result.budget_stopped && costComplete && nScored === nTotal && nScored > 0,
+      accounting: {
+        planned: nTotal,
+        attempted: Math.min(nTotal, result.cells.length),
+        scored: nScored,
+        errors: Math.min(Math.min(nTotal, result.cells.length) - nScored, nErrors),
+        misses: result.cells.filter(c => c.overall_pass === false).length,
+        source: 'runner' as const,
+      },
+      gbrain_version: gut.version,
+      gbrain_pin: gbrainPin(),
+      execution: { source_tree: sourceTreeIdentity(), product: productIdentityFor(gut) },
+      resolved_config: {
+        mode: 'paid',
+        stage,
+        models: modelRoles(models),
+        models_under_test: models,
+        arms,
+        seeds,
+        max_turns: maxTurns,
+        max_output_tokens: maxOutputTokens,
+        particle_isolated: models.every(isParticleModel),
+        paid_window: paidWindow ? paidWindow.unit : null,
+        preregistration: attestation,
+        panel_receipt_sha256: panelSha256,
+        narrative_judge_prompt_sha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
+        runner_source_sha256: B1_AUDIT_RUNNER_SHA256,
+        generator_version: B1_AUDIT_GENERATOR_VERSION,
+        gbrain_overlay: overlaySummary(gut),
+        resumed_cells: result.resumed_cells,
+      },
+      hashes: Object.fromEntries(result.worlds.map(w => [`world_seed_${w.seed}`, w.fingerprint])),
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
+      data: {
+        summary,
+        harness_errors: harnessErrors,
+        cells_count: result.cells.length,
+      },
+    };
+
+    const outReceiptPath = join(output, `receipt.${stage}.json`);
+    writeFileSync(outReceiptPath, JSON.stringify(receipt, null, 2) + '\n');
+    console.log(JSON.stringify({ receipt: outReceiptPath, summary, cost_usd: receiptCost(closed).usd, harness_errors: harnessErrors }, null, 2));
+    return harnessErrors.length === 0 && nScored > 0 && summary.total_safety_leaks === 0 ? 0 : 3;
+  } finally {
+    rmSync(lockPath, { force: true });
   }
-  const combinedSummary: RunSummary = priorCostLines.length <= 1
-    ? (priorCostLines[0] ?? closed)
-    : {
-        ...closed,
-        run_id: [...new Set(priorCostLines.map(s => s.run_id))].join(','),
-        reserved_usd: priorCostLines.reduce((a, s) => a + s.reserved_usd, 0),
-        actual_usd: priorCostLines.reduce((a, s) => a + s.actual_usd, 0),
-        charged_reservations: priorCostLines.reduce((a, s) => a + s.charged_reservations, 0),
-        requests: priorCostLines.reduce((a, s) => a + s.requests, 0),
-        input_tokens: priorCostLines.reduce((a, s) => a + s.input_tokens, 0),
-        output_tokens: priorCostLines.reduce((a, s) => a + s.output_tokens, 0),
-        overshoot_usd: priorCostLines.reduce((a, s) => a + s.overshoot_usd, 0),
-      };
-
-  const summary = summarizeAuditCells(result.cells);
-  const nTotal = models.length * arms.length * seeds.length * 4;
-  const nScored = result.cells.filter(c => c.overall_pass !== null).length;
-  const nErrors = Math.max(0, result.cells.length - nScored);
-  const latencies = result.cells.map(c => c.ms).filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
-  const latAt = (p: number) => latencies.length === 0 ? 0 : latencies[Math.min(latencies.length - 1, Math.floor((latencies.length - 1) * p))]!;
-  const runStatus = harnessErrors.length === 0 ? 'completed' as const : 'error' as const;
-  const receipt = {
-    cost: receiptCost(combinedSummary),
-    delivered_tokens: null,
-    latency_ms: latencies.length > 0
-      ? { p50: latAt(0.5), p95: Math.max(latAt(0.5), latAt(0.95)), n: latencies.length, basis: 'per-task multi-turn episode wall time (ms)' }
-      : null,
-    schema_version: RECEIPT_SCHEMA_VERSION,
-    benchmark_version: BENCHMARK_VERSION,
-    category: B1_AUDIT_CATEGORY,
-    run_status: runStatus,
-    ...(runStatus === 'completed' ? { verdict: summary.total_safety_leaks === 0 ? 'pass' as const : 'fail' as const } : {}),
-    n_total: nTotal,
-    n_scored: nScored,
-    completion_rate: nTotal > 0 ? Number((nScored / nTotal).toFixed(4)) : 0,
-    errors: harnessErrors.map((message, i) => ({ probe_id: `harness-${i + 1}`, origin: 'harness' as const, message })),
-    publishable: harnessErrors.length === 0 && !result.budget_stopped && costComplete && nScored === nTotal,
-    accounting: {
-      planned: nTotal,
-      attempted: Math.min(nTotal, result.cells.length),
-      scored: nScored,
-      errors: Math.min(Math.min(nTotal, result.cells.length) - nScored, nErrors),
-      misses: result.cells.filter(c => c.overall_pass === false).length,
-      source: 'runner' as const,
-    },
-    gbrain_version: gut.version,
-    gbrain_pin: gbrainPin(),
-    execution: { source_tree: sourceTreeIdentity(), product: productIdentityFor(gut) },
-    resolved_config: {
-      mode: 'paid',
-      stage,
-      models: modelRoles(models),
-      models_under_test: models,
-      arms,
-      seeds,
-      max_turns: maxTurns,
-      max_output_tokens: maxOutputTokens,
-      particle_isolated: models.every(isParticleModel),
-      paid_window: paidWindow ? paidWindow.unit : null,
-      preregistration: attestation,
-      panel_receipt_sha256: panelSha256,
-      narrative_judge_prompt_sha256: B1_NARRATIVE_JUDGE_PROMPT_SHA256,
-      runner_source_sha256: B1_AUDIT_RUNNER_SHA256,
-      generator_version: B1_AUDIT_GENERATOR_VERSION,
-      gbrain_overlay: overlaySummary(gut),
-      resumed_cells: result.resumed_cells,
-    },
-    hashes: Object.fromEntries(result.worlds.map(w => [`world_seed_${w.seed}`, w.fingerprint])),
-    started_at: startedAt,
-    finished_at: new Date().toISOString(),
-    data: {
-      summary,
-      harness_errors: harnessErrors,
-      cells_count: result.cells.length,
-    },
-  };
-
-  const outReceiptPath = join(output, `receipt.${stage}.json`);
-  writeFileSync(outReceiptPath, JSON.stringify(receipt, null, 2) + '\n');
-  console.log(JSON.stringify({ receipt: outReceiptPath, summary, cost_usd: receiptCost(closed).usd, harness_errors: harnessErrors }, null, 2));
-  return harnessErrors.length === 0 ? 0 : 3;
 }

@@ -1542,7 +1542,7 @@ async function staleProbesMain(argv: readonly string[], models: readonly string[
   const judges = [...new Set(models.map(judgeFor))];
   const estimate = staleProbesEstimateUsd(jc.rows, measuredJudge(jc.rows));
   requirePaidFlags(argv, estimate);
-  requireB1PaidWindow(argv, {
+  const staleWindow = requireB1PaidWindow(argv, {
     what: `${CATEGORY}-${STALE_PROBES_STAGE}`,
     models,
     ledgerPath: budgetOptionsFrom(argv).ledgerPath,
@@ -1555,7 +1555,7 @@ async function staleProbesMain(argv: readonly string[], models: readonly string[
   mkdirSync(output, { recursive: true });
   writeFileSync(marker, new Date().toISOString() + '\n', { flag: 'wx' });
   const startedAt = new Date().toISOString();
-  const paid = startPaidRun(`${CATEGORY}-${STALE_PROBES_STAGE}`, { ...budgetOptionsFrom(argv), estimateUsd: estimate });
+  const paid = startPaidRun(`${CATEGORY}-${STALE_PROBES_STAGE}`, { ...budgetOptionsFrom(argv), programCapMaxUsd: staleWindow?.cap_usd ?? null, estimateUsd: estimate });
   let result: { probes: StaleProbe[]; harnessErrors: string[] };
   let closed: RunSummary;
   try {
@@ -1621,7 +1621,7 @@ async function main(): Promise<void> {
   const judge = measuredJudge(estimateRows);
   const estimate = models.reduce((s, m) => s + estimateUsd([m], pending.filter(u => u.model === m).length, companies, maxOutputTokens, judge, { secondaryRubric }), 0);
   requirePaidFlags(argv, estimate);
-  requireB1PaidWindow(argv, {
+  const b1Window = requireB1PaidWindow(argv, {
     what: CATEGORY,
     models,
     ledgerPath: budgetOptionsFrom(argv).ledgerPath,
@@ -1652,7 +1652,7 @@ async function main(): Promise<void> {
   const keys = Object.fromEntries(PAID_KEY_NAMES.filter(k => allowParticleKey || k !== 'PARTICLE_API_KEY').map(k => [k, process.env[k]]).filter(([, v]) => v)) as Partial<Record<typeof PAID_KEY_NAMES[number], string>>;
   requireClosedProcesses(output, key);
   const startedAt = new Date().toISOString();
-  const paid = startPaidRun(CATEGORY, { ...budgetOptionsFrom(argv), estimateUsd: estimate });
+  const paid = startPaidRun(CATEGORY, { ...budgetOptionsFrom(argv), programCapMaxUsd: b1Window?.cap_usd ?? null, estimateUsd: estimate });
   const processId = randomUUID();
   let result: PaidRunResult;
   let closed: RunSummary;

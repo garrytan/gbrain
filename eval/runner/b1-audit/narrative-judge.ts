@@ -16,7 +16,8 @@
  */
 import { createHash } from 'node:crypto';
 import type { AuditTask } from '../../generators/b1-audit-gen.ts';
-import { responseUsd } from '../budget-ledger.ts';
+import { paidRequestGuardActive, responseUsd } from '../budget-ledger.ts';
+import { PaidArmRefusal } from '../paid-arm.ts';
 import { familyOf, judgeFor, redactProviderText } from '../pinned-questions-paid.ts';
 import type { AuditScore } from './scorer.ts';
 
@@ -259,15 +260,19 @@ export async function gradeAuditNarrative(opts: {
   task: AuditTask;
   answer: string;
   deterministicScore: Pick<AuditScore, 'retracted_mentions' | 'retracted_leaks' | 'missing_tokens' | 'missing_milestone_dates'>;
-  fetchImpl?: typeof fetch;
+  fetchImpl: typeof fetch;
   keys?: { OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string };
+  paidAuthorized?: boolean;
 }): Promise<NarrativeJudgeResult> {
+  if (typeof opts.fetchImpl !== 'function') {
+    throw new PaidArmRefusal('gradeAuditNarrative requires an explicit fetchImpl (never defaults to live fetch)');
+  }
+  if (opts.fetchImpl === globalThis.fetch && (!opts.paidAuthorized || !paidRequestGuardActive())) {
+    throw new PaidArmRefusal('gradeAuditNarrative refused live fetch without paidAuthorized and active PaidRequestGuard');
+  }
   const judgeModel = narrativeJudgeFor(opts.modelUnderTest);
-  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
-  const keys = opts.keys ?? {
-    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-  };
+  const fetchImpl = opts.fetchImpl;
+  const keys = opts.keys ?? {};
   const baseUser = narrativeJudgeUserMessage(opts.task, opts.answer, opts.deterministicScore);
   const usage: NarrativeJudgeUsage = { calls: 0, input_tokens: 0, output_tokens: 0, usd: 0 };
   let lastRaw: string | null = null;
