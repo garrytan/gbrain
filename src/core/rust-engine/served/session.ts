@@ -340,13 +340,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     const remoteRefused = remote ? remoteCallRefusal(kind, member, frame.args, principal!, frame.txn !== undefined) : null;
     if (remoteRefused) { replyDirect(id, member, remoteRefused); return; }
     if (kind === 'fn' && network && SERVER_PATH_OPERATIONS.has(member)) { replyDirect(id, member, servedAdminPath(member)); return; }
-    let args = frame.args as Wire;
-    let access = frame.access as Wire | undefined;
+    let args = frame.args as Wire, access = frame.access as Wire | undefined;
     try {
       if (tail) { args = restoreTail(args, tail); if (access !== undefined) access = restoreTail(access, tail); }
     } catch { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=tail_reference')); return; }
-    // B3: the record the call runs under is the principal's decision; the owner's narrowing claim passes unchanged. A
-    // probe token's one call carries no record and needs none: it only reads the brain id.
+    // B3: the principal decides the record (the owner's narrowing claim passes); a probe token's one call needs none.
     if (principal!.kind !== 'probe_token') try { access = frameAccessWire(principal!, access, member); } catch (error) { replyDirect(id, member, error); return; }
     if (kind === 'fn' && principal!.grant) args = memberWholeOperation(args, principal!.grant as unknown as Record<string, unknown>); // the stored grant
     // A call inside a transaction the client holds runs on that transaction at once, outside the permit queue: the
@@ -505,11 +503,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 function memberWholeOperation(args: Wire, grant: Record<string, unknown>): Wire {
   const plain = decodeValue(args);
   if (!Array.isArray(plain)) return args;
-  const context = plain[2] && typeof plain[2] === 'object' && !Array.isArray(plain[2]) ? { ...plain[2] as Record<string, unknown> } : {};
-  delete context.localFederatedSourceIds;
-  delete context.takesHoldersAllowList;
-  context.sourceId = typeof grant.sourceId === 'string' ? grant.sourceId : 'default';
-  if (Array.isArray(grant.takesHoldersAllowList)) context.takesHoldersAllowList = grant.takesHoldersAllowList;
+  const sent = plain[2] && typeof plain[2] === 'object' && !Array.isArray(plain[2]) ? plain[2] as Record<string, unknown> : {};
+  // The client's federated source list and take-holder list are dropped unread; the grant's list, if any, replaces them.
+  const { localFederatedSourceIds: _federated, takesHoldersAllowList: _holders, ...rest } = sent;
+  const context = { ...rest, sourceId: typeof grant.sourceId === 'string' ? grant.sourceId : 'default',
+    ...(Array.isArray(grant.takesHoldersAllowList) ? { takesHoldersAllowList: grant.takesHoldersAllowList } : {}) };
   return encodeValue([plain[0], plain[1], context, { auth: grant }, ...plain.slice(4)]);
 }
 
