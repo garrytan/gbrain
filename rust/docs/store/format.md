@@ -77,8 +77,13 @@ Pinned by `older_build_tests` in `crates/gbrain-store/src/lib.rs`: a format-3 br
 that knows `[1, 2]`, and the next format against every build from format 1 on, with and without
 `FORMAT`, compare every file byte for byte before and after the refused open.
 
-A rollback to an older build therefore refuses only the shadow stores this build seeded (format 19); a
-reseed rebuilds them. Native brains stay at 7 and keep their rollback path. A build at format 7 or
+A rollback to an older build therefore refuses only the shadow stores this build seeded (format 19).
+The older build's `gbrain engine shadow reseed` and `seed --reseed` cannot retire such a store: they open
+it to hold its lock while they move it, and the open is refused (`store_unreadable`). Going back instead
+takes these steps, in order: `gbrain engine shadow stop`; install the older build; move `store/` and
+`seed.json` out of `<gbrain home>/shadow/<brain>/` by hand (keep them: this build opens them again);
+then, on the older build, `gbrain engine shadow seed` and `gbrain engine shadow start`. The older
+build seeds a new store at format 7. Native brains stay at 7 and keep their rollback path. A build at format 7 or
 older that opened a store this build left at 7 would read it without its row marks, which is what 19
 prevents. Pinned by `seed::older_build_tests` (a build that knows `[1, …, 7]` refuses a seeded store, with
 and without `FORMAT`, every byte unchanged) and `seed::format_tests`. The shadow eval gates file records
