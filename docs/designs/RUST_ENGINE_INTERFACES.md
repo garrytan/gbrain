@@ -145,21 +145,26 @@ Rules:
 
   | Format | Change | Head | State |
   | --- | --- | --- | --- |
-  | 8 | The format on `rust-engine/main` | `rust-engine/main` | landed |
-  | 9 | Keyed lookups (PR 10277) | `7896376b` | planned, lands after the Nov 26 shadow release |
-  | 10 | `vector-rank-key` | `4930072d` | planned, lands after the Nov 26 shadow release |
-  | 11 | Refresh evidence reads (head 2) | `66e6c7ae` | planned |
-  | 12 | Keyed lookups 2 (PR 10328, stacked on PR 10277) | `7896376b` | planned, lands after the Nov 26 shadow release |
-  | 13 | Pending keyword records (`rust-engine/lean-keyword-writes`, PR 10468, merges PR 10328) | `7896376b` | shipped on its branch, lands in order |
-  | 14 | Drop the legacy word index (`rust-engine/drop-legacy-word-index`, PR 10354, merges PR 10468) | its branch | shipped on its branch, lands in order |
-  | 15 | Core-edit notices (lane 13, W6, `rust-engine/core-edit-notices-rust`) | lane 13 | allotted |
-  | 16 | Multi-user commit log (`rust-engine/mu-commit-log-format16`) | its lane | allotted |
+  | 7 | The format master writes | `master` | landed on master |
+  | 8 | An earlier `rust-engine/main` format | `rust-engine/main` | landed on `rust-engine/main` (still read) |
+  | 9 | Keyed lookups (PR 10277) | `7896376b` | landed on `rust-engine/main` (still read) |
+  | 10 | `vector-rank-key` | `4930072d` | void as a number; renumbers at intake |
+  | 11 | Refresh evidence reads (head 2) | `66e6c7ae` | void as a number; head 2 holds 24 |
+  | 12 | Keyed lookups 2 (PR 10328, stacked on PR 10277) | `7896376b` | landed on `rust-engine/main` (still read) |
+  | 13 | Pending keyword records (`rust-engine/lean-keyword-writes`, PR 10468, merges PR 10328) | `7896376b` | landed on `rust-engine/main` (still read) |
+  | 14 | Drop the legacy word index (`rust-engine/drop-legacy-word-index`, PR 10354, merges PR 10468) | its branch | landed on `rust-engine/main` (still read) |
+  | 15 | Core-edit notices (lane 13) | none | void: the core-edit notices take 22 |
+  | 16 | Multi-user commit log (`rust-engine/mu-commit-log-format16`) | `e435301421` | void: the multi-user commit log takes 18 |
   | 17 | extract_atoms ledgers (`rust-engine/extract-atoms-state`) | its lane | allotted |
-  | 18 | Multi-user commit log (`rust-engine/multiuser`) and page generation index (`rust-engine/refresh-evidence-reads-h2`) | their lanes | allotted (two claims) |
-  | 19 | Another lane whose seeded stores are not pushed yet | its lane | allotted |
-  | 20 | The single-writer keyword pre-fold (`vorflux/rust-fold-prefold`, `keyword/prefold.rs`) | this change | shipped on its branch, lands in order |
+  | 18 | Multi-user commit log (`rust-engine/multiuser`, `LOG_FORMAT_VERSION`) | `d43f41f8df` | claimed, single claim |
+  | 19 | Privacy follow-up for seeded shadow stores (privacy port lane) | not pushed | claimed |
+  | 20 | The single-writer keyword pre-fold (`vorflux/rust-fold-prefold`, `keyword/prefold.rs`) | `5caff1d7ba` | landed on `rust-engine/main` (the format it writes) |
+  | 21 | Delete-time follower key index (`rust-engine/follow-delete-keyed-lookup`) | `4c2779000c` | claimed |
+  | 22 | Core-edit notices, row 55 (`rust-engine/core-edit-notices-rust`) | `d10f227af0` | claimed, renumbers from 15 at merge |
+  | 23 | none | none | unclaimed (a gap; no claimed number moves into it) |
+  | 24 | Page generation index (`rust-engine/refresh-evidence-reads-h2`) | `05415fc9c0` | claimed, renumbers from 18 at intake |
 
-  The next free number is 21. A head that takes a number that is not its own in this table renumbers before it lands.
+  The next free number is 25. A head that takes a number that is not its own in this table renumbers before it lands.
 
 - **`SHADOW_ADAPTER_VERSION` ledger** (`src/shadow/evidence-epoch.ts`). One version per distinct adapter source (the
   digest of `store-members/**`, `store-codec.ts` and `members.ts` that `test/shadow-evidence.test.ts` pins). A lander
