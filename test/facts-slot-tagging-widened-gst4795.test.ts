@@ -163,12 +163,14 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
     expect(isFactEntityPage('teams/atlas-example/weekly-sync', 'meeting')).toBe(false);
     expect(isFactEntityPage('teams/atlas-example/weekly-sync', 'note')).toBe(false);
     expect(isFactEntityPage('teams/atlas-example/weekly-sync', null)).toBe(false);
+    expect(isFactEntityPage('projects/example/status-notes', 'note')).toBe(false);
     expect(isFactEntityPage('projects/atlas-example/standup', 'meeting')).toBe(false);
     expect(isFactEntityPage('teams/atlas-example', 'team')).toBe(true);
     expect(isFactEntityPage('teams/atlas-example', null)).toBe(true);
     expect(isFactEntityPage('products/atlas-product', 'product')).toBe(true);
     expect(isFactEntityPage('vendors/freightco', 'vendor')).toBe(true);
-    expect(isFactEntityPage('hosts/hive', 'note')).toBe(true);
+    expect(isFactEntityPage('hosts/hive', 'host')).toBe(true);
+    expect(isFactEntityPage('hosts/hive', null)).toBe(true);
   });
 });
 
@@ -587,6 +589,42 @@ for (const backend of testBackends()) {
       const driHistory = await readSlotHistory(engine, 'Who were the DRIs for Project Apollo over time?', scope, readScope, '2026-12-01');
       expect(driHistory).not.toBeNull();
       expect(driHistory!.rows.map(r => r.fact).join('\n')).toContain('Sam Example');
+
+      // 12. Coordinated qualifiers ("cloud and payroll vendors") and separated unmatched qualifier ("vendor ... for insurance")
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'companies/acme-example', 'Acme Example uses BillMaster as its billing vendor.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-02-01T00:00:00Z'::timestamptz, 'vendor:billing', 'BillMaster', $2, 'active')`,
+        [sourceId, valueHash('BillMaster')],
+      );
+      const coordVendors = await readSlotHistory(engine, 'Which cloud and payroll vendors did Acme Example use in 2024?', scope, readScope, '2026-12-01');
+      expect(coordVendors).not.toBeNull();
+      const coordText = coordVendors!.rows.map(r => r.fact).join('\n');
+      expect(coordText).toContain('NimbusCloud');
+      expect(coordText).toContain('Gusto');
+      expect(coordText).not.toContain('BillMaster');
+
+      const unmatchedVendor = await readSlotHistory(engine, 'Which vendor did Acme Example use for insurance in 2024?', scope, readScope, '2026-12-01');
+      const unmatchedText = (unmatchedVendor?.rows ?? []).map(r => r.fact).join('\n');
+      expect(unmatchedText).not.toContain('NimbusCloud');
+      expect(unmatchedText).not.toContain('Gusto');
+      expect(unmatchedText).not.toContain('BillMaster');
+
+      // 13. Restricted team page adopting a bare name key hides that bare key's world fact from remote callers (NAME_KEY_PAGE_DIRS)
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'shadow-squad', 'Shadow Squad budget is $900k.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-06-01T00:00:00Z'::timestamptz, 'budget', '$900k', $2, 'active')`,
+        [sourceId, valueHash('$900k')],
+      );
+      __resetPrivateVisibilityCacheForTests();
+      const beforeAdopt = await dispatchToolCall(engine, 'query', { query: "How has Shadow Squad's budget changed over time?", expand: false, use_cache: false, limit: 50, token_budget: 5500 },
+        { remote: true, transport: 'stdio', sourceId, auth, config: { engine: engine.kind } as never, logger });
+      expect(beforeAdopt.content.map(c => (c as { text?: string }).text ?? '').join('\n')).toContain('$900k');
+
+      await putPage(engine, sourceId, 'teams/shadow-squad', page('team', 'Shadow Squad', 'Private team.', 'visibility: private\n'));
+      __resetPrivateVisibilityCacheForTests();
+      const afterAdopt = await dispatchToolCall(engine, 'query', { query: "How has Shadow Squad's budget changed over time?", expand: false, use_cache: false, limit: 50, token_budget: 5500 },
+        { remote: true, transport: 'stdio', sourceId, auth, config: { engine: engine.kind } as never, logger });
+      expect(afterAdopt.content.map(c => (c as { text?: string }).text ?? '').join('\n')).not.toContain('$900k');
     }, 60_000);
   });
 }

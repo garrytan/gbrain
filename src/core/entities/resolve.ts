@@ -192,7 +192,7 @@ const FACT_ENTITY_TYPES = new Set(['concept', 'project', 'deal', 'team', 'produc
 const LEGACY_FACT_ENTITY_DIRS = ['hosts/', 'projects/', 'concepts/', 'deals/'];
 const TYPED_FACT_ENTITY_DIRS = ['teams/', 'products/', 'services/', 'vendors/'];
 const EXPLICIT_DOCUMENT_TYPES = new Set([
-  'meeting', 'conversation', 'transcript', 'email', 'slack', 'podcast', 'video', 'talk', 'media',
+  'note', 'meeting', 'conversation', 'transcript', 'email', 'slack', 'podcast', 'video', 'talk', 'media',
   'writing', 'source', 'inbox', 'decision', 'event', 'daily', 'journal', 'memo', 'digest', 'summary',
   'report', 'atom', 'question', 'session', 'thread', 'doc', 'document',
 ]);

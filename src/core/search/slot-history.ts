@@ -365,10 +365,12 @@ function orderSlotStints(
 const SCOPE_STOPWORDS = new Set([
   'the', 'a', 'an', 'of', 'at', 'in', 'on', 'to', 'for', 'by', 'with', 'from', 'as', 'is', 'are', 'was', 'were',
   'be', 'been', 'being', 'has', 'have', 'had', 'do', 'does', 'did', 'who', 'what', 'which', 'where', 'when', 'how',
-  'that', 'this', 'these', 'those', 'its', 'their', 'his', 'her', 'our', 'my', 'your', 'and', 'or', 'but', 'not',
-  'no', 'any', 'all', 'some', 'each', 'every', 'only', 'still', 'also', 'now', 'then', 'there', 'here', 'current',
-  'currently', 'latest', 'recent', 'new', 'old', 'used', 'using', 'use', 'uses', 'primary', 'main', 'overall',
-  'general', 'default',
+  'that', 'this', 'these', 'those', 'its', 'their', 'his', 'her', 'our', 'my', 'your', 'them', 'him', 'it', 'us',
+  'and', 'or', 'but', 'not', 'no', 'any', 'all', 'some', 'each', 'every', 'only', 'still', 'also', 'now', 'then',
+  'there', 'here', 'current', 'currently', 'latest', 'recent', 'new', 'old', 'used', 'using', 'use', 'uses',
+  'primary', 'main', 'overall', 'general', 'default', 'year', 'years', 'month', 'months', 'week', 'weeks', 'day',
+  'days', 'quarter', 'quarters', 'time', 'period', 'long', 'while', 'decade', 'decades', 'company', 'org',
+  'organization', 'team', 'project', 'product', 'service', 'entity', 'work', 'working', 'run', 'running',
 ]);
 
 const KNOWN_SCOPE_CANONICALS = new Set(Object.values(SLOT_SCOPE_ALIASES));
@@ -380,12 +382,13 @@ const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
 
 const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
   lead: [
-    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)\s+(?:leads?|leaders?)\b/giu,
-    /\bheads?\s+of\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)\b/giu,
+    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(?:leads?|leaders?)\b/giu,
+    /\bheads?\s+of\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
+    /\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:its\s+|their\s+|our\s+|the\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
   ],
   vendor: [
-    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)\s+(?:vendors?|suppliers?|providers?|contractors?)\b/giu,
-    /\b(?:vendors?|suppliers?|providers?|contractors?)\s+(?:for|of)\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)\b/giu,
+    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(?:vendors?|suppliers?|providers?|contractors?)\b/giu,
+    /\b(?:vendors?|suppliers?|providers?|contractors?)\b[^?!.;]{0,60}\b(?:for|of)\s+(?:its\s+|their\s+|our\s+|the\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
   ],
 };
 
@@ -425,7 +428,9 @@ function extractQueryScopes(
   const explicit = new Set<string>();
   for (const re of EXPLICIT_SCOPE_RE[base] ?? []) {
     re.lastIndex = 0;
-    for (const m of normalizedText.matchAll(re)) addPhrase(m[1] ?? '', explicit);
+    for (const m of normalizedText.matchAll(re)) {
+      for (const part of (m[1] ?? '').split(/\s+(?:and|or|&)\s+/i)) addPhrase(part, explicit);
+    }
   }
 
   const topic = new Set<string>();
