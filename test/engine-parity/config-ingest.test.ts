@@ -98,6 +98,41 @@ describe('engine parity: config', () => {
       return { owned };
     },
   );
+
+  parityTest(
+    'getAllConfig excludes transcripts.archive.ledger.* while getConfig, getConfigValues and listConfigKeys still read them',
+    { methods: ['setConfig', 'getAllConfig', 'getConfig', 'getConfigValues', 'listConfigKeys'] },
+    async (engine) => {
+      const ledgerKey = 'transcripts.archive.ledger.conversations.claude-code.0123456789abcdef.2026-12-01';
+      const adjacentKey = 'transcripts.archive.enabled';
+      await engine.setConfig(ledgerKey, '{"hash":"sha-parity","complete":true}');
+      await engine.setConfig(adjacentKey, 'true');
+      await engine.setConfig(`${OWN}keep`, 'yes');
+
+      const all = await engine.getAllConfig();
+      expect(all[ledgerKey]).toBeUndefined();
+      expect(all[adjacentKey]).toBe('true');
+      expect(all[`${OWN}keep`]).toBe('yes');
+
+      const single = await engine.getConfig(ledgerKey);
+      const listed = await engine.listConfigKeys('transcripts.archive.ledger.');
+      const values = await engine.getConfigValues([ledgerKey, adjacentKey]);
+      expect(single).toBe('{"hash":"sha-parity","complete":true}');
+      expect(listed).toEqual([ledgerKey]);
+      expect(values).toEqual([
+        { key: adjacentKey, value: 'true' },
+        { key: ledgerKey, value: '{"hash":"sha-parity","complete":true}' },
+      ]);
+      return {
+        excludedFromAll: !(ledgerKey in all),
+        adjacentInAll: all[adjacentKey],
+        keepInAll: all[`${OWN}keep`],
+        single,
+        listed,
+        values,
+      };
+    },
+  );
 });
 
 describe('engine parity: stats + ingest log', () => {

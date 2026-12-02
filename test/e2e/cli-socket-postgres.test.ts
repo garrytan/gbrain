@@ -203,8 +203,8 @@ describe.skipIf(!DATABASE_URL)('warm CLI socket (postgres)', () => {
     console.error(`[cli-socket e2e] search round trips: cold CLI ${coldTrips}; warm CLI ${roundTrips(warmCli)} + serve ${serveTrips} (${Math.round(warmMs)} ms wall; cold ${Math.round(coldMs)} ms)`);
     expect(coldTrips).toBeGreaterThan(10);
     // The request's config snapshot: one bulk read of the config table, and no per-key config read at all.
-    expect(requestTrips.filter(line => /FROM config WHERE key/i.test(line))).toEqual([]);
-    expect(requestTrips.filter(line => /SELECT key, value FROM config/i.test(line)).length).toBe(1);
+    expect(requestTrips.filter(line => /FROM config WHERE key(?! NOT LIKE 'transcripts\.archive\.ledger\.%')/i.test(line))).toEqual([]);
+    expect(requestTrips.filter(line => /SELECT key, value FROM config WHERE key NOT LIKE 'transcripts\.archive\.ledger\.%'/i.test(line)).length).toBe(1);
     expect(serveTrips).toBeLessThan(coldTrips);
   }, 90_000);
 
