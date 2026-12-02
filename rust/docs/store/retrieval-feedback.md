@@ -22,6 +22,6 @@ value. It returns the shortest decimal that reads back as the `f32`.
 Not served: the weight reads of `readWeights` and `currentPageHashes`, the recent-rating count, the retention prune and
 the weight reset (`src/core/feedback/store.ts`): they are `executeRaw` statements, which a Rust brain refuses.
 
-A hard page delete scrubs the page's slug from the event pages, the event links (a target or either end of an edge key)
-and the ratings and weights of the page or an edge naming it (`scrubPurgedSlugs`). Removing a source drops its event
+The bulk hard deletes (`deletePages` and `purgeDeletedPages`) scrub the page's slug from the event pages, the event links (a target or either end of an edge key)
+and the ratings and weights of the page or an edge naming it (`scrubPurgedSlugs`; `retrieval_feedback::scrub_purged_slugs`, called by `scrub_purged_slugs` in `page_ops.rs`). The single `deletePage` removes the page and its versions only and scrubs none of these. Removing a source drops its event
 pages, event links, ratings and weights (`removedSourceScrubCtes` and the `retrieval_weights` cascade); its events stay.
