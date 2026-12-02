@@ -147,11 +147,11 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	326	yes	yes	yes	serves
+getPage	pages	yes	327	yes	yes	yes	serves
 readPageSnapshot	pages	yes	139	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1548	yes	yes	yes	serves
+putPage	pages	yes	1550	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
@@ -682,7 +682,7 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	204	yes	yes	yes	serves
-insertFacts	facts	yes	354	no	yes	yes	serves
+insertFacts	facts	yes	355	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	102	no	yes	yes	serves
 listFactsByEntity	facts	yes	73	yes	yes	yes	serves
@@ -1039,7 +1039,7 @@ moveTwinPageChildren	persistence_journal	yes	4	no	yes	yes	serves
 moveTwinFacts	persistence_journal	yes	3	no	yes	yes	serves
 recordRenameAlias	persistence_journal	yes	3	no	yes	yes	serves
 movePageVersions	persistence_journal	yes	1	no	yes	yes	serves
-readSourceMembership	persistence_journal	yes	156	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	158	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	3	no	yes	yes	serves
 readTopologyChangeDigest	persistence_journal	yes	2	no	yes	yes	serves
 listTopologyRecoveries	persistence_journal	yes	7	no	yes	yes	serves
@@ -2137,7 +2137,7 @@ writeOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves
 appendOpCheckpointPaths	write_misc	yes	5	no	yes	yes	serves
 deleteOpCheckpoint	write_misc	yes	4	no	yes	yes	serves
 deleteOpCheckpointPaths	write_misc	yes	2	no	yes	yes	serves
-readOpCheckpointRecords	write_misc	yes	6	no	yes	yes	serves
+readOpCheckpointRecords	write_misc	yes	7	no	yes	yes	serves
 writeOpCheckpointRecords	write_misc	yes	9	no	yes	yes	serves
 readSyncImportPageRows	write_misc	yes	4	no	yes	yes	serves
 declareSyncImportPageCursor	write_misc	yes	1	no	yes	yes	serves
@@ -2148,7 +2148,7 @@ readRevisionWriterRequest	write_misc	yes	2	no	yes	yes	serves
 writeSyncAdmissionStamp	write_misc	yes	5	no	yes	yes	serves
 readSyncAdmissionEffects	write_misc	yes	6	no	yes	yes	serves
 readOpCheckpointRecord	write_misc	yes	26	no	yes	yes	serves
-writeOpCheckpointRecord	write_misc	yes	57	no	yes	yes	serves
+writeOpCheckpointRecord	write_misc	yes	60	no	yes	yes	serves
 purgeStaleCheckpoints	write_misc	yes	1	no	yes	yes	serves
 readHealthMemoClock	write_misc	yes	1	no	yes	yes	serves
 listSynopsisSourceIds	write_misc	yes	4	no	yes	yes	serves
@@ -2251,10 +2251,10 @@ listOrphanBindings	repair_bookkeeping	yes	4	no	yes	yes	serves
 deleteOrphanBinding	repair_bookkeeping	yes	3	no	yes	yes	serves
 readLoopFactState	repair_bookkeeping	yes	2	no	yes	yes	serves
 expireSourceFactNow	repair_bookkeeping	yes	2	no	yes	yes	serves
-readConnectorFactCounts	repair_bookkeeping	yes	1	no	yes	yes	serves
-listConnectorFactGroups	repair_bookkeeping	yes	1	no	yes	yes	serves
-listOwnedConnectorFacts	repair_bookkeeping	yes	1	no	yes	yes	serves
-expireConnectorFacts	repair_bookkeeping	yes	1	no	yes	yes	serves
+readConnectorFactCounts	repair_bookkeeping	yes	2	no	yes	yes	serves
+listConnectorFactGroups	repair_bookkeeping	yes	2	no	yes	yes	serves
+listOwnedConnectorFacts	repair_bookkeeping	yes	2	no	yes	yes	serves
+expireConnectorFacts	repair_bookkeeping	yes	2	no	yes	yes	serves
 listConnectorSources	repair_bookkeeping	yes	3	no	yes	yes	serves
 listOrphanConnectorCheckpoints	repair_bookkeeping	yes	5	no	yes	yes	serves
 countConnectorCheckpointsKeyed	repair_bookkeeping	yes	2	no	yes	yes	serves
@@ -2675,9 +2675,9 @@ listManagedSyncPassStops	doctor_checkpoints	yes	3	no	yes	yes	serves
 listManagedSyncBacklogHeaders	doctor_checkpoints	yes	2	no	yes	yes	serves
 readManagedSyncPassRow	doctor_checkpoints	yes	2	no	yes	yes	serves
 listLiveManagedSyncPassRows	doctor_checkpoints	yes	2	no	yes	yes	serves
-listCheckpointBlockedSources	doctor_checkpoints	yes	2	no	yes	yes	serves
+listCheckpointBlockedSources	doctor_checkpoints	yes	3	no	yes	yes	serves
 listOpenIdentityDowngrades	doctor_checkpoints	yes	2	no	yes	yes	serves
-listHeldManagedAtomRows	doctor_checkpoints	yes	2	no	yes	yes	serves
+listHeldManagedAtomRows	doctor_checkpoints	yes	3	no	yes	yes	serves
 readDoctorLastKnown	doctor_checkpoints	yes	2	no	yes	yes	serves
 writeDoctorLastKnown	doctor_checkpoints	yes	2	no	yes	yes	serves
 readSyncAdmissionSettingRow	doctor_checkpoints	yes	1	no	yes	yes	serves
