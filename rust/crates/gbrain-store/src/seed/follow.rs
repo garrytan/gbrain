@@ -610,6 +610,8 @@ impl<'a> Apply<'a> {
     /// Reads what the call needs of the store; first in the write transaction.
     fn begin(&mut self, tx: &mut dyn KvWrite, seed_id: &str) -> Result<()> {
         check_seed(&*tx, seed_id)?;
+        // The first write of a seed that resumed a store at the native number moves it (`seed::claim` does the same).
+        super::set_seeded_format(tx)?;
         self.fences = Fences::load(&*tx, self.relation)?;
         Ok(())
     }
@@ -1065,7 +1067,7 @@ impl Store {
             }
         }
         let with_row: BTreeSet<&Vec<u8>> = digests.iter().map(|d| &d.sort).collect();
-        self.write_as(seed_trust(), |tx| {
+        let result = self.write_as(seed_trust(), |tx| {
             let mut apply = Apply::new(relation, generation)?;
             apply.begin(tx, seed_id)?;
             for (sort, key) in &sorts {
@@ -1075,7 +1077,9 @@ impl Store {
             }
             apply.upsert_all(tx, rows, &digests)?;
             apply.finish(tx)
-        })
+        })?;
+        self.publish_seeded_format()?;
+        Ok(result)
     }
 
     /// `replaceInterval(seedId, relation, generation, lo, hi, rows, digests)`: the primary holds
@@ -1108,7 +1112,7 @@ impl Store {
             }
         }
         let given: BTreeSet<&Vec<u8>> = digests.iter().map(|d| &d.sort).collect();
-        self.write_as(seed_trust(), |tx| {
+        let result = self.write_as(seed_trust(), |tx| {
             let mut apply = Apply::new(relation, generation)?;
             apply.begin(tx, seed_id)?;
             // The interval copies a snapshot, not a primary write: like a seed batch, it holds nothing the store did not
@@ -1129,7 +1133,9 @@ impl Store {
                 .fences
                 .raise(tx, lo.as_deref(), hi.as_deref(), generation)?;
             apply.finish(tx)
-        })
+        })?;
+        self.publish_seeded_format()?;
+        Ok(result)
     }
 
     /// `storedSeedId()`: the id of the seed that owns the store (the seed record every follow call checks), or `None`

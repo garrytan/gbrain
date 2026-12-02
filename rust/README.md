@@ -139,12 +139,13 @@ Rules for every method:
 
 `options` is `{ schemaVersion?: number, createdBy?: string, concurrentWrites?: boolean,
 embeddingModel?: string, embeddingDimensions?: number, chunkStrategy?: string,
-writeGateDetectorVersion?: number }`. `schemaVersion` is what a fresh brain stores as config
+writeGateDetectorVersion?: number, keepSeedFormat?: boolean }`. `schemaVersion` is what a fresh brain stores as config
 `version`; pass `LATEST_SCHEMA_VERSION`. `embeddingModel`, `embeddingDimensions` and `chunkStrategy`
 are config entries a fresh brain records ([docs/store/config.md](docs/store/config.md));
 `writeGateDetectorVersion` is the detector version of the write gate's scan baseline;
 `concurrentWrites` lets many write transactions run at once (off unless true or
-`GBRAIN_RUST_CONCURRENT_WRITES=1`). `close` waits for calls already running, then gives up the lock.
+`GBRAIN_RUST_CONCURRENT_WRITES=1`). `keepSeedFormat` leaves a store that holds a seed record at its format number
+instead of moving it to 19 on open; only the shadow seed's resume uses it ([docs/store/format.md](docs/store/format.md)). `close` waits for calls already running, then gives up the lock.
 
 ### Methods by family
 

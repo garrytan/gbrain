@@ -161,6 +161,12 @@ pub struct OpenOptions {
     /// brain records the write gate's scan baseline under it, as migration v227 does on the SQL engines;
     /// `None` records it under `DEFAULT_WRITE_GATE_DETECTOR_VERSION`.
     pub write_gate_detector_version: Option<u32>,
+    /// Leave the format number of a store that holds a seed record as the store has it, instead of moving it to
+    /// `format::SEEDED_FORMAT_VERSION` (`seed::mark_seeded_at_open`). For the seed that resumes a partial store: it
+    /// checks that the build and the schema match the ones that started the seed before it writes a row, and a build
+    /// that refuses the resume must leave a store the build that started the seed still opens. The seed's first write
+    /// to the store moves it (`seed::claim`, the follow writers), so no row of this build is stored at the native number.
+    pub keep_seed_format: bool,
 }
 
 impl Default for OpenOptions {
@@ -174,6 +180,7 @@ impl Default for OpenOptions {
             keyword_index_builder: true,
             initial_config: Vec::new(),
             write_gate_detector_version: None,
+            keep_seed_format: false,
         }
     }
 }
@@ -372,7 +379,11 @@ impl Store {
                 } else {
                     stored
                 };
-                let stored = seed::mark_seeded_at_open(&*kv, stored)?;
+                let stored = if options.keep_seed_format {
+                    stored
+                } else {
+                    seed::mark_seeded_at_open(&*kv, stored)?
+                };
                 held_assumed = owner_only_marks::mark_native_at_open(&*kv)?;
                 mirror_dropped_assumed = owner_only_marks::check_mirror_at_open(&*kv)?;
                 (stored, false)

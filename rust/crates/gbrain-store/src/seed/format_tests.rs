@@ -458,3 +458,108 @@ fn a_failed_format_write_after_the_hold_record_is_repaired_by_the_retry_on_the_s
         store.seed_owner_only_held("seed-1").map(|_| ())
     });
 }
+
+/// A closed store a seed of the previous build left part way: a seed record at the native number.
+fn partial_dir(name: &str) -> PathBuf {
+    let dir = seeded_dir(name);
+    set_record_raw(&dir, 7);
+    assert_eq!(numbers(&dir), (7, 7));
+    dir
+}
+
+fn open_to_resume(dir: &Path) -> Store {
+    let options = OpenOptions {
+        keep_seed_format: true,
+        ..OpenOptions::default()
+    };
+    Store::open_dir(dir, options).unwrap()
+}
+
+#[test]
+fn a_partial_seed_store_opened_to_resume_it_stays_at_the_native_number() {
+    let dir = partial_dir("resume-open");
+    let store = open_to_resume(&dir);
+    assert_eq!(store.info().format_version, 7);
+    assert_eq!(store.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
+    drop(store);
+    assert_eq!(numbers(&dir), (7, 7));
+    // The build that started the seed knows only the native line: it opens the store (the older list stands in for it;
+    // the options keep this build's own open from moving the store first).
+    let keep = OpenOptions {
+        keep_seed_format: true,
+        ..OpenOptions::default()
+    };
+    drop(Store::open_dir_in(&dir, keep, &[1, 2, 3, 4, 5, 6, 7]).unwrap());
+    drop(open_to_resume(&dir));
+    assert_eq!(numbers(&dir), (7, 7));
+    // Any other writable open of it, as a follower's or a status check's, moves it.
+    assert_eq!(open(&dir).info().format_version, 19);
+    assert_eq!(numbers(&dir), (19, 19));
+    clean(&dir);
+}
+
+#[test]
+fn the_first_write_of_the_resumed_seed_moves_the_store_to_the_seeded_number() {
+    let digest = |n: usize| DigestInput {
+        sort: format!("{n:016x}"),
+        digest: format!("{n:064x}"),
+    };
+    type Call = Box<dyn Fn(&Store)>;
+    let calls: Vec<(&str, Call)> = vec![
+        (
+            "import",
+            Box::new(|s| {
+                s.import_relation("seed-1", "config", vec![config_row("k2", "v2")])
+                    .unwrap();
+            }),
+        ),
+        (
+            "hold",
+            Box::new(|s| {
+                s.seed_owner_only_held("seed-1").unwrap();
+            }),
+        ),
+        (
+            "interval",
+            Box::new(move |s| {
+                s.replace_interval(
+                    "seed-1",
+                    "config",
+                    1,
+                    None,
+                    None,
+                    &[config_row("k", "v")],
+                    &[digest(1)],
+                )
+                .unwrap();
+            }),
+        ),
+        (
+            "rows",
+            Box::new(move |s| {
+                let key = KeyInput {
+                    sort: format!("{:016x}", 2),
+                    key: [("key".to_owned(), "k2".to_owned())].into_iter().collect(),
+                };
+                s.replace_relation_rows(
+                    "seed-1",
+                    "config",
+                    1,
+                    &[key],
+                    &[config_row("k2", "v2")],
+                    &[digest(2)],
+                )
+                .unwrap();
+            }),
+        ),
+    ];
+    for (name, call) in calls {
+        let dir = partial_dir(&format!("resume-write-{name}"));
+        let store = open_to_resume(&dir);
+        call(&store);
+        assert_eq!(store.info().format_version, 19, "{name}");
+        drop(store);
+        assert_eq!(numbers(&dir), (19, 19), "{name}");
+        clean(&dir);
+    }
+}

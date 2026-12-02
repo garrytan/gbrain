@@ -328,6 +328,9 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
                 ),
             ));
         }
+        // A store the seed of an earlier build left at the native number moves with the first write of this seed that
+        // resumes it (a writable open that kept the number, `OpenOptions::keep_seed_format`).
+        set_seeded_format(tx)?;
         return Ok(manifest);
     }
     let fresh = [
@@ -392,7 +395,7 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
 /// Moves the format record of a store at the native format to the seeded-store number (`format::SEEDED_FORMAT_VERSION`).
 /// A store already at that number is left alone; a record at an older native format is not moved here, because the open
 /// upgrades it first (`Store::open_kv_in`), and a record at any other number is not this build's to rewrite.
-fn set_seeded_format(tx: &mut dyn KvWrite) -> Result<()> {
+pub(super) fn set_seeded_format(tx: &mut dyn KvWrite) -> Result<()> {
     let key = keys::meta("format");
     let Some(mut stored) = get_json::<StoredFormat>(&*tx, &key)? else {
         return Ok(());
@@ -410,7 +413,9 @@ fn set_seeded_format(tx: &mut dyn KvWrite) -> Result<()> {
 /// returned is the record the store holds now. A read-only open writes nothing and returns `stored`: it reads the
 /// store as it is, which this build understands at either number. Every seeded store is moved, whatever its mirror
 /// marker says: one whose marker is not this build's reads closed and needs a reseed anyway
-/// (`owner_only_marks::mirror_gap`), so moving it takes no rollback path a person could use.
+/// (`owner_only_marks::mirror_gap`), so moving it takes no rollback path a person could use. An open that asks to keep the
+/// number (`OpenOptions::keep_seed_format`, the seed resuming a partial store) does not call this: the seed moves the
+/// store with its first write.
 pub(crate) fn mark_seeded_at_open(
     kv: &dyn crate::kv::Kv,
     stored: StoredFormat,

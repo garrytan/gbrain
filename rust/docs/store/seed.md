@@ -35,7 +35,10 @@ A store the seed writes is at store format 19 (`SEEDED_FORMAT_VERSION`), not at 
 transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
 then rewrites `FORMAT` to match, so a build that does not list 19 refuses the store and cannot read it
 without the row marks the seed writes. A reseed into a new store directory writes 19 too. A store the
-previous build seeded at 7 is moved to 19 by the next writable open of this build; a read-only open
+previous build seeded at 7 is moved to 19 by the next writable open of this build, except the open the
+seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
+leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
+moves the store. A refused resume therefore leaves a partial store the original build still opens. A read-only open
 leaves it at 7. A native brain, with no manifest, stays at 7. See `docs/store/format.md`.
 
 ### The owner-only held flag and a store seeded by older code

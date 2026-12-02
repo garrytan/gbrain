@@ -15,7 +15,7 @@ const STORE_SHUTDOWN_WAIT_MS = 5_000;
 /** The napi `Brain`: every method returns a promise and rejects with an `Error` carrying a `code`. */
 export interface StoreBrain {
   readonly isOpen: boolean;
-  open(path: string, options?: { schemaVersion?: number; createdBy?: string }): Promise<unknown>;
+  open(path: string, options?: { schemaVersion?: number; createdBy?: string; keepSeedFormat?: boolean }): Promise<unknown>;
   close(): Promise<void>;
   // The store's methods are documented in rust/README.md; each member module types what it sends and reads.
   [method: string]: any;
@@ -265,13 +265,23 @@ const NO_HELD_RECORD = 'this addon has no seedOwnerOnlyHeld: install the addon b
 
 const NO_STORED_SEED_ID = 'this addon has no storedSeedId: install the addon built with this gbrain';
 
+/** How a caller opens the store beyond its path. */
+export interface OpenRustStoreOptions {
+  /**
+   * Leave a store that holds a seed record at the format number it has. The shadow seed passes it when it opens a
+   * store it may resume: it checks the build and the schema before it writes a row, and its first write moves the
+   * store to the seeded-store number (rust/docs/store/format.md, format 19).
+   */
+  keepSeedFormat?: boolean;
+}
+
 /** Opens (or creates) the brain store at `databasePath`. A second open of the same directory rejects `rust_store_locked`. */
-export async function openRustStore(addon: object, databasePath: string): Promise<RustStore> {
+export async function openRustStore(addon: object, databasePath: string, options: OpenRustStoreOptions = {}): Promise<RustStore> {
   const { Pool, Brain } = addon as StoreAddon;
   const pool = new Pool(STORE_POOL_THREADS);
   const brain = new Brain(pool);
   try {
-    await brain.open(databasePath, { schemaVersion: LATEST_SCHEMA_VERSION, createdBy: 'gbrain' });
+    await brain.open(databasePath, { schemaVersion: LATEST_SCHEMA_VERSION, createdBy: 'gbrain', ...(options.keepSeedFormat ? { keepSeedFormat: true } : {}) });
   } catch (error) {
     await pool.shutdown(0).catch(() => undefined);
     throw mapStoreError(error, { member: 'connect' });
