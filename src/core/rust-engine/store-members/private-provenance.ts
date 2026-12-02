@@ -337,7 +337,7 @@ function storeFloorPolicyRendered(member: string): StorePrivacyPolicy {
   const { restricted, owner } = currentCallerAccess();
   const fresh = renderForStoreCaller({ restricted, owner }, () => remoteProvenanceFloorSql('facts'));
   if (text === normalizeConceptInputs(fresh)) return floor(fresh, !restricted);
-  const record = matchFloorRecord(text);
+  const record = floorRecordRendered(text);
   if (record) return { ...floor(record.sql, !restricted), ...record.flags };
   refuseMember(member, 'the remote provenance floor for a caller whose labelled-only audience, relaxed privacy or other grants change it');
 }
@@ -352,7 +352,7 @@ function storeFloorPolicyRendered(member: string): StorePrivacyPolicy {
  * policy and the remote floor hold; the floor never reads the caller's identity except through the labelled-only terms, and a
  * record's folder rules are read by those terms alone, so a labelled-only floor is always sent as a caller record.
  */
-export function matchFloorRecord(text: string): { sql: string; flags: Pick<StorePrivacyPolicy, 'labelledOnly' | 'folderCoverage' | 'callerRecord'> } | undefined {
+export function floorRecordRendered(text: string): { sql: string; flags: Pick<StorePrivacyPolicy, 'labelledOnly' | 'folderCoverage' | 'callerRecord'> } | undefined {
   const access = currentCallerAccess();
   const labelled = access.labelledOnly === true;
   const folderCoverage = access.folderCoverage.map(c => ({ source_id: c.source_id, prefix: c.prefix }));
@@ -817,7 +817,7 @@ export function callerFoldersPagePolicy(readers: StoreCallerReaders, folders: Re
  * page by, as storePageTextPolicy serves an owner (`callerRecord`, and `ownerRead` for the lineage read). Empty for a caller that
  * is not the owner.
  */
-export function ownerMemberRecords(readers: StoreCallerReaders): Array<{ record: Partial<CallerAccess>; policy: StorePrivacyPolicy }> {
+export function ownerMemberRecordsRendered(readers: StoreCallerReaders): Array<{ record: Partial<CallerAccess>; policy: StorePrivacyPolicy }> {
   const access = currentCallerAccess();
   if (!access.owner) return [];
   const folders = callerFolders();

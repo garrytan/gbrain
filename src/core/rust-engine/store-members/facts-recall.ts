@@ -15,9 +15,11 @@ import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { poolArgs } from './fact-pool.ts';
+import { storeVisibility } from './fact-visibility.ts';
+import { accessDerivationOn } from '../access-self-check.ts';
 import { callerMember, memberFactAdmitSql } from '../../access/member-facts.ts';
 import { currentCallerAccess } from '../../search/private-visibility.ts';
-import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
+import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecordsRendered, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -59,13 +61,32 @@ export const readFactWrittenDates: Member<'readFactWrittenDates'> = async (brain
  * member page. The SQL admission (memberFactAdmitSql) names the caller's member and the page policy its member page must pass; the
  * store is sent exactly those when the rendered text equals the one for a fresh record of just the caller's reader identity (and
  * folder rules), the same judgement the widened fact lists make (fact-visibility.ts storeVisibility). Any other caller refuses.
+ * Under the multi-user switch the store derives the admission: the member and policy of storeVisibility's world-only widening.
  */
 export const readOwnMemberFactIds: Member<'readOwnMemberFactIds'> = async (brain, sourceId, ids) => {
   const member = 'readOwnMemberFactIds';
   if (!ids.length || !callerMember()) return [];
   if (!ids.every(Number.isSafeInteger)) refuseMember(member, 'a fact id that is not an integer');
+  let admit: OwnMemberAdmission | undefined;
+  if (!accessDerivationOn()) {
+    admit = ownMemberAdmissionRendered();
+  } else {
+    // Under the multi-user switch the member page and its policy are the store's own derivation: the widening of the world-only
+    // visibility rule (storeVisibility, `visibility` in access_derive.rs) names exactly the caller's member page (memberFactAdmitSql)
+    // and the page policy it must pass, from the same records the rendered judgement compares with.
+    const { widen } = storeVisibility(member, ['world']);
+    admit = widen?.member && widen.memberPagePolicy ? { member: widen.member, memberPagePolicy: widen.memberPagePolicy } : undefined;
+  }
+  if (!admit) refuseMember(member, 'a caller whose member-page admission the store does not model (an audience, or a record that renders other text)');
+  return await storeCall({ member, sourceId }, () => brain.readOwnMemberFactIds({ sourceId, ids: [...ids], ...admit })) as Awaited<ReturnType<BrainEngine['readOwnMemberFactIds']>>;
+};
+
+type OwnMemberAdmission = { member: string; memberPagePolicy: StorePrivacyPolicy };
+
+/** readOwnMemberFactIds's admission judged in TypeScript, by the caller's memberFactAdmitSql text (the switch off). */
+function ownMemberAdmissionRendered(): OwnMemberAdmission | undefined {
   const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
-  const admit = judgeWidenedCaller<{ member: string; memberPagePolicy: StorePrivacyPolicy }>((readers) => {
+  return judgeWidenedCaller<OwnMemberAdmission>((readers) => {
     const text = memberFactAdmitSql('facts');
     const folders = callerFolders();
     // A lineage read (access.members_read_lineage) changes how the member page is judged, never which facts are named (callerReference).
@@ -81,15 +102,13 @@ export const readOwnMemberFactIds: Member<'readOwnMemberFactIds'> = async (brain
       return { member: canonical.member, memberPagePolicy: { ...pagePolicy, ...reference.flags, ...openFlag } };
     }
     // The remote owner's record: the member page is judged by the owner read rule (storePageTextPolicy serves the owner the same way).
-    for (const { record, policy } of ownerMemberRecords(readers)) {
+    for (const { record, policy } of ownerMemberRecordsRendered(readers)) {
       const canonical = renderForStoreCaller(record, () => ({ sql: memberFactAdmitSql('facts'), member: callerMember() }));
       if (text === canonical.sql && canonical.member) return { member: canonical.member, memberPagePolicy: { ...policy, ...openFlag } };
     }
     return undefined;
   });
-  if (!admit) refuseMember(member, 'a caller whose member-page admission the store does not model (an audience, or a record that renders other text)');
-  return await storeCall({ member, sourceId }, () => brain.readOwnMemberFactIds({ sourceId, ids: [...ids], ...admit })) as Awaited<ReturnType<BrainEngine['readOwnMemberFactIds']>>;
-};
+}
 
 export const listNearestFacts: Member<'listNearestFacts'> = async (brain, q) => {
   const member = 'listNearestFacts';
