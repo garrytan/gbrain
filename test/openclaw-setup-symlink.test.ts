@@ -9,9 +9,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { canonicalizePath, openclawConfigPath, openclawStateDir, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
+import { brainFirstLedgerPath, brainFirstTarget, canonicalizePath, openclawConfigPath, openclawStateDir, priorBrainFirst, readBrainFirstLedger, removeBrainFirst, syncBrainFirst, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
 import { OPENCLAW_TURN_PLUGIN_ID, dedupeOpenclawPluginLoadPaths, openclawPluginRegistered, openclawTurnPluginDir, removeOpenclawTurnPlugin, syncOpenclawTurnPlugin } from '../src/core/setup/openclaw-turn-plugin.ts';
-import { OPENCLAW_SKILL_PLUGIN_ID, openclawSkillPluginDir, syncOpenclawSkillPlugin } from '../src/core/setup/openclaw-skill-plugin.ts';
+import { OPENCLAW_SKILL_PLUGIN_ID, openclawSkillPluginDir, removeOpenclawSkillPlugin, syncOpenclawSkillPlugin } from '../src/core/setup/openclaw-skill-plugin.ts';
+import { priorSkillLoading, readSkillLoadingLedger, removeSkillsBlock, resolveSkillLoading, skillLoadingLedgerPath, syncSkillsBlock } from '../src/core/setup/skills-block.ts';
 
 setDefaultTimeout(120_000);
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
@@ -503,10 +504,12 @@ describe('OpenClaw symlink canonicalization and plugins.load.paths dedupe (GST-4
         b.configPath,
         `{\n  // OpenClaw JSON5 config\n  plugins: {\n    load: { paths: ['${symlinkTurnDir}', '${realTurnDir}',], },\n    entries: { 'gbrain-turn-rule': { enabled: true, hooks: { allowConversationAccess: true } } },\n  },\n}\n`,
       );
+      // When openclaw is absent on PATH, stay keep + unchanged and advise re-running setup rather than emitting a stale full-array config set snapshot.
       const noBin = syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: null });
       expect(noBin).toMatchObject({ action: 'keep', unchanged: true });
-      expect(noBin.commands?.[0]).toBe(`openclaw config set plugins.load.paths '${JSON.stringify([realTurnDir])}' --strict-json`);
-      expect(noBin.commands?.[1]).toBe(`openclaw plugins install --link ${realTurnDir} --force --accept-capabilities`);
+      expect(noBin.commands).toBeUndefined();
+      expect(noBin.detail).toContain('plugins.load.paths');
+      expect(noBin.detail).toContain('gbrain setup openclaw');
     });
   });
 
@@ -606,7 +609,34 @@ describe('OpenClaw symlink canonicalization and plugins.load.paths dedupe (GST-4
       });
       expect(sAliasNoBin.error).toBeUndefined();
       expect(sAliasNoBin.steps.find((s) => s.step === 'install')).toMatchObject({ action: 'skip' });
-      expect(sAliasNoBin.notes.some((n) => n.includes('plugins.load.paths'))).toBe(true);
+      expect(sAliasNoBin.notes.some((n) => n.includes('plugins.load.paths') && !n.includes('--strict-json'))).toBe(true);
+
+      // Relink-only (load.paths already canonical, installs.<id>.sourcePath is symlink alias) + openclawBin=null names plugins.installs, not load.paths.
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [realTurnDir, realSkillDir] },
+          entries: {
+            [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } },
+            [OPENCLAW_SKILL_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } },
+          },
+          installs: {
+            [OPENCLAW_SKILL_PLUGIN_ID]: { source: 'path', sourcePath: symlinkSkillDir, installPath: symlinkSkillDir },
+          },
+        },
+      }));
+      const sRelinkNoBin = await syncOpenclawSkillPlugin({
+        mode: 'live',
+        agents: null,
+        home: b.home,
+        gbrainBin: b.gbrainBin,
+        gbrainHomeEnv: b.home,
+        dryRun: false,
+        deps: { openclawBin: null, nodeBin: null },
+      });
+      expect(sRelinkNoBin.error).toBeUndefined();
+      expect(sRelinkNoBin.steps.find((s) => s.step === 'install')).toMatchObject({ action: 'skip' });
+      expect(sRelinkNoBin.notes.some((n) => n.includes('plugins.installs'))).toBe(true);
+      expect(sRelinkNoBin.notes.some((n) => n.startsWith('plugins.load.paths'))).toBe(false);
     });
   });
 
@@ -656,6 +686,209 @@ describe('OpenClaw symlink canonicalization and plugins.load.paths dedupe (GST-4
       expect(readLoadPaths(b.configPath)).toEqual([realTurnDir]);
       removeOpenclawTurnPlugin({ dryRun: false, openclawBin: '/bin/openclaw', run: relinkRunner.run });
       expect(readLoadPaths(b.configPath)).toEqual([]);
+    });
+  });
+
+  test('uninstall unlinks a symlinked plugin directory leaf without deleting its target contents', async () => {
+    const b = makeSymlinkBox({ withSkill: true });
+    const sharedTarget = join(b.persist, 'shared-external-dir');
+    const keepFile = join(sharedTarget, 'keep-me.txt');
+    mkdirSync(sharedTarget, { recursive: true });
+    writeFileSync(keepFile, 'do not delete\n');
+
+    await withEnv(b.env, async () => {
+      const gbrainDir = join(b.realState, 'gbrain');
+      mkdirSync(gbrainDir, { recursive: true });
+      const turnLink = join(gbrainDir, OPENCLAW_TURN_PLUGIN_ID);
+      symlinkSync(sharedTarget, turnLink);
+
+      const runner = inProcessOpenclawRunner(b.configPath);
+      const removedTurn = removeOpenclawTurnPlugin({ dryRun: false, openclawBin: '/bin/openclaw', run: runner.run });
+      expect(removedTurn.action).toBe('remove');
+      expect(existsSync(turnLink)).toBe(false);
+      expect(existsSync(sharedTarget)).toBe(true);
+      expect(readFileSync(keepFile, 'utf8')).toBe('do not delete\n');
+
+      // Same protection for skill resolver plugin removal
+      mkdirSync(gbrainDir, { recursive: true });
+      const skillLink = join(gbrainDir, OPENCLAW_SKILL_PLUGIN_ID);
+      symlinkSync(sharedTarget, skillLink);
+      const removedSkill = removeOpenclawSkillPlugin({
+        home: b.home,
+        agents: null,
+        dryRun: false,
+        deps: { openclawBin: '/bin/openclaw', run: runner.run },
+      });
+      expect(removedSkill?.error).toBeUndefined();
+      expect(existsSync(skillLink)).toBe(false);
+      expect(existsSync(sharedTarget)).toBe(true);
+      expect(readFileSync(keepFile, 'utf8')).toBe('do not delete\n');
+    });
+  });
+
+  test('repair relinks before pruning load.paths, preserves concurrent registrations, and keeps dir if post-uninstall load path remains', async () => {
+    const b = makeSymlinkBox();
+    const realTurnDir = join(b.realState, 'gbrain', OPENCLAW_TURN_PLUGIN_ID);
+    const symlinkTurnDir = join(b.symlinkState, 'gbrain', OPENCLAW_TURN_PLUGIN_ID);
+    const concurrentPlugin = join(b.persist, 'concurrent-plugin');
+    mkdirSync(concurrentPlugin, { recursive: true });
+
+    await withEnv(b.env, async () => {
+      syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: inProcessOpenclawRunner(b.configPath).run });
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [symlinkTurnDir] },
+          entries: { [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+          installs: { [OPENCLAW_TURN_PLUGIN_ID]: { source: 'path', sourcePath: symlinkTurnDir, installPath: symlinkTurnDir } },
+        },
+      }));
+
+      // 1. If relink (plugins install) fails, plugins.load.paths is NOT pruned prematurely.
+      const failRelink = inProcessOpenclawRunner(b.configPath);
+      const failed = syncOpenclawTurnPlugin({
+        access,
+        dryRun: false,
+        openclawBin: '/bin/openclaw',
+        run: (argv) => (argv[1] === 'plugins' && argv[2] === 'install' ? { ok: false, output: 'install boom' } : failRelink.run(argv)),
+      });
+      expect(failed.action).toBe('print');
+      expect(readLoadPaths(b.configPath)).toEqual([symlinkTurnDir]);
+
+      // 2. When relink succeeds and another plugin registers before cleanup reads, cleanup preserves the concurrent plugin AND runs after install --link.
+      const baseRunner = inProcessOpenclawRunner(b.configPath);
+      const order: string[] = [];
+      const res = syncOpenclawTurnPlugin({
+        access,
+        dryRun: false,
+        openclawBin: '/bin/openclaw',
+        run: (argv) => {
+          order.push(`${argv[1]} ${argv[2]} ${argv[3] ?? ''}`.trim());
+          const out = baseRunner.run(argv);
+          if (argv[1] === 'plugins' && argv[2] === 'install') {
+            // Simulate another plugin registering right after install --link, before cleanup runs.
+            const doc = JSON.parse(readFileSync(b.configPath, 'utf8'));
+            doc.plugins.load.paths.push(concurrentPlugin);
+            writeFileSync(b.configPath, JSON.stringify(doc, null, 2));
+          }
+          return out;
+        },
+      });
+      expect(res.action).toBe('keep');
+      expect(order.indexOf('plugins install --link')).toBeLessThan(order.indexOf('config set plugins.load.paths'));
+      expect(readLoadPaths(b.configPath)).toEqual([realTurnDir, concurrentPlugin]);
+
+      // 3. On uninstall with mismatched sourcePath: if post-uninstall load.paths pruning fails, keep the directory intact; when it succeeds, remove cleanly.
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [realTurnDir, concurrentPlugin] },
+          entries: { [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+          installs: { [OPENCLAW_TURN_PLUGIN_ID]: { source: 'path', sourcePath: symlinkTurnDir, installPath: symlinkTurnDir } },
+        },
+      }));
+      const uninstallBase = inProcessOpenclawRunner(b.configPath);
+      const blockedRemove = removeOpenclawTurnPlugin({
+        dryRun: false,
+        openclawBin: '/bin/openclaw',
+        run: (argv) => (argv[1] === 'config' && argv[2] === 'set' ? { ok: false, output: 'config set failed' } : uninstallBase.run(argv)),
+      });
+      expect(blockedRemove.action).toBe('print');
+      expect(existsSync(realTurnDir)).toBe(true);
+      expect(readLoadPaths(b.configPath)).toEqual([realTurnDir, concurrentPlugin]);
+
+      // Re-seed mismatched install record and let post-uninstall pruning succeed: dir is removed and only concurrentPlugin remains.
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [realTurnDir, concurrentPlugin] },
+          entries: { [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+          installs: { [OPENCLAW_TURN_PLUGIN_ID]: { source: 'path', sourcePath: symlinkTurnDir, installPath: symlinkTurnDir } },
+        },
+      }));
+      const cleanRemove = removeOpenclawTurnPlugin({
+        dryRun: false,
+        openclawBin: '/bin/openclaw',
+        run: inProcessOpenclawRunner(b.configPath).run,
+      });
+      expect(cleanRemove.action).toBe('remove');
+      expect(existsSync(realTurnDir)).toBe(false);
+      expect(readLoadPaths(b.configPath)).toEqual([concurrentPlugin]);
+    });
+  });
+
+  test('upgrading a symlinked ~/.openclaw preserves and consolidates instruction and skill-loading ledger identity', async () => {
+    const b = makeSymlinkBox();
+    const symlinkAgents = join(b.symlinkState, 'workspace', 'AGENTS.md');
+    const realAgents = join(b.realState, 'workspace', 'AGENTS.md');
+
+    await withEnv(b.env, async () => {
+      // Seed legacy ledger entries recorded under the pre-fix symlink path with created_file: true and mode: 'spring'.
+      mkdirSync(b.home, { recursive: true });
+      const legacyTarget = { harness: 'openclaw' as const, path: symlinkAgents, role: 'OpenClaw workspace operating instructions', project: false };
+      const bfFirst = syncBrainFirst({
+        target: legacyTarget,
+        access,
+        decision: { value: 'accepted', source: 'default' },
+        writer: 'gbrain setup openclaw',
+        dryRun: false,
+      });
+      expect(bfFirst.action).toBe('write');
+      const sbFirst = syncSkillsBlock({
+        target: legacyTarget,
+        launcher: b.gbrainBin,
+        decision: { value: 'spring', source: 'flag' },
+        writer: 'gbrain setup openclaw',
+        dryRun: false,
+      });
+      expect(sbFirst.action).toBe('write');
+      expect(readBrainFirstLedger().map((e) => ({ path: e.path, created_file: e.created_file }))).toEqual([
+        { path: symlinkAgents, created_file: true },
+      ]);
+      expect(readSkillLoadingLedger().map((e) => ({ path: e.path, mode: e.mode, created_file: e.created_file }))).toEqual([
+        { path: symlinkAgents, mode: 'spring', created_file: true },
+      ]);
+
+      // Now resolve the upgraded canonical target: both ledgers match the legacy symlink entry and preserve settings + ownership.
+      const canonicalTarget = brainFirstTarget('openclaw');
+      expect('error' in canonicalTarget).toBe(false);
+      if ('error' in canonicalTarget) return;
+      expect(canonicalTarget.path).toBe(realAgents);
+
+      expect(priorBrainFirst('openclaw', realAgents)).toMatchObject({ status: 'installed', created_file: true });
+      const priorSkill = priorSkillLoading('openclaw', realAgents);
+      expect(priorSkill).toMatchObject({ mode: 'spring', created_file: true });
+      expect(resolveSkillLoading(undefined, priorSkill)).toEqual({ value: 'spring', source: 'prior' });
+
+      // Plain re-sync consolidates both ledgers to one entry (no duplicate) and keeps spring mode + created_file: true.
+      const bfSecond = syncBrainFirst({
+        target: canonicalTarget,
+        access,
+        decision: { value: 'accepted', source: 'prior' },
+        writer: 'gbrain setup openclaw',
+        dryRun: false,
+      });
+      expect(bfSecond.action).toBe('keep');
+      const sbSecond = syncSkillsBlock({
+        target: canonicalTarget,
+        launcher: b.gbrainBin,
+        decision: resolveSkillLoading(undefined, priorSkill),
+        writer: 'gbrain setup openclaw',
+        dryRun: false,
+      });
+      expect(sbSecond.action).toBe('keep');
+      expect(readBrainFirstLedger()).toHaveLength(1);
+      expect(readBrainFirstLedger()[0]).toMatchObject({ path: realAgents, created_file: true });
+      expect(readSkillLoadingLedger()).toHaveLength(1);
+      expect(readSkillLoadingLedger()[0]).toMatchObject({ path: realAgents, mode: 'spring', created_file: true });
+
+      // Removal deletes the file (because created_file: true survived the upgrade) and leaves zero stale ledger entries.
+      const sbOff = removeSkillsBlock({ harness: 'openclaw', path: realAgents, dryRun: false });
+      expect(sbOff.action).toBe('remove');
+      const bfOff = removeBrainFirst({ harness: 'openclaw', path: realAgents, dryRun: false });
+      expect(bfOff.action).toBe('remove');
+      expect(existsSync(realAgents)).toBe(false);
+      expect(existsSync(brainFirstLedgerPath())).toBe(true);
+      expect(existsSync(skillLoadingLedgerPath())).toBe(true);
+      expect(readBrainFirstLedger()).toEqual([]);
+      expect(readSkillLoadingLedger()).toEqual([]);
     });
   });
 

@@ -208,6 +208,11 @@ export function canonicalizePath(p: string, symlinkDepth = 0): string {
   }
 }
 
+/** Whether two recorded ledger paths refer to the same file on disk (exact match or same canonical path through symlinks). */
+export function sameLedgerPath(a: string, b: string): boolean {
+  return a === b || canonicalizePath(a) === canonicalizePath(b);
+}
+
 /** An OpenClaw path setting: a leading ~ is OpenClaw's home, a relative path is from the current directory. */
 export function openclawPath(p: string): string {
   return resolve(p === '~' ? openclawHome() : p.startsWith('~/') ? join(openclawHome(), p.slice(2)) : p);
@@ -370,19 +375,19 @@ function writeLedger(entries: BrainFirstLedgerEntry[]): void {
 }
 
 function upsertLedger(entry: BrainFirstLedgerEntry): void {
-  writeLedger([...readBrainFirstLedger().filter((e) => !(e.harness === entry.harness && e.path === entry.path)), entry]);
+  writeLedger([...readBrainFirstLedger().filter((e) => !(e.harness === entry.harness && sameLedgerPath(e.path, entry.path))), entry]);
 }
 
 function dropLedger(harness: string, path: string): void {
   const all = readBrainFirstLedger();
-  const rest = all.filter((e) => !(e.harness === harness && e.path === path));
+  const rest = all.filter((e) => !(e.harness === harness && sameLedgerPath(e.path, path)));
   if (rest.length !== all.length) writeLedger(rest);
 }
 
 /** The record for this surface; failing that, an opt-out recorded for the same harness at another path (the target moved), so an opt-out survives the move. */
 export function priorBrainFirst(harness: string, path: string): BrainFirstLedgerEntry | undefined {
   const all = readBrainFirstLedger();
-  return all.find((e) => e.harness === harness && e.path === path) ?? all.find((e) => e.harness === harness && e.status === 'declined');
+  return all.find((e) => e.harness === harness && sameLedgerPath(e.path, path)) ?? all.find((e) => e.harness === harness && e.status === 'declined');
 }
 
 // ── Decision, inspection, sync, removal ───────────────────────────────────
@@ -474,7 +479,7 @@ function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFir
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>
     ({ harness: target.harness, path: target.path, role: target.role, decision, action, state_before: before.state, detail });
   const recorded = priorBrainFirst(target.harness, target.path);
-  const prior = recorded?.path === target.path ? recorded : undefined;
+  const prior = recorded && sameLedgerPath(recorded.path, target.path) ? recorded : undefined;
   const record = (status: 'installed' | 'declined', created: boolean) => {
     if (opts.dryRun) return;
     upsertLedger({ harness: target.harness, path: target.path, status, block_version: BRAIN_FIRST_VERSION, access, writer: opts.writer, created_file: created, updated_at: new Date().toISOString() });
@@ -488,7 +493,7 @@ function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFir
       // blocks this harness still has at its other user-global paths; otherwise their records keep the per-turn rule on.
       // Each OpenClaw workspace is another agent's own file, so opting one out leaves the others.
       if (!target.project && target.harness !== 'openclaw') {
-        for (const other of readBrainFirstLedger().filter((e) => e.harness === target.harness && e.path !== target.path && e.status === 'installed' && !isProjectSurface(e.harness, e.path))) {
+        for (const other of readBrainFirstLedger().filter((e) => e.harness === target.harness && !sameLedgerPath(e.path, target.path) && e.status === 'installed' && !isProjectSurface(e.harness, e.path))) {
           syncBrainFirst({ ...opts, target: { ...target, path: other.path }, access: other.access });
         }
       }
@@ -536,7 +541,7 @@ export function removeBrainFirst(opts: { harness: string; path: string; dryRun: 
 }
 
 function removeBrainFirstLocked(opts: { harness: string; path: string; dryRun: boolean; server?: string }): BrainFirstOutcome {
-  const prior = readBrainFirstLedger().find((e) => e.harness === opts.harness && e.path === opts.path);
+  const prior = readBrainFirstLedger().find((e) => e.harness === opts.harness && sameLedgerPath(e.path, opts.path));
   const before = inspectBrainFirst(opts.path);
   const decision: BrainFirstDecision = { value: 'declined', source: 'flag' };
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>
