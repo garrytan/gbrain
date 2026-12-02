@@ -75,7 +75,9 @@ from a blank template the run creates once. Names carry a `test` segment
 (`gbrain_stress_<pid>_<rand>_i<n>_test`). Every database and container the run
 creates is recorded under `.context/test-stress/owned/` and dropped after the
 iteration, on Ctrl-C (SIGINT/SIGTERM stop the running file first), and by the
-next run when the owning process is gone.
+next run when the owning process is gone. Tests that stress files of the real
+checkout point `GBRAIN_STRESS_OWNED_DIR` at a private folder, so they never
+sweep the records of another run on that checkout.
 
 Every iteration writes an executed-test receipt (`<out>/receipts/<file>--i<n>/`:
 the receipt, its file list and Bun's JUnit report). The first iteration's
@@ -97,7 +99,11 @@ always-true one (`always()`, `success()`, `!cancelled()`, `true`), nor a job or
 step whose `continue-on-error` is not constant false. The lane check must come
 after the receipt step. The workflow is read as YAML, so a trailing comment, a
 quoted key or a block scalar does not change it. Every receipt step for the file
-counts on its own. No other skip rule excuses an arm that never connected. A gated unit arm
+counts on its own. An all-skipped E2E file that never connected is also not
+stressed when it reads a secret, a credentialed external service
+(`GBRAIN_SUPAVISOR_URL`) or the PgBouncer fixture its owning pooled runner
+requires, and this run does not have it. No other skip rule excuses an arm that
+never connected. A gated unit arm
 that ran tests but never connected also fails. An E2E arm that ran tests
 passes without a connection, because some E2E files never need the database.
 The runner sets `GBRAIN_E2E_FRESH_DATABASE=1`, so `run-e2e.sh` sends the new

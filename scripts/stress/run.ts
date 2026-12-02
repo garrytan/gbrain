@@ -91,7 +91,9 @@ export function parseArgs(argv: string[]): Args | string {
 // ── Postgres: an admin connection, a template and owned databases ─────────────
 
 interface Owned { pid: number; server: string; databases: string[]; compose?: string }
-const OWNED_DIR = join(ROOT, '.context', 'test-stress', 'owned');
+/** GBRAIN_STRESS_OWNED_DIR is a test seam: a test that stresses files of the real checkout keeps its records apart, so it never
+ *  sweeps the records of another run on that checkout (one in another PID namespace looks dead from here). */
+const OWNED_DIR = process.env.GBRAIN_STRESS_OWNED_DIR ? resolve(process.env.GBRAIN_STRESS_OWNED_DIR) : join(ROOT, '.context', 'test-stress', 'owned');
 
 class PgServer {
   readonly tag = `${process.pid}_${randomBytes(2).toString('hex')}`;
@@ -254,7 +256,7 @@ interface RunContext { args: Args; sha: string; bun: string; pg?: PgServer; snap
 function childEnv(ctx: RunContext, profile: Profile, seed: number): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
-  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_STRESS_ADMIN_URL', 'GBRAIN_TEST_ALLOW_DATABASE_URL', 'GBRAIN_STRESS_ROOT', 'GBRAIN_E2E_FRESH_DATABASE']) delete env[k];
+  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_STRESS_ADMIN_URL', 'GBRAIN_TEST_ALLOW_DATABASE_URL', 'GBRAIN_STRESS_ROOT', 'GBRAIN_STRESS_OWNED_DIR', 'GBRAIN_E2E_FRESH_DATABASE']) delete env[k];
   if (ctx.snapshot) env.GBRAIN_PGLITE_SNAPSHOT = ctx.snapshot;
   if (ctx.oldBinary) env.GBRAIN_TEST_OLD_BINARY = ctx.oldBinary;
   env.GBRAIN_TEST_SEED = String(seed);
@@ -361,22 +363,38 @@ const EXTERNAL_SERVICE_URLS = ['GBRAIN_SUPAVISOR_URL'];
 export function skipReason(file: string): string | null {
   const text = readFileSync(join(ROOT, file), 'utf8');
   if (/process\.platform/.test(text)) return `every test skipped on ${process.platform}: platform-only tests, run by their owning native lane; not stressed`;
-  const keys = [...new Set([...text.matchAll(/process\.env\.([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET))/g)].map(m => m[1]!))];
-  if (keys.length) return `every test skipped without ${keys.join(', ')} (secret not available here); not stressed`;
-  const external = EXTERNAL_SERVICE_URLS.filter(name => text.includes(`process.env.${name}`) && !process.env[name]);
-  if (external.length) return `every test skipped without ${external.join(', ')} (a credentialed external service no CI job holds); not stressed`;
+  const secret = secretReason(secretKeys(text));
+  if (secret) return secret;
+  const external = externalReason(text);
+  if (external) return external;
   const owner = OWNING_WORKFLOWS.find(w => { const p = join(ROOT, '.github/workflows', w); return existsSync(p) && readFileSync(p, 'utf8').includes(file); });
   if (owner) return `every test skipped here: its prerequisite (agent binary or native target) comes from its owning job in .github/workflows/${owner}; not stressed`;
   const lane = receiptLaneReason(file, text);
   if (lane) return lane;
-  if (/process\.env\.GBRAIN_PGBOUNCER_URL/.test(text) && !process.env.GBRAIN_PGBOUNCER_URL) {
-    const workflow = readdirSync(join(ROOT, '.github/workflows')).map(w => `.github/workflows/${w}`).find(p => requiresPooler(file, p, workflowJobs));
-    if (workflow) return `every test skipped without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL); its owning pooled job in ${workflow} requires it; not stressed`;
-    const scripts = existsSync(join(ROOT, 'scripts')) ? readdirSync(join(ROOT, 'scripts')).filter(s => s.endsWith('.sh')).map(s => `scripts/${s}`) : [];
-    const script = scripts.find(p => requiresPooler(file, p, scriptStatements));
-    if (script) return `every test skipped without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL); its owning pooled runner ${script} requires it; not stressed`;
-  }
-  return null;
+  return poolerReason(file, text);
+}
+
+const secretKeys = (text: string) => [...new Set([...text.matchAll(/process\.env\.([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET))/g)].map(m => m[1]!))];
+const secretReason = (keys: string[]) => keys.length ? `every test skipped without ${keys.join(', ')} (secret not available here); not stressed` : null;
+function externalReason(text: string): string | null {
+  const external = EXTERNAL_SERVICE_URLS.filter(name => text.includes(`process.env.${name}`) && !process.env[name]);
+  return external.length ? `every test skipped without ${external.join(', ')} (a credentialed external service no CI job holds); not stressed` : null;
+}
+function poolerReason(file: string, text: string): string | null {
+  if (!/process\.env\.GBRAIN_PGBOUNCER_URL/.test(text) || process.env.GBRAIN_PGBOUNCER_URL) return null;
+  const workflow = readdirSync(join(ROOT, '.github/workflows')).map(w => `.github/workflows/${w}`).find(p => requiresPooler(file, p, workflowJobs));
+  if (workflow) return `every test skipped without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL); its owning pooled job in ${workflow} requires it; not stressed`;
+  const scripts = existsSync(join(ROOT, 'scripts')) ? readdirSync(join(ROOT, 'scripts')).filter(s => s.endsWith('.sh')).map(s => `scripts/${s}`) : [];
+  const script = scripts.find(p => requiresPooler(file, p, scriptStatements));
+  return script ? `every test skipped without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL); its owning pooled runner ${script} requires it; not stressed` : null;
+}
+
+/** Why an E2E file skipped every test without reaching its database, when this run's own environment proves it: the file needs a
+ *  secret, a credentialed external service or the PgBouncer fixture that this run does not have. The E2E wrapper offers every file
+ *  DATABASE_URL, so such a file never connects; a platform rule or a workflow that names the file proves nothing here. */
+function missingEnvReason(file: string): string | null {
+  const text = readFileSync(join(ROOT, file), 'utf8');
+  return secretReason(secretKeys(text).filter(k => !process.env[k])) ?? externalReason(text) ?? poolerReason(file, text);
 }
 
 /** The strictest skip reason: the file's owning job requires its prerequisite (GBRAIN_TEST_REQUIRE_*), runs it through
@@ -493,8 +511,10 @@ async function stressFile(ctx: RunContext, file: string, profile: Profile, first
     // Rust addon its lane builds, say), explain it; anything else stays a failure.
     const unconnected = database && it.databaseActivity === 0;
     const allSkipped = !it.failures.length && index === first && it.executed === 0;
+    // An E2E file may also skip for a secret, external service or pooler this run does not have (missingEnvReason).
     const reason = !allSkipped ? null
       : unconnected ? (it.skipped > 0 && notedPrerequisiteSkip(file, it.receipt) ? receiptLaneReason(file) : null)
+        ?? (it.skipped > 0 && profile.name === 'e2e' ? missingEnvReason(file) : null)
       : skipReason(file);
     if (reason) { result.status = 'not-stressed'; result.reason = reason; result.iterations.push(it); log(`  - ${file} ${reason}`); return result; }
     // A gated unit arm that ran tests without its database fails. An E2E file runs through the wrapper, which offers every file
