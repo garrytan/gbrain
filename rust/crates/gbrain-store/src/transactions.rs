@@ -673,7 +673,12 @@ impl Store {
             drop(base);
             return tx.kv.version();
         }
-        base.commit()
+        let version = base.commit()?;
+        // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
+        // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
+        // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`.
+        let _ = self.publish_seeded_format();
+        Ok(version)
     }
 
     /// Rolls the transaction back. Counters it advanced are written forward before the writer is

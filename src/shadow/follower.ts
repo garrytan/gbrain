@@ -15,7 +15,7 @@ import { hasFingerprintFunctions, type FingerprintPair } from './fingerprints.ts
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink, type SeatFill } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
-import { marksReadableExpr, marksUnreadableInSnapshot, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
+import { marksReadableExpr, marksUnreadableInSnapshot, primaryOwnerOnlyGuard, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
 import { relationReadsExpr, relationTables } from './seed-reads.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
@@ -35,6 +35,30 @@ const UNMAPPED = 'unmapped_write:';
 const movesComparedRows = (item: Invalidation): boolean =>
   item.kind === 'invalid' ? !(item.reason.startsWith(UNMAPPED) && bookkeepingMember(item.reason.slice(UNMAPPED.length))) : COMPARED_RELATIONS.has(item.relation);
 const TYPED = new Set(['smallint', 'integer', 'bigint', 'uuid', 'text', 'character varying']);
+
+/** The global mark `closeMarks` stores: the store hides every row a mark could protect while it is there (rust `owner_only_marks::CLOSURE`). */
+const CLOSURE_MARK = 'shadow_closure';
+
+/** Whether every selector group names a whole mark (all of the key columns), so the marks it names can be stored as hidden rows. */
+const namesWholeMarks = (key: DigestPlan['key'], groups: Map<string, { columns: string[]; tuples: string[][] }>): boolean =>
+  [...groups.values()].every(({ columns }) => key.every((k) => columns.includes(k.name)));
+
+/** A mark the copy keeps as present whatever the primary's own row says: the key it names, the time now, no other column. */
+function hiddenMark(read: DigestPlan, key: string[]): ReadRow {
+  const names = read.key.map((k) => k.name);
+  const values: Record<string, string | null> = {};
+  for (const c of read.columns) values[c.name] = names.includes(c.name) ? key[names.indexOf(c.name)]! : c.name === 'marked_at' ? new Date().toISOString() : null;
+  return { key, values };
+}
+
+/**
+ * The closure mark (`* shadow_closure`, rust `owner_only_marks::CLOSURE`) as a marks row of `read`, or null when the marks key
+ * is not the two columns it needs. The follower stores it (`closeMarks`); a reconcile walk of the marks keeps it until the
+ * walk ends (reconcile.ts `clearClosure`).
+ */
+export function closureMarkRow(read: DigestPlan): ReadRow | null {
+  return read.key.length === 2 ? hiddenMark(read, ['*', CLOSURE_MARK]) : null;
+}
 
 let lastGeneration = 0;
 const origin = performance.timeOrigin;
@@ -379,6 +403,7 @@ export class ShadowFollower implements InvalidationSink {
     // One relation mark per relation per batch: the child adds one lag sample per mark, so a mark per selector (a bulk
     // delete by slug) would add many fast samples for one write and could pull the lag p99 under criterion 1's limit.
     const dirtied = new Set<string>();
+    let marksClosed = false;
     const dirty = (relation: string): void => {
       if (dirtied.has(relation)) return;
       dirtied.add(relation);
@@ -388,7 +413,9 @@ export class ShadowFollower implements InvalidationSink {
     for (const item of batch.items) {
       if (item.kind === 'invalid') { this.reads.clear(); this.invalidate(`invalid:${item.reason}`); }
       else if (item.kind === 'relation') {
-        if (plan.has(item.relation)) dirty(item.relation);
+        if (!plan.has(item.relation)) continue;
+        dirty(item.relation);
+        if (item.relation === 'owner_only_marks' && !marksClosed) { marksClosed = true; await this.closeMarks(batch, plan); }
       } else if (plan.has(item.relation)) {
         // A delete names the rows it removed only when its selector is the relation's whole key; otherwise the relation is rechecked.
         if (item.deletes && !selectsKey(item, plan.get(item.relation)!)) { dirty(item.relation); continue; }
@@ -436,6 +463,7 @@ export class ShadowFollower implements InvalidationSink {
     // catalog, so a membership revoked after the first check filters the read beside it.
     let marksUnreadable = false;
     let limited = false;
+    let closeAll = false;
     await this.o.reads.read(async (tx, query, marks) => {
       if (rp.relation === 'sources' || rp.relation === 'owner_only_marks') held = await primaryOwnerOnlyHeld(query);
       marksUnreadable = rp.relation === 'owner_only_marks' && await marksUnreadableInSnapshot(query, marks);
@@ -460,6 +488,8 @@ export class ShadowFollower implements InvalidationSink {
       if (rp.relation !== 'owner_only_marks') { limited = true; return; }
       marksUnreadable = true;
       for (const [json, row] of this.hiddenMarkRows(read, groups, wanted)) found.set(json, row);
+      // A selector that names no whole mark (only a table, say) cannot be hidden row by row: the whole table closes below.
+      closeAll = !namesWholeMarks(read.key, groups);
     }, { lock: relationTables(rp.relation) });
     if (marksUnreadable || limited) {
       this.invalidate(limited ? 'reads_limited' : 'owner_only_marks_unreadable', rp.relation, batch.committed_at);
@@ -469,7 +499,16 @@ export class ShadowFollower implements InvalidationSink {
       if (limited) return;
     }
     if (sortKeyUnsupported(read.key)) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
+    // A close sends more rows of this batch after these, so these do not carry the batch's last line.
+    if (!this.sendRows(batch, rp, read, generation, found, wanted, held, last && !closeAll)) return;
+    if (closeAll) await this.closeMarks(batch, await this.plan());
+  }
 
+  /**
+   * Sends the rows `found` and the deletes of the keys `wanted` for one relation, in chunks; false when a chunk was lost (the
+   * watermark is already invalid). `last`: no other row of `batch` is sent after these, so the final chunk carries that.
+   */
+  private sendRows(batch: InvalidationBatch, rp: SeedRelationPlan, read: DigestPlan, generation: number, found: Map<string, ReadRow>, wanted: Map<string, string[]>, held: boolean, last: boolean, sample = true): boolean {
     const tuples = new Map<string, string[]>([...wanted].filter(([, k]) => k.length === read.key.length));
     for (const row of found.values()) tuples.set(JSON.stringify(row.key), row.key);
     const entries = [...tuples.values()].map((tuple) => ({ tuple, sort: sortKey(read.key, tuple).toString('hex'), row: found.get(JSON.stringify(tuple)) }))
@@ -486,6 +525,7 @@ export class ShadowFollower implements InvalidationSink {
         digests: withRows.map((e) => ({ sort: e.sort, digest: rowDigest(e.row!.values).toString('hex') })),
         ...(withRows.some((e) => e.row!.fp) ? { fp: withRows.map((e) => e.row!.fp ?? null) } : {}),
         ...(held ? { held: true } : {}),
+        ...(sample ? {} : { sample: false }),
         queued: this.backlog(),
         held_from: this.heldFrom(last && final),
       };
@@ -499,9 +539,43 @@ export class ShadowFollower implements InvalidationSink {
     for (const [i, entry] of entries.entries()) {
       chunk.push(entry);
       bytes += entry.row ? JSON.stringify(entry.row.values).length : 64;
-      if ((chunk.length >= FOLLOW_CHUNK_KEYS || bytes >= FOLLOW_CHUNK_BYTES) && !flush(i === entries.length - 1)) return;
+      if ((chunk.length >= FOLLOW_CHUNK_KEYS || bytes >= FOLLOW_CHUNK_BYTES) && !flush(i === entries.length - 1)) return false;
     }
-    flush(true);
+    return flush(true);
+  }
+
+  /**
+   * A batch invalidated the whole owner-only marks table, or named marks no selector spells out: the copy cannot tell which rows
+   * the primary protects now, and a login that reads only some marks (or none) cannot say either. While the primary's guard is
+   * on (its held flag, or an owner-only source this login reads, so a lost flag comment does not open it) the copy stores one
+   * closure mark, the global mark `* shadow_closure` the primary never writes: the store then hides every page, fact, take and
+   * timeline entry, including a row stored after the mark (rust `owner_only_marks::CLOSURE`). The mark carries the primary's
+   * held flag, so the child holds before it stores it. The relation is already dirty, so a pass that reads every mark removes
+   * the closure once the whole walk ends, and the rows open again (reconcile.ts `clearClosure`: an interval of the walk keeps
+   * it, and a walk that stops, that continues another process's walk, or that started before a newer closure leaves it); a
+   * pass whose reads are limited deletes nothing, so the table stays closed. The guard reads the held flag first, from the
+   * catalog: a held primary closes whatever this login may read, and a login that cannot read the sources closes too. A primary whose guard is off, or that has no marks table, protects nothing by marks, so nothing
+   * is closed for it and the marks table is never read. The mark is maintenance, not a followed write: it adds no lag sample,
+   * and it never carries the batch's last line (the depth the drain sends after the batch releases its time).
+   */
+  private async closeMarks(batch: InvalidationBatch, plan: Map<string, SeedRelationPlan>): Promise<void> {
+    const rp = plan.get('owner_only_marks');
+    if (!rp) return;
+    const readGuard = () => this.o.reads.read(async (tx, query) => {
+      const guard = await primaryOwnerOnlyGuard(query);
+      return guard.guarded && guard.marks ? { held: guard.held, read: await this.readPlan(rp, tx) } : null;
+    }, { lock: relationTables(rp.relation) });
+    // A SELECT on the sources revoked between the guard's privilege check and its read of them fails that read (42501): the
+    // read runs once more, and its check then finds the sources unreadable and closes.
+    const closing = await readGuard().catch((error: unknown) => {
+      if ((error as { code?: unknown } | null)?.code === '42501') return readGuard();
+      throw error;
+    });
+    if (!closing) return;
+    const { held, read } = closing;
+    const row = sortKeyUnsupported(read.key) ? null : closureMarkRow(read);
+    if (!row) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
+    this.sendRows(batch, rp, read, nextGeneration(), new Map([[JSON.stringify(row.key), row]]), new Map(), held, false, false);
   }
 
   /**
@@ -513,11 +587,7 @@ export class ShadowFollower implements InvalidationSink {
     const keys = [...wanted.values()].filter((k) => k.length === names.length);
     for (const { columns, tuples } of groups.values()) if (columns.length === names.length && names.every((n) => columns.includes(n))) keys.push(...tuples.map((t) => names.map((n) => t[columns.indexOf(n)]!)));
     const rows = new Map<string, ReadRow>();
-    for (const key of keys) {
-      const values: Record<string, string | null> = {};
-      for (const c of read.columns) values[c.name] = names.includes(c.name) ? key[names.indexOf(c.name)]! : c.name === 'marked_at' ? new Date().toISOString() : null;
-      rows.set(JSON.stringify(key), { key, values });
-    }
+    for (const key of keys) rows.set(JSON.stringify(key), hiddenMark(read, key));
     return rows;
   }
 

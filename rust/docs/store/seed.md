@@ -29,6 +29,22 @@ moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow s
 (the command refuses `--reseed` and a second seed with that step). A seed that stopped before `seed.json` was written is cleared by
 `gbrain engine shadow seed --restart`, which deletes the partial store and seeds again from the start.
 
+### The store format a seed writes
+
+A store the seed writes is at store format 19 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 20 today). The same
+transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
+then rewrites `FORMAT` to match (one call at a time, so concurrent calls on a store all succeed; a `FORMAT` that is missing from
+the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 19 refuses the store and cannot read it
+without the row marks the seed writes. A reseed into a new store directory writes 19 too. A store the
+previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 19 by the next writable open of this build, except the open the
+seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
+leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
+moves the store. A refused resume therefore leaves a partial store the original build still opens. The shadow child's
+admission asks which seed the store holds through a read-only open (`storedSeedIdAt` in the addon), and only a store of the
+right seed is then opened writable and moved to 19, so a misplaced store of another seed stays byte for byte as it was. When
+the read-only open cannot run (a record file a crash left open), it asks through the open that keeps the number instead (a store at an older native format is then upgraded and moved to 19 in one transaction). A read-only open
+leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). See `docs/store/format.md`.
+
 ### The owner-only held flag and a store seeded by older code
 
 SQL's held flag is a catalog comment on `owner_only_marks`, set by a trigger when a source gains an owner-only config or
@@ -42,7 +58,19 @@ store like an import (another seed's store is refused `invalid_state`) and write
 `owner_only_marks` `ACCESS SHARE` before its snapshot (the lock takes none; the first query after it does), so a policy change
 cannot commit between the check and the read of the marks: row-level security is planned from the current catalog,
 while the check reads the policy in the snapshot. A reconcile pass that cannot read the marks also leaves the follow
-coverage watermark invalid (`owner_only_marks_unreadable`) until a pass, or the resumed pass, reads them in full. The rows the seed imports do not hold the store: a batch
+coverage watermark invalid (`owner_only_marks_unreadable`) until a pass, or the resumed pass, reads them in full. A follow batch that
+invalidates the whole marks table (a page, fact, take or timeline delete or a source update: the trigger marks rows the
+arguments do not name), or, from a login whose reads of the marks are limited, names marks by a selector that is not a whole mark, closes the table while the primary's guard
+is on (its held flag, or an owner-only source the follower login reads; the flag and the marks table are read from the
+catalog first, and a login that cannot read the sources counts as guarded): the follower stores one closure mark, the global
+mark `* shadow_closure` the primary never writes, carrying the primary's held flag. While it is stored the guard is on and a
+non-owner read in the function form shows no page, fact, take or timeline entry, including one stored after the closure; a
+delete writes no permanent mark for it. The closure adds no lag sample and is not counted as a repaired row. The table
+stays closed until a walk of the marks that started after the closure was stored reads every interval: each interval
+rewrites the closure with its rows, and only the end of that walk removes it, at the generation it was last kept at, so a
+closure stored again during the walk (a newer whole-table batch) stays. A walk that stops part way, or resumes another walk,
+leaves it closed; a pass whose login reads only some marks deletes nothing and leaves it closed. A primary whose guard is off, or that has no marks table, protects nothing by marks, so nothing is closed
+for it and the marks are not read. The rows the seed imports do not hold the store: a batch
 that finds the store not held removes the held record its rows wrote, so a restored owner-only source, or a mark, that
 the primary never flagged does not hold the store. A source row holds nothing in the store, because the row does not say
 whether the primary's sources trigger ran (a write that leaves `config` alone, such as a sync timestamp, does not run
@@ -54,14 +82,17 @@ The store's own writers (`upsert_source` when it creates the source or sets a co
 when it inserts an owner-only source (the trigger also runs `BEFORE INSERT`), an attach that takes another source's name
 refuses before it holds (the unique name index rolls the SQL UPDATE and its hold back), and deleting an owner-only source holds even when the source has no page, as
 the source-delete trigger does. The released builds before these writers held stored owner-only sources without the
-record, so a store counts as theirs when it lacks the native-store marker `M owner_only_native`, which this build writes
-when it makes a store and on every open (`owner_only_marks::mark_native_at_open`).
+record, so a store counts as theirs when its native-store marker `M owner_only_native` is absent or `1`; this build writes
+`2` when it makes a store and on the open that checks an older one (`owner_only_marks::mark_native_at_open`).
+v0.60.789.0 wrote `1` on every store it opened, even one whose owner-only source was already open, so `1` is not trusted: it
+runs the same check as no marker, once, and the open then rewrites it as `2`. Every native store that build opened and that
+holds a page or a fact is therefore held after the upgrade (the accepted cost of not trusting a marker that proves nothing).
 That open holds the store when any source is owner-only, or when no seed made it and it already holds a page or a fact (an
 older build kept pages and facts with no record of whether an owner-only source once held them), in the transaction that
 writes the marker, so a source an older build made owner-only keeps the brain held after this build turns it open. It fails
 closed: a store an older build seeded from a primary that never held for its owner-only source, or an older native store
 that never held owner-only data at all, is held too, which hides more and shows nothing. It cannot see an older
-build's owner-only write to a store that already has the marker. A read-only open writes nothing, so it cannot record the
+build's owner-only write to a store that already has marker `2`. A read-only open writes nothing, so it cannot record the
 hold: that handle reads the store as held for as long as it is open (an in-memory assumption, like the member-access flag
 a scan could not store), and the next writable open records it. A reconcile interval rewrite copies a snapshot, not a
 primary write, so like a seed batch it removes a held record its own rows wrote when the store was not held. A relation
@@ -79,11 +110,14 @@ no manifest and no record rule.
 
 A rollback to v0.60.789.0 or older keeps the `2`: those builds trust any marker and never rewrite it, but their follow drops
 each new mark of a fact, take or timeline entry (it stores the row's digest entry, not the mark, so no later pass repairs it).
-Every open of this build checks a seeded store whose marker reads `2` for that trace, a digest entry of such a mark with no
-mark (`owner_only_marks::check_mirror_at_open`, one scan of the marks' entries per open), and writes the marker
+Every open of this build checks a seeded store whose marker reads `2` for that trace, a digest entry of such a mark of a page,
+fact, take or timeline entry with no mark (`owner_only_marks::check_mirror_at_open`, one scan of the marks' entries per
+open), and writes the marker
 `2-dropped-by-older-build` when it finds one, so the store refuses as an older seed's does until a reseed. A read-only open
 writes nothing and reads the marker as that value for as long as the handle is open. It cannot see an older follow that
-only failed to remove a mark: the store then hides a row the primary shows, never the reverse. While the older build runs, its own
+only failed to remove a mark: the store then hides a row the primary shows, never the reverse. The page scan covers one more loss: a follower older than this build read a page mark's id as a number, so
+removing the mark spelled `'007'` cleared the mark of page 7 while the entry of `'7'` stayed, and a digest pass saw nothing to
+repair. While the older build runs, its own
 reads of the store ignore the marks of facts, takes and timeline entries, since it checks only that the marker exists; a
 shadow store serves no user reads, and that build counts its comparisons under its own adapter version, so they are never
 mixed with this build's.
@@ -443,6 +477,7 @@ store takes both as lowercase hex of whole bytes and a digest is exactly 32 byte
 | `brain.importRelation(seedId, relation, rows, digests)` | as above, with `digests: [{ sort, digest }]` aligned with `rows`: one entry per row at generation 0. `invalid_argument` when the lengths differ, a value is not hex, a digest is not 32 bytes or two rows share a sort key | none |
 | `brain.replaceRelationRows(seedId, relation, generation, keys, rows, digests)` | `{ upserted, deleted, skipped_older, displaced, dropped, unmapped_columns, losses }`. `keys: [{ sort, key: { column: text } }]` are the rows the primary changed. A key with a row in `rows` (its digest has the key's sort) is stored over its old version, or inserted: `upserted`. A key with no row is deleted: `deleted`. Deletes run before stores, so a natural key a deleted row held is free for a new row, and every row's old version is removed before any new version is stored, so rows can swap a unique natural key (see "Natural keys that move"). One write transaction; an error stores nothing. `invalid_argument` for an unknown relation, a generation that is not a whole number from 0 to 2^53-1, lengths that differ, a row whose sort is not among the keys or two keys or rows with one sort; `invalid_state` when no seed owns the store or another seed does; `unsupported` for a relation that is not `removable` | none |
 | `brain.replaceInterval(seedId, relation, generation, lo, hi, rows, digests)` | the same result. `lo` is inclusive and `hi` exclusive, as hex sort keys; `null` is unbounded. The primary holds exactly `rows` in `[lo, hi)`: every entry in the interval that is not among them is deleted, the rows are stored or inserted. One write transaction. A row whose sort is outside `[lo, hi)` is `invalid_argument` and stores nothing. The call also records a fence over `[lo, hi)` (see "The generation rule"). Other errors as above | none |
+| `brain.storedSeedId()` | The id of the seed that owns the store (the seed record every call above checks), or `null` for a store no seed has written to. Read only; takes no seed id, so it never refuses a seed. The shadow child asks it of every store it opens and admits the store only when the answer is the seed id in `seed.json` (docs/ENGINES.md, "The store path is closed between the renames"). It is an additive binding: `engineAbi` stays as it is, and an addon built before it lacks the method, which the TypeScript side reads as a failed open | none |
 | `brain.relationDigest(seedId, relation, lo, hi)` | `{ rows, digest }`: the entry count and the hex digest of the entries in `[lo, hi)`. Read only. `invalid_argument` for an unknown relation or a bad bound; `invalid_state` as above | none |
 | `brain.relationEntries(seedId, relation, lo, hi, limit)` | `[{ sort, digest, generation }]`: the digest entries with a sort key in `[lo, hi)` (hex; `null` is unbounded), in sort order, at most `limit`, as hex sort key, hex row digest and the generation of the call that last wrote the entry. The caller counts exactly which rows differ inside an interval whose `relationDigest` differs. Read only. `invalid_argument` for a `limit` that is not a whole number from 1 to 5000, an unknown relation or a bad bound; `invalid_state` as above | none |
 | `brain.allocatorCheck(seedId, primaryMax)` | `[{ relation, counter, primary_max, ok }]` for every relation whose import raises an id counter, in import order. `primaryMax` is `{ [relation]: text }`, the primary's highest integer id per relation; a relation that is absent or `null` has an empty table. `counter` is the id the store hands out next, as text (1 when nothing raised it). `primary_max` echoes the input (`null` when empty). `ok` is `counter > primary_max`, and true for an empty table. A relation that keeps no counter is not reported. `invalid_argument` for an unknown relation in `primaryMax` or a value that is not a non-negative whole number up to 2^64-1; `invalid_state` as above. Read only | none |

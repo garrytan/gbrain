@@ -776,6 +776,12 @@ impl Store {
                 "FORMAT names a different brain than the record file",
             ));
         }
+        // `FORMAT` was read before the pin, so a seed call that committed its seeded number between the two has not renamed
+        // `FORMAT` yet. The copy's number comes from the records it holds, so its `FORMAT`, its records and its manifest agree.
+        let record = format::FormatRecord {
+            format_version: stored.format_version,
+            ..record
+        };
         let schema_version = config::read_config(pin.read(), "version")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);

@@ -95,14 +95,16 @@ are kept as `M owner_only_mark/global/<name>`; `closed` is any global mark but `
 the brain holds an owner-only source or a mark, and stays true once it has: like SQL's flag, a sticky
 `M owner_only_mark/held` record is written wherever SQL's trigger sets it (a source write, a whole config replacement
 included, whose config is owner-only, a mark) and nothing removes it. A seed takes the record from the primary's catalog
-flag only (`seed.md`). A store with no `M owner_only_native` marker counts as an older build's, whose source writers did
-not hold: the first open of this build that can write holds it when any source is owner-only (`seed.md`). A store seeded by older code reports `closed` and `held` as true until it is reseeded, and its
+flag only (`seed.md`). A store whose `M owner_only_native` marker is absent or `1` (v0.60.789.0 wrote `1` even over an open formerly owner-only source) counts as an older build's, whose source writers did
+not hold: the first open of this build that can write holds it when any source is owner-only, or when no seed made the store and it holds pages or facts (`seed.md`). A store seeded by older code reports `closed` and `held` as true until it is reseeded, and its
 read guard is on.
 
 Any global mark (`unguarded`, `row_security` or a name this build does not know), or a seeded store without the
 `M owner_only_mirror` record, closes lineage for every read, as SQL's `gbrain_owner_only_read_mode()` returns `closed`
 for any `'*'` mark: every concept and question, and every page, fact, take or timeline row with a recorded derivation
-input, counts as owner-only lineage, whatever its provenance or its inputs. The closure
+input, counts as owner-only lineage, whatever its provenance or its inputs. The shadow follower's `shadow_closure` mark
+(`seed.md`) is one of these marks and hides more: while it is stored, a non-owner function-form read shows no page, fact,
+take or timeline entry at all, with or without a derivation input. The closure
 is for reads only: a delete decides its marks by the strict lineage, which ignores global marks as SQL's
 `gbrain_owner_only_lineage_strict` does, so a global mark never writes a permanent page mark. The
 store has no database logins and no row-level security, so no login reads lineage closed (`closedLogins`) or cannot
