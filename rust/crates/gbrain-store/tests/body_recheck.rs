@@ -121,10 +121,29 @@ fn a_managed_atom_a_run_reused_at_the_pages_content_is_counted_not_grouped() {
     let page_hash = "1111111111111111aaaa";
     let origin = put_hashed(&store, "notes/origin", page_hash);
     let managed = json!({"managed_extraction": "true"});
-    atom(&store, "atoms/reused", "ffffffffffffffff", "notes/origin", managed.clone());
-    atom(&store, "atoms/other-edition", "eeeeeeeeeeeeeeee", "notes/origin", managed);
-    atom(&store, "atoms/unmanaged", "ffffffffffffffff", "notes/origin", json!({}));
-    let incarnation = store.read_source_membership("default").unwrap().unwrap()["incarnation"].clone();
+    atom(
+        &store,
+        "atoms/reused",
+        "ffffffffffffffff",
+        "notes/origin",
+        managed.clone(),
+    );
+    atom(
+        &store,
+        "atoms/other-edition",
+        "eeeeeeeeeeeeeeee",
+        "notes/origin",
+        managed,
+    );
+    atom(
+        &store,
+        "atoms/unmanaged",
+        "ffffffffffffffff",
+        "notes/origin",
+        json!({}),
+    );
+    let incarnation =
+        store.read_source_membership("default").unwrap().unwrap()["incarnation"].clone();
     let checkpoint = |atoms_hash: &str, extra: Value| {
         let mut entry = json!({
             "kind": "page", "sourceId": "default", "incarnation": incarnation, "pageId": origin,

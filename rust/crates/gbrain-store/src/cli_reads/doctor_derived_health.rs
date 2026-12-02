@@ -46,7 +46,9 @@ fn reused_managed(read: &dyn KvRead) -> Result<HashSet<(String, u64, String, Str
     let mut failure = None;
     scan_prefix(read, &prefix, false, &mut |_key, v| {
         match serde_json::from_slice::<HousekeepingRow>(v) {
-            Ok(record) => entries.push(record.completed_keys.get(0).cloned().unwrap_or(Value::Null)),
+            Ok(record) => {
+                entries.push(record.completed_keys.get(0).cloned().unwrap_or(Value::Null))
+            }
             Err(e) => failure = Some(crate::error::StoreError::from(e)),
         }
         failure.is_none()
@@ -60,9 +62,11 @@ fn reused_managed(read: &dyn KvRead) -> Result<HashSet<(String, u64, String, Str
             continue;
         };
         let text = |key: &str| fm_text(entry, key);
-        let (Some(source_id), Some(content_hash), Some(atoms_hash)) =
-            (text("sourceId"), text("contentHash"), text("atomsContentHash"))
-        else {
+        let (Some(source_id), Some(content_hash), Some(atoms_hash)) = (
+            text("sourceId"),
+            text("contentHash"),
+            text("atomsContentHash"),
+        ) else {
             continue;
         };
         if text("kind").as_deref() != Some("page")
@@ -79,10 +83,16 @@ fn reused_managed(read: &dyn KvRead) -> Result<HashSet<(String, u64, String, Str
         else {
             continue;
         };
-        let live = read_source(read, &source_id)?
-            .is_some_and(|source| text("incarnation").as_deref() == Some(source.incarnation.as_str()));
+        let live = read_source(read, &source_id)?.is_some_and(|source| {
+            text("incarnation").as_deref() == Some(source.incarnation.as_str())
+        });
         if live {
-            out.insert((source_id, page_id, content_hash, atoms_hash.chars().take(16).collect()));
+            out.insert((
+                source_id,
+                page_id,
+                content_hash,
+                atoms_hash.chars().take(16).collect(),
+            ));
         }
     }
     Ok(out)
@@ -490,12 +500,7 @@ impl Store {
             let Some(content_hash) = page.content_hash.as_deref() else {
                 continue;
             };
-            if reused.contains(&(
-                source.to_string(),
-                page.id,
-                content_hash.to_string(),
-                hash,
-            )) {
+            if reused.contains(&(source.to_string(), page.id, content_hash.to_string(), hash)) {
                 count += 1;
             }
         }
