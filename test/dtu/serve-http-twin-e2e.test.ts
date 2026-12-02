@@ -360,7 +360,7 @@ describe('Surface 2: Hosted gbrain serve HTTP + OpenAI embedding HTTP digital tw
       embedTwin.resetFaults();
       resetGateway();
     }
-  }, 15_000);
+  });
 
   test('5. RFC 7231 Retry-After header (delta-seconds 0 and HTTP-date ~1s ahead) without OpenAI prose recovers fast', async () => {
     embedTwin.resetLogs();
@@ -432,5 +432,5 @@ describe('Surface 2: Hosted gbrain serve HTTP + OpenAI embedding HTTP digital tw
       embedTwin.resetFaults();
       resetGateway();
     }
-  }, 15_000);
+  });
 });
