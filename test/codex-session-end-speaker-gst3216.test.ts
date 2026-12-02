@@ -82,7 +82,7 @@ describe.skipIf(process.platform === 'win32')('Codex SessionEnd speaker', () => 
     expect(await sessionEnd('work', 'owner-ps.json', NUMBERED, true)).toEqual({ kind: 'owner' });
     expect(await sessionEnd('orchestrate', 'worker-ps-x.json', 'task', true, 'codex', { x: '999 1 bogus' })).toEqual(AGENT);
     // An inherited x stays exported unless unset; a process table larger than the exec limit then never reaches awk.
-    const big = Array.from({ length: 3 }, () => Bun.spawn(['/bin/sh', '-c', 'sleep 60', '_', ...Array.from({ length: 9 }, () => 'a'.repeat(120_000))], { stdio: ['ignore', 'ignore', 'ignore'] }));
+    const big = Array.from({ length: 6 }, () => Bun.spawn(['/bin/sh', '-c', 'sleep 60', '_', ...Array.from({ length: 5 }, () => 'a'.repeat(120_000))], { stdio: ['ignore', 'ignore', 'ignore'] }));
     try {
       expect(await sessionEnd('orchestrate', 'worker-ps-x-big.json', 'task', true, 'codex', { x: '1' })).toEqual(AGENT);
     } finally {
