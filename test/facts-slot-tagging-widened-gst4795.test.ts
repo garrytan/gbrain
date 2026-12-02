@@ -212,7 +212,8 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example started her new role as Principal Engineer.',
       'Alice Example started the operations lead role at Acme Example.',
       "Scratch the earlier location — Acme Example's headquarters is in Denver.",
-      'Actually, scratch FreightCo; Acme Example uses ShipFast.',
+      'Actually, scratch that; Acme Example uses ShipFast.',
+      'Actually, scratch the previous vendor — Acme Example uses ShipFast.',
       'We tried FreightCo; scratch that, Acme Example uses ShipFast.',
       'Alice Example does not live in Austin. In fact, she lives in Denver.',
       'Acme Example is not headquartered in Austin, but in Zurich.',
@@ -240,6 +241,8 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Scratch Studio is headquartered in Denver.',
       'Scratch Studio — founded in 2020 — is headquartered in Denver.',
       'Scratch Games — a small studio — is headquartered in Denver.',
+      'Actually, Scratch Studio is headquartered in Denver.',
+      'Acme Example built a scheduler from scratch that runs in Denver.',
       'Alice Example works at Acme Example, which is not a bank, but a tech firm.',
       'Scratch is the coding platform the school uses.',
       'The school uses Scratch to teach kids.',
@@ -287,11 +290,13 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       row(9, 'role', 'Architect', '2024-02-01', 'c/2', 'Alice Example built the platform from scratch as an Architect.'),
       row(10, 'vendor:cloud', 'NimbusCloud', '2023-01-01', 'c/1', 'Acme Example uses NimbusCloud for production hosting.'),
       row(11, 'vendor:cloud', 'StratusCloud', '2024-04-01', 'c/2', 'Acme Example prefers StratusCloud rather than legacy hosting for analytics.'),
+      row(12, 'location', 'Boston', '2025-06-01', 'c/4', 'Actually, Scratch Studio is headquartered in Denver.'),
     ]);
     expect(ends.get(1)?.toISOString().slice(0, 10)).toBe('2024-03-01');
     expect(ends.get(3)?.toISOString().slice(0, 10)).toBe('2024-05-01');
     expect(ends.get(5)?.toISOString().slice(0, 10)).toBe('2024-06-01');
     expect(ends.get(6)?.toISOString().slice(0, 10)).toBe('2025-01-01');
+    expect(ends.has(7)).toBe(false);
     expect(ends.has(8)).toBe(false);
     expect(ends.has(10)).toBe(false);
 
@@ -1251,6 +1256,7 @@ for (const backend of testBackends()) {
         "($1, 'companies/compound-scope-example', 'Two manufacturers supply Compound Scope Example with precision lenses in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-25T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example restocked office supplies in March 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-03-01T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example faced a supply chain shortage in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/compound-scope-example', 'Compound Scope Example kept a six-month supply of sensors in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-10T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example migration was running late in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-15T00:00:00Z'::timestamptz)",
         [sourceId],
       );
@@ -1277,6 +1283,7 @@ for (const backend of testBackends()) {
       expect(inboundVendorText).not.toContain('OutboundCo');
       expect(inboundVendorText).not.toContain('office supplies');
       expect(inboundVendorText).not.toContain('supply chain');
+      expect(inboundVendorText).not.toContain('six-month supply');
 
       // Passive supply ("Was <Entity> supplied in 2022?") still maps to vendor
       const passiveSupplied = await readSlotHistory(engine, 'Who was Compound Scope Example supplied by in 2022?', scope, readScope, '2026-12-01');
