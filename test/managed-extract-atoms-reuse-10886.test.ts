@@ -22,9 +22,13 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { existsSync } from 'node:fs';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { extractAtomsInput, legacyAtomInputDigest } from '../src/core/cycle/extract-atoms-input.ts';
-import { managedAtomSession, readAtomOrigin, reuseManagedAtomCompletion } from '../src/core/persistence/atom-maintenance.ts';
+import { EXTRACTION_PIPELINE_VERSION, planExtraction } from '../src/core/extraction-watermark.ts';
+import { managedAtomSession, publishManagedAtoms, readAtomOrigin, reuseManagedAtomCompletion } from '../src/core/persistence/atom-maintenance.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { sanitizeRemoteBody } from '../src/core/remote-body.ts';
 import { acceptProposal } from '../src/core/take-proposals.ts';
@@ -188,7 +192,7 @@ for (const backend of testBackends()) {
 }
 
 describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', () => {
-  const backends: Array<{ backend: string; engine: BrainEngine; home: string; close?: () => Promise<void> }> = [];
+  const backends: Array<{ backend: string; engine: BrainEngine; home: string; databaseUrl?: string; close?: () => Promise<void> }> = [];
   let seq = 0;
 
   beforeAll(async () => {
@@ -204,7 +208,7 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
       } else {
         const isolated = await isolatedPersistencePostgres(requirePostgresTestDatabase());
         await isolated.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        backends.push({ backend, engine: isolated.engine, home, close: isolated.close });
+        backends.push({ backend, engine: isolated.engine, home, databaseUrl: isolated.databaseUrl, close: isolated.close });
       }
     }
   }, 180_000);
@@ -570,10 +574,8 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
     const r1 = extractAtomsInput({ kind: 'page', slug: SLUG, content: `${WORLD_PAGE_BODY}${blanks}${headedFences}`, contentHash: 'a'.repeat(64) }, 50_000);
     const r2 = extractAtomsInput({ kind: 'page', slug: SLUG, content: `${WORLD_PAGE_BODY}${blanks}${headinglessFences}`, contentHash: 'c'.repeat(64) }, 50_000);
     expect(performance.now() - t0).toBeLessThan(1_000);
-    expect(r1.promptContent).not.toContain('## Takes');
-    expect(r1.promptContent).toBe(baseline.promptContent);
-    expect(r2.promptContent).not.toContain('## Takes');
-    expect(r2.promptContent).toBe(baseline.promptContent);
+    expect(r1.inputSha256).toBe(baseline.inputSha256);
+    expect(r2.inputSha256).toBe(baseline.inputSha256);
   });
 
   test('pre-upgrade prose-only page reuses with 0 model calls when its first ## Takes section is added after upgrade', () =>
@@ -619,4 +621,173 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
       }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
     }
   }, 180_000);
+
+  test('pre-upgrade large-page watermark keeps reading appended tail instead of skipping it after upgrade', () => {
+    const cap = 1000;
+    const prefix = `${PROSE('canaryalpha10886')}\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | ${HIDDEN_TAKE_ROW} | take | brain | 0.6 | 2026-01 | test |\n<!--- gbrain:takes:end -->\n\n${'Additional context paragraph for launch review. '.repeat(25)}`;
+    const preUpgradeBody = sanitizeRemoteBody(prefix);
+    expect(preUpgradeBody.length).toBeGreaterThan(cap);
+    const oldPlan = planExtraction(preUpgradeBody, null, { cap, pipeline: 'extract_atoms', emptyTail: 'head' });
+    const storedWatermark = { pipelineVersion: EXTRACTION_PIPELINE_VERSION.extract_atoms, bytes: oldPlan.next.bytes, sha256: oldPlan.next.sha256 };
+
+    const appended = `${prefix}\n\n## New Decision\n\nAcme-example approved the Q4 rollout gate.`;
+    const input = extractAtomsInput({ kind: 'page', slug: SLUG, content: appended, contentHash: 'c'.repeat(64) }, cap, storedWatermark);
+    expect(input.plan?.mode).toBe('tail');
+    expect(input.promptContent).toContain('Acme-example approved the Q4 rollout gate.');
+  });
+
+  test('## Takes heading followed by hidden fence and visible prose keeps its heading in model input and digest', () => {
+    const withHeadingAndProse = `${PROSE('canaryalpha10886')}\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | ${HIDDEN_TAKE_ROW} | take | brain | 0.6 | 2026-01 | test |\n<!--- gbrain:takes:end -->\n\nManual opinion paragraph kept outside the fence.`;
+    const withSecondTake = withExtraTake(withHeadingAndProse, 2);
+    const withoutHeading = `${PROSE('canaryalpha10886')}\n\nManual opinion paragraph kept outside the fence.`;
+
+    const a = extractAtomsInput({ kind: 'page', slug: SLUG, content: withHeadingAndProse, contentHash: '1'.repeat(64) }, 50_000);
+    const b = extractAtomsInput({ kind: 'page', slug: SLUG, content: withSecondTake, contentHash: '2'.repeat(64) }, 50_000);
+    const c = extractAtomsInput({ kind: 'page', slug: SLUG, content: withoutHeading, contentHash: '3'.repeat(64) }, 50_000);
+
+    expect(a.promptContent).toContain('## Takes');
+    expect(a.promptContent).toContain('Manual opinion paragraph kept outside the fence.');
+    expect(a.inputSha256).toBe(b.inputSha256);
+    expect(a.inputSha256).not.toBe(c.inputSha256);
+  });
+
+  test('sanitizeAtomPageBody stays strictly linear across internal blank lines, long lines with empty fences, and 16k headed fences', () => {
+    const emptyTakesFence = `<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | ${HIDDEN_TAKE_ROW} | take | brain | 0.6 | 2026-01 | test |\n<!--- gbrain:takes:end -->`;
+    // 1. Internal run of blank lines before trailing prose (catches unanchored /[\r\n]+$/ backtracking).
+    const internalBlanks = `# Heading\n${'\n'.repeat(120_000)}Trailing prose after blank lines.`;
+    const tBlanks0 = performance.now();
+    const outBlanks = extractAtomsInput({ kind: 'page', slug: SLUG, content: internalBlanks, contentHash: '4'.repeat(64) }, 50_000);
+    const blanksMs = performance.now() - tBlanks0;
+    expect(outBlanks.inputSha256).toBeTruthy();
+    expect(blanksMs).toBeLessThan(500);
+
+    // 2. Very long line followed by many headingless empty fences (catches repeated backward lastIndexOf).
+    const longLineFences = `${'x'.repeat(250_000)}\n${`${emptyTakesFence}\n`.repeat(4_000)}`;
+    const tLong0 = performance.now();
+    const outLong = extractAtomsInput({ kind: 'page', slug: SLUG, content: longLineFences, contentHash: '5'.repeat(64) }, 50_000);
+    const longMs = performance.now() - tLong0;
+    expect(outLong.inputSha256).toBeTruthy();
+    expect(longMs).toBeLessThan(500);
+
+    // 3. Scaling check on headed empty takes fences (8k vs 16k; catches rope flattening).
+    const mkHeaded = (n: number) => `# Title\n\n${`## Takes\n\n${emptyTakesFence}\n\n`.repeat(n)}Closing prose.`;
+    const headed8k = mkHeaded(4_000);
+    const headed16k = mkHeaded(8_000);
+    const t8k0 = performance.now();
+    extractAtomsInput({ kind: 'page', slug: SLUG, content: headed8k, contentHash: '6'.repeat(64) }, 50_000);
+    const ms8k = performance.now() - t8k0;
+    const t16k0 = performance.now();
+    extractAtomsInput({ kind: 'page', slug: SLUG, content: headed16k, contentHash: '7'.repeat(64) }, 50_000);
+    const ms16k = performance.now() - t16k0;
+    expect(ms16k).toBeLessThan(500);
+    expect(ms16k).toBeLessThan(Math.max(ms8k * 3.5, 100));
+  });
+
+  test('retained-generation unchanged completion and identical-atom prose edit preserve reuse with 0 model calls', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      // (a) Prose edit that produces the exact same atom title + body still records actual atomCount so a takes-only edit reuses with 0 calls.
+      const prose1 = `# Launch review\n\n${'The team measures every launch against clear exit criteria. '.repeat(10)}`;
+      const prose2 = `# Launch review\n\n${'The team measures every launch against clear exit criteria. '.repeat(10)}\n\nMinor prose note that yields the same atom.`;
+      await putPage(engine, sourceId, prose1);
+      await run(engine, sourceId, copyingChat().chat);
+      const atomsAfter1 = await liveAtoms(engine, sourceId);
+      expect(atomsAfter1.length, backend).toBe(1);
+
+      await putPage(engine, sourceId, prose2);
+      const onProseEdit = copyingChat();
+      await run(engine, sourceId, onProseEdit.chat);
+      expect(onProseEdit.prompts.length, backend).toBe(1);
+      const atomsAfter2 = await liveAtoms(engine, sourceId);
+      expect(atomsAfter2.length, backend).toBe(1);
+
+      const withTake = `${prose2}\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | Acme-example keeps clear exit criteria. | take | brain | 0.7 | 2026-02 | test |\n<!--- gbrain:takes:end -->`;
+      await putPage(engine, sourceId, withTake);
+      const afterTake = copyingChat();
+      await run(engine, sourceId, afterTake.chat);
+      expect(afterTake.prompts.length, backend).toBe(0);
+      expect(await liveAtoms(engine, sourceId), backend).toEqual(atomsAfter2);
+
+      // (b) Direct retained-generation unchanged completion (no children, no activationId) stamps live atomCount, activationId, and atomsContentHash.
+      const prose3 = `${prose2}\n\nSecond prose note keeping the retained generation.`;
+      await putPage(engine, sourceId, prose3);
+      const session = (await managedAtomSession(engine, sourceId))!;
+      const page3 = (await engine.getPage(SLUG, { sourceId }))!;
+      const input3 = extractAtomsInput({ kind: 'page', slug: SLUG, content: page3.compiled_truth, contentHash: page3.content_hash! }, 50_000);
+      const origin3 = (await readAtomOrigin(engine, session, { kind: 'page', slug: SLUG, content: page3.compiled_truth, contentHash: page3.content_hash! }))!;
+      origin3.inputSha256 = input3.inputSha256;
+      await publishManagedAtoms(engine, session, origin3, [], undefined, undefined, undefined, { kind: 'atom', sourceId, ownerKey: `source_slug:${SLUG}` });
+
+      const withTake3 = `${prose3}\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | Acme-example expands retained coverage. | take | brain | 0.7 | 2026-02 | test |\n<!--- gbrain:takes:end -->`;
+      await putPage(engine, sourceId, withTake3);
+      const afterRetainedTake = copyingChat();
+      await run(engine, sourceId, afterRetainedTake.chat);
+      expect(afterRetainedTake.prompts.length, backend).toBe(0);
+      const drift = await computeAtomProvenanceDriftCheck(engine);
+      expect(drift.status, backend).toBe('ok');
+      expect((drift.details as { drifted?: number }).drifted, backend).toBe(0);
+    }), 120_000);
+
+  test('concurrent Postgres atom soft-delete serializes with reuseManagedAtomCompletion and refuses stale reuse', async () => {
+    const pgEntry = backends.find(b => b.backend === 'postgres');
+    if (!pgEntry?.databaseUrl) return;
+    const { engine, databaseUrl, home } = pgEntry;
+    const sourceId = `s10886-conc-${++seq}`;
+    await unmanaged(engine, () => engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]));
+    const engine2 = new PostgresEngine();
+    await engine2.connect({ database_url: databaseUrl, poolSize: 1 });
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        await putPage(engine, sourceId, WORLD_PAGE_BODY);
+        await run(engine, sourceId, copyingChat().chat);
+        const [atomRow] = await liveAtoms(engine, sourceId);
+        expect(atomRow?.slug).toBeTruthy();
+
+        await putPage(engine, sourceId, withExtraTake(WORLD_PAGE_BODY, 2));
+        const session = (await managedAtomSession(engine, sourceId))!;
+        const pageRow = (await engine.getPage(SLUG, { sourceId }))!;
+        const input = extractAtomsInput({ kind: 'page', slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! }, 50_000);
+        const origin = (await readAtomOrigin(engine, session, { kind: 'page', slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! }))!;
+        origin.inputSha256 = input.inputSha256;
+
+        let releaseDelete!: () => void;
+        let lockHeld!: () => void;
+        const lockHeldPromise = new Promise<void>(resolve => { lockHeld = resolve; });
+        const releasePromise = new Promise<void>(resolve => { releaseDelete = resolve; });
+
+        const deleter = engine2.transaction(tx => withCoordinatedWrite(tx, [sourceId], async () => {
+          const updated = await tx.executeRaw<{ id: number }>(
+            `UPDATE pages SET deleted_at = now(), frontmatter = frontmatter || '{"retired_by":"stale-atoms"}'::jsonb WHERE source_id = $1 AND slug = $2 RETURNING id`,
+            [sourceId, atomRow!.slug],
+          );
+          expect(updated.length).toBe(1);
+          lockHeld();
+          await releasePromise;
+        }, TEST_WRITE_ATTRIBUTION));
+
+        await lockHeldPromise;
+        let reuseDone = false;
+        const reusePromise = reuseManagedAtomCompletion(engine, session, origin,
+          { slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! },
+          input.promptContent, { visibility: 'world', date: null, legacyInputSha256s: input.legacyInputSha256s })
+          .then(res => { reuseDone = true; return res; });
+
+        try {
+          await new Promise(resolve => setTimeout(resolve, 200));
+          // Must wait on the atom row lock instead of stamping complete while a delete is in flight.
+          expect(reuseDone).toBe(false);
+        } finally {
+          releaseDelete();
+          await deleter;
+        }
+
+        expect(await reusePromise).toBe(false);
+        const after = copyingChat();
+        expect((await run(engine, sourceId, after.chat)).status).toBe('ok');
+        expect(after.prompts.length).toBe(1);
+      });
+    } finally {
+      await disposePersistenceConsumer(engine);
+      await engine2.disconnect();
+    }
+  }, 120_000);
 });
