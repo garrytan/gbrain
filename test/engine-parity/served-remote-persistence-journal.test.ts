@@ -10,7 +10,7 @@
  *    by a legacy token, each read, called by a remote caller with no identity and by the remote member alice-example, with the
  *    member claim of the credential whose rows it reads, answers what PGLite answers in process for the same caller. A call
  *    with no member claim is refused principal_not_caller over the served wire. Ids, incarnations and times differ per arm and are
- *    replaced by placeholders; everything else compares byte for byte.
+ *    replaced by placeholders; write requests compare as their receipt (receipts below); everything else compares byte for byte.
  *  - Regression: a served answer that differs from the in-process one (a grant read wrong, another principal's write
  *    request returned, a membership missing, or a refusal) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: persistence, import-path, write-misc, persistence-declaration, access-tokens,
@@ -23,6 +23,9 @@ import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { memberClaimOf, withMemberClaim } from '../../src/core/member-claim.ts';
 import { hostIdFor } from '../../src/core/persistence/identity.ts';
+import { receiptFor } from '../../src/core/persistence/journal.ts';
+import type { WriteRequest } from '../../src/core/persistence/model.ts';
+import { publicWriteReceipt } from '../../src/core/persistence/types.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
@@ -64,6 +67,17 @@ function scrub(value: unknown, names: Map<string, string>): unknown {
     return names.get(key)!;
   }).replace(ISO, '<time>'));
 }
+
+/**
+ * Write-request rows as their receipt: the serializer get_write_request and `gbrain write-request --json` answer with
+ * (publicReceipt in src/core/ops/persistence.ts: publicWriteReceipt(receiptFor(row)) plus operation, source_id and slug).
+ * The raw row is not a caller contract: Postgres returns its BIGINT columns (intent_bytes, recovery_bytes, sequence,
+ * terminal_reservation) as bigint where PGLite returns numbers, and its claim_phase diagnostic stamp also names the last
+ * raw statement (last_sql); the receipt carries none of them, and its bytes match on both engines.
+ */
+const receipts = (rows: WriteRequest[]) => rows.map(row => ({
+  ...publicWriteReceipt(receiptFor(row, undefined, 0)), operation: row.operation, source_id: row.source_id, slug: row.slug,
+}));
 
 parityTest('a remote caller reads the persistence rows, write grants, slug fence and write requests of a remote write as the in-process read does', {
   methods: ['putPage', 'insertOauthClient', 'readSourceMembership', 'readLedgerSource', 'readJournalLimitRows', 'readManagedModeRows', 'getWorktreeBinding',
@@ -124,9 +138,9 @@ parityTest('a remote caller reads the persistence rows, write grants, slug fence
         clientDelegated: await client('client-writer')(() => engine.readWriterSlugFence({ kind: 'oauth_client', id: 'client-writer' }, { delegated: true })),
         clientUnknown: await client('no-such-client')(() => engine.readWriterSlugFence({ kind: 'oauth_client', id: 'no-such-client' })) },
       requests: {
-        mine: await me(() => engine.readWriteRequestsByRequestIds('legacy_token', mine.id, [mine.requestId, other.requestId, unknown])),
-        other: await them(() => engine.readWriteRequestsByRequestIds('legacy_token', other.id, [other.requestId])),
-        none: await me(() => engine.readWriteRequestsByRequestIds('legacy_token', mine.id, [])),
+        mine: receipts(await me(() => engine.readWriteRequestsByRequestIds('legacy_token', mine.id, [mine.requestId, other.requestId, unknown]))),
+        other: receipts(await them(() => engine.readWriteRequestsByRequestIds('legacy_token', other.id, [other.requestId]))),
+        none: receipts(await me(() => engine.readWriteRequestsByRequestIds('legacy_token', mine.id, []))),
       },
     };
   };

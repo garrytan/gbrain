@@ -25,7 +25,7 @@
 import { expect } from 'bun:test';
 import type { BrainEngine, CycleLockRow } from '../../src/core/engine.ts';
 import { requireOwnerCapable } from '../../src/core/questions/service.ts';
-import { listPins } from '../../src/core/questions/store.ts';
+import { listPins, toPinRow } from '../../src/core/questions/store.ts';
 import { memberClaimOf, withMemberClaim, type MemberClaim } from '../../src/core/member-claim.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
@@ -91,8 +91,10 @@ parityTest('a remote caller lists pinned questions of open, private, readers-onl
     });
     expect(inserted).not.toBeNull();
   }
-  // Rows without the engine-assigned id and the clocks (created, archived, attempted, refreshed, lease, watermark).
-  const view = (rows: Array<Record<string, unknown>>) => sorted(rows.map(r => ({
+  // Rows without the engine-assigned id and the clocks (created, archived, attempted, refreshed, lease, watermark),
+  // read through toPinRow, the serializer every pins consumer (listPins -> questions_list) uses: Postgres returns the
+  // BIGINT revision columns as bigint and PGLite as number, and toPinRow makes both a number.
+  const view = (rows: Array<Record<string, unknown>>) => sorted(rows.map(toPinRow).map(r => ({
     source_id: r.source_id, slug: r.slug, question: r.question, scope_slug_prefix: r.scope_slug_prefix, scope_entity: r.scope_entity,
     state: r.state, inactive_reason: r.inactive_reason, publish_mode: r.publish_mode, created_by: r.created_by, revision: r.revision,
     answer_revision: r.answer_revision, answer: r.answer, refresh_attempts: r.refresh_attempts, origin: r.origin,
