@@ -187,8 +187,12 @@ function loadPublicDevArm(arm: string, dir: string, allowKeyless: boolean): ArmS
   }
   const qaCacheDirs = [
     join(root, 'cache', 'qa'),
+    join(root, 'cache', 'qa', 'paid'),
+    join(root, '..', 'qa-cache'),
+    join(root, '..', 'qa-cache', 'paid'),
     join(homedir(), '.cache', 'gbrain-evals', 'qa-cache'),
-    ...(process.env.GBRAIN_EVALS_QA_CACHE ? [resolve(process.env.GBRAIN_EVALS_QA_CACHE)] : []),
+    join(homedir(), '.cache', 'gbrain-evals', 'qa-cache', 'paid'),
+    ...(process.env.GBRAIN_EVALS_QA_CACHE ? [resolve(process.env.GBRAIN_EVALS_QA_CACHE), join(resolve(process.env.GBRAIN_EVALS_QA_CACHE), 'paid')] : []),
   ].filter(d => existsSync(d));
   return { arm, dir: root, answers, judgments, qaCacheDirs };
 }
@@ -249,7 +253,7 @@ async function extractEventOrderingPairsFromCache(
       const m = /^First snippet:\s*([\s\S]*?)\s*\n\n\s*Second snippet:\s*([\s\S]*)$/.exec(call.prompt.trim());
       const firstSnippet = m ? m[1]!.trim() : call.prompt;
       const secondSnippet = m ? m[2]!.trim() : '';
-      const id = 'eo-' + sha([arm, answer.answer_id, judge, pairIndex, firstSnippet, secondSnippet].join('|')).slice(0, 14);
+      const id = 'eo-' + sha([arm, answer.answer_id, sha(answer.text).slice(0, 12), judge, pairIndex, firstSnippet, secondSnippet].join('|')).slice(0, 14);
       pairIndex++;
       pairs.push({
         id,
@@ -318,7 +322,7 @@ export async function buildCensus(
         q.rubric.forEach((criterion, k) => {
           const verdict = SCORE_TO_LABEL[String(scores[k])];
           if (!verdict) return;
-          const id = 'rb-' + sha([src.arm, ans.answer_id, judge, k, criterion].join('|')).slice(0, 14);
+          const id = 'rb-' + sha([src.arm, ans.answer_id, sha(ans.text).slice(0, 12), judge, k, criterion].join('|')).slice(0, 14);
           if (seenRubric.has(id)) return;
           seenRubric.add(id);
           rubric.push({
