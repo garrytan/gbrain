@@ -2638,7 +2638,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   to replace the store. A child that finds another process already owning the store (it would be that owner's client) has no store of
   its own to ask, so it never compares through that owner: the open is refused with `owner_unverified` before any read goes out. That
   refusal is transient. The child names no evidence epoch, answers `unavailable` (`open_failed:owner_unverified`), and asks again on each
-  heartbeat; once the owner has gone, its own open takes the store and checks it as above. An addon built before `storedSeedId` fails the open the same way (`unknown`), since it cannot show the store is the right one. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  heartbeat; once the owner has gone, its own open takes the store and checks it as above. A store that cannot be asked (an addon built before `storedSeedId`, or a call that fails) is refused with `store_unverified` the same way (`open_failed:store_unverified`, no evidence epoch), since nothing shows the store is the right one; so no failure of the identity check leaves a child comparing or naming an epoch. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
   sides still stops the run (`retire_blocked`). A `seed-progress.json` or `seed-incomplete.json` the finished seed left beside it (a crash

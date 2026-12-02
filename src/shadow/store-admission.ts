@@ -22,8 +22,9 @@
  *
  * `seed.json` is only half of the identity: the store holds its own seed record (the one every follow call checks). An admission
  * therefore also asks the OPEN store which seed it holds, through the engine's `verifyStore` hook (`StoreGuard.verifyStore`), and
- * refuses a store with no seed record (`store_unseeded`: an empty `store/` beside a `seed.json`, as a partial restore leaves) or the
- * store of another seed (`store_seed_mismatch`). Both refusals close what was opened; neither names an evidence epoch, and neither
+ * refuses a store with no seed record (`store_unseeded`: an empty `store/` beside a `seed.json`, as a partial restore leaves), the
+ * store of another seed (`store_seed_mismatch`), and a store whose addon cannot say which seed it holds (`store_unverified`: an
+ * addon built before `storedSeedId`, or a failed call). Each refusal closes what was opened; none names an evidence epoch, and none
  * is transient, so the child stays up with no engine and answers `unavailable` until a reseed replaces the store.
  *
  * An engine that finds ANOTHER process owning the store has no store of its own to ask: it would read through an owner whose seed it
@@ -82,7 +83,8 @@ export interface StoreGuard {
   /**
    * The engine's store hook (`OpenRustEngineOptions.verifyStore`): the open store must hold the seed this guard admitted. Throws
    * `store_unseeded` for a store with no seed record and `store_seed_mismatch` for another seed's; an addon that cannot say which
-   * seed a store holds fails the open as `store_unverified`, since it cannot show the store is the right one. Handed `null` (the
+   * seed a store holds (no `storedSeedId`, or a call that fails) fails the open as `store_unverified`, since it cannot show the
+   * store is the right one. Every failure of this check is one of these coded refusals. Handed `null` (the
    * engine joined another process's owner, whose store it cannot read) it throws `owner_unverified`: a child never compares
    * through an owner it could not verify, and asks again once the owner is gone.
    */
@@ -135,7 +137,11 @@ export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; n
     async verifyStore(store: Pick<RustStore, 'storedSeedId'> | null): Promise<void> {
       if (store === null) throw refused('owner_unverified', 'another process owns the Rust store, so this child cannot show it holds the seed seed.json names');
       if (seedId === null) throw refused('seed_absent', 'the store was opened with no admitted seed to hold it to');
-      const held = await store.storedSeedId();
+      let held: string | null;
+      try { held = await store.storedSeedId(); } catch { // silent-read-ok: the failure is the verdict, reported as the coded refusal thrown next
+        throw refused('store_unverified', 'the Rust store could not say which seed it holds, so it cannot be shown to be the store of the seed seed.json names');
+      }
+      if (held !== null && typeof held !== 'string') throw refused('store_unverified', 'the Rust store answered with something that is no seed id');
       if (held === null) throw refused('store_unseeded', 'the Rust store holds no seed record, so it is not the store of any seed');
       if (held !== seedId) throw refused('store_seed_mismatch', 'the Rust store holds another seed than the one seed.json names');
     },

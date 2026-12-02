@@ -278,9 +278,9 @@ async function openRustStore(
     const notYet = code === 'store_absent' || code === 'seed_absent' || code === 'rust_store_locked' || code === 'owner_unverified';
     if (code === 'store_admission_busy' || code === 'seed_changed') openTimedOut = true;
     else if (notYet && existsSync(journalPath(shadowDir))) openTimedOut = true;
-    // A store that holds no seed, or another seed than seed.json names, is no transient state: the child stays up with no engine
+    // A store that holds no seed, another seed than seed.json names, or one that cannot be asked, is no transient state: the child stays up with no engine
     // (it names no evidence epoch) and answers `unavailable`, and does not ask again until a reseed replaces the store.
-    const wrongStore = code === 'store_unseeded' || code === 'store_seed_mismatch';
+    const wrongStore = code === 'store_unseeded' || code === 'store_seed_mismatch' || code === 'store_unverified';
     const refused = code === 'store_admission_busy' || code === 'seed_changed' || notYet || wrongStore;
     return { engine: null, unavailable: { outcome: 'error', reason: `open_failed:${classifyError(error).reason ?? 'unknown'}` }, openTimedOut, refused, retryable: notYet && !openTimedOut, seedChanged: guard.changed };
   }

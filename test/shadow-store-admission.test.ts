@@ -550,12 +550,38 @@ describe('the store hook: the open store must hold the seed seed.json names', ()
     writeSeedRecord(dir, seedRecord('old'));
     expect(await settle(storeGuard(dir).verifyStore(stored('old')))).toBe('seed_absent');
     const guard = await guardAt('old');
-    expect(await settle(guard.verifyStore({ storedSeedId: async () => { throw new Error('this addon has no storedSeedId'); } }))).toBe('unknown');
+    expect(await settle(guard.verifyStore({ storedSeedId: async () => { throw new Error('this addon has no storedSeedId'); } }))).toBe('store_unverified');
   });
 
   test('an open that joined another process\'s owner has no store to read, and is refused: owner_unverified', async () => {
     const guard = await guardAt('old');
     expect(await settle(guard.verifyStore(null))).toBe('owner_unverified');
+  });
+
+  describe('a child whose addon cannot say which seed the store holds', () => {
+    /** An addon with no `storedSeedId`, as one built before it: its store opens, but it cannot show the store is the seed's. */
+    const oldAddon = () => ({
+      target: 'linux-x64-glibc', engine_abi: 1, Pool: class { async shutdown() {} },
+      Brain: class { async open() {} async close() {} async getConfig() { return null; } },
+    }) as never;
+
+    test('the open is refused as store_unverified: the child answers unavailable and writes no evidence epoch', async () => {
+      const dir = tmp();
+      mkdirSync(join(dir, 'store'));
+      writeSeedRecord(dir, seedRecord('old'));
+      const rows: Array<{ outcome: string; reason?: string }> = [];
+      const input = new PassThrough();
+      const done = runShadowChild(dir, {
+        input, writeControl: () => {}, heartbeatMs: 60_000, childId: 'c1', onRow: row => rows.push(row),
+        loadAddon: async () => ({ ok: true as const, addon: oldAddon() }), addonSha256: () => 'a'.repeat(64), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1',
+      });
+      input.write(`${JSON.stringify({ t: 'read', id: 1, at: Date.parse('2026-11-23T00:00:00Z'), op: 'listPages', primary_ms: 1, args: encodeValue([{}]), result: encodeValue([]) })}\n`);
+      input.end();
+      await done;
+      expect(existsSync(epochPath(dir))).toBe(false);
+      expect(rows.map(r => [r.outcome, r.reason])).toEqual([['error', 'open_failed:store_unverified']]);
+      expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+    });
   });
 });
 
