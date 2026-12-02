@@ -1073,7 +1073,9 @@ fn a_reopened_primary_writes_nothing_at_open_and_finishes_its_upkeep_when_it_ser
         let mut format: serde_json::Value =
             serde_json::from_slice(&w.get(&gbrain_store::keys::meta("format")).unwrap().unwrap())
                 .unwrap();
-        format["log"]["base_format"] = (gbrain_store::format::FORMAT_VERSION - 1).into();
+        // The format before this build's, as listed (format numbers skip: 14 then 20).
+        let versions = gbrain_store::format::FORMAT_VERSIONS;
+        format["log"]["base_format"] = versions[versions.len() - 2].into();
         w.put(
             &gbrain_store::keys::meta("format"),
             &serde_json::to_vec(&format).unwrap(),

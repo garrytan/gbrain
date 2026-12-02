@@ -203,7 +203,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/fact-text-repair.ts", "4c1e42dcced9cfab53a2cbcd6ec6917443a8c973fb1c072cf1aa40a3b70654e5"],
 
-  ["store-members/fact-visibility.ts", "0b8a8bb90fdb44abe875b90c5c7e1906f88a61746654a6e6ee27bd1dfa91114c"],
+  ["store-members/fact-visibility.ts", "73e78314bf81bb896b066ad635e58ff79cfb0918877456ff43b526b006ed8087"],
 
   ["store-members/facts-backstop.ts", "5ac84daa0f0b85203d81f4d6555fb2ee9376014ef02ec2bef8fb5e684f870e68"],
 
@@ -237,7 +237,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-quoted.ts", "c6f63a00318b3b6d434e97c8823e2e857ba7a8be725f33e1378a5c735cccc459"],
 
-  ["store-members/facts-recall.ts", "6efecdd915b09ed48b9a0ab21ab3d9e3b8b6bd06a995ca044bea68d6f69ce5df"],
+  ["store-members/facts-recall.ts", "85354a4faadaeb24e11ef62e2ec2c1c8bdb060c8b88f9ae7dfac20b07f6cf96e"],
 
   ["store-members/facts-remember.ts", "877195666da78adb1b49ad1097ec4f8313765543936f3667f0d22170407fdb69"],
 
@@ -367,7 +367,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/manual-links.ts", "9a9ab312261d8f28f274597d292268bc0ec3325a33b390d45d3a276aa59f5ab1"],
 
-  ["store-members/memory-mutation-reads.ts", "74314a3ea33a74cd5a68574a6c133b6fa1b460a100673cd1d2c5c5bd29b52f9f"],
+  ["store-members/memory-mutation-reads.ts", "b0d21ba2516dc8c74b4c4f29bab6056395456d67e842f06cc057983947f7495b"],
 
   ["store-members/mention-pass.ts", "3fa21cbc6ca726eda3f9e831d6e2a184a7fcd6f68109b87e3af98ead394e7a82"],
 
@@ -425,7 +425,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 
-  ["store-members/private-provenance.ts", "18401a9a8ceb1249d6d7d1d8cd39923a72ad6d30272022c91b1ececfa0a58aac"],
+  ["store-members/private-provenance.ts", "93fcc1717aabf4eab49ed1e8f590d66e022b03f0d8e348789ecebf85c58d60a2"],
 
   ["store-members/projection-rebuild.ts", "150a4eb89fa832a4b1308e55aaf3871457e4bf63ee36eb52b1b9140462536f0a"],
 
@@ -451,7 +451,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/remediation-records.ts", "dc54b737cb532762d3dffde8cbb364051ba83f11b8c271271c8e80fa8e3dcf82"],
 
-  ["store-members/remote-floor.ts", "e0dbfa0d1f46f25057a964b47b95ab77d086baf4ccf485bd2c1f7c41e31fdf8d"],
+  ["store-members/remote-floor.ts", "c1f3c7f277f466ea68418a4d0049cad2e1419151bceef38cd546bc4fc47e18ee"],
 
   ["store-members/remote-links.ts", "571569b64c5e9df98d229b506c73672a89b8dbed160c3d92dd92e6cdd7127a69"],
 
