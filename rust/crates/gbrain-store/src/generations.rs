@@ -84,7 +84,7 @@ pub use chronicle_events::{
 };
 pub use derivation_inputs::DerivationInputsArgs;
 pub(crate) use derivation_inputs::{
-    derived_closure, derived_from, has_inputs, hop_limit, lineage_reaches,
+    derived_closure, derived_from, has_inputs, hop_limit, inputs_of, lineage_reaches,
 };
 pub use page_rows::GenerationPageRowsQuery;
 pub use repair::RepairFilter;

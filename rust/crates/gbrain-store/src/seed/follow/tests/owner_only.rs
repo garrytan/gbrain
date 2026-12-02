@@ -224,7 +224,7 @@ fn archive_restore_checkpoint_and_attach_hold_an_owner_only_source_as_sql_does()
             let input = crate::sources::SyncCheckpointAdvance {
                 source_id: "vault".to_owned(),
                 incarnation: INCARNATION.to_owned(),
-                commit: "c0ffee".to_owned(),
+                commit: Some("c0ffee".to_owned()),
                 from: None,
                 accept_at_commit: false,
                 slug_mode: "source-root".to_owned(),
@@ -340,7 +340,7 @@ fn a_config_writer_that_changes_no_row_holds_nothing() {
             let input = crate::sources::SyncCheckpointAdvance {
                 source_id: "vault".to_owned(),
                 incarnation: "33333333-3333-4333-8333-333333333333".to_owned(),
-                commit: "c0ffee".to_owned(),
+                commit: Some("c0ffee".to_owned()),
                 from: None,
                 accept_at_commit: false,
                 slug_mode: "source-root".to_owned(),

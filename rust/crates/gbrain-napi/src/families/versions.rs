@@ -66,6 +66,21 @@ impl Brain {
         self.run(env, move |s| s.prune_holding_page_versions(page_id))
     }
 
+    /// `pruneInlineVersionsById({ pageId, sourceId, slug, type?, keep?, versionIds })`: resolves how many inline versions
+    /// the approved `gbrain pages prune-history` plan's ids deleted.
+    #[napi]
+    pub fn prune_inline_versions_by_id<'env>(
+        &self,
+        env: &'env Env,
+        spec: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: gbrain_store::pages::PruneByIdSpec =
+                required(spec, "pruneInlineVersionsById spec")?;
+            s.prune_inline_versions_by_id(&a)
+        })
+    }
+
     /// `readLatestVersionIdAtTier(pageId, tier)`: resolves the page's newest version id stamped
     /// with the tier, or null.
     #[napi]
@@ -182,6 +197,17 @@ impl Brain {
         })
     }
 
+    /// `readPageVersionRow(versionId, pageId)`: resolves the whole version row, or null.
+    #[napi]
+    pub fn read_page_version_row<'env>(
+        &self,
+        env: &'env Env,
+        version_id: i64,
+        page_id: i64,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_page_version_row(version_id, page_id))
+    }
+
     /// `readVersionContent({ versionId, pageId })`: resolves the content columns of the version, or null.
     #[napi]
     pub fn read_version_content<'env>(
@@ -219,6 +245,17 @@ impl Brain {
         page_id: i64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.list_inline_version_texts(page_id))
+    }
+
+    /// `movePageVersions(fromPageId, toPageId)`: resolves the moved version ids in id order.
+    #[napi]
+    pub fn move_page_versions<'env>(
+        &self,
+        env: &'env Env,
+        from_page_id: i64,
+        to_page_id: i64,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.move_page_versions(from_page_id, to_page_id))
     }
 
     /// `listPurgeVersionBodies({ sourceId, pageIds, after, needle, escaped })`: one batch of the

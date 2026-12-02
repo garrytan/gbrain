@@ -14,7 +14,7 @@
 //! or not at all, and applies run one at a time (the advisory lock of the SQL).
 
 use crate::alias_fanout_reads::reject_nul;
-use crate::cli_reads::entities::is_retired;
+use crate::cli_reads::entities::{is_collapsed, is_retired};
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::entity_identities::{
     IdentityRecord, all_records, group_key, group_pages, record, row_key,
@@ -63,6 +63,11 @@ struct ReviewRecord {
     /// fingerprint was kept (a record written before the column existed reads as none).
     #[serde(default)]
     evidence: Option<Vec<String>>,
+    /// `never` on a people reject or hold built on private or owner-only evidence: reconcile and a
+    /// repository attach must never write it to git. None otherwise, and on a record written before
+    /// the mark existed.
+    #[serde(default)]
+    git_export: Option<String>,
 }
 
 impl ReviewRecord {
@@ -99,6 +104,10 @@ pub struct EntityKeyRowsOpts {
     /// Narrows the read to pages one of whose `fields` values reads as one of the token values.
     #[serde(default)]
     pub tokens: Option<KeyTokens>,
+    /// Instead of the live unretired pages: the retired pages a dedupe collapse made (a
+    /// `dedupe_collapse` record and a `merged_into` value that is not blank).
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 /// One decision of `applyIdentityDecisions({ upsert })`; `decided_at` null takes now.
@@ -119,6 +128,9 @@ pub struct DecisionInput {
     /// Stored when it is not empty, else none.
     #[serde(default)]
     pub evidence: Option<Vec<String>>,
+    /// `never` or none (the SQL column's CHECK).
+    #[serde(default)]
+    pub git_export: Option<String>,
 }
 
 /// `applyIdentityDecisions(input)`.
@@ -254,7 +266,11 @@ impl Store {
                 || !types.contains(page.page_type.as_str())
                 || (page.source_id.as_str(), page.slug.as_str())
                     <= (after.0.as_str(), after.1.as_str())
-                || is_retired(&page)
+                || (if opts.collapsed {
+                    !is_collapsed(&page)
+                } else {
+                    is_retired(&page)
+                })
                 || named
                     .as_ref()
                     .is_some_and(|n| !n.contains(&(page.source_id.as_str(), page.slug.as_str())))
@@ -338,6 +354,7 @@ impl Store {
                     "entity_id": r.entity_id, "canonical": canonical, "decided_by": r.decided_by,
                     "decided_at": timestamptz_text(r.decided_at_us), "origin": r.origin,
                     "home_source_id": r.home_source_id, "git_blob": r.git_blob, "evidence": r.evidence,
+                    "git_export": r.git_export,
                 })
             })
             .collect();
@@ -400,6 +417,11 @@ impl Store {
                     "{MEMBER}: verdict must be same or different"
                 )));
             }
+            if !matches!(d.git_export.as_deref(), None | Some("never")) {
+                return Err(StoreError::invalid(format!(
+                    "{MEMBER}: git_export must be never or null"
+                )));
+            }
             if !matches!(d.origin.as_str(), "database" | "git") {
                 return Err(StoreError::invalid(format!(
                     "{MEMBER}: origin must be database or git"
@@ -443,6 +465,7 @@ impl Store {
                     home_source_id: d.home_source_id.clone(),
                     git_blob: d.git_blob.clone(),
                     evidence: d.evidence.clone().filter(|e| !e.is_empty()),
+                    git_export: d.git_export.clone(),
                 };
                 put_json(tx, &review_key(&d.decision_id), &rec)?;
             }
@@ -579,12 +602,18 @@ fn decided_at_micros(text: &str) -> Option<i64> {
     if let Some(at) = parse_iso(text) {
         return Some(at);
     }
-    let base = text.strip_suffix("+00")?;
-    let (time, frac) = base.split_once('.').unwrap_or((base, ""));
-    if time.len() != 19 || time.as_bytes()[10] != b' ' || frac.len() > 6 {
+    // The listed text carries a zone (`+00`, or another offset such as `-01:30`); a time with none is refused.
+    // The zone is looked for from byte 19 on as bytes, never as a `str` slice: byte 19 can fall inside a
+    // non-ASCII character, and `+` and `-` are ASCII, so they never appear inside one.
+    let t = text.trim();
+    let zoned = t
+        .as_bytes()
+        .get(19..)
+        .is_some_and(|rest| !rest.is_empty() && rest.iter().any(|b| matches!(b, b'+' | b'-')));
+    if !zoned {
         return None;
     }
-    parse_iso(&format!("{}T{}.{:0<6}Z", &time[..10], &time[11..], frac))
+    crate::persistence::projection_queue::parse_timestamptz(t, "decided_at").ok()
 }
 
 #[cfg(test)]
@@ -606,6 +635,7 @@ mod tests {
             home_source_id: None,
             git_blob: None,
             evidence: None,
+            git_export: None,
         };
         let rows = vec![
             ("a".to_string(), rec("same", Some("e"))),
@@ -623,13 +653,7 @@ mod tests {
         });
         let rec: ReviewRecord = serde_json::from_value(old).unwrap();
         assert_eq!(rec.evidence, None);
-    }
-
-    #[test]
-    fn jsonb_orders_shorter_keys_first() {
-        let mut keys = vec!["emails".to_string(), "email".to_string(), "b".to_string()];
-        keys.sort_by(jsonb_key_order);
-        assert_eq!(keys, ["b", "email", "emails"]);
+        assert_eq!(rec.git_export, None);
     }
 
     #[test]
@@ -642,5 +666,27 @@ mod tests {
             parse_iso("2026-11-18T00:00:00.000000Z")
         );
         assert_eq!(decided_at_micros("2026-11-18 00:00:00"), None);
+    }
+
+    #[test]
+    fn decided_at_refuses_non_ascii_text_without_panicking() {
+        // Byte 19 falls inside a two- or three-byte character: the zone test must not slice there.
+        for text in [
+            "2026-11-18 00:00:0\u{e9}+00",
+            "2026-11-18 00:00:00\u{e9}",
+            "2026-11-18 00:00:\u{2160}+00",
+            "\u{ff12}\u{ff10}\u{ff12}\u{ff16}-11-18 00:00:00+00",
+            "2026-11-18 00:00:00+\u{ff10}0",
+            "\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}",
+        ] {
+            assert_eq!(decided_at_micros(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn jsonb_orders_shorter_keys_first() {
+        let mut keys = vec!["emails".to_string(), "email".to_string(), "b".to_string()];
+        keys.sort_by(jsonb_key_order);
+        assert_eq!(keys, ["b", "email", "emails"]);
     }
 }

@@ -33,6 +33,8 @@ The key layout is in the module header of `rust/crates/gbrain-store/src/generati
 | `brain.listRestorableGenerationRows(sourceIds, kind, filter)` | `[{ id, source_id, owner_key, generation, prev_id, prev_generation }]`, each live row with each superseded row whose `superseded_by` names it (in any source or kind, as the SQL join does), in id order | `listRestorableGenerationRows` |
 | `brain.listHeldGenerationRows(sourceIds, kind, filter)` | `[{ id, source_id, owner_key, held_reason, hold_id, input_pin, attempts, proposal_bytes, items }]`; `items` is the proposal's length, null without one, and a non-array proposal is `invalid_argument` (as `jsonb_array_length` refuses it) | `listHeldGenerationRows` |
 | `brain.readHeldGenerationProposal(id)` | `{ proposal, hold_id }` of the row while it is held, or `null` | `readHeldGenerationProposal` |
+| `brain.listLiveGenerationRetirements(sourceIds, restoreDays)` | `[{ source_id, kind, keys, items, oldest }]` per source and kind in byte order: the live generations created in the last `restoreDays` days (a fraction is part of a day) that hold a `retired` item, `keys` the generations, `items` the retired items, `oldest` the earliest creation time as `timestamptz::text`. A source or kind with none is left out | `listLiveGenerationRetirements` (engine-sql/doctor-derived.ts, the `generation_retirements` doctor check) |
+| `brain.listHeldGenerations(sourceIds)` | `[{ source_id, kind, held_reason, count, oldest }]` per source, kind and held reason in byte order, for the held rows of those sources | `listHeldGenerations` (the `generation_held` doctor check) |
 | `brain.listRecordedFenceItemKeys(key, itemKeys)` | `[{ item_key }]`, each key of `itemKeys` that an item of a generation of `key` not held records with an action other than `retired`, once each, in key order (Postgres sends `SELECT DISTINCT` with no ORDER BY) | `listRecordedFenceItemKeys` |
 | `brain.hasBodylessPageVersion(sourceId, slug)` | whether a stored version of the page has a null `compiled_truth`; `false` for a missing page | `hasBodylessPageVersion` |
 | `brain.listFenceVersionBodies(sourceId, slug, before, limit)` | `[{ id, compiled_truth, timeline }]`, the page's stored versions with a body whose body or timeline holds `gbrain:facts:`, below id `before` when not null, newest first, at most `limit` (a negative limit is `invalid_argument`) | `listFenceVersionBodies` |
@@ -60,11 +62,15 @@ window). An unknown source is `source_not_found` for a new attempt or valve row;
 `int4` range, and a fractional `retired`, are `invalid_argument`.
 
 The scrub reads the jsonb text Postgres prints and lowers it as Postgres `lower()` does in a UTF-8 database with the
-C.UTF-8 ctype. A ledger row keeps that text for `held_context`, `proposal` and `completeness->'fence'` beside the value
-(`held_context_text`, `proposal_text`, `fence_text`), read from the written JSON text by `cli_reads::pg_jsonb`: a number
+C.UTF-8 ctype. A ledger row keeps that text for `completeness`, `held_context`, `proposal` and `completeness->'fence'`
+beside the value (`completeness_text`, `held_context_text`, `proposal_text`, `fence_text`; a fence drop re-derives
+`completeness_text` without the `fence` key, and the eval text scan reads these fields in place of the values), read from the written JSON text by `cli_reads::pg_jsonb`: a number
 keeps the digits and scale `numeric` keeps (`1.0`, `1.50`, `100e-2` reads `1.00`, `1e2` reads `100`, `-0.0` reads
 `0.0`), and a JSON `null` stays a value apart from SQL NULL (`proposal IS NOT NULL` holds, `jsonb_array_length` of it
-is a scalar error). A row written before these fields renders its text from the value. A number past the double range
+is a scalar error). A number past `numeric`'s range, which Postgres refuses with "value overflows numeric format"
+(more than 16383 fraction digits, more than 131072 digits before the point, or an exponent past 1073741823), is
+`invalid_argument`; a zero takes any exponent up to that bound and keeps only its scale. A row written before these
+fields renders its text from the value. A number past the double range
 (`1e400`, which `numeric` takes) never reaches the store: every engine's member refuses it first
 (`engine-sql/derived-generations.ts` `checkGenerationJsonNumbers`), and the store's own parse refuses it with
 `invalid_argument` as a backstop.
@@ -102,6 +108,8 @@ size is the segmented body's byte count, or the byte length of `compiled_truth` 
 that hold `content`, and keeps one whose `activationId` is absent or names an activated activation. Rows come in slug
 byte order; the SQL has no `ORDER BY`, and the callers fold the rows into a set.
 
+The chronicle-backfill page batch is in [chronicle-reads.md](chronicle-reads.md).
+
 The Life Chronicle reads (`generations/chronicle_events.rs`, the members of `engine-sql/chronicle-events.ts`) add no
 keys. `readChronicleDepthRow` reads the page record of one slug (`{ id, live }`, or null when no record has the slug);
 `pageSlugExists` is true for a deleted page too. `listRetiredGenerationItemKeys` reads the ledger rows of the source and
@@ -112,7 +120,10 @@ left out). `listOrphanedChronicleOwners` keeps the live rows of the kind whose d
 `depth:`) has no live record and that hold at least one live item page, oldest `updated_at` first, then id, up to the
 limit; a negative limit refuses `INVALID_ARGUMENT` as Postgres refuses `LIMIT -1`. `listChronicleEventSlotRows` reads
 `frontmatter.event` `when`, `where` and `kind` as text (deleted pages included) in slug byte order; the SQL has no
-`ORDER BY`, and the caller folds the rows into a map. The chronicle ledger (`chronicle_page_state`) has no store yet:
+`ORDER BY`, and the caller folds the rows into a map. `listChronicleCoverageGapRows` (the chronicle advisor's
+coverage-gap read, `advisor/collect-chronicle.ts`) lists the live `meeting`, `conversation` and `calendar-event` pages
+of every source updated within 30 days of the store clock that own no timeline row with an event page, with
+`effective_date` as ISO text and `frontmatter->>'date'`/`'start'`, in page record order (the SQL has no `ORDER BY`). The chronicle ledger (`chronicle_page_state`) has no store yet:
 `listChronicleOwnedHashes` answers no hash and `hasChronicleSkipDecision` false, which is what a SQL brain answers for a
 page the ledger holds nothing for. The four projection members are in `timeline_queries.md`.
 
@@ -121,3 +132,13 @@ removes the source's rows of all five tables (`cascade.rs`).
 
 Every write goes through `Store::write`, so it runs on `access_flag::FlaggingWriter`; this family writes no page
 record, so it never sets the member-access flag itself.
+
+## The re-derive queue
+
+`markNeedsRederive` keeps the `needs_rederive` rows under `h 0x0C derived_table \0 derived_id`
+(`crates/gbrain-store/src/generations/needs_rederive.rs`), next to the derivation inputs (`h 0x0A`, `h 0x0B`). A
+purge's `hideDerivedRows` marks each derived row it hides. The reads whose SQL applies `rederiveHiddenSql` hide a
+marked row: the fact reads with a read eligibility, the fact pool, the saved-fact match, `countWorldFacts`,
+`findTrajectory`, `listContestedProposalPairs`, `factReadableUnder`, the take and timeline reads with a read
+eligibility, `listLiveTakesByIds`, and `getVersions` (a marked page shows no version). `pageAwaitsRederive` reads it.
+A source delete removes the source's rows.

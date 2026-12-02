@@ -221,7 +221,9 @@ impl Store {
                 || page.frontmatter.contains_key("quarantine")
                 || page.frontmatter.contains_key("pinned_question")
                 || read_source(&*read, &page.source_id)?.is_none_or(|s| s.archived)
-                || !like(&page.slug, &pattern, false)?
+                || !(like(&page.slug, &pattern, false)?
+                    // The retired-atoms prefix (`atoms/\_%`) also hides nested retired folders (`atoms/<kind>/_...`).
+                    || pattern == "atoms/\\_%" && like(&page.slug, "atoms/%/\\_%", false)?)
                 || read_chunks(&*read, page.id)?.is_empty()
             {
                 continue;

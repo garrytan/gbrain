@@ -771,3 +771,6 @@ pub(crate) fn has_supersedes(read: &dyn KvRead) -> Result<bool> {
     }
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests;
