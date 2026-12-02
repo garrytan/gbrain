@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2577/2611
+# covered: 2578/2611
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -81,7 +81,7 @@
 # cli_reads_import: 27/27
 # wanted_links: 2/2
 # content_setup: 1/2
-# write_misc: 140/155
+# write_misc: 141/155
 # repair_bookkeeping: 59/59
 # write_attribution: 5/5
 # telemetry: 14/14
@@ -179,7 +179,7 @@ getPage	pages	yes	380	yes	yes	yes	serves
 readPageSnapshot	pages	yes	153	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1638	yes	yes	yes	serves
+putPage	pages	yes	1639	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
@@ -191,7 +191,7 @@ restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
 listPages	pages	yes	56	yes	yes	yes	serves
 findPages	pages	yes	5	no	yes	yes	serves
-listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
+listKnownNames	pages	yes	2	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	6	no	yes	yes	serves
 pageTypeTotals	pages	yes	2	no	yes	yes	serves
 pagePrefixSamples	pages	yes	3	no	yes	yes	serves
@@ -383,7 +383,7 @@ countReferrerRows	link_temporal	yes	7	no	yes	yes	serves
 readReferrerRows	link_temporal	yes	7	no	yes	yes	serves
 readReferrerRecordCandidates	link_temporal	yes	4	no	yes	yes	serves
 readReferrerRecordPages	link_temporal	yes	4	no	yes	yes	serves
-readReferrerTypes	link_temporal	yes	1	no	yes	yes	serves
+readReferrerTypes	link_temporal	yes	2	no	yes	yes	serves
 countSearchVectorRows	search_vector	yes	1	no	yes	yes	serves
 replaceSearchVectorTriggerFunction	search_vector	yes	1	no	yes	yes	serves
 backfillSearchVectors	search_vector	yes	1	no	yes	yes	serves
@@ -412,7 +412,7 @@ deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
 upsertChunks	chunks	yes	79	yes	yes	yes	serves
-sealChunks	chunks	yes	183	no	yes	yes	serves
+sealChunks	chunks	yes	184	no	yes	yes	serves
 getChunks	chunks	yes	90	yes	yes	yes	serves
 getChunkPage	chunks	yes	15	no	yes	yes	serves
 getChunkWindows	chunks	yes	14	no	yes	yes	serves
@@ -468,7 +468,7 @@ listFactsFencePages	extraction	no	0	no	-	-	-
 listSweepStalePages	extraction	yes	1	no	yes	yes	serves
 listSweepDeferredPages	extraction	no	0	no	-	-	-
 listPageRefsForSlugs	extraction	yes	1	no	yes	yes	serves
-addLink	links	yes	229	yes	yes	yes	serves
+addLink	links	yes	230	yes	yes	yes	serves
 addLinksBatch	links	yes	47	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	19	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
@@ -829,13 +829,13 @@ rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	4	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	22	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	102	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	103	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
 getConfig	config	yes	67	no	yes	yes	serves
-setConfig	config	yes	170	no	yes	yes	serves
+setConfig	config	yes	171	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	5	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1258,7 +1258,7 @@ readLivePageFrontmatter	entity_reads	yes	3	no	yes	yes	serves
 readMentionLastPass	entity_reads	yes	1	no	yes	yes	serves
 readMentionIndexStatus	entity_reads	yes	11	no	yes	yes	serves
 countLivePagesInSource	entity_reads	yes	5	no	yes	yes	serves
-countMentionDueSince	entity_reads	yes	6	no	yes	yes	serves
+countMentionDueSince	entity_reads	yes	7	no	yes	yes	serves
 recountMentionIndexStatus	entity_reads	yes	2	no	yes	yes	serves
 countPagesDueForMentions	entity_reads	yes	4	no	yes	yes	serves
 countPagesDueForMentionsAt	entity_reads	yes	1	no	yes	yes	serves
@@ -2158,7 +2158,7 @@ readSlugFolderRules	write_misc	yes	3	no	yes	yes	serves
 readHiddenPageSlugs	write_misc	yes	4	no	yes	yes	serves
 listActiveAccessMembers	write_misc	yes	7	no	yes	yes	serves
 hasLabelledOnlyMember	write_misc	yes	1	no	yes	yes	serves
-hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
+hasNonOwnerAccessHolder	write_misc	yes	1	no	yes	yes	serves
 listAccessTokens	write_misc	yes	8	no	yes	yes	serves
 readOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves
 writeOpCheckpointKeys	write_misc	yes	8	no	yes	yes	serves
@@ -2518,8 +2518,8 @@ readOAuthClientMemberGrant	access_grants	yes	1	no	yes	yes	serves
 readAccessTokenMemberGrant	access_grants	yes	1	no	yes	yes	serves
 readLocalWriterMemberGrant	access_grants	yes	6	no	yes	yes	serves
 readSharedSkillServingEpoch	access_grants	yes	5	no	yes	yes	serves
-insertAccessMember	access_members	yes	35	no	yes	yes	serves
-setAccessMemberDisabled	access_members	yes	16	no	yes	yes	serves
+insertAccessMember	access_members	yes	36	no	yes	yes	serves
+setAccessMemberDisabled	access_members	yes	17	no	yes	yes	serves
 setAccessMemberEmail	access_members	yes	2	no	yes	yes	serves
 setAccessMemberKind	access_members	yes	2	no	yes	yes	serves
 setAccessMemberLabelledOnly	access_members	yes	5	no	yes	yes	serves
