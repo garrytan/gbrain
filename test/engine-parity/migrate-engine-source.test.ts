@@ -101,7 +101,7 @@ describe('engine parity: gbrain migrate from each source engine', () => {
   parityTest('a seeded brain migrates to PGLite with the same target rows on every source engine', {
     methods: ['putPage', 'addTag', 'addTimelineEntry', 'putRawData', 'addLink', 'writeManualLinkTransitions', 'insertFact', 'upsertOpenLoop',
       'setConfig', 'readManagedModeRows', 'getStats', 'listAllPageRefs', 'getPage', 'getLinks', 'readEngineMigrationHistory', 'readMigrationRows',
-      'readMigrationPageColumns', 'listManualLinkTransitions', 'countLiveTimelineEntries', 'getAllConfig'],
+      'readMigrationPageColumns', 'listManualLinkTransitions', 'countLiveTimelineEntries', 'listConfigKeys', 'getConfigValues'],
     timeout: 120_000,
   }, async (engine, backend) => {
     await seed(engine, backend);
