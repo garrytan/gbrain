@@ -79,7 +79,6 @@ pub mod code_edges;
 pub mod content_setup;
 pub mod contradictions;
 pub mod cycle_window;
-mod write_watch;
 #[cfg(test)]
 mod derivation_walks;
 pub mod dream;
@@ -166,6 +165,7 @@ pub mod write_misc;
 mod write_receipt;
 pub(crate) mod write_scope;
 pub mod write_trust;
+mod write_watch;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;

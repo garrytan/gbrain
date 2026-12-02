@@ -202,13 +202,14 @@ fn a_tombstone_window_too_large_for_a_timestamp_is_refused_and_a_large_one_is_no
     hold(&store, "concepts/held", 1, json!({}));
     for hours in [1e30, -1e30, 1e15, f64::MAX] {
         let err = store.read_tombstone_window(1, hours).unwrap_err();
-        assert!(
-            err.to_string().contains("out of range"),
-            "{hours}: {err}"
-        );
+        assert!(err.to_string().contains("out of range"), "{hours}: {err}");
     }
     // Two billion hours is about 228,000 years: inside a timestamp, so the window ends and has not passed.
     let window = store.read_tombstone_window(1, 2e9).unwrap().unwrap();
     assert!(!window.past, "{}", window.until);
-    assert!(window.until.ends_with('Z') && window.until.len() > 20, "{}", window.until);
+    assert!(
+        window.until.ends_with('Z') && window.until.len() > 20,
+        "{}",
+        window.until
+    );
 }

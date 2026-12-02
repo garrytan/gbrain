@@ -143,7 +143,8 @@ fn live_takes_keep_active_rows_and_an_empty_holder_list_admits_none() {
 #[test]
 fn live_takes_hide_a_take_derived_from_an_owner_only_row_from_a_non_owner_caller() {
     let b = Brain::new("tail-reads-takes-owner-only");
-    let vault: SourceInput = de(json!({"id": "vault", "name": "vault", "config": {"owner_only": true}}));
+    let vault: SourceInput =
+        de(json!({"id": "vault", "name": "vault", "config": {"owner_only": true}}));
     b.store.upsert_source(&vault).unwrap();
     let page = b.page("people/alice-example", "default", json!({}));
     let rows: Vec<TakeInput> = [1, 2]
@@ -162,7 +163,9 @@ fn live_takes_hide_a_take_derived_from_an_owner_only_row_from_a_non_owner_caller
         "rows": [{"fact": "owner only", "entity_slug": "people/alice-example", "visibility": "world",
             "source": "fence", "valid_from": "2026-01-01T00:00:00.000Z"}],
     }));
-    let fact_id = b.store.insert_facts(&secret_fact).unwrap()["ids"][0].as_u64().unwrap();
+    let fact_id = b.store.insert_facts(&secret_fact).unwrap()["ids"][0]
+        .as_u64()
+        .unwrap();
     let derived = |take: u64| -> gbrain_store::generations::DerivationInputsArgs {
         de(json!({
             "derived": {"table": "takes", "id": take.to_string()},
@@ -170,16 +173,29 @@ fn live_takes_hide_a_take_derived_from_an_owner_only_row_from_a_non_owner_caller
         }))
     };
     let all = b.takes((1..50).collect(), Value::Null);
-    let id_of = |claim: &str| all.iter().find(|r| r["claim"] == claim).unwrap()["id"].as_u64().unwrap();
-    b.store.record_derivation_inputs(&derived(id_of("claim 2"))).unwrap();
+    let id_of = |claim: &str| {
+        all.iter().find(|r| r["claim"] == claim).unwrap()["id"]
+            .as_u64()
+            .unwrap()
+    };
+    b.store
+        .record_derivation_inputs(&derived(id_of("claim 2")))
+        .unwrap();
 
     let read = |policy: Value| -> Vec<String> {
-        let input: LiveTakesInput = de(json!({"ids": (1..50).collect::<Vec<i64>>(), "scope": {"excludePrivate": policy}}));
+        let input: LiveTakesInput =
+            de(json!({"ids": (1..50).collect::<Vec<i64>>(), "scope": {"excludePrivate": policy}}));
         let rows = b.store.list_live_takes_by_ids(&input).unwrap();
-        rows.iter().map(|r| r["claim"].as_str().unwrap().to_owned()).collect()
+        rows.iter()
+            .map(|r| r["claim"].as_str().unwrap().to_owned())
+            .collect()
     };
     let non_owner = json!({"honorAliases": true, "entityPrivacy": true, "ownerOnly": "fn"});
-    assert_eq!(read(non_owner), ["claim 1"], "the take derived from owner-only data is hidden");
+    assert_eq!(
+        read(non_owner),
+        ["claim 1"],
+        "the take derived from owner-only data is hidden"
+    );
     // The owner's policy has no owner-only test: both takes read.
     let owner = json!({"honorAliases": true, "entityPrivacy": true, "ownerOnly": "off"});
     assert_eq!(read(owner), ["claim 1", "claim 2"]);

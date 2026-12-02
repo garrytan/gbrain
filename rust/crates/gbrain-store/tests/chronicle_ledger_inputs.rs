@@ -27,7 +27,8 @@ fn pages(b: &Brain, n: i64) {
         let input: gbrain_store::pages::PageInput = de(json!({
             "type": "meeting", "title": format!("p{i}"), "compiled_truth": "body", "content_hash": "h",
         }));
-        b.put_page(&format!("p{i}"), &input, &Default::default()).unwrap();
+        b.put_page(&format!("p{i}"), &input, &Default::default())
+            .unwrap();
     }
 }
 
@@ -43,9 +44,11 @@ fn read(b: &Brain, page: i64) -> gbrain_store::chronicle_state::ChronicleLedgerR
 }
 
 fn finish(state: &str) -> ChronicleFinish {
-    de(json!({ "state": state, "reason": null, "nextAttemptAt": null, "unpriced": false, "eventSlugs": null,
+    de(
+        json!({ "state": state, "reason": null, "nextAttemptAt": null, "unpriced": false, "eventSlugs": null,
         "eventHashes": null, "attempt": 0, "judgeInputHash": null, "judgeWindowChars": null,
-        "judgeWindowHash": null, "keepJudged": false, "failures": 0 }))
+        "judgeWindowHash": null, "keepJudged": false, "failures": 0 }),
+    )
 }
 
 #[test]
@@ -53,11 +56,15 @@ fn a_decision_with_a_retry_time_that_is_no_timestamp_is_refused_and_keeps_the_ro
     let b = brain("chronicle-inputs-next");
     pages(&b, 2);
     assert!(b.upsert_chronicle_row(&row(1, None)).unwrap());
-    let err = b.upsert_chronicle_row(&row(1, Some("not a time"))).unwrap_err();
+    let err = b
+        .upsert_chronicle_row(&row(1, Some("not a time")))
+        .unwrap_err();
     assert_eq!(err.code, "invalid_argument", "{err}");
     assert_eq!(read(&b, 1).next_attempt_at, None);
-    let candidates: ChronicleCandidates = de(json!({ "sourceId": "default", "extractorVersion": 2, "enabled": true,
-        "defaultMaxAttempts": 3, "retireReasons": [], "limit": 10 }));
+    let candidates: ChronicleCandidates = de(
+        json!({ "sourceId": "default", "extractorVersion": 2, "enabled": true,
+        "defaultMaxAttempts": 3, "retireReasons": [], "limit": 10 }),
+    );
     assert_eq!(b.chronicle_candidates(&candidates).unwrap().len(), 1);
 
     // A timestamp is stored as `setNextAttempt` stores it, whatever way it was written.
@@ -68,7 +75,8 @@ fn a_decision_with_a_retry_time_that_is_no_timestamp_is_refused_and_keeps_the_ro
     let updated = read(&b, 1).next_attempt_at;
     assert_eq!(read(&b, 2).next_attempt_at, updated);
     b.upsert_chronicle_row(&row(1, None)).unwrap();
-    b.chronicle_set_next_attempt(&tuple(1), Some(text.into())).unwrap();
+    b.chronicle_set_next_attempt(&tuple(1), Some(text.into()))
+        .unwrap();
     assert_eq!(read(&b, 1).next_attempt_at, updated);
     assert_eq!(b.chronicle_candidates(&candidates).unwrap().len(), 2);
 }
@@ -79,7 +87,9 @@ fn two_costs_whose_sum_is_not_finite_are_refused_and_the_row_keeps_its_amount() 
     pages(&b, 1);
     assert!(b.upsert_chronicle_row(&row(1, None)).unwrap());
     b.chronicle_add_attempt_cost(&tuple(1), 1e308, 1).unwrap();
-    let err = b.chronicle_add_attempt_cost(&tuple(1), 1e308, 2).unwrap_err();
+    let err = b
+        .chronicle_add_attempt_cost(&tuple(1), 1e308, 2)
+        .unwrap_err();
     assert!(err.to_string().contains("out of range"), "{err}");
     let kept = read(&b, 1);
     assert_eq!((kept.cost_usd, kept.cost_attempts), (Some(1e308), vec![1]));

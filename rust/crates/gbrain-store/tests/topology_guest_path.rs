@@ -25,7 +25,9 @@ fn local_path(store: &Store, id: &str) -> Option<String> {
 }
 
 fn root_write(id: &str) -> TopologyWrite {
-    de(json!({ "kind": "update_source_root", "id": id, "localPath": "/srv/checkout", "name": null, "config": {} }))
+    de(
+        json!({ "kind": "update_source_root", "id": id, "localPath": "/srv/checkout", "name": null, "config": {} }),
+    )
 }
 
 fn path_write(id: &str) -> TopologyWrite {
@@ -45,11 +47,22 @@ fn a_guest_source_takes_no_local_path_from_either_topology_write() {
     for write in [root_write("guest"), path_write("guest")] {
         let err = store.topology_write(&write).unwrap_err();
         assert_eq!(err.code, CONSTRAINT_VIOLATION, "{write:?}");
-        assert!(err.message.contains("guest_source_database_only"), "{}", err.message);
-        assert_eq!(local_path(&store, "guest"), None, "{write:?} stored nothing");
+        assert!(
+            err.message.contains("guest_source_database_only"),
+            "{}",
+            err.message
+        );
+        assert_eq!(
+            local_path(&store, "guest"),
+            None,
+            "{write:?} stored nothing"
+        );
     }
 
     // A source with no guest row takes the path, as before.
     store.topology_write(&root_write("plain")).unwrap();
-    assert_eq!(local_path(&store, "plain").as_deref(), Some("/srv/checkout"));
+    assert_eq!(
+        local_path(&store, "plain").as_deref(),
+        Some("/srv/checkout")
+    );
 }

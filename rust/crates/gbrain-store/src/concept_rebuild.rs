@@ -586,9 +586,8 @@ impl Store {
         let Some(deleted) = read_page_by_id(&*read, id)?.and_then(|p| p.deleted_at_us) else {
             return Ok(None);
         };
-        let out_of_range = || {
-            StoreError::invalid("readTombstoneWindow: timestamp out of range".to_string())
-        };
+        let out_of_range =
+            || StoreError::invalid("readTombstoneWindow: timestamp out of range".to_string());
         let span = (hours * HOUR_US).round();
         // `i64::MAX as f64` is 2^63, which is itself out of range.
         if !(span >= i64::MIN as f64 && span < i64::MAX as f64) {

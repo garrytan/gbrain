@@ -18,7 +18,9 @@ fn a_change_reason_with_a_word_final_capital_sigma_is_redacted_as_postgres_lower
     let dir = TempDir::new("redact-sigma");
     let store = open(&dir);
     let page: PageInput = de(json!({ "type": "note", "title": "a", "compiled_truth": "x" }));
-    store.put_page("notes/a", &page, &PutPageOptions::default()).unwrap();
+    store
+        .put_page("notes/a", &page, &PutPageOptions::default())
+        .unwrap();
     let version = store
         .create_version_with("notes/a", None, Some("quoted ΟΔΟΣ 5 here"))
         .unwrap();

@@ -26,7 +26,9 @@ fn a_confidence_that_underflows_a_real_is_refused_and_the_stored_one_stays() {
     let dir = TempDir::new("fence-confidence");
     let store = open(&dir);
     let out = store
-        .insert_facts(&de::<InsertFactsArgs>(json!({ "rows": [row(0.5)], "sourceId": "default" })))
+        .insert_facts(&de::<InsertFactsArgs>(
+            json!({ "rows": [row(0.5)], "sourceId": "default" }),
+        ))
         .unwrap();
     let id = out["ids"][0].as_u64().unwrap();
 
@@ -37,19 +39,28 @@ fn a_confidence_that_underflows_a_real_is_refused_and_the_stored_one_stays() {
         }))
     };
     let stored = || {
-        let page: PageCoordinate = de(json!({ "sourceId": "default", "slug": "people/ana-example" }));
-        store.list_facts_for_page(&page).unwrap()[0]["confidence"].as_f64().unwrap()
+        let page: PageCoordinate =
+            de(json!({ "sourceId": "default", "slug": "people/ana-example" }));
+        store.list_facts_for_page(&page).unwrap()[0]["confidence"]
+            .as_f64()
+            .unwrap()
     };
     let err = store.update_fence_fact_cells(&cells(1e-50)).unwrap_err();
     assert_eq!(err.code, INVALID_ARGUMENT);
-    assert!(err.message.contains("out of range for type real"), "{}", err.message);
+    assert!(
+        err.message.contains("out of range for type real"),
+        "{}",
+        err.message
+    );
     assert_eq!(stored(), 0.5, "the refused update stored nothing");
     store.update_fence_fact_cells(&cells(0.25)).unwrap();
     assert_eq!(stored(), 0.25);
 
     // insertFacts refuses the same value, and writes no row.
     let err = store
-        .insert_facts(&de::<InsertFactsArgs>(json!({ "rows": [row(1e-50)], "sourceId": "default" })))
+        .insert_facts(&de::<InsertFactsArgs>(
+            json!({ "rows": [row(1e-50)], "sourceId": "default" }),
+        ))
         .unwrap_err();
     assert_eq!(err.code, INVALID_ARGUMENT);
     assert!(err.message.contains("out of range"), "{}", err.message);

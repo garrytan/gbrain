@@ -20,7 +20,9 @@ fn fact(store: &Store, text: &str) -> u64 {
         "rows": [{ "fact": text, "entity_slug": "people/alice-example", "visibility": "world",
             "source": "fence", "valid_from": "2026-01-01T00:00:00.000Z" }],
     }));
-    store.insert_facts(&args).unwrap()["ids"][0].as_u64().unwrap()
+    store.insert_facts(&args).unwrap()["ids"][0]
+        .as_u64()
+        .unwrap()
 }
 
 fn evidence(store: &Store) -> Vec<String> {

@@ -11,7 +11,10 @@ use gbrain_store::pages::{PageInput, PutPageOptions};
 use std::time::Duration;
 
 fn input() -> PageInput {
-    serde_json::from_value(serde_json::json!({ "type": "note", "title": "t", "compiled_truth": "x" })).unwrap()
+    serde_json::from_value(
+        serde_json::json!({ "type": "note", "title": "t", "compiled_truth": "x" }),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -19,14 +22,17 @@ fn a_page_committed_after_the_listing_instant_was_read_still_lands_after_the_cur
     let dir = TempDir::new("cycle-window-open-write");
     let store = open(&dir);
     let tx = store.begin_transaction(false).unwrap();
-    tx.put_page("notes/late", &input(), &PutPageOptions::default()).unwrap();
+    tx.put_page("notes/late", &input(), &PutPageOptions::default())
+        .unwrap();
     std::thread::sleep(Duration::from_millis(20));
 
     // A reader on the brain's own store does not wait for the transaction.
     let instant = store.read_cycle_listing_instant().unwrap();
     tx.commit_transaction().unwrap();
 
-    let page = store.list_source_changed_pages_after("default", None, "", 10).unwrap();
+    let page = store
+        .list_source_changed_pages_after("default", None, "", 10)
+        .unwrap();
     assert_eq!(page.len(), 1);
     assert!(
         parse_iso(&instant).unwrap() < parse_iso(&page[0].updated_at).unwrap(),
@@ -36,7 +42,11 @@ fn a_page_committed_after_the_listing_instant_was_read_still_lands_after_the_cur
     let after = store
         .list_source_changed_pages_after("default", Some(&instant), "", 10)
         .unwrap();
-    assert_eq!(after.len(), 1, "the late page is after the cursor stamped at the instant");
+    assert_eq!(
+        after.len(),
+        1,
+        "the late page is after the cursor stamped at the instant"
+    );
 
     // With nothing open the instant is now again.
     std::thread::sleep(Duration::from_millis(5));

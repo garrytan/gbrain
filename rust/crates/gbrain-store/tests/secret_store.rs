@@ -834,7 +834,13 @@ fn a_page_purge_sweep_removes_the_page_s_secret_occurrences_and_sealed_originals
     );
     let place = |entry: &str, page: u64, slug: &str| {
         store
-            .insert_secret_occurrence(&occurrence(entry, "default", Some(page), Some(slug), "title"))
+            .insert_secret_occurrence(&occurrence(
+                entry,
+                "default",
+                Some(page),
+                Some(slug),
+                "title",
+            ))
             .unwrap();
     };
     place(&only_a, a, "notes/a");

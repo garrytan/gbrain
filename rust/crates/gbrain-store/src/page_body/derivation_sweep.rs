@@ -456,7 +456,9 @@ mod tests {
             .record_derivation_purge_row(&args(json!({ "requestId": "d0000000-0000-4000-8000-0000000000d1", "sourceId": "default",
                 "needles": [" alice likes tea "], "patterns": ["%alice%likes%tea%"], "pageIds": [] })))
             .unwrap();
-        store.soft_delete_page("notes/hidden", Some("default")).unwrap();
+        store
+            .soft_delete_page("notes/hidden", Some("default"))
+            .unwrap();
         let noted = |store: &Store| {
             records_of_source(&*store.read().unwrap(), "default").unwrap()[0]
                 .noted

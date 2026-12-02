@@ -24,9 +24,16 @@ fn two_costs_whose_sum_overflows_a_real_are_refused_and_the_day_stays_readable()
     store.upsert_extract_rollup_day(&delta(3.0e38)).unwrap();
     let err = store.upsert_extract_rollup_day(&delta(3.0e38)).unwrap_err();
     assert_eq!(err.code, INVALID_ARGUMENT);
-    assert!(err.message.contains("value out of range: overflow"), "{}", err.message);
+    assert!(
+        err.message.contains("value out of range: overflow"),
+        "{}",
+        err.message
+    );
     let days = store.list_extract_rollup_days("2026-01-01").unwrap();
     assert_eq!(days.len(), 1);
-    assert_eq!(days[0].cost_usd, 3.0e38_f32, "the refused add stored nothing");
+    assert_eq!(
+        days[0].cost_usd, 3.0e38_f32,
+        "the refused add stored nothing"
+    );
     store.upsert_extract_rollup_day(&delta(1.0)).unwrap();
 }

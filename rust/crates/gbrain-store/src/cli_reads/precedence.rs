@@ -23,7 +23,6 @@ use crate::sources::{SourceRecord, read_source};
 use crate::trust::TrustTier;
 use serde_json::Value;
 
-
 const CLASSES: [&str; 6] = ["record", "approved", "curated", "doc", "chat", "external"];
 const CHAT_SOURCE_IDS: [&str; 2] = ["conversations", "conversations-owner"];
 const CHAT_SOURCE_KINDS: [&str; 2] = ["meetings", "google"];
@@ -105,7 +104,12 @@ pub(crate) fn precedence_of(
 pub(crate) fn page_precedence(read: &dyn KvRead, page: &PageRecord) -> Result<&'static str> {
     let source = read_source(read, &page.source_id)?;
     let guest = crate::guest_sources::source_is_guest(read, &page.source_id)?;
-    Ok(precedence_of(source.as_ref(), &page.source_id, Some(page), guest))
+    Ok(precedence_of(
+        source.as_ref(),
+        &page.source_id,
+        Some(page),
+        guest,
+    ))
 }
 
 /// The class of a fact: its source, and the live page at its `source_markdown_slug` as the page.
@@ -120,5 +124,10 @@ pub(crate) fn fact_precedence(
         None => None,
     };
     let guest = crate::guest_sources::source_is_guest(read, source_id)?;
-    Ok(precedence_of(source.as_ref(), source_id, page.as_ref(), guest))
+    Ok(precedence_of(
+        source.as_ref(),
+        source_id,
+        page.as_ref(),
+        guest,
+    ))
 }

@@ -34,7 +34,9 @@ impl Store {
     pub fn read_cycle_listing_instant(&self) -> Result<String> {
         let now = self.env.now_micros();
         let held = match (&self.bound, self.writes.oldest()) {
-            (None, Some(oldest)) => now.min(oldest.saturating_sub(HOLD_BACK_US)).max(now - MAX_HOLD_US),
+            (None, Some(oldest)) => now
+                .min(oldest.saturating_sub(HOLD_BACK_US))
+                .max(now - MAX_HOLD_US),
             _ => now,
         };
         Ok(iso(held))
