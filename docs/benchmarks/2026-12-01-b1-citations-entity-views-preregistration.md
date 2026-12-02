@@ -162,6 +162,12 @@ Before running pilot seeds `202..204` or any Track 2 counted seed, this single R
 
 - **Uniform weekly logs (zero `notes/*` slugs):** All 6 entities keep their `companies/<slug>` pages (so `get_page` and its `## Facts` table remain reachable on both arms, preserving line 66's no-hard-impossibility guarantee) and carry 52 uniform `logs/<slug>-2025-w01..w52` operations logs (318 pages/world) with balanced routine checklists, burying conflict updates, confirmations, and dated `add_timeline_entry` milestones inside deterministically seeded weeks on both arms identically.
 
+- **Committed `b1-audit-gen/2` SHA-256 hashes (`seed-commitments.json`):**
+  - `dev` (101..103): worlds `7894b49aaefc533175328628f02c0d6b50c4f87f0213e6842e335780f8f7d5eb`, tasks `4046846f17a342ab1f2f5683012c33cb9ae7f3500c162fc0da1dddc4507da4d0`
+  - `pilot` (201..204): worlds `a0064fd02aca86816179876da95dab107bdfcf7f8863e31c74393a5a39b40843`, tasks `10fca5a6a33930ad93c880ecd458e7cfb7e96be8c7ff15af4ea994ce328e717a`
+  - `counted-interim` (1001..1020): worlds `889fb77a96d2b7bc989c1b342cd55b6853a4a1de06c06360b8e9f1de6b2d90e1`, tasks `673cd70e4f06244857e830c72818a51328463e6337e0d4e3c939b2b0f2ddf28b`
+  - `counted` (1001..1040): worlds `f713979302bff60ecb4d02b67fbe44a0a48af3035bc452d3a39baccbef4d4618`, tasks `34581fd411fd9f27c9f50d03e5d6f450f185d75d493cf54968ce2f1ac5835764`
+
 Track 1A, Track 1B (`pinned-questions-gen/1`), and the already-completed keyless Track 3 write-overhead receipt (`docs/benchmarks/b1-citations-entity-views/track3-write-overhead.json`, run on `b1-audit-gen/1` at 45 weekly logs + `pinned-questions-gen/1`) are unchanged. If `baseline-792-starter` still scores `>= 75%` on `b1-audit-gen/2` seed `201`, no second ceiling raise will be made.
 
 ## Disclosures
