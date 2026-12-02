@@ -512,6 +512,8 @@ src/core/harness/shared-skills.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/harness/status.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/health-memo.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/health-memo.ts	process_env	2	W6: settings plane out of the core
+src/core/identity/speaker-backfill.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3216 PR 2b reads/writes connector-owned markdown files to splice speaker_owner and verify SHA-256 against the DB snapshot)
+src/core/identity/speaker-backfill.ts	process_env	4	W7: the commit-lock marker (COMMIT_LOCK_ENV) exported to commitAndPush while the lock is held, as in access/policy-git.ts and entities/identity-decisions.ts; it moves with the filesystem boundary
 src/core/image-asset-resolver.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/import-checkpoint.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/import-file.ts	fs_import	1	W7: filesystem boundary moves to the local app

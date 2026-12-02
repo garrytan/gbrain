@@ -55,7 +55,7 @@ import { conversationEntityHints } from './conversation-entity-hints.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { dropRekeyDuplicates } from './ontology-rekey.ts';
-import { isOwnerSubject, sourceOwner } from './conversation-owner-guard.ts';
+import { isOwnerSubject, sourceOwner, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 
 export const CONVERSATION_RELINK_INTENT = 'managed_maintenance_conversation_relink';
 /** The request slug: a dot-led segment no page can hold; the page's own key is locked with it. */
@@ -65,7 +65,7 @@ export const CONVERSATION_RELINK_PAGES = 50;
 /** The SQL predicate (on alias `f`, audit sources as `$audit`) of a conversation extractor's derived fact row. */
 export const derivedConversationRow = (audit: string) => `f.source LIKE 'cli:extract-conversation-facts%' AND f.source <> ALL(${audit}::text[])`;
 const LIVE = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
-const ACTIVE = `f.entity_slug IS NULL AND ${LIVE}`;
+const ACTIVE = `f.entity_slug IS NULL AND ${LIVE} AND COALESCE(f.context, '') NOT LIKE '%${SPEAKER_UNKNOWN_NOTE}%'`;
 /** GBRA-574: a derived row on an unbacked name key (`--unbacked`). */
 const UNBACKED = `${unbackedEntitySql('f')} AND ${LIVE}`;
 
