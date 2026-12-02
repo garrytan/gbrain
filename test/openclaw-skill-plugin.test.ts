@@ -2706,7 +2706,7 @@ describe.skipIf(!NODE)('GST-4608: rebuild_cause + debounce, opt-in cron/relay re
         return Response.json({
           content: [{ type: 'text', text: '{"needed": true, "skills": ["calendar-sync"]}' }],
           stop_reason: 'end_turn',
-          usage: { input_tokens: 500, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          usage: { input_tokens: 500, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, // pregate-literal: LARGE_CATALOG_SKILLS=500 mock token usage fixture, unrelated to catalog threshold
         });
       },
     });

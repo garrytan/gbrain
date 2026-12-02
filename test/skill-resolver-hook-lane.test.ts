@@ -918,7 +918,7 @@ describe('skill-resolver lane: hermes', () => {
   });
 
   test('skills.resolver.lane_payload_chars caps the Hermes JSON too', async () => {
-    const b = await hermesBox({ lane_payload_chars: 500 });
+    const b = await hermesBox({ lane_payload_chars: 500 }); // pregate-literal: LARGE_CATALOG_SKILLS=500 lane_payload_chars minimum is 500 chars
     const r = await hook(b, hermesCmd(b), { session_id: 'h4', extra: { user_message: 'deploy the widget, write the changelog and triage the bug' } }, WIDE);
     expect(r).toMatchObject({ exitCode: 0, stdout: '' });
     expect(laneLog(b).at(-1).outcome).toBe('payload_dropped');
@@ -1129,7 +1129,7 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     const b = box();
     seedSkills(claudeSkills(b));
     await setup(b, 'claude-code');
-    expect((await cli(b, ['config', 'set', 'skills.resolver.lane_payload_chars', '500'])).exitCode).toBe(0);
+    expect((await cli(b, ['config', 'set', 'skills.resolver.lane_payload_chars', '500'])).exitCode).toBe(0); // pregate-literal: LARGE_CATALOG_SKILLS=500 lane_payload_chars minimum is 500 chars
     expect((await cli(b, ['skills', 'pin', 'add', 'deploy-widget', '--catalog', 'claude-code-user'])).exitCode).toBe(0);
     const note = `Quote ${'"\\'.repeat(1190)} end`;
     expect((await cli(b, ['config', 'set', 'skills.resolver.per_harness.claude-code.session_start', note])).exitCode).toBe(0);
