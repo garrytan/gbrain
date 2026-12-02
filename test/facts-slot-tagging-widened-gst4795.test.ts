@@ -687,6 +687,62 @@ for (const backend of testBackends()) {
       expect(multiDim!.rows[0]!.fact).toContain('$2M');
       expect(multiDim!.rows[1]!.fact).toContain('$1M');
       expect(multiDim!.rows[2]!.fact).toContain('SkyCloud');
+
+      // 18. Explicit "product lead" on a page whose title contains "Product" still isolates lead:product from lead:engineering
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'products/atlas-product', 'Vera Example became product lead on Atlas Product.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-02-01T00:00:00Z'::timestamptz, 'lead:product', 'Vera Example', $2, 'active'),
+                ($1, 'products/atlas-product', 'Omar Example became engineering lead on Atlas Product.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-05-01T00:00:00Z'::timestamptz, 'lead:engineering', 'Omar Example', $3, 'active')`,
+        [sourceId, valueHash('Vera Example'), valueHash('Omar Example')],
+      );
+      const atlasProdLead = await readSlotHistory(engine, 'Show the product lead history at Atlas Product.', scope, readScope, '2026-12-01');
+      expect(atlasProdLead).not.toBeNull();
+      const atlasProdText = atlasProdLead!.rows.map(r => r.fact).join('\n');
+      expect(atlasProdText).toContain('Vera Example');
+      expect(atlasProdText).not.toContain('Omar Example');
+
+      // 19. Untagged row sharing a generic adjective ("primary") never pins into a scoped "primary cloud vendors" query
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from)
+         VALUES ($1, 'companies/acme-example', 'The primary payroll vendor for Acme Example was PayCo.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-09-01T00:00:00Z'::timestamptz)`,
+        [sourceId],
+      );
+      const primaryCloud = await readSlotHistory(engine, 'Which primary cloud vendors did Acme Example use over time?', scope, readScope, '2026-12-01');
+      expect(primaryCloud).not.toBeNull();
+      const primaryCloudText = primaryCloud!.rows.map(r => r.fact).join('\n');
+      expect(primaryCloudText).toContain('NimbusCloud');
+      expect(primaryCloudText).not.toContain('PayCo');
+
+      // 20. Generic phrase "service providers" stays unscoped and returns all vendor families
+      const serviceProviders = await readSlotHistory(engine, 'Which service providers did Acme Example use over time?', scope, readScope, '2026-12-01');
+      expect(serviceProviders).not.toBeNull();
+      const spText = serviceProviders!.rows.map(r => r.fact).join('\n');
+      expect(spText).toContain('NimbusCloud');
+      expect(spText).toContain('Gusto');
+
+      // 21. HR lead query does not treat flat "ops lead" as HR evidence via split people_ops alias
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'companies/acme-example', 'Carl Example was the ops lead at Acme Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-03-01T00:00:00Z'::timestamptz, 'lead', 'Carl Example', $2, 'active')`,
+        [sourceId, valueHash('Carl Example')],
+      );
+      const hrOnly = await readSlotHistory(engine, 'Who was the HR lead at Acme Example over time?', scope, readScope, '2026-12-01');
+      expect(hrOnly).not.toBeNull();
+      const hrText = hrOnly!.rows.map(r => r.fact).join('\n');
+      expect(hrText).toContain('Hannah Example');
+      expect(hrText).not.toContain('Carl Example');
+
+      // 22. Independently requested "owners" beside scoped "engineering lead" keeps owner rows intact
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'companies/acme-example', 'Nadia Example was the owner of Acme Example.', 'fact', 'cli:extract-facts', 'world', 1, '2024-02-15T00:00:00Z'::timestamptz, 'owner', 'Nadia Example', $2, 'active')`,
+        [sourceId, valueHash('Nadia Example')],
+      );
+      const engAndOwners = await readSlotHistory(engine, 'Who was the engineering lead, and who were the owners at Acme Example over time?', scope, readScope, '2026-12-01');
+      expect(engAndOwners).not.toBeNull();
+      const engOwnersText = engAndOwners!.rows.map(r => r.fact).join('\n');
+      expect(engOwnersText).toContain('Priya Example');
+      expect(engOwnersText).toContain('Nadia Example');
     }, 60_000);
   });
 }

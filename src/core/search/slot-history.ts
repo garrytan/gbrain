@@ -378,7 +378,7 @@ const KNOWN_SCOPE_CANONICALS = new Set(Object.values(SLOT_SCOPE_ALIASES));
 
 const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
   lead: new Set(['lead', 'leads', 'leader', 'leaders', 'led', 'head', 'heads', 'dri', 'dris', 'charge', 'owner', 'owners']),
-  vendor: new Set(['vendor', 'vendors', 'supplier', 'suppliers', 'provider', 'providers', 'contractor', 'contractors']),
+  vendor: new Set(['vendor', 'vendors', 'supplier', 'suppliers', 'provider', 'providers', 'contractor', 'contractors', 'service']),
 };
 
 const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
@@ -400,12 +400,14 @@ function extractQueryScopes(
 ): { explicit: Set<string>; topic: Set<string> } {
   const cueWords = BASE_CUE_WORDS[base] ?? new Set<string>();
   const normalizedText = attrQuery.replace(/_/g, ' ');
-  const isContentWord = (w: string) =>
+  const isKnownScopeWord = (w: string) => KNOWN_SCOPE_CANONICALS.has(w) || w in SLOT_SCOPE_ALIASES;
+  const isContentWord = (w: string, allowEntityOverlap = false) =>
     w.length >= 2 && !SCOPE_STOPWORDS.has(w) && !HISTORY_FRAME_WORDS.has(w) && !DATE_OR_NUMBER_RE.test(w)
-    && !cueWords.has(w) && !skip.has(w) && !skip.has(stemToken(w)) && !/^q[1-4]$/.test(w);
+    && !cueWords.has(w) && !/^q[1-4]$/.test(w)
+    && ((allowEntityOverlap && isKnownScopeWord(w)) || (!skip.has(w) && !skip.has(stemToken(w))));
 
   const addPhrase = (phrase: string, target: Set<string>) => {
-    const words = (phrase.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(isContentWord);
+    const words = (phrase.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w, true));
     if (!words.length) return;
     const fullKey = words.join('_');
     if (words.length > 1 && fullKey in SLOT_SCOPE_ALIASES) {
@@ -435,7 +437,7 @@ function extractQueryScopes(
   }
 
   const topic = new Set<string>();
-  const allWords = (normalizedText.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(isContentWord);
+  const allWords = (normalizedText.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w));
   for (let i = 0; i < allWords.length; i++) {
     if (i + 1 < allWords.length) {
       const pairKey = `${allWords[i]}_${allWords[i + 1]}`;
@@ -462,17 +464,31 @@ function scopeMatchesSet(scope: string, wanted: ReadonlySet<string>): boolean {
   return false;
 }
 
-function expandScopeStems(scopes: Iterable<string>): Set<string> {
-  const stems = new Set<string>();
+interface ScopeEvidenceMatcher {
+  singleStems: Set<string>;
+  phraseRes: RegExp[];
+}
+
+function buildScopeEvidenceMatcher(scopes: Iterable<string>): ScopeEvidenceMatcher {
+  const singleStems = new Set<string>();
+  const phrases = new Set<string>();
+  const addForm = (form: string) => {
+    if (form.includes('_')) phrases.add(form);
+    else singleStems.add(stemToken(form));
+  };
   for (const s of scopes) {
-    for (const tok of s.split('_')) stems.add(stemToken(tok));
+    addForm(s);
     for (const [alias, canon] of Object.entries(SLOT_SCOPE_ALIASES)) {
-      if (canon === s) {
-        for (const tok of alias.split('_')) stems.add(stemToken(tok));
-      }
+      if (canon === s) addForm(alias);
     }
   }
-  return stems;
+  const phraseRes = [...phrases].map(p => new RegExp(`\\b${p.split('_').map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s_-]+')}\\b`, 'i'));
+  return { singleStems, phraseRes };
+}
+
+function factMatchesScopeEvidence(fact: string, stems: ReadonlySet<string>, matcher: ScopeEvidenceMatcher): boolean {
+  for (const s of matcher.singleStems) if (stems.has(s)) return true;
+  return matcher.phraseRes.some(re => re.test(fact));
 }
 
 function filterScopedSlotRows<T extends { dimension?: string | null; fact: string }>(
@@ -507,22 +523,16 @@ function filterScopedSlotRows<T extends { dimension?: string | null; fact: strin
     if (matchedScoped.length > 0) {
       const matchedSet = new Set(matchedScoped.map(r => r.dimension!.slice(r.dimension!.indexOf(':') + 1)));
       narrowedScopes.set(base, matchedSet);
-      const wantedStems = expandScopeStems([...matchedSet, ...wanted]);
+      const matcher = buildScopeEvidenceMatcher([...matchedSet, ...wanted]);
       for (const r of matchedScoped) kept.add(r);
       for (const r of family) {
-        if (r.dimension === base) {
-          const stems = factStems(r.fact);
-          if ([...wantedStems].some(s => stems.has(s))) kept.add(r);
-        }
+        if (r.dimension === base && factMatchesScopeEvidence(r.fact, factStems(r.fact), matcher)) kept.add(r);
       }
     } else if (explicit.size > 0) {
       narrowedScopes.set(base, explicit);
-      const wantedStems = expandScopeStems(explicit);
+      const matcher = buildScopeEvidenceMatcher(explicit);
       for (const r of family) {
-        if (r.dimension === base) {
-          const stems = factStems(r.fact);
-          if ([...wantedStems].some(s => stems.has(s))) kept.add(r);
-        }
+        if (r.dimension === base && factMatchesScopeEvidence(r.fact, factStems(r.fact), matcher)) kept.add(r);
       }
     } else {
       for (const r of family) kept.add(r);
@@ -557,14 +567,15 @@ function selectTemporalFacts(
     return { tier1: interleaveByWindow(entries, windows.length).slice(0, MAX_GENERAL_HISTORY_ROWS), fallback: [] };
   }
 
-  const narrowedStems = new Map<string, Set<string>>();
+  const narrowedMatchers = new Map<string, ScopeEvidenceMatcher>();
   const narrowedCueStems = new Set<string>();
   if (narrowedScopes?.size) {
     for (const [base, scopes] of narrowedScopes) {
-      narrowedStems.set(base, expandScopeStems(scopes));
+      narrowedMatchers.set(base, buildScopeEvidenceMatcher(scopes));
       for (const w of BASE_CUE_WORDS[base] ?? []) narrowedCueStems.add(stemToken(w));
     }
   }
+  const allDimsNarrowed = dims.length > 0 && !!narrowedScopes?.size && dims.every(d => narrowedScopes.has(d));
   const effectiveTopics = narrowedCueStems.size ? topics.filter(t => !narrowedCueStems.has(t)) : topics;
 
   const eligibleRows = narrowedScopes?.size
@@ -572,12 +583,12 @@ function selectTemporalFacts(
         if (!row.dimension) return true;
         const base = slotBaseDimension(row.dimension);
         let narrow = narrowedScopes.get(base);
-        let allowed = narrowedStems.get(base);
-        if (!narrow) {
+        let matcher = narrowedMatchers.get(base);
+        if (!narrow && !dims.includes(row.dimension)) {
           for (const [nBase, aliases] of Object.entries(MULTI_VALUE_DIM_ALIASES)) {
             if (narrowedScopes.has(nBase) && aliases.includes(row.dimension)) {
               narrow = narrowedScopes.get(nBase);
-              allowed = narrowedStems.get(nBase);
+              matcher = narrowedMatchers.get(nBase);
               break;
             }
           }
@@ -586,8 +597,7 @@ function selectTemporalFacts(
         if (row.dimension.includes(':')) {
           return scopeMatchesSet(row.dimension.slice(row.dimension.indexOf(':') + 1), narrow);
         }
-        const stems = factStems(row.fact);
-        return [...allowed!].some(s => stems.has(s));
+        return factMatchesScopeEvidence(row.fact, factStems(row.fact), matcher!);
       })
     : datedRows;
   if (!eligibleRows.length) return { tier1: [], fallback: [] };
@@ -603,12 +613,14 @@ function selectTemporalFacts(
     const dimCueMatch = dims.some(d => {
       const re = DIMENSION_FACT_CUES.get(d);
       if (!re || !re.test(row.fact)) return false;
-      const scopeStems = narrowedStems.get(d);
-      return !scopeStems || [...scopeStems].some(s => stems.has(s));
+      const matcher = narrowedMatchers.get(d);
+      return !matcher || factMatchesScopeEvidence(row.fact, stems, matcher);
     });
     let topicHits = 0;
     for (const t of effectiveTopics) if (stems.has(t)) topicHits++;
-    const direct = dimMatch || claimMatch || dimCueMatch || topicHits > 0;
+    const matchesAnyNarrowedScope = !allDimsNarrowed
+      || [...narrowedMatchers.values()].some(m => factMatchesScopeEvidence(row.fact, stems, m));
+    const direct = dimMatch || claimMatch || dimCueMatch || (topicHits > 0 && (!allDimsNarrowed || row.dimension != null || matchesAnyNarrowedScope));
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
     const wm = temporalWindowMatch(row.valid_from, row.valid_until, windows);
     return { row, direct, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
