@@ -1,21 +1,20 @@
 /**
- * BrainEngine parity — the reads a Rust brain still refuses for a labelled-only member or audience, whatever access.members_read_lineage
- * says (row 32e-b-5): a labelled-only audience of several identities. PGLite and
- * Postgres answer it; the Rust store stops with engine_capability_missing (fail closed: it never answers a different set of facts).
+ * BrainEngine parity — an audience of several identities reads facts the same on every engine, whatever access.members_read_lineage
+ * says (row 32e-b-5): a labelled-only audience of several identities reads no fact, and a plain audience reads the facts every member may
+ * read. PGLite, Postgres and the Rust store answer alike (the Rust store judges a page by every member of the audience, `PrivacyPolicy.audience`).
  *
  * The remote fact floors of a labelled-only member and of a caller with a pending folder prefix, and the fact existence check
  * over a world-only list that a member's own page widens, and the `as_of` editions a labelled-only member may read, are served now: see labelled-only-floors.test.ts.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a labelled-only caller reads, through the remote provenance floor, only a fact on its own member page (the labelled-only
- *    fact conjunct); a labelled-only
- *    audience of several identities reads what every identity may read. A fact or edition the caller may not read is not returned.
- *  - Regression (named stop): the Rust store has no form for these policies, so the case stops on the typed refusal, which is
- *    pinned in test/rust-stop-pins/labelled-only-floors.tsv with an owner and a due date. The day Rust answers one, its case fails,
- *    and the pin, the RUST_ENGINE.md row 32e-b-5 and the swap-report loss entry go. A wrong answer would not stop: it would differ from
- *    PGLite and fail here, so a pinned case that reached a wrong Rust answer is a leak, never a stop.
- *  - Why existing coverage misses it: the translator tests (rust-private-reads-policy.test.ts, rust-engine-store.test.ts) pin the refusals
- *    in process; no parity case read these shapes on the SQL engines to show the answer the Rust store declines.
+ *    fact conjunct); a labelled-only audience of several identities reads no fact (it has no one member page), and a plain audience
+ *    reads what every identity may read. A fact the audience may not read is not returned.
+ *  - Regression: a Rust store that judged an audience by one of its members, or by none, would answer a different set of facts and
+ *    fail here against PGLite. The case used to stop on a typed refusal (pinned in test/rust-stop-pins/labelled-only-floors.tsv, now
+ *    removed with the sync 21 audience model).
+ *  - Why existing coverage misses it: the translator tests (rust-private-reads-policy.test.ts, rust-engine-store.test.ts) pin the policy
+ *    in process; only these cases read the same facts on every engine for an audience of two.
  *  - Seam: members through createMember and the typed labelled-only write; the caller record is the one remoteCallerAccess builds for a
  *    stdio member (the audience case adds the identities of a second member).
  */
@@ -93,25 +92,11 @@ const carolRecord = async (engine: BrainEngine): Promise<Record<string, unknown>
   return { ...record };
 };
 
-/**
- * One attempt of a pinned read. On a SQL arm the read must answer `expected`. On the Rust arm it may instead refuse with the typed
- * refusal (recorded, and the case goes on to its other inputs and its other lineage mode); a value it does answer must equal `expected`,
- * so a wrong earlier value cannot hide behind a later refusal. Any other error is rethrown.
- */
-async function attempt(backend: ParityBackend, refusals: unknown[], expected: unknown, read: () => Promise<unknown>): Promise<unknown> {
-  let got: unknown;
-  try { got = await read(); } catch (error) {
-    if (backend === 'rust' && (error as { code?: string } | null)?.code === 'engine_capability_missing') { refusals.push(error); return 'refused'; }
-    throw error;
-  }
+/** One read: on every arm, the Rust arm included, it must answer `expected` (a typed refusal is a failure, never a stop). */
+async function answers(expected: unknown, read: () => Promise<unknown>): Promise<unknown> {
+  const got = await read();
   expect(got).toEqual(expected);
   return got;
-}
-
-/** Ends a pinned case: the first recorded refusal is rethrown (the harness validates it against the pin), else the answers are returned. */
-function finish<T>(refusals: unknown[], answers: T): T {
-  if (refusals.length > 0) throw refusals[0];
-  return answers;
 }
 
 type Mode = 'off' | 'on';
@@ -123,14 +108,12 @@ async function eachMode<T>(engine: BrainEngine, all: (mode: Mode) => Promise<T>)
   return { off, on: await all('on') };
 }
 
-describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a caller with a pending prefix: fact floors, an audience of several identities)', () => {
-  // Each case attempts every input in both lineage modes on its own (`attempt`): the SQL arms answer the expected value, and Rust either
-  // answers the same value or refuses with the typed refusal; the first refusal is rethrown at the end, so the pin and the tally stay 0 equal.
-  parityTest('a labelled-only audience of two identities reads no facts on PGLite and Postgres (by design), and the Rust store stops (row 32e-b-5)', {
+describe('engine parity: an audience of several identities reads facts alike on every engine (row 32e-b-5)', () => {
+  // Each case reads in both lineage modes: every arm, the Rust arm included, answers the expected value.
+  parityTest('a labelled-only audience of two identities reads no facts on every engine (by design, row 32e-b-5)', {
     methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000,
   }, async (engine, backend) => {
     await seed(engine, backend);
-    const refusals: unknown[] = [];
     // The audience of a channel that holds two members: the policy is one test per identity (accessAllowedForAllSql).
     const audienceRead = async () => {
       const record = await carolRecord(engine);
@@ -138,27 +121,26 @@ describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a
       const rows = await withCallerAccess(audience as never, () => engine.listFactsSince('default', new Date(0), { excludePrivate: true, visibility: ['world'], limit: 50 } as never));
       return rows.map(r => String(r.fact)).sort();
     };
-    // PGLite and Postgres answer [] by construction (by design, fail closed): withCallerAccess sets identity to [] for an audience of
+    // Every arm answers [] by construction (by design, fail closed): withCallerAccess sets identity to [] for an audience of
     // more than one, labelledOnlyFactSql admits only the actor's own page or a provenance page naming an audience member, and
     // privateProvenanceFilterUnderPolicy judges that page with the empty identity, which hides every page with readers or a rule.
-    const answers = await eachMode(engine, async () => ({ facts: await attempt(backend, refusals, [], audienceRead) }));
-    return finish(refusals, answers);
+    const result = await eachMode(engine, async () => ({ facts: await answers([], audienceRead) }));
+    return result;
   });
 
-  // The plain (not labelled-only) audience shares the readPageSnapshot audience model that sync 21 (master hidden-exact-identity port)
-  // owns: a fact read for two identities is one readers test per identity. Fail closed: the Rust store refuses it by name.
-  parityTest('a plain audience of two identities reads the facts both may read on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
+  // The plain (not labelled-only) audience shares the readPageSnapshot audience model (sync 21, master hidden-exact-identity port):
+  // a fact read for two identities is one readers test per identity, and the Rust store reads each of them.
+  parityTest('a plain audience of two identities reads the facts both may read on every engine (row 32e-b-5)', {
     methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000,
   }, async (engine, backend) => {
     await seed(engine, backend);
-    const refusals: unknown[] = [];
     const audienceRead = async () => {
       const record = await danaRecord(engine);
       const audience = { ...record, identity: [], audience: [`member:${CAROL}`, `member:${DANA}`], audienceIdentities: [[`member:${CAROL}`], [`member:${DANA}`]] };
       const rows = await withCallerAccess(audience as never, () => engine.listFactsSince('default', new Date(0), { excludePrivate: true, visibility: ['world'], limit: 50 } as never));
       return rows.map(r => String(r.fact)).sort();
     };
-    const answers = await eachMode(engine, async () => ({ facts: await attempt(backend, refusals, ['zzfloor on an atom of a raw-only origin', 'zzfloor on an open page'], audienceRead) }));
-    return finish(refusals, answers);
+    const result = await eachMode(engine, async () => ({ facts: await answers(['zzfloor on an atom of a raw-only origin', 'zzfloor on an open page'], audienceRead) }));
+    return result;
   });
 });

@@ -47,10 +47,11 @@ const LIST_OPTIONS = ['activeOnly', 'unconsolidatedOnly', 'limit', 'offset', 'ki
 
 /**
  * `privacyClause` (engine-sql/facts.ts): the policy as the store reads it, or undefined without `excludePrivate`. A
- * caller with a reader identity and a private-readable grant is served (`callerReaders`).
+ * caller with a reader identity and a private-readable grant is served (`callerReaders`); an audience of several identities only
+ * where the read opts in (`audience`).
  */
-const factPolicy = (member: string, excludePrivate: unknown) =>
-  storePrivacyPolicy(member, excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
+const factPolicy = (member: string, excludePrivate: unknown, audience = false) =>
+  storePrivacyPolicy(member, excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true, ...(audience ? { audience } : {}) });
 /** `includeUndated` (#10288): an event-time `listFactsSince` also reads the facts whose `valid_from` is unknown, dated by `created_at`. */
 const RECALL_OPTIONS = [...LIST_OPTIONS, 'entitySlug', 'sourceMarkdownSlug', 'includeUndated'] as const;
 
@@ -92,7 +93,8 @@ function listQuery(member: string, sourceId: string, opts: FactListOpts | Recall
     grep: grepPattern(o.grep),
     fingerprint: o.fingerprint === true,
     limit: clampSearchLimit(o.limit, 50, MAX_SEARCH_LIMIT),
-    excludePrivate: factPolicy(member, o.excludePrivate),
+    // The list reads judge every fact by `hidden_by_policy`, which reads an audience of several identities (privacy.rs `PrivacyPolicy.audience`).
+    excludePrivate: factPolicy(member, o.excludePrivate, true),
     ...eligibilityOf(o.eligibility),
     ...(recall ? {
       entitySlug: o.entitySlug ?? undefined,

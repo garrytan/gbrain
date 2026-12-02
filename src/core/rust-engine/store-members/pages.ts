@@ -51,7 +51,8 @@ async function capitalRead(brain: StoreBrain, member: string, slug: string, scop
 }
 
 export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async (brain, slug, opts) => {
-  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE);
+  // The exact-slug read judges its page by the page policy of `page_hidden`, which reads an audience of several identities.
+  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE, [], { callerReaders: true, audience: true });
   if (hasCapitals(slug)) return capitalRead(brain, 'readPageSnapshot', slug, scope);
   const snapshot: StoreSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
   return snapshot === null ? null : overlayStoreSnapshot(storeNormalizer(brain), { ...snapshot, page: toGetPage(snapshot.page) });

@@ -77,8 +77,9 @@ member-access part alone (the page's readers, and the origin of a derived page):
 
 - **Callers the store does not render.** Both the `read` and `access` parts serve matching reference records with
   the caller's folder rules and pending prefixes, including ordinary members, labelled-only members and member-lineage
-  reads (`callerReference`). An audience whose policy matches none of the supported reference renderings, including
-  a labelled-only audience of several identities, is refused by both page members with
+  reads (`callerReference`). An audience of several identities is served by `readPageSnapshot` only (the store judges the page
+  once per identity, `PrivacyPolicy.audience`; row 32e-b-5). An audience whose policy matches none of the supported reference renderings, including
+  an audience at any other page member, is refused by both page members with
   `engine_capability_missing` before any read. A remote write's writer is the exception: `readLinkTargetPages` serves
   the writer's one identity with the folder rules it satisfies and the labelled-only grant
   ([remote-links.md](remote-links.md)), so a labelled-only member's rewrite of a page it is not named on ends on

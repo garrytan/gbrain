@@ -124,6 +124,12 @@ export interface StorePrivacyPolicy {
    * is read on (`labelledOnlyFactSql`). A stored write's writer sends neither (no lineage, no facts).
    */
   labelledOnly?: { identity: string[]; satisfiedRuleIds: string[]; lineage?: boolean; member?: string };
+  /**
+   * GBRA-231 (shared agents): an audience of several identities, one entry per member (`CallerAccess.audienceIdentities`). A page
+   * passes the page policy only when its readers meet every entry (`accessAllowedForAllSql`); `identity` is then empty. The
+   * provenance page of a fact is judged by the empty identity, as the SQL does.
+   */
+  audience?: string[][];
 }
 
 /** `OwnerOnlyForm` (access/owner-only.ts), plus 'off' for a text with no owner-only test (`OwnerOnlyForm` in owner_only.rs). */
@@ -194,7 +200,7 @@ export function storePrivacyPolicy(
   member: string,
   excludePrivate: unknown,
   rendered: () => string,
-  opts: { callerReaders?: boolean } = {},
+  opts: { callerReaders?: boolean; audience?: boolean } = {},
 ): StorePrivacyPolicy | undefined {
   if (excludePrivate !== true) return undefined;
   const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
@@ -205,6 +211,10 @@ export function storePrivacyPolicy(
       const base = open ? { restricted: false } : {};
       const baseline = renderForStoreCaller(base, () => form.sql('facts'));
       if (text === normalizeConceptInputs(baseline)) return { ...factPolicyFlags(baseline), ...recordRenderingFlag(base) };
+    }
+    if (opts.audience) {
+      const audience = audienceFactPolicy(text, readers, open);
+      if (audience) return audience;
     }
     if (!opts.callerReaders) return undefined;
     const own = readers.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
@@ -436,6 +446,11 @@ export interface PagePolicyOpts {
   pageRows?: boolean;
   /** The fragment never reads the caller's readers (the no-caller policy a `world` mark reports): see storePageTextPolicy. */
   noReaders?: boolean;
+  /**
+   * Serves an audience of several identities ({@link audienceReference}). Only a read whose store member judges the page policy
+   * through `PrivacyPolicy.audience` (privacy.rs `caller_access_allows`) opts in; every other member refuses the audience.
+   */
+  audience?: boolean;
 }
 
 /** The opt-in of the shadow-compared page reads (getPage, listPages): readers, records, and page rows. */
@@ -535,6 +550,10 @@ export function storePageTextPolicy(
         };
       }
     }
+    if (opts.audience) {
+      const audience = audiencePagePolicy(text, callerReaders, open);
+      if (audience) return audience;
+    }
     if (!opts.callerReaders && !opts.noReaders) return undefined;
     if (opts.noReaders) {
       const none = { identity: [], privateReadableSources: [] };
@@ -597,6 +616,76 @@ export function callerReference(): CallerReference | null {
       ...(access.labelledOnly ? { labelledOnly: { ...labelledOnlyTerms(access), ...(lineage ? { lineage: true } : {}), ...(member ? { member } : {}) } } : {}),
     },
   };
+}
+
+/**
+ * An audience of several identities as the store reads it (GBRA-231, `PrivacyPolicy.audience`): the fresh record the caller's text is
+ * compared with (`record`, which holds the audience, its labelled-only grant and nothing else of the caller) and the flags the store
+ * policy carries when the text matches (`flags`). Null for any caller the store does not model as an audience, which then refuses:
+ * fewer than two identities (`withCallerAccess` reads an audience of one as that identity), an owner read, an attested actor (its
+ * member page would be the one a labelled-only fact may sit on), a lineage read, the owner's opt-in or an audience of audience-kind
+ * members (`lineageReads` turns each of them off for an audience of several, so a record that still holds one is not the one the
+ * text was rendered for).
+ *
+ * The identity is empty, as the SQL reads it (`identity: []`), and the labelled-only terms hold the union of the entries
+ * (`labelledOnlyTerms`) with no member: `labelledOnlyFactSql` renders `AND FALSE` for it, so a labelled-only audience reads no fact,
+ * on the store as on PGLite. A record that does not render the canonical text is never served (the text match is the proof).
+ */
+export function audienceReference(): CallerReference | null {
+  const access = currentCallerAccess();
+  if (access.audienceIdentities.length < 2) return null;
+  if (access.owner || access.actor || access.lineage || access.ownerReadsRestricted || access.audienceKindMembers.length > 0) return null;
+  return {
+    record: {
+      identity: [], audience: access.audience, audienceIdentities: access.audienceIdentities.map(entry => [...entry]),
+      ...(access.labelledOnly ? { labelledOnly: true } : {}),
+    },
+    flags: {
+      identity: [], audience: access.audienceIdentities.map(entry => [...entry]),
+      ...(access.labelledOnly ? { labelledOnly: labelledOnlyTerms(access) } : {}),
+    },
+  };
+}
+
+/** The folder rules and pending prefixes of an audience record, as the store reads them (the satisfied set only when every id is valid, as the SQL does). */
+function audienceFolders(): Pick<StorePrivacyPolicy, 'satisfiedRuleIds' | 'folderCoverage'> {
+  const { satisfiedRuleIds, folderCoverage } = callerFolders();
+  return {
+    ...(satisfiedRuleIds.length && satisfiedRuleIds.every(validQualifiedRuleId) ? { satisfiedRuleIds } : {}),
+    ...(folderCoverage.length ? { folderCoverage } : {}),
+  };
+}
+
+/**
+ * The page policy of an audience of several identities when `text` is `privatePagesFilterForCaller('p')` rendered for a fresh record
+ * of that audience, its folder rules and prefixes (audienceReference): the store judges every page by each entry
+ * (`caller_access_allows` in privacy.rs). Undefined when the caller is no such audience or the text differs.
+ */
+function audiencePagePolicy(text: string, readers: StoreCallerReaders, open: boolean): StorePrivacyPolicy | undefined {
+  const reference = audienceReference();
+  if (!reference) return undefined;
+  const folders = callerFolders();
+  const canonical = renderForStoreCaller({ ...reference.record, privateReadableSources: readers.privateReadableSources, ...folders, hidePrivate: true, restricted: !open },
+    () => privatePagesFilterForCaller('p'));
+  if (text !== normalizeConceptInputs(canonical)) return undefined;
+  return { ...pagePolicyFlags(canonical), ...readers, ...audienceFolders(), ...reference.flags, callerRecord: true };
+}
+
+/**
+ * The fact policy of an audience of several identities when `text` equals either fact form rendered for a fresh record of that
+ * audience (audienceReference): the entity and holding pages are judged by the audience, the provenance page by the empty identity
+ * (as the text does), and a labelled-only audience reads no fact. Undefined when the caller is no such audience or no form matches.
+ */
+function audienceFactPolicy(text: string, readers: StoreCallerReaders, open: boolean): StorePrivacyPolicy | undefined {
+  const reference = audienceReference();
+  if (!reference) return undefined;
+  const record: Partial<CallerAccess> = { ...reference.record, privateReadableSources: readers.privateReadableSources, ...callerFolders(), hidePrivate: true, restricted: !open };
+  for (const form of FACT_FORMS) {
+    const canonical = renderForStoreCaller(record, () => form.sql('facts'));
+    if (text !== normalizeConceptInputs(canonical)) continue;
+    return { ...factPolicyFlags(canonical), ...readers, ...audienceFolders(), ...reference.flags, callerRecord: true };
+  }
+  return undefined;
 }
 
 /** The reader record a store policy carries for a widening caller (`identity` and `privateReadableSources` in privacy.rs). */
