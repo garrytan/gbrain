@@ -51,8 +51,9 @@ No member is refused any more: the nine that were (wave 1) are served now, and t
 - `listImageAssetFiles`: `files` rows by file id whose mime type starts `image/`; the source root is `sources.local_path` of the
   file's source (null when the source row is gone) and the page source path is the file's page's `source_path`, soft-deleted pages
   included. `metadata` comes back as the JSON the store keeps (key order is Postgres jsonb order).
-- `listRestorableAtomRetirements`: the store's `restorable_atoms` rule (the same one the purge hold uses) over the pages of the
-  named sources. The store keeps no generation ledger, so no retirement is ledger-covered and every restorable one is listed.
+- `listRestorableAtomRetirements`: the store's `restorable_atoms` rule (the same one the purge hold uses, including live
+  atom-generation replacement checks) over the pages of the named sources; every restorable retirement is listed, matching
+  `gbrain doctor` and `gbrain repair atoms-restore`.
   `oldest` and `newest` are the min and max of the `retired_at` text by bytes. `hold_until` is the oldest `deleted_at` of the
   group plus 30 days, whole seconds, UTC.
 - `listTimelineHistoryBatch`: an inline page is one with stored text (a segmented page has NULL `compiled_truth` and `timeline`).

@@ -120,13 +120,16 @@ applies the two that read only the page row and `config`, and the other two neve
   days`. The restore days are `RESTORE_DAYS_SQL` (`src/core/generations/config.ts:59`, bounds at
   `:12`): the `generations.restore_days` config value when it is 1 to 3 ASCII digits naming 3 to
   365, else 30.
-- Atom retirement (`atomRetirementPurgeHold`, `src/core/persistence/atom-retirement-hold.ts:80-84`):
+- Atom retirement (`atomRetirementPurgeHold`, `src/core/persistence/atom-retirement-hold.ts:93-97`):
   the page is an `atom` stamped `retired_by: managed-reextract` (`:25`), `deleted_at > now - 30
   days` (`ATOM_RESTORE_HOLD_DAYS`, `:28`), and it is restorable by `atomRetirementsSql`
-  (`:41-69`). Restorable means: the atom is deleted and not imported (`imported_from` empty, `:33`);
-  it has an origin key, `slug:<source_slug>` or else `path:<source_path>` (`:31`); a `source_slug`
+  (`:41-83`). Restorable means: the atom is deleted and not imported (`imported_from` empty, `:33`);
+  it has an origin key, `slug:<source_slug>` or else `path:<source_path>`; a `source_slug`
   origin is a live page of the same source; no live non-imported atom of the same source and
-  origin has a different hash; and its hash is the hash of the origin's latest retirement
+  origin has a different hash, and no live or superseded `atom` generation that retired it has a
+  live successor of the same owner (`generation >= g.generation`) owning a live non-imported atom
+  bound to that same origin (`ledger_replaced_atoms`); and its hash is the hash of the origin's
+  latest retirement
   (`retired_at` text descending with NULL last, then id descending). A hash is `source_hash` with
   one leading `pending:` removed (`:30`). Because `managed-reextract` is also a derived stamp, the
   atom hold only matters once the restore days have passed and the 30 days have not.

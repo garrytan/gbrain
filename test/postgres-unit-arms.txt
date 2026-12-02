@@ -655,6 +655,7 @@ test/pathological/h2-git-effect-moved-remote.test.ts
 test/pathological/h3-chronicle-partial-generation.test.ts
 test/pathological/h4-conversation-facts-zero-yield.test.ts
 test/pathological/h5-atoms-restore.test.ts
+test/pathological/h6-managed-atom-retirement-safety-10922.test.ts
 test/pathological/lp-a-segmented-mirror.test.ts
 test/pathological/lp-b-transient-retry-budget.test.ts
 test/pathological/lp-c-publication-ceiling-retry.test.ts
