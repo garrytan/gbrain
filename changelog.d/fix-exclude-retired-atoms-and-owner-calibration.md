@@ -1,8 +1,0 @@
-**Retired and staging underscore atom folders are now excluded by default across search, find, brainstorm, and sync, and local calibration and takes commands resolve `self` to the brain owner and aliases.**
-
-### Fixed
-- Default search, `gbrain find`, `gbrain lsd`, `gbrain brainstorm`, and future sync and import walks now skip retired and staging underscore-prefixed paths under `atoms/` (`atoms/_culled/`, `atoms/_merged/`, `atoms/_review/`, `atoms/_extraction-*`, and nested `atoms/**/_*`) without deleting existing pages or files on disk. Direct `get_page` reads, targeted `gbrain find 'atoms/_culled/*'`, `include_slug_prefixes`, and `sync.include_hidden` opt back in explicitly.
-- Local `gbrain calibration`, `gbrain lsd`, `gbrain brainstorm`, `gbrain think --with-calibration`, the `calibration_freshness` doctor check, and `gbrain takes scorecard|calibration|journal --who self` now resolve `self` through `emotional_weight.user_holder`, trusted-local owner identity, or `access.owner_member` and aggregate the owner's canonical slug, `self`, basename, and unique person-page aliases instead of staying stuck at zero resolved takes.
-- `calibration_profile` cold-start summaries now distinguish unresolved and undated bets from an unmapped holder and list existing take holders for trusted local runs when no takes match the resolved owner.
-- `gbrain takes grades --json` now coerces `take_id` and `row_num` from Postgres `bigint` values instead of throwing a JSON serialization error.
-- `gbrain takes scorecard --group-by holder` and `readForecastJournal` now batch belief-ledger coverage cut lookups and scan the journal once with O(N) grouping, eliminating per-take N+1 queries and duplicate full scans that caused 60-second timeouts on large brains.
