@@ -130,7 +130,7 @@ readPageRevisionAttribution	the page id is a client argument and the writer's pr
 readPageSnapshot	page snapshot; privacy flag-gated
 readPageSnapshotsBatch	client picks page refs; no PAGE_ID_GUARDS entry
 readPageTitlesById	page ids come from the client; no privacy or member check, so it answers the title of any page id, soft-deleted ones too
-readPersistenceBrainId	host identity; no remote need
+readPersistenceBrainId	host brain id, no page data; one remote read: the A1 swap probe token's only allowed call
 readProjectionReadiness	readiness counters only; counted across every source and private page, with the scope the client chose
 readProjectionReadinessGeneration	generation counter only; counted across every source and private page, with the scope the client chose
 readReferrerRecordPages	page ids come from the client; no privacy or member check, so it answers the title and dates of any page id, soft-deleted ones too
