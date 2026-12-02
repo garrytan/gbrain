@@ -521,6 +521,14 @@ per-file path and hash maps releases before v0.60.69 stored with prepared
 transfers and clone recovery records (migration v218); only digests and counts
 remain.
 
+If the successor is a different Git repository, keep each repository's
+[commit ledger](../guides/shared-checkout-git.md#commit-ledger) in its own
+Git common directory. The transfer manifest verifies the tracked files. Two
+repositories can match that manifest while having different commit histories.
+Create any configuration commits through `gbrain git commit-push` in the
+repository where they belong. Copying the predecessor's ledger would give
+`foreign_writers` the predecessor's audit start when it checks the successor.
+
 Live, young or foreign legacy locks block activation regardless of expiry. For
 exact dead same-host holders only, preview with
 `--cleanup-dead-local-locks --dry-run` and explicitly opt in on the reviewed
