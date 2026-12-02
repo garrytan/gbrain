@@ -785,17 +785,16 @@ fn assert_lost(e: &StoreError, reason: LostReason, what: &str) {
     );
 }
 
-/// C06 twin, the managed write guard's lease fence once explicit transactions stop holding the writer
-/// (M3): a transaction that passed its drain lease fence and then paused past the lease's expiry
-/// commits nothing, on a cursor-only write path as on a guarded page write. Today an explicit
-/// transaction holds the writer (`serialized_transactions`), so no takeover can commit while it is
-/// open, and the fence is checked at the transaction's start time, as Postgres checks `now()` once
-/// under `FOR KEY SHARE`. The multi-writer mode must recheck every recorded fence at commit against
-/// the current clock, or refuse `engine_capability_missing` while `serialized_transactions` is off.
+/// C06 twin, the managed write guard's lease fence when explicit transactions do not hold the writer
+/// (a multi-user brain, whose explicit transactions run optimistically): a transaction that passed its
+/// drain lease fence and then paused past the lease's expiry commits nothing, on a cursor-only write
+/// path as on a guarded page write. Its statements read the time at the transaction's start, as
+/// Postgres reads `now()`, so only the commit sees the pause: the commit reads every recorded fence
+/// again at the current clock. (While an explicit transaction holds the writer, `serialized_transactions`,
+/// no takeover can commit while it is open, as Postgres's `FOR KEY SHARE` row lock keeps the lock.)
 #[test]
-#[ignore = "multi_writer"]
 fn c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer() {
-    let b = brain("c06-fence");
+    let b = memory_env::brain_mu("c06-fence");
     b.set_brain_enabled(true).unwrap();
     let holder = "00000000-0000-4000-8000-0000000000c6";
     let fenced = |write: &dyn Fn(&Store) -> gbrain_store::error::Result<Value>| {
