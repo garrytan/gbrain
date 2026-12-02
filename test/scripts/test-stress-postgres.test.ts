@@ -5,13 +5,14 @@
  * the run and after Ctrl-C. Runs where DATABASE_URL names a test server
  * (test/postgres-unit-arms.txt, docs/TESTING.md#stress-gate).
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import postgres from '#postgres';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const RUNNER = join(REPO, 'scripts', 'stress', 'run.ts');
@@ -48,6 +49,9 @@ test.skipIf(!HAVE_ADDON || !process.env.DATABASE_URL)('needs the addon and a dat
 `;
 
 describe.skipIf(!DB)('test:stress with a database', () => {
+  // These tests create and drop databases on DATABASE_URL's server: refuse one that is not a test database.
+  beforeAll(() => assertSafeE2eDatabaseUrl(DB!));
+
   test('each database iteration gets a fresh database, and every one is dropped afterwards', async () => {
     const root = tree({ 'test/arm.test.ts': `${connect}import { test, expect } from 'bun:test';\ntest.skipIf(!process.env.DATABASE_URL)('postgres arm', async () => {\n  const sql = postgres(process.env.DATABASE_URL!, { max: 1 });\n  const [{ db }] = await sql\`SELECT current_database() AS db\`;\n  await sql\`CREATE TABLE leftover (id int)\`;\n  await sql.end();\n  appendFileSync(process.env.STRESS_FIXTURE_LOG!, db + '\\n');\n  expect(db).toMatch(/^gbrain_stress_.*_test$/);\n});\n` });
     const log = join(root, 'dbs.txt');
