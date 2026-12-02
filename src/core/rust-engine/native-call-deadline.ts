@@ -22,7 +22,11 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-const store = new AsyncLocalStorage<number>();
+/** One dispatched call's mark: `installed` once a store handle or transaction of the call took the sent deadline. */
+export interface NativeDeadlineMark { installed: boolean }
+
+/** The call's deadline and, when the owner dispatched it, its mark (inherited by nested work that sets no new one). */
+const store = new AsyncLocalStorage<{ at: number; mark?: NativeDeadlineMark }>();
 
 /** The farthest ahead a deadline handed to the native binding may be (ten years). */
 export const NATIVE_DEADLINE_HORIZON_MS = 10 * 365 * 86_400_000;
@@ -33,11 +37,6 @@ export function nativeDeadlineAt(at: number | undefined): number | undefined {
   return Math.min(at, Date.now() + NATIVE_DEADLINE_HORIZON_MS);
 }
 
-/** One dispatched call's mark: `installed` once a store handle or transaction of the call took the sent deadline. */
-export interface NativeDeadlineMark { installed: boolean }
-
-const marks = new AsyncLocalStorage<NativeDeadlineMark>();
-
 /**
  * Runs `fn` with the native call deadline `deadlineAt` (the earlier one when a deadline is already set); none: `fn` as
  * is. With `mark`, the store work of `fn` sets it when it takes the deadline (`noteNativeDeadlineInstalled`).
@@ -45,17 +44,16 @@ const marks = new AsyncLocalStorage<NativeDeadlineMark>();
 export function withNativeCallDeadline<T>(deadlineAt: number | undefined, fn: () => T, mark?: NativeDeadlineMark): T {
   if (typeof deadlineAt !== 'number' || !Number.isFinite(deadlineAt)) return fn();
   const outer = store.getStore();
-  const run = () => store.run(outer === undefined ? deadlineAt : Math.min(outer, deadlineAt), fn);
-  return mark ? marks.run(mark, run) : run();
+  return store.run({ at: outer === undefined ? deadlineAt : Math.min(outer.at, deadlineAt), mark: mark ?? outer?.mark }, fn);
 }
 
 /** Marks the dispatched call this work runs for: its store work now ends by the sent deadline. No mark: nothing. */
 export function noteNativeDeadlineInstalled(): void {
-  const mark = marks.getStore();
+  const mark = store.getStore()?.mark;
   if (mark) mark.installed = true;
 }
 
 /** The epoch-millisecond deadline of the client call this work runs for, or undefined. */
 export function nativeCallDeadline(): number | undefined {
-  return store.getStore();
+  return store.getStore()?.at;
 }

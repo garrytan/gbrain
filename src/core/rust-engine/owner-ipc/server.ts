@@ -90,6 +90,20 @@ import { remoteMemberPolicy } from '../served/remote-member-policy.ts';
  */
 export const OWNER_NATIVE_ANSWER_GRACE_MS = 1_000;
 
+/**
+ * Arms `call`'s reply timer for `deadlineAt` (`ms` from now); `timeOut` answers the caller. A running call whose store
+ * work took this deadline (`native`) ends there in the store, and its own answer (answerCall, when it settles) says
+ * whether anything committed, so `timeOut` waits until deadline_at + OWNER_NATIVE_ANSWER_GRACE_MS, however late the
+ * first timer ran: outcome_unknown only when that answer has not come by then.
+ */
+function armReplyTimer(call: PendingCall, deadlineAt: number, ms: number, native: NativeDeadlineMark, timeOut: () => void): void {
+  call.timer = setDeadlineTimer(() => {
+    const graceMs = deadlineAt + OWNER_NATIVE_ANSWER_GRACE_MS - Date.now();
+    if (!call.done && !call.queued && native.installed && graceMs > 0) { call.timer = setDeadlineTimer(timeOut, graceMs, { unref: true }); return; }
+    timeOut();
+  }, ms, { unref: true });
+}
+
 /** Whole operations only a protocol v3 session sends. */
 const V3_ONLY_OPERATIONS: ReadonlySet<string> = new Set([IMPORT_CLIENT_FILE, SERVED_STORE_CALL, SERVED_STORE_KEYS, SERVED_BRAIN_CALL]);
 /** Whole operations only a process on this machine may send (the owner's local socket): never a network connection. */
@@ -812,7 +826,7 @@ export async function serveOwnerEngine(
       if (Date.now() >= deadlineAt) { expire(call, true); return; }
       const ms = Math.max(0, deadlineAt - Date.now());
       call.deadlineMs = ms;
-      const timeOut = () => {
+      armReplyTimer(call, deadlineAt, ms, native, () => {
         if (call.done) return;
         const queued = call.queued;
         // A call still queued behind an orphan never ran, but it cannot say the orphan did not commit either.
@@ -821,15 +835,7 @@ export async function serveOwnerEngine(
         call.reply({ t: 'result', id, ok: false, error: served ? served.encodeError(timedOut) : encodeError(timedOut) });
         leaveQueue(call);
         controller.abort(timeoutReason());
-      };
-      call.timer = setDeadlineTimer(() => {
-        // A running call whose store work took this deadline ends there in the store: its own answer (sent when it
-        // settles, answerCall) says whether anything committed. outcome_unknown only when it has not come in the grace.
-        // The grace ends at deadline_at + OWNER_NATIVE_ANSWER_GRACE_MS however late this timer ran.
-        const graceMs = deadlineAt + OWNER_NATIVE_ANSWER_GRACE_MS - Date.now();
-        if (!call.done && !call.queued && native.installed && graceMs > 0) { call.timer = setDeadlineTimer(timeOut, graceMs, { unref: true }); return; }
-        timeOut();
-      }, ms, { unref: true });
+      });
     }
     Object.assign(call, { seq: ++admitted, queued: true, released: false });
     inflightBytes += bytes;
