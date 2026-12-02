@@ -24,7 +24,9 @@ import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
 import { epochPath, readEpochRaw } from '../src/shadow/evidence-epoch.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { journalPath } from '../src/shadow/reseed-state.ts';
-import { admitStoreOpen, storeAdmissionPath, takeStoreAdmission } from '../src/shadow/store-admission.ts';
+import { admitStoreOpen, storeAdmissionPath, storeGuard, takeStoreAdmission } from '../src/shadow/store-admission.ts';
+import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { encodeValue } from '../src/shadow/codec.ts';
 import { shadowBrainKey, shadowDirFor, SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -521,6 +523,118 @@ describe('the shadow child opens the store only through admission', () => {
     expect(counts).toEqual({ tries: 2, opened: 1, disconnected: 1 }); // the late store was closed once; nothing is left holding it
     expect(existsSync(join(dir, 'follower.json'))).toBe(false); // and no follower started on it after the child ended
   });
+
+  // A store refused because it holds no seed or another seed stays refused: the child keeps heartbeating with no engine. When a reseed
+  // then names a new seed in seed.json, that refusal no longer stands, and the supervisor may never see shadow mode stopped (a reseed can
+  // stop and start it between two of its state checks). The child goes quiet, as for seed_changed, so its watchdog starts a child that opens the new seed.
+  test('a child refused because the store holds another seed goes quiet once a reseed names a new seed, so its watchdog restarts it', async () => {
+    const dir = tmp();
+    writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: true, started_at: 's1', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState);
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('first'));
+    let heartbeats = 0; let tries = 0;
+    const input = new PassThrough(); // left open: this is a child that is still running
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() { tries++; (await admit())(); throw Object.assign(new Error('the store holds another seed'), { code: 'store_seed_mismatch' }); },
+        async disconnect() {},
+      }) as never,
+    });
+    await waitUntil(() => heartbeats > 2, 3_000);
+    expect(heartbeats).toBeGreaterThan(2); // refused but alive: no reseed has named a new seed yet
+    expect(tries).toBe(1); // and it does not ask the same store again
+    writeSeedRecord(dir, seedRecord('second')); // a reseed finished and named its seed
+    await new Promise(resolve => setTimeout(resolve, 60)); // gstack-timing-ok: lets the next heartbeat read the new seed.json
+    const seen = heartbeats;
+    await new Promise(resolve => setTimeout(resolve, 150)); // gstack-timing-ok: the contract is no heartbeat over several periods
+    expect(heartbeats).toBe(seen);
+    expect(existsSync(epochPath(dir))).toBe(false); // the refused child never names an epoch
+    input.end();
+    await done;
+  });
+
+  // A store whose FORMAT or records this build cannot read is no transient state and no store this child can verify: it is refused like
+  // one that holds another seed, so the child names no evidence epoch from seed.json alone.
+  test('a child whose store cannot be read is refused: it answers unavailable and writes no evidence epoch', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    const rows: Array<{ outcome: string; reason?: string }> = [];
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => {}, ...BASE, heartbeatMs: 60_000, onRow: row => rows.push(row),
+      openEngine: (_addon, _path, admit) => ({
+        async connect() { (await admit())(); throw Object.assign(new Error('the store format is one this build does not read'), { code: 'rust_store_unreadable', reason: 'format_unknown' }); },
+        async disconnect() {},
+      }) as never,
+    });
+    input.write(`${JSON.stringify({ t: 'read', id: 1, at: Date.parse('2026-11-23T00:00:00Z'), op: 'listPages', primary_ms: 1, args: encodeValue([{}]), result: encodeValue([]) })}\n`);
+    input.end();
+    await done;
+    expect(existsSync(epochPath(dir))).toBe(false);
+    expect(rows.map(r => r.outcome)).toEqual(['error']);
+  });
+});
+
+describe('the store hook: the open store must hold the seed seed.json names', () => {
+  const guardAt = async (seed: string) => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord(seed));
+    const guard = storeGuard(dir, { waitMs: 50, pollMs: 5 });
+    (await guard.admit())();
+    return guard;
+  };
+  const stored = (id: string | null) => ({ storedSeedId: async () => id });
+  const settle = (call: Promise<unknown>) => call.then(() => 'ok', (e: { code?: string }) => e.code ?? 'unknown');
+
+  test('a store of the admitted seed passes; one with no seed record and one of another seed are refused by name', async () => {
+    const guard = await guardAt('old');
+    expect(await settle(guard.verifyStore(stored('old')))).toBe('ok');
+    expect(await settle(guard.verifyStore(stored(null)))).toBe('store_unseeded');
+    expect(await settle(guard.verifyStore(stored('other')))).toBe('store_seed_mismatch');
+  });
+
+  test('a store opened before any admission has no seed to be held to, and an addon that cannot say which seed it holds fails the open', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    expect(await settle(storeGuard(dir).verifyStore(stored('old')))).toBe('seed_absent');
+    const guard = await guardAt('old');
+    expect(await settle(guard.verifyStore({ storedSeedId: async () => { throw new Error('this addon has no storedSeedId'); } }))).toBe('store_unverified');
+  });
+
+  test('an open that joined another process\'s owner has no store to read, and is refused: owner_unverified', async () => {
+    const guard = await guardAt('old');
+    expect(await settle(guard.verifyStore(null))).toBe('owner_unverified');
+  });
+
+  describe('a child whose addon cannot say which seed the store holds', () => {
+    /** An addon with no `storedSeedId`, as one built before it: its store opens, but it cannot show the store is the seed's. */
+    const oldAddon = () => ({
+      target: 'linux-x64-glibc', engine_abi: 1, Pool: class { async shutdown() {} },
+      Brain: class { async open() {} async close() {} async getConfig() { return null; } },
+    }) as never;
+
+    test('the open is refused as store_unverified: the child answers unavailable and writes no evidence epoch', async () => {
+      const dir = tmp();
+      mkdirSync(join(dir, 'store'));
+      writeSeedRecord(dir, seedRecord('old'));
+      const rows: Array<{ outcome: string; reason?: string }> = [];
+      const input = new PassThrough();
+      const done = runShadowChild(dir, {
+        input, writeControl: () => {}, heartbeatMs: 60_000, childId: 'c1', onRow: row => rows.push(row),
+        loadAddon: async () => ({ ok: true as const, addon: oldAddon() }), addonSha256: () => 'a'.repeat(64), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1',
+      });
+      input.write(`${JSON.stringify({ t: 'read', id: 1, at: Date.parse('2026-11-23T00:00:00Z'), op: 'listPages', primary_ms: 1, args: encodeValue([{}]), result: encodeValue([]) })}\n`);
+      input.end();
+      await done;
+      expect(existsSync(epochPath(dir))).toBe(false);
+      expect(rows.map(r => [r.outcome, r.reason])).toEqual([['error', 'open_failed:store_unverified']]);
+      expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+    });
+  });
 });
 
 real('the shadow child with the real addon', () => {
@@ -535,6 +649,62 @@ real('the shadow child with the real addon', () => {
     expect((await loadAddon()).ok).toBe(true); // the addon was there to open a store: it made none
     expect(existsSync(join(dir, 'store'))).toBe(false);
     expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+  });
+
+  // The store carries its own seed record (the one every follow call checks). seed.json is only a second reading of the same
+  // file; it cannot say that the store beside it is the store of that seed.
+  describe('a store that is not the store of the seed seed.json names', () => {
+    const loader = () => import('../src/core/rust-engine/addon-loader.ts').then(m => m.loadRustEngineAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }));
+
+    /** A store directory the way a restore leaves it: created by the addon, then holding the seed `held` names (none for null). */
+    async function storeHolding(dir: string, held: string | null): Promise<void> {
+      const load = await loader();
+      if (!load.ok) throw new Error(`the addon did not load: ${load.reason}`);
+      const store = await openRustStore(load.addon, join(dir, 'store'));
+      try { if (held !== null) await store.holdOwnerOnly(held); } finally { await store.close(); }
+    }
+
+    /** One child over `dir` that is sent one read; the ledger rows it wrote for it. */
+    async function childRows(dir: string): Promise<Array<{ outcome: string; reason?: string }>> {
+      const rows: Array<{ outcome: string; reason?: string }> = [];
+      const input = new PassThrough();
+      const done = runShadowChild(dir, { input, writeControl: () => {}, heartbeatMs: 60_000, childId: 'c1', loadAddon: loader, onRow: row => rows.push(row) });
+      input.write(`${JSON.stringify({ t: 'read', id: 1, at: Date.parse('2026-11-23T00:00:00Z'), op: 'listPages', primary_ms: 1, args: encodeValue([{}]), result: encodeValue([]) })}\n`);
+      input.end();
+      await done;
+      return rows;
+    }
+
+    test('an empty store directory beside seed.json is refused: the child serves nothing and names no evidence epoch', async () => {
+      const dir = tmp();
+      writeSeedRecord(dir, seedRecord('old'));
+      await storeHolding(dir, null);
+      const rows = await childRows(dir);
+      expect(rows.map(r => [r.outcome, r.reason])).toEqual([['error', 'open_failed:store_unseeded']]);
+      expect(existsSync(epochPath(dir))).toBe(false);
+      expect(existsSync(storeAdmissionPath(dir))).toBe(false); // the refusal let the lock go
+    });
+
+    test('the store of another seed is refused: its comparisons are never booked to the seed seed.json names', async () => {
+      const dir = tmp();
+      writeSeedRecord(dir, seedRecord('old'));
+      await storeHolding(dir, 'other');
+      const rows = await childRows(dir);
+      expect(rows.map(r => [r.outcome, r.reason])).toEqual([['error', 'open_failed:store_seed_mismatch']]);
+      expect(existsSync(epochPath(dir))).toBe(false);
+      expect(existsSync(storeAdmissionPath(dir))).toBe(false);
+    });
+
+    test('the store of the seed seed.json names is still admitted, and the child names its evidence epoch', async () => {
+      const dir = tmp();
+      writeSeedRecord(dir, seedRecord('old'));
+      await storeHolding(dir, 'old');
+      const rows = await childRows(dir);
+      expect(rows.map(r => r.reason)).not.toContain('open_failed:store_unseeded');
+      expect(rows.map(r => r.reason)).not.toContain('open_failed:store_seed_mismatch');
+      expect(rows.length).toBe(1);
+      expect(readEpochRaw(dir)?.inputs.seed_id).toBe('old');
+    });
   });
 });
 

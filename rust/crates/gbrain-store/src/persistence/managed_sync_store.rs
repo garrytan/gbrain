@@ -1336,7 +1336,7 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
             rows(found.map(|r| json!({ "id": r.id })).into_iter().collect())
         }
         "config_all" => rows(
-            crate::config::scan_config(read, "")?
+            crate::config::scan_config(read, "", Some(crate::config::BULK_EXCLUDED_CONFIG_PREFIX))?
                 .into_iter()
                 .map(|(key, value)| json!({ "key": key, "value": value }))
                 .collect(),

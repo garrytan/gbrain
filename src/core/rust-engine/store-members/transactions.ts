@@ -186,7 +186,7 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
     brain: scope.brain, close: async () => undefined,
     importRelation: refuseSeed('importRelation'), replaceRelationRows: refuseSeed('replaceRelationRows'), replaceInterval: refuseSeed('replaceInterval'),
     relationDigest: refuseSeed('relationDigest'), relationEntries: refuseSeed('relationEntries'), allocatorCheck: refuseSeed('allocatorCheck'), allocatorAdvance: refuseSeed('allocatorAdvance'),
-    factFingerprints: refuseSeed('factFingerprints'), seedPlan: refuseSeed('seedPlan'), holdOwnerOnly: refuseSeed('holdOwnerOnly'),
+    factFingerprints: refuseSeed('factFingerprints'), seedPlan: refuseSeed('seedPlan'), holdOwnerOnly: refuseSeed('holdOwnerOnly'), storedSeedId: refuseSeed('storedSeedId'),
     // A snapshot copies the whole store at one committed generation, so it never runs through a transaction's handle either.
     snapshotTo: refuseSeed('snapshotTo'), snapshotCancel: () => { throw capabilityMissing('transactions', 'snapshotCancel'); },
     // The restore census and quarantine run on the restored store's own handle (gbrain backup restore), never inside a transaction.

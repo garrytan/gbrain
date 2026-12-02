@@ -1477,7 +1477,6 @@ src/core/skills/resolver/catalog-files.ts#readReceipt	catch_empty	1
 src/core/skills/resolver/config.ts#readResolverSection	catch_empty	1
 src/core/skills/resolver/daily-log.ts#appendDailyLog	promise_catch_empty	1
 src/core/skills/resolver/daily-log.ts#appendDailyLogSync	catch_empty	1
-src/core/skills/resolver/daily-log.ts#readRecentDailyLog	catch_empty	1
 src/core/skills/resolver/frontmatter.ts#yamlFields	catch_empty	1
 src/core/skills/resolver/hook-lane.ts#HOOK_SPECIFIC_IO.read	catch_empty	1
 src/core/skills/resolver/hook-lane.ts#skillResolverOwner	catch_empty	1

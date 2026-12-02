@@ -284,6 +284,22 @@ describe('stops', () => {
     });
   });
 
+  withAddon('the seed opens its own store with keepSeedFormat so a format-7 partial store is not moved before the resume check', async () => {
+    await inHome(async (dir, run) => {
+      const opens: { path: string; keepSeedFormat: boolean | undefined }[] = [];
+      const recording: Partial<EngineShadowDeps> = { openStore: async (a: object, path: string, options?: { keepSeedFormat?: boolean }) => {
+        opens.push({ path, keepSeedFormat: options?.keepSeedFormat });
+        return openRustStore(a as never, path, options) as never;
+      } };
+      const r = await run(['seed', '--json'], recording);
+      expect(r.code).toBe(0);
+      const seeding = opens.filter(o => o.keepSeedFormat === true);
+      expect(seeding.length).toBe(1);
+      expect(seeding[0]!.path).toBe(join(dir, 'store'));
+      expect(opens.filter(o => o.path === join(dir, 'store') && o.keepSeedFormat !== true)).toEqual([]);
+    });
+  });
+
   withAddon('two budget stops in a row that copy nothing say so and name the budget, not "run again"', async () => {
     await inHome(async (_dir, run) => {
       // The budget clock stands still until the first progress write, then jumps past the budget: preflight passes, no row is copied.

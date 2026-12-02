@@ -11,7 +11,7 @@ import { claimBucketSql } from '../facts/typed-claim.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.ts';
-import { ownerReadPolicyFragment, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql } from '../search/private-visibility.ts';
+import { ownerReadPolicyFragment, privatePagesFilterFragment, withoutCallerAccess, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
@@ -605,6 +605,20 @@ const LIVE_PERSON_TITLES = `SELECT slug, title FROM pages WHERE source_id = $1 A
 export async function listLivePersonTitles(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>> {
   const { text } = renderFragment(sqlFragment`${trustedSql(LIVE_PERSON_TITLES)}${trustedSql(retiredPageSql('pages'))}`);
   return raw<{ slug: string; title: string | null }>(text, [sourceId, slugs]);
+}
+
+export interface LiveEntityPageRow { slug: string; title: string | null; type: string | null; world_readable: boolean }
+
+/**
+ * GST-4795: the slug, title and type of each named live, non-retired page of the source, with whether the no-caller
+ * page policy lets every reader of the source read it (`world_readable`). The slot tagger keeps the entity pages
+ * among them and withholds a restricted page from a world-visibility fact.
+ */
+export async function listLiveEntityPages(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<LiveEntityPageRow[]> {
+  const head = `SELECT p.slug, p.title, p.type, (${withoutCallerAccess(() => privatePagesFilterFragment('p'))}) AS world_readable FROM pages p
+    WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND NOT `;
+  const { text } = renderFragment(sqlFragment`${trustedSql(head)}${trustedSql(retiredPageSql('p'))}`);
+  return raw<LiveEntityPageRow>(text, [sourceId, slugs]);
 }
 
 const LIVE_ENTITY_PAGE = 'SELECT p.slug, p.type FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ';

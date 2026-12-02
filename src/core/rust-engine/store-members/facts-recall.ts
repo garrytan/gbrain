@@ -17,6 +17,7 @@ import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { poolArgs } from './fact-pool.ts';
 import { callerMember, memberFactAdmitSql } from '../../access/member-facts.ts';
 import { currentCallerAccess } from '../../search/private-visibility.ts';
+import { SCOPED_SLOT_BASES } from '../../facts/slots.ts';
 import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
@@ -104,12 +105,14 @@ export const listNearestFacts: Member<'listNearestFacts'> = async (brain, q) => 
   return rows(found);
 };
 
-export const listSlotRows: Member<'listSlotRows'> = async (brain, scope, slots) => {
+export const listSlotRows: Member<'listSlotRows'> = async (brain, scope, slots, opts) => {
   const member = 'listSlotRows';
   const pool = poolArgs(member, scope, { includeExpired: true });
+  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
   const found: Row[] = await storeCall({ member }, () => brain.listSlotRows({
     pool,
     slots: slots.map(s => ({ sourceId: s.source_id, entitySlug: s.entity_slug, dimension: s.dimension })),
+    ...(includeScoped ? { scopedBases: [...SCOPED_SLOT_BASES] } : {}),
   }));
   return rows(found);
 };

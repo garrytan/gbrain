@@ -3,7 +3,7 @@
  * engine-sql/facts-recall.ts, called from facts/*.ts, search/fact-relevance.ts and ops/facts.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: readPendingWriteReceipt, lockSourceShared, lockAgentWritebackSetting, listOversizedStaleFacts, listLivePersonTitles,
+ *  - Contract: readPendingWriteReceipt, lockSourceShared, lockAgentWritebackSetting, listOversizedStaleFacts, listLivePersonTitles, listLiveEntityPages,
  *    readLiveFactEntityPage, listFactsToRetireFromPage, listContestedProposalPairs, listFactProvenance, recordDerivationEdges,
  *    listDerivedRows, expireDerivedFacts, deactivateDerivedTakes, softDeleteDerivedPages, markNeedsRederive,
  *    readMemberPageWithdrawal, readClaimWithdrawal, readFactVisibility, readReplacementTarget, readPairFactRow, expireSupersededFact,
@@ -144,6 +144,32 @@ describe('engine parity: facts write-path and recall statements that left execut
     expect(out.scoped.map(r => r.fact)).toEqual(['stale unembedded', 'stale other']);
     expect(out.all.map(r => r.fact)).toEqual(['stale unembedded', 'stale other', 'in other']);
     expect(out.tight).toEqual([]);
+    return out;
+  });
+
+  parityTest('listLiveEntityPages lists the live, non-retired pages of any type named, and marks a private page as not world-readable', {
+    methods: ['listLiveEntityPages', 'putPage', 'softDeletePage'],
+  }, async (engine) => {
+    await engine.putPage('people/alice-example', note('Alice Example', {}, 'person'));
+    await engine.putPage('people/bob-example', note('Bob Example', {}, 'person'));
+    await engine.putPage('people/carol-example', note('Carol Example', { visibility: 'private' }, 'person'));
+    await engine.putPage('companies/acme-example', note('Acme Example', {}, 'company'));
+    await engine.putPage('people/old-example', note('Old Example', { merged_into: 'people/alice-example' }, 'person'));
+    await engine.softDeletePage('people/bob-example');
+    const slugs = ['people/alice-example', 'people/bob-example', 'people/carol-example', 'companies/acme-example', 'people/old-example', 'people/missing'];
+    const bySlug = (rows: Array<{ slug: string }>) => [...rows].sort((a, b) => a.slug.localeCompare(b.slug));
+    const out = {
+      pages: bySlug(await engine.listLiveEntityPages(SRC, slugs)),
+      noSlugs: await engine.listLiveEntityPages(SRC, []),
+      otherSource: await engine.listLiveEntityPages('other', slugs),
+    };
+    expect(out.pages.map(p => [p.slug, p.type, p.world_readable])).toEqual([
+      ['companies/acme-example', 'company', true],
+      ['people/alice-example', 'person', true],
+      ['people/carol-example', 'person', false],
+    ]);
+    expect(out.noSlugs).toEqual([]);
+    expect(out.otherSource).toEqual([]);
     return out;
   });
 

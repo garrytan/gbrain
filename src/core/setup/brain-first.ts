@@ -455,6 +455,8 @@ export interface BrainFirstOutcome {
   action: 'write' | 'keep' | 'remove' | 'skip' | 'preserve';
   state_before: BrainFirstState;
   detail: string;
+  /** GST-3216 A1: the owner card `gbrain setup` keeps beside the block (setup/owner-card.ts). */
+  owner_card?: import('./owner-card.ts').OwnerCardOutcome;
 }
 
 /** A directory entry exists, a dangling symlink included (existsSync follows links). */

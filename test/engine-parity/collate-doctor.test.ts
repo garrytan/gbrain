@@ -174,7 +174,7 @@ describe('doctor lists text keys by byte', () => {
   });
 
   parityTest('the unchanged-body recheck cuts its 200 groups in byte order', {
-    methods: ['putPage', 'createVersion', 'getPage', 'listBodyRecheckGroups', 'readBodyRecheckPage', 'listBodyRecheckVersions'],
+    methods: ['putPage', 'createVersion', 'getPage', 'listBodyRecheckGroups', 'countReusedManagedAtoms', 'readBodyRecheckPage', 'listBodyRecheckVersions'],
   }, async (engine) => {
     const body = { type: 'note' as const, title: 'Origin', compiled_truth: 'Origin body.', timeline: '' };
     // The edition the matching atom was extracted from: a version whose hash starts with a lower-case letter, which

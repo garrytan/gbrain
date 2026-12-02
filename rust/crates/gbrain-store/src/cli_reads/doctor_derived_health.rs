@@ -15,6 +15,9 @@ use serde_json::{Map, Value, json};
 use super::doctor_derived::{LiveSources, in_scope, rebuildable};
 use super::pg_text::{fm_text, jsonb_text};
 use crate::Store;
+use crate::kv::scan_prefix;
+use crate::persistence::{HousekeepingRow, turn_key};
+use crate::sources::read_source;
 
 /// `BODY_RECHECK_GROUPS` (`src/core/engine-sql/doctor-derived.ts`).
 const BODY_RECHECK_GROUPS: usize = 200;
@@ -30,6 +33,60 @@ use crate::kv::KvRead;
 use crate::links::out_links;
 use crate::page_body::health::{has_published_pem, segmented_body};
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
+
+/// The `managed-atoms` page checkpoints the recheck treats as a reuse (`REUSED_MANAGED_CTE`,
+/// `src/core/engine-sql/doctor-derived.ts`): `(source_id, page_id, content_hash, atoms_sh)` of each
+/// whole, unheld, failure-free page entry of the live source incarnation whose `atomsContentHash`
+/// (the hash the atoms were extracted at) differs from the `contentHash` the page held then.
+/// Fields read as `->>` text: a string as it is, any other value as jsonb text, null or absent as
+/// no value. `atoms_sh` is the first 16 characters.
+fn reused_managed(read: &dyn KvRead) -> Result<HashSet<(String, u64, String, String)>> {
+    let prefix = turn_key("managed-atoms", "")?;
+    let mut entries: Vec<Value> = Vec::new();
+    let mut failure = None;
+    scan_prefix(read, &prefix, false, &mut |_key, v| {
+        match serde_json::from_slice::<HousekeepingRow>(v) {
+            Ok(record) => entries.push(record.completed_keys.get(0).cloned().unwrap_or(Value::Null)),
+            Err(e) => failure = Some(crate::error::StoreError::from(e)),
+        }
+        failure.is_none()
+    })?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    let mut out = HashSet::new();
+    for entry in entries {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let text = |key: &str| fm_text(entry, key);
+        let (Some(source_id), Some(content_hash), Some(atoms_hash)) =
+            (text("sourceId"), text("contentHash"), text("atomsContentHash"))
+        else {
+            continue;
+        };
+        if text("kind").as_deref() != Some("page")
+            || text("failure").is_some()
+            || text("partial").is_some()
+            || text("held").is_some()
+            || atoms_hash == content_hash
+        {
+            continue;
+        }
+        let Some(page_id) = text("pageId")
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|id| id.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let live = read_source(read, &source_id)?
+            .is_some_and(|source| text("incarnation").as_deref() == Some(source.incarnation.as_str()));
+        if live {
+            out.insert((source_id, page_id, content_hash, atoms_hash.chars().take(16).collect()));
+        }
+    }
+    Ok(out)
+}
 
 /// The config key the backfill migration stamps (`embedding_pending_since_backfilled_at`).
 const BACKFILLED_KEY: &str = "embedding_pending_since_backfilled_at";
@@ -319,10 +376,13 @@ impl Store {
     /// `source_hash` (a `pending:` marker only on a managed atom, which sheds it) and a
     /// `source_slug` naming a live inline page of its source, whose 16-character hash is no live
     /// page's `content_hash` prefix in that source: `{ page_id, sh, n }` per (page, hash), by page
-    /// id then hash in byte order, at most [`BODY_RECHECK_GROUPS`].
+    /// id then hash in byte order, at most [`BODY_RECHECK_GROUPS`]. A managed atom a run reused at
+    /// the page's current content ([`reused_managed`]) is not drift and is left out;
+    /// [`Store::count_reused_managed_atoms`] counts it.
     pub fn list_body_recheck_groups(&self) -> Result<Vec<Value>> {
         let read = self.read()?;
         let pages = all_pages(&*read)?;
+        let reused = reused_managed(&*read)?;
         let live_pages = || pages.iter().filter(|p| p.deleted_at_us.is_none());
         let hashes: HashSet<(&str, String)> = live_pages()
             .filter_map(|p| {
@@ -330,9 +390,14 @@ impl Store {
                 Some((p.source_id.as_str(), hash.chars().take(16).collect()))
             })
             .collect();
-        let inline: BTreeMap<(&str, &str), u64> = live_pages()
+        let inline: BTreeMap<(&str, &str), (u64, Option<&str>)> = live_pages()
             .filter(|p| !crate::chunks::segmented(p))
-            .map(|p| ((p.source_id.as_str(), p.slug.as_str()), p.id))
+            .map(|p| {
+                (
+                    (p.source_id.as_str(), p.slug.as_str()),
+                    (p.id, p.content_hash.as_deref()),
+                )
+            })
             .collect();
         let mut groups: BTreeMap<(u64, String), u64> = BTreeMap::new();
         for atom in live_pages().filter(|p| p.page_type == "atom") {
@@ -353,10 +418,22 @@ impl Store {
                 continue;
             };
             let source = atom.source_id.as_str();
-            let Some(&page_id) = inline.get(&(source, slug.as_str())) else {
+            let Some(&(page_id, page_hash)) = inline.get(&(source, slug.as_str())) else {
                 continue;
             };
             if hash.chars().count() != 16 || hashes.contains(&(source, hash.clone())) {
+                continue;
+            }
+            if managed
+                && page_hash.is_some_and(|content_hash| {
+                    reused.contains(&(
+                        source.to_string(),
+                        page_id,
+                        content_hash.to_string(),
+                        hash.clone(),
+                    ))
+                })
+            {
                 continue;
             }
             *groups.entry((page_id, hash)).or_default() += 1;
@@ -366,6 +443,63 @@ impl Store {
             .take(BODY_RECHECK_GROUPS)
             .map(|((page_id, sh), n)| json!({ "page_id": page_id, "sh": sh, "n": n }))
             .collect())
+    }
+
+    /// `countReusedManagedAtoms()`: how many live managed atoms with a `source_hash` (a `pending:`
+    /// prefix shed) of 16 characters that is no live page's `content_hash` prefix in their source,
+    /// whose `source_slug` names a live page of that source (any body storage), a managed-atoms run
+    /// reused at the page's current content ([`reused_managed`]). The groups of
+    /// [`Store::list_body_recheck_groups`] leave these out; the recheck counts them as unchanged.
+    pub fn count_reused_managed_atoms(&self) -> Result<u64> {
+        let read = self.read()?;
+        let pages = all_pages(&*read)?;
+        let reused = reused_managed(&*read)?;
+        if reused.is_empty() {
+            return Ok(0);
+        }
+        let live_pages = || pages.iter().filter(|p| p.deleted_at_us.is_none());
+        let hashes: HashSet<(&str, String)> = live_pages()
+            .filter_map(|p| {
+                let hash = p.content_hash.as_deref()?;
+                Some((p.source_id.as_str(), hash.chars().take(16).collect()))
+            })
+            .collect();
+        let by_slug: BTreeMap<(&str, &str), &PageRecord> = live_pages()
+            .map(|p| ((p.source_id.as_str(), p.slug.as_str()), p))
+            .collect();
+        let mut count = 0;
+        for atom in live_pages().filter(|p| p.page_type == "atom") {
+            let fm = &atom.frontmatter;
+            if fm_text(fm, "managed_extraction").as_deref() != Some("true") {
+                continue;
+            }
+            let Some(hash) = fm_text(fm, "source_hash") else {
+                continue;
+            };
+            let hash = hash.strip_prefix("pending:").unwrap_or(&hash).to_string();
+            let Some(slug) = fm_text(fm, "source_slug").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let source = atom.source_id.as_str();
+            let Some(page) = by_slug.get(&(source, slug.as_str())) else {
+                continue;
+            };
+            if hash.chars().count() != 16 || hashes.contains(&(source, hash.clone())) {
+                continue;
+            }
+            let Some(content_hash) = page.content_hash.as_deref() else {
+                continue;
+            };
+            if reused.contains(&(
+                source.to_string(),
+                page.id,
+                content_hash.to_string(),
+                hash,
+            )) {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// `readBodyRecheckPage(pageId)`: `{ body_storage, compiled_truth, timeline }` of the page with

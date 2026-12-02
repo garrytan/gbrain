@@ -47,6 +47,12 @@ impl Brain {
         self.run(env, move |s| s.list_body_recheck_groups())
     }
 
+    /// `countReusedManagedAtoms()`: resolves the number of drifted managed atoms a run reused at the page's content.
+    #[napi]
+    pub fn count_reused_managed_atoms<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.count_reused_managed_atoms())
+    }
+
     /// `readBodyRecheckPage(pageId)`: the page's body storage and body columns, or null.
     #[napi]
     pub fn read_body_recheck_page<'env>(

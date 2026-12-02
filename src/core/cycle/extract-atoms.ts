@@ -1100,10 +1100,10 @@ export async function runPhaseExtractAtoms(
       if (resumed === 'held') { heldFailed++; continue; } // #6325: settled after repeated failures; doctor lists it
       // GBRA-161: a complete read whose result for this same input and policy is already held is not computed again.
       if (!opts.dryRun && !truncated && await heldForInput(engine, atomGenerationOrigin(sourceId, item).key, origin ? atomOriginPin(origin) : atomInputPin(item))) { duplicatesSkipped++; continue; }
-      // GST-4020 (#10435): an edit that leaves the model input unchanged (a takes or private facts row) reuses the atoms.
       const reused = !opts.dryRun && !origin && !atomFiles && item.kind === 'page' && !truncated && input.inputSha256
-        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null }, opts.signal)
-        : !opts.dryRun && managed && origin && item.kind === 'page' && await reuseManagedAtomCompletion(engine, managed, origin, item, promptContent); // GST-4135
+        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null, legacyInputSha256s: input.legacyInputSha256s }, opts.signal)
+        : !opts.dryRun && managed && origin && item.kind === 'page' && await reuseManagedAtomCompletion(engine, managed, origin, item, promptContent, { visibility, date: contentDate ? String(contentDate) : null, legacyInputSha256s: input.legacyInputSha256s }); // GST-4020 (#10435), GST-4135, #10886
+      if (reused === 'stale_session') { stoppedEarly = true; break; }
       if (reused && item.kind === 'page') {
         await commitAtomsWatermark(item, input, []);
         duplicatesSkipped++;

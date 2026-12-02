@@ -142,8 +142,8 @@ export interface ResolveOptions {
   hidden?: readonly string[];
   namesOnly?: boolean;
   explainTarget?: string;
-  /** Let the turn call the model picker when skills.resolver.router is on. Only the command line and the Claude Code and Codex hook lanes pass it. */
-  router?: boolean;
+  /** Let the turn call the model picker. Pass true for global skills.resolver.router (CLI and Claude Code/Codex hook lanes) or 'openclaw' for the separate skills.resolver.per_harness.openclaw.router opt-in (OpenClaw plugin worker only). */
+  router?: boolean | 'openclaw';
   /** Word matching only, whatever the settings say: no skill vectors (so the message never goes to the embedding provider), no model picker and no rebuild stamp. gbrain propose passes it (d14). */
   offline?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -229,7 +229,7 @@ interface Loaded extends OpenedCatalog { stale: string | null }
 
 /** Where a turn gets its settings and catalogs: the cold path reads them every turn, a warm handle (handle.ts) keeps them. */
 export interface TurnSource {
-  settings(home: string, env?: NodeJS.ProcessEnv): ResolverSettings;
+  settings(home: string, env?: NodeJS.ProcessEnv, harness?: string): ResolverSettings;
   open(home: string, name: string): OpenedCatalog;
   /** Called once per turn with every catalog it opened. */
   done(opened: OpenedCatalog[]): void;
@@ -442,7 +442,8 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
   const check = opts.deadlineMs === undefined ? () => {} : () => {
     if (performance.now() - t0 > opts.deadlineMs!) throw new ResolverError('skill_resolve_timeout', `The resolver ran past its ${opts.deadlineMs} ms deadline; nothing was committed.`, { suggestion: 'The turn proceeds without a block; check the index size with gbrain skills index status.' });
   };
-  const settings = source.settings(home, opts.env);
+  const routerScope = opts.router === 'openclaw' ? 'openclaw' : undefined;
+  const settings = source.settings(home, opts.env, routerScope);
   const budget = opts.sessionTokenBudget === undefined ? settings.sessionTokenBudget : validateSessionTokenBudget(opts.sessionTokenBudget, 'sessionTokenBudget');
   const names = opts.catalogs?.length ? [...new Set(opts.catalogs.map(assertCatalogName))] : defaultCatalogs(home);
   const loaded: Loaded[] = [];
@@ -567,7 +568,8 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
     if (pickerOn) {
       const descriptions = loaded.map(l => readPickerDescriptions(home, l));
       const offer = (c: number, doc: number) => { const m = metaOf(c, doc); if (!m.dep && !(others && m.aud) && !excluded.has(m.id) && !isShadowed(m.id, c) && !offered.has(m.id)) offered.set(m.id, { c, doc }); };
-      if (total <= PICKER_FULL_CATALOG_MAX) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
+      const fullCatalog = total <= PICKER_FULL_CATALOG_MAX;
+      if (fullCatalog) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
       else {
         await awaitVectors();
         selectPickerShortlist(loaded, ranks, cos, others, excluded, isShadowed, offer, () => offered.size, check);
@@ -576,7 +578,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       const r0 = performance.now();
       const left = leftNow();
       const wait = routerTimeoutMs(input.harness, settings.router) - (r0 - waitStart);
-      const outcome: PickOutcome | null = offered.size === 0 && !settings.router.invalid ? null : left < 1 || wait < 1 ? { ok: false, code: 'timeout', model: settings.router.model, usd: 0 } : await pickSkills(home, input.message, skills, settings.router, Math.min(wait, left), env, opts.now);
+      const outcome: PickOutcome | null = offered.size === 0 && !settings.router.invalid ? null : left < 1 || wait < 1 ? { ok: false, code: 'timeout', model: settings.router.model, usd: 0 } : await pickSkills(home, input.message, skills, settings.router, Math.min(wait, left), env, opts.now, { cacheSystem: fullCatalog });
       base.router = !outcome ? { mode: 'picker', answered_by: 'words', model: settings.router.model, ms: 0, est_usd: 0, fallback: null }
         : { mode: 'picker', answered_by: outcome.ok ? 'picker' : 'words', model: outcome.model, ms: Math.round(performance.now() - r0), est_usd: outcome.usd, fallback: outcome.ok ? null : { code: outcome.code } };
       check();

@@ -1079,7 +1079,7 @@ src/core/setup/skills-block.ts	module_collection	1	W6: per-engine state, or mark
 src/core/setup/skills-block.ts	process_env	1	W6: settings plane out of the core
 src/core/setup/skills-block.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/setup/turn-hook-check.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/setup/turn-hook-check.ts	process_env	4	W6: settings plane out of the core
+src/core/setup/turn-hook-check.ts	process_env	3	W6: settings plane out of the core
 src/core/setup/turn-hook-check.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/setup/turn-hook.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/turn-hook.ts	spawn_import	1	W7: process-wide effects move to src/cli

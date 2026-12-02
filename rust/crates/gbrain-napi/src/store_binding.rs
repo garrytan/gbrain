@@ -74,6 +74,9 @@ pub struct BrainOpenOptions {
     /// False: the directory must already hold a brain; nothing is created and the open rejects `store_missing`.
     /// Absent or true creates a missing brain, as before.
     pub create_missing: Option<bool>,
+    /// Leave a store that holds a seed record at the format number it has, instead of moving it to the seeded-store
+    /// number (`OpenOptions::keep_seed_format`). The shadow seed passes it when it opens a store it may resume.
+    pub keep_seed_format: Option<bool>,
 }
 
 #[napi]
@@ -206,6 +209,7 @@ impl Brain {
                 if let Some(create) = options.create_missing {
                     opts.create_missing = create;
                 }
+                opts.keep_seed_format = options.keep_seed_format.unwrap_or(false);
             }
             // Holding the slot while opening makes a second `open` on this handle wait, then see
             // the brain open.

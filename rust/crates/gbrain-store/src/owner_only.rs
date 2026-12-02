@@ -140,6 +140,9 @@ pub(crate) struct OwnerOnlySources {
     /// A global mark is stored (`owner_only_marks::lineage_closed`): SQL reads lineage closed, so every concept and
     /// question reads as owner-only. Reads only: [`Self::lineage_strict`], which decides delete marks, ignores it.
     closed: bool,
+    /// The shadow follower's closure mark is stored (`owner_only_marks::CLOSURE`): the function form hides every page and
+    /// row while the guard is on. Reads only, like `closed`.
+    closure: bool,
     /// The seed that wrote this store did not copy the owner-only marks (`owner_only_marks::mirror_gap`): the mirror
     /// marker it holds, or `absent`. A non-owner read in the function form refuses with `shadow_reseed_required`
     /// instead of guessing; the closed form already hides everything while the guard is on.
@@ -158,6 +161,7 @@ impl OwnerOnlySources {
             ids,
             marked: any_marked(read)?,
             closed: crate::owner_only_marks::lineage_closed(read)?,
+            closure: crate::owner_only_marks::closure_open(read)?,
             mirror_gap: mirror_gap(read)?,
         })
     }
@@ -260,9 +264,10 @@ impl OwnerOnlySources {
             OwnerOnlyForm::Fn => {
                 self.refuse_unmirrored("page")?;
                 Ok(self.guarded()
-                    && ((self.closed
-                        && (matches!(page.page_type.as_str(), "concept" | "question")
-                            || has_inputs(read, "pages", &page.id.to_string())?))
+                    && (self.closure
+                        || (self.closed
+                            && (matches!(page.page_type.as_str(), "concept" | "question")
+                                || has_inputs(read, "pages", &page.id.to_string())?))
                         || self.lineage_strict(read, page)?))
             }
         }
@@ -293,7 +298,8 @@ impl OwnerOnlySources {
             OwnerOnlyForm::Fn => {
                 self.refuse_unmirrored(row_label(table))?;
                 Ok(self.guarded()
-                    && ((self.closed && has_inputs(read, table, &id.to_string())?)
+                    && (self.closure
+                        || (self.closed && has_inputs(read, table, &id.to_string())?)
                         || self.row_lineage(read, table, id, None)?))
             }
         }
@@ -316,7 +322,8 @@ impl OwnerOnlySources {
             OwnerOnlyForm::Fn => {
                 self.refuse_unmirrored("fact")?;
                 Ok(self.guarded()
-                    && ((self.closed && has_inputs(read, "facts", &id.to_string())?)
+                    && (self.closure
+                        || (self.closed && has_inputs(read, "facts", &id.to_string())?)
                         || self.row_lineage(read, "facts", id, Some(source_id))?))
             }
         }

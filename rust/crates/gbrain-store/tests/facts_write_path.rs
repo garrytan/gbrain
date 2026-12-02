@@ -104,6 +104,18 @@ fn live_titles_skip_deleted_pages_and_person_titles_skip_retired_and_other_types
     assert_eq!(all[1]["title"], json!("T people/alice"));
     let people = b.list_live_person_titles(&slugs("default", &ask)).unwrap();
     assert_eq!(field(&people, "slug"), ["people/alice", "people/carol"]);
+    let entities = b
+        .list_live_entity_pages(&gbrain_store::facts::write_path::EntityPagesArgs {
+            source_id: "default".into(),
+            slugs: ask.iter().map(|s| s.to_string()).collect(),
+            policy: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(
+        field(&entities, "slug"),
+        ["notes/n", "people/alice", "people/carol"]
+    );
+    assert_eq!(entities[1]["type"], json!("person"));
     assert!(
         b.list_live_page_titles(&slugs("other", &ask))
             .unwrap()

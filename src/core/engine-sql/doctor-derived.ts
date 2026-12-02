@@ -31,7 +31,7 @@ export const DOCTOR_DERIVED_MEMBERS: readonly string[] = [
   'listImageAssetFiles', 'listAmbiguousExtractionInputs', 'listExtractionInputReceipts', 'listUnpricedDerivationModels',
   'listRestorableAtomRetirements', 'countLedgerCoveredAtomRetirements', 'listLiveGenerationRetirements', 'listHeldGenerations',
   'listOrphanGenerationCandidates', 'listOntologyFactCandidates', 'readAtomProvenanceCounts',
-  'readExtractRollup7d', 'listRecordedHaltReasons7d', 'listBodyRecheckGroups', 'readBodyRecheckPage', 'listBodyRecheckVersions',
+  'readExtractRollup7d', 'listRecordedHaltReasons7d', 'listBodyRecheckGroups', 'countReusedManagedAtoms', 'readBodyRecheckPage', 'listBodyRecheckVersions',
 ];
 
 /** The `content_chunks` vector column name `withEmbeddingColumn` puts in: a registry-resolved or COLUMN_NAME_REGEX-checked name. */
@@ -636,6 +636,7 @@ const ATOM_PROVENANCE_SQL = `WITH atom AS (
                 -- pre-binding-era. \`ss IS NULL\` is THE predicate for that
                 -- population everywhere below (#4799 / #4806).
                 NULLIF(a.frontmatter->>'source_slug', '') AS ss,
+                COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
                 CASE WHEN a.frontmatter->>'extracted_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
                      THEN a.frontmatter->>'extracted_at' END AS ext
            FROM pages a
@@ -726,26 +727,72 @@ export const BODY_RECHECK_GROUPS = 200;
 /** The newest versions of a page searched for an atom's extraction edition. */
 export const BODY_RECHECK_VERSIONS = 20;
 
+/**
+ * The page and content hash a managed atom run last completed with atoms it reused (#10886): a failure-free, whole,
+ * unheld `managed-atoms` page checkpoint of the live source incarnation whose `atomsContentHash` (the hash the atoms
+ * were extracted at) differs from the `contentHash` the page holds now. Atoms of such a page at that hash are not drift.
+ */
+export const REUSED_MANAGED_CTE = `reused_managed AS MATERIALIZED (
+  SELECT DISTINCT
+         ac.completed_keys->0->>'sourceId' AS source_id,
+         (ac.completed_keys->0->>'pageId')::bigint AS page_id,
+         ac.completed_keys->0->>'contentHash' AS content_hash,
+         substring(ac.completed_keys->0->>'atomsContentHash' from 1 for 16) AS atoms_sh
+    FROM op_checkpoints ac
+    JOIN sources s ON s.id = ac.completed_keys->0->>'sourceId'
+     AND ac.completed_keys->0->>'incarnation' = s.incarnation::text
+   WHERE ac.op = 'managed-atoms'
+     AND ac.completed_keys->0->>'kind' = 'page'
+     AND ac.completed_keys->0->>'failure' IS NULL
+     AND ac.completed_keys->0->>'partial' IS NULL
+     AND ac.completed_keys->0->>'held' IS NULL
+     AND ac.completed_keys->0->>'atomsContentHash' IS NOT NULL
+     AND ac.completed_keys->0->>'atomsContentHash' <> ac.completed_keys->0->>'contentHash'
+     AND ac.completed_keys->0->>'pageId' ~ '^[0-9]+$'
+)`;
+
 export interface BodyRecheckGroup { page_id: number; sh: string; n: number }
 export interface BodyRecheckPage { body_storage: string | null; compiled_truth: string | null; timeline: string | null }
 export interface BodyRecheckVersion { compiled_truth: string | null; timeline: string | null; title: string; type: string; frontmatter: unknown; tags: unknown }
 
 /**
  * The drifted atoms of live inline pages, grouped by page and 16-character source hash, whose hash names no live page
- * of their source: the first BODY_RECHECK_GROUPS groups by page id, then hash in byte order.
+ * of their source: the first BODY_RECHECK_GROUPS groups by page id, then hash in byte order. A managed atom a run reused
+ * at the page's current content (REUSED_MANAGED_CTE) is not drift and is left out (countReusedManagedAtoms counts it).
  */
 export async function listBodyRecheckGroups(raw: EngineRawRead): Promise<BodyRecheckGroup[]> {
   const rows = await raw<{ page_id: number | string; sh: string; n: number | string }>(
     `WITH ${ATOM_PROVENANCE_CTE}, live_hashes AS MATERIALIZED (
        SELECT DISTINCT source_id, substring(content_hash from 1 for 16) AS sh FROM pages WHERE deleted_at IS NULL AND content_hash IS NOT NULL
-     )
+     ), ${REUSED_MANAGED_CTE}
      SELECT p.id AS page_id, atom.sh, count(*)::int AS n
        FROM atom
        JOIN pages p ON p.source_id = atom.source_id AND p.slug = atom.ss AND p.deleted_at IS NULL AND p.body_storage = 'inline'
        LEFT JOIN live_hashes h ON h.source_id = atom.source_id AND h.sh = atom.sh
-      WHERE h.sh IS NULL AND length(atom.sh) = 16
+       LEFT JOIN reused_managed rm ON atom.managed AND rm.source_id = p.source_id AND rm.page_id = p.id
+        AND rm.content_hash = p.content_hash AND rm.atoms_sh = atom.sh
+      WHERE h.sh IS NULL AND length(atom.sh) = 16 AND rm.page_id IS NULL
       GROUP BY p.id, atom.sh ORDER BY p.id, atom.sh COLLATE "C" LIMIT ${BODY_RECHECK_GROUPS}`, []);
   return rows.map(r => ({ page_id: Number(r.page_id), sh: r.sh, n: Number(r.n) }));
+}
+
+/**
+ * How many drifted managed atoms of live pages (any body storage) a run reused at the page's current content: the atoms
+ * listBodyRecheckGroups leaves out. The recheck counts them as unchanged.
+ */
+export async function countReusedManagedAtoms(raw: EngineRawRead): Promise<number> {
+  const [row] = await raw<{ n: number | string }>(
+    `WITH ${ATOM_PROVENANCE_CTE}, live_hashes AS MATERIALIZED (
+       SELECT DISTINCT source_id, substring(content_hash from 1 for 16) AS sh FROM pages WHERE deleted_at IS NULL AND content_hash IS NOT NULL
+     ), ${REUSED_MANAGED_CTE}
+     SELECT count(*)::int AS n
+       FROM atom
+       JOIN pages p ON p.source_id = atom.source_id AND p.slug = atom.ss AND p.deleted_at IS NULL
+       LEFT JOIN live_hashes h ON h.source_id = atom.source_id AND h.sh = atom.sh
+       JOIN reused_managed rm ON rm.source_id = p.source_id AND rm.page_id = p.id
+        AND rm.content_hash = p.content_hash AND rm.atoms_sh = atom.sh
+      WHERE h.sh IS NULL AND length(atom.sh) = 16 AND atom.managed`, []);
+  return Number(row?.n ?? 0);
 }
 
 /** The body storage and body columns of the page with this id, or null when no page has it. */

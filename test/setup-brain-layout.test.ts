@@ -50,6 +50,41 @@ describe('layout units', () => {
     expect(parse(['--shape', 'personal', '--notes', 'none'])).toEqual({ brain: 'personal', notes: null });
   });
 
+  test('flag validation accepts Windows drive and ~\\ paths on win32 and rejects backslash paths on POSIX (#10872)', () => {
+    const parseOn = (args: string[], opts: { platform: NodeJS.Platform; home?: string; stat?: (p: string) => { isDirectory(): boolean } }) =>
+      parseLayoutFlags(
+        (f) => { const i = args.indexOf(f); return i < 0 ? undefined : args[i + 1]; },
+        (f) => args.includes(f),
+        'claude-code',
+        opts,
+      );
+    const existingDir = () => ({ isDirectory: () => true });
+    const winHome = 'C:\\Users\\alice-example';
+
+    expect(parseOn(['--shape', 'personal', '--notes', 'C:\\Users\\alice-example\\notes'], { platform: 'win32', home: winHome, stat: existingDir }))
+      .toEqual({ brain: 'personal', notes: 'C:\\Users\\alice-example\\notes' });
+    expect(parseOn(['--shape', 'personal', '--notes', 'C:/Users/alice-example/notes'], { platform: 'win32', home: winHome, stat: existingDir }))
+      .toEqual({ brain: 'personal', notes: 'C:\\Users\\alice-example\\notes' });
+    expect(parseOn(['--shape', 'personal', '--notes', '~\\notes'], { platform: 'win32', home: winHome, stat: existingDir }))
+      .toEqual({ brain: 'personal', notes: 'C:\\Users\\alice-example\\notes' });
+    expect(parseOn(['--shape', 'personal', '--notes', '~/notes'], { platform: 'win32', home: winHome, stat: existingDir }))
+      .toEqual({ brain: 'personal', notes: 'C:\\Users\\alice-example\\notes' });
+    expect(parseOn(['--shape', 'company', '--docs', 'D:\\Company\\Docs', '--transcripts', '~\\Calls'], { platform: 'win32', home: winHome, stat: existingDir }))
+      .toEqual({ brain: 'company', docs: 'D:\\Company\\Docs', transcripts: 'C:\\Users\\alice-example\\Calls' });
+
+    for (const rel of ['notes', 'rel\\notes', 'C:notes']) {
+      expect(parseOn(['--shape', 'personal', '--notes', rel], { platform: 'win32', home: winHome, stat: existingDir }))
+        .toContain('needs an absolute path');
+    }
+
+    for (const nonPosix of ['\\notes', '\\\\server\\share\\notes', 'C:\\Users\\alice-example\\notes', 'C:/Users/alice-example/notes', '~\\notes']) {
+      expect(parseOn(['--shape', 'personal', '--notes', nonPosix], { platform: 'linux', home: '/home/alice-example', stat: existingDir }))
+        .toContain('needs an absolute path');
+    }
+    expect(parseOn(['--shape', 'personal', '--notes', '~/notes'], { platform: 'linux', home: '/home/alice-example', stat: existingDir }))
+      .toEqual({ brain: 'personal', notes: '/home/alice-example/notes' });
+  });
+
   test('brain_shape joins the existing first-run bundle', () => {
     const merged = withBrainShape([{ code: 'first_run_decisions', kind: 'ask', why: 'x', user_message: 'Hi.', decisions: [] } as any], brainShapeDecision('codex', []));
     expect(merged).toHaveLength(1);

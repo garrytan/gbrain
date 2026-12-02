@@ -153,6 +153,51 @@ fn prefix_listing_is_literal_sorted_and_getall_has_everything() {
 }
 
 #[test]
+fn get_all_config_excludes_transcript_archive_ledger_rows() {
+    let dir = TempDir::new("cfg-ledger-exclude");
+    let store = open(&dir);
+    let ledger = "transcripts.archive.ledger.conversations.claude-code.0123456789abcdef.2026-12-01";
+    store
+        .set_config(ledger, r#"{"hash":"sha-rust","complete":true}"#)
+        .unwrap();
+    store
+        .set_config("transcripts.archive.enabled", "true")
+        .unwrap();
+    store.set_config("search.mode", "balanced").unwrap();
+
+    let all = store.get_all_config().unwrap();
+    assert!(
+        !all.contains_key(ledger),
+        "ledger row must be excluded from get_all_config"
+    );
+    assert_eq!(
+        all.get("transcripts.archive.enabled").map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(all.get("search.mode").map(String::as_str), Some("balanced"));
+
+    assert_eq!(
+        store.get_config(ledger).unwrap().as_deref(),
+        Some(r#"{"hash":"sha-rust","complete":true}"#)
+    );
+    assert_eq!(
+        store
+            .list_config_keys("transcripts.archive.ledger.")
+            .unwrap(),
+        vec![ledger.to_string()]
+    );
+    let rows = store
+        .get_config_values(&[
+            ledger.to_string(),
+            "transcripts.archive.enabled".to_string(),
+        ])
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].key, "transcripts.archive.enabled");
+    assert_eq!(rows[1].key, ledger);
+}
+
+#[test]
 fn a_config_key_with_nul_is_refused() {
     let dir = TempDir::new("cfg-nul");
     let store = open(&dir);

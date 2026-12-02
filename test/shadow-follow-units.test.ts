@@ -82,6 +82,17 @@ describe('follow child', () => {
     expect(lines[1]).toMatchObject({ t: 'resp', id: 2, ok: true });
   });
 
+  test('a maintenance apply (`sample: false`, the marks closure) is stored but adds no lag sample', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    const { child } = childOn(dir, {}, true, () => 10_000);
+    child.handle(rpc(1, 'watermark', { valid: true, since: 10_500 }));
+    child.handle(apply(9_999, { relation: 'owner_only_marks', sample: false }));
+    await child.close();
+    const file = readFollowerFile(dir)!;
+    expect({ applied: file.applied_rows, samples: file.lag.epoch.reduce((a, b) => a + (b ?? 0), 0) }).toEqual({ applied: 1, samples: 0 });
+  });
+
   test('two writes that commit out of call order: the watermark never claims the one still queued, and never moves back', async () => {
     const dir = tmp();
     writeSeedRecord(dir, SEED);
