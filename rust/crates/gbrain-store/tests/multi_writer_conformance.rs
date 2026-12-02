@@ -803,7 +803,10 @@ fn c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer() {
             .expect("the drain lease");
         // An optimistic transaction (I-1), the explicit transaction multi-user mode runs: it does not hold the writer.
         let tx = b.begin_bound(host_options(1)).unwrap();
-        assert!(tx.transaction_optimistic(), "the transaction holds the writer");
+        assert!(
+            tx.transaction_optimistic(),
+            "the transaction holds the writer"
+        );
         let passed = tx
             .sync_store_rows("lease_fence", &[json!("drain"), json!(holder)])
             .unwrap();
