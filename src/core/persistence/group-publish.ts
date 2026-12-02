@@ -35,6 +35,7 @@
  */
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { isBulkConfigExcludedKey } from '../config-snapshot.ts';
 import { OperationError } from '../ops/contract.ts';
 import { withoutReadDeadline } from '../read-deadline.ts';
 import { authorizeStoredRequest, sharedWriterRow, storedAuthorizationReads } from './authority.ts';
@@ -225,7 +226,10 @@ export function preparationReads(engine: BrainEngine, imports?: ImportGroupReads
       stable.has(flat(sql)) && (!opts?.signal || opts.timeoutMs !== undefined)
         ? once(JSON.stringify([flat(sql), params ?? null]), () => target.executeRaw(sql, params)) : target.executeRaw(sql, params, opts);
     // GBRA-75 wave 10: every config key a member reads comes from one config read for the group (the same value per key).
-    if (key === 'getConfig') return (name: string) => once('config:*', () => target.getAllConfig()).then(all => Object.hasOwn(all, name) ? all[name]! : null);
+    // Keys excluded from bulk config reads (archive ledgers) fall through live so single-key reads never see a false null.
+    if (key === 'getConfig') return (name: string, opts?: { timeoutMs?: number }) => isBulkConfigExcludedKey(name)
+      ? target.getConfig(name, opts)
+      : once('config:*', () => target.getAllConfig()).then(all => Object.hasOwn(all, name) ? all[name]! : null);
     // The authorization's plain writer read (once LOCAL_WRITER_SQL above, now the typed member), once for the group.
     if (key === 'readLocalWriterRow') return sharedWriterRow(target, reads, once);
     if (key === 'getAllConfig') return () => once('config:*', () => target.getAllConfig()).then(all => ({ ...all }));
