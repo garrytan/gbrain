@@ -460,7 +460,7 @@ export async function resumeManagedGenerationMembers(engine: BrainEngine, sessio
     let row = await getWriteRequest(engine, session.authority.principal, memberRequestId(member.activation_id, member.slug, member.action));
     // Follow any earlier :after:<id> retries until the chain tip so repeated failures advance instead of replaying.
     const seen = new Set<string>();
-    while (row && !seen.has(row.id) && !['committed', 'queued', 'running', 'recovering'].includes(row.state)) {
+    while (row && !seen.has(row.id) && ['conflict', 'failed', 'cancelled'].includes(row.state)) {
       seen.add(row.id);
       const next = await getWriteRequest(engine, session.authority.principal, memberRequestId(member.activation_id, member.slug, `${member.action}:after:${row.id}`));
       if (!next) break;
