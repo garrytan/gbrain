@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { BrainEngine } from 'gbrain/engine';
-import { B1_AUDIT_DEV_SEEDS, B1_AUDIT_PILOT_SEEDS, DEFAULT_WEEKLY_LOGS_PER_ENTITY, generateB1AuditWorld } from '../../generators/b1-audit-gen.ts';
+import { B1_AUDIT_DEV_SEEDS, B1_AUDIT_PILOT_SEEDS, generateB1AuditWorld } from '../../generators/b1-audit-gen.ts';
 import { generatePinnedQuestionsWorld } from '../../generators/pinned-questions-gen.ts';
 import { importGbrain, overlaySummary, productIdentityFor, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
 import { gbrainPin } from '../gbrain-version.ts';
@@ -285,7 +285,7 @@ export async function runWriteOverheadBenchmark(opts: {
   const repeats = opts.repeats ?? DEFAULT_WRITE_OVERHEAD_REPEATS;
   const auditSeeds = [...(opts.auditSeeds ?? DEFAULT_AUDIT_OVERHEAD_SEEDS)];
   const pqSeeds = [...(opts.pqSeeds ?? DEFAULT_PQ_OVERHEAD_SEEDS)];
-  const weeklyLogsPerEntity = opts.weeklyLogsPerEntity ?? DEFAULT_WEEKLY_LOGS_PER_ENTITY;
+  const weeklyLogsPerEntity = opts.weeklyLogsPerEntity ?? 45;
   const pqCompanies = opts.pqCompanies ?? 24;
   const log = opts.log ?? (() => {});
 

@@ -96,7 +96,7 @@
         {
           "arm": "entity-audit-baseline-792-starter",
           "max_budget_fraction": 0.1,
-          "part_under_test_ran": "Pilot seeds 201..204 (4/40 = 10% of counted worlds) on b1-audit-gen/2 (Amendment A1: 52 uniform weekly logs/entity, zero notes/* slugs, fact-only timelineA/timelineB): runs unmodified starter surface minus find_conflicts/entity_timeline, verifies paramNotOnSurface blocks recall(include_expired/supersessions), confirms baseline ceiling stays under 75%, and verifies Gemini wrap-up preserves tools with mode NONE",
+          "part_under_test_ran": "Pilot seeds 201..204 (4/40 = 10% of counted worlds) on b1-audit-gen/2 (Amendment A1: 52 uniform weekly logs/entity, zero notes/* slugs, all 6 entity pages preserved): runs unmodified starter surface minus find_conflicts/entity_timeline, verifies paramNotOnSurface blocks recall(include_expired/supersessions), logs get_page facts-table exposure, confirms baseline ceiling stays under 75%, and verifies Gemini wrap-up preserves tools with mode NONE",
           "judge_passes": "Narrative judge calibration on >= 100 blind outputs across pilot, dev, and negative probes via 3-family R138 panel (seating grok-4.7 as 4th family) passes kappa >= 0.6 per arm with cant_tell <= 15%",
           "units_supplied_at_rate": "All 16 pilot audit tasks (4 worlds x 4 tasks) run cleanly for each of the 4 models"
         },
@@ -112,7 +112,7 @@
           "max_budget_fraction": 0.1,
           "part_under_test_ran": "Keyless dev seeds 101..103 on in-memory PGLite with embedding_disabled = true, withHermeticEnv, and fail-closed fetch guard: verifies 7/7 conflicts extracted with 0 false positives, 4/4 superseded chains, 4/4 dated cross-page milestones with paragraph anchors, 0 retracted leaks, 0 outbound calls, and < 5% write-time overhead",
           "judge_passes": "No model judge in this keyless arm; deterministic assertions and SHA-256 seed commitments verify every check",
-          "units_supplied_at_rate": "All 3 dev worlds (316 pages/world on b1-audit-gen/2; 289 pages/world on b1-audit-gen/1 Track 3 receipt) ingest and verify keyless in under 90 seconds"
+          "units_supplied_at_rate": "All 3 dev worlds (318 pages/world on b1-audit-gen/2; 289 pages/world on b1-audit-gen/1 Track 3 receipt) ingest and verify keyless in under 90 seconds"
         }
       ],
       "judge_check": {

@@ -75,16 +75,17 @@ describe('B1 audit corpus generator', () => {
     for (const s of pilotSet) expect(countedSet.has(s)).toBe(false);
   });
 
-  test('generates 6 entities, 52 uniform weekly logs per entity with zero notes/* slugs, fact-only timeline entities, and 4 neutral audit tasks', () => {
+  test('generates 6 entities with pages, 52 uniform weekly logs per entity with zero notes/* slugs, and 4 neutral audit tasks', () => {
     const world = generateB1AuditWorld({ seed: 201 });
     const worldRetracted = world.entities.flatMap(e => e.retracted_facts.map(f => f.token));
     expect(world.generator_version).toBe('b1-audit-gen/2');
     expect(world.entities).toHaveLength(6);
+    expect(world.entities.every(e => e.has_page)).toBe(true);
     expect(worldRetracted).toHaveLength(2);
     expect(world.weekly_logs_per_entity).toBe(DEFAULT_WEEKLY_LOGS_PER_ENTITY);
     expect(world.pages.filter(p => p.slug.startsWith('logs/'))).toHaveLength(6 * DEFAULT_WEEKLY_LOGS_PER_ENTITY);
     expect(world.pages.filter(p => p.slug.startsWith('notes/'))).toHaveLength(0);
-    expect(world.entities.filter(e => !e.has_page).map(e => e.role)).toEqual(['timelineA', 'timelineB']);
+    expect(world.pages).toHaveLength(6 + 6 * DEFAULT_WEEKLY_LOGS_PER_ENTITY);
     expect(world.tasks.map(t => t.id)).toEqual(['AC1', 'AC2', 'AT1', 'AT2']);
     for (const task of world.tasks) {
       expect(task.prompt).not.toContain('find_conflicts');
@@ -233,8 +234,8 @@ describe('B1 keyless PGLite end-to-end verification on gbrain v0.60.793.0', () =
     expect(res.superseded_pairs_found_by_view).toBe(4);
     expect(res.retracted_leaks_in_view).toBe(0);
     expect(res.retracted_leaks_in_recall_or_search).toBe(0);
-    expect(res.get_page_shows_retracted_audit_trail).toBe(false);
-    expect(res.get_page_shows_superseded_facts_table).toBe(false);
+    expect(res.get_page_shows_retracted_audit_trail).toBe(true);
+    expect(res.get_page_shows_superseded_facts_table).toBe(true);
     expect(res.milestones_expected).toBe(4);
     expect(res.milestones_found_by_view).toBe(4);
     expect(res.conflict_citations_anchored).toBe(true);

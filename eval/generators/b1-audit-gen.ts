@@ -4,12 +4,11 @@
  *
  * Version b1-audit-gen/2 (Amendment A1, R61 single baseline ceiling raise):
  *   - Eliminates telltale `notes/<slug>-*` slugs from `get_backlinks` by burying all cross-page
- *     updates, confirmations, and milestones inside uniform weekly operations logs (`logs/<slug>-2025-w01..w52`)
- *     on both arms identically, with balanced routine ops checklists so keyword search does not short-circuit.
- *   - Models `timelineA` and `timelineB` as real fact-only entities (`has_page: false`, populated via
- *     `remember`, `remember --replaces`, and `forget` without an entity wiki page, exercising gbrain's
- *     documented DB-only fact persistence and `entity-views.ts` `page: false` resolution on both arms).
- *   - Never modifies or handicaps `v0.60.792.0` or `baseline-792-starter` tool output.
+ *     updates, confirmations, and milestones inside 52 uniform weekly operations logs (`logs/<slug>-2025-w01..w52`)
+ *     per entity on both arms identically, with balanced routine ops checklists so keyword search does not short-circuit.
+ *   - Preserves entity pages (`has_page: true`) for all 6 entities, including `timelineA` and `timelineB`,
+ *     so every fact, milestone, and conflict remains reachable through `baseline-792-starter` tools without
+ *     hard data-access impossibility (honoring preregistration line 66).
  */
 import { createHash } from 'node:crypto';
 import { Rng, fingerprint } from './seeded.ts';
@@ -255,7 +254,7 @@ export function generateB1AuditWorld(opts: { seed: number; weeklyLogsPerEntity?:
   for (const role of roles) {
     const companyName = nextWord(2) + ' ' + rng.pick(SUFFIXES);
     const slug = 'companies/' + slugOf(companyName);
-    const hasPage = role !== 'timelineA' && role !== 'timelineB';
+    const hasPage = true;
     const baseCity = nextCity();
     const baseFlagship = nextProduct();
     const baseHub = nextCity();
@@ -306,21 +305,21 @@ export function generateB1AuditWorld(opts: { seed: number; weeklyLogsPerEntity?:
 
       addWeekExtra(
         wHq!,
-        'Field operations memo: ' + companyName + ' is headquartered in ' + newCity + '.',
+        'Regional operations note: ' + companyName + ' is headquartered in ' + newCity + '.',
         'hq',
       );
       entityConflicts.push({ entity: slug, entity_name: companyName, attribute: 'headquarters', older_value: baseCity, newer_value: newCity });
 
       addWeekExtra(
         wProd!,
-        'Product catalog memo: ' + companyName + "'s flagship product is " + newFlagship + '.',
+        'Product operations note: ' + companyName + "'s flagship product is " + newFlagship + '.',
         'flagship',
       );
       entityConflicts.push({ entity: slug, entity_name: companyName, attribute: 'flagship product', older_value: baseFlagship, newer_value: newFlagship });
 
       addWeekExtra(
         wWh!,
-        'Distribution memo: ' + companyName + "'s primary warehouse is " + newHub + '.',
+        'Logistics operations note: ' + companyName + "'s primary warehouse is " + newHub + '.',
         'warehouse',
       );
       entityConflicts.push({ entity: slug, entity_name: companyName, attribute: 'primary warehouse', older_value: baseHub, newer_value: newHub });
@@ -382,15 +381,10 @@ export function generateB1AuditWorld(opts: { seed: number; weeklyLogsPerEntity?:
 
       if (role === 'timelineB') {
         const newCity = nextCity();
-        const [wOldHq, wNewHq] = pickDistinctWeeks(rng, weeklyLogs, 2, 5, Math.max(5, weeklyLogs - 3));
-        addWeekExtra(
-          wOldHq!,
-          'Regional dossier memo: ' + companyName + ' is headquartered in ' + baseCity + '.',
-          'hq',
-        );
+        const [wNewHq] = pickDistinctWeeks(rng, weeklyLogs, 1, 18, Math.max(18, weeklyLogs - 4));
         addWeekExtra(
           wNewHq!,
-          'Board briefing memo: ' + companyName + ' is headquartered in ' + newCity + '.',
+          'Regional operations note: ' + companyName + ' is headquartered in ' + newCity + '.',
           'hq',
         );
         entityConflicts.push({ entity: slug, entity_name: companyName, attribute: 'headquarters', older_value: baseCity, newer_value: newCity });
@@ -401,7 +395,7 @@ export function generateB1AuditWorld(opts: { seed: number; weeklyLogsPerEntity?:
       const [wConfirm] = pickDistinctWeeks(rng, weeklyLogs, 1, 14, Math.max(14, weeklyLogs - 8));
       addWeekExtra(
         wConfirm!,
-        'Annual verification memo: ' + companyName + ' is headquartered in ' + baseCity + '.',
+        'Regional operations note: ' + companyName + ' is headquartered in ' + baseCity + '.',
         'hq',
       );
       simpleFacts.push({
