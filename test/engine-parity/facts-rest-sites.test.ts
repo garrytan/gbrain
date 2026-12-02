@@ -157,7 +157,7 @@ describe('engine parity: facts write-path and recall statements that left execut
     await engine.putPage('people/old-example', note('Old Example', { merged_into: 'people/alice-example' }, 'person'));
     await engine.softDeletePage('people/bob-example');
     const slugs = ['people/alice-example', 'people/bob-example', 'people/carol-example', 'companies/acme-example', 'people/old-example', 'people/missing'];
-    const bySlug = (rows: Array<{ slug: string }>) => [...rows].sort((a, b) => a.slug.localeCompare(b.slug));
+    const bySlug = <T extends { slug: string }>(rows: T[]): T[] => [...rows].sort((a, b) => a.slug.localeCompare(b.slug));
     const out = {
       pages: bySlug(await engine.listLiveEntityPages(SRC, slugs)),
       noSlugs: await engine.listLiveEntityPages(SRC, []),
