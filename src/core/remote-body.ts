@@ -60,3 +60,34 @@ export function renderFactsRegion(region: string, includeWithdrawn = false, omit
   }
   return '';
 }
+
+/**
+ * #10922: world-visible body as it read before active facts-fence withdrawals hid `forgotten` rows, or null when no
+ * world row on the page was withdrawn (less `omitRows`). Used to prove a quote was actually removed by a withdrawal
+ * rather than by a prose edit coinciding with an unrelated source-wide withdrawal.
+ */
+export function bodyBeforeWithdrawals(body: string, omitRows?: ReadonlySet<number>): string | null {
+  if (typeof body !== 'string') return null;
+  const clean = stripMaterializedMarkers(sanitizeText(body));
+  const { regions, truncatedAt } = protectedRegions(clean, PROTECTED_PAIRS);
+  const output: string[] = [];
+  let cursor = 0;
+  let hasWithdrawnWorld = false;
+  for (const region of regions) {
+    output.push(clean.slice(cursor, region.start));
+    cursor = region.end;
+    if (region.pair !== 0) continue;
+    try {
+      const parsed = parseFactsFenceFor(clean.slice(region.start, region.end), { reader: true });
+      if (parsed.warnings.length !== 0) continue;
+      const world = parsed.facts.filter(row => row.visibility === 'world' && !omitRows?.has(row.rowNum));
+      if (world.some(row => row.forgotten)) hasWithdrawnWorld = true;
+      output.push(renderFactsTable(world.map(row => (row.forgotten ? { ...row, active: true, forgotten: false } : row))));
+    } catch {
+      // Unparseable facts fence contributes nothing.
+    }
+  }
+  if (!hasWithdrawnWorld) return null;
+  output.push(truncatedAt === -1 ? clean.slice(cursor) : clean.slice(cursor, truncatedAt));
+  return output.join('');
+}

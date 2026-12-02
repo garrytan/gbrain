@@ -771,11 +771,28 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
   const additionalPageKeys = p.origin.kind === 'page' ? [{ sourceId: row.source_id, slug: p.origin.locator }] : [];
   if (p.kind === 'managed_atom_delete') {
     if (!p.activationId) await replacementPublished(engine, row, p);
+    const siblingSlugs = await engine.executeRaw<{ slug: string }>(
+      p.activationId
+        ? `SELECT DISTINCT m->>'slug' AS slug FROM derived_generation_activations a
+             CROSS JOIN LATERAL jsonb_array_elements(a.members) m
+            WHERE a.id=$1 AND a.source_id=$2 AND m->>'action'<>'retire'
+           UNION
+           SELECT DISTINCT i.item_key AS slug FROM derived_generation_activations a
+             JOIN derived_generation_items i ON i.generation_id=a.generation_id
+            WHERE a.id=$1 AND a.source_id=$2 AND i.action IN ('published','kept','adopted','revived')`
+        : `SELECT DISTINCT slug FROM persistence_requests
+            WHERE source_id=$1 AND source_incarnation=$2::uuid
+              AND COALESCE(intent->>'runKey',outcome->>'atom_run_key')=$3
+              AND COALESCE(intent->>'kind',outcome->>'atom_kind')='managed_atom_page'`,
+      p.activationId ? [p.activationId, row.source_id] : [row.source_id, row.source_incarnation, p.runKey],
+    );
+    for (const s of siblingSlugs) if (s.slug && s.slug !== row.slug) additionalPageKeys.push({ sourceId: row.source_id, slug: s.slug });
     await authorizeWrite(engine, row.authority, 'delete_page', row.slug);
     const prepared = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config, undefined, undefined, { allowMissingFile: true });
     return { ...prepared, additionalPageKeys, validate: async tx => {
       await validate(tx);
-      if (!p.activationId) await replacementPublished(tx, row, p);
+      if (p.activationId) await generationReplacementReady(tx, row, p);
+      else await replacementPublished(tx, row, p);
       await authorizeWrite(tx, row.authority, 'delete_page', row.slug);
       await prepared.validate?.(tx);
     }, apply: async tx => {
@@ -908,14 +925,65 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
  * of the same run, every one of them committed (they are admitted ahead of the retirements). A put that conflicted
  * or failed, or a batch with no put at all (a zero-yield batch accepted before this check), retires nothing.
  */
+/**
+ * #10922: a generation-activated managed atom retirement publishes only once every active item of that live
+ * generation has settled (no pending overwrite) and still exists live in `pages` bound to the origin, unless the
+ * generation itself carries an explicit approval or empty-source proof.
+ */
+async function generationReplacementReady(db: BrainEngine, row: WriteRequest, p: AtomIntent): Promise<void> {
+  const [state] = await db.executeRaw<{ approved_or_proven: boolean; active_total: number; active_pending: number; active_live: number }>(
+    `SELECT (g.completeness->>'approved' IS NOT NULL OR g.completeness->>'proof' IS NOT NULL) AS approved_or_proven,
+            count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived'))::int AS active_total,
+            count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived') AND i.pending)::int AS active_pending,
+            count(*) FILTER (WHERE i.action IN ('published','kept','adopted','revived') AND EXISTS (
+              SELECT 1 FROM pages ap
+               WHERE ap.source_id=g.source_id AND ap.slug=i.item_key AND ap.type='atom'
+                 AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL
+                 AND ($3::text<>'page' OR ap.frontmatter->>'source_slug'=$4)
+            ))::int AS active_live
+       FROM derived_generation_activations a
+       JOIN derived_generations g ON g.id=a.generation_id
+       LEFT JOIN derived_generation_items i ON i.generation_id=g.id
+      WHERE a.id=$1 AND a.source_id=$2 AND a.state='activated' AND g.state='live'
+      GROUP BY g.id`,
+    [p.activationId!, row.source_id, p.origin.kind, p.origin.locator],
+  );
+  if (!state) {
+    throw opError('revision_conflict', 'The atom generation is not live, so its earlier atom is kept.',
+      `Atom ${row.slug} in source ${row.source_id} would be retired by activation ${p.activationId}, but that generation is not live; request ${row.request_id} retired nothing.`,
+      { fix: receiptFix(row.request_id) });
+  }
+  if (state.approved_or_proven) return;
+  const total = Number(state.active_total);
+  const pending = Number(state.active_pending);
+  const live = Number(state.active_live);
+  if (total > 0 && pending === 0 && live === total) return;
+  const why = total === 0 ? 'the live generation has no active replacement atoms'
+    : pending > 0 ? `${pending} replacement overwrite(s) in activation ${p.activationId} are still pending`
+    : `${total - live} of ${total} replacement atom(s) in activation ${p.activationId} are no longer live`;
+  throw opError('revision_conflict', 'The atom generation\'s replacement atoms are not all live yet, so the earlier atom is kept.',
+    `Atom ${row.slug} in source ${row.source_id} would be retired by activation ${p.activationId}, but ${why}; request ${row.request_id} retired nothing. Read the receipt; the next atom drain resumes pending members in order.`,
+    { fix: receiptFix(row.request_id) });
+}
+
 async function replacementPublished(db: BrainEngine, row: WriteRequest, p: AtomIntent): Promise<void> {
-  const [batch] = await db.executeRaw<{ puts: number; committed: number }>(`SELECT count(*)::int AS puts,
-      count(*) FILTER (WHERE state='committed')::int AS committed FROM persistence_requests
-    WHERE source_id=$1 AND source_incarnation=$2::uuid AND COALESCE(intent->>'runKey',outcome->>'atom_run_key')=$3
-      AND COALESCE(intent->>'kind',outcome->>'atom_kind')='managed_atom_page'`, [row.source_id, row.source_incarnation, p.runKey]);
-  if (batch && batch.puts > 0 && batch.committed === batch.puts) return;
+  const [batch] = await db.executeRaw<{ puts: number; committed: number; live: number }>(`SELECT count(*)::int AS puts,
+      count(*) FILTER (WHERE r.state='committed')::int AS committed,
+      count(*) FILTER (WHERE r.state='committed' AND EXISTS (
+        SELECT 1 FROM pages ap
+         WHERE ap.source_id=r.source_id AND ap.slug=r.slug AND ap.type='atom'
+           AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL
+           AND ($4::text<>'page' OR ap.frontmatter->>'source_slug'=$5)
+      ))::int AS live
+    FROM persistence_requests r
+    WHERE r.source_id=$1 AND r.source_incarnation=$2::uuid AND COALESCE(r.intent->>'runKey',r.outcome->>'atom_run_key')=$3
+      AND COALESCE(r.intent->>'kind',r.outcome->>'atom_kind')='managed_atom_page'`, [row.source_id, row.source_incarnation, p.runKey, p.origin.kind, p.origin.locator]);
+  if (batch && batch.puts > 0 && batch.committed === batch.puts && batch.live === batch.puts) return;
+  const why = !batch?.puts ? 'that batch published no new atom'
+    : batch.committed < batch.puts ? `${batch.puts - batch.committed} of its ${batch.puts} new atom page(s) did not commit`
+    : `${batch.puts - batch.live} of its ${batch.puts} committed replacement atom(s) are no longer live`;
   throw opError('revision_conflict', 'The atom batch\'s replacement generation did not publish, so its earlier atom is kept.',
-    `Atom ${row.slug} in source ${row.source_id} would be retired by batch ${p.runKey.slice(0, 12)}, but ${batch?.puts ? `${batch.puts - batch.committed} of its ${batch.puts} new atom page(s) did not commit` : 'that batch published no new atom'}; request ${row.request_id} retired nothing. Read the batch receipt; the next atom drain extracts the source again.`,
+    `Atom ${row.slug} in source ${row.source_id} would be retired by batch ${p.runKey.slice(0, 12)}, but ${why}; request ${row.request_id} retired nothing. Read the batch receipt; the next atom drain extracts the source again.`,
     { fix: receiptFix(row.request_id) });
 }
 
@@ -969,7 +1037,7 @@ const parseJsonb = <T>(v: unknown): T => (typeof v === 'string' ? JSON.parse(v) 
  * with surviving atoms still extract normally.
  */
 export async function reuseManagedAtomCompletion(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
-  item: AtomPageInput, promptContent: string, page: { visibility: string; date: string | null; legacyInputSha256s?: string[] }): Promise<boolean | 'stale_session'> {
+  item: AtomPageInput, promptContent: string, page: { visibility: string; date: string | null; legacyInputSha256s?: string[]; omitRows?: ReadonlySet<number> }): Promise<boolean | 'stale_session'> {
   if (session.retry || origin.kind !== 'page' || origin.pageId === null || !origin.revision || !origin.inputSha256 || origin.partialInputChars) return false;
   const pinnedItem: AtomPageInput = item.identity
     ? item
@@ -1060,7 +1128,7 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
       return 'stale_session';
     }
     if (!state.last_k) return false;
-    if ((await withdrawnQuoteAtoms(tx, session.sourceId, pinnedItem, promptContent, true)).length) return false;
+    if ((await withdrawnQuoteAtoms(tx, session.sourceId, pinnedItem, promptContent, true, page.omitRows)).length) return false;
 
     const k = parseJsonb<Record<string, unknown>>(state.last_k);
     const lastContentHash = typeof k.contentHash === 'string' ? k.contentHash : null;

@@ -1343,6 +1343,7 @@ pub(crate) struct GenerationView {
 
 /// One `derived_generation_items` row of a [`GenerationView`].
 pub(crate) struct GenerationItemView {
+    pub item_key: String,
     pub action: String,
     pub preimage: Option<Value>,
 }
@@ -1360,9 +1361,12 @@ pub(crate) fn source_generation_views(
             continue;
         }
         let mut items = Vec::new();
-        for (_, v) in collect_prefix(read, &item_prefix(record.id), false, usize::MAX)? {
+        let prefix = item_prefix(record.id);
+        for (k, v) in collect_prefix(read, &prefix, false, usize::MAX)? {
             let item: ItemRecord = serde_json::from_slice(&v)?;
+            let key_text = String::from_utf8_lossy(&k[prefix.len()..]).into_owned();
             items.push(GenerationItemView {
+                item_key: key_text,
                 action: item.action,
                 preimage: item.preimage,
             });

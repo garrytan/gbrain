@@ -7,6 +7,7 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { bodyBeforeWithdrawals } from '../remote-body.ts';
 
 /**
  * gbrain#4148: consecutive same-content failures of a content-deterministic
@@ -220,8 +221,10 @@ export function renamedPrivateReofferSql(): string {
  * input `promptContent` (the withdrawal took it out). An atom with no verified quote stays.
  */
 export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, item: AtomPageInput, promptContent: string,
-  managed: boolean): Promise<string[]> {
+  managed: boolean, omitRows?: ReadonlySet<number>): Promise<string[]> {
   if (!item.identity) return [];
+  const before = bodyBeforeWithdrawals(item.content, omitRows);
+  if (before === null) return [];
   const rows = await engine.executeRaw<{ slug: string; quote: string }>(
     `SELECT a.slug, a.frontmatter->>'source_quote' AS quote FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL AND a.frontmatter->>'source_slug'=$2
@@ -232,7 +235,7 @@ export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, i
             WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), a.updated_at))
       ORDER BY a.slug`,
     [sourceId, item.slug, item.identity.sourceIncarnation, item.identity.pageId, managed]);
-  return rows.filter(row => !promptContent.includes(row.quote)).map(row => row.slug);
+  return rows.filter(row => !promptContent.includes(row.quote) && before.includes(row.quote)).map(row => row.slug);
 }
 
 // GST-4020: a page's state row for its current content settles it only while it is the page's newest row (a revert to

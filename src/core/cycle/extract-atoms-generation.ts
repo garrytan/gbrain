@@ -8,7 +8,7 @@ import { relative, resolve, sep } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey, atomPagePin, readAtomInput, TRANSCRIPT_KEY_PREFIX, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
-import { ATOM_RETIRED_BY_REEXTRACT, publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
+import { publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
 import { ATOM_RETIRED_BY_EXTRACT, type DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
 import { markdownItem } from '../generations/adapters/page.ts';
 import type { GenerationKey } from '../generations/contract.ts';
@@ -58,7 +58,7 @@ export async function retireRenamedOriginAtoms(engine: BrainEngine, sourceId: st
     if (opts.managed) {
       const slugs = (await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND type='atom' AND deleted_at IS NULL
         AND frontmatter->>'source_slug'=$2 AND frontmatter->>'managed_extraction'='true' ORDER BY slug`, [sourceId, from.slug])).map(row => row.slug);
-      retired.push(...await retireApprovedAtoms(engine, key, slugs, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, runId: opts.runId, expectedGeneration: from.generation,
+      retired.push(...await retireApprovedAtoms(engine, key, slugs, { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, expectedGeneration: from.generation,
         managed: { session: opts.managed.session, origin: { ...opts.managed.origin, locator: from.slug } } }));
       continue;
     }
@@ -76,12 +76,34 @@ export async function retireRenamedOriginAtoms(engine: BrainEngine, sourceId: st
  * the visibility it had then), and the page's own atoms whose verified quote a world withdrawal since its last scan took
  * out of the input (withdrawnQuoteAtoms). Returns the retired slugs.
  */
+/**
+ * #10922: publishes a managed atom generation before retiring renamed-from origin atoms on non-private pages, so a
+ * held or failed publication leaves the old-slug atoms live. Private renamed pages still retire old world atoms even
+ * when held so private content is never left visible under the old world slug (GST-4061).
+ */
+export async function publishManagedAtomsWithRename(engine: BrainEngine, sourceId: string, item: ExtractAtomsItem,
+  managedAtoms: ReadonlyArray<{ slug: string; content: string; links: LinkBatchInput[] }>,
+  opts: { session: ManagedAtomSession; origin: AtomOrigin; visibility: string; truncated: boolean; runId: string; originLabel: string; signal?: AbortSignal }) {
+  const genOrigin = atomGenerationOrigin(sourceId, item);
+  const generation = await publishManagedAtomGeneration(engine, opts.session, opts.origin, [...managedAtoms], { ...genOrigin, content: item.content, runId: opts.runId });
+  const retireOld = () => item.kind === 'page' && !opts.truncated
+    ? retireRenamedOriginAtoms(engine, sourceId, item, { runId: opts.runId, originLabel: opts.originLabel, signal: opts.signal, managed: { session: opts.session, origin: opts.origin } })
+    : Promise.resolve([]);
+  if (generation.state === 'held') {
+    if (opts.visibility === 'private') await retireOld();
+    console.error(heldLine(opts.originLabel, genOrigin.key, generation.reason));
+    return null;
+  }
+  if (opts.visibility === 'private' || generation.receipts.every(receipt => receipt.state === 'committed')) await retireOld();
+  return generation.receipts;
+}
+
 export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string, item: Extract<ExtractAtomsItem, { kind: 'page' }>, promptContent: string,
-  visibility: string, opts: { runId: string; originLabel: string; signal?: AbortSignal; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
+  visibility: string, opts: { runId: string; originLabel: string; signal?: AbortSignal; omitRows?: ReadonlySet<number>; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
   const retired = visibility === 'private' ? await retireRenamedOriginAtoms(engine, sourceId, item, opts) : [];
-  const quoted = await withdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts.managed !== undefined);
+  const quoted = await withdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts.managed !== undefined, opts.omitRows);
   retired.push(...await retireApprovedAtoms(engine, atomGenerationOrigin(sourceId, item).key, quoted,
-    { retiredBy: opts.managed ? ATOM_RETIRED_BY_REEXTRACT : ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed }));
+    { retiredBy: ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed }));
   return retired;
 }
 

@@ -202,6 +202,94 @@ fn restorable_atoms_follow_the_retirement_rule() {
 }
 
 #[test]
+fn same_hash_live_generation_replacement_is_not_restorable() {
+    use gbrain_store::generations::{ActivationInput, GenerationKey, LedgerItemInput};
+
+    let (_d, store) = brain("history-same-hash");
+    page(&store, "notes/origin", "note", None, json!({}));
+    page(
+        &store,
+        "atoms/old",
+        "atom",
+        None,
+        json!({ "source_slug": "notes/origin", "source_hash": "h1" }),
+    );
+    store.create_version("atoms/old", Some("default")).unwrap();
+    page(
+        &store,
+        "atoms/old",
+        "atom",
+        None,
+        json!({ "source_slug": "notes/origin", "source_hash": "h1", "retired_by": "managed-reextract", "retired_at": "2026-02-01" }),
+    );
+    store.soft_delete_page("atoms/old", Some("default")).unwrap();
+    page(
+        &store,
+        "atoms/new",
+        "atom",
+        None,
+        json!({ "source_slug": "notes/origin", "source_hash": "h1" }),
+    );
+    let owner_key = format!("source_slug:{}", "notes/origin");
+    let key = GenerationKey {
+        source_id: "default".into(),
+        kind: "atom".into(),
+        owner_key,
+    };
+    let ledger_item = |slug: &str, hash: &str, action: &str| {
+        let item_key = slug.to_string();
+        LedgerItemInput {
+            item_key,
+            identity_hash: hash.into(),
+            action: action.into(),
+            preimage: None,
+            preimage_bytes: None,
+            pending: false,
+        }
+    };
+    store
+        .activate_generation_rows(
+            &key,
+            None,
+            &ActivationInput {
+                generation: 1.0,
+                run_id: None,
+                operation_id: "op-same-hash".into(),
+                input_pin: Some("pin".into()),
+                input_size: None,
+                completeness: "{}".into(),
+                set_hash: "h".into(),
+                restore_of: None,
+                activation_id: None,
+                locator: None,
+            },
+            &[
+                ledger_item("atoms/new", "new", "published"),
+                ledger_item("atoms/old", "old", "retired"),
+            ],
+        )
+        .unwrap();
+    let sources = vec!["default".to_string()];
+    assert!(store.list_restorable_atoms(&sources, None).unwrap().is_empty());
+    assert!(store.list_restorable_atom_retirements(&sources).unwrap().is_empty());
+    assert_eq!(
+        store.count_kept_atom_retirements(&sources).unwrap(),
+        json!({ "origin_gone": 0, "replaced": 1, "older_generation": 0 })
+    );
+    // Once the replacement atom is soft-deleted, the retired atom is no longer replaced and becomes restorable.
+    store.soft_delete_page("atoms/new", Some("default")).unwrap();
+    let listed = store.list_restorable_atoms(&sources, None).unwrap();
+    assert_eq!(
+        listed.iter().map(|r| r["slug"].clone()).collect::<Vec<_>>(),
+        vec![json!("atoms/old")]
+    );
+    assert_eq!(
+        store.list_restorable_atom_retirements(&sources).unwrap()[0]["count"],
+        json!(1)
+    );
+}
+
+#[test]
 fn moved_page_reads_match_names_and_frontmatter_ids() {
     let (_d, store) = brain("history-moved");
     let a = page(

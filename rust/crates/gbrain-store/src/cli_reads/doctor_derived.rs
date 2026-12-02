@@ -203,7 +203,7 @@ impl Store {
             .into_iter()
             .filter(|p| source_ids.contains(&p.source_id))
             .collect();
-        let restorable = restorable_atoms(&pages);
+        let restorable = restorable_atoms(&*read, &pages)?;
         let mut per_source: BTreeMap<&str, Vec<&PageRecord>> = BTreeMap::new();
         for page in pages.iter().filter(|p| restorable.contains(&p.id)) {
             per_source
