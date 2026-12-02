@@ -453,13 +453,14 @@ describe('upgrade-matrix teardown leaves no hanging handles or orphan processes'
     let grandchildPid = 0;
     try {
       const proc = Bun.spawn(
-        ['sh', '-c', `sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'; wait`],
+        ['sh', '-c', `(unset GBRAIN_HOME; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'; wait`],
         { env: { ...process.env, GBRAIN_HOME: home }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
       );
       parentPid = proc.pid;
       for (const until = Date.now() + 5_000; !readFileSyncSafe(pidFile) && Date.now() < until;) await Bun.sleep(10);
       grandchildPid = Number(readFileSyncSafe(pidFile));
       expect(grandchildPid).toBeGreaterThan(0);
+      expect(readFileSync(`/proc/${grandchildPid}/environ`, 'utf8').split('\0')).not.toContain('GBRAIN_HOME=' + home);
 
       const killed = await killHomeProcesses(home);
       expect(killed).toContain(parentPid);
