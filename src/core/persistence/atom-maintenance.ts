@@ -944,7 +944,7 @@ const parseJsonb = <T>(v: unknown): T => (typeof v === 'string' ? JSON.parse(v) 
  * with surviving atoms still extract normally.
  */
 export async function reuseManagedAtomCompletion(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
-  item: AtomPageInput, promptContent: string, page: { visibility: string; date: string | null; legacyInputSha256?: string }): Promise<boolean> {
+  item: AtomPageInput, promptContent: string, page: { visibility: string; date: string | null; legacyInputSha256s?: string[] }): Promise<boolean> {
   if (session.retry || origin.kind !== 'page' || origin.pageId === null || !origin.revision || !origin.inputSha256 || origin.partialInputChars) return false;
   const pinnedItem: AtomPageInput = item.identity
     ? item
@@ -994,7 +994,7 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
 
     const k = parseJsonb<Record<string, unknown>>(state.last_k);
     const lastContentHash = typeof k.contentHash === 'string' ? k.contentHash : null;
-    const digestMatches = k.inputSha256 === origin.inputSha256 || (page.legacyInputSha256 != null && k.inputSha256 === page.legacyInputSha256);
+    const digestMatches = k.inputSha256 === origin.inputSha256 || (typeof k.inputSha256 === 'string' && Boolean(page.legacyInputSha256s?.includes(k.inputSha256)));
     if (!lastContentHash || k.locator !== origin.locator || k.partial != null || k.held != null || !digestMatches) {
       return false;
     }
@@ -1067,21 +1067,15 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
       ...(expectedAtomCount !== null ? { atomCount: expectedAtomCount } : {}),
       ...(expectedActivationId !== null ? { activationId: expectedActivationId } : {}),
     }]);
-    const [settled] = await tx.executeRaw<{ inserted: boolean; completed_keys: unknown }>(
-      `WITH ins AS (
-         INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
-           ON CONFLICT(op,fingerprint) DO NOTHING
-         RETURNING true AS inserted, completed_keys
-       )
-       SELECT inserted, completed_keys FROM ins
-       UNION ALL
-       SELECT false AS inserted, completed_keys FROM op_checkpoints
-        WHERE op='managed-atoms' AND fingerprint=$1 AND NOT EXISTS (SELECT 1 FROM ins)`,
-      [drainKey(session, origin), nextCheckpoint],
+    const key = drainKey(session, origin);
+    const rows = await tx.executeRaw<{ fingerprint: string }>(
+      `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
+        ON CONFLICT(op,fingerprint) DO NOTHING RETURNING fingerprint`,
+      [key, nextCheckpoint],
     );
-    if (!settled) return false;
-    if (!settled.inserted) {
-      const existing = parseJsonb<AtomCheckpoint[]>(settled.completed_keys)?.[0];
+    if (!rows.length) {
+      // Re-read in a fresh statement so PostgreSQL READ COMMITTED sees a sibling drain that committed while INSERT waited.
+      const existing = (await readAtomCheckpoint(tx, key))?.[0];
       return Boolean(existing && existing.failure == null && existing.partial == null && existing.held == null);
     }
     await writeAtomPageState(tx, session.sourceId, pinnedItem, 'complete');

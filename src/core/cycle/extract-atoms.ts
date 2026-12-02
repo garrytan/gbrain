@@ -1128,8 +1128,8 @@ export async function runPhaseExtractAtoms(
       if (!opts.dryRun && !truncated && await heldForInput(engine, atomGenerationOrigin(sourceId, item).key, origin ? atomOriginPin(origin) : atomInputPin(item))) { duplicatesSkipped++; continue; }
       // GST-4020 (#10435): an edit that leaves the model input unchanged (a takes or private facts row) reuses the atoms.
       const reused = !opts.dryRun && !origin && !atomFiles && item.kind === 'page' && !truncated && input.inputSha256
-        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null, legacyInputSha256: input.legacyInputSha256 }, opts.signal)
-        : !opts.dryRun && managed && origin && item.kind === 'page' && await reuseManagedAtomCompletion(engine, managed, origin, item, promptContent, { visibility, date: contentDate ? String(contentDate) : null, legacyInputSha256: input.legacyInputSha256 }); // GST-4135, #10886
+        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null, legacyInputSha256s: input.legacyInputSha256s }, opts.signal)
+        : !opts.dryRun && managed && origin && item.kind === 'page' && await reuseManagedAtomCompletion(engine, managed, origin, item, promptContent, { visibility, date: contentDate ? String(contentDate) : null, legacyInputSha256s: input.legacyInputSha256s }); // GST-4135, #10886
       if (reused && item.kind === 'page') {
         await commitAtomsWatermark(item, input, []);
         duplicatesSkipped++;

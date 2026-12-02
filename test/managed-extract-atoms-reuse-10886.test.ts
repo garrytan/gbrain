@@ -453,7 +453,13 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
       await run(engine, sourceId, first.chat);
       expect(first.prompts.length, backend).toBe(1);
 
-      // Deactivate managed persistence (switch back to classic mode) and change frontmatter date without changing prose.
+      // Deactivate managed persistence (switch back to classic mode) and simulate a pre-existing
+      // legacy input_sha256 left in extract_atoms_page_state; classic reuse still refuses while managed atoms exist.
+      const [pageRow] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, SLUG]);
+      await engine.executeRaw(
+        `UPDATE extract_atoms_page_state SET input_sha256=$2 WHERE page_id=$1`,
+        [pageRow!.id, legacyAtomInputDigest(sanitizeRemoteBody(WORLD_PAGE_BODY))],
+      );
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       try {
         await engine.putPage(SLUG, { type: 'note', title: 'Launch review', compiled_truth: WORLD_PAGE_BODY, timeline: '', frontmatter: { date: '2026-07-01' } }, { sourceId });
@@ -495,9 +501,9 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
 
       // First caller wins the insert; second caller hits ON CONFLICT against the clean completion and still settles true.
       const item = { slug: SLUG, content: page.compiled_truth, contentHash: page.content_hash! };
-      const firstReuse = await reuseManagedAtomCompletion(engine, session!, origin, item, input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256: input.legacyInputSha256 });
+      const firstReuse = await reuseManagedAtomCompletion(engine, session!, origin, item, input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256s: input.legacyInputSha256s });
       expect(firstReuse, backend).toBe(true);
-      const racingReuse = await reuseManagedAtomCompletion(engine, session!, origin, item, input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256: input.legacyInputSha256 });
+      const racingReuse = await reuseManagedAtomCompletion(engine, session!, origin, item, input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256s: input.legacyInputSha256s });
       expect(racingReuse, backend).toBe(true);
     }), 120_000);
 
@@ -555,16 +561,62 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
 
 
 
-  test('sanitizeAtomPageBody stays linear on long blank-line runs with many takes fences', () => {
+  test('sanitizeAtomPageBody stays linear on long blank-line runs with many takes fences (headed and headingless)', () => {
     const blanks = '\n'.repeat(20_000);
-    const fences = Array.from({ length: 50 }, (_, i) => `\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| ${i + 1} | Take ${i + 1} | take | brain | 0.7 | 2026-02 | test |\n<!--- gbrain:takes:end -->`).join('');
-    const body = `${WORLD_PAGE_BODY}${blanks}${fences}`;
-    const t0 = performance.now();
-    const result = extractAtomsInput({ kind: 'page', slug: SLUG, content: body, contentHash: 'a'.repeat(64) }, 50_000);
-    const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(1_000);
+    const headedFences = Array.from({ length: 50 }, (_, i) => `\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| ${i + 1} | Take ${i + 1} | take | brain | 0.7 | 2026-02 | test |\n<!--- gbrain:takes:end -->`).join('');
+    const headinglessFences = Array.from({ length: 200 }, (_, i) => `\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| ${i + 1} | Take ${i + 1} | take | brain | 0.7 | 2026-02 | test |\n<!--- gbrain:takes:end -->`).join('');
     const baseline = extractAtomsInput({ kind: 'page', slug: SLUG, content: WORLD_PAGE_BODY, contentHash: 'b'.repeat(64) }, 50_000);
-    expect(result.promptContent).not.toContain('## Takes');
-    expect(result.promptContent).toBe(baseline.promptContent);
+    const t0 = performance.now();
+    const r1 = extractAtomsInput({ kind: 'page', slug: SLUG, content: `${WORLD_PAGE_BODY}${blanks}${headedFences}`, contentHash: 'a'.repeat(64) }, 50_000);
+    const r2 = extractAtomsInput({ kind: 'page', slug: SLUG, content: `${WORLD_PAGE_BODY}${blanks}${headinglessFences}`, contentHash: 'c'.repeat(64) }, 50_000);
+    expect(performance.now() - t0).toBeLessThan(1_000);
+    expect(r1.promptContent).not.toContain('## Takes');
+    expect(r1.promptContent).toBe(baseline.promptContent);
+    expect(r2.promptContent).not.toContain('## Takes');
+    expect(r2.promptContent).toBe(baseline.promptContent);
   });
+
+  test('pre-upgrade prose-only page reuses with 0 model calls when its first ## Takes section is added after upgrade', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      const proseOnly = `${PROSE('canaryalpha10886')}\n`;
+      await putPage(engine, sourceId, proseOnly);
+      await run(engine, sourceId, copyingChat().chat);
+      const before = await liveAtoms(engine, sourceId);
+      expect(before.length, backend).toBeGreaterThan(0);
+
+      // Simulate pre-#10886 checkpoint: old v1 digest over plain proseOnly (no ## Takes yet).
+      await engine.executeRaw(
+        `UPDATE op_checkpoints
+            SET completed_keys = jsonb_build_array(((completed_keys->0) - 'atomCount' - 'activationId' - 'atomsContentHash' - 'destination') || jsonb_build_object('inputSha256', $2::text))
+          WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'=$1`,
+        [sourceId, legacyAtomInputDigest(sanitizeRemoteBody(proseOnly))],
+      );
+      const withFirstTake = `${proseOnly}\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | Acme-example expands EU support. | take | brain | 0.7 | 2026-02 | test |\n<!--- gbrain:takes:end -->`;
+      await putPage(engine, sourceId, withFirstTake);
+      const upgraded = copyingChat();
+      expect((await run(engine, sourceId, upgraded.chat)).status, backend).toBe('ok');
+      expect(upgraded.prompts.length, backend).toBe(0);
+      expect(await liveAtoms(engine, sourceId), backend).toEqual(before);
+    }), 120_000);
+
+  test('legacy checkpoint without destination or receipt refuses reuse under a worktree binding', async () => {
+    for (const backend of testBackends()) {
+      await managedBrain(async ({ engine, root, ctx }) => {
+        const slug = 'notes/legacy-worktree-check';
+        await putManaged(ctx, slug, PROSE('canaryalpha10886'));
+        expect((await run(engine, 'default', copyingChat().chat)).status, backend).toBe('ok');
+        await engine.executeRaw(
+          `UPDATE op_checkpoints
+              SET completed_keys = jsonb_build_array((completed_keys->0) - 'destination' - 'requestId')
+            WHERE op='managed-atoms' AND completed_keys->0->>'locator'=$1`,
+          [slug],
+        );
+        const proposal = await insertProposal(engine, 'default', slug, 'Acme-example opens EU office');
+        await acceptProposal({ engine, brainDir: root, sourceId: 'default', config: ctx.config }, proposal);
+        const again = copyingChat();
+        expect((await run(engine, 'default', again.chat)).status, backend).toBe('ok');
+        expect(again.prompts.length, backend).toBe(1);
+      }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
+    }
+  }, 180_000);
 });

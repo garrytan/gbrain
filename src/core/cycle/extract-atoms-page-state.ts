@@ -95,7 +95,7 @@ export async function writeAtomPageState(
  * extracted again.
  */
 export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item: AtomPageInput, inputSha256: string,
-  page: { visibility: string; date: string | null; legacyInputSha256?: string }): Promise<string[] | null> {
+  page: { visibility: string; date: string | null; legacyInputSha256s?: string[] }): Promise<string[] | null> {
   if (!item.identity) return null;
   const [scan] = await engine.executeRaw<{ content_hash: string; tombstoned: boolean; fail_count: number; partial_input_chars: number | null;
     input_sha256: string | null; withdrawn_since: boolean }>(
@@ -106,24 +106,24 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
       WHERE scan.source_incarnation=$1::uuid AND scan.page_id=$2 ORDER BY scan.updated_at DESC LIMIT 1`,
     [item.identity.sourceIncarnation, item.identity.pageId, sourceId, item.slug]);
   // The same content offered again with nothing withdrawn since its scan is an explicit re-run: it extracts as before.
-  const digestMatches = scan?.input_sha256 === inputSha256 || (page.legacyInputSha256 != null && scan?.input_sha256 === page.legacyInputSha256);
+  const digestMatches = scan?.input_sha256 === inputSha256 || (scan?.input_sha256 != null && Boolean(page.legacyInputSha256s?.includes(scan.input_sha256)));
   if (!scan?.tombstoned || scan.partial_input_chars !== null || Number(scan.fail_count) >= MAX_DETERMINISTIC_FAILURES
     || !digestMatches || (scan.content_hash === item.contentHash && !scan.withdrawn_since)) return null;
   const atoms = await engine.executeRaw<{ slug: string; source_slug: string; visibility: string | null; date: string | null; source_hash: string | null;
-    predates_withdrawal: boolean }>(
+    managed: boolean; predates_withdrawal: boolean }>(
     `SELECT a.slug, a.frontmatter->>'source_slug' AS source_slug, a.frontmatter->>'visibility' AS visibility,
        a.frontmatter->>'date' AS date, a.frontmatter->>'source_hash' AS source_hash,
+       COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
        EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
          AND w.withdrawn_at > a.updated_at) AS predates_withdrawal
       FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL
-        AND COALESCE(a.frontmatter->>'managed_extraction', '') <> 'true'
         AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
           OR a.id IN (SELECT l.to_page_id FROM links l WHERE l.from_page_id=$3 AND l.link_source='atom-provenance'))
       FOR UPDATE OF a`,
     [sourceId, item.slug, item.identity.pageId]);
   const scanned = scan.content_hash.slice(0, 16), current = item.contentHash.slice(0, 16);
-  const fits = atoms.every(atom => atom.source_slug === item.slug && (atom.source_hash === scanned || atom.source_hash === current)
+  const fits = atoms.every(atom => !atom.managed && atom.source_slug === item.slug && (atom.source_hash === scanned || atom.source_hash === current)
     && sameInstant(atom.date, page.date) && (page.visibility === 'world') === (atom.visibility === 'world') && !atom.predates_withdrawal);
   return fits ? atoms.map(atom => atom.slug) : null;
 }
@@ -144,7 +144,7 @@ export const renamedFromSql = `SELECT r.slug FROM (SELECT alias_slug AS slug FRO
  * generation does (atoms adapter completeItems); null when the page has to be extracted. A stop before the move writes nothing.
  */
 export async function reuseUnchangedAtoms(engine: BrainEngine, sourceId: string, item: AtomPageInput, inputSha256: string,
-  page: { visibility: string; date: string | null; legacyInputSha256?: string }, signal?: AbortSignal): Promise<string[] | null> {
+  page: { visibility: string; date: string | null; legacyInputSha256s?: string[] }, signal?: AbortSignal): Promise<string[] | null> {
   if (!item.identity || !await reusableAtomScan(engine, sourceId, item, inputSha256, page)) return null;
   throwIfAborted(signal, 'extract_atoms');
   const { pageId, revision } = item.identity;

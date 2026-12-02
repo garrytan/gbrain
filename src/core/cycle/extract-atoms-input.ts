@@ -63,8 +63,8 @@ export interface ExtractAtomsInput {
   plan?: ExtractionPlan;
   /** A page's whole model input under this extractor version, stored with a complete scan (GST-4020: an edit that leaves it unchanged reuses the atoms). */
   inputSha256?: string;
-  /** Pre-#10886 digest (before stripping empty fence headings), matched read-only against existing checkpoints on upgrade. */
-  legacyInputSha256?: string;
+  /** Pre-#10886 digests (both stripped and unstripped under the v1 prefix), matched read-only against existing checkpoints on upgrade. */
+  legacyInputSha256s?: string[];
 }
 
 const EMPTY_FENCE_HEADING_LINE_RE = [
@@ -73,43 +73,38 @@ const EMPTY_FENCE_HEADING_LINE_RE = [
 ] as const;
 
 /**
- * Strip a trailing `## Facts` / `## Takes` heading that directly preceded an empty-rendered
- * fence, scanning backward in linear time over only the trailing whitespace and last line.
- */
-function stripTrailingEmptyFenceHeading(text: string, pair: number): string | null {
-  const lineRe = EMPTY_FENCE_HEADING_LINE_RE[pair];
-  if (!lineRe) return null;
-  let end = text.length;
-  let sawNewline = false;
-  while (end > 0) {
-    const ch = text.charCodeAt(end - 1);
-    if (ch === 10 || ch === 13) { sawNewline = true; end--; }
-    else if (ch === 32 || ch === 9) end--;
-    else break;
-  }
-  if (!sawNewline || end === 0) return null;
-  const lineStart = text.lastIndexOf('\n', end - 1) + 1;
-  if (!lineRe.test(text.slice(lineStart, end))) return null;
-  let prefixEnd = lineStart;
-  while (prefixEnd > 0) {
-    const ch = text.charCodeAt(prefixEnd - 1);
-    if (ch === 10 || ch === 13) prefixEnd--;
-    else break;
-  }
-  return text.slice(0, prefixEnd);
-}
-
-/**
  * Sanitize a page body for atom extraction as a world reader sees it, while dropping
  * any `## Facts` / `## Takes` heading that immediately introduced a fence rendered empty
  * (e.g. when accepting the first take appends `## Takes\n\n<takes fence>`). Headings with
- * prose or visible rows beneath them are kept untouched.
+ * prose or visible rows beneath them are kept untouched. Tracks the trailing whitespace
+ * boundary incrementally so successive empty fences stay strictly O(n).
  */
 function sanitizeAtomPageBody(raw: string, omitRows?: ReadonlySet<number>): string {
   if (typeof raw !== 'string') return '';
   const body = stripMaterializedMarkers(sanitizeText(raw));
   const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
   let output = '';
+  let lastNonWs = 0;
+  let trailingHasNewline = false;
+  const append = (chunk: string) => {
+    if (!chunk.length) return;
+    const base = output.length;
+    output += chunk;
+    let i = chunk.length;
+    let chunkNewline = false;
+    while (i > 0) {
+      const ch = chunk.charCodeAt(i - 1);
+      if (ch === 10 || ch === 13) { chunkNewline = true; i--; }
+      else if (ch === 32 || ch === 9) i--;
+      else break;
+    }
+    if (i > 0) {
+      lastNonWs = base + i;
+      trailingHasNewline = chunkNewline;
+    } else if (chunkNewline) {
+      trailingHasNewline = true;
+    }
+  };
   let cursor = 0;
   let strippedHeading = false;
   for (const region of regions) {
@@ -121,22 +116,42 @@ function sanitizeAtomPageBody(raw: string, omitRows?: ReadonlySet<number>): stri
     cursor = region.end;
     const text = body.slice(region.start, region.end);
     const replacement = region.pair === 0 ? renderFactsRegion(text, false, omitRows) : '';
-    const candidate = output + before;
+    append(before);
     if (replacement === '') {
-      const trimmed = stripTrailingEmptyFenceHeading(candidate, region.pair);
-      if (trimmed !== null) {
-        output = trimmed;
-        strippedHeading = true;
-        continue;
+      const lineRe = EMPTY_FENCE_HEADING_LINE_RE[region.pair];
+      if (lineRe && trailingHasNewline && lastNonWs > 0) {
+        const lineStart = output.lastIndexOf('\n', lastNonWs - 1) + 1;
+        if (lineRe.test(output.slice(lineStart, lastNonWs))) {
+          let prefixEnd = lineStart;
+          while (prefixEnd > 0) {
+            const ch = output.charCodeAt(prefixEnd - 1);
+            if (ch === 10 || ch === 13) prefixEnd--;
+            else break;
+          }
+          output = output.slice(0, prefixEnd);
+          let j = output.length;
+          let nl = false;
+          while (j > 0) {
+            const ch = output.charCodeAt(j - 1);
+            if (ch === 10 || ch === 13) { nl = true; j--; }
+            else if (ch === 32 || ch === 9) j--;
+            else break;
+          }
+          lastNonWs = j;
+          trailingHasNewline = nl;
+          strippedHeading = true;
+          continue;
+        }
       }
+    } else {
+      append(replacement);
     }
-    output = replacement !== '' ? candidate + replacement : candidate;
   }
   let tail = truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt);
   if (strippedHeading) {
     tail = tail.trim() === '' ? '' : tail.replace(/^(?:\r?\n)+/, output.length > 0 ? '\n\n' : '');
   }
-  return (output + tail).trimEnd();
+  return (output + tail).replace(/[\r\n]+$/, '');
 }
 
 /**
@@ -159,8 +174,10 @@ export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number,
     const body = sanitizeAtomPageBody(item.content, omitRows);
     const plan = planExtraction(body, watermark, { cap: maxInputChars, pipeline: 'extract_atoms', emptyTail: 'head' });
     const inputSha256 = atomInputDigest(body);
-    const legacyInputSha256 = legacyAtomInputDigest(sanitizeRemoteBody(item.content, { omitRows }));
-    return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: body.length, plan, inputSha256, legacyInputSha256 };
+    const rawSanitized = sanitizeRemoteBody(item.content, { omitRows });
+    const legacySet = new Set([legacyAtomInputDigest(body), legacyAtomInputDigest(`${body}\n`), legacyAtomInputDigest(rawSanitized)]);
+    const legacyInputSha256s = [...legacySet];
+    return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: body.length, plan, inputSha256, legacyInputSha256s };
   }
   const text = corpusTextForExtraction(item.filePath, item.content);
   const promptContent = truncateUtf8(text, maxInputChars);
