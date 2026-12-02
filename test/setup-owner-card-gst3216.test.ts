@@ -14,7 +14,11 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { runIdentity } from '../src/commands/identity.ts';
-import { ownerCardStep, readOwnerCard } from '../src/commands/setup-owner-card.ts';
+import { gitRepoOf, ownerCardStep, readOwnerCard } from '../src/commands/setup-owner-card.ts';
+import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
+import { PERSISTENCE_ADMIN_EXTENSIONS } from '../src/core/persistence/admin-contract.ts';
+import { inspectLockHolder } from '../src/core/pglite-lock.ts';
+import { symlinkSync } from 'node:fs';
 import { _resetCliOptionsForTest, getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
 import { BRAIN_FIRST_BEGIN, BRAIN_FIRST_END, type BrainFirstOutcome, type BrainFirstTarget } from '../src/core/setup/brain-first.ts';
 import { OWNER_CARD_BEGIN, OWNER_CARD_END, ownerCardFrom, renderOwnerCard, type OwnerCard } from '../src/core/setup/owner-card.ts';
@@ -60,6 +64,12 @@ describe('ownerCardFrom and renderOwnerCard', () => {
     expect(body).toContain('## Who the owner is');
     expect(body).toContain('- Email: alice@example.com');
     expect(body).toContain('gbrain setup codex --instructions-only --no-owner-card');
+  });
+
+  test('drops phone numbers written in any decimal digits (fullwidth included)', () => {
+    const card = ownerCardFrom(identity([{ kind: 'member_email', value: 'alice@example.com' }]),
+      { title: 'Alice Example', frontmatter: { aliases: ['\uFF0B\uFF11 \uFF14\uFF11\uFF15 \uFF15\uFF15\uFF15 \uFF10\uFF11\uFF10\uFF10', 'Al Example'] } })!;
+    expect(card.aliases).toEqual(['Al Example']);
   });
 
   test('never truncates an email and never shows a phone-number page slug', () => {
@@ -186,11 +196,64 @@ describe('ownerCardStep', () => {
     });
   });
 
-  test('a failed owner read with a card already in the file says the card was not refreshed; with none it stays quiet', async () => {
+  test('a preserved brain-first block on a brain that now serves several people still loses the card', async () => {
     const f = fixture();
     await withEnv({ GBRAIN_HOME: f.home }, async () => {
-      const quiet = ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, () => ({ error: 'timed out' }));
-      expect(describeOwnerCardOutcome(quiet.owner_card!, false)).toBeNull();
+      ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+      const o = ownerCardStep(f.outcome('accepted', 'preserve'), f.target, access, { dryRun: false }, () => ({ card: null, several: true }));
+      expect(o.owner_card?.action).toBe('remove');
+      expect(cards(read(f.path))).toBe(0);
+    });
+  });
+
+  test('a dry run of a fresh install previews the card write', async () => {
+    const f = fixture();
+    rmSync(f.path);
+    await withEnv({ GBRAIN_HOME: f.home }, async () => {
+      const o = ownerCardStep(f.outcome(), f.target, access, { dryRun: true }, reader());
+      expect(o.owner_card?.action).toBe('write');
+      expect(describeOwnerCardOutcome(o.owner_card!, true)).toContain('would write');
+      expect(existsSync(f.path)).toBe(false);
+    });
+  });
+
+  test('never writes into a file that resolves into a git repository, directly or through a symlink, and removes a card already there', async () => {
+    const f = fixture();
+    const repo = join(f.home, 'dotfiles');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    const real = join(repo, 'CLAUDE.md');
+    writeFileSync(real, read(f.path));
+    rmSync(f.path);
+    symlinkSync(real, f.path);
+    expect(gitRepoOf(f.path)).toBe(repo);
+    await withEnv({ GBRAIN_HOME: f.home }, async () => {
+      const o = ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+      expect(o.owner_card?.action).toBe('skip');
+      expect(describeOwnerCardOutcome(o.owner_card!, false)).toContain('git repository');
+      expect(cards(read(real))).toBe(0);
+      writeFileSync(real, read(real) + OWNER_CARD_BEGIN + '\nold\n' + OWNER_CARD_END + '\n');
+      expect(ownerCardStep(f.outcome('accepted', 'keep'), f.target, access, { dryRun: false }, reader()).owner_card?.action).toBe('remove');
+      expect(cards(read(real))).toBe(0);
+    });
+  });
+
+  test('a Claude Code entry that points at a hosted (HTTP) server gets no card from the local brain', async () => {
+    const f = fixture();
+    let reads = 0;
+    writeFileSync(join(f.home, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }));
+    await withEnv({ GBRAIN_HOME: f.home, HOME: f.home, CLAUDE_CONFIG_DIR: undefined }, async () => {
+      const o = ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, () => { reads++; return { card: CARD }; });
+      expect(cards(read(f.path))).toBe(0);
+      expect(o.owner_card?.action).toBe('skip');
+    });
+    expect(reads).toBe(0);
+  });
+
+  test('a failed owner read says so: the card was not written, or one already there was not refreshed', async () => {
+    const f = fixture();
+    await withEnv({ GBRAIN_HOME: f.home }, async () => {
+      const first = ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, () => ({ error: 'timed out' }));
+      expect(describeOwnerCardOutcome(first.owner_card!, false)).toContain('owner card not written: timed out');
       ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
       const stale = ownerCardStep(f.outcome('accepted', 'keep'), f.target, access, { dryRun: false }, () => ({ error: 'timed out' }));
       expect(describeOwnerCardOutcome(stale.owner_card!, false)).toContain('not refreshed');
@@ -328,6 +391,13 @@ describe('gbrain setup and gbrain identity --card', () => {
       expect(typeof got.card.slug).toBe('string');
     });
 
+    test('a running serve answers the same card through its owner_card administration', async () => {
+      expect(PERSISTENCE_ADMIN_EXTENSIONS).toContain('owner_card');
+      const got = await runPersistenceAdministration(pg, 'owner_card', {});
+      expect(got).toMatchObject({ serves: 'one' });
+      expect((got.card as OwnerCard).emails).toEqual(['alice@example.com']);
+    });
+
     test('says when the brain serves several people', async () => {
       await addMember(pg, 'bob-example');
       const lines: string[] = [];
@@ -337,4 +407,30 @@ describe('gbrain setup and gbrain identity --card', () => {
       expect(JSON.parse(lines.at(-1)!).serves).toBe('several');
     });
   });
+});
+
+describe('gbrain identity --card while a running serve holds the PGLite brain', () => {
+  test('the serve answers over its local socket instead of the command failing with pglite_busy', async () => {
+    const home = tmp();
+    const env = { HOME: home, GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined, GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined };
+    const init = await runCli(['init', '--pglite', '--no-embedding'], { env, cwd: home });
+    expect(init.exitCode).toBe(0);
+    const dbPath = JSON.parse(read(join(home, '.gbrain', 'config.json'))).database_path as string;
+    const spawnEnv: Record<string, string | undefined> = { ...process.env, HOME: home, GBRAIN_HOME: home };
+    for (const k of ['GBRAIN_BRAIN_ID', 'GBRAIN_SOURCE', 'DATABASE_URL', 'GBRAIN_DATABASE_URL']) delete spawnEnv[k];
+    const serve = Bun.spawn([process.execPath, '--no-env-file', CLI, 'serve'], { env: spawnEnv, cwd: home, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+    try {
+      const until = Date.now() + 60_000;
+      while (!inspectLockHolder(dbPath).held && Date.now() < until) await Bun.sleep(250);
+      expect(inspectLockHolder(dbPath).held).toBe(true);
+      let r = await runCli(['identity', '--card'], { env, cwd: home });
+      for (let i = 0; r.exitCode !== 0 && i < 20; i++) { await Bun.sleep(500); r = await runCli(['identity', '--card'], { env, cwd: home }); }
+      expect(r.stderr).not.toContain('pglite_busy');
+      expect(r.exitCode).toBe(0);
+      expect(JSON.parse(r.stdout.trim().split('\n').pop()!)).toMatchObject({ serves: 'one' });
+    } finally {
+      serve.kill();
+      await serve.exited;
+    }
+  }, 180_000);
 });

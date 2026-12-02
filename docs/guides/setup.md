@@ -429,8 +429,11 @@ page, as `gbrain identity --card` reads them from the brain, so the agent
 knows whom it works for. It tells the agent that only an exact match on one of
 those email addresses identifies the owner, never a name alone. It never carries phone numbers, never goes into a
 project file (`--scope project`, Cursor), and is removed (or never written) for
-a hosted or remote brain and for a brain that serves several people. It is read
-from the brain setup pinned (`--brain` or an earlier setup). Setup prints one `owner`
+a hosted or remote brain (a Claude Code or Codex entry with a URL counts), for a
+brain that serves several people, and for a file that resolves (through
+symlinks) into a git repository. It is read from the brain setup pinned
+(`--brain` or an earlier setup), through the running serve when a session holds
+the brain open. Setup prints one `owner`
 line naming the file it wrote, so a file you keep in public dotfiles is never a
 surprise. `--no-owner-card` removes the card and remembers the opt-out,
 `--owner-card` opts back in, and `--no-instructions` and `--remove` take it out

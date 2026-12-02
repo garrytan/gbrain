@@ -3,8 +3,10 @@
  * removing the marked card beside the brain-first block, and the setup step that decides whether to. The card itself
  * (what it says, how it renders) is core/setup/owner-card.ts.
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { claudeUserMcpConfigPath, codexConfigPath } from '../core/bootstrap/host-specs.ts';
+import { inspectCodexTomlTable } from '../core/bootstrap/codex-toml.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { configDir, isThinClient, loadConfig } from '../core/config.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
@@ -45,7 +47,9 @@ export function recordOwnerCardDecision(harness: string, path: string, value: 'a
 export function syncOwnerCard(opts: { harness: string; path: string; card: OwnerCard | null; dryRun: boolean }): OwnerCardOutcome {
   const { path } = opts;
   if (!opts.card) return removeOwnerCard({ path, dryRun: opts.dryRun, why: 'the brain names no owner yet' });
-  if (!existsSync(path)) return { action: 'skip', path, detail: `no owner card: ${path} does not exist` };
+  if (!existsSync(path)) return opts.dryRun
+    ? { action: 'write', path, detail: `owner card (name, aliases, emails and owner page; no phone numbers) in ${path}, which setup would create` }
+    : { action: 'skip', path, detail: `no owner card: ${path} does not exist` };
   const existing = readFileSync(path, 'utf8');
   const probe = probeBlock(OWNER_CARD_MARKERS, existing);
   if (probe.state === 'damaged') return { action: 'skip', path, detail: `owner card left alone: its markers in ${path} were hand-edited; fix or delete them, then re-run` };
@@ -71,52 +75,85 @@ export function removeOwnerCard(opts: { path: string; dryRun: boolean; why?: str
 
 /** One human line per outcome, matching setup's step lines; a quiet skip prints nothing. */
 export function describeOwnerCardOutcome(o: OwnerCardOutcome, dryRun: boolean): string | null {
-  if (o.action === 'skip' && !o.detail.startsWith('owner card left alone') && !o.detail.startsWith('owner card not refreshed')) return null;
+  if (o.action === 'skip' && !o.detail.startsWith('owner card')) return null;
   return `  ${(dryRun && (o.action === 'write' || o.action === 'remove') ? `would ${o.action}` : o.action).padEnd(8)} ${'owner'.padEnd(7)} ${o.detail}`;
 }
 
-/** The owner card as `gbrain identity --card` reads it from the brain behind this install, or why it could not. */
+/** Why the read failed, with the child's error code when it printed one (pglite_busy: a running session holds the brain). */
+function childFailure(r: { error?: Error; status: number | null; stderr?: unknown }): string {
+  const code = /Error \[([a-z0-9_]+)\]/.exec(String(r.stderr ?? ''))?.[1];
+  return `gbrain identity --card ${r.error ? `failed (${r.error.message})` : `exited ${r.status ?? 'on a signal'}`}${code ? ` (${code})` : ''}`;
+}
+
+/** The owner card as `gbrain identity --card` reads it from the brain setup pinned, or why it could not. */
 export function readOwnerCard(bin: string | null): { card: OwnerCard | null; several?: true } | { error: string } {
   if (!bin) return { error: 'no gbrain binary to read the owner from' };
   const r = spawnSync(bin, ['identity', '--card'], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...chosenBrainEnv() } });
-  if (r.status !== 0) return { error: `gbrain identity --card ${r.error ? `failed (${r.error.message})` : `exited ${r.status ?? 'on a signal'}`}` };
+  if (r.status !== 0) return { error: childFailure(r) };
   try {
     const got = JSON.parse(String(r.stdout).trim().split('\n').pop() ?? '') as { card: OwnerCard | null; serves: string };
     return got.serves === 'several' ? { card: null, several: true } : { card: got.card ?? null };
   } catch { return { error: 'gbrain identity --card printed no card' }; }
 }
 
+/** The URL of the harness's MCP entry when it is a hosted or HTTP connection (Claude Code user scope, Codex), else null. */
+export function harnessMcpUrl(harness: string, server: string | null): string | null {
+  if (!server) return null;
+  try {
+    const entry = harness === 'claude-code'
+      ? ((JSON.parse(readFileSync(claudeUserMcpConfigPath(), 'utf8')) as { mcpServers?: Record<string, unknown> }).mcpServers?.[server])
+      : harness === 'codex' ? inspectCodexTomlTable(codexConfigPath(), ['mcp_servers', server]).value : undefined;
+    const url = (entry as Record<string, unknown> | undefined)?.url;
+    return typeof url === 'string' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The git work tree the file really lives in (after symlinks), or null. */
+export function gitRepoOf(path: string): string | null {
+  let dir: string;
+  try { dir = existsSync(path) ? dirname(realpathSync(path)) : realpathSync(dirname(path)); } catch { return null; }
+  for (;;) {
+    if (existsSync(join(dir, '.git'))) return dir;
+    const up = dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+
 /**
  * The owner card beside an accepted brain-first block, in user-scope files only and never on a hosted, remote or
- * several-person brain. Declining the block (--no-instructions) or the card (--no-owner-card) removes it.
+ * several-person brain nor in a file that resolves into a git repository. Declining the block (--no-instructions) or
+ * the card (--no-owner-card) removes it.
  */
 export function ownerCardStep(o: BrainFirstOutcome, target: BrainFirstTarget, access: BrainFirstAccess, flags: { ownerCard?: boolean; dryRun: boolean; gbrainBin?: string },
   read: () => ReturnType<typeof readOwnerCard> = () => readOwnerCard(flags.gbrainBin ?? resolveGbrainBin())): BrainFirstOutcome {
   if (target.project) return o;
-  const skip = (why: string): BrainFirstOutcome => {
-    let present = false;
-    try { present = existsSync(o.path) && probeBlock(OWNER_CARD_MARKERS, readFileSync(o.path, 'utf8')).state !== 'absent'; } catch { present = true; }
-    return { ...o, owner_card: { action: 'skip', path: o.path, detail: present ? `owner card not refreshed in ${o.path}: ${why}; it may be stale (--no-owner-card removes it)` : `no owner card: ${why}` } };
+  const present = (): boolean => {
+    try { return existsSync(o.path) && probeBlock(OWNER_CARD_MARKERS, readFileSync(o.path, 'utf8')).state !== 'absent'; } catch { return true; }
   };
+  const skip = (why: string): BrainFirstOutcome => ({ ...o, owner_card: { action: 'skip', path: o.path, detail: present()
+    ? `owner card not refreshed in ${o.path}: ${why}; it may be stale (--no-owner-card removes it)`
+    : `owner card not written: ${why}` } });
+  const remove = (why: string): BrainFirstOutcome => ({ ...o, owner_card: removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why }) });
   const record = () => { if (flags.ownerCard !== undefined && !flags.dryRun) recordOwnerCardDecision(target.harness, o.path, flags.ownerCard ? 'accepted' : 'declined'); };
   try {
-    if (o.decision.value === 'declined') {
-      const removed = removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why: 'the brain-first block is off' });
-      record();
-      return { ...o, owner_card: removed };
-    }
-    if (ownerCardDecision(flags.ownerCard, target.harness, o.path) === 'declined') {
-      const removed = removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why: 'opted out; --owner-card opts back in' });
-      record();
-      return { ...o, owner_card: removed };
-    }
+    if (o.decision.value === 'declined') { const out = remove('the brain-first block is off'); record(); return out; }
+    if (ownerCardDecision(flags.ownerCard, target.harness, o.path) === 'declined') { const out = remove('opted out; --owner-card opts back in'); record(); return out; }
     record();
-    if (o.action !== 'write' && o.action !== 'keep') return o;
-    const shared = { path: o.path, dryRun: flags.dryRun, why: 'the brain is hosted, remote or serves several people' };
-    if (isThinClient(loadConfig()) || (access.kind === 'mcp' && access.serves === 'several')) return { ...o, owner_card: removeOwnerCard(shared) };
+    const hosted = harnessMcpUrl(target.harness, access.kind === 'mcp' ? access.server : null);
+    if (isThinClient(loadConfig()) || hosted || (access.kind === 'mcp' && access.serves === 'several')) return remove('the brain is hosted, remote or serves several people');
+    const repo = gitRepoOf(o.path);
+    if (repo) {
+      const out = remove(`the file resolves into the git repository ${repo}`);
+      return out.owner_card?.action === 'remove' ? out
+        : { ...o, owner_card: { action: 'skip', path: o.path, detail: `owner card left out: ${o.path} resolves into the git repository ${repo}, and the card never goes into a repository file` } };
+    }
     const got = read();
     if ('error' in got) return skip(got.error);
-    if (got.several) return { ...o, owner_card: removeOwnerCard(shared) };
+    if (got.several) return remove('the brain serves several people');
+    if (o.action !== 'write' && o.action !== 'keep') return o;
     return { ...o, owner_card: syncOwnerCard({ harness: target.harness, path: o.path, card: got.card, dryRun: flags.dryRun }) };
   } catch (e) {
     return skip(e instanceof Error ? e.message : String(e));
