@@ -892,6 +892,17 @@ impl Brain {
         })
     }
 
+    /// `readRecoveringHeadRow(id)`: the recovery record of a request that has a worktree and the worktree's
+    /// owner host, or null (`src/core/engine-sql/head-blocker.ts`).
+    #[napi]
+    pub fn read_recovering_head_row<'env>(
+        &self,
+        env: &'env Env,
+        id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_recovering_head_row(&id))
+    }
+
     /// `readIncompleteSyncReceipt(spec)`: the request id of a receipt that blocks a managed sync
     /// run's checkpoint, or null (`src/core/engine-sql/checkpoint-validation.ts`).
     #[napi]

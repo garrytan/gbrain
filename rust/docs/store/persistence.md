@@ -591,17 +591,25 @@ is not a uuid refuses with the uuid cast message.
 
 ## Head-blocker probe
 
-`brain.readHeadBlockerRows({ ids, priority })` answers `readHeadBlockerRows` (`engine-sql/head-blocker.ts`):
-one row per request in `ids` that is `queued`, in no fixed order. `claimable` is the claim rules above
-with no excluded or lane roots. `earlier` lists, by sequence, the pending requests of the same source
-incarnation with a lower sequence that the request may not pass (the queued-sync rule with `priority`),
-each as `{ request_id, state, claim_phase, execution_token, claim_lapsed, publication_started, recovery,
-principal_kind, principal_id }`, or is `null` when there is none. `backoff_until` is the stored
-`next_attempt_at` while it is later than now. The worktree, fence, effect recovery, request recovery,
-mirror and `ahead` fields join a worktree, and a Rust brain has none, so they are `null`. The host id
-decides only worktree ownership, so the store does not take it. An id that is not a uuid refuses with
-the uuid cast message. `readRecoveringHeadRow` needs a worktree too, so the TypeScript member answers
-`null` without a store call.
+`brain.readHeadBlockerRows({ ids, hostId, priority })` answers `readHeadBlockerRows` (`engine-sql/head-blocker.ts`):
+one row per request in `ids` that is `queued`, in no fixed order. `claimable` is the claim rules above for
+a consumer on `hostId`, with no excluded or lane roots. `earlier` lists, by sequence, the requests ahead of it
+that it may not pass, each as `{ request_id, state, claim_phase, execution_token, claim_lapsed,
+publication_started, recovery, principal_kind, principal_id }`, or is `null` when there is none: the pending
+requests of the same worktree (of the same source incarnation when the request has no worktree) under the
+queued-sync rule with `priority`, and the released deferred ones. `backoff_until` is the stored
+`next_attempt_at` while it is later than now. A request on a worktree also answers `owner_host_id` and
+`worktree_state` from the worktree row, `fence` (the first refresh of the worktree that is fenced, merged or
+recovery-required, as `{ id, state }`), `effect_recovery` (the effects of the worktree that hold a recovery
+record, by id), `mirrors` (the ids of its unsettled withdrawal mirrors that cover the request's slug),
+`request_recovery` (the requests of the worktree that hold a recovery record, by sequence) and, for a
+managed-sync row with `priority` on, `ahead` (the running or recovering foreground requests queued after it).
+A request with no worktree has `null` in all of these, as Postgres answers a null worktree. An id or a host id
+that is not a uuid refuses with the uuid cast message.
+
+`brain.readRecoveringHeadRow(id)` answers `readRecoveringHeadRow`: `{ ref, owner_host_id }`, the request's
+recovery record (the shape of one `request_recovery` entry) and the owner of its worktree, or `null` when the
+request holds no recovery record, has no worktree, or its worktree row is gone.
 
 ## Graduation blockers
 
