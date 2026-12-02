@@ -3,8 +3,10 @@
  * in src/cli/command-table.ts.
  */
 import type { BrainEngine } from '../../core/engine.ts';
+import type { CliDispatchContext } from '../command-table.ts';
 
-export async function run(engine: BrainEngine, args: string[]): Promise<void> {
+export async function run(engine: BrainEngine, args: string[], ctx?: CliDispatchContext): Promise<void> {
   const { runIdentity } = await import('../../commands/identity.ts');
-  await runIdentity(engine, args);
+  const config = engine ? (ctx?.SELECTED_CONFIG_BY_ENGINE.get(engine) ?? ({ engine: engine.kind } as never)) : undefined;
+  await runIdentity(engine, args, config);
 }

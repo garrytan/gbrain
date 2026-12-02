@@ -1,0 +1,337 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine, FactAttribution } from '../src/core/engine.ts';
+import { addMember } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { renderSessionParts } from '../src/core/transcripts/render.ts';
+import { runConversationRelink } from '../src/core/facts/conversation-relink.ts';
+import { operations, type OperationContext } from '../src/core/operations.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import * as maintenance from '../src/core/persistence/prepared-maintenance.ts';
+import * as derived from '../src/core/persistence/derived-facts.ts';
+import { publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
+import { OWNER_ENTITY_RECORD_OP, readRecordedOwnerEntity, listRecordedOwnerEntities, recordOwnerEntityChoice } from '../src/core/identity/owner-entity-record.ts';
+import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
+import { inheritRelinkedEntities } from '../src/core/facts/conversation-relink-carry.ts';
+import { ownerIdentity } from '../src/core/identity/owner.ts';
+import { renderCliError } from '../src/core/agent-output.ts';
+import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import { activatePersistence } from '../src/core/persistence/activation.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { AUDIT_ROW_SOURCES } from '../src/core/facts/audit-sources.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const sourceId = 'default';
+const old = 'memory/owner';
+const member = 'alice-example';
+const target = 'memory/members/alice-example';
+const source = 'cli:extract-conversation-facts';
+const unknown = 'speaker unknown';
+const opts = { sourceId };
+
+for (const backend of testBackends()) describe(`[${backend}] preview and apply owner fact repairs`, () => {
+  let db: BrainEngine;
+  let close: () => Promise<void>;
+  let page: string;
+  let n = 0;
+  const config = { engine: backend, embedding_disabled: true };
+  const home = () => db.executeRaw<{ entity_slug: string | null; context: string }>(
+    'SELECT entity_slug, context FROM facts WHERE source_id=$1 AND source=$2 AND expired_at IS NULL ORDER BY id', [sourceId, source]);
+  const record = async () => (await db.executeRaw<{ saved: unknown }>(
+    "SELECT completed_keys AS saved FROM op_checkpoints WHERE op='owner-identity-entity' AND fingerprint=$1", [sourceId]))[0]?.saved;
+  const fact = async (claim: string, attribution: FactAttribution | null, context = unknown, entity: string | null = null, via = source) =>
+    Number((await db.executeRaw<{ id: number }>(`INSERT INTO facts (source_id, entity_slug, fact, source, context, row_num, source_markdown_slug, attributed_to, visibility, valid_from)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'private','2026-01-02T10:00:00Z') RETURNING id`,
+    [sourceId, entity, claim, via, context, ++n, page, attribution]))[0]!.id);
+  const session = async (ownerMember: string | null = null, multi = false) => {
+    const part = renderSessionParts({ session: {
+      meta: { harness: 'claude-code', sessionId: 'example-1', ownerBasis: 'session_user' },
+      messages: [{ role: 'user', text: 'I grow apples at home.', timestamp: '2026-01-02T10:00:00.000Z' },
+        { role: 'assistant', text: 'Noted.', timestamp: '2026-01-02T10:01:00.000Z' },
+        ...(multi ? [{ role: 'assistant' as const, text: 'Later in the day.', timestamp: '2026-01-02T15:00:00.000Z' },
+          { role: 'assistant' as const, text: 'Another message.', timestamp: '2026-01-02T15:01:00.000Z' }] : [])] },
+      redactionCount: 0, imperativesFlagged: 0 }, { sourcePath: '', owner: { member: ownerMember } }).parts[0]!;
+    page = part.slug;
+    await importFromContent(db, page, part.content, { noEmbed: true, sourceId, ingested_via: 'cli:transcripts-ingest', source_kind: 'transcript:claude-code' });
+    return part.content;
+  };
+  beforeAll(async () => { ({ engine: db, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL : undefined)); }, 120_000);
+  afterAll(async () => { await close?.(); }, 60_000);
+  beforeEach(async () => {
+    for (const sql of ['DELETE FROM facts', 'DELETE FROM fact_withdrawals', 'DELETE FROM fact_purges', 'DELETE FROM op_checkpoints', 'DELETE FROM pages',
+      "DELETE FROM config WHERE key='access.owner_member'", 'DELETE FROM access_members']) await db.executeRaw(sql);
+    n = 0;
+  });
+
+  test('the ordinary mention relink never claims a speaker-unknown row', async () => {
+    await session();
+    await db.putPage('people/bob-example', { title: 'Bob Example', type: 'person', compiled_truth: 'notes', timeline: '', frontmatter: {} });
+    await fact('Bob Example grows apples.', 'user');
+    expect((await runConversationRelink(db, config, { ...opts, slugs: [page] })).pages).toEqual([]);
+    expect(await home()).toEqual([{ entity_slug: null, context: unknown }]);
+  });
+
+  test('publication records the source-local owner only when an active fact lands there', async () => {
+    await session();
+    const publish = (entity_slug: string, fact: string, expired_at?: Date) => db.transaction(tx =>
+      publishConversationFacts(tx, sourceId, page, [{ entity_slug, fact, source, expired_at }], { scope: 'full' }));
+    await publish('people/bob-example', 'Bob grows pears.');
+    await publish(old, 'I used to grow pears.', new Date('2025-01-01'));
+    expect(await listRecordedOwnerEntities(db)).toEqual([]);
+    await publish(old, 'I grow apples.');
+    const choice = await readRecordedOwnerEntity(db, sourceId);
+    expect(choice).toMatchObject({ source_id: sourceId, member: null, entity_slug: old, basis: 'reserved_page' });
+    await publish(old, 'I grow plums.');
+    expect(await listRecordedOwnerEntities(db)).toEqual([choice!]);
+  });
+
+  test('a newer extraction cannot lose the prior owner location while it still holds active claims', async () => {
+    await addMember(db, member, { email: 'alice@example.com' }); await setOwner(db, member);
+    await session(member);
+    const previous = 'people/alice-example';
+    const card = { title: 'Alice Example', type: 'person', compiled_truth: 'notes', timeline: '' };
+    const publish = (entity_slug: string, fact: string) => db.transaction(tx =>
+      publishConversationFacts(tx, sourceId, page, [{ entity_slug, fact, source }], { scope: 'window' }));
+    await db.putPage(previous, { ...card, frontmatter: { email: 'alice@example.com' } }, { sourceId });
+    await publish(previous, 'I grow apples.');
+    expect((await readRecordedOwnerEntity(db, sourceId))?.entity_slug).toBe(previous);
+    await db.putPage(previous, { ...card, frontmatter: {} }, { sourceId });
+    await publish(target, 'I grow pears.');
+    expect((await home()).map(f => f.entity_slug)).toEqual([previous, target]);
+    expect((await readRecordedOwnerEntity(db, sourceId))?.entity_slug).toBe(previous);
+  });
+
+  test('preview writes nothing; only proven rows link to the absent reserved page', async () => {
+    const { runOwnerFactRelink } = await import('../src/core/facts/owner-relink.ts');
+    await session(null, true);
+    const span = (a: string, b: string) => `from ${page} segment 2026-01-02T${a}:00.000Z..2026-01-02T${b}:00.000Z — ${unknown}`;
+    await fact('I grow apples.', 'user', span('10:00', '10:01'));
+    await fact('The owner grows apples.', 'assistant');
+    await fact('The owner has a garden.', 'other');
+    await fact('I live near a lake.', null, span('15:00', '15:01'));
+    await fact('I walk every morning.', 'user');
+    await fact('I buy seeds.', 'other', unknown + ' — owner mention unverified');
+    await fact('I grow pears.', 'assistant');
+    await db.executeRaw("INSERT INTO fact_purges(source_id, visibility, subject, fact_hash) VALUES ($1,'private',$2,gbrain_fact_fingerprint($3))", [sourceId, old, 'I grow pears.']);
+    const rows = await home();
+    const before = await db.executeRaw('SELECT * FROM op_checkpoints');
+    const preview = await runOwnerFactRelink(db, config, opts);
+    expect(preview).toMatchObject({ dry_run: true, linked: 3, skipped: { inferred_owner_mention: 1, window_unprovable: 2, withdrawn_or_purged: 1 } });
+    expect(await home()).toEqual(rows);
+    expect(await db.executeRaw('SELECT * FROM op_checkpoints')).toEqual(before);
+    expect(await db.getPage(old, { sourceId })).toBeNull();
+    expect((await runOwnerFactRelink(db, config, { ...opts, apply: true })).linked).toBe(3);
+    expect((await home()).map(r => r.entity_slug)).toEqual([old, old, old, null, null, null, null]);
+    expect((await home())[0]!.context).toBe(span('10:00', '10:01').replace(unknown, 'owner relinked from speaker_owner'));
+    expect(await record()).toBeDefined();
+  });
+
+  test('stale outcomes and untrusted pages do not link; forced extraction cannot carry a lost owner proof', async () => {
+    const { runOwnerFactRelink } = await import('../src/core/facts/owner-relink.ts');
+    const content = await session();
+    await fact('I grow apples at home.', 'user');
+    const outcome = await fact('EXTRACTION_COMPLETE', null, 'outcome', null, AUDIT_ROW_SOURCES[0]);
+    expect((await runOwnerFactRelink(db, config, { ...opts, apply: true })).skipped.stale_outcome).toBe(1);
+    await db.executeRaw('DELETE FROM facts WHERE id=$1', [outcome]);
+    expect((await runOwnerFactRelink(db, config, { ...opts, apply: true })).linked).toBe(1);
+    await db.putPage(old, { title: 'Owner', type: 'person', compiled_truth: 'notes', timeline: '', frontmatter: {} });
+    await operations.find(o => o.name === 'put_page')!.handler({ engine: db, config, remote: true, dryRun: false, sourceId,
+      logger: { info() {}, warn() {}, error() {} } } as OperationContext, { slug: page, expected_revision: (await db.readPageSnapshot(page, { sourceId }))!.revision,
+      content: content.replace('Noted.', 'Noted your changes.') });
+    await fact('Another unproven claim.', 'other');
+    expect((await runOwnerFactRelink(db, config, opts)).skipped.untrusted_speaker_owner).toBe(1);
+    const result = await runExtractConversationFactsCore(db, { sourceId, slugs: [page], force: true, sleepMs: 0, overrideDisabled: true,
+      extractor: async () => [{ fact: 'I grow apples at home.', entity_slug: null, kind: 'fact', source: 'test', confidence: 1, notability: 'high' }] });
+    expect(result.pages_processed).toBe(1);
+    expect(await db.executeRaw("SELECT entity_slug FROM facts WHERE fact='I grow apples at home.' AND expired_at IS NULL")).toEqual([{ entity_slug: null }]);
+  });
+
+  test('a historical row with only a mention of the owner stays unlinked', async () => {
+    const { runOwnerFactRelink } = await import('../src/core/facts/owner-relink.ts');
+    await addMember(db, member, { email: 'alice@example.com' }); await setOwner(db, member);
+    await db.putPage('people/alice-example', { title: 'Alice Example', type: 'person', compiled_truth: 'notes', timeline: '', frontmatter: { email: 'alice@example.com' } });
+    await session(member);
+    await fact('Alice Example grows apples.', 'assistant');
+    expect(await runOwnerFactRelink(db, config, { ...opts, apply: true })).toMatchObject({ linked: 0, reextract_slugs: [page], skipped: { inferred_owner_mention: 1 } });
+    expect(await home()).toEqual([{ entity_slug: null, context: unknown }]);
+  });
+
+  test('move binds approval, skips the whole crossing chain and gives the occupied slot to the ontology observation', async () => {
+    const { runOwnerMoveEntity } = await import('../src/core/facts/owner-relink.ts');
+    await session();
+    const free = await fact('I grow apples.', 'user', 'from page', old);
+    const left = await fact('I grow pears.', 'user', 'from page', old);
+    const middle = await fact('I grow plums.', 'user', 'from page', old);
+    const outside = await fact('They grow grapes.', 'user', 'manual', old, 'manual');
+    await db.executeRaw('UPDATE facts SET superseded_by=$2 WHERE id=$1', [left, middle]);
+    await db.executeRaw('UPDATE facts SET superseded_by=$2 WHERE id=$1', [middle, outside]);
+    await addMember(db, member); await setOwner(db, member);
+    const slot = await fact('The orchard is in town.', null, 'ontology', target, 'ontology');
+    await db.executeRaw("UPDATE facts SET dimension='location', value='town', value_hash='hash-a' WHERE id=ANY($1::bigint[])", [[free, slot]]);
+    const first = await runOwnerMoveEntity(db, config, opts);
+    expect(first).toMatchObject({ moved: 1, dry_run: true, excluded_fenced: 1, slot_collisions: 1, skipped: { supersession_crosses: 2 } });
+    expect(await db.executeRaw('SELECT 1 FROM op_checkpoints')).toEqual([]);
+    await expect(runOwnerMoveEntity(db, config, { ...opts, apply: true })).rejects.toMatchObject({ code: 'invalid_params', fix: { argv: expect.arrayContaining(['--move-entity']) } });
+    await db.executeRaw("UPDATE facts SET context='from page — entity relinked from mention' WHERE id=$1", [free]);
+    await expect(runOwnerMoveEntity(db, config, { ...opts, apply: true, expect: first.preview_hash })).rejects.toMatchObject({ code: 'preview_changed', fix: { argv: expect.arrayContaining(['--move-entity']) } });
+    const preview = await runOwnerMoveEntity(db, config, opts);
+    expect((await runOwnerMoveEntity(db, config, { ...opts, apply: true, expect: preview.preview_hash })).moved).toBe(1);
+    expect((await home()).map(r => r.entity_slug)).toEqual([target, old, old]);
+    expect((await home())[0]!.context).toBe('from page — previous subject linked from mention — owner entity moved');
+    expect(await db.executeRaw('SELECT dimension FROM facts WHERE id=$1', [free])).toEqual([{ dimension: null }]);
+    expect(await db.executeRaw('SELECT dimension FROM facts WHERE id=$1', [slot])).toEqual([{ dimension: 'location' }]);
+    expect(await record()).toBeUndefined();
+  });
+
+  test('a changed claim keeps its old slot and never advances the owner record', async () => {
+    const { runOwnerMoveEntity } = await import('../src/core/facts/owner-relink.ts');
+    await session();
+    await addMember(db, member); await setOwner(db, member);
+    const id = await fact('I grow apples.', 'user', 'from page', old);
+    const other = await fact('A distinct observation.', null, 'ontology', target, 'ontology');
+    await db.executeRaw("UPDATE facts SET dimension='location', value='town', value_hash='hash-a' WHERE id=ANY($1::bigint[])", [[id, other]]);
+    const preview = await runOwnerMoveEntity(db, config, opts);
+    const write = derived.writeDerivedFacts;
+    const drift = spyOn(derived, 'writeDerivedFacts').mockImplementation(async (engine, source, slug, fn) => {
+      await engine.executeRaw("UPDATE facts SET fact='A different claim.' WHERE id=$1", [id]);
+      return write(engine, source, slug, fn);
+    });
+    try {
+      expect(await runOwnerMoveEntity(db, config, { ...opts, apply: true, expect: preview.preview_hash })).toMatchObject({ moved: 0, changed: 1 });
+    } finally { drift.mockRestore(); }
+    expect(await db.executeRaw('SELECT entity_slug, dimension FROM facts ORDER BY id')).toEqual([
+      { entity_slug: old, dimension: 'location' }, { entity_slug: target, dimension: 'location' }]);
+    expect(await record()).toBeUndefined();
+  });
+
+  test('moving a single alternate home keeps the only pointer to facts on the former owner page', async () => {
+    const { runOwnerMoveEntity } = await import('../src/core/facts/owner-relink.ts');
+    await addMember(db, member, { email: 'alice@example.com' }); await setOwner(db, member);
+    const former = 'directory/alice-example';
+    const person = { title: 'Alice Example', type: 'person' as const, compiled_truth: 'notes', timeline: '', frontmatter: { email: 'alice@example.com' } };
+    await db.putPage(former, person);
+    await session(member);
+    await db.transaction(tx => publishConversationFacts(tx, sourceId, page, [{ fact: 'I grow apples.', source, entity_slug: former }], { scope: 'full' }));
+    const before = await readRecordedOwnerEntity(db, sourceId);
+    expect(before?.entity_slug).toBe(former);
+    await db.putPage(former, { ...person, frontmatter: {} });
+    await fact('I grow pears.', 'user', 'from page', old);
+    const narrow = { ...opts, from: old };
+    const preview = await runOwnerMoveEntity(db, config, narrow);
+    expect((await runOwnerMoveEntity(db, config, { ...narrow, apply: true, expect: preview.preview_hash })).moved).toBe(1);
+    expect(await readRecordedOwnerEntity(db, sourceId)).toEqual(before);
+    const finish = await runOwnerMoveEntity(db, config, opts);
+    expect(finish.from_entities).toContain(former);
+    expect((await runOwnerMoveEntity(db, config, { ...opts, apply: true, expect: finish.preview_hash })).moved).toBe(1);
+    expect((await readRecordedOwnerEntity(db, sourceId))?.entity_slug).toBe(target);
+  });
+
+  test('purgeStaleCheckpoints keeps live owner-identity-entity records and purges archived or stale incarnations', async () => {
+    const id = await ownerIdentity(db);
+    await recordOwnerEntityChoice(db, sourceId, id, old);
+    await db.executeRaw("INSERT INTO sources(id,name,archived) VALUES('old-src','old-src',true)");
+    await db.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES
+      ($1,'old-src',jsonb_build_array(jsonb_build_object('source_id','old-src','source_incarnation','00000000-0000-0000-0000-000000000001','member',null,'entity_slug',$2::text,'basis','reserved_page','recorded_at',now())),now()-interval '30 days'),
+      ($1,'stale-inc',jsonb_build_array(jsonb_build_object('source_id','stale-inc','source_incarnation','00000000-0000-0000-0000-000000000002','member',null,'entity_slug',$2::text,'basis','reserved_page','recorded_at',now())),now()-interval '30 days')`,
+      [OWNER_ENTITY_RECORD_OP, old]);
+    await db.executeRaw("INSERT INTO sources(id,name) VALUES('stale-inc','stale-inc')");
+    await db.executeRaw("UPDATE op_checkpoints SET updated_at = now() - interval '30 days' WHERE op=$1", [OWNER_ENTITY_RECORD_OP]);
+    const purged = await purgeStaleCheckpoints(db, 7);
+    expect(purged).toBe(2);
+    expect((await readRecordedOwnerEntity(db, sourceId))?.entity_slug).toBe(old);
+    expect(await db.executeRaw('SELECT fingerprint FROM op_checkpoints WHERE op=$1 ORDER BY fingerprint', [OWNER_ENTITY_RECORD_OP])).toEqual([{ fingerprint: sourceId }]);
+  });
+
+  test('inheritRelinkedEntities never carries owner relink or owner entity move notes across re-extraction', async () => {
+    const slug = 'conversations/carry-check';
+    await db.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A person.' }, opts);
+    await db.executeRaw(`INSERT INTO facts(source_id,source_markdown_slug,entity_slug,fact,context,source,expired_at,row_num) VALUES
+      ($1,$2,'people/alice-example','Claim relinked','entity relinked from mention; owner relinked from speaker_owner',$3,now(),1),
+      ($1,$2,'people/alice-example','Claim moved','entity relinked from mention; owner entity moved',$3,now(),2),
+      ($1,$2,'people/alice-example','Claim regular','entity relinked from mention',$3,now(),3)`,
+      [sourceId, slug, source]);
+    const rows: Array<{ fact: string; entity_slug: string | null; context: string | null }> = [
+      { fact: 'Claim relinked', entity_slug: null, context: null },
+      { fact: 'Claim moved', entity_slug: null, context: null },
+      { fact: 'Claim regular', entity_slug: null, context: null },
+    ];
+    const carried = await inheritRelinkedEntities(db, sourceId, slug, rows);
+    expect(carried[0]?.entity_slug).toBeNull();
+    expect(carried[1]?.entity_slug).toBeNull();
+    expect(carried[2]?.entity_slug).toBe('people/alice-example');
+  });
+
+  test('owner_degraded carries fix.argv and write_pending renders exit code 10 with write-request fix', async () => {
+    const { runOwnerFactRelink, runOwnerMoveEntity } = await import('../src/core/facts/owner-relink.ts');
+    await db.executeRaw("INSERT INTO sources(id,name,config) VALUES('mail-deg','mail-deg',jsonb_build_object('kind','google','g_account','alice@example.com'))");
+    await db.setConfig('schema_pack', 'unavailable-fixture');
+    try {
+      await expect(runOwnerFactRelink(db, config, opts)).rejects.toMatchObject({
+        code: 'owner_degraded',
+        fix: { argv: ['gbrain', 'identity', '--json'] },
+      });
+      await expect(runOwnerMoveEntity(db, config, opts)).rejects.toMatchObject({
+        code: 'owner_degraded',
+        fix: { argv: ['gbrain', 'identity', '--json'] },
+      });
+    } finally {
+      await db.executeRaw("DELETE FROM config WHERE key = 'schema_pack'");
+      await db.executeRaw("DELETE FROM sources WHERE id = 'mail-deg'");
+    }
+    const reqId = '11111111-1111-4111-a111-111111111111';
+    const pendingErr = Object.assign(new OperationError('write_pending', 'The write is still pending.', `Check status with gbrain write-request -- ${reqId}.`), {
+      requestId: reqId,
+      fix: { argv: ['gbrain', 'write-request', '--', reqId], consent: [] as const, actor: 'agent' as const, why: 'Read the pending receipt.', requires_exclusive: false },
+    });
+    const rendered = renderCliError(pendingErr, { json: true, command: 'facts', tty: false });
+    expect(rendered.exitCode).toBe(10);
+    const body = JSON.parse(rendered.stdout!);
+    expect(body.code).toBe('write_pending');
+    expect(body.fix.argv).toEqual(['gbrain', 'write-request', '--', reqId]);
+  });
+
+  test('managed repo-less relink and move use receipts and advance the owner record only after the last batch', async () => {
+    const { runOwnerMoveEntity, runOwnerFactRelink, OWNER_MOVE_INTENT, OWNER_RELINK_INTENT } = await import('../src/core/facts/owner-relink.ts');
+    await addMember(db, member); await setOwner(db, member);
+    await db.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'notes', timeline: '', frontmatter: { email: 'alice@example.com' } });
+    await session(member); await fact('I grow apples.', 'user');
+    const homeDir = await mkdtemp(join(tmpdir(), 'gbrain-owner-'));
+    try {
+      await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+        await db.setConfig('persistence.unbound_write', 'database_only');
+        await activatePersistence(db, { confirmQuiesced: true });
+        try {
+          expect((await runOwnerFactRelink(db, config, { ...opts, apply: true })).linked).toBe(1);
+          expect((await home())[0]?.entity_slug).toBe(target);
+          expect(JSON.stringify(await record())).toContain(target);
+          await db.executeRaw("UPDATE access_members SET email='alice@example.com' WHERE id=$1", [member]);
+          const preview = await runOwnerMoveEntity(db, config, opts);
+          const submit = maintenance.submitDatabaseMaintenanceIntent;
+          let pendingId: string | undefined;
+          const pending = spyOn(maintenance, 'submitDatabaseMaintenanceIntent').mockImplementation(async (engine, auth, anchor, intent, id) => {
+            await submit(engine, auth, anchor, intent, id);
+            pendingId = id;
+            throw new OperationError('write_pending', 'The receipt has not reached the waiter.');
+          });
+          try {
+            await expect(runOwnerMoveEntity(db, config, { ...opts, expect: preview.preview_hash, apply: true })).rejects.toMatchObject({
+              code: 'write_pending', fix: { argv: ['gbrain', 'write-request', '--', expect.any(String)] },
+            });
+          } finally { pending.mockRestore(); }
+          expect(await db.executeRaw("SELECT 1 FROM op_checkpoints WHERE op='repair-approval'")).toHaveLength(1);
+          expect((await runOwnerMoveEntity(db, config, { ...opts, expect: preview.preview_hash, apply: true })).moved).toBe(1);
+          expect((await home())[0]?.entity_slug).toBe('people/alice-example');
+          expect(JSON.stringify(await record())).toContain('people/alice-example');
+          expect(await db.executeRaw("SELECT state FROM persistence_requests WHERE intent->>'kind'=ANY($1::text[])", [[OWNER_MOVE_INTENT, OWNER_RELINK_INTENT]])).toEqual([{ state: 'committed' }, { state: 'committed' }]);
+          expect(await db.executeRaw("SELECT state FROM persistence_requests WHERE request_id=$1 AND intent->>'kind'=$2", [pendingId, OWNER_MOVE_INTENT])).toEqual([{ state: 'committed' }]);
+          expect(await db.executeRaw("SELECT 1 FROM op_checkpoints WHERE op='repair-approval'")).toEqual([]);
+        } finally { await disposePersistenceConsumer(db); }
+      });
+    } finally { await rm(homeDir, { recursive: true, force: true }); }
+  }, 90_000);
+});

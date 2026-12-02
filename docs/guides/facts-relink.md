@@ -209,6 +209,48 @@ fact saved with `attributed_to` assistant or other) to an entity page. Such a
 fact is counted as `not_user_attributed` and left where it was saved: recall
 still finds it, and doctor `unlinked_facts` does not count it.
 
+<a id="owner"></a>
+## Owner facts
+
+Conversation facts whose subject was the brain's owner are stored without an
+entity and marked `speaker unknown` whenever the conversation page did not
+prove which speaker was the owner (for example, pages imported before
+`speaker_owner` existed). Plain `gbrain facts relink` and `--conversation`
+never claim those rows.
+
+After backfilling `speaker_owner` on Google or iMessage pages (see
+[Identity backfill](repair.md#identity-backfill)), link the newly proven rows
+with a free, preview-first pass:
+
+```bash
+gbrain facts relink --owner --source <id> --json           # preview: counts and $0 spend, writes nothing
+gbrain facts relink --owner --source <id> --apply --json   # apply only proven rows
+```
+
+Only rows whose page now carries a trusted `speaker_owner` marker and proves
+the row's window link to the owner entity (no model call, $0). Rows whose
+owner subject came only from mention inference stay unlinked and list the paid
+`gbrain extract-conversation-facts --force --dry-run` preview command.
+
+When the owner entity changes later (for example, adding a person page with
+your email moves the owner entity from `memory/owner` to `people/alice-example`),
+`gbrain doctor --only owner_identity` reports the flip read-only and gives the
+preview command to move active derived conversation facts onto the new owner
+entity:
+
+```bash
+gbrain facts relink --owner --move-entity --source <id> --json
+gbrain facts relink --owner --move-entity --source <id> --apply --expect <preview_hash> --json
+```
+
+Moving requires `--apply --expect <preview_hash>` from the preview. Crossing
+supersession chains and withdrawn claims are skipped, and the recorded owner
+entity advances only after all moved rows land cleanly. On a managed brain,
+both commands publish through the coordinator; if a write stays pending (exit
+10, `write_pending`) or hits `writer_coordinator_required`, `preview_changed`,
+or `owner_degraded`, follow `fix.argv` in the JSON error envelope before
+resuming the same command.
+
 ## Why a fact was not linked
 
 | Reason | Remembered | What to do |

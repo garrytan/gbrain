@@ -7,6 +7,7 @@ import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
+import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
 
 /** Max paths per append-INSERT round-trip; bounds the param-array size. */
 const APPEND_CHUNK = 1000;
@@ -502,7 +503,9 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * tombstone failure records and parks (#6741, purge-parks.ts) leave only with
  * their tombstone, its purge or a rearm; an open #6729 rename-identity downgrade
  * record stays until its pair is settled or its old page is restored or purged, and a #7130 managed sync
- * deletion record while its tombstone (same page id and deleted_at) exists.
+ * deletion record while its tombstone (same page id and deleted_at) exists, and
+ * GST-3216's recorded owner entity choice (`owner-identity-entity`) while its
+ * source incarnation is live and unarchived.
  */
 export async function purgeStaleCheckpoints(
   engine: BrainEngine,
@@ -529,6 +532,10 @@ export async function purgeStaleCheckpoints(
            AND op<>'owed-page-purge'
            AND NOT (op='sync-identity-downgrade' AND completed_keys->0->>'disposition' IS NULL AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'old_deleted_at')::timestamptz))
+           AND NOT (op='${OWNER_ENTITY_RECORD_OP}' AND EXISTS (
+             SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint
+               AND s.incarnation::text=op_checkpoints.completed_keys->0->>'source_incarnation'
+               AND s.archived IS NOT TRUE))
            AND NOT (op IN ('sync-hold','sync-hold-retry','sync-import-provenance','plain-directory-agreed','sync-hold-summary','sync-conversions','${FENCE_CANDIDATE_OP}','${FENCE_SCAN_OP}','${FENCE_REPAIR_ATTEMPT_OP}','${FENCE_UNCOMMITTED_OP}',${SYNC_PASS_ROW_OPS.map(op => `'${op}'`).join(',')})
              AND NOT (op='sync-hold-summary' AND COALESCE((completed_keys->0->>'count')::int,0)=0)
              AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.completed_keys->0->>'source_id'

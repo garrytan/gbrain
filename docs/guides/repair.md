@@ -5751,6 +5751,47 @@ own pages, and its `fix` is the next step this connection can actually take:
 A fix never names a call the connection cannot make: read-only access,
 operator pins, the grant's snapshot and `GBRAIN_MCP_FORCE_SURFACE` all hold.
 
+<a id="identity-backfill"></a>
+## Identity backfill
+
+Pages imported from Google Mail or iMessage before `speaker_owner` existed
+do not carry an owner speaker marker, so conversation extraction leaves owner
+claims unlinked as `speaker unknown`. `gbrain identity backfill` is a
+preview-first local command that stamps `speaker_owner` onto stored pages
+where the page itself proves which speaker is the owner:
+
+```bash
+gbrain identity backfill --source <id> --json
+gbrain identity backfill --source <id> --apply --expect <preview_hash> --json
+```
+
+What it checks and guarantees:
+
+- **Preview first, $0 spend:** running without `--apply` reads the source and
+  prints eligible counts, skip reasons, sample slugs, `estimated_spend_usd: 0`,
+  and a `preview_hash`. Applying requires `--apply --expect <preview_hash>`.
+- **No paid re-extraction:** backfilling updates only `speaker_owner` in
+  frontmatter, keeps verified connector authorship intact, preserves existing
+  embeddings, and never moves an extraction watermark.
+- **Canonical writes:** unmanaged files commit through `gbrain git commit-push`
+  (or the iMessage owned-folder writer) under the source lock; managed sources
+  publish through the coordinator and honor `writer_coordinator_required`.
+- **Recovery contract:** `commit_lock_busy` retries once before failing with
+  `fix.argv` pointing to the same approved apply; `write_pending` exits 10
+  with `fix.argv` naming `gbrain write-request -- <id>`; `shared_source_unowned`
+  and `preview_changed` carry read-only `fix.argv` recovery commands.
+- **Stored-page evidence limits:** backfill works only from what the stored
+  connector page holds (connector authorship, matching Google account, `SENT`
+  label, sent-arrow headings, message counts, and label-collision checks).
+  Because Gmail `labels` is a thread-level union and named iMessage groups may
+  have a group title separate from sender labels, structural checks are not an
+  independent per-message proof; any page that fails a structural or collision
+  check is skipped rather than guessed.
+
+After applying backfill, link any previously `speaker unknown` owner facts
+with `gbrain facts relink --owner --source <id>` (see
+[Owner facts](facts-relink.md#owner)).
+
 ## Related
 
 - [Write refusal reasons](write-refusals.md) — what a refused write means and the recovery command

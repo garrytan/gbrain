@@ -4755,6 +4755,16 @@ Reasons: `queue_full`, `inflight_bytes`, `connections`.
 
 More: [docs/guides/google-socket.md#error-codes](../../docs/guides/google-socket.md#error-codes)
 
+### owner_degraded
+
+<a id="owner_degraded"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The brain owner identity could not be resolved reliably, so no owner facts were changed. | When the schema pack person types cannot be loaded or the owner identity is degraded, guessing an owner page could file facts on the wrong entity. | Inspect owner identity with gbrain identity --json and fix the reported issue before retrying. Run: gbrain identity --json | agent | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/facts-relink.md#owner](../../docs/guides/facts-relink.md#owner)
+
 ### owner_ipc_peer_refused
 
 <a id="owner_ipc_peer_refused"></a>
@@ -7092,6 +7102,16 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | The server does not expose the shared-skills protocol. | A capability this request needs is not configured or not reachable on this brain. | A required capability is not available on this brain. Run `gbrain doctor --json` to see what is missing. | agent | `gbrain doctor --json` | 1 | no |
+
+### shared_source_unowned
+
+<a id="shared_source_unowned"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| This source does not belong to one member, so no owner speaker can be proven for backfill. | Backfilling speaker_owner requires a source owned by one person (a personal brain or a source bound to one member); on a shared source, connector labels like Me cannot be attributed to one member. | Bind the source to its owning member with gbrain access member source add, or inspect owner identity with gbrain identity --json. Run: gbrain identity --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/repair.md#identity-backfill](../../docs/guides/repair.md#identity-backfill)
 
 ### skill_activate_conflict
 
