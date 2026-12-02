@@ -61,6 +61,7 @@ test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
 test/backup-restore-brain-id.test.ts
 test/behavior-change-notice.test.ts
+test/belief-history-remote-fields.test.ts
 test/belief-ledger-append-owner.test.ts
 test/belief-ledger-coverage.test.ts
 test/belief-ledger-fingerprint-v3.test.ts
@@ -189,9 +190,16 @@ test/engine-parity/attest-rights.test.ts
 test/engine-parity/attested-actor-link.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/backup-readiness-callers.test.ts
+test/engine-parity/belief-history-remote-foreign-subjects.test.ts
+test/engine-parity/belief-history-remote-named-subjects.test.ts
+test/engine-parity/belief-history-remote-page-link-only.test.ts
+test/engine-parity/belief-history-remote-read.test.ts
+test/engine-parity/belief-history-remote-rename.test.ts
+test/engine-parity/belief-history-remote-reused-old-slug.test.ts
 test/engine-parity/belief-ledger.test.ts
 test/engine-parity/belief-purge-ledger.test.ts
 test/engine-parity/belief-purge-probes.test.ts
+test/engine-parity/belief-reconcile-cause-copy.test.ts
 test/engine-parity/bench-save-repro.test.ts
 test/engine-parity/bound-write.test.ts
 test/engine-parity/brief-reads.test.ts
@@ -480,6 +488,7 @@ test/engine-parity/page-extraction-state.test.ts
 test/engine-parity/page-fence-writes.test.ts
 test/engine-parity/page-lock-anchors.test.ts
 test/engine-parity/page-mutation-reads.test.ts
+test/engine-parity/page-policy-reads.test.ts
 test/engine-parity/page-purge-holds.test.ts
 test/engine-parity/page-purge-journal.test.ts
 test/engine-parity/page-purge-probes.test.ts
@@ -543,6 +552,8 @@ test/engine-parity/refusal-swallow-sites.test.ts
 test/engine-parity/refusal-swallow-sources.test.ts
 test/engine-parity/refusal-swallows-lane4.test.ts
 test/engine-parity/relational-reads.test.ts
+test/engine-parity/relationship-note-origin-dates.test.ts
+test/engine-parity/relationship-note-origin-source.test.ts
 test/engine-parity/remember-members.test.ts
 test/engine-parity/remember-meta.test.ts
 test/engine-parity/remember-supersede.test.ts
@@ -713,6 +724,8 @@ test/engine-parity/takes-prepare.test.ts
 test/engine-parity/takes-txn-rerun.test.ts
 test/engine-parity/takes.test.ts
 test/engine-parity/telemetry.test.ts
+test/engine-parity/text-mention-cap-oracle.test.ts
+test/engine-parity/text-mention-pages-bounded.test.ts
 test/engine-parity/think-gather-takes.test.ts
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts
 test/engine-parity/tie-purge-files-links-facts.test.ts

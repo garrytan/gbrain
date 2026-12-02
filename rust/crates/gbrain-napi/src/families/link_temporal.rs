@@ -8,7 +8,7 @@ use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 use serde_json::Value;
 
-use crate::store_binding::{Brain, arg};
+use crate::store_binding::{Brain, arg, required};
 
 #[napi]
 impl Brain {
@@ -138,7 +138,7 @@ impl Brain {
         })
     }
 
-    /// `listRelationshipNoteRows`: `{ subjects, excludePrivate }`: note rows.
+    /// `listRelationshipNoteRows`: `{ subjects, excludePrivate, targetSources, originSources }`: note rows.
     #[napi]
     pub fn list_relationship_note_rows<'env>(
         &self,
@@ -209,15 +209,27 @@ impl Brain {
         })
     }
 
-    /// `readPageReferenceDate`: the live page's reference date as UTC microsecond text, or null.
+    /// `readPageReferenceDate(sourceId, slug, policy)`: the live page's reference date as UTC
+    /// microsecond text, or null (also for a page a non-null policy hides).
     #[napi]
     pub fn read_page_reference_date<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         slug: String,
+        policy: Option<Value>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.read_page_reference_date(&source_id, &slug))
+        self.run(env, move |s| {
+            let policy = policy
+                .map(|v| {
+                    required::<gbrain_store::facts::PrivacyPolicy>(
+                        v,
+                        "readPageReferenceDate policy",
+                    )
+                })
+                .transpose()?;
+            s.read_page_reference_date(&source_id, &slug, policy.as_ref())
+        })
     }
 
     /// `readReferrerPageDetails`: `{ ids }`: the card details of each page id that exists.

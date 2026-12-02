@@ -216,3 +216,34 @@ fn the_cached_owner_only_judgement_equals_the_uncached_one_on_a_mixed_list() {
         }
     }
 }
+
+/// The prefix directory read judges each page it matches under the page policy, and reads the owner-only sources once
+/// per read, not once per matching page (slice g3, ship review).
+#[test]
+fn a_prefix_directory_read_scans_the_owner_only_sources_once_per_read() {
+    let (store, scans) = seeded();
+    for n in 0..ROWS {
+        let input: crate::pages::PageInput = serde_json::from_value(json!({
+            "type": "note", "title": "n", "compiled_truth": "x", "timeline": "", "frontmatter": {},
+        }))
+        .unwrap();
+        let options = crate::pages::PutPageOptions {
+            source_id: Some("default".to_string()),
+            ..Default::default()
+        };
+        store
+            .put_page(&format!("dirs/page-{n:02}"), &input, &options)
+            .unwrap();
+    }
+    let policy = policy(OwnerOnlyForm::Fn);
+    let (dirs, used) = scans_of(&scans, || {
+        store
+            .read_prefix_dirs("default", &["dirs/%".to_string()], Some(&policy))
+            .unwrap()
+    });
+    assert_eq!(dirs, ["dirs"]);
+    assert_eq!(
+        used, 1,
+        "source scans for {ROWS} matching pages (one per read, not one per page)"
+    );
+}

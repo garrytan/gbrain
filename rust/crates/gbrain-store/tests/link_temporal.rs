@@ -252,6 +252,59 @@ fn state_rows_round_trip_and_are_removed() {
     assert_eq!(rows[0]["temporal_ranges"], "{[2021-01-01,2024-01-01)}");
     assert_eq!(rows[0]["to_title"], "Title acme");
     assert_eq!(rows[0]["end_upper_bound"], false);
+    // A target-source list keeps only the relationships whose target lives in a listed source; none listed reads none.
+    let notes_in = |sources: serde_json::Value| -> usize {
+        let input: NoteRowsInput = de(json!({
+            "subjects": [{"slug": "alice", "source_id": "default"}],
+            "targetSources": sources,
+        }));
+        b.store.list_relationship_note_rows(&input).unwrap().len()
+    };
+    assert_eq!(notes_in(json!(["default"])), 1);
+    assert_eq!(notes_in(json!(["elsewhere"])), 0);
+    assert_eq!(notes_in(json!([])), 0);
+    assert_eq!(notes_in(json!(null)), 1);
+    // An origin-source list keeps a link with no origin page whatever it lists (the parity test relationship-note-origin-source
+    // reads the links that have one).
+    let input: NoteRowsInput = de(json!({
+        "subjects": [{"slug": "alice", "source_id": "default"}],
+        "originSources": [],
+    }));
+    assert_eq!(
+        b.store.list_relationship_note_rows(&input).unwrap().len(),
+        1
+    );
+    // A remote caller's read (a page policy and `remote`) admits the row by its target and origin alone and carries no date (the stored
+    // relationship state is not read; the parity test relationship-note-origin-dates removes it and reads again).
+    let remote: NoteRowsInput = de(json!({
+        "subjects": [{"slug": "alice", "source_id": "default"}],
+        "excludePrivate": { "honorAliases": true, "entityPrivacy": true, "ownerOnly": "fn" },
+        "remote": true,
+    }));
+    let remote_rows =
+        serde_json::to_value(b.store.list_relationship_note_rows(&remote).unwrap()).unwrap();
+    assert_eq!(remote_rows.as_array().unwrap().len(), 1);
+    for column in [
+        "last_end",
+        "temporal_ranges",
+        "temporal_semantics",
+        "temporal_disputed",
+        "temporal_undated_past",
+        "temporal_first_start",
+        "temporal_recorded_at",
+        "temporal_retired_at",
+    ] {
+        assert_eq!(remote_rows[0][column], Value::Null, "{column}");
+    }
+    assert_eq!(remote_rows[0]["end_upper_bound"], false);
+    // A relaxed-privacy brain sends no page policy: a remote caller's read is the same read, with no date.
+    let relaxed: NoteRowsInput = de(json!({
+        "subjects": [{"slug": "alice", "source_id": "default"}],
+        "remote": true,
+    }));
+    let relaxed_rows =
+        serde_json::to_value(b.store.list_relationship_note_rows(&relaxed).unwrap()).unwrap();
+    assert_eq!(relaxed_rows, remote_rows);
     // Edge validity: the link still states the ended relationship.
     let counts = b
         .store
@@ -1005,7 +1058,11 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
     b.page("undated");
     b.page("gone");
     b.store.soft_delete_page("gone", Some("default")).unwrap();
-    let read = |slug: &str| b.store.read_page_reference_date("default", slug).unwrap();
+    let read = |slug: &str| {
+        b.store
+            .read_page_reference_date("default", slug, None)
+            .unwrap()
+    };
     assert_eq!(
         read("dated").as_deref(),
         Some("2026-01-02T03:04:05.123000Z")
@@ -1017,7 +1074,7 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
     assert_eq!(read("never"), None);
     assert_eq!(
         b.store
-            .read_page_reference_date("elsewhere", "dated")
+            .read_page_reference_date("elsewhere", "dated", None)
             .unwrap(),
         None
     );

@@ -21,11 +21,13 @@ import type * as LinkTemporalSql from '../../engine-sql/link-temporal.ts';
 import { DERIVED_TRANSITION_PRODUCERS } from '../../engine-sql/link-temporal.ts';
 import type { RelationshipEvidence, RelationshipKey, RelationshipStateWrite } from '../../link-relationships.ts';
 import { temporalLinkTypes } from '../../link-validity.ts';
+import { isRemoteCaller } from '../../remote-caller.ts';
 import type { VectorBackfillOpts } from '../../search-vector-backfill.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { coverageScope } from './coverage-scope.ts';
-import { plainPageFlags, storePagePolicy } from './private-provenance.ts';
+import { plainPageFlags, retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
+import type { ResolverPrivacy } from '../../engine-sql/entity-reads.ts';
 
 type PageRef = { slug: string; source_id: string };
 
@@ -72,12 +74,15 @@ export const removeManualLinkTransitions: StoreMember<[rel: { from: string; to: 
     brain.removeManualLinkTransitions({ from: rel.from, to: rel.to, linkType: rel.linkType ?? null, sourceId: rel.sourceId,
       databaseOnly: rel.databaseOnly === true }));
 
-export const listRelationshipNoteRows: StoreMember<[subjects: ReadonlyArray<PageRef>, opts: { excludePrivate: boolean }],
+export const listRelationshipNoteRows: StoreMember<[subjects: ReadonlyArray<PageRef>, opts: { excludePrivate: boolean; targetSources?: readonly string[]; originSources?: readonly string[] }],
   LinkTemporalSql.RelationshipNoteRow[]> = async (brain, subjects, opts) => {
     const excludePrivate = storePagePolicy('listRelationshipNoteRows', opts?.excludePrivate, { callerReaders: true }) ?? null;
     if (!subjects.length) return [];
     return storeCall({ member: 'listRelationshipNoteRows' }, () => brain.listRelationshipNoteRows({
-      subjects: subjects.map(s => ({ slug: s.slug, source_id: s.source_id })), excludePrivate }));
+      subjects: subjects.map(s => ({ slug: s.slug, source_id: s.source_id })), excludePrivate,
+      targetSources: opts?.targetSources ? [...opts.targetSources] : null,
+      originSources: opts?.originSources ? [...opts.originSources] : null,
+      remote: isRemoteCaller() }));
   };
 
 export const edgeValidityCounts: StoreMember<[opts: { sourceIds?: readonly string[]; staleLimit: number }], LinkTemporalSql.EdgeValidityCounts | null> =
@@ -257,5 +262,7 @@ export const countEmbeddingHeldPages: StoreMember<[scope: ProjectionReadinessSco
   });
 
 /** `readPageReferenceDate`: the live page's reference date as the store prints it, or null. */
-export const readPageReferenceDate: StoreMember<[sourceId: string, slug: string], string | null> = async (brain, sourceId, slug) =>
-  (await storeCall({ member: 'readPageReferenceDate', slug, sourceId }, () => brain.readPageReferenceDate(sourceId, slug))) ?? null;
+export const readPageReferenceDate: StoreMember<[sourceId: string, slug: string, privacy?: ResolverPrivacy], string | null> = async (brain, sourceId, slug, privacy = 'none') => {
+  const policy = retirementHopPolicy(privacy, 'readPageReferenceDate');
+  return (await storeCall({ member: 'readPageReferenceDate', slug, sourceId }, () => brain.readPageReferenceDate(sourceId, slug, policy ?? null))) ?? null;
+};

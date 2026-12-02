@@ -474,7 +474,7 @@ weights of the pages they may read and store their retrieval event for the claim
     snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
     a private draft of a page made public later does not cross.
   - `ARG_SCOPES` (served/remote-arg-scope.ts): the members whose page policy, sources or row locks come from arguments
-    the client chose run with the server's page policy and the claim's source grant (slices g0, g1 and g2, below).
+    the client chose run with the server's page policy and the claim's source grant (slices g0, g1, g2 and g3, below).
   - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
     deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
     refuses the list and email forms (`member_directory_out_of_scope`).
@@ -520,11 +520,10 @@ source list, reads nothing. Residual, fail-closed: a claim whose allowlist comes
 looks like a token grant, so a list without `default` leaves the default core block out, where in process it is in. The one exception is the link-target list of a
 record read (`referrerSources`): both stores read an empty list as no source, so its readable pages still answer their
 status. The page check and the member's own read are two reads: a page whose readers change between them is answered as
-the check saw it. `listRelationshipNoteRows` keeps its row: the server keeps only granted and readable subjects and sets
-the page policy, but the store read does not filter a relationship's target by source, so a granted subject's
-relationship to a page in another source still names that page. The row leaves when the store read takes the caller's target sources. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
-reads, these members answer less than `get_page` does (they keep the caller's own page policy); and a filtered prefix scan can return fewer rows than its limit (no group-A member is a
-prefix scan). `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`) and
+the check saw it. `listRelationshipNoteRows` has no row: the server keeps only granted and readable subjects, sets
+the page policy and gives the read the caller's target sources and origin sources (the client's own lists narrowed to the grant, or the grant), so a
+granted subject's relationship to a page in another source is not named, and a second assertion of the same relationship from a page outside the grant (or from one the caller may not read) adds no row: the row count never depends on a page the caller cannot read (review pass 12). A remote caller's read of these rows (chosen by the remote-caller flag alone, whatever `excludePrivate` the call carries, so a relaxed-privacy brain, which forwards false, is the same read; the Rust member sends `remote`) returns no date at all and does not read the stored relationship projection: a link is admitted by its target and its origin page alone, both live, readable under the caller's page policy (none on a relaxed brain; never the no-caller policy and never the stored `origin_public`) and inside the granted sources, and every temporal column of the row (ranges, first and last end, disputed, undated past, recorded and retired time) is empty, in both stores. So no row exists because of stored state, and no date moves with a page the caller may not read (review passes 13 and 14). Named loss: a remote caller gets no ended-relationship or stale-summary warning in a relationship note, and a link of any type is admitted, because the stored state is what names a state relationship. An in-process read, including an in-process world-scope read (the ambient context and a compiled view), is unchanged. Residual, named: the other readers of the stored `world` projection (the liveness filter of link reads and graph walks, the entity card's inbound edges, and the `since` of an amendment) still take their dates from it, so until the next relationship refresh they can count a page that became hidden after it was counted. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
+reads, these members answer less than `get_page` does (they keep the caller's own page policy); and a read limited by its rows and filtered by its output can return fewer rows than its limit (no group-A member is one; group D's six limited reads take the policy inside the read, so none is). `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`) and
 answers hidden for a source outside the grant; within the grant it still tells its caller whether a page it may not read
 exists, as it does in process.
 
@@ -652,6 +651,101 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     (`test/rust-served-federated-claims.serial.test.ts`, both routes). No code change was needed.
   - Residual: the guest ref pages' re-derive marks and the second page read run after the member's read, as a check,
     not in one store snapshot with it.
+- Slice g3 (group D, sixteen rows of a1-arg-guards.tsv; `test/rust-served-a1-g3-rules.serial.test.ts`, both routes and
+  both call paths) guards the reads that answer by a slug, a prefix, a title or a page list the client named. A remote
+  caller reads only pages it may read, in the sources of its claim's grant; a source outside the grant, or no claim,
+  gets the closed answer (no rows, null, or no entity). By kind:
+  - Check the slugs first, for the two limited reads (`findExactBasenameCandidates`, `readLiveSlugs`; the store stops at
+    two slugs): the slugs the caller may read go to the read, so a private page never takes one of the two places. They
+    take at most 64 slugs of at most 4096 bytes (`too_many_slugs`, `slug_too_long`), and the pages are checked in the
+    bounded batches of `readableRefKeys` (a cancelled call stops before the next batch).
+  - Take the caller's page policy inside the read, for six members: `readPrefixCandidates`, `readPrefixTitleMatches`
+    (limit 3), `readSeedTitleSlugs` (limit 2), `readEntityAnchoredPages` (limit 10), `readPageTitle` and
+    `readPageReferenceDate`. Each has a new trailing page-policy argument that the engine SQL and the Rust store both
+    apply, before the ranking and the limit and in the one snapshot that reads the page, so a hidden page takes no
+    place and no check can pass before a read of a changed page. The server runs them under `caller` and sets that
+    argument itself. `readPrefixCandidates` also takes a `countSources` list (the grant): a ranking link adds to
+    `connection_count` only when its other page, and the page that authored it (its origin) when it has one, are live, in a
+    granted source and readable, so a link to or from a hidden page, a link a hidden page authored, or a page outside
+    the grant moves neither a count nor the order. For `readEntityAnchoredPages` an
+    entity the caller may not read answers `{ entity: null, pages: [] }`, exactly like a missing one (a design
+    choice: no entity, no pages), and a link anchors a page only when the page that authored it (its origin) is
+    absent, or is live, readable and in the granted sources (a new trailing `grantedSources` argument that the
+    server sets from the claim), so a link a hidden page authored does not bring its page into the answer. The local default (`none`) keeps its statements.
+  - Filter the rows after the read, for `listLivePageTitles`, `listPageAliasNames`, `readEntityIdentityIdsForPages`,
+    `readPageAliasRows` and `readTextMentionPages`: a row whose page the caller may not read is dropped. None has a
+    limit, so a dropped row never displaces a readable one. `readPageAliasRows` and `readTextMentionPages` take a source list and a slug
+    list and the store reads once for every (source, slug) pair, so the distinct sources of the grant times the distinct slugs
+    may not pass 16384: a longer pair list is refused (`probe_too_large`) before any read. The rows `readTextMentionPages` answers are bounded too (review pass 11): each row keeps only the frontmatter keys its callers read (`account` and `quarantine`), in both stores, and a read whose rows (slug, source id, title, type and projected frontmatter) pass 16 MiB in all answers no row and fails with `probe_too_large`; before, each row kept a page's whole frontmatter, so one in-bound call could hold gigabytes. The caller's page policy is applied inside the store read, ahead of that byte total (review pass 12): a page the caller may not read adds no byte, so the total, the refusal and the answer are the same for a guessed slug that holds such a page and for one that holds none. The server sets `excludePrivate` on this read itself, whatever the client sent, and keeps the readable-row filter as a second layer. On a brain whose operator relaxed privacy for remote reads this read keeps the stricter policy, a fail-closed loss. The TypeScript store counts the text form of each value in SQL, so its count and the Rust store's differ by a few bytes. The store also copies a slug for every
+    pair, so every client slug of these two reads, of `listLivePageTitles`, `listPageAliasNames` and `readEntityIdentityIdsForPages`
+    (the identity read lists every source with every slug too, so it takes the same pair bound) is at most 4096 bytes
+    (`slug_too_long`), and the number of sources the store reads times the bytes of the distinct slugs is at most 16 MiB
+    (`probe_too_large`). A refused list makes no native read.
+  - Every list a remote call sends to a member of the argument scope (slugs, refs, patterns, page types, keys, hashes, ids) is bounded
+    before any scope reads for the call: at most 16384 distinct entries in a list (a repeated entry counts once; an object entry counts
+    each time), no string in a list over 4096 bytes (`slug_too_long`), and the strings of all the lists together at most 16 MiB, each
+    entry of an object list counting one byte too (`probe_too_large`). A prefix read (`readPrefixCandidates`, `readPrefixDirs`,
+    `readPrefixTitleMatches`) takes at most 64 patterns and `readSeedTitleSlugs` at most 64 types (`too_many_patterns`,
+    `too_many_types`), because the read compares every pattern with every page and the resolver names two patterns for each
+    directory; a lone `pattern` of `readPrefixCandidates` is at most 4096 bytes (`pattern_too_long`). A text outside a list (a phrase,
+    a title) is at most 64 KiB (`argument_too_long`) and all such texts of a call at most 16 MiB. A decoded binary value is one value:
+    its bytes count in the 16 MiB and none of it is walked; a call holds at most 262144 values in all (array entries, object keys,
+    map and set members; `probe_too_large`). The walk runs on every call, with a grant or without one. A list argument must be a list
+    of strings: a text, a binary value, a map or an object where a list is expected, or an entry that is not a string, is refused
+    (`invalid_argument`) before any read, and only the checked copy (the distinct slugs, the two fields of a page row, the named
+    fields of a name-variant or belief-history query) goes on to the store. The name-variant reads take at most 64 types, slug
+    patterns and probes (`too_many_types`, `too_many_patterns`). A query argument (the prefix candidate query, the name-variant
+    query, the belief history query) must be a plain record, as a decoded frame holds it: a binary view, a list, a map or an
+    instance of another class is refused (`invalid_argument`) before it is copied, because a spread of a view over bytes makes one
+    property for each byte. The source list of the alias and text-mention reads follows the same rule: omitted or null it is the
+    whole grant, and a text, a binary value, a map, an object, a number or an entry that is not a text is refused
+    (`invalid_argument`) and never widens to the grant.
+  - `readEntityIdentityIdsForPages` sends no stored group id. The id of an automatic group is `dedupe-auto/` plus 16 hex digits of an
+    unsalted SHA-256 over every member's source and slug, and `person-` ids hold the same kind of hash, so a caller that saw one next
+    to a readable member could hash candidate pairs offline and confirm a member it may not read (a page of a source outside the
+    grant, or a private page). The only consumers of the id (`identityIdsForPages`: federated recall's namesake check and the dedupe
+    command) compare ids within one answer, so each remote row carries an id of the answer's own (`g1`, `g2`, ... in order of first
+    appearance; the same token for readable members of one group). An automatic group keeps its `dedupe-auto/` prefix, which the dedupe
+    command reads, and which names no member. A local caller sees the stored ids.
+  - Run the member under the caller's page policy, for `readPrefixDirs` (a `privacy` argument that the engine SQL
+    applies; the server now runs it under `caller` whatever the client sent, `floor` included) and
+    `listNameVariantCandidates` (answered by `listVisibleNameVariantCandidates` under the page policy of the call).
+  - `readBeliefHistoryRows` (store-side visibility): the store judges each event in the read itself, before the limit and
+    the cursor apply (`remote` and `takesHolders` on the query, in engine-sql/trust-tier-reads.ts and the Rust store's
+    `read_belief_history_rows`), by the rule the caller's own reader applies (`remoteVisibleBeliefRows` in
+    belief/history.ts): remote belief history returns page and link events only. Every fact, take, ontology, hold, claim and
+    coverage event is hidden, and a page or link event is returned only when its own recorded visibility is world, its page is
+    readable and granted now, any slug it carries in a value or cause field is the current slug of the lifetime it names, and
+    every page a link key names (each endpoint and the origin) is open with a visible page in a source of the caller's grant (the
+    server sends it as `grantedSources`; a page named by slug, with no lifetime, must lie in the incarnation of a granted source,
+    and a page that exists there must pass the floor too). `takesHolders` is accepted and has no effect. An event of a page of an
+    ungranted source is hidden, so that page's lifetime id, source and slug never cross. The pages an event names are
+    read by the grammar its writers use (see "The pages a belief event names" below), never by scanning its text: a slug ref
+    parses to exactly one slug, whatever the slug holds (a quote, a backslash, a colon) and however long it is, and an event
+    that does not parse is hidden. A private page named `notes/a"b` hides the event even when no page `notes/a` exists. A hidden
+    event takes no place under the limit, moves no cursor and leaves no marker, so a subject key, key list, time
+    window or cursor that holds only hidden events answers `[]`, exactly as one that matches nothing does, however many
+    hidden events lead the history (`test/engine-parity/belief-history-remote-read.test.ts` on all eight arms, and the
+    600-event case of the g3 rules test). The server forces both arguments on a client's call and keeps the same rule
+    over the rows it gets back as defence in depth. A page event is sent without the `counts` of its value (totals over every subject of the page, private ones
+    included; `remoteVisibleBeliefRows` drops them for the server and for the in-process remote reader alike). Nothing in a sent row commits to what it lacks: a page event's value hash is the hash of the value as sent (the original hashed the totals, so a caller could test guesses at them), a page event's prior hash (the previous page event's original value hash) is not sent, and no row sends its page state hash (a hash over every subject of the page, private ones included; the empty string). A slug of a page the caller may not read, or outside the grant,
+    answers `[]` as a missing page does, and so does a soft-deleted page. What stays disclosed: the gaps between the ids
+    of the readable rows, and the time the read takes. A link key that is no JSON list names no lifetime to check and hides its
+    event. The first version of this member scanned raw rows on the server and ended a long run of hidden ones with a
+    continuation marker; the marker told a hidden-only subject or window from an absent one, so the row stayed in
+    a1-arg-guards.tsv until the store applied visibility before pagination.
+  - Two losses fail closed (never wider than in process). First, on a brain whose operator relaxed privacy for remote
+    reads, the six natively filtered members and `readPrefixDirs` keep the caller's own page policy, which the relaxed
+    brain does not lift, so they answer less than `get_page` does (a private page's title answers null there); the
+    take rows of a caller whose takes allow-list is wider than `world` are also fewer. Second, under a page policy a
+    link to a soft-deleted page no longer counts toward `connection_count`. The earlier loss, a limited read that
+    answers fewer rows than its limit when private pages took places, no longer exists for the six natively filtered
+    members.
+  - Accepted snapshot residual: a member that checks first and reads after is answered as the check saw it when a
+    page's readers change between the two. These stay under it: `findExactBasenameCandidates` and `readLiveSlugs` (the
+    slug check), the unlimited reads filtered after the read (`listLivePageTitles`, `listPageAliasNames`,
+    `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) and the belief history slug check.
+    The six natively filtered members are not under it.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
@@ -668,6 +762,8 @@ arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-r
 - `store-guarded`: a test reads the member with `excludePrivate: false` and the store still applies the caller's
   policy. No member has this class yet: the store applies page privacy only when the flag asks for it.
 - `a1 row`: the member is a row of a1-arg-guards.tsv, which keeps the lock on.
+  `listKnownNames` has this class: the client names the sources and passes the read policy as an argument, and
+  the policy `none` reads every person page, so it keeps its a1-arg-guards.tsv row until a server guard sets both.
 
 **Claims for a member credential (A1 follow-up).** The owner's floor may serve callers that are not the owner: an HTTP MCP
 server of the owner sends, with each remote whole operation, the grant (`auth`, with its `principal`) and the access record
@@ -690,6 +786,109 @@ it may not see, a source its grant does not name) and its `request_tools` persis
 `test/rust-served-nonowner-claims.serial.test.ts` drives each refusal with raw frames. No operation joined
 `REMOTE_WHOLE_OPERATIONS`. A connection whose own principal is not the owner (A1 at the connection, L4's gate) stays
 refused; once it lifts, the same check bounds its claims, next to the record the session proved for it (frame-access.ts).
+
+### The pages a belief event names
+
+The remote belief history read (`readBeliefHistoryRows`) decides what an event names by the grammar its writers use
+(`src/core/belief/keys.ts`, `subjects.ts`, `ledger.ts`), in both stores (`src/core/engine-sql/belief-history-refs.ts`,
+`rust/crates/gbrain-store/src/trust/belief_history/refs.rs`). It never scans the text of an event for a slug. Each
+reference is parsed from the one string that holds it, so it yields exactly one page whatever the slug holds, the work for
+an event is linear in its size, and no length cut applies.
+
+- A page reference is `L:<uuid>` (a page lifetime) or `S:<incarnation>:<slug>` (a page with no lifetime). The incarnation is
+  a uuid of 36 characters, then a colon, then the rest of the string is the slug whole. The slug may be empty, may hold a
+  quote, a colon or a backslash, and has no length limit.
+- A subject key is a JSON array, read by its first element. A remote read parses three: `["p", ref]` names one page,
+  `["l", from, to, type, source|null, origin|null]` names its two endpoints and its origin (when not null), and
+  `["lt", <an "l" array>, kind, occurred, producer]` is a transition of a link and names what its inner link names (the inner one
+  must be `l`; a transition does not nest). The key of a fact, a take, an ontology fact, a hold or coverage (`f`, `t`, `o`, `h`,
+  `coverage`) parses as nothing, so its event is hidden.
+- A value is an object or null, and a cause is an object or null. Which fields each may carry, and what each field is, is the
+  table below, one row per kind of event (its subject kind and event type).
+- An event whose key, value or cause does not parse by this grammar is hidden (the read fails closed). Free text (a fact's
+  text, a cause `context`, a cause `note`, and any field the table does not list for the kind) is never read: an event that carries
+  such a field is hidden whole, so a private slug typed into free text is not a reference and does not reach a remote caller.
+- A lifetime reference must be an open page lifetime in a source of the caller's grant with a page that passes the floor.
+  A slug reference must lie in the incarnation of a granted source and must name no page the caller may not read.
+  Deliberately, a slug reference of a page that does not exist hides nothing, so a link to a name with no page stays
+  readable. A label pair names a source, which must be in the grant, and the slug the page its link key names at that place holds now.
+- **Remote belief history returns page and link events only.** Every fact, take, ontology, hold and claim event is hidden
+  before the limit and the cursor apply, whatever it carries. The earlier rule judged a fact's own subject by the labels the event
+  carried, and an event that carried none (a restore replay's purge, an absent reconcile, a retier with no inputs), a group's
+  label that named the first member only, and a world fact stamped from a private snapshot all passed. No label can say what
+  an event does not carry, so the stores no longer try. A page or link event is returned only when its own recorded visibility is
+  world, the pages it lies on and names are readable and granted now, and any slug it carries in a value or cause field (a
+  rename's `old_slug` and `new_slug`, a link label's source and slug pairs, the slug the event was recorded under) is the current
+  slug of the lifetime it names, on every read, whether the request names slugs or reads the whole source. A page's earlier events,
+  recorded under a slug it has since left, are therefore hidden. Every summary or aggregate event is hidden, counts are stripped from
+  the events that remain, and their hashes are recomputed over the value as sent.
+
+#### The allowlist table
+
+The rule is an allowlist by event kind, in one table (`src/core/engine-sql/belief-event-table.ts`, the text the Rust store
+parses from `rust/crates/gbrain-store/src/trust/belief_history/table.rs`; `test/belief-event-table-parity.test.ts` pins the
+two texts equal). Each row lists, for one subject kind and one or more event types, every field of the value and of the cause
+the writers put there, and a class for it. A field with no class is refused when the table is read, and there is no default:
+plain content of the subject is written `own`. The classes are: plain content (`own`), a page lifetime (`lifetime`), a
+`[source, slug]` pair that must be the source and slug of the page its link key names at that place (`pair`), an aggregate (`agg`),
+and `foreign`. A `foreign` field names another subject (a key or a hash of a key), copies the id or the time of another event of the
+stream (a reconcile's `prior_event` and `uncertified_from`, review pass 13: the newest event before a reconcile can be a private fact's),
+or is a bound or a count the writer reached by reading rows the caller may not (a purge's `derived_walk`, review pass 15: the walk over
+every descendant of the purged claim counts with no caller filter, so hidden descendants could flip the bit on a readable page's
+rewrite): an event that carries one is never read by a remote caller. A remote caller therefore no longer reads a readable page's
+purge rewrite, or a page's `derived.hidden` or `page.purged` event, when the purge's walk was cut short (a named loss).
+
+Every field still classed `own` was asked, in review pass 15, "can its value depend on a row the caller cannot read (a count, a bound,
+a truncation flag, a maximum, or a timestamp or id copied from elsewhere)?" There is no `bound` class left. The answers:
+
+| Field (kinds) | What it is | Depends on a row the caller cannot read? |
+|---|---|---|
+| `op`, `action`, `refused`, `guard` (batch cause; `op`, `run` on baseline and reconcile) | an operation, action or guard name the writer sets as a constant, and a backfill run label | no |
+| `request`, `purge_request` (batch cause), `request_id`, `cause` (`page.purged`) | the id of the write request or publication that made this event, and the constant name of its cause (`restore_replay`) | no row content; `request` is a random publication uuid (the persistence request's id for a journaled write, a uuid made for the batch otherwise), `purge_request` is the id of the purge's persistence request, and `request_id` is the uuid the caller chose for the request, or a random one (see the ids note) |
+| `outcome` (`page.purged`) | `complete` or `partial`, which the restore replay computes from the claims, whether the page is walkable and whether the unfiltered walk over its descendants was truncated, and copies into the cause | the value, yes; it is never returned, because the page-scope replay deletes the page before the event is appended and a remote read of the history requires a live matching page |
+| `proposal` (`tp<id>`), `hold` (`wh<id>`) | the id of the trust proposal or hold behind this event | no row content; the same counter note |
+| `owner_decision.tier`, `.via`, `.action`, `.by` | the owner's own decision as typed | no |
+| `revision_before`, `revision_after`, `snapshot`, `deleted`, `hard`, `materialized`, `visible` (page events) | the page's own revision and flags; `snapshot` is whether the page's own text was small enough to keep | no, the event's own page, which must be readable |
+| `from`, `to` (`trust.retiered`) | the page's own tier before and after; an event that names its inputs is hidden (`foreign`) | no |
+| `full_set`, `drift`, `absent` (reconcile) | constants the writer sets (`true`) | the value, no; whether a first reconcile event exists follows drift in the whole stream of the page, private rows included (named residual: the event, not a field, carries it) |
+| `version`, `at_coverage_start` (backfill) | `version` is the id of a retained snapshot row of the page (the closing version's id for the final body), or null; `at_coverage_start` is a flag | no row content; the id is minted from a counter the whole brain shares (the same counter note) |
+| `origin_field`, `link_kind`, `resolution_type`, `assertion_tense`, `context` (link) | the link's own columns and its own text on the origin page, which the label already requires readable | no |
+| `date_precision`, `line_hash` (transition) | the transition's own precision and the hash of its own line on its origin page, which is the stream page the event is judged at | no |
+| `row` (`derived.hidden`) | `pages:<id>`, the row id of the event's own page (the fact and take forms are never read) | no |
+
+The ids note: an event id, a proposal or hold id, and a snapshot `version` id are minted from counters that the whole brain shares, so their
+gaps tell a remote caller how many rows were made, readable or not. The event's own `id` is returned by every read and has the same property,
+so classing the other ids would not close that; they stay `own` and are a named residual. `request` is a random publication uuid: it equals the
+id of the persistence request for a journaled write, and a batch that has no persistence request (a tier change by `setRowTier`, a
+repair, an expiry) makes its own. `purge_request` is the random id of the purge's persistence request, and `request_id` is the uuid the
+caller chose for the request (random when it sent none). None of the three carries a count.
+A rename is no longer read at all (review pass 11): its old slug is by definition not the slug its lifetime holds now,
+so a check that a slug names a live readable page cannot tell the page that was renamed from another page that took the slug later,
+and a rename recorded `world` after a private page moved to a public slug would tie the formerly private old slug to that other
+page. The `page page.renamed` row is `!`, and the class that judged a rename's slugs (`live`) is gone. The `lifetime` class stays for
+`link.transferred`'s `from_lifetime`, which must be open with a live page the caller may read.
+An aggregate field (a page event's
+totals) counts rows the caller may not read, so a remote read removes it and sends hashes over the value without it.
+
+A row marked `!` in its value cell is a kind that is never read remotely, and carries no field. The `!` rows are the whole of the
+fact, take and coverage kinds, the rename of a page (`page page.renamed`), the backfill summary of a page (`page backfill`, which counts every retained version, private
+snapshots included), a bulk retier summary (`page trust.retiered#summary`), and every `redaction.released` event.
+`test/belief-event-table-classes.test.ts` pins that every field has a class, that the fields that name another subject are `foreign`,
+and that exactly these kinds are marked `!`.
+
+These are named losses (accepted, fail closed). A remote caller sees no fact, take, ontology, hold, claim or coverage history. The
+remote weekly diff and the `delta` operation with beliefs lose the fact and take entries they built from that history. A page's
+backfill summary, a bulk retier summary and a release are hidden. A page that was renamed shows none of its earlier events (they
+record the old slug) and no rename event is shown at all: a remote caller does not see renames. A page event whose cause
+carries inputs naming other subjects is hidden. `takesHolders` has no effect on history.
+
+- A kind the table does not list is hidden. A field the table does not list for its kind hides the event.
+- A writer that emits a new kind of event, or a new field of the value or the cause, adds it to the table, with its class,
+  before it writes it, and the Rust table follows from the same edit (copy the text between the quotes). A field that names a page is given the class that checks it; a field of free text is left out, or given the plain
+  class when a remote caller may read it as it is.
+- `test/belief-event-writers-guard.test.ts` finds the files that build belief events, drives each writer against a real
+  brain, and fails on a writer file it does not know, an event type a writer names that no row lists, and any event a driven
+  writer appended that has a field the table lacks. The kinds it cannot drive are named in the test, each with why.
 
 ### Client file limits
 

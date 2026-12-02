@@ -1,7 +1,8 @@
 /**
  * W4 weekly change diff (10x plan, wave 4a): `delta {beliefs: true}` and `gbrain beliefs changes` answer "what changed this
  * week" as a cited belief diff from the belief ledger: before, after, cause and an evidence pointer per belief, netted over
- * the window. Each cell runs on PGLite and on Postgres when DATABASE_URL is set; forced probes show the cell can fail.
+ * the window. A remote caller's diff is built from page and link events only (remote belief history returns nothing else), so it
+ * has no entry for a fact or a take that existed before the window; the local read has all of them. Each cell runs on PGLite and on Postgres when DATABASE_URL is set; forced probes show the cell can fail.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
 import { beliefsChangesArgs, runBeliefs } from '../src/commands/beliefs.ts';
@@ -95,14 +96,15 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await b.put(slug, beliefPage({ facts: ['Acme sells widgets', { claim: 'Acme is in talks with Fund A', visibility: 'private' }] }));
       await b.put('people/secret-example', beliefPage({ title: 'Secret', type: 'person', facts: ['Secret person fact'], frontmatter: { visibility: 'private' } }));
       const t0 = await at(b);
-      await b.put(slug, beliefPage({ facts: ['Acme sells gadgets', { claim: 'Acme signed with Fund A', visibility: 'private' }] }));
+      await b.put(slug, beliefPage({ facts: ['Acme sells gadgets', { claim: 'Acme signed with Fund A', visibility: 'private' }, 'Acme opened an office in Berlin'] }));
       await b.put('people/secret-example', beliefPage({ title: 'Secret', type: 'person', facts: ['Secret person fact, revised'], frontmatter: { visibility: 'private' } }));
       const t1 = await at(b);
       const local = await changes(b, t0, t1);
       expect(local.changes.some(c => c.slug === 'people/secret-example')).toBe(true);
       expect(local.changes.some(c => c.subject.claim === 'Acme signed with Fund A')).toBe(true);
       const remote = await changes(b, t0, t1, { remote: true });
-      expect(sorted(brief(remote.changes))).toEqual(sorted([['fact', 'removed', 'Acme sells widgets'], ['fact', 'added', 'Acme sells gadgets']]));
+      // A remote history holds page and link events only, so a remote weekly diff has no fact entry built from events (a named loss).
+      expect(brief(remote.changes)).toEqual([]);
       expect(JSON.stringify(remote)).not.toContain('Fund A');
       expect(JSON.stringify(remote)).not.toContain('Secret');
       // Takes follow the takes surfaces' holder rule: a remote caller reads world-held takes only, both a revised take and the takes of
@@ -115,10 +117,13 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const takesLocal = (await changes(b, t2, t3)).changes.filter(c => c.kind === 'take').map(c => c.subject.claim);
       expect(takesLocal.sort()).toEqual(['Acme is privately doubted', 'Acme is the public favorite', 'Newco is privately loved', 'Newco looks public']);
       const takesRemote = await changes(b, t2, t3, { remote: true });
-      expect(takesRemote.changes.filter(c => c.kind === 'take').map(c => c.subject.claim).sort()).toEqual(['Acme is the public favorite', 'Newco looks public']);
+      // The take of the page that already existed is an event of a take, which a remote history no longer returns (a named loss); the
+      // take of the page created in the window is read from its body, world-held only.
+      expect(takesRemote.changes.filter(c => c.kind === 'take').map(c => c.subject.claim).sort()).toEqual(['Newco looks public']);
       expect(JSON.stringify(takesRemote)).not.toContain('privately');
       const granted = await beliefChanges(b.engine, { sourceId: b.sourceId, since: t2, until: t3, remote: true, takesHolders: ['world', 'garry-example'] });
-      expect(granted.changes.filter(c => c.kind === 'take')).toHaveLength(4);
+      // The holders a caller reads widen the takes read from a page body (the page created in the window); the events of a take on an existing page are not returned remotely.
+      expect(granted.changes.filter(c => c.kind === 'take')).toHaveLength(2);
       const before = await b.engine.executeRaw<{ t: string }>(`SELECT min(recorded_at) AS t FROM belief_events WHERE source_id = $1`, [b.sourceId]);
       const old = new Date(Date.parse(before[0]!.t) - 86_400_000).toISOString();
       expect((await changes(b, old, early)).coverage_from).toEqual(expect.any(String));
@@ -133,8 +138,11 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await b.put(slug, beliefPage({ facts: [{ claim: 'Acme has 40 staff', confidence: '0.9' }, 'Acme opened an office in Berlin'] }));
       const t1 = await at(b);
       const full = await changes(b, t0, t1, { remote: true });
-      expect(sorted(brief(full.changes))).toEqual(sorted([['fact', 'changed', 'Acme has 40 staff'], ['fact', 'added', 'Acme opened an office in Berlin']]));
-      expect(full.changes.find(c => c.change === 'changed')!.before!.confidence).toBe(0.4);
+      // A remote caller has no fact change built from events; the local read has them, with the newest value before the window as `before`.
+      expect(brief(full.changes)).toEqual([]);
+      const localFull = await changes(b, t0, t1);
+      expect(sorted(brief(localFull.changes.filter(c => c.slug === slug)))).toEqual(sorted([['fact', 'changed', 'Acme has 40 staff'], ['fact', 'added', 'Acme opened an office in Berlin']]));
+      expect(localFull.changes.find(c => c.change === 'changed')!.before!.confidence).toBe(0.4);
       try {
         for (const size of [1, 2, 3]) {
           __setBeliefChangesPageSizeForTests(size);
@@ -159,7 +167,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const remote = await changes(b, t0, t1, { remote: true });
       expect(JSON.stringify(remote)).not.toContain('SECRET-CONTRACT');
       expect(JSON.stringify(remote)).not.toContain('privately');
-      expect(sorted(brief(remote.changes))).toEqual(sorted([['page', 'added', 'companies/newco-example'], ['fact', 'added', 'Newco is public'], ['take', 'removed', 'Acme will IPO']]));
+      // The take retraction is an event of a take, which a remote history no longer returns (a named loss).
+      expect(sorted(brief(remote.changes))).toEqual(sorted([['page', 'added', 'companies/newco-example'], ['fact', 'added', 'Newco is public']]));
       expect(remote.changes.find(c => c.kind === 'page')!.after).toBeNull();
       expect(local.changes.find(c => c.kind === 'page')!.after).toMatchObject({ counts: expect.any(Object) });
     }), 120_000);
@@ -203,7 +212,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const plain = await run(0);
       expect(await run(1)).toEqual(plain);
       expect(await run(3)).toEqual(plain);
-      expect(plain.some(r => (r as unknown[])[2] === true)).toBe(true);
+      // A remote history holds page and link events only, so the cap truncates nothing here; the answers stay equal.
+      expect(plain.every(r => (r as unknown[])[2] === false)).toBe(true);
     }), 120_000);
 
     test('beliefs of a page created in the window: an edit and its revert still list them as added; a page gone again lists nothing', () => brain(async b => {
@@ -233,21 +243,22 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
     test('delta {beliefs: true} carries the diff and its text section; budget_tokens truncates it, and a remote caller gets the world view', () => brain(async b => {
       await b.put(slug, beliefPage({ facts: ['Acme sells widgets'] }));
       const t0 = await at(b);
-      await b.put(slug, beliefPage({ facts: ['Acme sells gadgets', 'Acme opened an office in Berlin'] }));
+      await b.put(slug, beliefPage({ facts: ['Acme sells widgets', 'Acme opened an office in Berlin', 'Acme hired a CFO', 'Acme opened a lab in Austin'] }));
       await pause(); await pause();
       const delta = (params: Record<string, unknown>, remote = false) => operationsByName.delta!.handler({ ...b.ctx, remote, ...(remote ? { auth: { clientId: 'w4-remote', scopes: ['read'] } } : {}) } as never, { since: t0, ...params }) as Promise<Record<string, any>>;
       await new Promise(r => setTimeout(r, 2_500));
-      const full = await delta({ beliefs: true });
-      expect(sorted(brief(full.beliefs.changes))).toEqual(sorted([['fact', 'removed', 'Acme sells widgets'], ['fact', 'added', 'Acme sells gadgets'], ['fact', 'added', 'Acme opened an office in Berlin']]));
+      const full = await delta({ beliefs: true, include_private: true });
+      expect(sorted(brief(full.beliefs.changes))).toEqual(sorted([['fact', 'added', 'Acme hired a CFO'], ['fact', 'added', 'Acme opened a lab in Austin'], ['fact', 'added', 'Acme opened an office in Berlin']]));
       expect(full.text).toContain('## Belief changes since');
       expect(full.text).toContain('Acme opened an office in Berlin');
       expect((await delta({})).beliefs).toBeUndefined();
-      const tight = await delta({ beliefs: true, budget_tokens: 200 });
+      const tight = await delta({ beliefs: true, include_private: true, budget_tokens: 200 });
       expect(tight.beliefs.truncated).toBe(true);
       expect(tight.beliefs.changes.length).toBeLessThan(3);
       expect(tight.budget_used).toBeLessThanOrEqual(200);
       const remote = await delta({ beliefs: true }, true);
-      expect(remote.beliefs.changes).toHaveLength(3);
+      // A remote caller gets none of the three: their entries are built from fact events (a named loss).
+      expect(remote.beliefs.changes).toEqual([]);
       // An empty window adds no section and leaves the wake's text as it was.
       const later = new Date(Date.now() + 60_000).toISOString();
       const quiet = [await delta({ since: later }), await delta({ since: later, beliefs: true })];
@@ -268,7 +279,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect((await changes(b, t0, t1, { entities: ['notes/new-example'] })).changes).toEqual(diff.changes);
     }, { databaseUrl: engineCase.databaseUrl }), 120_000);
 
-    test('a take removal after a retier keeps the holder of the take it removed (remote callers see it)', () => brain(async b => {
+    test('a take removal after a retier keeps the holder of the take it removed (a remote caller no longer sees it)', () => brain(async b => {
       const page = (takes: Array<{ claim: string; who: string; weight: string }>) => beliefPage({ facts: ['Acme sells widgets'], takes });
       await b.put(slug, page([]));
       await b.put(slug, page([{ claim: 'Acme will sell', who: 'world', weight: '0.4' }]));
@@ -279,7 +290,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const t0 = await at(b);
       await b.put(slug, page([]));
       const t1 = await at(b);
-      expect(brief((await changes(b, t0, t1, { remote: true })).changes)).toEqual([['take', 'removed', 'Acme will sell']]);
+      expect(brief((await changes(b, t0, t1, { remote: true })).changes)).toEqual([]);
+      expect(brief((await changes(b, t0, t1)).changes)).toEqual([['take', 'removed', 'Acme will sell']]);
     }), 120_000);
 
     test('gbrain beliefs changes prints the same diff for an entity and a --since window, and refuses a bad --since', () => brain(async b => {

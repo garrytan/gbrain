@@ -400,9 +400,20 @@ pub struct NoteRowsInput {
     pub subjects: Vec<PageRef>,
     /// The page policy of `privatePagesFilterForCaller`, or none for a trusted read.
     pub exclude_private: Option<PrivacyPolicy>,
+    /// When given, only relationships whose target lives in one of these sources are read; left out, a target in any
+    /// source is read.
+    pub target_sources: Option<Vec<String>>,
+    /// When given, only links whose origin page lives in one of these sources are read (a link with no origin page
+    /// stays); left out, an origin in any source is read. A second assertion of a relationship from a page outside the
+    /// list adds no row, so the row count cannot tell a caller that page exists.
+    pub origin_sources: Option<Vec<String>>,
+    /// A remote caller's read (with or without `exclude_private`): a link is admitted by its target and origin page alone
+    /// (under the policy when there is one), the stored relationship state is not read, and every temporal column of the row is null.
+    pub remote: bool,
 }
 
-/// One relationship note row, with the temporal columns of `TEMPORAL_LINK_SELECT_SQL`.
+/// One relationship note row, with the temporal columns of `TEMPORAL_LINK_SELECT_SQL`. A remote caller's read leaves every
+/// temporal column empty and does not read the stored relationship state.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NoteRow {
     pub from_slug: String,
@@ -412,12 +423,12 @@ pub struct NoteRow {
     pub link_type: String,
     pub last_end: Option<String>,
     pub end_upper_bound: bool,
-    pub temporal_ranges: String,
-    pub temporal_semantics: String,
-    pub temporal_disputed: bool,
-    pub temporal_undated_past: i64,
+    pub temporal_ranges: Option<String>,
+    pub temporal_semantics: Option<String>,
+    pub temporal_disputed: Option<bool>,
+    pub temporal_undated_past: Option<i64>,
     pub temporal_first_start: Option<String>,
-    pub temporal_recorded_at: String,
+    pub temporal_recorded_at: Option<String>,
     pub temporal_retired_at: Option<String>,
 }
 
@@ -2013,7 +2024,10 @@ impl Store {
     }
 
     /// `listRelationshipNoteRows`: the state relationships the subjects start, with their
-    /// temporal columns, for the relationship note.
+    /// temporal columns, for the relationship note. A remote caller's read (`remote`, whether or
+    /// not it carries a page policy) admits a link by its target and its origin page, both live and
+    /// readable under that policy when there is one, and the row carries no date: the stored
+    /// relationship state is not read.
     pub fn list_relationship_note_rows(&self, input: &NoteRowsInput) -> Result<Vec<NoteRow>> {
         let read = self.read()?;
         let read = &*read;
@@ -2033,6 +2047,54 @@ impl Store {
                 let Some(to) = pages.get(link.to_page_id)?.filter(|p| live(p)) else {
                     continue;
                 };
+                if input
+                    .target_sources
+                    .as_ref()
+                    .is_some_and(|sources| !sources.contains(&to.source_id))
+                {
+                    continue;
+                }
+                if let Some(sources) = &input.origin_sources
+                    && let Some(id) = link.origin_page_id
+                    && !pages
+                        .get(id)?
+                        .is_some_and(|origin| live(&origin) && sources.contains(&origin.source_id))
+                {
+                    continue;
+                }
+                let mut row = NoteRow {
+                    from_slug: from.slug.clone(),
+                    source_id: from.source_id.clone(),
+                    to_slug: to.slug.clone(),
+                    to_title: to.title.clone(),
+                    link_type: link.link_type.clone(),
+                    last_end: None,
+                    end_upper_bound: false,
+                    temporal_ranges: None,
+                    temporal_semantics: None,
+                    temporal_disputed: None,
+                    temporal_undated_past: None,
+                    temporal_first_start: None,
+                    temporal_recorded_at: None,
+                    temporal_retired_at: None,
+                };
+                if input.remote {
+                    let origin_gone = match link.origin_page_id {
+                        None => false,
+                        Some(id) => !pages.get(id)?.is_some_and(|origin| live(&origin)),
+                    };
+                    if origin_gone {
+                        continue;
+                    }
+                    if let Some(policy) = &input.exclude_private
+                        && (page_hidden(read, &to, policy)?
+                            || !link_origin_shown(&mut pages, &link, policy)?)
+                    {
+                        continue;
+                    }
+                    out.push(row);
+                    continue;
+                }
                 let key = RelationshipKey::of_link(&link);
                 let Some(state) = relationship(read, &key, scope)? else {
                     continue;
@@ -2074,22 +2136,16 @@ impl Store {
                         }
                     }
                 }
-                out.push(NoteRow {
-                    from_slug: from.slug.clone(),
-                    source_id: from.source_id.clone(),
-                    to_slug: to.slug.clone(),
-                    to_title: to.title.clone(),
-                    link_type: link.link_type.clone(),
-                    last_end: state.last_end.clone(),
-                    end_upper_bound: dream && !other,
-                    temporal_ranges: state.valid_ranges.clone(),
-                    temporal_semantics: state.semantics.clone(),
-                    temporal_disputed: state.disputed,
-                    temporal_undated_past: state.undated_past,
-                    temporal_first_start: state.first_start.clone(),
-                    temporal_recorded_at: iso_ms(state.recorded_at_us),
-                    temporal_retired_at: state.retired_at_us.map(iso_ms),
-                });
+                row.last_end = state.last_end.clone();
+                row.end_upper_bound = dream && !other;
+                row.temporal_ranges = Some(state.valid_ranges.clone());
+                row.temporal_semantics = Some(state.semantics.clone());
+                row.temporal_disputed = Some(state.disputed);
+                row.temporal_undated_past = Some(state.undated_past);
+                row.temporal_first_start = state.first_start.clone();
+                row.temporal_recorded_at = Some(iso_ms(state.recorded_at_us));
+                row.temporal_retired_at = state.retired_at_us.map(iso_ms);
+                out.push(row);
             }
         }
         Ok(out)
@@ -2296,18 +2352,34 @@ impl Store {
         })
     }
 
-    /// `readPageReferenceDate(sourceId, slug)`: the live page's `COALESCE(effective_date,
+    /// `readPageReferenceDate(sourceId, slug, policy)`: the live page's `COALESCE(effective_date,
     /// updated_at)` as `to_char(.. AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` prints it, or
-    /// `None` for a missing or soft-deleted page.
-    pub fn read_page_reference_date(&self, source_id: &str, slug: &str) -> Result<Option<String>> {
+    /// `None` for a missing or soft-deleted page, or one the page policy (when given) hides: the
+    /// check and the read are one snapshot.
+    pub fn read_page_reference_date(
+        &self,
+        source_id: &str,
+        slug: &str,
+        policy: Option<&PrivacyPolicy>,
+    ) -> Result<Option<String>> {
         crate::links::no_nul(
             "readPageReferenceDate",
             &[("sourceId", source_id), ("slug", slug)],
         )?;
         let read = self.read()?;
-        Ok(read_page(&*read, source_id, slug)?
-            .filter(|page| page.deleted_at_us.is_none())
-            .map(|page| iso(page.effective_date_us.unwrap_or(page.updated_at_us))))
+        let Some(page) =
+            read_page(&*read, source_id, slug)?.filter(|page| page.deleted_at_us.is_none())
+        else {
+            return Ok(None);
+        };
+        if let Some(policy) = policy
+            && crate::facts::page_hidden(&*read, &page, policy)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(iso(page
+            .effective_date_us
+            .unwrap_or(page.updated_at_us))))
     }
 
     /// `readReferrerPageDetails`: the title, bounded body, date source, trust fields, flag and

@@ -256,7 +256,7 @@ fn the_prefix_candidate_read_counts_ranking_links_and_chunks() {
     );
     let read = |patterns: &[&str], limit: usize| -> Vec<(String, i64)> {
         store
-            .read_prefix_candidates("default", &strings(patterns), limit)
+            .read_prefix_candidates("default", &strings(patterns), limit, None, None)
             .unwrap()
             .into_iter()
             .map(|r| (r.slug, r.connection_count))
@@ -280,7 +280,7 @@ fn the_prefix_directory_read_names_at_most_two_directories() {
     let store = seeded(&dir);
     let dirs = |patterns: &[&str]| {
         store
-            .read_prefix_dirs("default", &strings(patterns))
+            .read_prefix_dirs("default", &strings(patterns), None)
             .unwrap()
     };
     assert_eq!(dirs(&["people/alice-%"]), strings(&["people"]));
@@ -289,6 +289,54 @@ fn the_prefix_directory_read_names_at_most_two_directories() {
         strings(&["companies", "people"])
     );
     assert!(dirs(&["people/gone"]).is_empty());
+}
+
+#[test]
+fn the_prefix_directory_read_applies_the_page_policy() {
+    let dir = TempDir::new("resolve-prefix-dirs-policy");
+    let store = seeded(&dir);
+    for (slug, title) in [
+        ("aaa-hush/alice-note", "Alice Note A"),
+        ("aab-hush/alice-note", "Alice Note B"),
+        ("people/alice-hush", "Alice Hush"),
+    ] {
+        put(
+            &store,
+            "default",
+            slug,
+            page("note", title, json!({"visibility": "private"})),
+        );
+    }
+    let policy = PrivacyPolicy {
+        honor_aliases: true,
+        entity_privacy: true,
+        ..Default::default()
+    };
+    let read = |patterns: &[&str], policy: Option<&PrivacyPolicy>| {
+        store
+            .read_prefix_dirs("default", &strings(patterns), policy)
+            .unwrap()
+    };
+    assert_eq!(read(&["aaa-hush/alice-%"], None), strings(&["aaa-hush"]));
+    assert!(read(&["aaa-hush/alice-%"], Some(&policy)).is_empty());
+    // Two private-only directories sort first: the cap counts readable directories only.
+    let crowded = [
+        "aaa-hush/alice-%",
+        "aab-hush/alice-%",
+        "people/alice-%",
+        "companies/alice-%",
+    ];
+    assert_eq!(
+        read(&crowded, Some(&policy)),
+        strings(&["companies", "people"])
+    );
+    assert_eq!(
+        read(
+            &["people/alice-hush", "people/alice-example"],
+            Some(&policy)
+        ),
+        strings(&["people"])
+    );
 }
 
 #[test]
@@ -307,6 +355,7 @@ fn the_prefix_title_read_matches_the_name_ignoring_case() {
                 "default",
                 &strings(&["companies/acme", "companies/acme-%", "organizations/%"]),
                 title,
+                None,
             )
             .unwrap()
             .into_iter()
