@@ -98,12 +98,20 @@ describe('privacy_label_ignored check', () => {
     expect(c.message).toContain('access: "medical"');
   });
 
-  test('past CLASSIFY_ROWS distinct values with none private, the answer is a bounded unknown, not ok', async () => {
+  test('past CLASSIFY_ROWS distinct non-private values without private stems resolves to ok/info; >CLASSIFY_ROWS stem-matching negated values stays bounded unknown', async () => {
     await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
       SELECT 'notes/t-' || g, 'default', 'note', 'notes/t-' || g, '', jsonb_build_object('access', 'team-' || g), 'h' || g, now(), now()
       FROM generate_series(0, $1::int) AS g`, [CLASSIFY_ROWS]);
-    const c = await privacyLabelIgnoredCheck(engine);
-    expect(c.status).toBe('warn');
-    expect([c.details?.health, c.details?.reason, c.details?.bound]).toEqual(['unknown', 'bound', 'classify_cap']);
+    const clean = await privacyLabelIgnoredCheck(engine);
+    expect(clean.status).toBe('ok');
+    expect(clean.severity).toBe('info');
+    expect(clean.details?.health).toBeUndefined();
+
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)
+      SELECT 'notes/u-' || g, 'default', 'note', 'notes/u-' || g, '', jsonb_build_object('access', 'unrestricted-' || g), 'hu' || g, now(), now()
+      FROM generate_series(0, $1::int) AS g`, [CLASSIFY_ROWS]);
+    const overflow = await privacyLabelIgnoredCheck(engine);
+    expect(overflow.status).toBe('warn');
+    expect([overflow.details?.health, overflow.details?.reason, overflow.details?.bound]).toEqual(['unknown', 'bound', 'classify_cap']);
   });
 });
