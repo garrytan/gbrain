@@ -1798,6 +1798,16 @@ impl Store {
         if deadline_passed(tx.deadline) {
             return abort(&mut state, transaction_deadline());
         }
+        // This transaction does not hold the writer, so a lease can expire or be taken while it is open,
+        // and its statements read the time at its start (`TransactionClock`). Every drain lease fence it
+        // passed is read again here at the current clock, through the base (the reads join its read set,
+        // so a lock another writer changed meanwhile fails the commit): `lease_lost`, nothing kept.
+        if !tx.opened_read_only {
+            let fences = self.write_context.scope(|| self.env.clock_micros());
+            if let Err(error) = state.base().and_then(|base| fences.check_fences(base)) {
+                return abort(&mut state, error);
+            }
+        }
         // The primary fence is judged again at the commit, inside the base (`primary.rs`).
         let fence = if tx.opened_read_only {
             None
