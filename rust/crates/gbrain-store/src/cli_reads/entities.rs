@@ -5,7 +5,7 @@
 //! Frontmatter values are read as PostgreSQL's `->>` reads them (see [`arrow_text`]).
 
 use crate::Store;
-use crate::access_rules::stamped;
+use crate::access_rules::{pending_covers, stamped};
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
 use crate::cli_reads::pg_text::{pg_lower, regex_char_matches};
 use crate::env::{iso, parse_iso};
@@ -668,8 +668,8 @@ impl Store {
     }
 
     /// `readIgnoredPrivacyLabelPages(sourceId, scope)`: the live pages of the source in the scope
-    /// that carry a privacy label key, no `readable_by` and no folder rule (`folder_rule_ids IS
-    /// NULL`, [`stamped`]). The caller applies the label rule
+    /// that carry a privacy label key, no `readable_by` and no folder rule or pending folder prefix
+    /// (`NOT folderRestrictedSql(p)`, [`stamped`], [`pending_covers`]). The caller applies the label rule
     /// (`ignoredPrivacyLabels`) and the limit.
     pub fn read_ignored_privacy_label_pages(
         &self,
@@ -702,8 +702,10 @@ impl Store {
                     .any(|k| p.frontmatter.contains_key(*k))
             })
         {
-            // `p.folder_rule_ids IS NULL`: a page a folder rule covers is not an unprotected label.
-            if stamped(&*read, &p.source_id, &p.slug)? {
+            // `NOT folderRestrictedSql(p)`: a page a folder rule or pending folder prefix covers is not an unprotected label.
+            if stamped(&*read, &p.source_id, &p.slug)?
+                || pending_covers(&*read, &p.source_id, &p.slug)?
+            {
                 continue;
             }
             rows.push(LabelPageRow {

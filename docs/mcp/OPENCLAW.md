@@ -374,6 +374,11 @@ OpenClaw requires `allowConversationAccess` before a non-bundled plugin's
 and prints those commands to run on the OpenClaw host; restart a running gateway
 afterwards. `--no-instructions` and `--remove` uninstall the plugin and delete
 its directory. A re-run after an upgrade rewrites the plugin with the new text.
+When the state directory or the plugin folder is reached through a symlink,
+setup gives OpenClaw the resolved real path and folds duplicate
+`plugins.load.paths` entries for gbrain's own plugins into one instead of
+adding another alias on each run; an uninstall then removes only the symlink,
+never the folder it points to.
 Every agent on the gateway gets the plugin's rule, so a `--workspace` run leaves
 it when it would name another server and `--no-instructions` there keeps it.
 

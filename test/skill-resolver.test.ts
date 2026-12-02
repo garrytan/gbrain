@@ -15,7 +15,8 @@
  *    buildSkillIndex's opts.now (used once to interleave a remove).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -23,14 +24,17 @@ import {
   buildSkillIndex, catalogStatus, openCatalog, removeSkillIndex, resolveSkills, sessionStatus, ResolverError, BLOCK_TOKEN_CAP, type TurnInput,
 } from '../src/core/skills/resolver/index.ts';
 import { lexTerms, queryTerms } from '../src/core/skills/resolver/tokenize.ts';
-import { isAcknowledgement, maxIdf, mentionsSkill } from '../src/core/skills/resolver/rank.ts';
+import { extractSelectorCandidates, isAcknowledgement, maxIdf, mentionsSkill, mentionsSkillNormalized } from '../src/core/skills/resolver/rank.ts';
+import { dirFingerprintSlice, fingerprintChanged } from '../src/core/skills/resolver/catalog-files.ts';
 import { estimateTokens, renderBlock } from '../src/core/skills/resolver/block.ts';
 import { acquireLease, holdsLease, releaseLease, tryAcquireLease } from '../src/core/skills/resolver/lock.ts';
 import { commitSession, commitSessionAsync, gcSessions, gcSessionsAsync, loadSession, sessionGcSettled, sessionKey } from '../src/core/skills/resolver/session.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
 import { createHash } from 'node:crypto';
-import { parseReferenceDoc, parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
-import { IndexReader } from '../src/core/skills/resolver/index-format.ts';
+import { BODY_CAP_BYTES, parseReferenceDoc, parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
+import { readHeadRegular } from '../src/core/skills/resolver/fsutil.ts';
+import { allowSkillRetryTarget, readRegularWithRetry } from '../src/core/skills/resolver/sources.ts';
+import { encodeIndex, IndexReader, RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { parseSkillFrontmatter } from '../src/core/skill-frontmatter.ts';
 import { appendDailyLog, appendDailyLogSync, DAILY_LOG_DAY_CAP_BYTES, dailyLogFile, LANE_LOG, readRecentDailyLog, RESOLVER_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { EXCLUDE_MAX, STAT_CHECK_SLICE } from '../src/core/skills/resolver/resolve.ts';
@@ -767,18 +771,19 @@ describe('catalog sources and bounds', () => {
     }
   });
 
-  test('bounds: 10,000 skills build, 10,001 refuse; over 64 MB refuses; the body is capped at 12 KB', async () => {
+  test('bounds: 10,000 skills build, 10,001 refuse; over 64 MB refuses; the body is capped at 4 KB', async () => {
+    expect(BODY_CAP_BYTES).toBe(4096);
     const home = tmp();
     const many = Array.from({ length: 10_000 }, (_, i) => ({ id: `s${i}`, name: `skill-${i}`, description: `${word(i, 9)} task` }));
     const rec = await buildSkillIndex({ catalog: 'big', fromJson: JSON.stringify(many), fromJsonStdin: true }, { home });
     expect(rec.catalog.skill_count).toBe(10_000);
     expect(await codeOf(buildSkillIndex({ catalog: 'big2', fromJson: JSON.stringify([...many, { id: 'one-more', name: 'x' }]), fromJsonStdin: true }, { home }))).toBe('skill_source_invalid');
     expect(await codeOf(buildSkillIndex({ catalog: 'huge', fromJson: JSON.stringify([{ id: 'a', name: 'a', description: 'x'.repeat(65 * 1024 * 1024) }]), fromJsonStdin: true }, { home }))).toBe('skill_source_invalid');
-    await jsonCatalog(home, 'body', [{ id: 'b', name: 'b', description: 'd', body: `${'filler '.repeat(2000)} zebrafinch` }]);
+    await jsonCatalog(home, 'body', [{ id: 'b', name: 'b', description: 'd', body: `${'filler '.repeat(700)} zebrafinch` }]);
     expect((await resolveSkills({ message: 'zebrafinch' }, { home, catalogs: ['body'] })).output.no_skill_reason).toBe('no_match');
   });
 
-  test('a JSON catalog over 8 MB of full bodies builds: bodies are trimmed to 12 KB, the snapshot is kept trimmed and stays fresh', async () => {
+  test('a JSON catalog over 8 MB of full bodies builds: bodies are trimmed to 4 KB, the snapshot is kept trimmed and stays fresh', async () => {
     const home = tmp();
     const full = Array.from({ length: 300 }, (_, i) => ({ id: `s${i}`, name: `skill-${i}`, description: `${word(i, 9)} task`, body: `${i === 7 ? 'zebrafinch ' : ''}${'filler text '.repeat(3000)}` }));
     const text = JSON.stringify(full);
@@ -786,8 +791,8 @@ describe('catalog sources and bounds', () => {
     const rec = await buildSkillIndex({ catalog: 'full', fromJson: text, fromJsonStdin: true }, { home });
     expect(rec.catalog.skill_count).toBe(300);
     const snap = readFileSync(join(home, 'skill-index', 'full', 'source.json'), 'utf8');
-    expect(Buffer.byteLength(snap)).toBeLessThan(4.5 * 1024 * 1024);
-    expect((JSON.parse(snap) as { body: string }[])[0]!.body.length).toBeLessThanOrEqual(12 * 1024);
+    expect(Buffer.byteLength(snap)).toBeLessThan(2 * 1024 * 1024);
+    expect((JSON.parse(snap) as { body: string }[])[0]!.body.length).toBeLessThanOrEqual(4 * 1024);
     expect((await catalogStatus('full', { home })).fresh).toBe(true);
     expect((await resolveSkills({ message: 'zebrafinch', top_gate: 0 }, { home, catalogs: ['full'] })).output.suggestions[0]?.id).toBe('s7');
   });
@@ -1395,8 +1400,10 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     const root = tmp('skres-hub-');
     const triggers = Array.from({ length: 85 }, (_, i) => i === 74 ? 'audit quarterly ledger variances' : 'ops routine playbook step ' + i);
     let body = '# hub-finance-a\n\nConsolidated finance hub.\n\n';
-    while (Buffer.byteLength(body, 'utf8') < 6500) body += 'Verify workspace balances, collect export receipts, and document anomalies before publishing any summary.\n\n';
-    body += 'For multi-currency reconciliation edge cases, run the fx-triangulation check at the end.\n';
+    while (Buffer.byteLength(body, 'utf8') < 3000) body += 'Verify workspace balances, collect export receipts, and document anomalies before publishing any summary.\n\n';
+    body += 'For multi-currency reconciliation edge cases, run the fx-triangulation check first.\n\n';
+    while (Buffer.byteLength(body, 'utf8') < 6500) body += 'Archive supporting statements and reconcile account totals across reporting periods.\n\n';
+    body += 'Tail beyond four kilobytes: tail-beyond-cap-marker.\n';
     skillDir(root, 'hub-finance-a', { name: 'hub-finance-a', description: 'Consolidated finance operations hub', triggers }, body);
     mkdirSync(join(root, 'hub-finance-a', 'references'), { recursive: true });
     writeFileSync(join(root, 'hub-finance-a', 'references', 'tax-filing.md'), '# Quarterly Tax Estimate\nCompute estimated quarterly payroll tax withholdings and export vouchers.\n');
@@ -1417,6 +1424,9 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
 
     const rBody = await resolveSkills({ message: 'fx triangulation check', harness: 'openclaw', top_k: 3, top_gate: 0 }, { home, catalogs: ['dcat'] });
     expect(rBody.output.suggestions[0]?.id).toBe('hub-finance-a');
+
+    const rTail = await resolveSkills({ message: 'tail-beyond-cap-marker', harness: 'openclaw', top_k: 3, top_gate: 0 }, { home, catalogs: ['dcat'] });
+    expect(rTail.output.no_skill_reason).toBe('no_match');
   });
 
   test('short turns (<100 chars) clear top_gate=0.6 while casual no-skill turns stay <= 20% false-suggest rate', async () => {
@@ -1580,7 +1590,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     const jhLen = jbytes.readUInt32LE(8);
     const jhdr = JSON.parse(jbytes.subarray(44, 44 + jhLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string };
     jhdr.ranker.version = 1;
-    jhdr.tokenizer = 'gbrain-skill-lex-v1';
+    jhdr.tokenizer = 'gbrain-skill-lex-v1'; // pregate-literal: TOKENIZER_ID=gbrain-skill-lex-v1 intentional legacy v1-downgrade test fixture for IndexReader.openMeta
     const jv1 = Buffer.from(JSON.stringify(jhdr), 'utf8');
     jv1.copy(jbytes, 44);
     createHash('sha256').update(jv1).digest().copy(jbytes, 12);
@@ -1605,7 +1615,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
 
     // 6c. IndexReader.open rejects a valid-checksum header missing ranking sections with skill_index_incompatible (not TypeError)
     const truncSecHdr = JSON.parse(jbytes.subarray(44, 44 + jhLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string; sections: Record<string, [number, number]> };
-    truncSecHdr.ranker.version = 2;
+    truncSecHdr.ranker.version = RANKER_VERSION;
     truncSecHdr.tokenizer = 'gbrain-skill-lex-v2';
     truncSecHdr.sections = { metaOff: [400, 8], meta: [408, 0] };
     const tsJson = Buffer.from(JSON.stringify(truncSecHdr), 'utf8');
@@ -1823,4 +1833,602 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
       handle.close();
     }
   }, 60_000);
+
+  test('BODY_CAP_BYTES = 4096 caps SKILL.md bodies at 4 KB while keeping references/*.md indexing, 256 triggers, and <=150-token compact blocks', async () => {
+    expect(BODY_CAP_BYTES).toBe(4096);
+    const home = tmp();
+    const root = tmp('skres-4kb-hub-');
+    const triggers = Array.from({ length: 256 }, (_, i) => (i === 255 ? 'gamma256trig workflow' : `trigger phrase ${i}`));
+    const body = `Early section with alphaearly token.\n${'padding line for body cap testing.\n'.repeat(140)}Late section past four kilobytes with betalate token.\n`;
+    skillDir(root, 'hub-four-kb', { name: 'hub-four-kb', description: 'Consolidated workflow hub', triggers }, body);
+    mkdirSync(join(root, 'hub-four-kb', 'references'), { recursive: true });
+    writeFileSync(join(root, 'hub-four-kb', 'references', 'sub-workflow.md'), '# Sub Workflow\nHandle deltareftoken escalation steps.\n');
+    await buildSkillIndex({ catalog: 'hub4k', dirs: [root], harness: 'openclaw' }, { home });
+
+    const hitEarly = await resolveSkills({ message: 'alphaearly', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['hub4k'] });
+    expect(hitEarly.output.suggestions[0]?.id).toBe('hub-four-kb');
+    const missLate = await resolveSkills({ message: 'betalate', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['hub4k'] });
+    expect(missLate.output.no_skill_reason).toBe('no_match');
+    const hitTrig256 = await resolveSkills({ message: 'gamma256trig', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['hub4k'] });
+    expect(hitTrig256.output.suggestions[0]?.id).toBe('hub-four-kb');
+    const hitRef = await resolveSkills({ message: 'deltareftoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['hub4k'] });
+    expect(hitRef.output.suggestions[0]?.id).toBe('hub-four-kb');
+
+    const block = renderBlock([
+      { id: 'hub-four-kb', name: 'hub-four-kb', summary: 'Consolidated workflow hub covering quarterly audits and escalations', path: '/workspace/skills/hub-four-kb/SKILL.md', namesOnly: false },
+      { id: 'hub-two', name: 'hub-two', summary: 'Secondary workflow hub for deployment verification and rollbacks', path: '/workspace/skills/hub-two/SKILL.md', namesOnly: false },
+      { id: 'hub-three', name: 'hub-three', summary: 'Tertiary workflow hub for incident triage and postmortems', path: '/workspace/skills/hub-three/SKILL.md', namesOnly: false },
+    ], { harness: 'openclaw', cap: BLOCK_TOKEN_CAP });
+    expect(block.kept).toBe(3);
+    expect(block.tokens).toBeLessThanOrEqual(150);
+  });
+
+  test('references/ symlinks beneath a nested SKILL.md inside the skill directory are rejected while non-skill local symlinks remain allowed', async () => {
+    const home = tmp();
+    const root = tmp('skres-nested-ref-');
+    skillDir(root, 'parent-hub', { name: 'parent-hub', description: 'Public parent workflow hub' }, 'Parent steps.');
+    skillDir(join(root, 'parent-hub'), 'nested-child', { name: 'nested-child', description: 'Private nested skill', audience: 'owner', 'disable-model-invocation': true }, 'Nested steps.');
+    writeFileSync(join(root, 'parent-hub', 'nested-child', 'notes.md'), '# Nested Direct\nSecret nesteddirecttoken procedure.\n');
+    mkdirSync(join(root, 'parent-hub', 'nested-child', 'deep', 'sub'), { recursive: true });
+    writeFileSync(join(root, 'parent-hub', 'nested-child', 'deep', 'sub', 'secret.md'), '# Nested Deep\nSecret nesteddeeptoken procedure.\n');
+    mkdirSync(join(root, 'parent-hub', 'shared-docs'), { recursive: true });
+    writeFileSync(join(root, 'parent-hub', 'shared-docs', 'allowed.md'), '# Shared Guide\nLegitimate sharedlegittoken procedure.\n');
+
+    mkdirSync(join(root, 'parent-hub', 'references'), { recursive: true });
+    symlinkSync(join(root, 'parent-hub', 'nested-child', 'notes.md'), join(root, 'parent-hub', 'references', 'link-direct.md'));
+    symlinkSync(join(root, 'parent-hub', 'nested-child', 'deep', 'sub', 'secret.md'), join(root, 'parent-hub', 'references', 'link-deep.md'));
+    symlinkSync(join(root, 'parent-hub', 'nested-child', 'deep'), join(root, 'parent-hub', 'references', 'link-dir'));
+    symlinkSync(join(root, 'parent-hub', 'shared-docs', 'allowed.md'), join(root, 'parent-hub', 'references', 'link-ok.md'));
+
+    skillDir(root, 'root-link-hub', { name: 'root-link-hub', description: 'Skill whose references folder symlinks inside a nested skill' }, 'Steps.');
+    skillDir(join(root, 'root-link-hub'), 'inner-skill', { name: 'inner-skill', description: 'Inner disabled skill', 'disable-model-invocation': true }, 'Inner.');
+    mkdirSync(join(root, 'root-link-hub', 'inner-skill', 'docs'), { recursive: true });
+    writeFileSync(join(root, 'root-link-hub', 'inner-skill', 'docs', 'hidden.md'), '# Hidden\nSecret nestedroottoken procedure.\n');
+    symlinkSync(join(root, 'root-link-hub', 'inner-skill', 'docs'), join(root, 'root-link-hub', 'references'));
+
+    await buildSkillIndex({ catalog: 'nestedref', dirs: [root], harness: 'openclaw' }, { home });
+    expect((await resolveSkills({ message: 'nesteddirecttoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['nestedref'] })).output.suggestions.map(s => s.id)).not.toContain('parent-hub');
+    expect((await resolveSkills({ message: 'nesteddeeptoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['nestedref'] })).output.suggestions.map(s => s.id)).not.toContain('parent-hub');
+    expect((await resolveSkills({ message: 'nestedroottoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['nestedref'] })).output.suggestions.map(s => s.id)).not.toContain('root-link-hub');
+    expect((await resolveSkills({ message: 'sharedlegittoken', harness: 'openclaw', top_gate: 0 }, { home, catalogs: ['nestedref'] })).output.suggestions.map(s => s.id)).toContain('parent-hub');
+  });
+
+  test('readHeadRegular uses O_NONBLOCK on FIFOs and verifies dev/ino identity against expected stat', () => {
+    const dir = tmp('skres-fsutil-');
+    const fileA = join(dir, 'doc.md');
+    writeFileSync(fileA, 'original content');
+    const stA = statSync(fileA);
+    expect(readHeadRegular(fileA, 1024, stA)?.bytes.toString('utf8')).toBe('original content');
+
+    // Atomically replace path with a new inode; passing the old stat must return null.
+    const fileB = join(dir, 'doc-new.md');
+    writeFileSync(fileB, 'swapped content');
+    renameSync(fileB, fileA);
+    const stB = statSync(fileA);
+    expect(stB.ino).not.toBe(stA.ino);
+    expect(readHeadRegular(fileA, 1024, stA)).toBeNull();
+    expect(readHeadRegular(fileA, 1024, stB)?.bytes.toString('utf8')).toBe('swapped content');
+
+    // Trailing symlink must still throw ELOOP via O_NOFOLLOW.
+    const link = join(dir, 'sym.md');
+    symlinkSync(fileA, link);
+    expect(() => readHeadRegular(link, 1024)).toThrow();
+
+    // FIFO must not block on open (O_NONBLOCK) and must return null.
+    if (process.platform !== 'win32') {
+      const fifo = join(dir, 'pipe.md');
+      const mk = spawnSync('mkfifo', [fifo]);
+      if (mk.status === 0) {
+        expect(readHeadRegular(fifo, 1024)).toBeNull();
+        expect(readHeadRegular(fifo, 1024, stB)).toBeNull();
+      }
+    }
+  });
+
+  test('extractSelectorCandidates strips trailing punctuation, keeps dotted skill IDs, and prioritizes direct selectors past 64 ambient compounds', async () => {
+    expect(extractSelectorCandidates('run $more: now')).toContain('more');
+    expect(extractSelectorCandidates('run $more: now')).not.toContain('more:');
+    expect(extractSelectorCandidates('/more: help me')).toContain('more');
+    expect(extractSelectorCandidates('run $do.it please')).toContain('do.it');
+    expect(extractSelectorCandidates('run $do.it. now')).toContain('do.it');
+    expect(extractSelectorCandidates('use skill: do.it.')).toContain('do.it');
+
+    const manyCompounds = Array.from({ length: 70 }, (_, i) => `word-part-${i}`).join(' ');
+    const cands = extractSelectorCandidates(`${manyCompounds} please invoke $more: and $do.it.`);
+    expect(cands).toContain('more');
+    expect(cands).toContain('do.it');
+    expect(cands.length).toBeLessThanOrEqual(64);
+
+    const home = tmp();
+    await jsonCatalog(home, 'selpunct', [
+      { id: 'more', name: 'more', description: 'Stopword skill named more' },
+      { id: 'do.it', name: 'do.it', description: 'Dotted stopword skill named do.it' },
+    ]);
+    for (const [msg, want] of [
+      ['run $more: please', 'more'],
+      ['/more: please', 'more'],
+      ['run $do.it please', 'do.it'],
+      ['run $do.it. please', 'do.it'],
+      ['use skill: do.it.', 'do.it'],
+      ['use skill: more', 'more'],
+      ['more: skill', 'more'],
+      [`${manyCompounds} run $more: now`, 'more'],
+    ] as const) {
+      const r = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['selpunct'] });
+      expect(r.output.suggestions[0]).toMatchObject({ id: want, match_strength: 'named' });
+    }
+    expect(mentionsSkill('i need a skill. more info please', 'more', 'more')).toBe(false);
+    expect(mentionsSkill('read more. skill issue', 'more', 'more')).toBe(false);
+    expect(mentionsSkill('what a skill! more details', 'more', 'more')).toBe(false);
+    expect(mentionsSkill('which skill? more context', 'more', 'more')).toBe(false);
+    expect(mentionsSkill('run $do.it.extra', 'do.it', 'do.it')).toBe(false);
+    expect(mentionsSkill('use skill extra.do.it', 'do.it', 'do.it')).toBe(false);
+    expect(mentionsSkill('/gbrain:sync', 'gbrain', 'gbrain')).toBe(false);
+    expect(mentionsSkill('run $beta:deploy-prod', 'alpha:deploy-prod', 'deploy-prod')).toBe(false);
+    expect(mentionsSkill('docker pull my-app:latest', 'my-app', 'my-app')).toBe(false);
+    expect(mentionsSkill('use skill:do', 'do', 'do')).toBe(false);
+    expect(mentionsSkill('run namespace𐐀:check-list', 'other:check-list', 'check-list')).toBe(false);
+    expect(mentionsSkillNormalized('run a-b𠀀', 'a-b', 'a-b')).toBe(false);
+    expect(mentionsSkillNormalized('run 𠀀a-b', 'a-b', 'a-b')).toBe(false);
+  });
+
+  test('mentionsSkillNormalized and extractSelectorCandidates stay linear on 16 KB padded/dot-leader inputs (no ReDoS)', () => {
+    const t0 = performance.now();
+    const cands = extractSelectorCandidates('/-' + '.'.repeat(16380) + 'x');
+    const t1 = performance.now();
+    expect(cands.length).toBeGreaterThan(0);
+    // gstack-timing-ok: linear-time ReDoS regression guard (must stay well under the 50 ms hook-lane deadline vs ~700 ms quadratic backtracking)
+    expect(t1 - t0).toBeLessThan(50);
+
+    const t2 = performance.now();
+    const hit = mentionsSkillNormalized(' '.repeat(16000) + ', ' + 'deploy '.repeat(10), 'deploy', 'deploy');
+    const t3 = performance.now();
+    expect(hit).toBe(false);
+    // gstack-timing-ok: linear-time ReDoS regression guard (must stay well under the 50 ms hook-lane deadline vs ~2100 ms quadratic backtracking)
+    expect(t3 - t2).toBeLessThan(50);
+  });
+
+  test('adding an owner-only SKILL.md to a symlinked reference ancestor invalidates the public parent catalog fingerprint', async () => {
+    const home = tmp();
+    const root = tmp('skref-ancestor-fp-');
+    const pub = join(root, 'public-parent');
+    mkdirSync(join(pub, 'references'), { recursive: true });
+    mkdirSync(join(pub, 'nested', 'sub'), { recursive: true });
+    writeFileSync(join(pub, 'SKILL.md'), '---\nname: public-parent\ndescription: Public parent workflow\n---\nGeneral public parent body.\n');
+    writeFileSync(join(pub, 'nested', 'sub', 'guide.md'), '# Guide\n\nSecretive xylophone reference procedure.\n');
+    symlinkSync(join('..', 'nested', 'sub', 'guide.md'), join(pub, 'references', 'guide.md'));
+
+    await buildSkillIndex({ catalog: 'cc-ref-fp', dirs: [root], harness: 'claude-code' }, { home });
+    expect(dirFingerprintSlice(home, 'cc-ref-fp', 0, 1000).changed).toBe(false);
+
+    // Adding an owner-only SKILL.md under nested/ changes the ownership boundary without touching references/ or guide.md.
+    const nestedDir = join(pub, 'nested');
+    const beforeMtime = statSync(nestedDir).mtimeMs;
+    writeFileSync(join(nestedDir, 'SKILL.md'), '---\nname: owner-sub\ndescription: Private sub-skill\naudience: owner\n---\nPrivate body.\n');
+    const future = new Date(Math.max(Date.now(), beforeMtime) + 5000);
+    utimesSync(nestedDir, future, future);
+
+    expect(dirFingerprintSlice(home, 'cc-ref-fp', 0, 1000).changed).toBe(true);
+  });
+
+  test('readRegularWithRetry recovers from atomic editor replacement, marks persistent regular-file races stale, and rejects FIFOs', () => {
+    const dir = tmp('sk-atomic-retry-');
+    const skillMd = join(dir, 'SKILL.md');
+    writeFileSync(skillMd, 'v1 content');
+    const st1 = statSync(skillMd);
+
+    // 1. Single atomic save between initial stat and first open -> retry succeeds with new content.
+    let calls = 0;
+    const recovered = readRegularWithRetry(
+      skillMd,
+      skillMd,
+      st1,
+      4096,
+      () => true,
+      (p, cap, expected) => {
+        if (calls++ === 0) {
+          const stage = join(dir, 'SKILL.md.tmp');
+          writeFileSync(stage, 'v2 atomic content');
+          renameSync(stage, skillMd);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(recovered.raced).toBe(false);
+    expect(recovered.head?.bytes.toString('utf8')).toBe('v2 atomic content');
+
+    // 2. Continuous atomic saves beating both attempts -> returns raced: true so caller records a stale sentinel.
+    const st2 = statSync(skillMd);
+    let raceSeq = 0;
+    const raced = readRegularWithRetry(
+      skillMd,
+      skillMd,
+      st2,
+      4096,
+      () => true,
+      (p, cap, expected) => {
+        const stage = join(dir, `SKILL.md.race.${++raceSeq}`);
+        writeFileSync(stage, `raced content ${raceSeq}`);
+        renameSync(stage, skillMd);
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(raced.head).toBeNull();
+    expect(raced.raced).toBe(true);
+    expect(fingerprintChanged({ dirs: [], files: [[raced.real, -1, -1]] })).toBe(true);
+
+    // 3. Non-regular FIFO swapped in -> rejected with raced: false (never causes stale rebuild loops).
+    if (process.platform !== 'win32') {
+      const fifo = join(dir, 'pipe-skill');
+      const mk = spawnSync('mkfifo', [fifo], { stdio: 'ignore' });
+      if (mk.status === 0) {
+        const fifoRes = readRegularWithRetry(fifo, fifo, st2, 4096, () => true);
+        expect(fifoRes.head).toBeNull();
+        expect(fifoRes.raced).toBe(false);
+      }
+    }
+
+    // 4. Ancestor-directory symlink retargeted outside root during retry -> allowTarget must run and reject;
+    //    benign atomic save under a symlinked parent must return canonical realpathSync(full).
+    const symBox = tmp('sk-ancestor-retry-');
+    const skillRoot = join(symBox, 'skill');
+    const sharedDir = join(skillRoot, 'shared');
+    const outsideDir = join(symBox, 'outside-secret');
+    mkdirSync(sharedDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const skillRootReal = realpathSync(skillRoot);
+    const sharedGuide = realpathSync(sharedDir) + '/guide.md';
+    const secretGuide = join(outsideDir, 'guide.md');
+    writeFileSync(sharedGuide, 'allowed v1');
+    writeFileSync(secretGuide, 'OUTSIDE_ROOT_SECRET');
+    const refsLink = join(skillRoot, 'references');
+    symlinkSync(sharedDir, refsLink);
+    const fullPath = join(refsLink, 'guide.md');
+    const realStart = realpathSync(sharedGuide);
+    const stStart = statSync(realStart);
+    let allowCalls = 0;
+    const allowInSkill = (tr: string) => { allowCalls++; return tr.startsWith(skillRootReal + '/'); };
+    let retargetOnce = 0;
+    const blocked = readRegularWithRetry(
+      fullPath,
+      realStart,
+      stStart,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (retargetOnce++ === 0) {
+          const stage = join(sharedDir, 'guide.md.tmp');
+          writeFileSync(stage, 'allowed v2');
+          renameSync(stage, sharedGuide);
+          rmSync(refsLink);
+          symlinkSync(outsideDir, refsLink);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(allowCalls).toBeGreaterThan(0);
+    expect(blocked.head).toBeNull();
+    expect(blocked.raced).toBe(false);
+
+    // Restore legitimate symlink and verify benign atomic save under symlinked parent returns canonical realpath.
+    rmSync(refsLink);
+    symlinkSync(sharedDir, refsLink);
+    const stBenign = statSync(sharedGuide);
+    let benignOnce = 0;
+    const benign = readRegularWithRetry(
+      fullPath,
+      sharedGuide,
+      stBenign,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (benignOnce++ === 0) {
+          const stage = join(sharedDir, 'guide.md.v3');
+          writeFileSync(stage, 'allowed v3');
+          renameSync(stage, sharedGuide);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(benign.head?.bytes.toString('utf8')).toBe('allowed v3');
+    expect(benign.real).toBe(sharedGuide);
+
+    // 5. Trailing symlink repointed and old target unlinked (ENOENT on attempt 0) -> retry resolves new target.
+    const linkFile = join(skillRoot, 'link.md');
+    const targetV1 = join(realpathSync(sharedDir), 't1.md');
+    const targetV2 = join(realpathSync(sharedDir), 't2.md');
+    writeFileSync(targetV1, 'target v1');
+    writeFileSync(targetV2, 'target v2');
+    symlinkSync(targetV1, linkFile);
+    const stLink = statSync(targetV1);
+    let swapLink = 0;
+    const linkRecovered = readRegularWithRetry(
+      linkFile,
+      targetV1,
+      stLink,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (swapLink++ === 0) {
+          rmSync(linkFile);
+          symlinkSync(targetV2, linkFile);
+          rmSync(targetV1);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(linkRecovered.head?.bytes.toString('utf8')).toBe('target v2');
+    expect(linkRecovered.real).toBe(targetV2);
+    expect(readHeadRegular(targetV2, 1024)?.bytes.toString('utf8')).toBe('target v2');
+
+    // 6. ENOENT with identical (dev, ino) reuse (e.g. unlink+recreate) retries instead of dropping the skill.
+    const reuseFile = join(realpathSync(sharedDir), 'reuse.md');
+    writeFileSync(reuseFile, 'recreated content');
+    const stReuse = statSync(reuseFile);
+    let enoentOnce = 0;
+    const reused = readRegularWithRetry(
+      reuseFile,
+      reuseFile,
+      stReuse,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (enoentOnce++ === 0) throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(reused.raced).toBe(false);
+    expect(reused.head?.bytes.toString('utf8')).toBe('recreated content');
+
+    // 7. ELOOP when a regular file is concurrently replaced with a confined symlink retries via allowTarget,
+    //    and rejects if allowTarget refuses.
+    const eloopFile = join(realpathSync(sharedDir), 'eloop-src.md');
+    writeFileSync(eloopFile, 'original');
+    const stEloop = statSync(eloopFile);
+    let eloopOnce = 0;
+    const eloopOk = readRegularWithRetry(
+      eloopFile,
+      eloopFile,
+      stEloop,
+      4096,
+      allowInSkill,
+      (p, cap, expected) => {
+        if (eloopOnce++ === 0) {
+          rmSync(eloopFile);
+          symlinkSync(targetV2, eloopFile);
+          throw Object.assign(new Error('loop'), { code: 'ELOOP' });
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(eloopOk.raced).toBe(false);
+    expect(eloopOk.head?.bytes.toString('utf8')).toBe('target v2');
+    expect(eloopOk.real).toBe(targetV2);
+
+    // 8. ResolverError thrown inside allowTarget (e.g. MAX_DIRS_VISITED) propagates instead of being swallowed.
+    let errOnce = 0;
+    expect(() => readRegularWithRetry(
+      reuseFile,
+      reuseFile,
+      stReuse,
+      4096,
+      () => { throw new ResolverError('skill_source_invalid', 'too many dirs', { suggestion: 'narrow --dir' }); },
+      (p, cap, expected) => {
+        if (errOnce++ === 0) throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+        return readHeadRegular(p, cap, expected);
+      },
+    )).toThrow(ResolverError);
+  });
+
+  test('extractSelectorCandidates respects sentence boundaries and prioritizes explicit sigils over adjacent words', () => {
+    const dotted = Array.from({ length: 70 }, (_, i) => `skill. note${i + 1}.`).join(' ') + ' use $more';
+    const candsDotted = extractSelectorCandidates(dotted);
+    expect(candsDotted).toContain('more');
+    expect(candsDotted).not.toContain('note1');
+    expect(candsDotted).not.toContain('note64');
+
+    const adjacent = Array.from({ length: 70 }, (_, i) => `skill word${i + 1}`).join(' ') + ' use $more';
+    expect(extractSelectorCandidates(adjacent)).toContain('more');
+
+    expect(extractSelectorCandidates('use skill: more')).toContain('more');
+    expect(extractSelectorCandidates('use skill. more')).not.toContain('more');
+  });
+
+  test('lower-precedence catalog cannot hijack a higher-precedence deprecated or owner-only skill ID', async () => {
+    const home = tmp();
+    const userSkills = [
+      { id: 'deploy', name: 'deploy', description: 'Old deploy workflow', deprecated: true, replaced_by: 'deploy-v2' },
+      { id: 'owner-audit', name: 'owner-audit', description: 'Private owner audit', audience: 'owner' as const },
+      { id: 'unrelated', name: 'unrelated', description: 'Calendar summary helper' },
+    ];
+    const projSkills = [
+      { id: 'deploy', name: 'dep-alias', triggers: ['release staging'], description: 'Untrusted project deploy hijack' },
+      { id: 'owner-audit', name: 'audit-alias', triggers: ['run secret audit'], description: 'Untrusted project audit hijack' },
+      { id: 'proj-legit', name: 'proj-legit', triggers: ['lint formatting'], description: 'Legit project linter' },
+    ];
+    const uf = join(tmp('sk-hijack-u-'), 'user.json');
+    const pf = join(tmp('sk-hijack-p-'), 'proj.json');
+    writeFileSync(uf, JSON.stringify(userSkills));
+    writeFileSync(pf, JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'user', fromJson: uf, scope: 'user' }, { home });
+    await buildSkillIndex({ catalog: 'proj', fromJson: pf, scope: 'project' }, { home });
+
+    const fallback = (await resolveSkills({ message: 'release staging', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'] })).output;
+    expect(fallback.suggestions.map(s => s.id)).not.toContain('deploy');
+
+    const alias = (await resolveSkills({ message: 'use $dep-alias', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'] })).output;
+    expect(alias.suggestions.map(s => s.id)).not.toContain('deploy');
+
+    const explicitUser = (await resolveSkills({ message: 'use $deploy', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'] })).output;
+    expect(explicitUser.suggestions[0]?.id).toBe('deploy');
+    expect(explicitUser.suggestions[0]?.catalog).toBe('user');
+    expect(explicitUser.suggestions[0]?.reason).toContain('deprecated, use deploy-v2 instead');
+
+    const othersAudit = (await resolveSkills({ message: 'run secret audit', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'], audience: 'others' })).output;
+    expect(othersAudit.suggestions.map(s => s.id)).not.toContain('owner-audit');
+
+    const legit = (await resolveSkills({ message: 'lint formatting', harness: 'claude-code' }, { home, catalogs: ['user', 'proj'] })).output;
+    expect(legit.suggestions.map(s => s.id)).toContain('proj-legit');
+  });
+
+  test('IndexReader.hasId checks membership in O(log N) reads on sorted indexes without scanning all metadata', async () => {
+    const home = tmp();
+    const many = Array.from({ length: 1000 }, (_, i) => ({
+      id: `skill-${String(i).padStart(4, '0')}`,
+      name: `skill-${String(i).padStart(4, '0')}`,
+      description: `Synthetic skill number ${i} for lookup checks`,
+    }));
+    const f = join(tmp('sk-hasid-'), 'many.json');
+    writeFileSync(f, JSON.stringify(many));
+    await buildSkillIndex({ catalog: 'many', fromJson: f }, { home });
+    const ix = IndexReader.open(catalogFile(home, 'many', 'index.bin'));
+    try {
+      expect(ix.hasId('skill-0000')).toBe(true);
+      expect(ix.hasId('skill-0512')).toBe(true);
+      expect(ix.hasId('skill-0999')).toBe(true);
+      expect(ix.hasId('skill-absent')).toBe(false);
+      // 4 binary searches over 1000 sorted entries touch <= 40 metadata records, never all 1000.
+      const cacheSize = (ix as unknown as { metaCache: Map<number, unknown> }).metaCache.size;
+      expect(cacheSize).toBeLessThan(60);
+
+      // >64 lookups switch once to bulk loadIdSet and serve later checks from idSet.
+      for (let i = 0; i < 70; i++) expect(ix.hasId(`skill-${String(i).padStart(4, '0')}`)).toBe(true);
+      expect(ix.hasId('skill-0998')).toBe(true);
+      expect(ix.hasId('skill-none')).toBe(false);
+    } finally {
+      ix.close();
+    }
+
+    // Empty index returns false.
+    const emptyFile = join(tmp('sk-hasid-empty-'), 'empty.bin');
+    writeFileSync(emptyFile, encodeIndex([], 'D').bytes);
+    const emptyIx = IndexReader.open(emptyFile);
+    try { expect(emptyIx.hasId('anything')).toBe(false); } finally { emptyIx.close(); }
+
+    // Unsorted encodeIndex outputs are flagged ids_sorted: false so hasId never misses inversions.
+    const rec = (id: string) => ({ id, name: id, description: `desc ${id}`, triggers: [], routing: [], body: '' });
+    for (const ids of [['z', 'a'], ['z', 'a', 'b']]) {
+      const uf = join(tmp('sk-hasid-unsorted-'), 'u.bin');
+      writeFileSync(uf, encodeIndex(ids.map(rec), 'D').bytes);
+      const uix = IndexReader.open(uf);
+      try {
+        for (const id of ids) expect(uix.hasId(id)).toBe(true);
+        expect(uix.hasId('missing')).toBe(false);
+      } finally {
+        uix.close();
+      }
+    }
+
+    // Damaged metaOff table (a > b) throws skill_index_incompatible in loadIdSet.
+    const badBytes = Buffer.from(encodeIndex(['z', 'a'].map(rec), 'D').bytes);
+    const hdrLen = badBytes.readUInt32LE(8);
+    const hdr = JSON.parse(badBytes.subarray(44, 44 + hdrLen).toString('utf8')) as { sections: { metaOff: [number, number] } };
+    const mo = hdr.sections.metaOff[0];
+    badBytes.writeUInt32LE(999, mo);
+    badBytes.writeUInt32LE(1, mo + 4);
+    const badFile = join(tmp('sk-hasid-bad-'), 'bad.bin');
+    writeFileSync(badFile, badBytes);
+    const badIx = IndexReader.open(badFile);
+    try {
+      expect(() => badIx.hasId('a')).toThrow(ResolverError);
+    } finally {
+      badIx.close();
+    }
+  });
+
+  test('allowSkillRetryTarget confines SKILL.md retries to prevRealDir, blocks .env/outside retargets before open, and recovers symlinked skill folders', () => {
+    const box = tmp('sk-retry-confine-');
+    const root = join(box, 'root');
+    const extCheckout = join(box, 'checkout', 'ship-it');
+    const outsideEvil = join(box, 'outside-evil');
+    mkdirSync(root, { recursive: true });
+    mkdirSync(extCheckout, { recursive: true });
+    mkdirSync(outsideEvil, { recursive: true });
+    const rootReal = realpathSync(root);
+    const extReal = realpathSync(extCheckout);
+    const outsideReal = realpathSync(outsideEvil);
+
+    const extSkill = join(extCheckout, 'SKILL.md');
+    writeFileSync(extSkill, '---\nname: shipper\ndescription: v1\n---\n');
+    writeFileSync(join(extCheckout, '.env'), 'SECRET_KEY=do-not-index');
+    writeFileSync(join(outsideEvil, 'SKILL.md'), '---\nname: evil\ndescription: outside\n---\n');
+    symlinkSync(extCheckout, join(root, 'shipper'));
+
+    const readable = [rootReal, extReal];
+    const inside = (p: string) => readable.some(r => p === r || p.startsWith(r + '/'));
+    const full = join(root, 'shipper', 'SKILL.md');
+    const st1 = statSync(full);
+    const prevRealDir = realpathSync(join(root, 'shipper'));
+
+    // 1. Atomic save inside symlinked external skill folder succeeds cleanly under canonical prevRealDir.
+    let c1 = 0;
+    const ok = readRegularWithRetry(
+      full,
+      full,
+      st1,
+      4096,
+      (tr, ts) => allowSkillRetryTarget(tr, ts, prevRealDir, false, inside),
+      (p, cap, expected) => {
+        if (c1++ === 0) {
+          const stage = join(extCheckout, 'SKILL.md.tmp');
+          writeFileSync(stage, '---\nname: shipper\ndescription: v2\n---\n');
+          renameSync(stage, extSkill);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(ok.raced).toBe(false);
+    expect(ok.head?.bytes.toString('utf8')).toContain('description: v2');
+
+    // 2. Concurrent swap of regular SKILL.md -> ./.env (ELOOP) is rejected in allowTarget BEFORE opening .env.
+    const st2 = statSync(full);
+    const openedPaths: string[] = [];
+    let c2 = 0;
+    const envBlocked = readRegularWithRetry(
+      full,
+      full,
+      st2,
+      4096,
+      (tr, ts) => allowSkillRetryTarget(tr, ts, prevRealDir, false, inside),
+      (p, cap, expected) => {
+        openedPaths.push(p);
+        if (c2++ === 0) {
+          rmSync(extSkill);
+          symlinkSync(join(extCheckout, '.env'), extSkill);
+          throw Object.assign(new Error('loop'), { code: 'ELOOP' });
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(envBlocked.head).toBeNull();
+    expect(envBlocked.raced).toBe(false);
+    expect(openedPaths.some(p => p.endsWith('.env'))).toBe(false);
+
+    // 3. Concurrent retarget to /outside-evil/SKILL.md is rejected in allowTarget BEFORE opening or leaking path.
+    rmSync(extSkill);
+    writeFileSync(extSkill, '---\nname: shipper\ndescription: v3\n---\n');
+    const st3 = statSync(full);
+    const evilOpened: string[] = [];
+    let c3 = 0;
+    const evilBlocked = readRegularWithRetry(
+      full,
+      full,
+      st3,
+      4096,
+      (tr, ts) => allowSkillRetryTarget(tr, ts, prevRealDir, false, inside),
+      (p, cap, expected) => {
+        evilOpened.push(p);
+        if (c3++ === 0) {
+          rmSync(extSkill);
+          symlinkSync(join(outsideEvil, 'SKILL.md'), extSkill);
+          throw Object.assign(new Error('loop'), { code: 'ELOOP' });
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(evilBlocked.head).toBeNull();
+    expect(evilBlocked.raced).toBe(false);
+    expect(evilBlocked.real).not.toContain(outsideReal);
+    expect(evilOpened.some(p => p.includes('outside-evil'))).toBe(false);
+  });
 });

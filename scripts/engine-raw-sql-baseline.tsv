@@ -48,6 +48,7 @@ src/commands/doctor/checks/people-promotions.ts	execute_raw	2	#9906 people candi
 src/commands/doctor/checks/persistence-requests.ts	execute_raw	1
 src/commands/doctor/checks/pglite-worker.ts	sql_template	1
 src/commands/doctor/checks/postgres-tls.ts	execute_raw	1
+src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	2	master #10882 (GST-4709): the PGLite/Postgres path scans with restricted arms and a bounded candidate scan through executeRaw; the Rust engine reads the typed readIgnoredPrivacyLabelCounts member instead
 src/commands/doctor/checks/queue-assets.ts	execute_raw	2	master #10392 (GST-3977): the index audit's constraint read joins the index list; no typed engine member yet (sync 20)
 src/commands/doctor/checks/routing-federation.ts	execute_raw	1
 src/commands/doctor/checks/schema-function-bodies.ts	execute_raw	1

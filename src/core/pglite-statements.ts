@@ -33,8 +33,6 @@ const defaultParsers = types.parsers as unknown as Record<number, Parser>;
  */
 const SHAPE_CHANGING = /^\s*(?:ALTER|CREATE|DROP|DO|DISCARD|DEALLOCATE|ANALYZE|VACUUM)\b/i;
 const TRANSACTION_CONTROL = /^\s*(?:BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
-/** Statements that end a transaction: a stale-plan failure here has already ended it, so it is never retried. */
-const TRANSACTION_END = /^\s*(?:COMMIT|END|ROLLBACK|PREPARE\s+TRANSACTION)\b/i;
 /** Plan-cache errors that a fresh Parse resolves: changed result type, missing statement. */
 const STALE_STATEMENT = new Set(['0A000', '26000']);
 
@@ -88,7 +86,117 @@ export class PgliteReservationOrderError extends Error {
   }
 }
 
+/** Raised when a withReservedConnection callback that runs inside its caller's own transaction (an engine-level BEGIN, or engine.transaction()) sends transaction control on `conn`: a COMMIT or ROLLBACK there would end the caller's transaction, saving writes the caller later rolls back or undoing writes the caller later commits. */
+export class PgliteReservationCallerTransactionError extends Error {
+  readonly code = 'pglite_reservation_caller_transaction';
+  constructor() {
+    super('PGLite withReservedConnection: the callback sent transaction control (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, SAVEPOINT, RELEASE or PREPARE TRANSACTION) on `conn` while its caller\'s own transaction '
+      + '(an engine-level BEGIN, or engine.transaction()) is open; it would end or split that transaction. Reads and writes on `conn` run inside the caller\'s transaction: '
+      + 'leave transaction control to the caller, or start the reservation outside the caller\'s transaction.');
+    this.name = 'PgliteReservationCallerTransactionError';
+  }
+}
+
+/**
+ * The PGlite 0.4 private members a reservation depends on. `_runExclusiveTransaction` is the mutex every
+ * query, exec, sql and transaction call waits on; a PGlite upgrade that renames any of them must fail at
+ * connect, not silently drop the reservation guarantees.
+ */
+export const PGLITE_PRIVATE_MEMBERS = ['_checkReady', '_runExclusiveQuery', '_runExclusiveTransaction'] as const;
+
+/** Kept on the database itself, so the state dies with it: set when a reservation could not roll back its callback's writes. */
+const BROKEN = Symbol('gbrain.pgliteReservationBroken');
+/** Marks a database whose transaction mutex already rechecks the broken state. */
+const GUARDED = Symbol('gbrain.pgliteBrokenRecheck');
+type GuardedDatabase = ExclusiveDatabase & { [BROKEN]?: PgliteReservationCleanupError; [GUARDED]?: true };
+
+/**
+ * Makes every caller that waits for the database's transaction mutex recheck the broken state once it
+ * holds the mutex: a statement queued behind a reservation before its cleanup ROLLBACK failed would
+ * otherwise run inside the writes left open (a queued COMMIT saves them; a queued write is acknowledged,
+ * then lost on close). PGlite's query, exec, sql and transaction all take this mutex on the instance.
+ * The wrapper holds only the database, never a cache, so it cannot keep a finished cache reachable.
+ */
+function recheckBrokenUnderMutex(db: GuardedDatabase): void {
+  for (const member of PGLITE_PRIVATE_MEMBERS) {
+    if (typeof db[member] !== 'function') {
+      throw new Error(`PGLite: this PGlite build has no ${member}(), which withReservedConnection depends on. `
+        + 'The installed @electric-sql/pglite version is not the one gbrain supports; reinstall gbrain\'s pinned version.');
+    }
+  }
+  if (db[GUARDED]) return;
+  db[GUARDED] = true;
+  const runExclusive = db._runExclusiveTransaction;
+  db._runExclusiveTransaction = function <T>(this: ExclusiveDatabase, fn: () => Promise<T>): Promise<T> {
+    return runExclusive.call(this, () => {
+      const broken = db[BROKEN];
+      return broken ? Promise.reject(broken) : fn();
+    }) as Promise<T>;
+  };
+}
+
+/** The index after whitespace, empty statements (`;`), `--` comments and nested `/* *\/` comments, as PostgreSQL's lexer skips them. */
+function skipTrivia(sql: string, from: number): number {
+  let i = from;
+  for (;;) {
+    while (i < sql.length && /[ \t\n\r\f\v;]/.test(sql[i])) i++;
+    if (sql.startsWith('--', i)) {
+      // PostgreSQL ends a line comment at either newline character.
+      const end = sql.slice(i).search(/[\n\r]/);
+      i = end < 0 ? sql.length : i + end + 1;
+    } else if (sql.startsWith('/*', i)) {
+      let depth = 0;
+      while (i < sql.length) {
+        if (sql.startsWith('/*', i)) { depth++; i += 2; } else if (sql.startsWith('*/', i)) { depth--; i += 2; if (depth === 0) break; } else i++;
+      }
+    } else return i;
+  }
+}
+
+/**
+ * The whole word (a PostgreSQL identifier or keyword) at `from` after any trivia, upper-cased, and the index after it.
+ * PostgreSQL's lexer continues a name with any non-ASCII character, so `transaction` followed by an accent is a name,
+ * and it matches keywords after folding ASCII letters only, so `tranſaction` (a long s) is not TRANSACTION.
+ */
+function keywordAt(sql: string, from: number): [string, number] {
+  const start = skipTrivia(sql, from);
+  const word = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u.exec(sql.slice(start))?.[0] ?? '';
+  return [word.replace(/[a-z]+/g, (letters) => letters.toUpperCase()), start + word.length];
+}
+
+const TRANSACTION_CONTROL_KEYWORDS = new Set(['BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE']);
+const TRANSACTION_END_KEYWORDS = new Set(['COMMIT', 'END', 'ROLLBACK', 'ABORT']);
+
+/**
+ * PREPARE TRANSACTION, given the index after a leading PREPARE. TRANSACTION is an unreserved keyword, so
+ * `PREPARE transaction AS ...` and `PREPARE transaction (int) AS ...` prepare a statement named transaction;
+ * anything else after TRANSACTION (a string literal, nothing, something unrecognised) is read as PREPARE TRANSACTION.
+ */
+function isPrepareTransaction(sql: string, afterPrepare: number): boolean {
+  const [second, afterSecond] = keywordAt(sql, afterPrepare);
+  if (second !== 'TRANSACTION') return false;
+  const [third, afterThird] = keywordAt(sql, afterSecond);
+  return third !== 'AS' && !(third === '' && sql[afterThird] === '(');
+}
+
+/** Transaction control, after any leading trivia (START only ever starts START TRANSACTION). */
+function isTransactionControl(sql: string): boolean {
+  const [first, next] = keywordAt(sql, 0);
+  return TRANSACTION_CONTROL_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
+}
+
+/** A statement that ends a transaction, after any leading trivia: a stale-plan failure here has already ended it, so it is never retried. */
+function endsTransaction(sql: string): boolean {
+  const [first, next] = keywordAt(sql, 0);
+  return TRANSACTION_END_KEYWORDS.has(first) || (first === 'PREPARE' && isPrepareTransaction(sql, next));
+}
+
 type Execute = <R>(sql: string, params?: unknown[]) => Promise<R[]>;
+
+/** A reserved `conn` runner for a callback inside its caller's own transaction: reads and writes run in it, transaction control is refused. */
+export function inCallerTransaction(execute: Execute): Execute {
+  return (sql, params) => isTransactionControl(sql) ? Promise.reject(new PgliteReservationCallerTransactionError()) : execute(sql, params);
+}
 
 /**
  * Runs `fn` with a `conn` that lives only while `fn` runs: a statement sent
@@ -157,14 +265,17 @@ export class PgliteStatementCache {
   private static created = 0;
   /** Creation order: the lock order reservations nest in. */
   private readonly order = ++PgliteStatementCache.created;
-  /** Set when a reservation could not roll back its callback's transaction; every later statement is refused. */
-  private broken: PgliteReservationCleanupError | undefined;
+  /** Set when a reservation could not roll back its callback's transaction; every later statement is refused, including ones already queued for the mutex. */
+  private get broken(): PgliteReservationCleanupError | undefined { return (this.db as GuardedDatabase)[BROKEN]; }
+  private set broken(error: PgliteReservationCleanupError) { (this.db as GuardedDatabase)[BROKEN] = error; }
   private statements = new Map<string, Statement>();
   private seen = new Set<string>();
   private retired: string[] = [];
   private next = 0;
 
-  constructor(private readonly db: PGlite, private readonly capacity = 256) {}
+  constructor(private readonly db: PGlite, private readonly capacity = 256) {
+    recheckBrokenUnderMutex(db as GuardedDatabase);
+  }
 
   /** Route a PGlite handle's query/exec through the cache; transaction handles skip the outer mutex. */
   attach<T extends PGlite | Transaction>(handle: T, inTransaction: boolean): T {
@@ -259,8 +370,10 @@ export class PgliteStatementCache {
    * `fn` settles is refused (untilSettled), and a transaction `fn` leaves open
    * is rolled back before release (PgliteReservationOpenTransactionError); a
    * transaction already open when `fn` starts (an engine-level BEGIN) belongs
-   * to its caller and is left alone. If that ROLLBACK fails, the engine refuses
-   * every later statement (PgliteReservationCleanupError). Reservations nest
+   * to its caller and is left alone: `fn`'s reads and writes run inside it, and
+   * transaction control on `conn` is refused (PgliteReservationCallerTransactionError).
+   * If that ROLLBACK fails, the engine refuses every later statement, including
+   * ones already waiting for the connection (PgliteReservationCleanupError). Reservations nest
    * only in engine creation order (PgliteReservationOrderError), so two
    * callers reserving two engines cannot wait for each other.
    */
@@ -281,7 +394,8 @@ export class PgliteStatementCache {
       return await db._runExclusiveTransaction(() => reservations.run([...enclosing, reservation], async () => {
         // A transaction open before fn started is its caller's (an engine-level BEGIN); fn runs inside it, as it always did.
         const ownsTransactions = !db.isInTransaction();
-        const result = await untilSettled(reservation, execute, fn).catch(async (error: unknown) => {
+        // Its statements run inside that transaction; ending or splitting it is the caller's call (PgliteReservationCallerTransactionError).
+        const result = await untilSettled(reservation, ownsTransactions ? execute : inCallerTransaction(execute), fn).catch(async (error: unknown) => {
           // Only a ROLLBACK that left the writes open outranks the callback's own error.
           if (ownsTransactions) await this.rollbackLeftOpen(error).catch((cleanup: unknown) => { if (cleanup instanceof PgliteReservationCleanupError) throw cleanup; });
           throw error;
@@ -343,7 +457,7 @@ export class PgliteStatementCache {
       // Inside the caller's own transaction the error has already aborted it: report it, as a transaction handle does.
       // In autocommit nothing ran, so a fresh Parse retries it, as the root handle does. A failed COMMIT has already
       // rolled its transaction back, so it is reported, never sent again on the idle connection.
-      if (TRANSACTION_END.test(sql) || (this.db as ExclusiveDatabase).isInTransaction()) throw error;
+      if (endsTransaction(sql) || (this.db as ExclusiveDatabase).isInTransaction()) throw error;
       return this.execute(sql, params);
     }
   }

@@ -42,6 +42,7 @@ import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warm
 import { HOOK_FIELD_CAP, readHookFields, readJsonFields } from '../src/core/skills/resolver/hook-input.ts';
 import { historyShrank, sessionKey } from '../src/core/skills/resolver/session.ts';
 import { MESSAGE_CAP_BYTES } from '../src/core/skills/resolver/resolve.ts';
+import { RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { dailyLogFile, LANE_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { renderPinnedBlock } from '../src/core/skills/resolver/pinned-block.ts';
 
@@ -664,10 +665,10 @@ describe('skill-resolver lane: project catalog', () => {
     const r = await hook(b, cmd, { prompt: 'deploy the widget', session_id: 'inc-1' }, WIDE);
     expect(r.exitCode).toBe(0);
     expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'error', code: 'skill_index_incompatible' });
-    // Wait for background rebuild of claude-code-user to restore ranker.version === 2.
+    // Wait for background rebuild of claude-code-user to restore the current ranker version.
     let rebuilt = false;
     for (let i = 0; i < 100 && !rebuilt; i++) {
-      try { rebuilt = readJson(userReceiptPath).ranker.version === 2; } catch { /* mid-write */ }
+      try { rebuilt = readJson(userReceiptPath).ranker.version === RANKER_VERSION; } catch { /* mid-write */ }
       if (!rebuilt) await Bun.sleep(100);
     }
     expect(rebuilt).toBe(true);
@@ -1212,6 +1213,39 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
     const rPrompt = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'v1-plug-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
     expect(rPrompt.exitCode).toBe(0);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+    expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+  });
+
+  test('UserPromptSubmit does not rebuild healthy sibling catalogs when another catalog has a hand-corrupted receipt.json', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const plugDir = join(b.root, 'plug-skills-corrupt');
+    seedSkills(plugDir);
+    await buildCatalog(b, CLAUDE_PLUGINS_CATALOG, plugDir, 'claude-code');
+
+    const plugCat = join(catalogRoot(b), CLAUDE_PLUGINS_CATALOG);
+    const origPlugReceipt = readJson(join(plugCat, 'receipt.json'));
+    writeFileSync(join(plugCat, 'receipt.json'), '{not-valid-json');
+    rmSync(join(plugCat, 'stale.stamp'), { force: true });
+    rmSync(join(catalogRoot(b), 'claude-code-user', 'stale.stamp'), { force: true });
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+
+    const rPrompt = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'corrupt-rec-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
+    expect(rPrompt.exitCode).toBe(0);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+    expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+
+    // A parseable receipt with valid schema_version + ranker but missing index (and no rebuild_argv) must also count as incompatible rather than rebuilding healthy siblings.
+    writeFileSync(join(plugCat, 'receipt.json'), JSON.stringify({
+      schema_version: origPlugReceipt.schema_version,
+      ranker: origPlugReceipt.ranker,
+      catalog: origPlugReceipt.catalog,
+    }));
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+    const rPartial = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'partial-rec-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
+    expect(rPartial.exitCode).toBe(0);
     expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
     expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
   });

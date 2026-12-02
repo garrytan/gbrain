@@ -151,13 +151,13 @@ getPage	pages	yes	330	yes	yes	yes	serves
 readPageSnapshot	pages	yes	147	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	11	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1546	yes	yes	yes	serves
+putPage	pages	yes	1547	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	377	yes	yes	yes	serves
+softDeletePage	pages	yes	378	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
@@ -1224,7 +1224,7 @@ countMentionLinksTo	mention_pass	yes	1	no	yes	yes	serves
 readPageNameText	mention_pass	yes	1	no	yes	yes	serves
 listFrontmatterAliasNorms	mention_pass	yes	1	no	yes	yes	serves
 listRejectedDeclarationPages	mention_pass	yes	1	no	yes	yes	serves
-readIgnoredPrivacyLabelPages	entity_reads	yes	4	no	yes	yes	serves
+readIgnoredPrivacyLabelPages	entity_reads	yes	5	no	yes	yes	serves
 readLivePageFrontmatter	entity_reads	yes	3	no	yes	yes	serves
 readMentionLastPass	entity_reads	yes	1	no	yes	yes	serves
 readMentionIndexStatus	entity_reads	yes	10	no	yes	yes	serves

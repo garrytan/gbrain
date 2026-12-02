@@ -61,12 +61,16 @@ const ANTHROPIC_ADAPTIVE = /^claude-(opus|fable)-5/;
 const ANTHROPIC_BETWEEN_TOOLS = /^claude-sonnet-5-5/;
 /** OpenAI models that refuse reasoning effort 'none' (the 6.x Astra models and every Sol after gpt-6-sol) get 'low'; checked live on 2026-11-22. */
 const OPENAI_EFFORT_LOW = /^gpt-6(\.\d+)?-astra$|^gpt-6\.\d+-sol$/;
+/** Google models whose lowest thinkingLevel is 'low' ('minimal' returns HTTP 400; matches GEMINI_THINKING_LEVEL_FLOOR in src/core/ai/thinking-off.ts). */
+const GOOGLE_THINKING_LOW = /^gemini-(?:3\.[78]-flash(?!-lite)|3(?:\.1)?-pro|4-(?:hydrogen|carbon|argon|neon))(?:-|$)/i;
 
 /** True when `model` (provider:id) reasons before it answers, so its reasoning tokens count against the output cap. */
 export function pickerReasons(model: string): boolean {
   const provider = providerOf(model);
   const id = model.slice(model.indexOf(':') + 1);
-  return provider === 'anthropic' ? ANTHROPIC_ADAPTIVE.test(id) : provider === 'openai' && OPENAI_EFFORT_LOW.test(id);
+  if (provider === 'anthropic') return ANTHROPIC_ADAPTIVE.test(id);
+  if (provider === 'openai') return OPENAI_EFFORT_LOW.test(id);
+  return provider === 'google' && GOOGLE_THINKING_LOW.test(id);
 }
 
 function anthropicThinking(model: string): Record<string, unknown> {
@@ -128,11 +132,11 @@ export async function pickerChat(req: PickerRequest, key: string, env: NodeJS.Pr
   }
   const j = await post(`${base(env, 'GOOGLE_GENERATIVE_AI_BASE_URL', 'https://generativelanguage.googleapis.com')}/v1beta/models/${encodeURIComponent(model)}:generateContent`, { 'x-goog-api-key': key }, {
     systemInstruction: { parts: [{ text: req.system }] }, contents: [{ role: 'user', parts: [{ text: req.message }] }],
-    generationConfig: { maxOutputTokens: req.maxTokens, temperature: 0, thinkingConfig: { thinkingLevel: 'minimal' } },
+    generationConfig: { maxOutputTokens: req.maxTokens, temperature: 0, thinkingConfig: { thinkingLevel: GOOGLE_THINKING_LOW.test(model) ? 'low' : 'minimal' } },
   }, req.signal);
   const u = j.usageMetadata;
   const cand = j.candidates?.[0];
   const cached = u?.cachedContentTokenCount ?? 0;
-  return { text: (cand?.content?.parts ?? []).map((p: any) => p?.text ?? '').join(''), refused: cand?.finishReason === 'SAFETY' || Boolean(j.promptFeedback?.blockReason),
+  return { text: (cand?.content?.parts ?? []).filter((p: any) => !p?.thought).map((p: any) => p?.text ?? '').join(''), refused: cand?.finishReason === 'SAFETY' || Boolean(j.promptFeedback?.blockReason),
     usage: counts(u?.promptTokenCount - cached, u?.candidatesTokenCount + (u?.thoughtsTokenCount ?? 0), cached) };
 }

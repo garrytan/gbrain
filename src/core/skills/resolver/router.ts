@@ -31,7 +31,7 @@ export type RouterFallbackCode = (typeof ROUTER_FALLBACK_CODES)[number];
 /** Bump whenever pickerPrompt's text or list format, PICKER_DESCRIPTION_CHARS or the output budgets change: a model trained on one version is turned off by router_prompt_version when gbrain sends another. */
 export const PICKER_PROMPT_VERSION = 1;
 /** The picker reads every skill up to this many, else the top PICKER_SHORTLIST of the ranked list. */
-export const PICKER_FULL_CATALOG_MAX = 150;
+export const PICKER_FULL_CATALOG_MAX = 300;
 export const PICKER_SHORTLIST = 40;
 export const PICKER_PICKS = 3;
 export const PICKER_DESCRIPTION_CHARS = 400;
@@ -152,14 +152,20 @@ async function callPicker(home: string, message: string, skills: readonly Picker
   if (!model || key === null) return { ok: false, code: 'missing_key', model, usd: 0 };
   if (s.promptVersion !== null && s.promptVersion !== PICKER_PROMPT_VERSION) return { ok: false, code: 'config_invalid', model, usd: 0, detail: `router_prompt_version is ${s.promptVersion} but this gbrain sends picker prompt version ${PICKER_PROMPT_VERSION}` };
   const compat = model.startsWith('compat:');
-  const price: { input: number; output: number; cache_read?: number; cache_write?: number } | null | undefined = compat ? (s.usdPerMtok ? { input: s.usdPerMtok[0], output: s.usdPerMtok[1], ...(s.usdPerMtok[2] !== undefined ? { cache_read: s.usdPerMtok[2] } : {}) } : null) : (await import('../../model-pricing.ts')).canonicalLookup(model);
-  if (!price) return { ok: false, code: 'no_pricing', model, usd: 0 };
-  const readRate = price.cache_read ?? price.input;
-  const writeRate = price.cache_write ?? price.input;
+  const pricingMod = compat ? null : await import('../../model-pricing.ts');
+  const basePrice = compat
+    ? (s.usdPerMtok ? { input: s.usdPerMtok[0], output: s.usdPerMtok[1], ...(s.usdPerMtok[2] !== undefined ? { cache_read: s.usdPerMtok[2] } : {}) } : null)
+    : pricingMod!.canonicalLookup(model);
+  if (!basePrice) return { ok: false, code: 'no_pricing', model, usd: 0 };
+  const priceFor = (inputTokens: number) => (pricingMod ? pricingMod.priceAtPromptSize(basePrice, inputTokens) : basePrice);
   if (s.maxUsdPerDay <= 0) return { ok: false, code: 'daily_cap', model, usd: 0, detail: 'router_max_usd_per_day is 0' };
   const system = pickerPrompt(skills);
   const maxTokens = pickerReasons(model) ? PICKER_REASONING_OUTPUT_TOKENS : PICKER_MAX_OUTPUT_TOKENS;
-  const estimate = round6(((Buffer.byteLength(system) + Buffer.byteLength(message) + (compat && s.extraBody ? Buffer.byteLength(JSON.stringify(s.extraBody)) : 0) + PICKER_OVERHEAD_TOKENS) * Math.max(price.input, readRate, writeRate) + maxTokens * price.output) / 1e6);
+  const estInputTokens = Buffer.byteLength(system) + Buffer.byteLength(message) + (compat && s.extraBody ? Buffer.byteLength(JSON.stringify(s.extraBody)) : 0) + PICKER_OVERHEAD_TOKENS;
+  const estPrice = priceFor(estInputTokens);
+  const estReadRate = estPrice.cache_read ?? estPrice.input;
+  const estWriteRate = estPrice.cache_write ?? estPrice.input;
+  const estimate = round6((estInputTokens * Math.max(estPrice.input, estReadRate, estWriteRate) + maxTokens * estPrice.output) / 1e6);
   if (signal.aborted) return { ok: false, code: 'timeout', model, usd: 0 };
   const reserved = await withLedger<{ ok: boolean; spent: number; day: string }>(home, stored => {
     const day = ledgerDay(stored.day, now());
@@ -187,7 +193,10 @@ async function callPicker(home: string, message: string, skills: readonly Picker
     return { ok: false, code: signal.aborted ? 'timeout' : 'provider_error', model, usd: estimate };
   }
   const u = res.usage;
-  const cost = u && u.input + u.cacheRead + u.cacheWrite + u.output > 0 ? round6((u.input * price.input + u.cacheRead * readRate + u.cacheWrite * writeRate + u.output * price.output) / 1e6) : NaN;
+  const actualPrice = u ? priceFor(u.input + u.cacheRead + u.cacheWrite) : estPrice;
+  const actualReadRate = actualPrice.cache_read ?? actualPrice.input;
+  const actualWriteRate = actualPrice.cache_write ?? actualPrice.input;
+  const cost = u && u.input + u.cacheRead + u.cacheWrite + u.output > 0 ? round6((u.input * actualPrice.input + u.cacheRead * actualReadRate + u.cacheWrite * actualWriteRate + u.output * actualPrice.output) / 1e6) : NaN;
   const actual = Number.isFinite(cost) && cost >= 0 ? cost : estimate;
   await settle(actual);
   if (res.refused) return { ok: false, code: 'provider_error', model, usd: actual };

@@ -13,7 +13,7 @@ import { loadBoundedYaml } from '../../data-frontmatter.ts';
 import { oneLineDescription } from '../../skill-description.ts';
 
 export const SKILL_FILE_CAP_BYTES = 64 * 1024;
-export const BODY_CAP_BYTES = 12 * 1024;
+export const BODY_CAP_BYTES = 4 * 1024;
 export const REF_FILE_CAP_BYTES = 16 * 1024;
 export const REF_EXCERPT_BYTES = 1024;
 const MAX_REF_HEADINGS = 8;
@@ -29,6 +29,7 @@ export interface ReferenceDoc {
   triggers: string[];
   description: string;
   body: string;
+  primaryTriggerCount?: number;
 }
 
 export interface SkillDoc {
@@ -197,9 +198,15 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
 
   const headings: string[] = [];
   const triggerSectionLines: string[] = [];
+  const bodyLines: string[] = [];
   let fenceChar = '';
   let fenceLen = 0;
   let inTriggerSection = false;
+  let sawTriggerLine = false;
+  let sawTriggerBullet = false;
+  let lastBulletAdmitted = false;
+  let lastWasProseTrigger = false;
+  let sawBlankAfterTrigger = false;
   let triggerChars = 0;
   for (const line of bodyText.split('\n')) {
     const trimmed = line.trim();
@@ -208,6 +215,7 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
         fenceChar = '';
         fenceLen = 0;
       }
+      bodyLines.push(line);
       continue;
     }
     const fmLine = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
@@ -218,6 +226,7 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
         fenceChar = marker[0]!;
         fenceLen = marker.length;
       }
+      bodyLines.push(line);
       continue;
     }
     const hm = /^(#{1,6})\s+(.*)$/.exec(trimmed);
@@ -230,20 +239,100 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
       const heading = cleanText(rawHeading.replace(/[`*_]/g, ''));
       const lower = heading.toLowerCase();
       inTriggerSection = level <= 3 && (lower === 'when to use' || lower === 'triggers' || lower === 'trigger phrases');
+      sawTriggerLine = false;
+      sawTriggerBullet = false;
+      lastBulletAdmitted = false;
+      lastWasProseTrigger = false;
+      sawBlankAfterTrigger = false;
       if (level <= 3 && heading && !GENERIC_REF_HEADINGS.has(lower) && headings.length < MAX_REF_HEADINGS) headings.push(heading);
+      if (!inTriggerSection) bodyLines.push(line);
       continue;
     }
-    if (inTriggerSection && trimmed && triggerChars < MAX_REF_SECTION_CHARS) {
-      const cleaned = cleanText(trimmed.replace(/^[-*+]\s+/, ''));
-      if (cleaned) { triggerSectionLines.push(cleaned); triggerChars += cleaned.length + 1; }
+    if (!inTriggerSection) {
+      bodyLines.push(line);
+      continue;
+    }
+    if (!trimmed) {
+      if (sawTriggerLine) sawBlankAfterTrigger = true;
+      lastWasProseTrigger = false;
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+    const isBullet = /^(?:[-*+]|\d+[.)])\s+/.test(trimmed);
+    if (sawTriggerBullet) {
+      if (isBullet) {
+        sawBlankAfterTrigger = false;
+        lastWasProseTrigger = false;
+      } else if (!sawBlankAfterTrigger && indent >= 2 && triggerSectionLines.length > 0) {
+        if (lastBulletAdmitted && triggerChars < MAX_REF_SECTION_CHARS) {
+          const cont = cleanText(trimmed);
+          if (cont) {
+            const piece = cont.slice(0, MAX_REF_SECTION_CHARS - triggerChars);
+            if (piece) {
+              triggerSectionLines[triggerSectionLines.length - 1] += ` ${piece}`;
+              triggerChars += piece.length + 1;
+            }
+          }
+        }
+        continue;
+      } else {
+        inTriggerSection = false;
+        lastBulletAdmitted = false;
+        lastWasProseTrigger = false;
+        bodyLines.push(line);
+        continue;
+      }
+    } else if (sawBlankAfterTrigger && !isBullet) {
+      inTriggerSection = false;
+      lastWasProseTrigger = false;
+      bodyLines.push(line);
+      continue;
+    } else if (!isBullet && !lastWasProseTrigger && trimmed.endsWith(':')) {
+      sawBlankAfterTrigger = false;
+      continue;
+    } else if (!isBullet && lastWasProseTrigger && !sawBlankAfterTrigger && triggerSectionLines.length > 0) {
+      if (triggerChars < MAX_REF_SECTION_CHARS) {
+        const cont = cleanText(trimmed);
+        if (cont) {
+          const piece = cont.slice(0, MAX_REF_SECTION_CHARS - triggerChars);
+          if (piece) {
+            triggerSectionLines[triggerSectionLines.length - 1] += ` ${piece}`;
+            triggerChars += piece.length + 1;
+          }
+        }
+      }
+      continue;
+    }
+    if (isBullet) lastBulletAdmitted = false;
+    if (triggerChars < MAX_REF_SECTION_CHARS) {
+      const cleaned = cleanText(trimmed.replace(/^(?:[-*+]|\d+[.)])\s+/, ''));
+      if (cleaned) {
+        const piece = cleaned.slice(0, MAX_REF_SECTION_CHARS - triggerChars);
+        if (piece) {
+          triggerSectionLines.push(piece);
+          triggerChars += piece.length + 1;
+          sawTriggerLine = true;
+          sawBlankAfterTrigger = false;
+          if (isBullet) {
+            sawTriggerBullet = true;
+            lastBulletAdmitted = true;
+            lastWasProseTrigger = false;
+          } else {
+            lastWasProseTrigger = true;
+          }
+        }
+      }
     }
   }
-  for (const h of headings) addTrigger(h);
-  if (triggerSectionLines.length) addTrigger(triggerSectionLines.join(' ; ').slice(0, MAX_REF_SECTION_CHARS));
+  if (headings.length > 0) addTrigger(headings[0]!);
+  const primaryTriggerCount = triggers.length;
+  for (let i = 1; i < headings.length; i++) addTrigger(headings[i]!);
+  for (const line of triggerSectionLines) addTrigger(line);
 
+  const proseBody = bodyLines.join('\n').trim();
   const yamlDesc = fm && typeof fm.description === 'string' ? cleanText(fm.description) : '';
   const whenToUse = fm ? cleanText(fm.when_to_use ?? fm['when-to-use'] ?? '') : '';
-  const firstDesc = yamlDesc || cleanText(oneLineDescription(raw, bodyText));
+  const firstDesc = yamlDesc || (proseBody ? cleanText(oneLineDescription(raw, proseBody)) : '');
   const description = whenToUse ? `${firstDesc} ${whenToUse}`.trim() : firstDesc;
-  return { triggers, description, body: sliceUtf8(bodyText, REF_EXCERPT_BYTES) };
+  return { triggers, description, body: sliceUtf8(proseBody, REF_EXCERPT_BYTES), primaryTriggerCount };
 }
