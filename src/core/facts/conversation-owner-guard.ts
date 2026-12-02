@@ -15,7 +15,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
-import { ownerIdentity, type OwnerIdentity } from '../identity/owner.ts';
+import { ownerIdentity, RESERVED_OWNER_SLUG, type OwnerIdentity } from '../identity/owner.ts';
+import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { readSpeakerOwners, sourceSpeakerOwnerStamp, speakerOwnerLabel } from '../identity/speaker-owner.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import type { FactAttribution } from '../engine.ts';
@@ -40,8 +41,14 @@ async function sourceIdentity(engine: BrainEngine, sourceId: string): Promise<Ow
   return ownerIdentity(engine, stamp?.member ? { member: stamp.member } : {});
 }
 
-const ownerOf = (identity: OwnerIdentity): Omit<ConversationOwner, 'label'> =>
-  ({ entity: identity.entity.slug, also: identity.pages.map(p => p.slug).filter(slug => slug !== identity.entity.slug) });
+/**
+ * The owner entity and every other page that counts as the owner: each person page carrying an owner identifier, the
+ * reserved memory/owner page and the owner member's page, so a fact the extractor files on any owner home is guarded.
+ */
+const ownerOf = (identity: OwnerIdentity): Omit<ConversationOwner, 'label'> => {
+  const homes = [...identity.pages.map(p => p.slug), RESERVED_OWNER_SLUG, ...(identity.member ? [`${MEMBER_PAGE_PREFIX}${identity.member}`] : [])];
+  return { entity: identity.entity.slug, also: [...new Set(homes)].filter(slug => slug !== identity.entity.slug) };
+};
 
 /** The owner for a source's pages: the identity of the member the source belongs to, else of the brain's owner. */
 export async function sourceOwner(engine: BrainEngine, sourceId: string): Promise<Omit<ConversationOwner, 'label'>> {

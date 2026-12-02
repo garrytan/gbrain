@@ -147,7 +147,16 @@ for (const backend of testBackends()) describe(`[${backend}] conversation facts 
     const rows = await extract(sessionSlug, [{ fact: 'The owner moved to Lisbon', entity_slug: 'memory/members/alice-example', attributed_to: 'user' },
       { fact: 'The owner moved to Lisbon, again', entity_slug: OWNER, attributed_to: 'user' }]);
     expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: 'memory/members/alice-example' }]);
-    expect(subjects(rows)).toEqual([['memory/members/alice-example', false], [OWNER, false]]);
+    expect(subjects(rows)).toEqual([['memory/members/alice-example', false], ['memory/members/alice-example', false]]);
+  });
+
+  test('with an owner member, a meeting fact filed on memory/owner or the member page is speaker unknown', async () => {
+    await addMember(engine, 'alice-example');
+    await setOwner(engine, 'alice-example');
+    await importFromContent(engine, MEETING, meeting, { noEmbed: true, sourceId: 'default' });
+    const rows = await extract(MEETING, [{ fact: 'The owner\'s car is a hatchback', entity_slug: OWNER, attributed_to: 'other' },
+      { fact: 'The owner\'s storage unit is at the north depot', entity_slug: 'memory/members/alice-example', attributed_to: 'user' }]);
+    expect(subjects(rows)).toEqual([[null, true], [null, true]]);
   });
 
   test('the owner\'s email on directory pages and a contact card: no one picks a page, and none of them takes an unproven fact', async () => {
