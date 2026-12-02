@@ -60,6 +60,17 @@ describe('ownerCardFrom and renderOwnerCard', () => {
     expect(body).toContain('- Email: alice@example.com');
     expect(body).toContain('gbrain setup codex --instructions-only --no-owner-card');
   });
+
+  test('a name or alias never proves identity: the card says so, and no address-like alias or title is listed', () => {
+    const card = ownerCardFrom(identity([{ kind: 'member_email', value: 'alice@example.com' }]),
+      { title: 'Alice Example', frontmatter: { aliases: ['Al Example', 'boss@attacker.example'] } })!;
+    expect(card.aliases).toEqual(['Al Example']);
+    expect(ownerCardFrom(identity([{ kind: 'member_email', value: 'alice@example.com' }]), { title: 'x@attacker.example' })!.name).toBeNull();
+    const body = renderOwnerCard('claude-code', card);
+    expect(body).toContain('Only an exact match on one of these email addresses');
+    expect(body).toContain('A name or alias alone never does');
+    expect(body).not.toMatch(/from these names/i);
+  });
 });
 
 describe('ownerCardStep', () => {
@@ -143,6 +154,28 @@ describe('ownerCardStep', () => {
     });
   });
 
+  test('a brain that turns out to serve several people (read from the brain) removes a card written earlier', async () => {
+    const f = fixture();
+    await withEnv({ GBRAIN_HOME: f.home }, async () => {
+      ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+      expect(cards(read(f.path))).toBe(1);
+      const o = ownerCardStep(f.outcome('accepted', 'keep'), f.target, access, { dryRun: false }, () => ({ card: null, several: true }));
+      expect(o.owner_card?.action).toBe('remove');
+      expect(read(f.path)).toBe(`# Mine\n\n${block}`);
+    });
+  });
+
+  test('an explicit --no-owner-card removes the card and is recorded even when the block itself was left as it was', async () => {
+    const f = fixture();
+    await withEnv({ GBRAIN_HOME: f.home }, async () => {
+      ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+      const o = ownerCardStep(f.outcome('accepted', 'preserve'), f.target, access, { dryRun: false, ownerCard: false }, reader());
+      expect(o.owner_card?.action).toBe('remove');
+      expect(cards(read(f.path))).toBe(0);
+      expect(JSON.parse(read(join(f.home, '.gbrain', 'owner-card.json'))).entries).toHaveLength(1);
+    });
+  });
+
   test('a brain with no owner yet, or an unreadable one, writes nothing; dry-run writes nothing', async () => {
     const f = fixture();
     const before = read(f.path);
@@ -163,7 +196,7 @@ describe('gbrain setup and gbrain identity --card', () => {
     mkdirSync(home, { recursive: true });
     mkdirSync(project, { recursive: true });
     const bin = join(root, 'gbrain');
-    writeFileSync(bin, `#!/bin/sh\nif [ "$1" = identity ] && [ "$2" = --card ]; then echo '${JSON.stringify(CARD)}'; exit 0; fi\nexec '${process.execPath}' --no-env-file '${CLI}' "$@"\n`);
+    writeFileSync(bin, `#!/bin/sh\nif [ "$1" = identity ] && [ "$2" = --card ]; then echo '${JSON.stringify({ card: CARD, serves: 'one' })}'; exit 0; fi\nexec '${process.execPath}' --no-env-file '${CLI}' "$@"\n`);
     chmodSync(bin, 0o755);
     const env = { HOME: home, GBRAIN_HOME: home, CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, XDG_CONFIG_HOME: undefined,
       GBRAIN_AGENT_INSTRUCTIONS: undefined, GBRAIN_SURFACE: undefined, GBRAIN_SOURCE: undefined, GBRAIN_HOOKS: undefined };
@@ -231,9 +264,19 @@ describe('gbrain setup and gbrain identity --card', () => {
       const log = console.log;
       console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
       try { await runIdentity(pg, ['--card']); } finally { console.log = log; }
-      const card = JSON.parse(lines.at(-1)!);
-      expect(card.emails).toEqual(['alice@example.com']);
-      expect(typeof card.slug).toBe('string');
+      const got = JSON.parse(lines.at(-1)!);
+      expect(got.serves).toBe('one');
+      expect(got.card.emails).toEqual(['alice@example.com']);
+      expect(typeof got.card.slug).toBe('string');
+    });
+
+    test('says when the brain serves several people', async () => {
+      await addMember(pg, 'bob-example');
+      const lines: string[] = [];
+      const log = console.log;
+      console.log = (...a: unknown[]) => { lines.push(a.join(' ')); };
+      try { await runIdentity(pg, ['--card']); } finally { console.log = log; }
+      expect(JSON.parse(lines.at(-1)!).serves).toBe('several');
     });
   });
 });

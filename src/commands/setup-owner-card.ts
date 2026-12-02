@@ -77,12 +77,14 @@ export function describeOwnerCardOutcome(o: OwnerCardOutcome, dryRun: boolean): 
 }
 
 /** The owner card as `gbrain identity --card` reads it from the brain behind this install, or why it could not. */
-export function readOwnerCard(bin: string | null): { card: OwnerCard | null } | { error: string } {
+export function readOwnerCard(bin: string | null): { card: OwnerCard | null; several?: true } | { error: string } {
   if (!bin) return { error: 'no gbrain binary to read the owner from' };
   const r = spawnSync(bin, ['identity', '--card'], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] });
   if (r.status !== 0) return { error: `gbrain identity --card ${r.error ? `failed (${r.error.message})` : `exited ${r.status ?? 'on a signal'}`}` };
-  try { return { card: JSON.parse(String(r.stdout).trim().split('\n').pop() ?? 'null') as OwnerCard | null }; }
-  catch { return { error: 'gbrain identity --card printed no card' }; }
+  try {
+    const got = JSON.parse(String(r.stdout).trim().split('\n').pop() ?? '') as { card: OwnerCard | null; serves: string };
+    return got.serves === 'several' ? { card: null, several: true } : { card: got.card ?? null };
+  } catch { return { error: 'gbrain identity --card printed no card' }; }
 }
 
 /**
@@ -95,13 +97,15 @@ export function ownerCardStep(o: BrainFirstOutcome, target: BrainFirstTarget, ac
   const skip = (detail: string): BrainFirstOutcome => ({ ...o, owner_card: { action: 'skip', path: o.path, detail } });
   try {
     if (o.decision.value === 'declined') return { ...o, owner_card: removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why: 'the brain-first block is off' }) };
-    if (o.action !== 'write' && o.action !== 'keep') return o;
     const decision = ownerCardDecision(flags.ownerCard, target.harness, o.path);
     if (flags.ownerCard !== undefined && !flags.dryRun) recordOwnerCardDecision(target.harness, o.path, decision);
     if (decision === 'declined') return { ...o, owner_card: removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why: 'opted out; --owner-card opts back in' }) };
-    if (isThinClient(loadConfig()) || (access.kind === 'mcp' && access.serves === 'several')) return skip('no owner card: the brain is hosted, remote or serves several people');
+    if (o.action !== 'write' && o.action !== 'keep') return o;
+    const shared = { path: o.path, dryRun: flags.dryRun, why: 'the brain is hosted, remote or serves several people' };
+    if (isThinClient(loadConfig()) || (access.kind === 'mcp' && access.serves === 'several')) return { ...o, owner_card: removeOwnerCard(shared) };
     const got = read();
     if ('error' in got) return skip(`no owner card: ${got.error}`);
+    if (got.several) return { ...o, owner_card: removeOwnerCard(shared) };
     return { ...o, owner_card: syncOwnerCard({ harness: target.harness, path: o.path, card: got.card, dryRun: flags.dryRun }) };
   } catch (e) {
     return skip(`no owner card: ${e instanceof Error ? e.message : String(e)}`);

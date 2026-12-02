@@ -426,7 +426,8 @@ missing, stale or damaged, with a fix that rewrites only the block.
 **Owner card.** Beside the block, `gbrain setup` writes a short owner card with
 its own markers: the brain owner's name, aliases, email addresses and owner
 page, as `gbrain identity --card` reads them from the brain, so the agent
-knows whom it works for. It never carries phone numbers, never goes into a
+knows whom it works for. It tells the agent that only an exact match on one of
+those email addresses identifies the owner, never a name alone. It never carries phone numbers, never goes into a
 project file (`--scope project`, Cursor), and is skipped for a hosted or remote
 brain and for a brain that serves several people. Setup prints one `owner`
 line naming the file it wrote, so a file you keep in public dotfiles is never a
