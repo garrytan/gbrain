@@ -2637,8 +2637,11 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   under the same lock). A store with no seed record (an empty `store/` beside a `seed.json`, as a partial restore leaves) is refused with
   `store_unseeded`, and the store of another seed with `store_seed_mismatch`; either way the store is closed, the child names no evidence
   epoch, and it stays up with no engine and answers `unavailable` (`open_failed:store_unseeded` or `open_failed:store_seed_mismatch`
-  in the ledger), so nothing is compared against a store that is not the seed's. It does not ask again: run `gbrain engine shadow reseed`
-  to replace the store. A child that finds another process already owning the store (it would be that owner's client) has no store of
+  in the ledger), so nothing is compared against a store that is not the seed's. The seed check comes before the format move: a writable
+  open moves a seeded store from format 7 to 19, so the engine first opens the store keeping its number (`keepSeedFormat`) and asks which
+  seed it holds. A refused store is closed as it was found, at format 7, where an older build still reads it; an accepted one is closed
+  and opened again the usual way, which makes the move, and is asked once more under the same lock. It does not ask again: run
+  `gbrain engine shadow reseed` to replace the store. A child that finds another process already owning the store (it would be that owner's client) has no store of
   its own to ask, so it never compares through that owner: the open is refused with `owner_unverified` before any read goes out. That
   refusal is transient. The child names no evidence epoch, answers `unavailable` (`open_failed:owner_unverified`), and asks again on each
   heartbeat; once the owner has gone, its own open takes the store and checks it as above. A store that cannot be asked (an addon built before `storedSeedId`, or a call that fails) is refused with `store_unverified` the same way (`open_failed:store_unverified`, no evidence epoch), since nothing shows the store is the right one; so no failure of the identity check leaves a child comparing or naming an epoch. The restore drill does not take this lock (the shadow keeps following while a drill runs).

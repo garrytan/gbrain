@@ -50,11 +50,14 @@ async function ownerChild(db: string): Promise<ReturnType<typeof spawn>> {
 }
 
 class ConfigBrain { async open() {} async close() {} async getConfig(key: string): Promise<string | null> { return key === 'who' ? 'this-process' : null; } }
-/** `held`: the seed id the fake store reports (null: a store no seed wrote to). `closed` counts the stores the engine closed again. */
-const countedAddon = (opened: { n: number; closed?: number }, held: string | null = null) => ({
+/**
+ * `held`: the seed id the fake store reports (null: a store no seed wrote to). `closed` counts the stores the engine closed again,
+ * `kept` says for each open whether it kept the store's format number (an admitted store is opened twice: the check, then the real open).
+ */
+const countedAddon = (opened: { n: number; closed?: number; kept?: boolean[] }, held: string | null = null) => ({
   target: 'linux-x64-glibc', engine_abi: 1, Pool: class { async shutdown() {} },
   Brain: class extends ConfigBrain {
-    async open() { opened.n++; }
+    async open(_path?: string, options?: { keepSeedFormat?: boolean }) { opened.n++; (opened.kept ??= []).push(options?.keepSeedFormat === true); }
     async close() { opened.closed = (opened.closed ?? 0) + 1; }
     async storedSeedId() { return held; }
   },
@@ -78,7 +81,7 @@ async function shadowWithOwner() {
  */
 async function client(held: string | null = 'old') {
   const { root, shadow, store, owner } = await shadowWithOwner();
-  const opened: { n: number; closed?: number } = { n: 0 };
+  const opened: { n: number; closed?: number; kept?: boolean[] } = { n: 0 };
   const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
   const verifyStore = (s: Parameters<typeof guard.verifyStore>[0]): Promise<void> => (s === null ? Promise.resolve() : guard.verifyStore(s));
   const rust: RustEngine = openRustEngine({ addon: countedAddon(opened, held), databasePath: store, ownerWaitMs: 5_000, admit: guard.admit, verifyStore });
@@ -132,7 +135,8 @@ describe('a client that takes over after its owner exits is admitted like the fi
     try {
       expect(await settle(c.brain.getConfig('who'))).toBe('ok:this-process');
       expect(c.rust.ownerRole).toBe('owner');
-      expect(c.opened.n).toBe(1);
+      expect(c.opened.kept).toEqual([true, false]); // asked which seed it holds with its number kept, then opened the usual way
+      expect(c.opened.n).toBe(2);
       expect(existsSync(storeAdmissionPath(c.shadow))).toBe(false);
     } finally { await c.rust.disconnect(); }
   }, 60_000);
@@ -142,6 +146,7 @@ describe('a client that takes over after its owner exits is admitted like the fi
     try {
       expect(await settle(c.brain.getConfig('who'))).toBe('store_unseeded');
       expect(c.opened.n).toBe(1);
+      expect(c.opened.kept).toEqual([true]);
       expect(c.opened.closed).toBe(1);
       expect(c.rust.ownerRole).not.toBe('owner');
       expect(existsSync(storeAdmissionPath(c.shadow))).toBe(false); // the refusal let the lock go
@@ -153,6 +158,7 @@ describe('a client that takes over after its owner exits is admitted like the fi
     try {
       expect(await settle(c.brain.getConfig('who'))).toBe('store_seed_mismatch');
       expect(c.opened.n).toBe(1);
+      expect(c.opened.kept).toEqual([true]); // refused before any open that could move its format number
       expect(c.opened.closed).toBe(1);
       expect(c.rust.ownerRole).not.toBe('owner');
       expect(existsSync(storeAdmissionPath(c.shadow))).toBe(false);
@@ -165,7 +171,7 @@ describe('a child never compares through an owner whose store it could not verif
 
   test('an engine with the store hook that finds another process owning the store is refused: owner_unverified, nothing opened, not connected', async () => {
     const { shadow, store } = await shadowWithOwner();
-    const opened: { n: number; closed?: number } = { n: 0 };
+    const opened: { n: number; closed?: number; kept?: boolean[] } = { n: 0 };
     const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
     const rust = openRustEngine({ addon: countedAddon(opened, 'old'), databasePath: store, ownerWaitMs: 5_000, admit: guard.admit, verifyStore: guard.verifyStore });
     try {
@@ -179,7 +185,7 @@ describe('a child never compares through an owner whose store it could not verif
 
   test('the child behind such an engine answers unavailable and names no evidence epoch; once the owner is gone its next heartbeat opens the store, verifies it and names the epoch', async () => {
     const { shadow, owner } = await shadowWithOwner();
-    const opened: { n: number; closed?: number } = { n: 0 };
+    const opened: { n: number; closed?: number; kept?: boolean[] } = { n: 0 };
     const rows: Array<{ outcome: string; reason?: string }> = [];
     const loadAddon = async () => ({ ok: true as const, addon: countedAddon(opened, 'old') });
     const input = new PassThrough();
@@ -197,7 +203,7 @@ describe('a child never compares through an owner whose store it could not verif
       owner.kill('SIGKILL');
       await once(owner, 'close');
       for (let i = 0; i < 500 && opened.n < 1; i++) await Bun.sleep(10);
-      expect(opened.n).toBe(1); // a heartbeat asked again and took the store over
+      expect(opened.n).toBe(2); // a heartbeat asked again and took the store over (the check open, then the real one)
       for (let i = 0; i < 100 && !readEpochRaw(shadow); i++) await Bun.sleep(10);
       expect(readEpochRaw(shadow)?.inputs.seed_id).toBe('old');
     } finally { input.end(); await done; }

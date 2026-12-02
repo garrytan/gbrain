@@ -351,14 +351,7 @@ export class RustEngine implements BrainEngine {
     try {
       let store: RustStore;
       try {
-        store = await openRustStore(this.addon, this.databasePath);
-        if (this._verifyStore) {
-          try { await this._verifyStore(store); } catch (refusal) {
-            // silent-read-ok: a failed close of the refused store must not hide the refusal that is rethrown next
-            await store.close().catch(() => undefined);
-            throw refusal;
-          }
-        }
+        store = await this._openVerified();
       } catch (error) {
         if (this._owner === role) this._owner = null;
         this._connected = false;
@@ -380,6 +373,24 @@ export class RustEngine implements BrainEngine {
       storeSettled();
       if (this._storeReady === storeReady) this._storeReady = null;
     }
+  }
+
+  /**
+   * Opens the store, and with a store hook shows it is the right one BEFORE the open can move its format number: a store that
+   * holds a seed record is moved to the seeded-store number by a writable open, so the first open keeps the number
+   * (`keepSeedFormat`) and a refused store is closed exactly as it was found. A store that is accepted is closed and opened again
+   * the usual way (which makes the move) and asked once more, since the same admission still holds the lock and the store directory.
+   */
+  private async _openVerified(): Promise<RustStore> {
+    const verify = this._verifyStore;
+    if (!verify) return openRustStore(this.addon, this.databasePath);
+    const opened = (store: RustStore): Promise<RustStore> => verify(store).then(() => store, async (refusal) => {
+      // silent-read-ok: a failed close of the refused store must not hide the refusal that is rethrown next
+      await store.close().catch(() => undefined);
+      throw refusal;
+    });
+    await (await opened(await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }))).close();
+    return opened(await openRustStore(this.addon, this.databasePath));
   }
 
   async disconnect(): Promise<void> {
