@@ -1,5 +1,7 @@
 # The brain store: volunteered-page events
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 Part of the telemetry family ([telemetry.md](telemetry.md)); the rules in [rust/README.md](../../README.md) ("The brain
 store") apply.
 

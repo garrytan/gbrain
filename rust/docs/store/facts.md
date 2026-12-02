@@ -1,5 +1,7 @@
 # Facts store (`facts.rs`)
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 The `facts` table of the PGLite engine: facts, their supersession chains, page fences and
 typed claims. Each member gives the answer PGLite gives today, odd behavior included.
 

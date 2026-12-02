@@ -1,5 +1,7 @@
 # The brain store: Page operations
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 These methods work on the pages of [Pages](pages.md). The one key they add is the retrieval record (family tag `p`, see
 "Retrieval records" below).

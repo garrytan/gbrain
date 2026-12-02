@@ -1,5 +1,7 @@
 # The brain store: Pages
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 Pages are keyed `(source_id, slug)`; `sourceId` defaults to `default`, and a source that does not

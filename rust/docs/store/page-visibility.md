@@ -1,5 +1,7 @@
 # The brain store: page visibility guards
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 A remote page write first learns whether its caller may see the page it names, which of a list of pages the
