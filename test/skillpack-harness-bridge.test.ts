@@ -36,7 +36,7 @@ import {
   sha256Hex,
   verifySlugsServable,
 } from '../src/core/skillpack/harness-bridge.ts';
-import { loadBridgeState, findBridgeEntry } from '../src/core/skillpack/bridge-state.ts';
+import { loadBridgeState, findBridgeEntry, updateBridgeState } from '../src/core/skillpack/bridge-state.ts';
 import { STARTER_OPS } from '../src/mcp/surface.ts';
 import { getSkillDetail } from '../src/core/skill-catalog.ts';
 import type { OperationContext } from '../src/core/operations.ts';
@@ -279,6 +279,117 @@ describe('confinement', () => {
 });
 
 describe('remove', () => {
+  test('retires a deleted destination including its shared-only ledger without touching sibling installs (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const sibling = tmp('gb-bridge-sibling-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    for (const target of [dest, sibling]) {
+      applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: target, slugs: ['alpha'], mode: 'full' }), APPLY(target, statePath));
+    }
+    const before = loadBridgeState({ statePath });
+    rmSync(dest, { recursive: true });
+
+    removeHarnessBridge({
+      harness: 'claude-code', destDir: dest, slugs: null, statePath, dryRun: true, nowIso: '2026-08-16T00:00:00Z',
+    });
+    expect(loadBridgeState({ statePath })).toEqual(before);
+
+    removeHarnessBridge({
+      harness: 'claude-code', destDir: dest, slugs: null, statePath, dryRun: false, nowIso: '2026-08-16T00:00:00Z',
+    });
+    expect(findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest })).toBeUndefined();
+    expect(findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest: sibling })).toEqual(
+      findBridgeEntry(before, { harness: 'claude-code', dest: sibling }),
+    );
+    expect(existsSync(dest)).toBe(false);
+    expect(readFileSync(join(sibling, 'conventions', 'style.md'), 'utf8')).toBe('convention content\n');
+  });
+
+  test('retires an already shared-only entry after dest deletion while preserving an existing dest (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' }), APPLY(dest, statePath));
+    const remove = (opts: { slugs?: string[] | null; dryRun?: boolean } = {}) => removeHarnessBridge({
+      harness: 'claude-code', destDir: dest, slugs: opts.slugs ?? null, statePath, dryRun: opts.dryRun ?? false, nowIso: '2026-08-16T00:00:00Z',
+    });
+
+    remove();
+    expect(readFileSync(join(dest, 'conventions', 'style.md'), 'utf8')).toBe('convention content\n');
+    const sharedOnlyBytes = readFileSync(statePath, 'utf8');
+    // Existing destination: re-running keeps shared-only entry untouched.
+    remove();
+    expect(readFileSync(statePath, 'utf8')).toBe(sharedOnlyBytes);
+
+    rmSync(dest, { recursive: true });
+    // Dry run does not modify ledger bytes.
+    remove({ dryRun: true });
+    expect(readFileSync(statePath, 'utf8')).toBe(sharedOnlyBytes);
+    // Requesting an unowned explicit skill does not silently retire the entry.
+    const unowned = remove({ slugs: ['ghost'] });
+    expect(unowned.notOwned).toEqual(['ghost']);
+    expect(readFileSync(statePath, 'utf8')).toBe(sharedOnlyBytes);
+    // Full remove retires the absent shared-only destination.
+    remove();
+    expect(loadBridgeState({ statePath }).entries).toEqual([]);
+  });
+
+  test('explicit skill removal on a deleted dest retains unselected skills and retires after the last owned skill (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha', 'beta'], mode: 'full' }), APPLY(dest, statePath));
+    rmSync(dest, { recursive: true });
+
+    removeHarnessBridge({ harness: 'claude-code', destDir: dest, slugs: ['alpha'], statePath, nowIso: '2026-08-16T00:00:00Z' });
+    const mid = findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest });
+    expect(Object.keys(mid?.written ?? {}).sort()).toEqual(['_shared', 'beta']);
+
+    removeHarnessBridge({ harness: 'claude-code', destDir: dest, slugs: ['beta'], statePath, nowIso: '2026-08-16T00:00:00Z' });
+    expect(loadBridgeState({ statePath }).entries).toEqual([]);
+  });
+
+  test('does not retire a shared-only ledger when dest is a dangling symlink (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' }), APPLY(dest, statePath));
+    const remove = () => removeHarnessBridge({
+      harness: 'claude-code', destDir: dest, slugs: null, statePath, nowIso: '2026-08-16T00:00:00Z',
+    });
+    remove();
+    const before = readFileSync(statePath, 'utf8');
+    rmSync(dest, { recursive: true });
+    symlinkSync(`${dest}-missing`, dest);
+    remove();
+    expect(readFileSync(statePath, 'utf8')).toBe(before);
+  });
+
+  test('updateBridgeState serializes concurrent ledger mutations and releases its lock (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const sibling = tmp('gb-bridge-sibling-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    const lockPath = `${statePath}.lock`;
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' }), APPLY(dest, statePath));
+    expect(existsSync(lockPath)).toBe(false);
+
+    writeFileSync(lockPath, `${process.pid}\nheld-token\n`, { flag: 'wx' });
+    try {
+      expect(() => updateBridgeState(() => null, { statePath, timeoutMs: 120 })).toThrow(/holds/);
+    } finally {
+      rmSync(lockPath, { force: true });
+    }
+
+    rmSync(dest, { recursive: true });
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: sibling, slugs: ['alpha'], mode: 'full' }), APPLY(sibling, statePath));
+    removeHarnessBridge({ harness: 'claude-code', destDir: dest, slugs: null, statePath, nowIso: '2026-08-16T00:00:00Z' });
+    expect(existsSync(lockPath)).toBe(false);
+    expect(findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest })).toBeUndefined();
+    expect(findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest: sibling })).toBeDefined();
+  });
+
   test('removes ledger-owned files only; user files and shared deps survive', () => {
     const root = fixtureRoot();
     const dest = tmp('gb-bridge-dest-');
@@ -433,6 +544,112 @@ describe('review-driven hardening (ship pre-landing findings)', () => {
     const ref = runHarnessReference({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], harness: 'claude-code', statePath });
     expect(ref.summary.missing).toBe(0); // alpha/aux.md expected-absent, judged by the file marker
     expect(ref.summary.differs).toBe(0);
+  });
+});
+
+describe('bridge-state locking across full write sections (#10098)', () => {
+  test('applyHarnessBridge acquires bridge-state lock before copying any files', async () => {
+    const { acquireFileLockSync } = await import('../src/core/skillpack/file-lock.ts');
+    const root = fixtureRoot();
+    const dest = join(tmp('gb-bridge-lock-dest-'), 'skills');
+    const statePath = join(tmp('gb-bridge-lock-st-'), 'state.json');
+    const lock = acquireFileLockSync(`${statePath}.lock`, { code: 'skillpack_state_locked', timeoutMs: 1_000 });
+    try {
+      const plan = planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' });
+      expect(() =>
+        applyHarnessBridge(plan, { ...APPLY(dest, statePath), lockTimeoutMs: 120 }),
+      ).toThrow(/holds.*state\.json\.lock/);
+      expect(existsSync(dest)).toBe(false);
+    } finally {
+      lock.release();
+    }
+  });
+
+  test('removeHarnessBridge acquires bridge-state lock before deleting any files', async () => {
+    const { acquireFileLockSync } = await import('../src/core/skillpack/file-lock.ts');
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-lock-rm-dest-');
+    const statePath = join(tmp('gb-bridge-lock-rm-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' }), APPLY(dest, statePath));
+    const skillPath = join(dest, 'alpha', 'SKILL.md');
+    expect(existsSync(skillPath)).toBe(true);
+
+    const lock = acquireFileLockSync(`${statePath}.lock`, { code: 'skillpack_state_locked', timeoutMs: 1_000 });
+    try {
+      expect(() =>
+        removeHarnessBridge({
+          harness: 'claude-code',
+          destDir: dest,
+          slugs: ['alpha'],
+          statePath,
+          nowIso: '2026-12-02T00:00:00Z',
+          lockTimeoutMs: 120,
+        }),
+      ).toThrow(/holds.*state\.json\.lock/);
+      expect(existsSync(skillPath)).toBe(true);
+    } finally {
+      lock.release();
+    }
+  });
+
+  test('runHarnessReferenceApply acquires bridge-state lock before writing hunks', async () => {
+    const { acquireFileLockSync } = await import('../src/core/skillpack/file-lock.ts');
+    const { runHarnessReferenceApply } = await import('../src/core/skillpack/harness-bridge.ts');
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-lock-ref-dest-');
+    const statePath = join(tmp('gb-bridge-lock-ref-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['beta'], mode: 'full' }), APPLY(dest, statePath));
+    const betaPath = join(dest, 'beta', 'SKILL.md');
+    const before = readFileSync(betaPath, 'utf-8');
+    writeFileSync(join(root, 'skills', 'beta', 'SKILL.md'), SKILL_MD('beta').replace('Body of beta', 'Body of beta UPDATED'));
+
+    const lock = acquireFileLockSync(`${statePath}.lock`, { code: 'skillpack_state_locked', timeoutMs: 1_000 });
+    try {
+      expect(() =>
+        runHarnessReferenceApply({
+          gbrainRoot: root,
+          destDir: dest,
+          slugs: ['beta'],
+          harness: 'claude-code',
+          statePath,
+          lockTimeoutMs: 120,
+        }),
+      ).toThrow(/holds.*state\.json\.lock/);
+      expect(readFileSync(betaPath, 'utf-8')).toBe(before);
+    } finally {
+      lock.release();
+    }
+  });
+
+  test('acquireFileLockSync reclaims a stale lock atomically and leaves no reclaim debris', async () => {
+    const { utimesSync, readdirSync } = await import('node:fs');
+    const { acquireFileLockSync } = await import('../src/core/skillpack/file-lock.ts');
+    const dir = tmp('gb-bridge-stale-lock-');
+    const lockPath = join(dir, 'state.json.lock');
+    writeFileSync(lockPath, '999999\nstale-token\n');
+    const old = new Date(Date.now() - 20 * 60 * 1000);
+    utimesSync(lockPath, old, old);
+
+    const lock = acquireFileLockSync(lockPath, {
+      code: 'skillpack_state_locked',
+      staleMs: 60_000,
+      timeoutMs: 1_000,
+    });
+    try {
+      expect(existsSync(lockPath)).toBe(true);
+      expect(readdirSync(dir)).toEqual(['state.json.lock']);
+      // A second contender cannot steal the freshly acquired lock.
+      expect(() =>
+        acquireFileLockSync(lockPath, {
+          code: 'skillpack_state_locked',
+          staleMs: 60_000,
+          timeoutMs: 120,
+        }),
+      ).toThrow(/holds.*state\.json\.lock/);
+    } finally {
+      lock.release();
+    }
+    expect(readdirSync(dir)).toEqual([]);
   });
 });
 
