@@ -59,6 +59,14 @@ async function relevance(engine: BrainEngine, q: Parameters<BrainEngine['listFac
   }));
 }
 
+/** Whole relevance rows but the arm-specific `id` and write-time `created_at`, times as ISO text, with the row's key set. */
+const iso = (v: unknown) => (v == null ? null : new Date(v as string).toISOString());
+function fullRows(rows: Awaited<ReturnType<BrainEngine['listFactsForRelevance']>>) {
+  return rows.map(({ id: _id, created_at: _created, ...r }) => ({
+    ...r, valid_from: iso(r.valid_from), valid_until: iso(r.valid_until), keys: Object.keys(r).sort(),
+  }));
+}
+
 const scope = (extra: Partial<Parameters<BrainEngine['listFactsForRelevance']>[0]['scope']> = {}) =>
   ({ sourceId: SRC, worldOnly: false, excludePrivate: false, ...extra });
 
@@ -180,6 +188,103 @@ describe('engine parity: facts relevance and trust statements', () => {
     expect(names(out.narrowed.since)).toEqual(['new 100% sure', 'mid']);
     expect(names(out.narrowed.grep)).toEqual(['new 100% sure']);
     expect(names(out.narrowed.grepFolded)).toEqual(['mid']);
+    return out;
+  });
+
+  parityTest('listFactsForRelevance entity_ended arm reads one entity\'s ended facts newest first, without withdrawn, forgotten or gone-page rows', { methods: ['listFactsForRelevance'] }, async (engine) => {
+    await engine.putPage('notes/h-live', note('Live'));
+    const ids = await remember(engine, [
+      { fact: 'h successor', entity_slug: 'people/h', valid_from: at('2021-01-01T00:00:00Z') },
+      { fact: 'h superseded', entity_slug: 'people/h', valid_from: at('2018-01-01T00:00:00Z'), source_session: 's1' },
+      { fact: 'h ended by date', entity_slug: 'people/h', valid_from: at('2019-06-01T00:00:00Z'), valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'h undated ended', entity_slug: 'people/h', valid_from: null, valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'h withdrawn', entity_slug: 'people/h', valid_from: at('2019-07-01T00:00:00Z'), valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'h withdrawn elsewhere', entity_slug: 'people/h', valid_from: at('2019-08-01T00:00:00Z'), valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'h forgotten', entity_slug: 'people/h', valid_from: at('2019-09-01T00:00:00Z'), valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'h ends later', entity_slug: 'people/h', valid_from: at('2019-10-01T00:00:00Z'), valid_until: at('2099-01-01T00:00:00Z') },
+      { fact: 'h extracted from a live page', entity_slug: 'people/h', source: 'mcp:put_page', context: 'notes/h-live — a paragraph', valid_from: at('2019-03-01T00:00:00Z'), valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'h extracted from a gone page', entity_slug: 'people/h', source: 'mcp:put_page', context: 'notes/h-gone — a paragraph', valid_from: at('2019-02-01T00:00:00Z'), valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'h other entity', entity_slug: 'people/i', valid_from: at('2019-01-01T00:00:00Z'), valid_until: at('2020-01-01T00:00:00Z') },
+    ]);
+    await engine.insertFacts([
+      { fact: 'h on a live page', source_markdown_slug: 'notes/h-live', valid_from: new Date(Date.UTC(2019, 4, 1)) },
+      { fact: 'h on a gone page', source_markdown_slug: 'notes/h-gone', valid_from: new Date(Date.UTC(2019, 4, 2)) },
+      { fact: 'h observation on a gone page', source_markdown_slug: 'notes/h-gone', dimension: 'role', value: 'cook', valid_from: new Date(Date.UTC(2019, 3, 1)) },
+    ].map((r, i) => ({ ...r, entity_slug: 'people/h', row_num: i + 1, kind: 'fact' as const, visibility: 'private' as const, source: 'fence', valid_until: at('2020-01-01T00:00:00Z') })) as never, { source_id: SRC });
+    await engine.setFactSupersededBy(SRC, ids.get('h superseded')!, ids.get('h successor')!);
+    await engine.insertFactWithdrawal(SRC, 'private', 'h withdrawn', 'people/h', null);
+    // A withdrawal under another subject does not reach a slugged entity's row.
+    await engine.insertFactWithdrawal(SRC, 'private', 'h withdrawn elsewhere', 'people/other', null);
+    await engine.expireFact(ids.get('h forgotten')!);
+    const ended = (extra: Partial<Parameters<BrainEngine['listFactsForRelevance']>[0]> = {}) => engine.listFactsForRelevance({
+      arm: 'entity_ended', scope: scope(), vector: null, entity: { sourceId: SRC, slug: 'people/h' }, limit: 50, ...extra,
+    }).then(fullRows);
+    const out = {
+      all: await ended(),
+      limited: await ended({ limit: 2 }),
+      session: await ended({ filters: { sessionId: 's1' } }),
+      none: await ended({ entity: { sourceId: SRC, slug: 'people/zzz' } }),
+    };
+    // The undated row ranks as of when it was saved, which is after every dated row.
+    expect(out.all.map(r => r.fact)).toEqual(['h undated ended', 'h withdrawn elsewhere', 'h ended by date', 'h on a live page', 'h observation on a gone page',
+      'h extracted from a live page', 'h superseded']);
+    expect(out.all[0]!.keys).toContain('similarity');
+    expect(out.limited.map(r => r.fact)).toEqual(['h undated ended', 'h withdrawn elsewhere']);
+    expect(out.session.map(r => r.fact)).toEqual(['h superseded']);
+    expect(out.none).toEqual([]);
+    return out;
+  });
+
+  parityTest('listFactsForRelevance entity_dated arm reads dated facts across an entity\'s keys, active then ended, round-robin by target window', { methods: ['listFactsForRelevance'] }, async (engine) => {
+    const ids = await remember(engine, [
+      { fact: 'd 2020 spring', entity_slug: 'people/d', valid_from: at('2020-03-01T00:00:00Z') },
+      { fact: 'd 2021 summer', entity_slug: 'people/d', valid_from: at('2021-06-01T00:00:00Z') },
+      { fact: 'd 2021 winter', entity_slug: 'people/d', valid_from: at('2021-12-31T12:00:00Z') },
+      { fact: 'd alias 2020 summer', entity_slug: 'people/d-alias', valid_from: at('2020-07-01T00:00:00Z') },
+      { fact: 'd undated', entity_slug: 'people/d', valid_from: null },
+      { fact: 'd other key', entity_slug: 'people/d-other', valid_from: at('2020-05-01T00:00:00Z') },
+      { fact: 'd ended 2019', entity_slug: 'people/d', valid_from: at('2019-01-01T00:00:00Z'), valid_until: at('2020-06-01T00:00:00Z') },
+      { fact: 'd forgotten', entity_slug: 'people/d', valid_from: at('2019-02-01T00:00:00Z') },
+      { fact: 'd in 2010', entity_slug: 'people/d', valid_from: at('2010-01-01T00:00:00Z') },
+    ]);
+    await engine.insertFacts([
+      { fact: 'd role cashier', dimension: 'role', value: 'cashier', valid_from: at('2020-01-01T00:00:00Z'), valid_until: at('2022-01-01T00:00:00Z') },
+      { fact: 'd role trainee', dimension: 'role', value: 'trainee', valid_from: at('2018-01-01T00:00:00Z'), valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'd city lisbon', dimension: 'city', value: 'lisbon', valid_from: at('2021-02-01T00:00:00Z') },
+    ].map(r => ({ ...r, entity_slug: 'people/d', kind: 'fact' as const, visibility: 'private' as const, source: 'cli:extract-conversation-facts' })) as never, { source_id: SRC });
+    await engine.expireFact(ids.get('d forgotten')!);
+    // A retired conversation slot (superseded) is left out of the ended branch.
+    const slots = await engine.listFactsForRelevance({ arm: 'entity_ended', scope: scope(), vector: null, entity: { sourceId: SRC, slug: 'people/d' }, limit: 50 });
+    const slot = (fact: string) => slots.find(r => r.fact === fact)!.id;
+    await engine.setFactSupersededBy(SRC, slot('d role trainee'), slot('d role cashier'));
+    const dated = (d: NonNullable<Parameters<BrainEngine['listFactsForRelevance']>[0]['dated']>, limit = 50) => engine.listFactsForRelevance({
+      arm: 'entity_dated', scope: scope(), vector: null, entity: { sourceId: SRC, slug: 'people/d' }, limit, dated: d,
+    }).then(fullRows);
+    const slugs = ['people/d', 'people/d-alias', 'people/d'];
+    const windows = [{ start: '2020-01-01', end: '2020-12-31' }, { start: '2021-01-01', end: '2021-12-31' }];
+    const out = {
+      newest: await dated({ slugs }),
+      oneKey: await dated({ slugs: ['people/d-alias'] }),
+      roles: await dated({ slugs, allowedDimensions: ['role'] }),
+      noDims: await dated({ slugs, allowedDimensions: [] }),
+      windowed: await dated({ slugs, targetWindows: windows }),
+      laterWindowFirst: await dated({ slugs, targetWindows: [...windows].reverse() }),
+      limited: await dated({ slugs, targetWindows: windows }, 2),
+      none: await dated({ slugs: ['people/zzz'] }),
+    };
+    const names = (rows: Array<{ fact: string }>) => rows.map(r => r.fact);
+    expect(names(out.newest)).toEqual(['d 2021 winter', 'd 2021 summer', 'd city lisbon', 'd alias 2020 summer', 'd 2020 spring', 'd in 2010',
+      'd role cashier', 'd ended 2019']);
+    expect(out.newest[0]!.keys).not.toContain('similarity');
+    expect(names(out.oneKey)).toEqual(['d alias 2020 summer']);
+    expect(names(out.roles)).toEqual(['d 2021 winter', 'd 2021 summer', 'd alias 2020 summer', 'd 2020 spring', 'd in 2010', 'd role cashier', 'd ended 2019']);
+    expect(out.noDims).toEqual(out.newest);
+    // Each window's best row comes first, then each window's second best, and so on (a held row ahead of a spanning one).
+    expect(names(out.windowed)).toEqual(['d 2021 winter', 'd alias 2020 summer', 'd 2021 summer', 'd 2020 spring', 'd city lisbon', 'd in 2010',
+      'd role cashier', 'd ended 2019']);
+    expect(out.laterWindowFirst).toEqual(out.windowed);
+    expect(names(out.limited)).toEqual(['d 2021 winter', 'd alias 2020 summer', 'd role cashier', 'd ended 2019']);
+    expect(out.none).toEqual([]);
     return out;
   });
 

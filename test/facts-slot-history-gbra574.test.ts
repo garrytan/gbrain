@@ -359,13 +359,10 @@ describe.if(rustArmRequested())('rust', () => {
     expect(headOf(rows, 'team manager')).toBe(head('2024-05-01'));
     expect(rows.join('\n')).not.toContain('pilot');
   });
-  // The store does not serve the `entity_ended` arm of listFactsForRelevance yet (it reads the withdrawal ledger;
-  // store-members/facts-trust.ts), so a history question about a page-backed entity stops on that typed refusal. Before
-  // facts-arm.ts rethrew refusals, this block returned no rows and no error. When the arm is served, this case takes
-  // the PGLite expectation (began as a cashier 2020-01-01 to 2022-01-01, store lead from 2022-01-01).
-  test('a page-backed entity stops on the typed refusal of the unserved entity_ended arm', async () => {
-    await expect(block('In plain words, which job titles has Carol Example held over time?', [SRC]))
-      .rejects.toMatchObject({ code: 'engine_capability_missing', detail: expect.stringContaining('member=listFactsForRelevance (the history arm') });
+  test('a page-backed entity reads its own facts', async () => {
+    const rows = texts(await block('In plain words, which job titles has Carol Example held over time?', [SRC]));
+    expect(headOf(rows, 'began as a cashier')).toBe(head('2020-01-01', '2022-01-01'));
+    expect(headOf(rows, 'moved up to store lead')).toBe(head('2022-01-01'));
   });
   test('the same key in another source is another person', async () => {
     const other = texts(await block(ROLE_Q, [OTHER])).join('\n');
