@@ -27,7 +27,9 @@ import { preparationConfigView } from '../../src/core/persistence/config-snapsho
 import { readArchiveLedger } from '../../src/core/transcripts/archive.ts';
 import { copyMigrationConfig } from '../../src/commands/migrate-engine.ts';
 import { readSqlTrace } from '../helpers/statement-counter.ts';
-import { setupDB, teardownDB } from './helpers.ts';
+import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
+
+const describeDatabase = hasDatabase() ? describe : describe.skip;
 
 let engine: PostgresEngine;
 let migrationTarget: PGLiteEngine;
@@ -42,30 +44,29 @@ const SAMPLE_LEDGER_VALUE = JSON.stringify({
   ids: BIG_IDS,
 });
 
-beforeAll(async () => {
-  engine = await setupDB();
-  await engine.setConfig('search.mode', 'balanced');
-  await engine.setConfig('transcripts.archive.enabled', 'true');
-  await engine.setConfig('transcripts.archive.source', 'conversations');
+describeDatabase('live Postgres bulk config exclusion (#10881)', () => {
+  beforeAll(async () => {
+    engine = await setupDB();
+    await engine.setConfig('search.mode', 'balanced');
+    await engine.setConfig('transcripts.archive.enabled', 'true');
+    await engine.setConfig('transcripts.archive.source', 'conversations');
 
-  for (let i = 0; i < LEDGER_COUNT; i++) {
-    const hash = `a1b2c3d4e5f6${i.toString(16).padStart(4, '0')}`;
-    const key = `transcripts.archive.ledger.conversations.claude-code.${hash}.2026-12-01`;
-    LEDGER_KEYS.push(key);
-    await engine.setConfig(key, SAMPLE_LEDGER_VALUE);
-  }
+    for (let i = 0; i < LEDGER_COUNT; i++) {
+      const hash = `a1b2c3d4e5f6${i.toString(16).padStart(4, '0')}`;
+      const key = `transcripts.archive.ledger.conversations.claude-code.${hash}.2026-12-01`;
+      LEDGER_KEYS.push(key);
+      await engine.setConfig(key, SAMPLE_LEDGER_VALUE);
+    }
 
-  migrationTarget = new PGLiteEngine();
-  await migrationTarget.connect({});
-  await migrationTarget.initSchema();
-}, 120_000);
+    migrationTarget = new PGLiteEngine();
+    await migrationTarget.connect({});
+    await migrationTarget.initSchema();
+  }, 120_000);
 
-afterAll(async () => {
-  await migrationTarget?.disconnect();
-  await teardownDB();
-});
-
-describe('live Postgres bulk config exclusion (#10881)', () => {
+  afterAll(async () => {
+    await migrationTarget?.disconnect();
+    await teardownDB();
+  });
   test('PostgresEngine.getAllConfig excludes all 40 KB ledger rows server-side', async () => {
     expect(Buffer.byteLength(SAMPLE_LEDGER_VALUE, 'utf8')).toBeGreaterThan(35_000);
 
