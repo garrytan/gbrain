@@ -561,16 +561,17 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       }, { databaseUrl });
     }, 240_000);
 
-    test('A2b: withdrawn fact whose struck row was manually deleted before empty rescan still retires its verified quote', async () => {
+    test('A2b: withdrawn fact removed >5 edits ago still retires substring quote via history; pre-atom withdrawal never retires newer atom', async () => {
       await managedBrain(async ({ engine, ctx }) => {
-        const claim = 'Acme-example withdrawn fact removed before rescan canary10922';
+        // Part 1: partial substring quote (does NOT hash directly to the full claim) retired via page_versions after 6 edits.
+        const claim = 'Acme-example withdrew this full claim with extra context canary10922';
+        const subQuote = 'withdrew this full claim';
         await putNote(ctx, body('withdrawn-removed') + '\n' + renderFactsTable([fact(1, claim)]));
-        expect((await extract(engine, [{ title: 'Fact-backed atom', source_quote: claim }])).status).toBe('ok');
+        expect((await extract(engine, [{ title: 'Fact-backed atom', source_quote: subQuote }])).status).toBe('ok');
         const before = await atomsFor(engine);
         expect(before.length).toBe(1);
         expect(before[0]!.live).toBe(true);
 
-        // Record world withdrawal AND remove the facts-fence row, then save 6 intervening prose edits (>5 versions) before empty rescan.
         await engine.executeRaw(
           "INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES('default','world',$1,gbrain_fact_fingerprint($2))",
           [NOTE, claim],
@@ -581,6 +582,57 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         const after = await atomsFor(engine);
         expect(after[0]!.live).toBe(false);
         expect(after[0]!.retired_by).toBe('extract-atoms');
+
+        // Part 2: per-atom cutoff when no tombstoned scan exists: Atom A (Jan 1), B's claim withdrawn Jan 2,
+        // Atom B (Jan 3), A's claim withdrawn Jan 4 -> ONLY A retires, B MUST stay live!
+        const cutoffNote = 'notes/acme-example-per-atom-cutoff';
+        const claimA = 'Acme-example claim alpha cutoff10922';
+        const claimB = 'Acme-example claim beta cutoff10922';
+        await putNote(ctx, body('cutoff-init'));
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.putPage(cutoffNote, {
+            type: 'note', title: 'Cutoff Note', compiled_truth: 'Plain body after edits.', timeline: '', frontmatter: { visibility: 'world' },
+          }, { sourceId: 'default' });
+          const [noteRow] = await engine.executeRaw<{ id: number; knowledge_revision: string; content_hash: string }>(
+            "SELECT id, knowledge_revision::text, content_hash FROM pages WHERE source_id='default' AND slug=$1", [cutoffNote],
+          );
+          const [srcRow] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text FROM sources WHERE id='default'");
+          await engine.putPage('atoms/cutoff-a', {
+            type: 'atom', title: 'Atom A', compiled_truth: 'A.', timeline: '',
+            frontmatter: { source_slug: cutoffNote, managed_extraction: 'true', source_quote_verified: 'true', source_quote: claimA },
+          }, { sourceId: 'default' });
+          await engine.putPage('atoms/cutoff-b', {
+            type: 'atom', title: 'Atom B', compiled_truth: 'B.', timeline: '',
+            frontmatter: { source_slug: cutoffNote, managed_extraction: 'true', source_quote_verified: 'true', source_quote: claimB },
+          }, { sourceId: 'default' });
+          await engine.executeRaw("UPDATE pages SET updated_at='2026-01-01T00:00:00Z'::timestamptz WHERE source_id='default' AND slug='atoms/cutoff-a'");
+          await engine.executeRaw("UPDATE pages SET updated_at='2026-01-03T00:00:00Z'::timestamptz WHERE source_id='default' AND slug='atoms/cutoff-b'");
+          await engine.executeRaw(
+            "INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at) VALUES('default','world',$1,gbrain_fact_fingerprint($2),'2026-01-02T00:00:00Z'::timestamptz)",
+            [cutoffNote, claimB],
+          );
+          await engine.executeRaw(
+            "INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at) VALUES('default','world',$1,gbrain_fact_fingerprint($2),'2026-01-04T00:00:00Z'::timestamptz)",
+            [cutoffNote, claimA],
+          );
+          const { withdrawnQuoteAtoms } = await import('../../src/core/cycle/extract-atoms-page-state.ts');
+          const retiredSlugs = await withdrawnQuoteAtoms(
+            engine,
+            'default',
+            {
+              slug: cutoffNote,
+              content: 'Plain body after edits.',
+              contentHash: noteRow!.content_hash,
+              identity: { pageId: Number(noteRow!.id), sourceIncarnation: srcRow!.incarnation, revision: noteRow!.knowledge_revision },
+            },
+            'Plain body after edits.',
+            true,
+          );
+          expect(retiredSlugs).toEqual(['atoms/cutoff-a']);
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
       }, { databaseUrl });
     }, 240_000);
 

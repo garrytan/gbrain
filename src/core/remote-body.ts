@@ -99,20 +99,27 @@ export function bodyBeforeWithdrawals(body: string, omitRows?: ReadonlySet<numbe
  * raw hashes `overlayWithdrawalBody` checks). Used when a withdrawn or purged row was already removed from the current
  * page body before an empty rescan and must be verified against a prior `page_versions` snapshot.
  */
-/** True when `claim` hashes to any withdrawal/purge fingerprint in `hashes` (current normalized, v1 lowered, or raw). */
-export function claimMatchesWithdrawalHashes(claim: string, hashes: ReadonlySet<string>): boolean {
-  if (!claim || !hashes.size) return false;
+/** The withdrawal/purge fingerprint forms of `claim` (current normalized, v1 lowered, raw). */
+export function claimWithdrawalHashes(claim: string): string[] {
+  if (!claim) return [];
   const lowered = claim.trim().toLowerCase().replace(/\s+/g, ' ');
-  return hashes.has(createHash('sha256').update(normalizeLoweredClaim(lowered)).digest('hex'))
-    || hashes.has(createHash('sha256').update(lowered).digest('hex'))
-    || hashes.has(createHash('sha256').update(claim).digest('hex'));
+  return [
+    createHash('sha256').update(normalizeLoweredClaim(lowered)).digest('hex'),
+    createHash('sha256').update(lowered).digest('hex'),
+    createHash('sha256').update(claim).digest('hex'),
+  ];
 }
 
-export function withdrawnClaimsMatchingHashes(body: string, hashes: ReadonlySet<string>): string[] {
+export function claimMatchesWithdrawalHashes(claim: string, hashes: ReadonlySet<string>): boolean {
+  if (!claim || !hashes.size) return false;
+  return claimWithdrawalHashes(claim).some(hash => hashes.has(hash));
+}
+
+export function withdrawnClaimsMatchingHashes(body: string, hashes: ReadonlySet<string>): Array<{ text: string; matchedHashes: string[] }> {
   if (typeof body !== 'string' || !hashes.size || !body.includes(FACTS_FENCE_BEGIN)) return [];
   const clean = stripMaterializedMarkers(sanitizeText(body));
   const { regions } = protectedRegions(clean, PROTECTED_PAIRS);
-  const matched: string[] = [];
+  const matched: Array<{ text: string; matchedHashes: string[] }> = [];
   for (const region of regions) {
     if (region.pair !== 0) continue;
     try {
@@ -120,8 +127,12 @@ export function withdrawnClaimsMatchingHashes(body: string, hashes: ReadonlySet<
       if (parsed.warnings.length !== 0) continue;
       for (const row of parsed.facts) {
         if (row.visibility !== 'world') continue;
-        if (!claimMatchesWithdrawalHashes(row.claim, hashes)) continue;
-        matched.push(row.claim, renderFactsTable([{ ...row, active: true, forgotten: false }]));
+        const matchedHashes = claimWithdrawalHashes(row.claim).filter(hash => hashes.has(hash));
+        if (!matchedHashes.length) continue;
+        matched.push(
+          { text: row.claim, matchedHashes },
+          { text: renderFactsTable([{ ...row, active: true, forgotten: false }]), matchedHashes },
+        );
       }
     } catch {
       // Unparseable facts fence contributes nothing.
