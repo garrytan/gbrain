@@ -412,14 +412,14 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
                     first_text(row, "sourceId").as_deref() == Some(source.as_str())
                         && first_text(row, "incarnation").as_deref() == Some(incarnation.as_str())
                 })
-                .map(|(fingerprint, row)| {
+                .map(|(fp, row)| {
                     let done = first_text(&row, "done").unwrap_or_else(|| "false".into()) == "true";
                     let value = json!({
-                        "key": fingerprint, "done": done,
+                        "key": fp, "done": done,
                         "company_receipt_id": first_text(&row, "companyReceiptId"),
                         "run_id": first_text(&row, "runId"),
                     });
-                    (row.updated_at_us, fingerprint, value)
+                    (row.updated_at_us, fp, value)
                 })
                 .collect();
             // ORDER BY updated_at DESC, fingerprint COLLATE "C".

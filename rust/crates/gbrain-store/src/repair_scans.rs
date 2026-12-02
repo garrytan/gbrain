@@ -411,6 +411,7 @@ impl Store {
             let restricted = has_subject_withdrawal(read, &page.source_id, &page.slug)?
                 || !purges_under_subject(read, &page.source_id, "private", &page.slug)?.is_empty()
                 || !purges_under_subject(read, &page.source_id, "world", &page.slug)?.is_empty();
+            let shown = !page_hidden_with(read, &page, policy, &owner_only)?;
             out.push(OriginClaimant {
                 id: page.id,
                 body_hash: page.compiled_truth.as_deref().map(|truth| {
@@ -425,7 +426,7 @@ impl Store {
                     .trust_tier
                     .clone()
                     .unwrap_or_else(|| "unknown".to_owned()),
-                private: !page_hidden_with(read, &page, policy, &owner_only)?,
+                private: shown,
                 guarded: page_guarded(read, &page, policy.honor_aliases)?,
                 restricted,
                 revision: page.knowledge_revision,

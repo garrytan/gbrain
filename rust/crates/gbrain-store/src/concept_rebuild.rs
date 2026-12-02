@@ -689,9 +689,10 @@ impl Store {
                     break;
                 }
             }
+            let hidden = !privacy_allows(&*read, &page, private_aliases)?;
             rows.push(HeldConceptRow {
                 id: page.id,
-                private: !privacy_allows(&*read, &page, private_aliases)?,
+                private: hidden,
                 source_id: page.source_id,
                 slug: page.slug,
                 members_private,

@@ -236,13 +236,13 @@ impl Store {
             {
                 continue;
             }
-            let private = page_hidden(&*read, &page, policy)?;
+            let hidden = page_hidden(&*read, &page, policy)?;
             out.push(json!({
                 "slug": page.slug,
                 "title": page.title,
                 "compiled_truth": page.compiled_truth,
                 "frontmatter": page.frontmatter,
-                "private": private,
+                "private": hidden,
             }));
         }
         Ok(out)
