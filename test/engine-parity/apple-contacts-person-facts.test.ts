@@ -18,13 +18,19 @@
  *    connector (provenance `apple-contacts:<source id>` in `source`, the person page in `source_markdown_slug`); the
  *    remove runs `runSources` with `process.exit` and `console` captured, as source-delete.test.ts does. Fact ids differ per
  *    arm and are never compared.
+ *  - Also pinned: a fact id above the 32-bit range is owned and expired like any other (`facts.id` is bigint; the SQL
+ *    arms move the id sequence past 2147483647 first, so a statement that binds the ids as `int[]` fails there), and
+ *    the person-fact holders record round-trips through the typed op_checkpoints members on every arm, including its
+ *    malformed first-record cases (a JSON string of an object, text that is not JSON, an array).
  */
 import { describe, expect, spyOn } from 'bun:test';
 import { archiveSource, createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runSources } from '../../src/commands/sources.ts';
-import { countPersonFacts, personFactSource, retireAllPersonFacts } from '../../src/core/apple-contacts/person-facts.ts';
+import {
+  APPLE_CONTACTS_PERSON_FACTS_OP, countPersonFacts, personFactSource, readPersonFactHolders, retireAllPersonFacts, writePersonFactHolders,
+} from '../../src/core/apple-contacts/person-facts.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -201,6 +207,51 @@ describe('apple-contacts person-page rows', () => {
       expect(refused).toContain('has 1 active fact row(s) on person pages that cannot be retired');
       expect(after).toEqual({ source: CONTACTS, count: 4, ada: ['Company: Acme', 'Job title: Engineer', 'Lives in Lisbon'], b: ['Company: Acme'] });
       return { refused, after };
+    },
+  );
+  parityTest(
+    'a fact id above the 32-bit range is owned by its connector and expired like any other',
+    { methods: ['insertFacts', 'putPage', 'listConnectorFactGroups', 'listOwnedConnectorFacts', 'expireConnectorFacts', 'readConnectorFactCounts'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, CONTACTS, { kind: 'apple-contacts' });
+      await engine.putPage('people/ada-example', person('Ada'), { sourceId: 'default' } as never);
+      // The SQL arms: the next fact id is 2147483649, past int4. The Rust store assigns its own ids.
+      if (backend !== 'rust') await engine.executeRaw("SELECT setval(pg_get_serial_sequence('facts', 'id'), 2147483648)");
+      const ids = await insert(engine, 'default', [row('Company: Acme', 'people/ada-example', 1)]);
+      if (backend !== 'rust') expect(ids[0]).toBeGreaterThan(2147483647);
+      const [group] = await engine.listConnectorFactGroups(TAG);
+      expect(group?.ids).toEqual(ids);
+      const owned = (await engine.listOwnedConnectorFacts('default', ids, TAG, 'people/ada-example', { lock: true })).map((f) => f.source_markdown_slug);
+      const expired = (await engine.expireConnectorFacts('default', ids, TAG)).length;
+      const after = await engine.readConnectorFactCounts(TAG);
+      expect({ owned, expired, after }).toEqual({ owned: ['people/ada-example'], expired: 1, after: { active: 0, stuck: 0 } });
+      return { owned, expired, after };
+    },
+  );
+
+  parityTest(
+    'the person-fact holders record round-trips, overwrites and clears, and a malformed first record reads as described',
+    { methods: ['readOpCheckpointRecords', 'writeOpCheckpointRecord'] },
+    async (engine) => {
+      const holders = { 'default\tpeople/ada-example': 'contact-1', 'people-b\tpeople/bo-example': 'contact-2' };
+      await writePersonFactHolders(engine, CONTACTS, holders);
+      const first = await readPersonFactHolders(engine, CONTACTS);
+      await writePersonFactHolders(engine, CONTACTS, { 'default\tpeople/bo-example': 'contact-3' });
+      const overwritten = await readPersonFactHolders(engine, CONTACTS);
+      const malformed: Record<string, unknown> = {};
+      for (const [label, stored] of [['json string of an object', JSON.stringify(holders)], ['not json', 'not-json'], ['array', ['contact-1']]] as const) {
+        await engine.writeOpCheckpointRecord(APPLE_CONTACTS_PERSON_FACTS_OP, CONTACTS, [stored]);
+        malformed[label] = await readPersonFactHolders(engine, CONTACTS);
+      }
+      await writePersonFactHolders(engine, CONTACTS, {});
+      const cleared = { holders: await readPersonFactHolders(engine, CONTACTS), rows: await engine.readOpCheckpointRecords(APPLE_CONTACTS_PERSON_FACTS_OP, [CONTACTS]) };
+      const none = await readPersonFactHolders(engine, 'nobody');
+      expect(first).toEqual(holders);
+      expect(overwritten).toEqual({ 'default\tpeople/bo-example': 'contact-3' });
+      expect(malformed).toEqual({ 'json string of an object': holders, 'not json': {}, array: {} });
+      expect(cleared).toEqual({ holders: {}, rows: [] });
+      expect(none).toEqual({});
+      return { first, overwritten, malformed, cleared, none };
     },
   );
 });

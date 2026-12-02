@@ -184,8 +184,8 @@ export async function listConnectorFactGroups(exec: SqlExecutor, factSource: str
 /** An active connector fact row a retirement would expire (`expired_at` is null on every row this read returns). */
 export interface OwnedConnectorFact { id: number; row_num: number | null; source_markdown_slug: string | null; source: string | null; expired_at: string | null }
 
-const OWNED_CONNECTOR_FACTS = 'SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id';
-const OWNED_CONNECTOR_FACTS_LOCKED = 'SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id FOR UPDATE';
+const OWNED_CONNECTOR_FACTS = 'SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id';
+const OWNED_CONNECTOR_FACTS_LOCKED = 'SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id FOR UPDATE';
 
 /**
  * The active facts of `ids` in `sourceId` that carry `factSource` on the page `slug`, in id order. `lock` locks them
@@ -204,6 +204,6 @@ export async function listOwnedConnectorFacts(exec: SqlExecutor, sourceId: strin
  */
 export async function expireConnectorFacts(exec: SqlExecutor, sourceId: string, ids: readonly number[], factSource: string): Promise<number[]> {
   const rows = await exec.executeRaw<{ id: number | string }>(`UPDATE facts SET expired_at=now(),valid_until=LEAST(COALESCE(valid_until,now()),now())
-      WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND expired_at IS NULL RETURNING id`, [sourceId, [...ids], factSource]);
+      WHERE source_id=$1 AND id=ANY($2::bigint[]) AND source=$3 AND expired_at IS NULL RETURNING id`, [sourceId, [...ids], factSource]);
   return rows.map(r => Number(r.id));
 }
