@@ -122,10 +122,10 @@ function shellQuote(arg: string): string {
  * launcher's directory instead of the session's.
  */
 export function buildCodexSessionEndCommand(gbrainBin: string, launcher?: string): string {
-  const record = 't="$(mktemp)"; cat >"$t"; a="$(mktemp)"; (p=$PPID; n=0; while [ "$p" -gt 1 ] && [ "$n" -lt 12 ]; do '
-    + 'if [ -r "/proc/$p/stat" ]; then s=$(cat "/proc/$p/stat") || break; s=${s##*) }; set -- $s; q=$2; c=$(tr "\\000" " " <"/proc/$p/cmdline"); '
-    + 'else q=$(ps -o ppid= -p "$p") || break; c=$(ps -ww -o args= -p "$p"); fi; '
-    + 'printf "%s %s\\n" "$p" "$c"; set -- $q; p=${1:-0}; n=$((n+1)); done) >"$a" 2>/dev/null; ';
+  const record = 't="$(mktemp)"; cat >"$t"; a="$(mktemp)"; (set -f; p=$PPID; n=0; while [ "$p" -gt 1 ] && [ "$n" -lt 12 ]; do '
+    + 'if [ -r "/proc/$p/stat" ]; then s=$(cat "/proc/$p/stat") || break; s=${s##*) }; set -- $s; q=$2; k=p; c=$(dd if="/proc/$p/cmdline" bs=8192 count=1 2>/dev/null | od -An -v -tx1 | tr -d " \\n"); '
+    + 'else [ -n "$x" ] || x=$(ps -A -ww -o pid=,ppid=,args=) || break; l=$(printf "%s\\n" "$x" | awk -v p="$p" \'$1 == p { $1 = ""; print; exit }\'); [ -n "$l" ] || break; set -- $l; q=$1; k=s; c=$(printf "%s" "$l" | dd bs=8192 count=1 2>/dev/null | od -An -v -tx1 | tr -d " \\n"); fi; '
+    + 'printf "%s %s %s\\n" "$p" "$k" "$c"; p=${q:-0}; n=$((n+1)); done) >"$a" 2>/dev/null; ';
   const script = launcher
     ? record + 'GBRAIN_PAYLOAD="$t" GBRAIN_HOOK_ANCESTRY="$a" GBRAIN_HOOK_LAUNCHER="$0" GBRAIN_BIN="$1" nohup sh -c ' +
       `'"$GBRAIN_HOOK_LAUNCHER" "$GBRAIN_BIN" ${CODEX_HOOK_OWNERSHIP_TOKEN} <"$GBRAIN_PAYLOAD"; rm -f "$GBRAIN_PAYLOAD" "$GBRAIN_HOOK_ANCESTRY"' >/dev/null 2>&1 &`

@@ -3,8 +3,9 @@
  * Codex above it and agent-launch detection read every headless worker as the owner (HARN-1's owner-identity run:
  * 4 of 4 detected-launch Codex worker briefs filed as the owner's). The hook's shell now records its ancestry before it
  * detaches. Fail-first: a fake Codex orchestrator launches a fake headless worker whose SessionEnd command is gbrain's
- * own; the detached probe resolves the speaker the way the hook does. The owner running codex exec stays the owner, and
- * the npm wrapper that runs the native binary as its child is not a launcher.
+ * own; the detached probe resolves the speaker the way the hook does. Each fake runs detached from the test runner, so a
+ * harness the suite itself runs under is not in its ancestry. The owner running codex exec stays the owner, a prompt's
+ * own lines never pass for processes, and the npm wrapper that runs the native binary as its child is not a launcher.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -17,15 +18,16 @@ import { detectAgentLaunched, hookAncestry, type AncestorProcess } from '../src/
 setDefaultTimeout(60_000);
 
 const SPEAKER = resolve(import.meta.dir, '../src/core/context/session-speaker.ts');
+const NUMBERED = 'Plan:\n1. read the code\n2. Use codex to check\n' + Array.from({ length: 12 }, (_, i) => `${i + 3}. step`).join('\n');
 let dir: string;
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), 'gb-codex-speaker-'));
   mkdirSync(join(dir, 'bin'));
-  // A fake codex: "exec orchestrate" launches a headless worker from a shell, as an orchestrator's shell tool does;
-  // "exec work" runs the SessionEnd command the way Codex does ($SHELL -lc, payload on stdin) and exits.
+  // A fake codex: "exec orchestrate <prompt>" launches a headless worker from a shell, as an orchestrator's shell tool
+  // does; "exec work <prompt>" runs the SessionEnd command the way Codex does ($SHELL -lc, payload on stdin) and exits.
   writeFileSync(join(dir, 'bin', 'codex'), ['#!/bin/sh', 'case "$2" in',
-    '  orchestrate) sh -c "\"$0\" exec work"; sleep 2 ;;',
+    `  orchestrate) sh -c '"$0" exec work "$1"' "$0" "$3"; sleep 2 ;;`,
     '  work) printf "{\\"session_id\\":\\"s1\\"}" | sh -c "$HOOK_CMD" ;;', 'esac', ''].join('\n'));
   // A fake gbrain: waits until the hook's shells are gone, then resolves the speaker as the hook does.
   writeFileSync(join(dir, 'probe.ts'), [
@@ -37,22 +39,38 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-async function sessionEnd(stage: 'orchestrate' | 'work', out: string): Promise<unknown> {
-  const env: Record<string, string | undefined> = { ...process.env, HOOK_CMD: buildCodexSessionEndCommand(join(dir, 'bin', 'gbrain')), PROBE_OUT: out };
+async function sessionEnd(stage: 'orchestrate' | 'work', name: string, prompt = 'task', viaPs = false): Promise<unknown> {
+  const out = join(dir, name);
+  const hook = buildCodexSessionEndCommand(join(dir, 'bin', 'gbrain'));
+  const env: Record<string, string | undefined> = { ...process.env, HOOK_CMD: viaPs ? hook.replaceAll('/proc/$p/stat', '/nonexistent/$p/stat') : hook, PROBE_OUT: out };
   delete env.GBRAIN_SESSION_AGENT;
   delete env.GBRAIN_HOOK_ANCESTRY;
-  expect(spawnSync('/bin/sh', [join(dir, 'bin', 'codex'), 'exec', stage], { env, stdio: 'ignore' }).status).toBe(0);
+  // Started in the background of a shell that exits at once, so the fake codex leaves the test runner's ancestry.
+  const started = spawnSync('/bin/sh', ['-c', '"$0" exec "$1" "$2" </dev/null >/dev/null 2>&1 &', join(dir, 'bin', 'codex'), stage, prompt], { env, stdio: 'ignore' });
+  expect(started.status).toBe(0);
   for (let i = 0; i < 150 && !existsSync(out); i++) await Bun.sleep(100);
   return JSON.parse(readFileSync(out, 'utf8'));
 }
 
+const AGENT = { kind: 'agent', principal: 'agent-launched', source: 'detected' };
+
 describe.skipIf(process.platform === 'win32')('Codex SessionEnd speaker', () => {
   test('a headless worker another Codex launched is an agent\'s, though the banking process is detached', async () => {
-    expect(await sessionEnd('orchestrate', join(dir, 'worker.json'))).toEqual({ kind: 'agent', principal: 'agent-launched', source: 'detected' });
+    expect(await sessionEnd('orchestrate', 'worker.json')).toEqual(AGENT);
   });
 
   test('the owner running codex exec is still the owner', async () => {
-    expect(await sessionEnd('work', join(dir, 'owner.json'))).toEqual({ kind: 'owner' });
+    expect(await sessionEnd('work', 'owner.json')).toEqual({ kind: 'owner' });
+  });
+
+  test('a prompt\'s own numbered lines, one naming codex, never pass for processes', async () => {
+    expect(await sessionEnd('work', 'owner-numbered.json', NUMBERED)).toEqual({ kind: 'owner' });
+    expect(await sessionEnd('orchestrate', 'worker-numbered.json', NUMBERED)).toEqual(AGENT);
+  });
+
+  test('without /proc (macOS) one ps snapshot gives the same verdicts', async () => {
+    expect(await sessionEnd('orchestrate', 'worker-ps.json', NUMBERED, true)).toEqual(AGENT);
+    expect(await sessionEnd('work', 'owner-ps.json', NUMBERED, true)).toEqual({ kind: 'owner' });
   });
 });
 
@@ -66,10 +84,11 @@ test('the npm codex wrapper running the native binary with the same arguments is
   expect(detectAgentLaunched([native, shell, orchestrator])).toBe(true);
 });
 
-test('a recorded ancestry is read nearest first; an empty or unreadable record falls back to the live one', () => {
+test('a recorded ancestry is read nearest first; a malformed, empty or unreadable record falls back to the live one', () => {
   const file = join(dir, 'ancestry');
-  writeFileSync(file, '41 /opt/codex exec --json -\n12 /bin/bash -lc run\n0 bogus\n');
-  expect(hookAncestry({ GBRAIN_HOOK_ANCESTRY: file })).toEqual([{ pid: 41, args: ['/opt/codex', 'exec', '--json', '-'] }, { pid: 12, args: ['/bin/bash', '-lc', 'run'] }]);
+  const hex = (s: string) => Buffer.from(s).toString('hex');
+  writeFileSync(file, [`41 p ${hex('/opt/codex\0exec\0line one\nline two\0')}`, `12 s ${hex('  1 /bin/bash -lc run')}`, '0 p 00', '9 p zz', ''].join('\n'));
+  expect(hookAncestry({ GBRAIN_HOOK_ANCESTRY: file })).toEqual([{ pid: 41, args: ['/opt/codex', 'exec', 'line one\nline two'] }, { pid: 12, args: ['/bin/bash', '-lc', 'run'] }]);
   writeFileSync(file, '');
   expect(hookAncestry({ GBRAIN_HOOK_ANCESTRY: file }).length).toBeGreaterThan(0);
   expect(hookAncestry({ GBRAIN_HOOK_ANCESTRY: join(dir, 'missing') }).length).toBeGreaterThan(0);

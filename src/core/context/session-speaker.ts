@@ -45,9 +45,13 @@ const LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const RESERVED = new Set(['off', 'owner']);
 const ANCESTRY_MAX_DEPTH = 12;
 const ANCESTRY_BUDGET_MS = 300;
-/** Set by Codex's detached SessionEnd command: a file of `<pid> <args>` lines, nearest first, recorded before it detached. */
+/**
+ * Set by Codex's detached SessionEnd command: a file of `<pid> <p|s> <hex>` lines, nearest first, recorded before it
+ * detached. `p` is /proc's NUL-separated argv, `s` a ps `ppid args` line; hex keeps an argument's newlines from
+ * forging a record. Each is cut at 8 KB, so this cap holds every record.
+ */
 export const HOOK_ANCESTRY_ENV = 'GBRAIN_HOOK_ANCESTRY';
-const ANCESTRY_SNAPSHOT_MAX_BYTES = 64 * 1024;
+const ANCESTRY_SNAPSHOT_MAX_BYTES = 512 * 1024;
 
 export type SpeakerSource = 'env' | 'detected';
 export type SessionSpeaker =
@@ -153,8 +157,11 @@ export function hookAncestry(env: Env): AncestorProcess[] {
   let text: string;
   try { text = readFileSync(file, 'utf8').slice(0, ANCESTRY_SNAPSHOT_MAX_BYTES); } catch { return readProcessAncestry(); }
   const recorded = text.split('\n').flatMap((line) => {
-    const [pid, ...args] = line.trim().split(/\s+/);
-    return Number(pid) > 1 && args.length ? [{ pid: Number(pid), args }] : [];
+    const [pid, kind, hex = ''] = line.trim().split(' ');
+    if (!(Number(pid) > 1) || hex.length % 2 || !/^[0-9a-f]*$/.test(hex)) return [];
+    const raw = Buffer.from(hex, 'hex').toString('utf8');
+    const args = kind === 'p' ? raw.split('\0').filter(Boolean) : kind === 's' ? raw.trim().split(/\s+/).slice(1) : [];
+    return args.length ? [{ pid: Number(pid), args }] : [];
   }).slice(0, ANCESTRY_MAX_DEPTH);
   return recorded.length ? recorded : readProcessAncestry();
 }
