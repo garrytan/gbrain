@@ -12,7 +12,7 @@
  * what the scanner retains; body-scan-linear.test.ts checks CPU.
  * Seams: bun:jsc heapStats after Bun.gc(true); no mocks.
  */
-import { describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import { heapStats } from 'bun:jsc';
 import { BodyScanner } from '../../src/core/page-body/body-scan.ts';
 
@@ -26,6 +26,23 @@ function liveMiB(): number {
   return (stats.heapSize + stats.extraMemorySize) / 2 ** 20;
 }
 
+/**
+ * Settle JavaScriptCore's post-GC heap and extraMemorySize accounting before
+ * taking the baseline. After earlier test files in the same Bun process drop
+ * hundreds of MiB of PGLite/WASM garbage, a single synchronous GC leaves
+ * extraMemorySize transiently below its steady-state value until the next GC
+ * cycle finishes recounting live objects.
+ */
+function settleBaselineMiB(): number {
+  let prev = liveMiB();
+  for (let i = 0; i < 6; i++) {
+    const cur = liveMiB();
+    if (Math.abs(cur - prev) < 0.05) return cur;
+    prev = cur;
+  }
+  return prev;
+}
+
 const SHAPES: Array<{ name: string; lead: string; unit: string }> = [
   { name: 'plain text', lead: 'start ', unit: 'word text ' },
   { name: 'CR-only text', lead: 'start\r', unit: 'word text\r' },
@@ -34,10 +51,20 @@ const SHAPES: Array<{ name: string; lead: string; unit: string }> = [
 ];
 
 describe('body scan memory on a newline-free line', () => {
+  beforeAll(() => {
+    for (const shape of SHAPES) {
+      const warm = new BodyScanner('notes/memory-example.md', { validate: true });
+      warm.push(Buffer.from(shape.lead));
+      warm.push(Buffer.from(shape.unit.repeat(1024)));
+      warm.finish();
+    }
+    settleBaselineMiB();
+  });
+
   for (const shape of SHAPES) {
     test(`${shape.name}: live heap stays under ${RETAINED_LIMIT_MIB} MiB above the start`, () => {
       const chunk = Buffer.from(shape.unit.repeat(Math.ceil(CHUNK / shape.unit.length)).slice(0, CHUNK));
-      const base = liveMiB();
+      const base = settleBaselineMiB();
       const scanner = new BodyScanner('notes/memory-example.md', { validate: true });
       scanner.push(Buffer.from(shape.lead));
       let peak = 0;

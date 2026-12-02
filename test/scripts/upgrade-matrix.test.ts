@@ -14,7 +14,8 @@ import { load as loadYaml } from 'js-yaml';
 import { resolveFromVersions, stableWindow, type Release, type StableRecordTag } from '../../scripts/upgrade-matrix/versions.ts';
 import { failingFrom, parseRedFrom, renderRedFrom } from '../../scripts/upgrade-matrix/marker.ts';
 import { createCertificates, parseFixturePath, startGithubFixture } from '../../scripts/upgrade-matrix/github-fixture.ts';
-import { CELL_RELEASE_CHANNEL_ENV, compareInstalledTree, upgradeRefs } from '../../scripts/upgrade-matrix/cell.ts';
+import { CELL_RELEASE_CHANNEL_ENV, compareInstalledTree, killHomeProcesses, snapshotHomeProcesses, upgradeRefs } from '../../scripts/upgrade-matrix/cell.ts';
+import { linuxStatIsDead } from '../../src/core/bounded-child-exec.ts';
 import { diffCatalog, diffContent, takeSnapshot, type Query } from '../../scripts/upgrade-matrix/snapshot.ts';
 import { CHECKS, doctorVerdict, judgeCell, loadKnownExceptions, summarize, validateKnownExceptions, type CellSummary } from '../../scripts/upgrade-matrix/verdict.ts';
 import { buildSummary, type Plan } from '../../scripts/upgrade-matrix.ts';
@@ -375,3 +376,164 @@ describe('upgrade-matrix.yml cell cache (GST-3494)', () => {
     expect(cell.steps[drop]!.run).toBe(`rm -rf "${restore.with!.path!.replace('~', '$HOME')}"`);
   });
 });
+
+describe('upgrade-matrix teardown leaves no hanging handles or orphan processes', () => {
+  test('startGithubFixture.stop() destroys open CONNECT proxy tunnels so the event loop drains without process.exit', () => {
+    const src = gitRepo();
+    const work = mkdtempSync(join(tmpdir(), 'um-fx-teardown-'));
+    try {
+      const childCode = `
+        import { join } from 'node:path';
+        import { connect, createServer } from 'node:net';
+        import { startGithubFixture } from ${JSON.stringify(join(ROOT, 'scripts/upgrade-matrix/github-fixture.ts'))};
+
+        const slow = createServer({ allowHalfOpen: true }, sock => { sock.on('error', () => {}); });
+        await new Promise<void>(r => slow.listen(0, '127.0.0.1', () => r()));
+        const slowPort = (slow.address() as { port: number }).port;
+        slow.unref();
+        const fx = await startGithubFixture({
+          source: ${JSON.stringify(src.dir)},
+          mirrorDir: join(${JSON.stringify(work)}, 'mirror.git'),
+          archiveDir: join(${JSON.stringify(work)}, 'archives'),
+          certDir: join(${JSON.stringify(work)}, 'certs'),
+          allowHosts: ['127.0.0.1'],
+        });
+        const u = new URL(fx.proxyUrl);
+        const client = connect(Number(u.port), u.hostname);
+        await new Promise<void>((res, rej) => {
+          client.once('connect', () => client.write('CONNECT 127.0.0.1:' + slowPort + ' HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n'));
+          client.once('data', () => res());
+          client.once('error', rej);
+        });
+        client.end();
+        client.unref();
+        fx.stop();
+        console.log('STOPPED_OK');
+      `;
+      const started = Date.now();
+      const out = execFileSync(process.execPath, ['--no-env-file', '-e', childCode], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(out.trim()).toContain('STOPPED_OK');
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+      rmSync(src.dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('StdioMcp.close() clears exit timers and cancels stream readers so the event loop drains immediately', () => {
+    const childCode = `
+      import { StdioMcp } from ${JSON.stringify(join(ROOT, 'scripts/upgrade-matrix/mcp-probe.ts'))};
+
+      const proc = Bun.spawn([process.execPath, '-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'], {
+        stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+      });
+      const client = new StdioMcp(proc as never);
+      await client.close();
+      console.log('MCP_CLOSED_OK');
+    `;
+    const started = Date.now();
+    const out = execFileSync(process.execPath, ['--no-env-file', '-e', childCode], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 8_000,
+    });
+    expect(out.trim()).toContain('MCP_CLOSED_OK');
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 30_000);
+
+  test('killHomeProcesses terminates processes carrying GBRAIN_HOME and their descendants', async () => {
+    if (process.platform !== 'linux') return;
+    const home = mkdtempSync(join(tmpdir(), 'um-killhome-'));
+    const pidFile = join(home, 'grandchild.pid');
+    let parentPid = 0;
+    let grandchildPid = 0;
+    try {
+      const proc = Bun.spawn(
+        ['sh', '-c', `(unset GBRAIN_HOME; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'; wait`],
+        { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', GBRAIN_HOME: home }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+      );
+      parentPid = proc.pid;
+      for (const until = Date.now() + 5_000; !readFileSyncSafe(pidFile) && Date.now() < until;) await Bun.sleep(10);
+      grandchildPid = Number(readFileSyncSafe(pidFile));
+      expect(grandchildPid).toBeGreaterThan(0);
+      for (const until = Date.now() + 5_000; readFileSyncSafe(`/proc/${grandchildPid}/comm`) !== 'sleep' && Date.now() < until;) await Bun.sleep(10);
+      expect(readFileSyncSafe(`/proc/${grandchildPid}/comm`)).toBe('sleep');
+      const hasHome = readFileSync(`/proc/${grandchildPid}/environ`, 'utf8').split('\0').includes('GBRAIN_HOME=' + home);
+      expect(hasHome).toBe(false);
+
+      const killed = await killHomeProcesses(home);
+      expect(killed).toContain(parentPid);
+      expect(killed).toContain(grandchildPid);
+      await proc.exited;
+      const alive = (pid: number) => {
+        try { process.kill(pid, 0); } catch { return false; }
+        try { return !linuxStatIsDead(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+      };
+      expect(alive(parentPid)).toBe(false);
+      expect(alive(grandchildPid)).toBe(false);
+    } finally {
+      if (grandchildPid > 0) try { process.kill(grandchildPid, 'SIGKILL'); } catch { /* gone */ }
+      if (parentPid > 0) try { process.kill(parentPid, 'SIGKILL'); } catch { /* gone */ }
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('killHomeProcesses reaps a reparented descendant captured by snapshotHomeProcesses without touching mismatched startTicks', async () => {
+    if (process.platform !== 'linux') return;
+    const home = mkdtempSync(join(tmpdir(), 'um-reparent-'));
+    const pidFile = join(home, 'orphan.pid');
+    let parentPid = 0;
+    let orphanPid = 0;
+    let bystanderPid = 0;
+    try {
+      const proc = Bun.spawn(
+        ['sh', '-c', `(unset GBRAIN_HOME; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'; wait`],
+        { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', GBRAIN_HOME: home }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+      );
+      parentPid = proc.pid;
+      const bystander = Bun.spawn(['sleep', '30'], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+      bystanderPid = bystander.pid;
+
+      for (const until = Date.now() + 5_000; !readFileSyncSafe(pidFile) && Date.now() < until;) await Bun.sleep(10);
+      orphanPid = Number(readFileSyncSafe(pidFile));
+      expect(orphanPid).toBeGreaterThan(0);
+      for (const until = Date.now() + 5_000; readFileSyncSafe(`/proc/${orphanPid}/comm`) !== 'sleep' && Date.now() < until;) await Bun.sleep(10);
+      const hasHome = readFileSync(`/proc/${orphanPid}/environ`, 'utf8').split('\0').includes('GBRAIN_HOME=' + home);
+      expect(hasHome).toBe(false);
+
+      const snapshot = snapshotHomeProcesses(home);
+      expect(snapshot.map(p => p.pid)).toContain(orphanPid);
+
+      // Kill parent first so orphan is reparented and no longer reachable via GBRAIN_HOME or parent chain.
+      proc.kill('SIGKILL');
+      await proc.exited;
+      const alive = (pid: number) => {
+        try { process.kill(pid, 0); } catch { return false; }
+        try { return !linuxStatIsDead(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+      };
+      expect(alive(orphanPid)).toBe(true);
+
+      const killed = await killHomeProcesses(home, 2_000, [
+        ...snapshot,
+        { pid: bystanderPid, startTicks: '0-wrong-start-ticks' },
+      ]);
+      expect(killed).toContain(orphanPid);
+      expect(killed).not.toContain(bystanderPid);
+      expect(alive(orphanPid)).toBe(false);
+      expect(alive(bystanderPid)).toBe(true);
+    } finally {
+      if (orphanPid > 0) try { process.kill(orphanPid, 'SIGKILL'); } catch { /* gone */ }
+      if (bystanderPid > 0) try { process.kill(bystanderPid, 'SIGKILL'); } catch { /* gone */ }
+      if (parentPid > 0) try { process.kill(parentPid, 'SIGKILL'); } catch { /* gone */ }
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
+function readFileSyncSafe(path: string): string {
+  try { return readFileSync(path, 'utf8').trim(); } catch { return ''; }
+}
