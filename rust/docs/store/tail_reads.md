@@ -13,7 +13,7 @@ or negative id names no row.
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.listLiveChunksByIds({ ids, scope, requireSafeChunks })` | `{ id, page_id, chunk_text, slug, source_id }[]`: the chunks of `ids` on a page the scope admits, that the page's body generation shows (`chunkVisibleFilter`), and, when `requireSafeChunks`, on a page whose chunks pass the chunker-version fence | `listLiveChunksByIds` |
-| `brain.listLiveTakesByIds({ ids, scope, holders, floor })` | `{ id, page_id, row_num, claim, holder, slug, source_id }[]`: the active takes of `ids` on a page the scope admits, whose holder is in `holders` when it is given (an empty list admits none), and whose own trust tier the `floor` admits | `listLiveTakesByIds` |
+| `brain.listLiveTakesByIds({ ids, scope, holders, floor })` | `{ id, page_id, row_num, claim, holder, slug, source_id }[]`: the active takes of `ids` on a page the scope admits, whose holder is in `holders` when it is given (an empty list admits none), whose own trust tier the `floor` admits, and that is not derived from a row the scope's policy hides (an owner-only source's fact, say; `private_take`) | `listLiveTakesByIds` |
 | `brain.readPagesForVersionHistory(pageIds)` | `{ id, slug, source_id, frontmatter }[]` for each page id; soft-deleted pages are included, as the statement does not filter them | `readPagesForVersionHistory` |
 
 The scope is the chunk family's page policy (`chunk_queries::PageReadPolicy`, see `chunk_queries.md`), the
