@@ -457,7 +457,7 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    <receipt.json>`; they describe a benchmark corpus, not your brain. Until one is imported the row says "not measured
    yet", and when every open row is a gap in the evidence it says "Rust not shown to be no worse (rows not measured)"
    instead of "Rust slower".
-9. Zero panics and zero child faults in the shadow.
+9. Zero panics and zero child faults in the shadow. A child fault is a child that exited or failed to start, and a `ledger_append_failed` fault: a batch of comparison results the child could not write to its ledger, so a difference in it may be lost. It stays on record for the epoch even after the disk recovers.
 10. A passed backup and restore drill on the shadow store, and eval gates E1 to E3 in the release. Run both from
     the shadow's host with `gbrain engine shadow drill`: the drill copies the shadow's own store at one moment while
     the shadow keeps following, checks the copy, opens it once, runs a keyword search on it and deletes it (a store

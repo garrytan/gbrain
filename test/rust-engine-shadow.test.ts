@@ -719,7 +719,7 @@ describe('shadow state and evidence files', () => {
     mkdirSync(dir);
     rmSync(dir, { recursive: true, force: true });
     appendFault(dir, { ts: '2026-11-17T00:00:00Z', kind: 'child_exit', detail: 'late' });
-    appendLedgerRows(dir, [{ ts: '2026-11-17T00:00:00Z', op: 'getPage', outcome: 'match', primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 }]);
+    expect(() => appendLedgerRows(dir, [{ ts: '2026-11-17T00:00:00Z', op: 'getPage', outcome: 'match', primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 }])).toThrow(/shadow directory is gone/); // the loss is reported to the caller, never silent
     writeSummaryFile(dir, { version: 1, child_id: 'late', started_at: '', updated_at: '', first_event_at: null, last_event_at: null, by_op: {}, child_shed: 0, primary: newMirrorCounters() });
     expect(existsSync(dir)).toBe(false);
   });
