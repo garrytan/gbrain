@@ -95,7 +95,7 @@ export async function writeAtomPageState(
  * extracted again.
  */
 export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item: AtomPageInput, inputSha256: string,
-  page: { visibility: string; date: string | null }): Promise<string[] | null> {
+  page: { visibility: string; date: string | null; legacyInputSha256?: string }): Promise<string[] | null> {
   if (!item.identity) return null;
   const [scan] = await engine.executeRaw<{ content_hash: string; tombstoned: boolean; fail_count: number; partial_input_chars: number | null;
     input_sha256: string | null; withdrawn_since: boolean }>(
@@ -106,8 +106,9 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
       WHERE scan.source_incarnation=$1::uuid AND scan.page_id=$2 ORDER BY scan.updated_at DESC LIMIT 1`,
     [item.identity.sourceIncarnation, item.identity.pageId, sourceId, item.slug]);
   // The same content offered again with nothing withdrawn since its scan is an explicit re-run: it extracts as before.
+  const digestMatches = scan?.input_sha256 === inputSha256 || (page.legacyInputSha256 != null && scan?.input_sha256 === page.legacyInputSha256);
   if (!scan?.tombstoned || scan.partial_input_chars !== null || Number(scan.fail_count) >= MAX_DETERMINISTIC_FAILURES
-    || scan.input_sha256 !== inputSha256 || (scan.content_hash === item.contentHash && !scan.withdrawn_since)) return null;
+    || !digestMatches || (scan.content_hash === item.contentHash && !scan.withdrawn_since)) return null;
   const atoms = await engine.executeRaw<{ slug: string; source_slug: string; visibility: string | null; date: string | null; source_hash: string | null;
     predates_withdrawal: boolean }>(
     `SELECT a.slug, a.frontmatter->>'source_slug' AS source_slug, a.frontmatter->>'visibility' AS visibility,
@@ -128,13 +129,13 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
 }
 
 /** Two stored dates name the same instant (a YAML date read back as a timestamp included); both absent counts. */
-const sameInstant = (a: string | null, b: string | null) => {
+export const sameInstant = (a: string | null, b: string | null) => {
   const at = Date.parse(a ?? ''), bt = Date.parse(b ?? '');
   return Number.isNaN(at) || Number.isNaN(bt) ? (a ?? null) === (b ?? null) : at === bt;
 };
 
 /** SQL (params $1 source id, $2 slug): every slug a rename moved the page now at $2 away from that no live page holds now. */
-const renamedFromSql = `SELECT r.slug FROM (SELECT alias_slug AS slug FROM slug_aliases WHERE source_id=$1 AND canonical_slug=$2 AND notes='rename'
+export const renamedFromSql = `SELECT r.slug FROM (SELECT alias_slug AS slug FROM slug_aliases WHERE source_id=$1 AND canonical_slug=$2 AND notes='rename'
   UNION SELECT old_slug FROM slug_rename_history WHERE source_id=$1 AND new_slug=$2) r
   WHERE NOT EXISTS (SELECT 1 FROM pages occ WHERE occ.source_id=$1 AND occ.slug=r.slug AND occ.deleted_at IS NULL)`;
 
@@ -143,7 +144,7 @@ const renamedFromSql = `SELECT r.slug FROM (SELECT alias_slug AS slug FROM slug_
  * generation does (atoms adapter completeItems); null when the page has to be extracted. A stop before the move writes nothing.
  */
 export async function reuseUnchangedAtoms(engine: BrainEngine, sourceId: string, item: AtomPageInput, inputSha256: string,
-  page: { visibility: string; date: string | null }, signal?: AbortSignal): Promise<string[] | null> {
+  page: { visibility: string; date: string | null; legacyInputSha256?: string }, signal?: AbortSignal): Promise<string[] | null> {
   if (!item.identity || !await reusableAtomScan(engine, sourceId, item, inputSha256, page)) return null;
   throwIfAborted(signal, 'extract_atoms');
   const { pageId, revision } = item.identity;

@@ -1,0 +1,441 @@
+/**
+ * #10886: reuse unchanged input_sha256 atom extraction on managed sources (PGLite + Postgres).
+ *
+ * 1. Accepting takes (gbrain takes propose --accept) on a managed source changes content_hash
+ *    without changing the prose the model sees (input_sha256): extract_atoms reuses the prior
+ *    completion with 0 model calls, 0 retired/replaced atoms, backlog = 0, and records a
+ *    completion checkpoint for the new content_hash so subsequent runs hit the exact-hash fast path.
+ * 2. Repeated takes-only edits (20+ edits) stay at 0 model calls and leave doctor's
+ *    atom_provenance_drift at 0 drifted.
+ * 3. Honest zero-yield pages and pre-upgrade v0.60.791.0-shaped checkpoints reuse cleanly;
+ *    pre-digest checkpoints without inputSha256 do not.
+ * 4. Negative invariants: genuine prose edits, world withdrawals (including post-withdrawal empty
+ *    rescans with surviving atoms), soft-deleted/missing atoms, visibility/date frontmatter edits,
+ *    and reverts after a newer prose/partial extraction all refuse reuse and re-extract.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
+import { atomInputDigest } from '../src/core/cycle/extract-atoms-input.ts';
+import { sanitizeRemoteBody } from '../src/core/remote-body.ts';
+import { acceptProposal } from '../src/core/take-proposals.ts';
+import { renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
+import { computeAtomProvenanceDriftCheck } from '../src/commands/doctor/checks/extraction-sync.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { put as putManaged } from './helpers/wave-fixture.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { HIDDEN_TAKE_ROW, WORLD_PAGE_BODY } from './helpers/world-fence-page.ts';
+
+const SLUG = 'notes/launch-review';
+const PROSE = (marker: string) =>
+  `# Launch review\n\n${`The review of ${marker} found that the team measures every launch against clear exit criteria. `.repeat(10)}`;
+const fact = (rowNum: number, claim: string, visibility = 'world'): ParsedFact =>
+  ({ rowNum, claim, visibility, kind: 'fact', confidence: 1, notability: 'medium', active: true }) as ParsedFact;
+const CANARIES = ['canaryalpha10886', 'canarybeta10886', 'canarywithdrawn10886', 'canaryretained10886'];
+const WITHDRAWN = 'Acme-example withdrawn launch claim canarywithdrawn10886';
+const RETAINED = 'Acme-example retained launch claim canaryretained10886';
+
+function copyingChat(empty = false) {
+  const prompts: string[] = [];
+  const chat = async (opts: ChatOpts): Promise<ChatResult> => {
+    const last = opts.messages[opts.messages.length - 1]!;
+    const prompt = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
+    prompts.push(prompt);
+    const seen = CANARIES.filter(c => prompt.includes(c));
+    const atoms = empty
+      ? []
+      : [
+          { title: 'Measure every launch', body: 'Measure every launch against clear exit criteria.', atom_type: 'insight' },
+          ...seen.map(c => ({ title: `Recorded ${c}`, body: `The page records ${c}.`, atom_type: 'insight', source_quote: c })),
+        ];
+    const text = JSON.stringify(atoms);
+    return {
+      text,
+      blocks: [{ type: 'text', text }],
+      stopReason: 'end',
+      usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 },
+      model: 'anthropic:claude-haiku-4-5',
+      providerId: 'anthropic',
+    };
+  };
+  return { prompts, chat };
+}
+
+const withExtraTake = (body: string, row: number) =>
+  body.replace(
+    `| 1 | ${HIDDEN_TAKE_ROW} | take | brain | 0.6 | 2026-01 | test |`,
+    `| 1 | ${HIDDEN_TAKE_ROW} | take | brain | 0.6 | 2026-01 | test |\n| ${row} | Acme-example will hire reviewer ${row} | take | brain | 0.7 | 2026-02 | test |`,
+  );
+
+const run = (engine: BrainEngine, sourceId: string, chat: ReturnType<typeof copyingChat>['chat']) =>
+  runPhaseExtractAtoms(engine, { sourceId, _chat: chat, _transcripts: [] });
+
+const liveAtoms = (engine: BrainEngine, sourceId: string) =>
+  engine.executeRaw<{
+    slug: string;
+    created_at: string;
+    revision: string;
+    visibility: string | null;
+    date: string | null;
+    text: string;
+  }>(
+    `SELECT slug, created_at::text AS created_at, knowledge_revision::text AS revision,
+            frontmatter->>'visibility' AS visibility, frontmatter->>'date' AS date,
+            title || ' ' || compiled_truth || ' ' || COALESCE(frontmatter->>'source_quote', '') AS text
+       FROM pages
+      WHERE source_id=$1 AND type='atom' AND deleted_at IS NULL
+      ORDER BY slug`,
+    [sourceId],
+  );
+
+const retiredAtomCount = async (engine: BrainEngine, sourceId: string) => {
+  const [row] = await engine.executeRaw<{ n: number | string }>(
+    `SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND type='atom' AND deleted_at IS NOT NULL`,
+    [sourceId],
+  );
+  return Number(row?.n ?? 0);
+};
+
+async function insertProposal(engine: BrainEngine, sourceId: string, slug: string, claim: string): Promise<number> {
+  const rows = await engine.executeRaw<{ id: number }>(
+    `INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id,
+       claim_text, kind, holder, weight, domain, model_id, status)
+     VALUES ($1, $2, md5($3), 'test-v1', 'run-10886', $3, 'bet', 'world', 0.7, NULL, 'test-model', 'pending')
+     RETURNING id`,
+    [sourceId, slug, claim],
+  );
+  return Number(rows[0]!.id);
+}
+
+for (const backend of testBackends()) {
+  test(`${backend}: #10886 takes propose --accept on a managed worktree reuses atoms with 0 model calls and 0 churn`, async () => {
+    configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
+    try {
+      await managedBrain(async ({ engine, ctx, root }) => {
+        const slug = 'sources/acme-paper';
+        await putManaged(ctx, slug, PROSE('canaryalpha10886'), 'source');
+
+        const first = copyingChat();
+        expect((await run(engine, 'default', first.chat)).status).toBe('ok');
+        expect(first.prompts.length).toBe(1);
+        expect(await countExtractAtomsBacklog(engine, 'default')).toBe(0);
+
+        const pageBefore = (await engine.getPage(slug, { sourceId: 'default' }))!;
+        const atomsBefore = await liveAtoms(engine, 'default');
+        expect(atomsBefore.length).toBe(2);
+        expect(await retiredAtomCount(engine, 'default')).toBe(0);
+
+        const p1 = await insertProposal(engine, 'default', slug, 'Acme-example ships release 2 in Q3');
+        await acceptProposal({ engine, brainDir: root, sourceId: 'default', config: ctx.config }, p1);
+        const pageAfter1 = (await engine.getPage(slug, { sourceId: 'default' }))!;
+        expect(pageAfter1.content_hash).not.toBe(pageBefore.content_hash);
+        expect(await countExtractAtomsBacklog(engine, 'default')).toBe(1);
+
+        const afterAccept1 = copyingChat();
+        expect((await run(engine, 'default', afterAccept1.chat)).status).toBe('ok');
+        expect(afterAccept1.prompts.length).toBe(0);
+        expect(await retiredAtomCount(engine, 'default')).toBe(0);
+        expect(await liveAtoms(engine, 'default')).toEqual(atomsBefore);
+        expect(await countExtractAtomsBacklog(engine, 'default')).toBe(0);
+
+        const checkpoints1 = await engine.executeRaw<{ h: string }>(
+          `SELECT completed_keys->0->>'contentHash' AS h FROM op_checkpoints
+            WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'='default'
+              AND completed_keys->0->>'pageId'=$1 AND completed_keys->0->>'contentHash'=$2`,
+          [String(pageAfter1.id), pageAfter1.content_hash],
+        );
+        expect(checkpoints1.length).toBe(1);
+
+        // Subsequent run discovers 0 pages (exact-hash fast path) with 0 model calls.
+        const fastPath = copyingChat();
+        expect((await run(engine, 'default', fastPath.chat)).status).toBe('skipped');
+        expect(fastPath.prompts.length).toBe(0);
+
+        // Second accepted take changes content_hash again; still 0 model calls and 0 churn.
+        const p2 = await insertProposal(engine, 'default', slug, 'Acme-example expands EU support in Q4');
+        await acceptProposal({ engine, brainDir: root, sourceId: 'default', config: ctx.config }, p2);
+        const pageAfter2 = (await engine.getPage(slug, { sourceId: 'default' }))!;
+        expect(pageAfter2.content_hash).not.toBe(pageAfter1.content_hash);
+
+        const afterAccept2 = copyingChat();
+        expect((await run(engine, 'default', afterAccept2.chat)).status).toBe('ok');
+        expect(afterAccept2.prompts.length).toBe(0);
+        expect(await retiredAtomCount(engine, 'default')).toBe(0);
+        expect(await liveAtoms(engine, 'default')).toEqual(atomsBefore);
+        expect(await countExtractAtomsBacklog(engine, 'default')).toBe(0);
+
+        const drift = await computeAtomProvenanceDriftCheck(engine);
+        expect((drift.details as { drifted?: number }).drifted ?? 0).toBe(0);
+      }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
+    } finally {
+      resetGateway();
+    }
+  }, 180_000);
+}
+
+describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', () => {
+  const backends: Array<{ backend: string; engine: BrainEngine; home: string; close?: () => Promise<void> }> = [];
+  let seq = 0;
+
+  beforeAll(async () => {
+    configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
+    for (const backend of testBackends()) {
+      const home = mkdtempSync(join(tmpdir(), `gbrain-10886-${backend}-`));
+      if (backend === 'pglite') {
+        const engine = new PGLiteEngine();
+        await engine.connect({});
+        await engine.initSchema();
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        backends.push({ backend, engine, home });
+      } else {
+        const isolated = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+        await isolated.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        backends.push({ backend, engine: isolated.engine, home, close: isolated.close });
+      }
+    }
+  }, 180_000);
+
+  afterAll(async () => {
+    for (const entry of backends) {
+      await disposePersistenceConsumer(entry.engine);
+      await entry.engine.disconnect();
+      await entry.close?.();
+      rmSync(entry.home, { recursive: true, force: true });
+    }
+    resetGateway();
+  });
+
+  const unmanaged = async <T>(engine: BrainEngine, write: () => Promise<T>): Promise<T> => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    try {
+      return await write();
+    } finally {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
+  };
+
+  const putPage = (engine: BrainEngine, sourceId: string, body: string, frontmatter: Record<string, unknown> = {}, slug = SLUG) =>
+    unmanaged(engine, () =>
+      engine.putPage(slug, { type: 'note', title: 'Launch review', compiled_truth: body, timeline: '', frontmatter }, { sourceId }),
+    );
+
+  const withdraw = (engine: BrainEngine, sourceId: string, claim: string, subject = SLUG) =>
+    engine.executeRaw(
+      'INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES($1,$2,$3,gbrain_fact_fingerprint($4))',
+      [sourceId, 'world', subject, claim],
+    );
+
+  const forEachBackend = async (body: (engine: BrainEngine, sourceId: string, backend: string) => Promise<void>) => {
+    for (const entry of backends) {
+      const sourceId = `reuse10886-${entry.backend}-${++seq}`;
+      await unmanaged(entry.engine, () => entry.engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]));
+      try {
+        await withEnv({ GBRAIN_HOME: entry.home }, () => body(entry.engine, sourceId, entry.backend));
+      } finally {
+        await disposePersistenceConsumer(entry.engine);
+      }
+    }
+  };
+
+  test('22 consecutive takes-only edits make 0 model calls and keep atom_provenance_drift at 0', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, WORLD_PAGE_BODY);
+      const first = copyingChat();
+      expect((await run(engine, sourceId, first.chat)).status, backend).toBe('ok');
+      expect(first.prompts.length, backend).toBe(1);
+      const before = await liveAtoms(engine, sourceId);
+      expect(before.length, backend).toBeGreaterThan(0);
+
+      for (let i = 2; i <= 23; i++) {
+        await putPage(engine, sourceId, withExtraTake(WORLD_PAGE_BODY, i));
+        expect(await countExtractAtomsBacklog(engine, sourceId), `${backend} edit ${i}`).toBe(1);
+        const again = copyingChat();
+        expect((await run(engine, sourceId, again.chat)).status, `${backend} edit ${i}`).toBe('ok');
+        expect(again.prompts.length, `${backend} edit ${i}`).toBe(0);
+        expect(await countExtractAtomsBacklog(engine, sourceId), `${backend} edit ${i}`).toBe(0);
+      }
+
+      expect(await liveAtoms(engine, sourceId), backend).toEqual(before);
+      expect(await retiredAtomCount(engine, sourceId), backend).toBe(0);
+      const drift = await computeAtomProvenanceDriftCheck(engine);
+      expect((drift.details as { drifted?: number }).drifted ?? 0, backend).toBe(0);
+    }), 240_000);
+
+  test('honest zero-yield page reuses across a takes-only edit with 0 model calls', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, WORLD_PAGE_BODY);
+      const first = copyingChat(true);
+      expect((await run(engine, sourceId, first.chat)).status, backend).toBe('ok');
+      expect(first.prompts.length, backend).toBe(1);
+      expect(await liveAtoms(engine, sourceId), backend).toHaveLength(0);
+
+      await putPage(engine, sourceId, withExtraTake(WORLD_PAGE_BODY, 2));
+      const again = copyingChat();
+      expect((await run(engine, sourceId, again.chat)).status, backend).toBe('ok');
+      expect(again.prompts.length, backend).toBe(0);
+      expect(await countExtractAtomsBacklog(engine, sourceId), backend).toBe(0);
+    }), 120_000);
+
+  test('v0.60.791.0-shaped checkpoints reuse immediately on upgrade; pre-digest checkpoints re-extract', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, WORLD_PAGE_BODY);
+      await run(engine, sourceId, copyingChat().chat);
+      const before = await liveAtoms(engine, sourceId);
+
+      // Simulate exact v0.60.791.0 checkpoint shape: no atomCount/activationId/atomsContentHash,
+      // and pre-#10886 inputSha256 computed over raw sanitizeRemoteBody (with dangling empty ## Takes).
+      const preFixDigest = atomInputDigest(sanitizeRemoteBody(WORLD_PAGE_BODY));
+      await engine.executeRaw(
+        `UPDATE op_checkpoints
+            SET completed_keys = jsonb_build_array(((completed_keys->0) - 'atomCount' - 'activationId' - 'atomsContentHash') || jsonb_build_object('inputSha256', $2::text))
+          WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'=$1`,
+        [sourceId, preFixDigest],
+      );
+      await putPage(engine, sourceId, withExtraTake(WORLD_PAGE_BODY, 2));
+      const upgraded = copyingChat();
+      expect((await run(engine, sourceId, upgraded.chat)).status, backend).toBe('ok');
+      expect(upgraded.prompts.length, backend).toBe(0);
+      expect(await liveAtoms(engine, sourceId), backend).toEqual(before);
+
+      // Strip inputSha256 (pre-digest legacy checkpoint): must re-extract.
+      await engine.executeRaw(
+        `UPDATE op_checkpoints
+            SET completed_keys = jsonb_build_array((completed_keys->0) - 'inputSha256')
+          WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'=$1`,
+        [sourceId],
+      );
+      await putPage(engine, sourceId, withExtraTake(WORLD_PAGE_BODY, 3));
+      const legacy = copyingChat();
+      expect((await run(engine, sourceId, legacy.chat)).status, backend).toBe('ok');
+      expect(legacy.prompts.length, backend).toBe(1);
+    }), 120_000);
+
+  test('genuine prose edit re-extracts instead of reusing', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, PROSE('canaryalpha10886'));
+      const first = copyingChat();
+      await run(engine, sourceId, first.chat);
+      expect(first.prompts.length, backend).toBe(1);
+
+      await putPage(engine, sourceId, PROSE('canarybeta10886'));
+      const edited = copyingChat();
+      await run(engine, sourceId, edited.chat);
+      expect(edited.prompts.length, backend).toBe(1);
+      expect((await liveAtoms(engine, sourceId)).map(a => a.text).join('\n'), backend).toContain('canarybeta10886');
+    }), 120_000);
+
+  test('world withdrawal invalidates reuse; post-withdrawal empty rescan with surviving atom also re-extracts on takes edit', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      const body = `${WORLD_PAGE_BODY}\n\n${renderFactsTable([fact(1, WITHDRAWN), fact(2, RETAINED)])}`;
+      await putPage(engine, sourceId, body);
+      await run(engine, sourceId, copyingChat().chat);
+
+      // Unrelated source-wide withdrawal + takes edit: both reuse (0 calls).
+      await withdraw(engine, sourceId, 'Acme-example unrelated claim canaryunrel10886', '*');
+      const unrel = copyingChat();
+      await run(engine, sourceId, unrel.chat);
+      expect(unrel.prompts.length, backend).toBe(0);
+      await putPage(engine, sourceId, withExtraTake(body, 2));
+      const takesAfterUnrel = copyingChat();
+      await run(engine, sourceId, takesAfterUnrel.chat);
+      expect(takesAfterUnrel.prompts.length, backend).toBe(0);
+
+      // Real withdrawal of a claim on this page + takes edit: must re-extract (inputSha256 changed).
+      await withdraw(engine, sourceId, WITHDRAWN);
+      await putPage(engine, sourceId, withExtraTake(body, 3));
+      const emptyRescan = copyingChat(true);
+      await run(engine, sourceId, emptyRescan.chat);
+      expect(emptyRescan.prompts.length, backend).toBe(1);
+      // Empty rescan retired the withdrawn-quote atom, leaving unquoted/retained atoms live from before the withdrawal.
+      expect((await liveAtoms(engine, sourceId)).length, backend).toBeGreaterThan(0);
+
+      // A subsequent takes-only edit must NOT reuse that zero-atom rescan while earlier atoms survive.
+      await putPage(engine, sourceId, withExtraTake(body, 4));
+      const afterEmpty = copyingChat();
+      await run(engine, sourceId, afterEmpty.chat);
+      expect(afterEmpty.prompts.length, backend).toBe(1);
+      expect(afterEmpty.prompts[0], backend).not.toContain('canarywithdrawn10886');
+      expect((await liveAtoms(engine, sourceId)).map(a => a.text).join('\n'), backend).not.toContain('canarywithdrawn10886');
+    }), 180_000);
+
+  test('soft-deleted or missing atoms refuse reuse on takes-only edit', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, PROSE('canaryalpha10886') + '\n\n' + WORLD_PAGE_BODY);
+      await run(engine, sourceId, copyingChat().chat);
+      const atoms = await liveAtoms(engine, sourceId);
+      expect(atoms.length, backend).toBeGreaterThanOrEqual(2);
+
+      // Delete one previously extracted atom -> takes edit must re-extract.
+      await unmanaged(engine, () =>
+        engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id=$1 AND slug=$2`, [sourceId, atoms[0]!.slug]),
+      );
+      await putPage(engine, sourceId, PROSE('canaryalpha10886') + '\n\n' + withExtraTake(WORLD_PAGE_BODY, 2));
+      const afterOneDeleted = copyingChat();
+      await run(engine, sourceId, afterOneDeleted.chat);
+      expect(afterOneDeleted.prompts.length, backend).toBe(1);
+
+      // Delete all atoms -> takes edit must re-extract.
+      await unmanaged(engine, () =>
+        engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id=$1 AND type='atom' AND deleted_at IS NULL`, [sourceId]),
+      );
+      await putPage(engine, sourceId, PROSE('canaryalpha10886') + '\n\n' + withExtraTake(WORLD_PAGE_BODY, 3));
+      const afterAllDeleted = copyingChat();
+      await run(engine, sourceId, afterAllDeleted.chat);
+      expect(afterAllDeleted.prompts.length, backend).toBe(1);
+    }), 180_000);
+
+  test('visibility or frontmatter date change with unchanged prose refuses reuse', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, WORLD_PAGE_BODY, { date: '2026-01-15' });
+      await run(engine, sourceId, copyingChat().chat);
+      for (const atom of await liveAtoms(engine, sourceId)) expect(atom.visibility, backend).toBe('world');
+
+      // Frontmatter date change with unchanged prose: must re-extract.
+      await putPage(engine, sourceId, WORLD_PAGE_BODY, { date: '2026-06-01' });
+      const dateChange = copyingChat();
+      await run(engine, sourceId, dateChange.chat);
+      expect(dateChange.prompts.length, backend).toBe(1);
+      for (const atom of await liveAtoms(engine, sourceId)) {
+        expect(String(atom.date), backend).toContain('2026-06-01');
+      }
+
+      // Visibility change (world -> confidential/private) with unchanged prose: must re-extract.
+      await putPage(engine, sourceId, WORLD_PAGE_BODY, { date: '2026-06-01', access: 'confidential' });
+      const visChange = copyingChat();
+      await run(engine, sourceId, visChange.chat);
+      expect(visChange.prompts.length, backend).toBe(1);
+      for (const atom of await liveAtoms(engine, sourceId)) expect(atom.visibility, backend).toBe('private');
+    }), 180_000);
+
+  test('revert after a partial extraction of newer prose refuses reuse of the older matching checkpoint', () =>
+    forEachBackend(async (engine, sourceId, backend) => {
+      await putPage(engine, sourceId, PROSE('canaryalpha10886') + '\n\n' + WORLD_PAGE_BODY);
+      await run(engine, sourceId, copyingChat().chat);
+
+      await engine.setConfig('cycle.extract_atoms.max_input_chars', '1000');
+      try {
+        await putPage(engine, sourceId, `${PROSE('canarybeta10886')}\n\n${PROSE('longer review text')}`);
+        const partial = copyingChat();
+        await run(engine, sourceId, partial.chat);
+        expect(partial.prompts.length, backend).toBe(1);
+      } finally {
+        await engine.setConfig('cycle.extract_atoms.max_input_chars', '0');
+      }
+
+      // Revert prose back to alpha (with a takes edit so content_hash is brand new, matching alpha's inputSha256):
+      // newest completion is partial, so it must NOT reuse alpha's older checkpoint.
+      await putPage(engine, sourceId, PROSE('canaryalpha10886') + '\n\n' + withExtraTake(WORLD_PAGE_BODY, 2));
+      const reverted = copyingChat();
+      await run(engine, sourceId, reverted.chat);
+      expect(reverted.prompts.length, backend).toBe(1);
+    }), 180_000);
+});

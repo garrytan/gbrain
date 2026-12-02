@@ -21,12 +21,12 @@ import { STORAGE_ROLE } from '../storage-manifest/door.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteAuthority, WriteRequest } from './model.ts';
 import type { WriteReceipt } from './types.ts';
-import { MAX_DETERMINISTIC_FAILURES, withdrawnQuoteAtoms, writeAtomPageState, type AtomPageInput } from '../cycle/extract-atoms-page-state.ts';
+import { MAX_DETERMINISTIC_FAILURES, renamedFromSql, sameInstant, withdrawnQuoteAtoms, writeAtomPageState, type AtomPageInput } from '../cycle/extract-atoms-page-state.ts';
 import { effectiveVisibility, withFolderRestricted } from '../search/private-visibility.ts';
 import { declareDerivation, deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { stampDerivedRetirement, type DerivedRetiredBy } from './derived-retirement-hold.ts';
 import type { GenerationKey, HeldReason } from '../generations/contract.ts';
-import { atomGenerationAdapter, atomPagePin, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
+import { atomGenerationAdapter, atomOwnerKey, atomPagePin, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
 import { markdownItem } from '../generations/adapters/page.ts';
 import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memberRequestId, planManagedGeneration,
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
@@ -799,11 +799,20 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
           AND atom.knowledge_revision::text=r.outcome->>'revision' AND atom.deleted_at IS NULL)
           OR (COALESCE(r.intent->>'kind',r.outcome->>'atom_kind')='managed_atom_delete'
           AND atom.id=r.page_id AND atom.deleted_at IS NOT NULL))`, [children, row.source_incarnation, p.runKey]);
+      let activeAtomCount: number | null = null;
       if (p.activationId) {
-        const [activation] = await tx.executeRaw<{ state: string }>('SELECT state FROM derived_generation_activations WHERE id=$1', [p.activationId]);
+        const [activation] = await tx.executeRaw<{ state: string; active_atoms: number | string }>(
+          `SELECT a.state,
+                  (SELECT count(*)::int FROM derived_generation_items i
+                     JOIN derived_generations g ON g.id=i.generation_id
+                    WHERE g.activation_id=a.id AND g.state='live' AND i.action IN ('published','kept','adopted','revived')) AS active_atoms
+             FROM derived_generation_activations a WHERE a.id=$1`,
+          [p.activationId],
+        );
         if (activation?.state !== 'activated') throw opError('revision_conflict', 'The atom batch\'s generation was not activated.',
           `Activation ${p.activationId} of atom batch ${row.request_id} in source ${row.source_id} did not commit (another generation of its origin landed first, or an atom changed), so the batch was not marked complete; atoms it created are listed as orphan candidates and kept. The next atom drain extracts the source again.`,
           { fix: receiptFix(p.activationId) });
+        activeAtomCount = Number(activation.active_atoms);
       }
       if (committed.length !== children.length) throw opError('revision_conflict', 'The atom batch is not fully committed.',
         `Some atom pages in batch ${row.request_id} for source ${row.source_id} did not commit or changed afterwards, so the batch was not marked complete. Read the batch receipt; the next atom drain extracts the source again.`,
@@ -816,16 +825,18 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
         // #6503: a partial batch stamps nothing; its checkpoint below carries the disposition.
         if (p.failure || !p.origin.partialInputChars) await writeAtomPageState(tx, row.source_id, { slug: p.origin.locator, content: snapshot.page.compiled_truth,
           contentHash: p.origin.contentHash, identity: { pageId: p.origin.pageId!, sourceIncarnation: row.source_incarnation,
-            revision: p.origin.revision! }, readAt: p.origin.readAt }, p.failure ? 'failure' : 'complete');
+            revision: p.origin.revision! }, readAt: p.origin.readAt }, p.failure ? 'failure' : 'complete', p.origin.inputSha256);
       }
       // #6325: one strike per completed failure of this content, counted on the checkpoint it advances.
       const prior = Array.isArray(p.expectedCheckpoint) ? p.expectedCheckpoint[0] as AtomCheckpoint | undefined : undefined;
       const attempts = p.attempts ?? (prior?.failure ? Number(prior.attempts ?? 1) : 0) + 1;
+      const atomCount = activeAtomCount ?? committed.filter(child => child.kind === 'managed_atom_page').length;
       const checkpoint = JSON.stringify([{ sourceId: row.source_id, incarnation: row.source_incarnation, requestId: row.request_id,
         kind: p.origin.kind, locator: p.origin.locator, pageId: p.origin.pageId, contentHash: p.origin.contentHash, withdrawnAt: p.origin.withdrawnAt ?? null,
         ...(p.origin.inputSha256 ? { inputSha256: p.origin.inputSha256 } : {}),
         ...(p.failure ? { failure: p.failure, attempts, ...(attempts >= MAX_DETERMINISTIC_FAILURES ? { held: true } : {}) }
-          : p.origin.partialInputChars ? { partial: p.origin.partialInputChars } : {}) }]);
+          : p.origin.partialInputChars ? { partial: p.origin.partialInputChars }
+          : { atomCount, ...(p.activationId && activeAtomCount! > 0 ? { activationId: p.activationId } : {}) }) }]);
       await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
         ON CONFLICT(op,fingerprint) DO NOTHING`, [p.runKey, checkpoint]);
       if (p.checkpointKey) {
@@ -915,27 +926,139 @@ export function managedAtomDiscoverySql(maxInputChars?: string): string {
 
 export const MANAGED_ATOM_DISCOVERY_SQL = managedAtomDiscoverySql();
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const parseJsonb = <T>(v: unknown): T => (typeof v === 'string' ? JSON.parse(v) : v) as T;
+
 /**
- * GST-4135: a managed page offered again because a world withdrawal (subject '*' or the page) is newer than its completion
- * needs no model call when the complete model input is the one its newest completion read (its `inputSha256`): the withdrawal
- * changed nothing the model sees. The run records that completion again under its own key, at the newest withdrawal it
- * read, so discovery settles the page and the drain treats the key as done. True when it did; a retry, a cut input, an
- * input whose completion stored no digest, a page renamed since (its old-slug atoms retire through a model run), a page
- * with an atom that quotes a claim the input no longer holds (an empty rescan retires it), and a key that already has a
- * checkpoint (a failed attempt) run as before.
+ * GST-4135 / #10886: a managed page offered again after a fence-only edit (e.g. accepting a take, which changes
+ * `contentHash` without changing the prose the model reads) or after a world withdrawal that changed nothing the model
+ * sees needs no model call when its newest failure-free completion for the same page and locator read the same complete
+ * model input (`inputSha256`, keyed by the extractor version). Before recording the completion under the new drain key
+ * and `contentHash`, every live managed atom and live generation item for the page is verified against the current
+ * visibility, date, hash lineage, withdrawal quotes, and non-empty generation completeness so renamed pages, visibility
+ * or date flips, missing/deleted atoms, partial reads, legacy pre-digest checkpoints, and post-withdrawal empty rescans
+ * with surviving atoms still extract normally.
  */
 export async function reuseManagedAtomCompletion(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
-  item: AtomPageInput, promptContent: string): Promise<boolean> {
-  if (session.retry || origin.kind !== 'page' || origin.pageId === null || !origin.inputSha256 || origin.partialInputChars) return false;
-  if ((await withdrawnQuoteAtoms(engine, session.sourceId, item, promptContent, true)).length) return false;
-  const rows = await engine.executeRaw<{ fingerprint: string }>(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-    SELECT 'managed-atoms',$1,jsonb_build_array(last.k || jsonb_build_object('withdrawnAt',$6::text))
-      FROM (SELECT ac.completed_keys->0 AS k FROM op_checkpoints ac WHERE ${managedAtomCompletedSql({ sourceId: '$2', pageId: '$3', contentHash: '$4' })}
-        ORDER BY ac.updated_at DESC LIMIT 1) last
-     WHERE last.k->>'locator'=$5 AND last.k->>'partial' IS NULL AND last.k->>'held' IS NULL AND last.k->>'inputSha256'=$7
-    ON CONFLICT(op,fingerprint) DO NOTHING RETURNING fingerprint`,
-  [drainKey(session, origin), session.sourceId, String(origin.pageId), origin.contentHash, origin.locator, origin.withdrawnAt ?? null, origin.inputSha256]);
-  return rows.length > 0;
+  item: AtomPageInput, promptContent: string, page: { visibility: string; date: string | null; legacyInputSha256?: string }): Promise<boolean> {
+  if (session.retry || origin.kind !== 'page' || origin.pageId === null || !origin.revision || !origin.inputSha256 || origin.partialInputChars) return false;
+  const pinnedItem: AtomPageInput = item.identity
+    ? item
+    : { ...item, identity: { pageId: origin.pageId, sourceIncarnation: session.incarnation, revision: origin.revision }, readAt: origin.readAt };
+  return engine.transaction(async tx => {
+    const [state] = await tx.executeRaw<{
+      last_k: Record<string, unknown> | string | null;
+      atoms: Array<{ slug: string; source_slug: string | null; visibility: string | null; date: string | null; source_hash: string | null }> | string;
+      gen: { input_pin: string | null; activation_id: string | null; pending_items: number | string; active_items: string[] } | string | null;
+    }>(`SELECT
+        (SELECT ac.completed_keys->0 FROM op_checkpoints ac
+          WHERE ac.op='managed-atoms'
+            AND ac.completed_keys->0->>'sourceId'=p.source_id
+            AND ac.completed_keys->0->>'incarnation'=s.incarnation::text
+            AND ac.completed_keys->0->>'kind'='page'
+            AND ac.completed_keys->0->>'pageId'=p.id::text
+            AND ac.completed_keys->0->>'failure' IS NULL
+          ORDER BY ac.updated_at DESC, ac.fingerprint DESC LIMIT 1) AS last_k,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+            'slug', a.slug,
+            'source_slug', a.frontmatter->>'source_slug',
+            'visibility', a.frontmatter->>'visibility',
+            'date', a.frontmatter->>'date',
+            'source_hash', regexp_replace(COALESCE(a.frontmatter->>'source_hash', ''), '^pending:', '')))
+          FROM pages a
+         WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL
+           AND a.frontmatter->>'managed_extraction'='true'
+           AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
+             OR a.id IN (SELECT l.to_page_id FROM links l WHERE l.from_page_id=p.id AND l.link_source='atom-provenance'))), '[]'::jsonb) AS atoms,
+        (SELECT jsonb_build_object(
+            'input_pin', dg.input_pin,
+            'activation_id', dg.activation_id,
+            'pending_items', (SELECT count(*)::int FROM derived_generation_items i WHERE i.generation_id=dg.id AND i.pending),
+            'active_items', COALESCE((SELECT jsonb_agg(i.item_key ORDER BY i.item_key) FROM derived_generation_items i
+              WHERE i.generation_id=dg.id AND i.action IN ('published','kept','adopted','revived')), '[]'::jsonb))
+          FROM derived_generations dg
+         WHERE dg.source_id=p.source_id AND dg.kind='atom' AND dg.owner_key=$7 AND dg.state='live') AS gen
+      FROM pages p
+      JOIN sources s ON s.id=p.source_id
+     WHERE p.source_id=$1 AND p.slug=$2 AND p.id=$3 AND s.incarnation=$4::uuid
+       AND p.content_hash=$5 AND p.knowledge_revision=$6::uuid AND p.deleted_at IS NULL
+     FOR SHARE OF p, s`,
+    [session.sourceId, origin.locator, origin.pageId, session.incarnation, origin.contentHash, origin.revision,
+      atomOwnerKey({ kind: 'page', slug: origin.locator })]);
+    if (!state?.last_k) return false;
+    if ((await withdrawnQuoteAtoms(tx, session.sourceId, pinnedItem, promptContent, true)).length) return false;
+
+    const k = parseJsonb<Record<string, unknown>>(state.last_k);
+    const lastContentHash = typeof k.contentHash === 'string' ? k.contentHash : null;
+    const lastWithdrawnAt = typeof k.withdrawnAt === 'string' ? k.withdrawnAt : null;
+    const digestMatches = k.inputSha256 === origin.inputSha256 || (page.legacyInputSha256 != null && k.inputSha256 === page.legacyInputSha256);
+    if (!lastContentHash || k.locator !== origin.locator || k.partial != null || k.held != null
+      || !digestMatches
+      || (lastContentHash === origin.contentHash && lastWithdrawnAt === (origin.withdrawnAt ?? null))) {
+      return false;
+    }
+
+    const atomsContentHash = typeof k.atomsContentHash === 'string' ? k.atomsContentHash : lastContentHash;
+    const expectedHash16 = atomsContentHash.slice(0, 16);
+    const currentHash16 = origin.contentHash.slice(0, 16);
+    const atoms = parseJsonb<Array<{ slug: string; source_slug: string | null; visibility: string | null; date: string | null; source_hash: string | null }>>(state.atoms) ?? [];
+    const fits = atoms.every(atom =>
+      atom.source_slug === origin.locator
+      && (atom.source_hash === expectedHash16 || atom.source_hash === currentHash16)
+      && sameInstant(atom.date, page.date)
+      && (page.visibility === 'world') === (atom.visibility === 'world'));
+    if (!fits) return false;
+
+    const gen = state.gen ? parseJsonb<{ input_pin: string | null; activation_id: string | null; pending_items: number | string; active_items: string[] }>(state.gen) : null;
+    if (gen) {
+      if (Number(gen.pending_items) > 0) return false;
+      const activeItems = gen.active_items ?? [];
+      if (!activeItems.length) return false;
+      const liveSlugs = new Set(atoms.map(atom => atom.slug));
+      if (liveSlugs.size !== activeItems.length || activeItems.some(slug => !liveSlugs.has(slug))) return false;
+      if (!gen.input_pin?.startsWith(`${atomsContentHash}:${origin.pageId}:`)) return false;
+    }
+
+    let expectedAtomCount = typeof k.atomCount === 'number' ? k.atomCount : null;
+    let expectedActivationId = typeof k.activationId === 'string' ? k.activationId : null;
+    if (expectedAtomCount === null && typeof k.requestId === 'string' && UUID_RE.test(k.requestId)) {
+      const [receipt] = await tx.executeRaw<{ atoms: number | string | null; activation_id: string | null }>(
+        `SELECT CASE WHEN outcome ? 'atoms' THEN (outcome->>'atoms')::int ELSE NULL END AS atoms,
+                intent->>'activationId' AS activation_id
+           FROM persistence_requests
+          WHERE source_id=$1 AND source_incarnation=$2::uuid AND request_id=$3::uuid AND state='committed'`,
+        [session.sourceId, session.incarnation, k.requestId],
+      );
+      if (receipt) {
+        expectedAtomCount = receipt.atoms === null ? null : Number(receipt.atoms);
+        expectedActivationId = expectedAtomCount === 0 ? null : receipt.activation_id;
+      }
+    }
+    if (expectedAtomCount === null && (atoms.length === 0 || !gen)) return false;
+    if (expectedAtomCount !== null) {
+      if (expectedAtomCount === 0 && atoms.length > 0) return false;
+      if (expectedAtomCount > 0 && atoms.length < expectedAtomCount) return false;
+    }
+    if (expectedActivationId !== null && gen?.activation_id !== expectedActivationId) return false;
+
+    const nextCheckpoint = JSON.stringify([{
+      ...k,
+      contentHash: origin.contentHash,
+      atomsContentHash,
+      inputSha256: origin.inputSha256,
+      withdrawnAt: origin.withdrawnAt ?? null,
+      ...(expectedAtomCount !== null ? { atomCount: expectedAtomCount } : {}),
+      ...(expectedActivationId !== null ? { activationId: expectedActivationId } : {}),
+    }]);
+    const rows = await tx.executeRaw<{ fingerprint: string }>(
+      `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-atoms',$1,$2::text::jsonb)
+        ON CONFLICT(op,fingerprint) DO NOTHING RETURNING fingerprint`,
+      [drainKey(session, origin), nextCheckpoint],
+    );
+    if (!rows.length) return false;
+    await writeAtomPageState(tx, session.sourceId, pinnedItem, 'complete', origin.inputSha256);
+    return true;
+  });
 }
 
 export interface HeldManagedAtom {

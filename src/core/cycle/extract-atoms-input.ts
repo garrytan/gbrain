@@ -22,7 +22,10 @@ import { truncateUtf8 } from '../text-safe.ts';
 import { corpusTextForExtraction } from '../context/corpus-segments.ts';
 import { AtomPageStateError, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { EXTRACTION_PIPELINE_VERSION, planExtraction, type ExtractionPlan, type StoredWatermark } from '../extraction-watermark.ts';
-import { sanitizeRemoteBody } from '../remote-body.ts';
+import { PROTECTED_PAIRS, renderFactsRegion, sanitizeRemoteBody } from '../remote-body.ts';
+import { sanitizeText } from '../batch-rows.ts';
+import { stripMaterializedMarkers } from '../timeline-marker.ts';
+import { protectedRegions } from '../fence-scan.ts';
 import { createHash } from 'node:crypto';
 
 export const DEFAULT_EXTRACT_MAX_INPUT_CHARS = 50_000;
@@ -60,6 +63,58 @@ export interface ExtractAtomsInput {
   plan?: ExtractionPlan;
   /** A page's whole model input under this extractor version, stored with a complete scan (GST-4020: an edit that leaves it unchanged reuses the atoms). */
   inputSha256?: string;
+  /** Pre-#10886 digest (before stripping empty fence headings), matched read-only against existing checkpoints on upgrade. */
+  legacyInputSha256?: string;
+}
+
+const EMPTY_FENCE_HEADING_RE = [
+  /(?:^|(?:\r?\n)+)[ \t]*##[ \t]+facts[ \t]*(?:\r?\n)+[ \t]*$/i,
+  /(?:^|(?:\r?\n)+)[ \t]*##[ \t]+takes[ \t]*(?:\r?\n)+[ \t]*$/i,
+] as const;
+
+/**
+ * Sanitize a page body for atom extraction as a world reader sees it, while dropping
+ * any `## Facts` / `## Takes` heading that immediately introduced a fence rendered empty
+ * (e.g. when accepting the first take appends `## Takes\n\n<takes fence>`). Headings with
+ * prose or visible rows beneath them are kept untouched.
+ */
+function sanitizeAtomPageBody(raw: string, omitRows?: ReadonlySet<number>): string {
+  if (typeof raw !== 'string') return '';
+  const body = stripMaterializedMarkers(sanitizeText(raw));
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  const output: string[] = [];
+  let cursor = 0;
+  let strippedHeading = false;
+  for (const region of regions) {
+    let before = body.slice(cursor, region.start);
+    if (strippedHeading) {
+      before = before.replace(/^(?:\r?\n)+/, output.length > 0 && output[output.length - 1] !== '' ? '\n\n' : '');
+      strippedHeading = false;
+    }
+    cursor = region.end;
+    const text = body.slice(region.start, region.end);
+    const replacement = region.pair === 0 ? renderFactsRegion(text, false, omitRows) : '';
+    if (replacement === '') {
+      const headingRe = EMPTY_FENCE_HEADING_RE[region.pair];
+      const joined = output.join('') + before;
+      const trimmed = headingRe ? joined.replace(headingRe, '') : joined;
+      if (trimmed !== joined) {
+        output.length = 0;
+        output.push(trimmed);
+        strippedHeading = true;
+        continue;
+      }
+    }
+    output.push(before);
+    if (replacement !== '') output.push(replacement);
+  }
+  let tail = truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt);
+  if (strippedHeading) {
+    const prev = output.join('');
+    tail = tail.trim() === '' ? '' : tail.replace(/^(?:\r?\n)+/, prev.length > 0 ? '\n\n' : '');
+  }
+  output.push(tail);
+  return output.join('').trimEnd();
 }
 
 /**
@@ -69,18 +124,22 @@ export interface ExtractAtomsInput {
  * Large pages A7: a page whose stored watermark still matches its body reads
  * the text appended since (`watermark`); a tail read is partial input too, so
  * the #6503 disposition holds (no completion stamp, nothing retired).
- * A page is read as a world reader sees it (`sanitizeRemoteBody` over its
- * canonical body: the takes fence, facts rows other than world, withdrawn rows
- * and `omitRows`, the world rows held from world readers (GST-2891), removed),
+ * A page is read as a world reader sees it (`sanitizeAtomPageBody` over its
+ * canonical body: the takes fence and its empty `## Takes` heading, facts rows
+ * other than world, withdrawn rows, empty `## Facts` headings and `omitRows`,
+ * the world rows held from world readers (GST-2891), removed),
  * so neither the prompt, the atoms nor a verified quote can carry a row a
  * remote read of the page hides; the cap and the watermark apply to that text.
  */
 export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number, watermark: StoredWatermark | null = null,
   omitRows?: ReadonlySet<number>): ExtractAtomsInput {
   if (item.kind === 'page') {
-    const body = sanitizeRemoteBody(item.content, { omitRows });
+    const body = sanitizeAtomPageBody(item.content, omitRows);
     const plan = planExtraction(body, watermark, { cap: maxInputChars, pipeline: 'extract_atoms', emptyTail: 'head' });
-    return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: body.length, plan, inputSha256: atomInputDigest(body) };
+    const inputSha256 = atomInputDigest(body);
+    const rawSanitized = sanitizeRemoteBody(item.content, { omitRows });
+    const legacyInputSha256 = rawSanitized !== body ? atomInputDigest(rawSanitized) : undefined;
+    return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: body.length, plan, inputSha256, legacyInputSha256 };
   }
   const text = corpusTextForExtraction(item.filePath, item.content);
   const promptContent = truncateUtf8(text, maxInputChars);
