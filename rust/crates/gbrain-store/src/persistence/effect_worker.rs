@@ -62,7 +62,7 @@ fn delay_us(ms: f64) -> Result<i64> {
 
 /// `jsonb_array_length(COALESCE(data->'parked','[]'::jsonb))>0`: a `parked` that is no array
 /// refuses, as `jsonb_array_length` does.
-fn has_parked(data: &Value) -> Result<bool> {
+pub(super) fn has_parked(data: &Value) -> Result<bool> {
     match data.get("parked") {
         None => Ok(false),
         Some(Value::Array(items)) => Ok(!items.is_empty()),
