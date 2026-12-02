@@ -611,3 +611,31 @@ fn a_seed_call_in_a_transaction_that_rolls_back_leaves_the_native_number() {
     assert_eq!(numbers(&dir), (7, 7));
     clean(&dir);
 }
+
+/// A snapshot that reads `FORMAT` before it pins the records can see the window of a seed call that committed its
+/// seeded number but has not renamed `FORMAT` yet: `FORMAT` at 7 beside records at 19. The copy takes the number from
+/// the pinned records, so its `FORMAT`, its records and its manifest agree and it verifies.
+#[test]
+fn a_snapshot_taken_while_format_lags_the_records_carries_the_pinned_number() {
+    let dir = seeded_dir("snapshot-format-lag");
+    let store = open(&dir);
+    let mut lagging = crate::format::read(&dir).unwrap().unwrap();
+    assert_eq!(lagging.format_version, 19);
+    lagging.format_version = 7;
+    crate::format::write(&dir, &lagging).unwrap();
+    let target = dir.parent().unwrap().join("copy");
+    let manifest = store
+        .snapshot_to(&target, &crate::snapshot::SnapshotOp::new())
+        .unwrap();
+    assert_eq!(manifest.engine_format_version, 19);
+    assert_eq!(
+        crate::format::read(&target).unwrap().unwrap().format_version,
+        19,
+        "the copy's FORMAT follows its records"
+    );
+    let report = crate::verify::verify_store_dir(&target, None).unwrap();
+    assert_eq!(report.mismatches, Vec::<String>::new());
+    assert_eq!(report.verdict, crate::verify::Verdict::Ok);
+    drop(store);
+    clean(&dir);
+}
