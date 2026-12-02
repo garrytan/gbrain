@@ -74,6 +74,8 @@ function scrub(value: unknown, names: Map<string, string>): unknown {
  * The raw row is not a caller contract: Postgres returns its BIGINT columns (intent_bytes, recovery_bytes, sequence,
  * terminal_reservation) as bigint where PGLite returns numbers, and its claim_phase diagnostic stamp also names the last
  * raw statement (last_sql); the receipt carries none of them, and its bytes match on both engines.
+ * Loss, named: this served proof compares only the public receipt (plus the set of request ids). The raw-only columns
+ * intent_bytes, recovery_bytes, sequence, terminal_reservation, claim_phase and the principal fields are not compared over the served wire.
  */
 const receipts = (rows: WriteRequest[]) => rows.map(row => ({
   ...publicWriteReceipt(receiptFor(row, undefined, 0)), operation: row.operation, source_id: row.source_id, slug: row.slug,
