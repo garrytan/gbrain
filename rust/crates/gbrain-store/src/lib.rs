@@ -32,6 +32,7 @@ pub mod format;
 pub mod git_gap_census;
 pub mod journal;
 pub(crate) mod jsonb;
+pub(crate) mod jsonb_exact;
 pub(crate) mod keyed_index;
 pub mod keys;
 pub mod keyspaces;

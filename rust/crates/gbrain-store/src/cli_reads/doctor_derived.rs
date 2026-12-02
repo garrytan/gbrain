@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::pg_text::fm_text;
 use crate::Store;
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
 use crate::env::iso;
@@ -77,7 +76,7 @@ pub(super) fn in_scope(sources: Option<&[String]>, source_id: &str) -> bool {
 pub(super) fn rebuildable(page: &PageRecord) -> bool {
     page.page_kind == "markdown"
         || (page.page_kind == "code"
-            && (fm_text(&page.frontmatter, "file").is_some() || page.source_path.is_some()))
+            && (page.frontmatter.field_text("file").is_some() || page.source_path.is_some()))
 }
 
 /// The page ids that own at least one timeline row no event page owns (`event_page_id IS NULL`).
@@ -140,7 +139,9 @@ impl Store {
             let own = if page.page_type == "code" && page.page_kind == "code" {
                 Some(true)
             } else if page.page_type == "extract_receipt" && page.slug.starts_with("extracts/") {
-                fm_text(&page.frontmatter, "dream_generated").map(|v| v == "true")
+                page.frontmatter
+                    .field_text("dream_generated")
+                    .map(|v| v == "true")
             } else {
                 Some(false)
             };
@@ -212,7 +213,7 @@ impl Store {
                 .push(page);
         }
         let nonempty = |page: &PageRecord, key: &str| {
-            fm_text(&page.frontmatter, key).filter(|v| !v.is_empty())
+            page.frontmatter.field_text(key).filter(|v| !v.is_empty())
         };
         Ok(per_source
             .into_iter()
@@ -229,7 +230,7 @@ impl Store {
                     .collect();
                 let stamps: Vec<String> = atoms
                     .iter()
-                    .filter_map(|a| fm_text(&a.frontmatter, "retired_at"))
+                    .filter_map(|a| a.frontmatter.field_text("retired_at"))
                     .collect();
                 let oldest_deleted = atoms
                     .iter()

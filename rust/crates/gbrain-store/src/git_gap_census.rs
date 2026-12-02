@@ -132,7 +132,7 @@ impl Store {
                 "id": p.id.to_string(), "slug": p.slug, "source_id": p.source_id, "source_path": p.source_path,
                 "source_path_bytes": p.source_path.as_ref().map(|s| s.len()), "source_uri": p.source_uri,
                 "withheld_source_path": Value::Null, "type": p.page_type,
-                "frontmatter": crate::cli_reads::pg_text::jsonb_value(&Value::Object(p.frontmatter.clone())),
+                "frontmatter": crate::cli_reads::pg_text::jsonb_value(&Value::Object((*p.frontmatter).clone())),
                 "database_only_reason": p.database_only_reason, "segmented": crate::chunks::segmented(&p),
                 "revision": p.knowledge_revision, "lineage_private": private,
             }));

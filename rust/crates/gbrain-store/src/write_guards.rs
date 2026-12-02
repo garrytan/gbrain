@@ -393,7 +393,7 @@ impl Store {
             .map(|page| {
                 let segmented = page.compiled_truth.is_null() && page.timeline.is_null();
                 LivePageBodyRow {
-                    frontmatter: page.frontmatter,
+                    frontmatter: page.frontmatter.into_inner(),
                     compiled_truth: text_of(&page.compiled_truth),
                     timeline: text_of(&page.timeline),
                     body_storage: if segmented { "segmented" } else { "inline" },

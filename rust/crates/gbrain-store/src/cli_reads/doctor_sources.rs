@@ -49,7 +49,7 @@ fn doctor_row(r: SourceRecord) -> DoctorSourceRow {
         name: r.name,
         local_path: r.local_path,
         archived: r.archived,
-        config: r.config,
+        config: r.config.into_inner(),
         incarnation: r.incarnation,
         last_sync_at: r.last_sync_at_us.map(iso),
         chunker_version: r.chunker_version,

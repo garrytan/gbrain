@@ -133,7 +133,7 @@ impl Store {
             record.archived = true;
             record.archived_at_us = Some(now);
             record.archive_expires_at_us = Some(expires);
-            record.config.insert("federated".into(), Value::Bool(false));
+            record.config.set("federated".into(), Value::Bool(false));
             // The sources trigger (`UPDATE OF config`) holds when the new config is owner-only.
             if crate::owner_only::owner_only_config(&record.config) {
                 crate::owner_only_marks::hold(tx)?;
@@ -211,7 +211,7 @@ impl Store {
             .map(|r| ExpiredArchivedSource {
                 id: r.id,
                 incarnation: r.incarnation,
-                config: r.config,
+                config: r.config.into_inner(),
                 local_path: r.local_path,
             })
             .collect())

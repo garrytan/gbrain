@@ -18,6 +18,7 @@ use super::{
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::jsonb::order as jsonb_order;
+use crate::jsonb_exact::Exact;
 use crate::kv::{KvRead, KvWrite};
 use crate::links::no_nul;
 use crate::pages::{next_id, read_page, read_page_by_id};
@@ -74,14 +75,20 @@ fn page_exists(read: &dyn KvRead, id: i64) -> Result<bool> {
 }
 
 /// `files.metadata || $new`: the stored object (a value that is not an object reads as `{}`) under the new keys.
-fn merged_metadata(stored: &Value, new: &Value) -> Value {
-    let mut merged: Map<String, Value> = stored.as_object().cloned().unwrap_or_default();
+/// Each key the new object does not set keeps Postgres's digits (`jsonb_exact`).
+fn merged_metadata(stored: &Exact<Value>, new: &Value) -> Exact<Value> {
+    let mut merged = if stored.is_object() {
+        stored.clone()
+    } else {
+        Exact::from(Value::Object(Map::new()))
+    };
     if let Some(new) = new.as_object() {
         for (key, value) in new {
-            merged.insert(key.clone(), value.clone());
+            merged.set_field(key.clone(), value.clone());
         }
     }
-    jsonb_order(Value::Object(merged))
+    *merged = jsonb_order(std::mem::take(&mut *merged));
+    merged
 }
 
 /// Moves a file to `source_id` and `page_id`, keeping the page index in step. A changed source must exist and a
@@ -323,7 +330,7 @@ impl Store {
                         mime_type: spec.mime_type.clone(),
                         size_bytes,
                         content_hash: content_hash.clone(),
-                        metadata: merged_metadata(&json!({}), &metadata),
+                        metadata: merged_metadata(&Exact::from(json!({})), &metadata),
                         created_at_us: self.env.now_micros(),
                     };
                     if let Some(page) = file.page_id {

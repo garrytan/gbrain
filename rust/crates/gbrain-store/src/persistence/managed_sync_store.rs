@@ -302,12 +302,14 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
         "source_row" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![json!({
                 "incarnation": s.incarnation, "archived": s.archived, "local_path": s.local_path,
-                "last_commit": s.last_commit, "config": Value::Object(s.config.clone()),
+                "last_commit": s.last_commit, "config": Value::Object((*s.config).clone()),
             })]),
             None => rows(vec![]),
         },
         "source_config" | "source_trust_config" => match read_source(read, &text(p, 0)?)? {
-            Some(s) => rows(vec![json!({ "config": Value::Object(s.config.clone()) })]),
+            Some(s) => rows(vec![
+                json!({ "config": Value::Object((*s.config).clone()) }),
+            ]),
             None => rows(vec![]),
         },
         "source_local_path" | "source_local_path_shared" => {
@@ -755,13 +757,13 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
         // ---- markers and the origin checks
         "source_commit_config" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![
-                json!({ "last_commit": s.last_commit, "config": Value::Object(s.config.clone()) }),
+                json!({ "last_commit": s.last_commit, "config": Value::Object((*s.config).clone()) }),
             ]),
             None => rows(vec![]),
         },
         "source_state" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![
-                json!({ "incarnation": s.incarnation, "last_commit": s.last_commit, "config": Value::Object(s.config.clone()) }),
+                json!({ "incarnation": s.incarnation, "last_commit": s.last_commit, "config": Value::Object((*s.config).clone()) }),
             ]),
             None => rows(vec![]),
         },

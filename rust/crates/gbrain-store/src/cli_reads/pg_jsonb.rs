@@ -2,7 +2,8 @@
 //! `numeric`, which keeps the digits and the scale of the literal (`1.0`, `1.50`, `100e-2` prints
 //! `1.00`, `1e2` prints `100`), where a `serde_json::Value` keeps only an `f64` (`1`, `1.5`, `1`).
 //! A text scrub that matches needles in `lower(column::text)` must see the digits Postgres prints,
-//! so the generation ledger keeps this text beside the value it stores (generations.rs).
+//! so the generation ledger (generations.rs) and each seeded jsonb column (`jsonb_exact.rs`) keep
+//! this text beside the value they store.
 //!
 //! The rest is the jsonb form `pg_text::jsonb_text` also prints: object keys by (length, bytes)
 //! with the last of duplicate keys kept, `", "` and `": "` separators, strings escaped as JSON.

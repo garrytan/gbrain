@@ -311,7 +311,7 @@ impl Store {
                     "type": v.page_type,
                     "compiled_truth": v.compiled_truth,
                     "timeline": v.timeline,
-                    "frontmatter": crate::jsonb::order_map(v.frontmatter.clone()),
+                    "frontmatter": crate::jsonb::order_map((*v.frontmatter).clone()),
                     "tags": v.tags,
                     "body_storage": v.body_storage.clone().unwrap_or_else(|| "inline".to_string()),
                     "body_generation": v.body_generation,
