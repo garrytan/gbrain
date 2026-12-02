@@ -1972,7 +1972,6 @@ src/core/skills/resolver/daily-log.ts#appendDailyLogSync	catch_empty	1
 src/core/skills/resolver/daily-log.ts#readRecentDailyLog	catch_empty	1
 src/core/skills/resolver/frontmatter.ts#yamlFields	catch_empty	1
 src/core/skills/resolver/hook-lane.ts#HOOK_SPECIFIC_IO.read	catch_empty	1
-src/core/skills/resolver/hook-lane.ts#scheduleStaleRebuilds	catch_empty	1
 src/core/skills/resolver/hook-lane.ts#skillResolverOwner	catch_empty	1
 src/core/skills/resolver/lock.ts#releaseLeaseAsync	catch_empty	1
 src/core/skills/resolver/resolve.ts#turnStaleness	catch_empty	1

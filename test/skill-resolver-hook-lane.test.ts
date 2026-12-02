@@ -1215,6 +1215,39 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
     expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
   });
+
+  test('UserPromptSubmit does not rebuild healthy sibling catalogs when another catalog has a hand-corrupted receipt.json', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const plugDir = join(b.root, 'plug-skills-corrupt');
+    seedSkills(plugDir);
+    await buildCatalog(b, CLAUDE_PLUGINS_CATALOG, plugDir, 'claude-code');
+
+    const plugCat = join(catalogRoot(b), CLAUDE_PLUGINS_CATALOG);
+    const origPlugReceipt = readJson(join(plugCat, 'receipt.json'));
+    writeFileSync(join(plugCat, 'receipt.json'), '{not-valid-json');
+    rmSync(join(plugCat, 'stale.stamp'), { force: true });
+    rmSync(join(catalogRoot(b), 'claude-code-user', 'stale.stamp'), { force: true });
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+
+    const rPrompt = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'corrupt-rec-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
+    expect(rPrompt.exitCode).toBe(0);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+    expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+
+    // A parseable receipt with valid schema_version + ranker but missing index (and no rebuild_argv) must also count as incompatible rather than rebuilding healthy siblings.
+    writeFileSync(join(plugCat, 'receipt.json'), JSON.stringify({
+      schema_version: origPlugReceipt.schema_version,
+      ranker: origPlugReceipt.ranker,
+      catalog: origPlugReceipt.catalog,
+    }));
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+    const rPartial = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'partial-rec-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
+    expect(rPartial.exitCode).toBe(0);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+    expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+  });
 });
 
 
