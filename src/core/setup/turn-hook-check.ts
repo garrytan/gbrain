@@ -255,7 +255,9 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
   if ((harness === 'claude-code' || harness === 'codex') && state.command) {
     // A command from a project's settings file is the repo's, not the user's: never run it.
     if (harness === 'claude-code' && state.source !== claudeUserSettingsPath()) return { ok: true, state, reason: 'project_unverified', message: `${state.detail}; a hook outside the user settings file (project or managed) is not run here, so check it with ${state.native_inspect}` };
-    const shell = (opts.platform ?? process.platform) === 'win32' ? (opts.bash ?? gitBashPath)() : 'sh';
+    const platform = opts.platform ?? process.platform;
+    if (platform === 'win32' && harness === 'codex') return fail('hook_failed', `Codex runs hook commands on Windows without a POSIX shell, so gbrain cannot verify a POSIX hook command there; check it with ${state.native_inspect}`);
+    const shell = platform === 'win32' ? (opts.bash ?? gitBashPath)() : 'sh';
     if (!shell) return fail('hook_failed', 'on Windows the harness runs the hook through Git Bash, and no bash.exe was found; install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH to its bin\\bash.exe');
     const r = run([shell, '-c', state.command], JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '', session_id: 'gbrain-install-check' }));
     if (!r.ok) return fail('hook_failed', `the UserPromptSubmit hook exited non-zero (${r.output.trim().split('\n').at(-1) || 'no output'})`);

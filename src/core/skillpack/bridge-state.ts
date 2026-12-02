@@ -20,6 +20,7 @@
  * blocks an install.
  */
 
+import { acquireFileLockSync } from './file-lock.ts';
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { dirname } from 'path';
@@ -142,6 +143,32 @@ export function saveBridgeState(state: BridgeState, opts: { statePath?: string }
       `failed to atomically write skillpack-bridge-state.json to ${path}: ${(err as Error).message}`,
       'bridge_state_atomic_write_failed',
     );
+  }
+}
+
+/**
+ * Serialized read-modify-write for skillpack-bridge-state.json. Holds the
+ * sibling `.lock` file across load → mutate → atomic save so concurrent
+ * scaffold/remove/reference runs cannot clobber each other's ledger entries.
+ * Returning `null` from `mutate` skips the save and leaves disk untouched.
+ */
+export function updateBridgeState(
+  mutate: (current: BridgeState) => BridgeState | null,
+  opts: { statePath?: string; timeoutMs?: number } = {},
+): BridgeState {
+  const path = opts.statePath ?? defaultBridgeStatePath();
+  const lockPath = `${path}.lock`;
+  assertLegacySkillFilesystemWrite(path);
+  assertLegacySkillFilesystemWrite(lockPath);
+  const lock = acquireFileLockSync(lockPath, { code: 'skillpack_state_locked', timeoutMs: opts.timeoutMs });
+  try {
+    const current = loadBridgeState({ statePath: path });
+    const next = mutate(current);
+    if (next === null) return current;
+    saveBridgeState(next, { statePath: path });
+    return next;
+  } finally {
+    lock.release();
   }
 }
 

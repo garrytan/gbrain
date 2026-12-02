@@ -36,7 +36,7 @@ import {
   sha256Hex,
   verifySlugsServable,
 } from '../src/core/skillpack/harness-bridge.ts';
-import { loadBridgeState, findBridgeEntry } from '../src/core/skillpack/bridge-state.ts';
+import { loadBridgeState, findBridgeEntry, updateBridgeState } from '../src/core/skillpack/bridge-state.ts';
 import { STARTER_OPS } from '../src/mcp/surface.ts';
 import { getSkillDetail } from '../src/core/skill-catalog.ts';
 import type { OperationContext } from '../src/core/operations.ts';
@@ -364,6 +364,30 @@ describe('remove', () => {
     symlinkSync(`${dest}-missing`, dest);
     remove();
     expect(readFileSync(statePath, 'utf8')).toBe(before);
+  });
+
+  test('updateBridgeState serializes concurrent ledger mutations and releases its lock (#10098)', () => {
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-dest-');
+    const sibling = tmp('gb-bridge-sibling-');
+    const statePath = join(tmp('gb-bridge-st-'), 'state.json');
+    const lockPath = `${statePath}.lock`;
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' }), APPLY(dest, statePath));
+    expect(existsSync(lockPath)).toBe(false);
+
+    writeFileSync(lockPath, `${process.pid}\nheld-token\n`, { flag: 'wx' });
+    try {
+      expect(() => updateBridgeState(() => null, { statePath, timeoutMs: 120 })).toThrow(/holds/);
+    } finally {
+      rmSync(lockPath, { force: true });
+    }
+
+    rmSync(dest, { recursive: true });
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: sibling, slugs: ['alpha'], mode: 'full' }), APPLY(sibling, statePath));
+    removeHarnessBridge({ harness: 'claude-code', destDir: dest, slugs: null, statePath, nowIso: '2026-08-16T00:00:00Z' });
+    expect(existsSync(lockPath)).toBe(false);
+    expect(findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest })).toBeUndefined();
+    expect(findBridgeEntry(loadBridgeState({ statePath }), { harness: 'claude-code', dest: sibling })).toBeDefined();
   });
 
   test('removes ledger-owned files only; user files and shared deps survive', () => {

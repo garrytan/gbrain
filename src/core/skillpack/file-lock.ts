@@ -74,3 +74,24 @@ export async function acquireFileLock(
     await new Promise(resolve => setTimeout(resolve, 50));
   }
 }
+
+const syncSleepCell = new Int32Array(new SharedArrayBuffer(4));
+
+/** Synchronous companion to acquireFileLock for sync state read-modify-write callers. */
+export function acquireFileLockSync(
+  path: string,
+  opts: { code: 'skillpack_workspace_locked' | 'skillpack_state_locked'; timeoutMs?: number; staleMs?: number },
+): FileLock {
+  const staleMs = opts.staleMs ?? DEFAULT_STALE_MS;
+  const deadline = Date.now() + (opts.timeoutMs ?? 30_000);
+  for (;;) {
+    const lock = tryAcquire(path, staleMs);
+    if (lock) return lock;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new OperationError(opts.code, `Another gbrain skillpack command holds ${path}.`,
+        `Wait for it to finish and run the command again. If no gbrain skillpack command is running, the lock is left from a crash and is reclaimed after ${Math.round(staleMs / 60000)} minutes.`);
+    }
+    Atomics.wait(syncSleepCell, 0, 0, Math.min(50, remaining));
+  }
+}

@@ -52,7 +52,7 @@ import { unifiedDiff } from './diff-text.ts';
 import { parseUnifiedDiff, applyHunks } from './apply-hunks.ts';
 import {
   loadBridgeState,
-  saveBridgeState,
+  updateBridgeState,
   recordBridgeWrites,
   removeBridgeSlugs,
   findBridgeEntry,
@@ -443,21 +443,22 @@ function recordLedger(
     mode: plan.mode,
     files: fileMap,
   }));
-  const state = loadBridgeState({ statePath: opts.statePath });
-  const next = recordBridgeWrites(
-    state,
-    {
-      harness: opts.harness,
-      dest: plan.destDir,
-      scope: opts.scope,
-      persona: opts.persona,
-      mode: plan.mode,
-      gbrainVersion: opts.gbrainVersion,
-      nowIso: opts.nowIso,
-    },
-    writes,
+  updateBridgeState(
+    (current) => recordBridgeWrites(
+      current,
+      {
+        harness: opts.harness,
+        dest: plan.destDir,
+        scope: opts.scope,
+        persona: opts.persona,
+        mode: plan.mode,
+        gbrainVersion: opts.gbrainVersion,
+        nowIso: opts.nowIso,
+      },
+      writes,
+    ),
+    { statePath: opts.statePath },
   );
-  saveBridgeState(next, { statePath: opts.statePath });
 }
 
 /**
@@ -859,20 +860,22 @@ export function runHarnessReferenceApply(
         mode: entry.written[slug]?.mode ?? 'full',
         files: fileMap,
       }));
-      const next = recordBridgeWrites(
-        state,
-        {
-          harness: opts.harness,
-          dest: opts.destDir,
-          scope: entry.scope,
-          persona: entry.last_persona,
-          mode: entry.last_mode,
-          gbrainVersion: entry.gbrain_version,
-          nowIso: new Date().toISOString(),
-        },
-        writes,
+      updateBridgeState(
+        (current) => recordBridgeWrites(
+          current,
+          {
+            harness: opts.harness,
+            dest: opts.destDir,
+            scope: entry.scope,
+            persona: entry.last_persona,
+            mode: entry.last_mode,
+            gbrainVersion: entry.gbrain_version,
+            nowIso: new Date().toISOString(),
+          },
+          writes,
+        ),
+        { statePath: opts.statePath },
       );
-      saveBridgeState(next, { statePath: opts.statePath });
     }
   }
 
@@ -1008,27 +1011,27 @@ export function removeHarnessBridge(opts: {
   }
 
   if (!dryRun && entry && (opts.slugs === null || toRemove.length > 0)) {
-    let next = removeBridgeSlugs(
-      state,
-      { harness: opts.harness, dest: opts.destDir, nowIso: opts.nowIso },
-      toRemove,
-    );
-    const remaining = findBridgeEntry(next, { harness: opts.harness, dest: opts.destDir });
-    if (remaining && ownedBridgeSlugs(remaining).length === 0) {
-      try {
-        lstatSync(opts.destDir);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        next = removeBridgeSlugs(
-          next,
-          { harness: opts.harness, dest: opts.destDir, nowIso: opts.nowIso },
-          [SHARED_DEP_LEDGER_KEY],
-        );
+    updateBridgeState((current) => {
+      const latest = findBridgeEntry(current, { harness: opts.harness, dest: opts.destDir });
+      if (!latest) return null;
+      let next = toRemove.length > 0
+        ? removeBridgeSlugs(current, { harness: opts.harness, dest: opts.destDir, nowIso: opts.nowIso }, toRemove)
+        : current;
+      const remaining = findBridgeEntry(next, { harness: opts.harness, dest: opts.destDir });
+      if (remaining && ownedBridgeSlugs(remaining).length === 0) {
+        try {
+          lstatSync(opts.destDir);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          next = removeBridgeSlugs(
+            next,
+            { harness: opts.harness, dest: opts.destDir, nowIso: opts.nowIso },
+            [SHARED_DEP_LEDGER_KEY],
+          );
+        }
       }
-    }
-    if (toRemove.length > 0 || !findBridgeEntry(next, { harness: opts.harness, dest: opts.destDir })) {
-      saveBridgeState(next, { statePath: opts.statePath });
-    }
+      return toRemove.length > 0 || !findBridgeEntry(next, { harness: opts.harness, dest: opts.destDir }) ? next : null;
+    }, { statePath: opts.statePath });
   }
 
   return { dryRun, removedFiles, keptEdited, prunedDirs: pruned, notOwned };

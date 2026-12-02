@@ -114,8 +114,8 @@ const SENTENCE_OPENERS = new Set([
  */
 const LABEL_OPENERS = new Set(['work', 'invoice', 'invoiced', 'billed', 'receipt', 'payment', 'notes', 'capture', 'log', 'review', 'watch']);
 
-/** #7827: the speaker labels the fact extractor writes ("User accepted ...", "Assistant recommended ...", extract.ts ATTRIBUTION_BLOCK). */
-const ATTRIBUTION_LABELS = new Set(['user', 'assistant']);
+/** #7827 / #10895: speaker labels the fact extractor writes ("User ...", "Assistant ...", "L'utilisateur ...", "L'assistant ..."). */
+const ATTRIBUTION_LABELS = new Set(['user', 'assistant', 'utilisateur', 'utilisatrice', 'assistante']);
 
 /** #7405: ISO 4217 codes; one counts as a unit (not a name) only where every use sits next to an amount ("CHF 80", "80 CHF"). */
 const CURRENCY_CODES = new Set(Intl.supportedValuesOf('currency'));
@@ -212,16 +212,15 @@ function shedOpener<T extends { query: string }>(c: T): T {
   return rest.length && SENTENCE_OPENERS.has(first!.toLowerCase()) ? { ...c, query: rest.join(' ') } : c;
 }
 
-function isElidedArticleWord(query: string): boolean {
-  return /^[Ll]['’]\p{Ll}[\p{Ll}\p{M}-]*$/u.test(query);
+function attributionLabel(query: string): string {
+  return query.replace(/^[Ll]['’](?=\p{Ll})/u, '').toLowerCase();
 }
 
 function isNonName(query: string): boolean {
   if (/\s/.test(query)) return false;
   return isCommonCapitalizedWord(query)
     || ROLE_AND_TERM_TOKENS.has(query.toLowerCase())
-    || ATTRIBUTION_LABELS.has(query.toLowerCase())
-    || isElidedArticleWord(query);
+    || ATTRIBUTION_LABELS.has(attributionLabel(query));
 }
 
 const WORD_CHAR = /[\p{L}\p{N}_/-]/u;

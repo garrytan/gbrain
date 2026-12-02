@@ -1,15 +1,18 @@
 /**
  * #10895 (part 2): French elided speaker labels ("L'utilisateur ...") do not
- * veto entity linking when no page matches them, while real entity pages whose
- * title matches an elided form still resolve and compete first.
+ * veto entity linking when no page matches them, while unknown French titles
+ * ("L'atelier") still compete and real entity pages matching a speaker label
+ * still resolve and compete first.
  *
- * 1. Protects: French facts starting with "L'utilisateur" / "L’utilisateur" link
- *    to the single named entity; capitalized elided names ("L'Oréal") and
- *    camelCase brands ("L'iPhone") still compete; a real entity page named
- *    "L'atelier" still resolves and competes because the check lives in
- *    isNonName AFTER entity resolution.
- * 2. Fails when: "L'utilisateur" vetoes linking as ambiguous, or when filtering
- *    happens before entity resolution and hides a real "L'atelier" page.
+ * 1. Protects: French facts starting with "L'utilisateur" / "L’utilisateur" /
+ *    "L'assistant" link to the single named entity; unknown elided titles such
+ *    as "L'atelier", capitalized names ("L'Oréal"), and camelCase brands
+ *    ("L'iPhone") still compete; a real entity page matching "L'utilisateur"
+ *    still resolves and competes because the check lives in isNonName AFTER
+ *    entity resolution.
+ * 2. Fails when: "L'utilisateur" vetoes linking as ambiguous, an unknown French
+ *    elided title like "L'atelier" is wrongly ignored and misattributed, or
+ *    filtering happens before entity resolution and hides a real page.
  * 3. Why existing coverage misses it: facts-subject-infer*.test.ts only covers
  *    English speaker labels ("User", "Assistant").
  * Synthetic data only; PGLite always, Postgres when DATABASE_URL is set (testBackends).
@@ -52,8 +55,8 @@ beforeAll(async () => {
       await page(engine, 'people/alice-example', 'Alice Example', 'person', sourceId);
       await page(engine, 'companies/acme-example', 'Acme Example', 'company', sourceId);
     }
-    // Real entity page matching an elided lowercase word: must resolve BEFORE isNonName runs.
-    await page(engine, 'companies/latelier', "L'atelier", 'company', 'source-a', ["L'atelier"]);
+    // Real entity page matching the French speaker label: must resolve BEFORE isNonName runs.
+    await page(engine, 'companies/lutilisateur', "L'utilisateur", 'company', 'source-a', ["L'utilisateur"]);
   }
 }, 120_000);
 
@@ -64,7 +67,7 @@ afterAll(async () => {
 
 const ACME = 'companies/acme-example';
 const ALICE = 'people/alice-example';
-const LATELIER = 'companies/latelier';
+const LUTILISATEUR = 'companies/lutilisateur';
 
 describe('#10895 part 2: French elided speaker labels in subject inference', () => {
   for (const backend of backends) {
@@ -76,7 +79,9 @@ describe('#10895 part 2: French elided speaker labels in subject inference', () 
           'L’utilisateur a choisi Acme Example.',
           "l'utilisateur a choisi Acme Example.",
           'l’utilisateur a choisi Acme Example.',
+          "L'utilisatrice a choisi Acme Example.",
           "L'assistant a recommandé Acme Example.",
+          "L'assistante a recommandé Acme Example.",
         ]) {
           const result = await inferFactSubject(engineFor(), 'default', { fact, mode });
           expect(result).toEqual({ slug: ACME, via: 'mention' });
@@ -92,8 +97,10 @@ describe('#10895 part 2: French elided speaker labels in subject inference', () 
         expect(result).toEqual({ slug: ALICE, via: 'page' });
       });
 
-      test('[' + backend + '] ' + mode + ': capitalized proper names and camelCase brands after L\x27 still compete', async () => {
+      test('[' + backend + '] ' + mode + ': unknown French elided titles and capitalized names still compete', async () => {
         for (const fact of [
+          "L'atelier a remplacé Acme Example.",
+          '«L’atelier» a cessé de paraître chez Acme Example.',
           "L'Oréal a choisi Acme Example.",
           "L'Oreal a choisi Acme Example.",
           "L'iPhone a remplacé Acme Example.",
@@ -103,21 +110,21 @@ describe('#10895 part 2: French elided speaker labels in subject inference', () 
         }
       });
 
-      test('[' + backend + '] ' + mode + ': real entity page matching L\x27<lowercase> resolves and competes before isNonName', async () => {
+      test('[' + backend + '] ' + mode + ': real entity page matching L\x27utilisateur resolves and competes before isNonName', async () => {
         const solo = await inferFactSubject(engineFor(), 'source-a', {
-          fact: "L'atelier a lancé une offre.",
+          fact: "L'utilisateur a lancé une offre.",
           mode,
         });
-        expect(solo).toEqual({ slug: LATELIER, via: 'mention' });
+        expect(solo).toEqual({ slug: LUTILISATEUR, via: 'mention' });
 
         const competing = await inferFactSubject(engineFor(), 'source-a', {
-          fact: "L'atelier a choisi Acme Example.",
+          fact: "L'utilisateur a choisi Acme Example.",
           mode,
         });
         expect(competing.slug).toBeNull();
         if (competing.slug !== null) throw new Error('expected ambiguous result');
         expect(competing.reason).toBe('ambiguous');
-        expect(competing.resolved.sort()).toEqual([ACME, LATELIER]);
+        expect(competing.resolved.sort()).toEqual([ACME, LUTILISATEUR]);
       });
     }
   }

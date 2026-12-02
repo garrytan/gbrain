@@ -135,7 +135,7 @@ describe('#10873 verifyTurnHook Windows Git Bash shell selection', () => {
     });
   });
 
-  test('codex on win32 also uses Git Bash and refuses cleanly when missing', async () => {
+  test('codex on win32 reports unsupported POSIX shell without invoking Git Bash or run', async () => {
     const { home, bin, env } = setupWiredHome('codex');
     await withEnv(env, async () => {
       const wired = syncTurnRuleHook({
@@ -146,32 +146,25 @@ describe('#10873 verifyTurnHook Windows Git Bash shell selection', () => {
       });
       expect(wired.action).toBe('write');
 
-      const gitBash = 'D:\\Tools\\Git\\bin\\bash.exe';
-      const seen: string[][] = [];
-      const okVerdict = verifyTurnHook('codex', {
+      let bashCalled = false;
+      let runCalled = false;
+      const verdict = verifyTurnHook('codex', {
         platform: 'win32',
-        bash: () => gitBash,
-        run: (argv) => {
-          seen.push(argv);
-          return { ok: true, output: 'GBrain: before answering' };
+        bash: () => {
+          bashCalled = true;
+          return 'D:\\Tools\\Git\\bin\\bash.exe';
         },
-      });
-      expect(okVerdict.ok).toBe(true);
-      expect(seen[0]![0]).toBe(gitBash);
-
-      let missingCalled = false;
-      const missingVerdict = verifyTurnHook('codex', {
-        platform: 'win32',
-        bash: () => null,
         run: () => {
-          missingCalled = true;
+          runCalled = true;
           return { ok: true, output: 'GBrain: before answering' };
         },
       });
-      expect(missingCalled).toBe(false);
-      expect(missingVerdict.ok).toBe(false);
-      expect(missingVerdict.reason).toBe('hook_failed');
-      expect(missingVerdict.message).toContain('Git Bash');
+      expect(bashCalled).toBe(false);
+      expect(runCalled).toBe(false);
+      expect(verdict.ok).toBe(false);
+      expect(verdict.reason).toBe('hook_failed');
+      expect(verdict.message).toContain('without a POSIX shell');
+      expect(verdict.message).not.toContain('Git Bash');
     });
   });
 
