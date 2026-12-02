@@ -10,8 +10,8 @@ import { join, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { canonicalizePath, openclawConfigPath, openclawStateDir, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
-import { OPENCLAW_TURN_PLUGIN_ID, dedupeOpenclawPluginLoadPaths, openclawPluginRegistered, openclawTurnPluginDir, syncOpenclawTurnPlugin } from '../src/core/setup/openclaw-turn-plugin.ts';
-import { OPENCLAW_SKILL_PLUGIN_ID, openclawSkillPluginDir } from '../src/core/setup/openclaw-skill-plugin.ts';
+import { OPENCLAW_TURN_PLUGIN_ID, dedupeOpenclawPluginLoadPaths, openclawPluginRegistered, openclawTurnPluginDir, removeOpenclawTurnPlugin, syncOpenclawTurnPlugin } from '../src/core/setup/openclaw-turn-plugin.ts';
+import { OPENCLAW_SKILL_PLUGIN_ID, openclawSkillPluginDir, syncOpenclawSkillPlugin } from '../src/core/setup/openclaw-skill-plugin.ts';
 
 setDefaultTimeout(120_000);
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
@@ -35,9 +35,11 @@ interface SymlinkBox {
 /**
  * Simulates real OpenClaw CLI config behavior:
  * - `plugins install --link <path>` appends `<path>` using exact string Set equality
- *   (the exact upstream behavior that duplicates symlink + realpath entries);
+ *   and records `plugins.installs.<id>.sourcePath` / `installPath` as `<path>`;
  * - `config set plugins.load.paths <json> --strict-json` parses strict JSON and replaces the array;
- * - `plugins enable <id>` and `config set plugins.entries.<id>.hooks.allowConversationAccess true` update entries.
+ * - `plugins enable <id>` and `config set plugins.entries.<id>.hooks.allowConversationAccess true` update entries;
+ * - `plugins uninstall <id> --force` removes ONLY exact string matches of `plugins.installs.<id>.sourcePath`
+ *   from `plugins.load.paths` (matching upstream OpenClaw's uninstallPlugin).
  */
 const FAKE_OPENCLAW_SCRIPT = String.raw`#!/bin/sh
 echo "$*" >> "$OPENCLAW_CALLS"
@@ -46,12 +48,20 @@ case "$1 $2" in
   "plugins install")
     node -e '
       const fs = require("fs");
+      const path = require("path");
       const [cfgPath, linkPath] = process.argv.slice(1);
       const doc = fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, "utf8")) : {};
       doc.plugins = doc.plugins || {};
       doc.plugins.load = doc.plugins.load || {};
       const existing = Array.isArray(doc.plugins.load.paths) ? doc.plugins.load.paths : [];
       doc.plugins.load.paths = Array.from(new Set([...existing, linkPath]));
+      let id = path.basename(linkPath);
+      try {
+        const manifest = JSON.parse(fs.readFileSync(path.join(linkPath, "openclaw.plugin.json"), "utf8"));
+        if (typeof manifest.id === "string" && manifest.id) id = manifest.id;
+      } catch {}
+      doc.plugins.installs = doc.plugins.installs || {};
+      doc.plugins.installs[id] = { source: "path", sourcePath: linkPath, installPath: linkPath };
       fs.writeFileSync(cfgPath, JSON.stringify(doc, null, 2));
     ' "$cfg" "$4"
     ;;
@@ -90,6 +100,18 @@ case "$1 $2" in
     printf '{"id":"%s","status":"loaded","imported":true,"hooks":["before_prompt_build"]}\n' "$3"
     ;;
   "plugins uninstall")
+    node -e '
+      const fs = require("fs");
+      const [cfgPath, id] = process.argv.slice(1);
+      const doc = fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, "utf8")) : {};
+      const sourcePath = doc.plugins?.installs?.[id]?.sourcePath;
+      if (sourcePath && Array.isArray(doc.plugins?.load?.paths)) {
+        doc.plugins.load.paths = doc.plugins.load.paths.filter((p) => p !== sourcePath);
+      }
+      if (doc.plugins?.entries) delete doc.plugins.entries[id];
+      if (doc.plugins?.installs) delete doc.plugins.installs[id];
+      fs.writeFileSync(cfgPath, JSON.stringify(doc, null, 2));
+    ' "$cfg" "$3"
     ;;
   "gateway call")
     echo '{"ok":false,"error":{"type":"gateway_transport_error"}}'
@@ -160,17 +182,35 @@ function inProcessOpenclawRunner(configPath: string) {
     calls.push(argv);
     const readDoc = () => (existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {});
     if (argv[1] === 'plugins' && argv[2] === 'install' && argv[3] === '--link') {
+      const linkPath = argv[4]!;
       const doc = readDoc();
       doc.plugins = doc.plugins || {};
       doc.plugins.load = doc.plugins.load || {};
       const existing = Array.isArray(doc.plugins.load.paths) ? doc.plugins.load.paths : [];
-      doc.plugins.load.paths = Array.from(new Set([...existing, argv[4]]));
+      doc.plugins.load.paths = Array.from(new Set([...existing, linkPath]));
+      let id = linkPath.split('/').at(-1) ?? '';
+      try {
+        const manifest = JSON.parse(readFileSync(join(linkPath, 'openclaw.plugin.json'), 'utf8'));
+        if (typeof manifest.id === 'string' && manifest.id) id = manifest.id;
+      } catch {} // silent-read-ok: test fake falls back to directory basename if manifest is absent
+      doc.plugins.installs = doc.plugins.installs || {};
+      doc.plugins.installs[id] = { source: 'path', sourcePath: linkPath, installPath: linkPath };
       writeFileSync(configPath, JSON.stringify(doc, null, 2));
     } else if (argv[1] === 'plugins' && argv[2] === 'enable') {
       const doc = readDoc();
       doc.plugins = doc.plugins || {};
       doc.plugins.entries = doc.plugins.entries || {};
       doc.plugins.entries[argv[3]!] = { ...(doc.plugins.entries[argv[3]!] || {}), enabled: true };
+      writeFileSync(configPath, JSON.stringify(doc, null, 2));
+    } else if (argv[1] === 'plugins' && argv[2] === 'uninstall') {
+      const id = argv[3]!;
+      const doc = readDoc();
+      const sourcePath = doc.plugins?.installs?.[id]?.sourcePath;
+      if (sourcePath && Array.isArray(doc.plugins?.load?.paths)) {
+        doc.plugins.load.paths = doc.plugins.load.paths.filter((p: unknown) => p !== sourcePath);
+      }
+      if (doc.plugins?.entries) delete doc.plugins.entries[id];
+      if (doc.plugins?.installs) delete doc.plugins.installs[id];
       writeFileSync(configPath, JSON.stringify(doc, null, 2));
     } else if (argv[1] === 'config' && argv[2] === 'set') {
       const doc = readDoc();
@@ -378,6 +418,28 @@ describe('OpenClaw symlink canonicalization and plugins.load.paths dedupe (GST-4
     const docRun = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env, timeoutMs: 60_000 });
     const docCheck = JSON.parse(docRun.stdout).checks.find((c: any) => c.name === 'skill_resolver');
     expect(docCheck?.details?.openclaw?.plugin).toBe('installed');
+
+    // 6. Seed legacy symlink install records + paths, clean up via setup, then --remove leaves zero dangling load paths
+    const cfgLegacy = JSON.parse(readFileSync(b.configPath, 'utf8'));
+    cfgLegacy.plugins.load.paths = [symlinkTurnDir, symlinkSkillDir];
+    cfgLegacy.plugins.installs = {
+      [OPENCLAW_TURN_PLUGIN_ID]: { source: 'path', sourcePath: symlinkTurnDir, installPath: symlinkTurnDir },
+      [OPENCLAW_SKILL_PLUGIN_ID]: { source: 'path', sourcePath: symlinkSkillDir, installPath: symlinkSkillDir },
+    };
+    writeFileSync(b.configPath, JSON.stringify(cfgLegacy, null, 2));
+
+    const rClean = await runCli(['setup', 'openclaw', '--instructions-only', '--skill-loading', 'resolve', '--gbrain-bin', b.gbrainBin, '--json'], { env: b.env, timeoutMs: 110_000 });
+    expect(rClean.exitCode, rClean.stderr || rClean.stdout).toBe(0);
+    expect(readLoadPaths(b.configPath)).toEqual([realTurnDir, realSkillDir]);
+    const afterCleanDoc = JSON.parse(readFileSync(b.configPath, 'utf8'));
+    expect(afterCleanDoc.plugins.installs[OPENCLAW_TURN_PLUGIN_ID].sourcePath).toBe(realTurnDir);
+    expect(afterCleanDoc.plugins.installs[OPENCLAW_SKILL_PLUGIN_ID].sourcePath).toBe(realSkillDir);
+
+    const rRemove = await runCli(['setup', 'openclaw', '--instructions-only', '--skill-loading', 'off', '--remove', '--gbrain-bin', b.gbrainBin, '--json'], { env: b.env, timeoutMs: 110_000 });
+    expect(rRemove.exitCode, rRemove.stderr || rRemove.stdout).toBe(0);
+    expect(existsSync(realTurnDir)).toBe(false);
+    expect(existsSync(realSkillDir)).toBe(false);
+    expect(readLoadPaths(b.configPath)).toEqual([]);
   });
 
   test('canonicalizePath handles relative symlinks, dangling symlinks, and symlink loops safely', () => {
@@ -442,10 +504,158 @@ describe('OpenClaw symlink canonicalization and plugins.load.paths dedupe (GST-4
         `{\n  // OpenClaw JSON5 config\n  plugins: {\n    load: { paths: ['${symlinkTurnDir}', '${realTurnDir}',], },\n    entries: { 'gbrain-turn-rule': { enabled: true, hooks: { allowConversationAccess: true } } },\n  },\n}\n`,
       );
       const noBin = syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: null });
-      expect(noBin.action).toBe('print');
-      expect(noBin.commands).toEqual([
-        `openclaw config set plugins.load.paths '${JSON.stringify([realTurnDir])}' --strict-json`,
-      ]);
+      expect(noBin).toMatchObject({ action: 'keep', unchanged: true });
+      expect(noBin.commands?.[0]).toBe(`openclaw config set plugins.load.paths '${JSON.stringify([realTurnDir])}' --strict-json`);
+      expect(noBin.commands?.[1]).toBe(`openclaw plugins install --link ${realTurnDir} --force --accept-capabilities`);
+    });
+  });
+
+  test('scoped cleanup leaves unrelated duplicate plugins untouched and stays keep/skip when openclaw is absent on PATH', async () => {
+    const b = makeSymlinkBox({ withSkill: true });
+    const realTurnDir = join(b.realState, 'gbrain', OPENCLAW_TURN_PLUGIN_ID);
+    const realSkillDir = join(b.realState, 'gbrain', OPENCLAW_SKILL_PLUGIN_ID);
+    const symlinkSkillDir = join(b.symlinkState, 'gbrain', OPENCLAW_SKILL_PLUGIN_ID);
+    const otherReal = join(b.persist, 'other-plugin');
+    const otherLink = join(b.home, 'other-plugin');
+    mkdirSync(otherReal, { recursive: true });
+    symlinkSync(otherReal, otherLink);
+
+    await withEnv(b.env, async () => {
+      // Unrelated duplicates are untouched when targetDir is specified, but collapsed when targetDir is omitted.
+      expect(dedupeOpenclawPluginLoadPaths([realTurnDir, otherLink, otherReal], realTurnDir)).toEqual({
+        paths: [realTurnDir, otherLink, otherReal],
+        changed: false,
+      });
+      expect(dedupeOpenclawPluginLoadPaths([realTurnDir, otherLink, otherReal])).toEqual({
+        paths: [realTurnDir, otherReal],
+        changed: true,
+      });
+
+      // Turn plugin: registered & unchanged with unrelated duplicates and openclawBin=null stays keep + no commands.
+      syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: inProcessOpenclawRunner(b.configPath).run });
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [realTurnDir, otherLink, otherReal] },
+          entries: { [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+        },
+      }));
+      const turnRes = syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: null });
+      expect(turnRes).toMatchObject({ action: 'keep', unchanged: true });
+      expect(turnRes.commands).toBeUndefined();
+
+      // Skill plugin: install once, then add unrelated duplicates AND symlink alias for skill plugin with openclawBin=null.
+      const skillInstallRunner = inProcessOpenclawRunner(b.configPath);
+      const s1 = await syncOpenclawSkillPlugin({
+        mode: 'live',
+        agents: null,
+        home: b.home,
+        gbrainBin: b.gbrainBin,
+        gbrainHomeEnv: b.home,
+        dryRun: false,
+        deps: {
+          openclawBin: '/bin/openclaw',
+          nodeBin: null,
+          run: (argv) => argv[1] === 'plugins' && argv[2] === 'inspect'
+            ? { ok: true, output: JSON.stringify({ id: OPENCLAW_SKILL_PLUGIN_ID, status: 'loaded', imported: true, hooks: ['before_prompt_build'] }) }
+            : skillInstallRunner.run(argv),
+        },
+      });
+      expect(s1.error).toBeUndefined();
+
+      // Only unrelated duplicates + openclawBin=null: pure skip, no error, no notes about plugins.load.paths.
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [realTurnDir, realSkillDir, otherLink, otherReal] },
+          entries: {
+            [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } },
+            [OPENCLAW_SKILL_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } },
+          },
+        },
+      }));
+      const sUnrelated = await syncOpenclawSkillPlugin({
+        mode: 'live',
+        agents: null,
+        home: b.home,
+        gbrainBin: b.gbrainBin,
+        gbrainHomeEnv: b.home,
+        dryRun: false,
+        deps: { openclawBin: null, nodeBin: null },
+      });
+      expect(sUnrelated.error).toBeUndefined();
+      expect(sUnrelated.steps.find((s) => s.step === 'install')).toMatchObject({ action: 'skip' });
+      expect(sUnrelated.notes.some((n) => n.includes('plugins.load.paths'))).toBe(false);
+
+      // Symlink alias on gbrain-skill-resolver + openclawBin=null: stays skip (no exit 3) with a note naming cleanup commands.
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [realTurnDir, symlinkSkillDir, otherLink, otherReal] },
+          entries: {
+            [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } },
+            [OPENCLAW_SKILL_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } },
+          },
+        },
+      }));
+      const sAliasNoBin = await syncOpenclawSkillPlugin({
+        mode: 'live',
+        agents: null,
+        home: b.home,
+        gbrainBin: b.gbrainBin,
+        gbrainHomeEnv: b.home,
+        dryRun: false,
+        deps: { openclawBin: null, nodeBin: null },
+      });
+      expect(sAliasNoBin.error).toBeUndefined();
+      expect(sAliasNoBin.steps.find((s) => s.step === 'install')).toMatchObject({ action: 'skip' });
+      expect(sAliasNoBin.notes.some((n) => n.includes('plugins.load.paths'))).toBe(true);
+    });
+  });
+
+  test('cleanup re-links plugins.installs.<id>.sourcePath so subsequent removeOpenclawTurnPlugin leaves zero dangling paths', async () => {
+    const b = makeSymlinkBox();
+    const realTurnDir = join(b.realState, 'gbrain', OPENCLAW_TURN_PLUGIN_ID);
+    const symlinkTurnDir = join(b.symlinkState, 'gbrain', OPENCLAW_TURN_PLUGIN_ID);
+
+    await withEnv(b.env, async () => {
+      syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: inProcessOpenclawRunner(b.configPath).run });
+
+      // Simulate legacy install via symlink alias where both load.paths and installs.<id>.sourcePath hold symlinkTurnDir.
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [symlinkTurnDir] },
+          entries: { [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+          installs: { [OPENCLAW_TURN_PLUGIN_ID]: { source: 'path', sourcePath: symlinkTurnDir, installPath: symlinkTurnDir } },
+        },
+      }));
+
+      const runner = inProcessOpenclawRunner(b.configPath);
+      const cleaned = syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: runner.run });
+      expect(cleaned.action).toBe('keep');
+      expect(readLoadPaths(b.configPath)).toEqual([realTurnDir]);
+      const cfgAfterClean = JSON.parse(readFileSync(b.configPath, 'utf8'));
+      expect(cfgAfterClean.plugins.installs[OPENCLAW_TURN_PLUGIN_ID].sourcePath).toBe(realTurnDir);
+
+      // Remove now uninstalls via exact-string sourcePath match and leaves no dangling load paths.
+      const removed = removeOpenclawTurnPlugin({ dryRun: false, openclawBin: '/bin/openclaw', run: runner.run });
+      expect(removed.action).toBe('remove');
+      expect(existsSync(realTurnDir)).toBe(false);
+      expect(readLoadPaths(b.configPath)).toEqual([]);
+
+      // Also cover stale install record when plugins.load.paths already holds realTurnDir.
+      syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: inProcessOpenclawRunner(b.configPath).run });
+      writeFileSync(b.configPath, JSON.stringify({
+        plugins: {
+          load: { paths: [realTurnDir] },
+          entries: { [OPENCLAW_TURN_PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+          installs: { [OPENCLAW_TURN_PLUGIN_ID]: { source: 'path', sourcePath: symlinkTurnDir, installPath: symlinkTurnDir } },
+        },
+      }));
+      const relinkRunner = inProcessOpenclawRunner(b.configPath);
+      syncOpenclawTurnPlugin({ access, dryRun: false, openclawBin: '/bin/openclaw', run: relinkRunner.run });
+      const cfgAfterRelink = JSON.parse(readFileSync(b.configPath, 'utf8'));
+      expect(cfgAfterRelink.plugins.installs[OPENCLAW_TURN_PLUGIN_ID].sourcePath).toBe(realTurnDir);
+      expect(readLoadPaths(b.configPath)).toEqual([realTurnDir]);
+      removeOpenclawTurnPlugin({ dryRun: false, openclawBin: '/bin/openclaw', run: relinkRunner.run });
+      expect(readLoadPaths(b.configPath)).toEqual([]);
     });
   });
 

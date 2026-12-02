@@ -27,10 +27,11 @@ export interface OpenclawTurnPluginOutcome { action: 'write' | 'keep' | 'print' 
 const canonicalOpenclawEntry = (entry: string): string => canonicalizePath(openclawPath(entry.trim()));
 
 /**
- * Deduplicate OpenClaw's `plugins.load.paths` by canonical realpath. Entries
- * resolving to `targetDir` are normalized to its canonical path, and duplicate
- * entries resolving to the same canonical path collapse to one canonical entry
- * while leaving unrelated single entries untouched in order.
+ * Deduplicate OpenClaw's `plugins.load.paths` by canonical realpath. When
+ * `targetDir` is provided, only entries resolving to `targetDir` are
+ * canonicalized and deduplicated so unrelated plugins' entries stay untouched.
+ * Without `targetDir`, all duplicate canonical paths collapse to one canonical
+ * entry while leaving unrelated single entries untouched in order.
  */
 export function dedupeOpenclawPluginLoadPaths(paths: readonly unknown[], targetDir?: string): { paths: unknown[]; changed: boolean } {
   const canonicalTarget = targetDir ? canonicalOpenclawEntry(targetDir) : null;
@@ -38,15 +39,17 @@ export function dedupeOpenclawPluginLoadPaths(paths: readonly unknown[], targetD
     entry,
     canon: typeof entry === 'string' && entry.trim() !== '' ? canonicalOpenclawEntry(entry) : null,
   }));
-  const counts = new Map<string, number>();
-  for (const r of resolved) {
-    if (r.canon !== null) counts.set(r.canon, (counts.get(r.canon) ?? 0) + 1);
+  const counts = canonicalTarget === null ? new Map<string, number>() : null;
+  if (counts) {
+    for (const r of resolved) {
+      if (r.canon !== null) counts.set(r.canon, (counts.get(r.canon) ?? 0) + 1);
+    }
   }
   const out: unknown[] = [];
   const seen = new Set<string>();
   let changed = false;
   for (const { entry, canon } of resolved) {
-    if (canon === null) {
+    if (canon === null || (canonicalTarget !== null && canon !== canonicalTarget)) {
       out.push(entry);
       continue;
     }
@@ -55,7 +58,7 @@ export function dedupeOpenclawPluginLoadPaths(paths: readonly unknown[], targetD
       continue;
     }
     seen.add(canon);
-    const keep = (canonicalTarget !== null && canon === canonicalTarget) || (counts.get(canon) ?? 0) > 1 ? canon : entry;
+    const keep = canonicalTarget !== null || (counts!.get(canon) ?? 0) > 1 ? canon : entry;
     if (keep !== entry) changed = true;
     out.push(keep);
   }
@@ -65,7 +68,7 @@ export function dedupeOpenclawPluginLoadPaths(paths: readonly unknown[], targetD
 /**
  * Return the `openclaw config set plugins.load.paths ... --strict-json` argv
  * needed to collapse symlink-alias duplicates or canonicalize `dir` in
- * openclaw.json, or null when `plugins.load.paths` is already clean.
+ * openclaw.json, or null when `plugins.load.paths` is already clean for `dir`.
  */
 export function openclawPluginLoadPathsCleanupArgv(bin: string, dir: string): string[] | null {
   try {
@@ -76,6 +79,27 @@ export function openclawPluginLoadPathsCleanupArgv(bin: string, dir: string): st
     if (!deduped.changed) return null;
     return [bin, 'config', 'set', 'plugins.load.paths', JSON.stringify(deduped.paths), '--strict-json'];
   } catch { return null; } // silent-read-ok: an absent or unreadable openclaw.json holds no existing plugins.load.paths array to deduplicate
+}
+
+/**
+ * Whether OpenClaw's `plugins.installs.<id>` record still stores a symlink
+ * alias of `dir` as `sourcePath` or `installPath`. OpenClaw's `plugins uninstall`
+ * matches `plugins.load.paths` against `sourcePath` by exact string, so a
+ * symlink-alias install record needs `plugins install --link <dir>` to keep
+ * future uninstalls from leaving a dangling canonical entry behind.
+ */
+export function openclawPluginInstallRecordNeedsCanonicalize(id: string, dir: string): boolean {
+  try {
+    const cfg = parseJson5ish(readFileSync(openclawConfigPath(), 'utf8')) as {
+      plugins?: { installs?: Record<string, { sourcePath?: unknown; installPath?: unknown }> };
+    } | undefined;
+    const rec = cfg?.plugins?.installs?.[id];
+    if (!rec) return false;
+    const canonicalDir = canonicalOpenclawEntry(dir);
+    const isAlias = (raw: unknown): boolean =>
+      typeof raw === 'string' && raw.trim() !== '' && canonicalOpenclawEntry(raw) === canonicalDir && openclawPath(raw.trim()) !== canonicalDir;
+    return isAlias(rec.sourcePath) || isAlias(rec.installPath);
+  } catch { return false; } // silent-read-ok: an absent or unreadable openclaw.json holds no install record needing canonicalization
 }
 
 /** Whether OpenClaw's config already loads the plugin at dir, enables it, lets its plugin policy (plugins.enabled, allow, deny) load it and allows it conversation access (so no CLI call is needed). */
@@ -183,8 +207,10 @@ export function syncOpenclawTurnPlugin(opts: { access: BrainFirstAccess; dryRun:
   if (opts.dryRun) {
     const registered = openclawPluginRegistered(OPENCLAW_TURN_PLUGIN_ID, dir);
     const cleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir);
-    const suffix = !changed && registered && !cleanup ? ', already installed, enabled and allowed in OpenClaw'
-      : !changed && registered && cleanup ? ', deduplicating plugins.load.paths with the openclaw CLI'
+    const relink = openclawPluginInstallRecordNeedsCanonicalize(OPENCLAW_TURN_PLUGIN_ID, dir);
+    const needsCanonicalize = Boolean(cleanup || relink);
+    const suffix = !changed && registered && !needsCanonicalize ? ', already installed, enabled and allowed in OpenClaw'
+      : !changed && registered && needsCanonicalize ? (bin ? ', canonicalizing plugins.load.paths with the openclaw CLI' : ', already installed, enabled and allowed in OpenClaw (canonicalization needs openclaw on PATH)')
         : bin ? ', installed with the openclaw CLI' : '';
     return { action: changed ? 'write' : 'keep', path: dir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}${suffix}` };
   }
@@ -198,18 +224,23 @@ export function syncOpenclawTurnPlugin(opts: { access: BrainFirstAccess; dryRun:
   }
   const registered = openclawPluginRegistered(OPENCLAW_TURN_PLUGIN_ID, dir);
   const cleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir);
-  const commands = !changed && registered
-    ? (cleanup ? [cleanup] : [])
+  const relink = openclawPluginInstallRecordNeedsCanonicalize(OPENCLAW_TURN_PLUGIN_ID, dir);
+  const cleanupOnly = !changed && registered;
+  const commands = cleanupOnly
+    ? (cleanup || relink ? [...(cleanup ? [cleanup] : []), ...installArgv(bin ?? 'openclaw', dir)] : [])
     : [...(cleanup ? [cleanup] : []), ...installArgv(bin ?? 'openclaw', dir)];
   if (commands.length === 0) return { action: 'keep', path: dir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, already installed, enabled and allowed in OpenClaw, so no openclaw command ran`, unchanged: true };
-  if (!bin) return { action: 'print', path: dir, detail: `plugin written to ${dir}; no openclaw on PATH, so run these on the OpenClaw host, then restart the gateway`, commands: commands.map(shown) };
+  if (!bin) {
+    if (cleanupOnly) return { action: 'keep', path: dir, detail: `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, already installed, enabled and allowed in OpenClaw; no openclaw on PATH to canonicalize plugins.load.paths, so run these on the OpenClaw host`, commands: commands.map(shown), unchanged: true };
+    return { action: 'print', path: dir, detail: `plugin written to ${dir}; no openclaw on PATH, so run these on the OpenClaw host, then restart the gateway`, commands: commands.map(shown) };
+  }
   const run = opts.run ?? runOpenclawCli;
   for (const [i, argv] of commands.entries()) {
     const r = run(argv);
     if (!r.ok) return { action: 'print', path: dir, detail: `\`${shown(argv)}\` failed (${r.output.split('\n').at(-1) ?? 'no output'}); run the rest yourself`, commands: commands.slice(i).map(shown) };
   }
-  const detail = !changed && registered
-    ? `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, deduplicated plugins.load.paths in OpenClaw; restart the gateway if it is running`
+  const detail = cleanupOnly
+    ? `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, canonicalized plugins.load.paths in OpenClaw; restart the gateway if it is running`
     : `per-turn rule plugin ${OPENCLAW_TURN_PLUGIN_ID} (before_prompt_build) at ${dir}, installed and enabled; restart the gateway if it is running`;
   return { action: changed ? 'write' : 'keep', path: dir, detail };
 }
