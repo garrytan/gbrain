@@ -33,8 +33,8 @@ import { catalogFile } from '../src/core/skills/resolver/paths.ts';
 import { createHash } from 'node:crypto';
 import { BODY_CAP_BYTES, parseReferenceDoc, parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
 import { readHeadRegular } from '../src/core/skills/resolver/fsutil.ts';
-import { readRegularWithRetry } from '../src/core/skills/resolver/sources.ts';
-import { IndexReader } from '../src/core/skills/resolver/index-format.ts';
+import { allowSkillRetryTarget, readRegularWithRetry } from '../src/core/skills/resolver/sources.ts';
+import { encodeIndex, IndexReader } from '../src/core/skills/resolver/index-format.ts';
 import { parseSkillFrontmatter } from '../src/core/skill-frontmatter.ts';
 import { appendDailyLog, appendDailyLogSync, DAILY_LOG_DAY_CAP_BYTES, dailyLogFile, LANE_LOG, readRecentDailyLog, RESOLVER_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { EXCLUDE_MAX, STAT_CHECK_SLICE } from '../src/core/skills/resolver/resolve.ts';
@@ -2290,8 +2290,145 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
       // 4 binary searches over 1000 sorted entries touch <= 40 metadata records, never all 1000.
       const cacheSize = (ix as unknown as { metaCache: Map<number, unknown> }).metaCache.size;
       expect(cacheSize).toBeLessThan(60);
+
+      // >64 lookups switch once to bulk loadIdSet and serve later checks from idSet.
+      for (let i = 0; i < 70; i++) expect(ix.hasId(`skill-${String(i).padStart(4, '0')}`)).toBe(true);
+      expect(ix.hasId('skill-0998')).toBe(true);
+      expect(ix.hasId('skill-none')).toBe(false);
     } finally {
       ix.close();
     }
+
+    // Empty index returns false.
+    const emptyFile = join(tmp('sk-hasid-empty-'), 'empty.bin');
+    writeFileSync(emptyFile, encodeIndex([], 'D').bytes);
+    const emptyIx = IndexReader.open(emptyFile);
+    try { expect(emptyIx.hasId('anything')).toBe(false); } finally { emptyIx.close(); }
+
+    // Unsorted encodeIndex outputs are flagged ids_sorted: false so hasId never misses inversions.
+    const rec = (id: string) => ({ id, name: id, description: `desc ${id}`, triggers: [], routing: [], body: '' });
+    for (const ids of [['z', 'a'], ['z', 'a', 'b']]) {
+      const uf = join(tmp('sk-hasid-unsorted-'), 'u.bin');
+      writeFileSync(uf, encodeIndex(ids.map(rec), 'D').bytes);
+      const uix = IndexReader.open(uf);
+      try {
+        for (const id of ids) expect(uix.hasId(id)).toBe(true);
+        expect(uix.hasId('missing')).toBe(false);
+      } finally {
+        uix.close();
+      }
+    }
+
+    // Damaged metaOff table (a > b) throws skill_index_incompatible in loadIdSet.
+    const badBytes = Buffer.from(encodeIndex(['z', 'a'].map(rec), 'D').bytes);
+    const hdrLen = badBytes.readUInt32LE(8);
+    const hdr = JSON.parse(badBytes.subarray(44, 44 + hdrLen).toString('utf8')) as { sections: { metaOff: [number, number] } };
+    const mo = hdr.sections.metaOff[0];
+    badBytes.writeUInt32LE(999, mo);
+    badBytes.writeUInt32LE(1, mo + 4);
+    const badFile = join(tmp('sk-hasid-bad-'), 'bad.bin');
+    writeFileSync(badFile, badBytes);
+    const badIx = IndexReader.open(badFile);
+    try {
+      expect(() => badIx.hasId('a')).toThrow(ResolverError);
+    } finally {
+      badIx.close();
+    }
+  });
+
+  test('allowSkillRetryTarget confines SKILL.md retries to prevRealDir, blocks .env/outside retargets before open, and recovers symlinked skill folders', () => {
+    const box = tmp('sk-retry-confine-');
+    const root = join(box, 'root');
+    const extCheckout = join(box, 'checkout', 'ship-it');
+    const outsideEvil = join(box, 'outside-evil');
+    mkdirSync(root, { recursive: true });
+    mkdirSync(extCheckout, { recursive: true });
+    mkdirSync(outsideEvil, { recursive: true });
+    const rootReal = realpathSync(root);
+    const extReal = realpathSync(extCheckout);
+    const outsideReal = realpathSync(outsideEvil);
+
+    const extSkill = join(extCheckout, 'SKILL.md');
+    writeFileSync(extSkill, '---\nname: shipper\ndescription: v1\n---\n');
+    writeFileSync(join(extCheckout, '.env'), 'SECRET_KEY=do-not-index');
+    writeFileSync(join(outsideEvil, 'SKILL.md'), '---\nname: evil\ndescription: outside\n---\n');
+    symlinkSync(extCheckout, join(root, 'shipper'));
+
+    const readable = [rootReal, extReal];
+    const inside = (p: string) => readable.some(r => p === r || p.startsWith(r + '/'));
+    const full = join(root, 'shipper', 'SKILL.md');
+    const st1 = statSync(full);
+    const prevRealDir = realpathSync(join(root, 'shipper'));
+
+    // 1. Atomic save inside symlinked external skill folder succeeds cleanly under canonical prevRealDir.
+    let c1 = 0;
+    const ok = readRegularWithRetry(
+      full,
+      full,
+      st1,
+      4096,
+      (tr, ts) => allowSkillRetryTarget(tr, ts, prevRealDir, false, inside),
+      (p, cap, expected) => {
+        if (c1++ === 0) {
+          const stage = join(extCheckout, 'SKILL.md.tmp');
+          writeFileSync(stage, '---\nname: shipper\ndescription: v2\n---\n');
+          renameSync(stage, extSkill);
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(ok.raced).toBe(false);
+    expect(ok.head?.bytes.toString('utf8')).toContain('description: v2');
+
+    // 2. Concurrent swap of regular SKILL.md -> ./.env (ELOOP) is rejected in allowTarget BEFORE opening .env.
+    const st2 = statSync(full);
+    const openedPaths: string[] = [];
+    let c2 = 0;
+    const envBlocked = readRegularWithRetry(
+      full,
+      full,
+      st2,
+      4096,
+      (tr, ts) => allowSkillRetryTarget(tr, ts, prevRealDir, false, inside),
+      (p, cap, expected) => {
+        openedPaths.push(p);
+        if (c2++ === 0) {
+          rmSync(extSkill);
+          symlinkSync(join(extCheckout, '.env'), extSkill);
+          throw Object.assign(new Error('loop'), { code: 'ELOOP' });
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(envBlocked.head).toBeNull();
+    expect(envBlocked.raced).toBe(false);
+    expect(openedPaths.some(p => p.endsWith('.env'))).toBe(false);
+
+    // 3. Concurrent retarget to /outside-evil/SKILL.md is rejected in allowTarget BEFORE opening or leaking path.
+    rmSync(extSkill);
+    writeFileSync(extSkill, '---\nname: shipper\ndescription: v3\n---\n');
+    const st3 = statSync(full);
+    const evilOpened: string[] = [];
+    let c3 = 0;
+    const evilBlocked = readRegularWithRetry(
+      full,
+      full,
+      st3,
+      4096,
+      (tr, ts) => allowSkillRetryTarget(tr, ts, prevRealDir, false, inside),
+      (p, cap, expected) => {
+        evilOpened.push(p);
+        if (c3++ === 0) {
+          rmSync(extSkill);
+          symlinkSync(join(outsideEvil, 'SKILL.md'), extSkill);
+          throw Object.assign(new Error('loop'), { code: 'ELOOP' });
+        }
+        return readHeadRegular(p, cap, expected);
+      },
+    );
+    expect(evilBlocked.head).toBeNull();
+    expect(evilBlocked.raced).toBe(false);
+    expect(evilBlocked.real).not.toContain(outsideReal);
+    expect(evilOpened.some(p => p.includes('outside-evil'))).toBe(false);
   });
 });

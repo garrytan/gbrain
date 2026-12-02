@@ -137,6 +137,17 @@ function pluginNamespace(skillDir: string, root: string, cache: Map<string, stri
  * replacement while re-validating symlink confinement; returns raced: true if a regular
  * file keeps changing across attempts so callers can mark the fingerprint stale.
  */
+export function allowSkillRetryTarget(
+  targetReal: string,
+  targetStat: Stats,
+  prevRealDir: string,
+  isSym: boolean,
+  inside: (p: string) => boolean,
+): boolean {
+  const base = basename(targetReal);
+  return targetStat.isFile() && dirname(targetReal) === prevRealDir && !skippedEntry(base) && (isSym ? (inside(targetReal) || base === 'SKILL.md') : base === 'SKILL.md');
+}
+
 export function readRegularWithRetry(
   full: string,
   real: string,
@@ -367,9 +378,11 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
           let real = full;
           let at = full;
           let st;
+          let isSym = false;
           try {
             const l = lstatSync(full);
             if (l.isSymbolicLink()) {
+              isSym = true;
               real = realpathSync(full);
               st = statSync(real);
               if (inside(real)) at = real;
@@ -383,20 +396,22 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
           }
           if (!st.isFile() || name !== 'SKILL.md' || (harness === 'claude-code' && depth !== 1)) continue;
           if (++files > MAX_SKILLS) throw tooLarge(`more than ${MAX_SKILLS} SKILL.md files`);
-          const prevReal = real;
+          let prevRealDir: string;
+          try { prevRealDir = realpathSync(dirname(real)); } catch { skipped.push({ reason: 'unreadable', path: full }); continue; }
           const skillRead = readRegularWithRetry(
             full,
             real,
             st,
             SKILL_FILE_CAP_BYTES,
-            (tr, ts) => ts.isFile() && (inside(tr) || basename(tr) === 'SKILL.md'),
+            (tr, ts) => allowSkillRetryTarget(tr, ts, prevRealDir, isSym, inside),
           );
-          if (!skillRead.head || dirname(skillRead.real) !== dirname(prevReal)) {
-            if (skillRead.raced || skillRead.head) fp.files.push([skillRead.real, -1, -1]);
-            skipped.push({ reason: 'unreadable', path: skillRead.real });
+          if (!skillRead.head) {
+            const failPath = isSym ? skillRead.real : real;
+            if (skillRead.raced) fp.files.push([failPath, -1, -1]);
+            skipped.push({ reason: 'unreadable', path: failPath });
             continue;
           }
-          real = skillRead.real;
+          if (isSym) real = skillRead.real;
           const head = skillRead.head;
           const text = head.bytes.toString('utf8');
           fp.files.push([real, head.size, head.mtimeMs]);
