@@ -13,6 +13,7 @@
 
 use super::{
     ATOM_REEXTRACT_RETIRED_BY, atom_hash, atom_not_imported, atom_origin_key, fm_nonempty, fm_text,
+    ledger_replaced_atoms,
 };
 use crate::Store;
 use crate::error::Result;
@@ -50,7 +51,11 @@ fn ranks_before(a: (&Option<String>, u64), b: (&Option<String>, u64)) -> bool {
 }
 
 /// Every re-extraction retirement of the pages of `sources`, with its flags, by id.
-fn retirements<'a>(pages: &'a [PageRecord], sources: &BTreeSet<&str>) -> Vec<Retirement<'a>> {
+fn retirements<'a>(
+    read: &dyn crate::kv::KvRead,
+    pages: &'a [PageRecord],
+    sources: &BTreeSet<&str>,
+) -> Result<Vec<Retirement<'a>>> {
     let in_scope = |p: &PageRecord| sources.contains(p.source_id.as_str());
     let live_slugs: HashSet<(&str, &str)> = pages
         .iter()
@@ -96,7 +101,16 @@ fn retirements<'a>(pages: &'a [PageRecord], sources: &BTreeSet<&str>) -> Vec<Ret
             *slot = rank;
         }
     }
-    retired
+    let retired_sources: HashSet<&str> = retired
+        .iter()
+        .map(|(p, _, _)| p.source_id.as_str())
+        .collect();
+    let ledger_replaced = if retired_sources.is_empty() {
+        HashSet::new()
+    } else {
+        ledger_replaced_atoms(read, pages, &retired_sources)?
+    };
+    Ok(retired
         .into_iter()
         .map(|(page, key, hash)| {
             let group = key.as_ref().map(|k| (page.source_id.as_str(), k.clone()));
@@ -107,7 +121,14 @@ fn retirements<'a>(pages: &'a [PageRecord], sources: &BTreeSet<&str>) -> Vec<Ret
             let replaced = group
                 .as_ref()
                 .and_then(|g| live_hashes.get(g))
-                .is_some_and(|hashes| hashes.iter().any(|h| *h != hash));
+                .is_some_and(|hashes| hashes.iter().any(|h| *h != hash))
+                || key.as_ref().is_some_and(|k| {
+                    ledger_replaced.contains(&(
+                        page.source_id.clone(),
+                        page.slug.clone(),
+                        k.clone(),
+                    ))
+                });
             let latest = group
                 .as_ref()
                 .and_then(|g| latest.get(g))
@@ -120,7 +141,7 @@ fn retirements<'a>(pages: &'a [PageRecord], sources: &BTreeSet<&str>) -> Vec<Ret
                 latest,
             }
         })
-        .collect()
+        .collect())
 }
 
 impl Store {
@@ -142,7 +163,7 @@ impl Store {
             .map(|p| ((p.source_id.as_str(), p.slug.as_str()), p.id))
             .collect();
         let mut out = Vec::new();
-        for r in retirements(&pages, &sources) {
+        for r in retirements(&*read, &pages, &sources)? {
             if !r.restorable()
                 || atom_id.is_some_and(|id| i64::try_from(r.page.id).is_ok_and(|own| own != id))
             {
@@ -193,7 +214,7 @@ impl Store {
         let read = self.read()?;
         let pages = all_pages(&*read)?;
         let (mut gone, mut replaced, mut older) = (0u64, 0u64, 0u64);
-        for r in retirements(&pages, &sources) {
+        for r in retirements(&*read, &pages, &sources)? {
             if !r.origin_live {
                 gone += 1;
             } else if r.replaced {
