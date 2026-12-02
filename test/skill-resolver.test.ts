@@ -268,6 +268,26 @@ describe('turn rules', () => {
     expect(cjk.output.suggestions[0]!.id).toBe('x:minutes');
   });
 
+  test('isAcknowledgement short-circuits conversational banter and short ack combos while never skipping short commands or skill selectors', () => {
+    for (const ack of [
+      'thanks', 'ok', 'got it', 'ok got it', 'got it, thanks!', 'lol', 'lmao', 'haha', 'hahaha', 'hehe',
+      'nice', 'nice!', 'yep', 'sounds good', 'sounds good thanks', 'haha nice!', 'oh ok', 'ah got it',
+      'fair enough', 'makes sense', 'all good', 'no worries', 'copy that', 'roger that', 'noted', 'bet',
+      'sweet', 'cool, thanks!', 'awesome thanks', "that's awesome", "you're welcome", "i'm good",
+      'hi', 'hey', 'hello', 'bye', '👍', '😂🔥', 'ok 👍', 'okkk', 'yessss',
+    ]) {
+      expect(isAcknowledgement(ack), `expected ack: ${ack}`).toBe(true);
+    }
+    for (const real of [
+      'ship it', 'catch up', 'review', 'brainstorm', 'recall', 'deploy', 'facts', 'status',
+      'good morning', 'gm', 'do it', 'go ahead', 'proceed',
+      '/review', '/ok', '/done', '$deploy', '$ok', '@deploy', '@nice',
+      'done?', 'ok?', 'good?', 'thanks, now deploy it', 'ok, ship it', 'yes please review this', 'hi, check my email',
+    ]) {
+      expect(isAcknowledgement(real), `expected non-ack: ${real}`).toBe(false);
+    }
+  });
+
   test('with the gate off (top_gate 0), a weak match is still suggested: the ranker itself has no score threshold', async () => {
     const home = tmp();
     await jsonCatalog(home, 'c', BASIC);

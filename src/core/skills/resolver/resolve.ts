@@ -567,7 +567,8 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
     if (pickerOn) {
       const descriptions = loaded.map(l => readPickerDescriptions(home, l));
       const offer = (c: number, doc: number) => { const m = metaOf(c, doc); if (!m.dep && !(others && m.aud) && !excluded.has(m.id) && !isShadowed(m.id, c) && !offered.has(m.id)) offered.set(m.id, { c, doc }); };
-      if (total <= PICKER_FULL_CATALOG_MAX) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
+      const fullCatalog = total <= PICKER_FULL_CATALOG_MAX;
+      if (fullCatalog) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
       else {
         await awaitVectors();
         selectPickerShortlist(loaded, ranks, cos, others, excluded, isShadowed, offer, () => offered.size, check);
@@ -576,7 +577,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       const r0 = performance.now();
       const left = leftNow();
       const wait = routerTimeoutMs(input.harness, settings.router) - (r0 - waitStart);
-      const outcome: PickOutcome | null = offered.size === 0 && !settings.router.invalid ? null : left < 1 || wait < 1 ? { ok: false, code: 'timeout', model: settings.router.model, usd: 0 } : await pickSkills(home, input.message, skills, settings.router, Math.min(wait, left), env, opts.now);
+      const outcome: PickOutcome | null = offered.size === 0 && !settings.router.invalid ? null : left < 1 || wait < 1 ? { ok: false, code: 'timeout', model: settings.router.model, usd: 0 } : await pickSkills(home, input.message, skills, settings.router, Math.min(wait, left), env, opts.now, { cacheSystem: fullCatalog });
       base.router = !outcome ? { mode: 'picker', answered_by: 'words', model: settings.router.model, ms: 0, est_usd: 0, fallback: null }
         : { mode: 'picker', answered_by: outcome.ok ? 'picker' : 'words', model: outcome.model, ms: Math.round(performance.now() - r0), est_usd: outcome.usd, fallback: outcome.ok ? null : { code: outcome.code } };
       check();

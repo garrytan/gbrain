@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 export const PICKER_PROVIDERS = ['anthropic', 'openai', 'google', 'compat'] as const;
 export type PickerProvider = (typeof PICKER_PROVIDERS)[number];
-export interface PickerRequest { model: string; system: string; message: string; maxTokens: number; signal: AbortSignal; baseUrl?: string; extraBody?: Record<string, unknown> }
+export interface PickerRequest { model: string; system: string; message: string; maxTokens: number; signal: AbortSignal; cacheSystem?: boolean; baseUrl?: string; extraBody?: Record<string, unknown> }
 /** A reply; usage.input counts only uncached input tokens, and usage is null when the provider reported no token counts. */
 export interface PickerReply { text: string; refused: boolean; usage: { input: number; cacheRead: number; cacheWrite: number; output: number } | null }
 
@@ -103,9 +103,12 @@ export async function pickerChat(req: PickerRequest, key: string, env: NodeJS.Pr
   const provider = providerOf(req.model);
   const model = req.model.slice(req.model.indexOf(':') + 1);
   if (provider === 'anthropic') {
+    const systemBlock = req.cacheSystem === false
+      ? { type: 'text', text: req.system }
+      : { type: 'text', text: req.system, cache_control: { type: 'ephemeral' } };
     const j = await post(`${base(env, 'ANTHROPIC_BASE_URL', 'https://api.anthropic.com')}/v1/messages`, { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, {
       model, max_tokens: req.maxTokens, ...anthropicThinking(model),
-      system: [{ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }], messages: [{ role: 'user', content: req.message }],
+      system: [systemBlock], messages: [{ role: 'user', content: req.message }],
     }, req.signal);
     const u = j.usage;
     return { text: (j.content ?? []).filter((b: any) => b?.type === 'text').map((b: any) => b.text).join(''), refused: j.stop_reason === 'refusal',

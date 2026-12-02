@@ -11,8 +11,9 @@
  *   skills.resolver.auto_rebuild  false (or GBRAIN_SKILLS_NO_AUTOREBUILD=1)
  *     stops a stale resolve from scheduling a rebuild (no stale.stamp).
  *
- * The model picker (router.ts; off by default, and only the command line and
- * the Claude Code and Codex hook lanes may start it):
+ * The model picker (router.ts; off by default, and only the command line,
+ * the Claude Code and Codex hook lanes, and the OpenClaw plugin when opted in
+ * via skills.resolver.router may start it):
  *
  *   skills.resolver.router  true turns the picker on
  *   skills.resolver.router_model  "provider:model" (default: Claude Haiku 5.5
