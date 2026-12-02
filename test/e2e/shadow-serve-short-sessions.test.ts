@@ -27,12 +27,14 @@ import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import { hasDatabase } from './helpers.ts';
+import { notePrerequisiteSkip } from '../helpers/prerequisite-skip.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
 const TARGET = detectAddonTarget();
 const BUILT = join(ROOT, 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON) notePrerequisiteSkip('GBRAIN_TEST_REQUIRE_RUST_ADDON', import.meta.path);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
   throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
 }

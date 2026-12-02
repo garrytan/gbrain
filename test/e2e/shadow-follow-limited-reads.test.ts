@@ -26,11 +26,13 @@ import { Reconciler } from '../../src/shadow/reconcile.ts';
 import type { ShadowState } from '../../src/shadow/state.ts';
 import { openFollowRig } from '../helpers/follow-rig.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { notePrerequisiteSkip } from '../helpers/prerequisite-skip.ts';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON) notePrerequisiteSkip('GBRAIN_TEST_REQUIRE_RUST_ADDON', import.meta.path);
 if (DATABASE_URL && !HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
   throw new Error(`a Rust addon is required here but ${BUILT} does not exist; run bun run rust:build`);
 }

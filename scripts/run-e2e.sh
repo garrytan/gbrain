@@ -161,6 +161,7 @@ for _e2e_var in $(env | grep -oE '^(CONDUCTOR_|MCP_|OPENCLAW_|HERMES_|GROK_|OPEN
     GBRAIN_TEST_WAIT_MULTIPLIER) ;;  # coverage deadline multiplier read by test/helpers/wait-for.ts — keep
     GBRAIN_TEST_SEED_EVIDENCE|GBRAIN_TEST_RUST_ADDON_REQUIRED|GBRAIN_TEST_SEED_PG17_URL) ;;  # seed evidence lane (test/helpers/seed-evidence.ts, shadow-seed-pg17): stripped, the PG17 suite skips and the run still passes — keep
     GBRAIN_TEST_REQUIRE_COMPILE) ;;  # bootstrap-compiled-binary opt-in: a failed compile fails instead of skipping
+    GBRAIN_TEST_SKIP_MARKER_DIR) ;;  # test:stress skip records (test/helpers/prerequisite-skip.ts): stripped, an owned file's never-connected arm fails
     GBRAIN_E2E_FILE_TIMEOUT) ;;  # per-file cap override — read AFTER this scrub, so it must survive it
     GBRAIN_E2E_ALLOW_DB) ;;  # #3485 name-floor opt-in — the guard's own error
                              # message tells operators to set it; stripping it

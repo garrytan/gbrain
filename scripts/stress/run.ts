@@ -29,10 +29,11 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { parseJUnit, type TestCase } from '../ci-executed-counts.ts';
+import { PREREQUISITE_SKIP_FILE } from '../../test/helpers/prerequisite-skip.ts';
 import {
   DEFAULT_ITERATIONS, STRESS_DOCS, TEST_PATH_RE, allTestFiles, armMode, changedFiles, defaultSeed, expandHelper,
   notStressedReason, parseFileList, profileFor, redact, reproduceLine, validRef, type HelperExpansion, type Profile,
@@ -264,6 +265,8 @@ async function runIteration(ctx: RunContext, file: string, profile: Profile, ind
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const env = childEnv(ctx, profile, seed);
+  // A file that skips for a missing prerequisite records it here (test/helpers/prerequisite-skip.ts); stressFile reads it back.
+  env.GBRAIN_TEST_SKIP_MARKER_DIR = dir;
   let db = '';
   if (withDatabase) {
     db = await ctx.pg!.create(index);
@@ -375,8 +378,25 @@ export function skipReason(file: string): string | null {
 
 /** The strictest skip reason: the file's owning job requires its prerequisite (GBRAIN_TEST_REQUIRE_*), runs it through
  *  run-with-receipt.sh and fails that lane on zero executed tests. Only this reason excuses a database arm that never connected. */
+const requiredVars = (text: string) => [...new Set([...text.matchAll(/process\.env\.(GBRAIN_TEST_REQUIRE_[A-Z0-9_]+)/g)].map(m => m[1]!))];
+
+/** Whether the file itself recorded, in this iteration's receipt directory, that it skipped because a prerequisite one of its
+ *  GBRAIN_TEST_REQUIRE_* variables guards is missing. Bare JUnit skips cannot say why a test skipped: a database arm that never
+ *  connected (a bad DATABASE_URL, a pooler that is down) skips the same way. */
+function notedPrerequisiteSkip(file: string, receipt: string): boolean {
+  const marker = join(resolve(ROOT, receipt), PREREQUISITE_SKIP_FILE);
+  if (!existsSync(marker)) return false;
+  const required = requiredVars(readFileSync(join(ROOT, file), 'utf8'));
+  const self = realpath(join(ROOT, file));
+  return readFileSync(marker, 'utf8').split('\n').some(line => {
+    const [name, path] = line.split('\t');
+    return !!name && !!path && required.includes(name) && realpath(path) === self;
+  });
+}
+const realpath = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+
 function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), 'utf8')): string | null {
-  const required = [...new Set([...text.matchAll(/process\.env\.(GBRAIN_TEST_REQUIRE_[A-Z0-9_]+)/g)].map(m => m[1]!))];
+  const required = requiredVars(text);
   const claims = (job: string) => {
     const lines = job.split('\n').filter(l => !l.trim().startsWith('#'));
     if (!conditionMayRun(stepCondition(lines.slice(1), 4), false)) return false;
@@ -458,10 +478,13 @@ async function stressFile(ctx: RunContext, file: string, profile: Profile, first
     const seed = seedBase + index - 1;
     const it = await runIteration(ctx, file, profile, index, seed, database);
     // A file whose every test skips for a known reason is not stressed. On a database arm that never connected, only recorded
-    // skips plus a receipt-checked owning lane (the Rust addon its lane builds, say) explain it; anything else stays a failure.
+    // skips that the file itself says came from a missing prerequisite, plus a receipt-checked owning lane that supplies it (the
+    // Rust addon its lane builds, say), explain it; anything else stays a failure.
     const unconnected = database && it.databaseActivity === 0;
     const allSkipped = !it.failures.length && index === first && it.executed === 0;
-    const reason = !allSkipped ? null : unconnected ? (it.skipped > 0 ? receiptLaneReason(file) : null) : skipReason(file);
+    const reason = !allSkipped ? null
+      : unconnected ? (it.skipped > 0 && notedPrerequisiteSkip(file, it.receipt) ? receiptLaneReason(file) : null)
+      : skipReason(file);
     if (reason) { result.status = 'not-stressed'; result.reason = reason; result.iterations.push(it); log(`  - ${file} ${reason}`); return result; }
     if (!it.failures.length && unconnected) {
       it.failures.push({ test: '(file-level)', message: 'the PostgreSQL arm never connected: its fresh database served no transaction', signature: 'postgres arm executed no tests' });
