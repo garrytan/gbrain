@@ -225,4 +225,35 @@ describe('bulk config reads exclude transcripts.archive.ledger.* (#10881)', () =
     expect(await restoreEngine.getConfig(LEDGER_A)).toBe(BIG_LEDGER_VALUE);
     expect(await restoreEngine.getConfig('connectors.chatgpt.auto_sync')).toBe('false');
   });
+
+  test('live ledger fallthrough forwards timeoutMs options across preparationConfigView, preparationReads, and snapshotConfigReader', async () => {
+    const seen: Array<{ key: string; opts: { timeoutMs?: number } | undefined }> = [];
+    const spy = new Proxy(engine, {
+      get(target, prop) {
+        if (prop === 'getConfig') {
+          return (key: string, opts?: { timeoutMs?: number }) => {
+            seen.push({ key, opts });
+            return target.getConfig(key, opts);
+          };
+        }
+        const member = Reflect.get(target, prop, target);
+        return typeof member === 'function' ? member.bind(target) : member;
+      },
+    });
+
+    const prepView = await preparationConfigView(spy);
+    expect(await prepView.getConfig(LEDGER_A, { timeoutMs: 500 })).toBe(BIG_LEDGER_VALUE);
+
+    const groupView = preparationReads(spy);
+    expect(await groupView.getConfig(LEDGER_A, { timeoutMs: 750 })).toBe(BIG_LEDGER_VALUE);
+
+    const snapReader = await snapshotConfigReader(spy);
+    expect(await snapReader!.getConfig(LEDGER_A, { timeoutMs: 900 })).toBe(BIG_LEDGER_VALUE);
+
+    expect(seen).toEqual([
+      { key: LEDGER_A, opts: { timeoutMs: 500 } },
+      { key: LEDGER_A, opts: { timeoutMs: 750 } },
+      { key: LEDGER_A, opts: { timeoutMs: 900 } },
+    ]);
+  });
 });

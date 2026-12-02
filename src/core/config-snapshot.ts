@@ -30,6 +30,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * never cross the wire from hosted Postgres (#10881).
  */
 export const BULK_CONFIG_EXCLUDED_PREFIX = 'transcripts.archive.ledger.';
+export const BULK_CONFIG_EXCLUDED_WHERE = `key NOT LIKE '${BULK_CONFIG_EXCLUDED_PREFIX}%'`;
 
 export function isBulkConfigExcludedKey(key: string): boolean {
   return key.startsWith(BULK_CONFIG_EXCLUDED_PREFIX);
@@ -37,7 +38,7 @@ export function isBulkConfigExcludedKey(key: string): boolean {
 
 /** The only thing config resolution needs from an engine. */
 export interface ConfigReader {
-  getConfig(key: string): Promise<string | null | undefined>;
+  getConfig(key: string, opts?: { timeoutMs?: number }): Promise<string | null | undefined>;
 }
 
 /** An engine that can read its whole config table in one query. */
@@ -46,7 +47,11 @@ export interface BulkConfigReader extends ConfigReader {
 }
 
 /**
- * Read the whole config table as a key -> value map.
+ * Read the config table's settings as a key -> value map.
+ *
+ * Bulk snapshots exclude `transcripts.archive.ledger.*` rows (`BULK_CONFIG_EXCLUDED_PREFIX`);
+ * callers that need excluded keys must use `engine.getConfig(key)` or `snapshotConfigReader(engine)`
+ * rather than reading the returned map directly.
  *
  * Returns null when the bulk read is unavailable or fails — a brain
  * mid-migration has no config table, and an engine implemented outside this
@@ -75,8 +80,8 @@ export async function snapshotConfigReader(
   const rows = await loadConfigSnapshot(engine);
   if (!rows) return engine;
   return {
-    async getConfig(key: string): Promise<string | null> {
-      if (isBulkConfigExcludedKey(key)) return (await engine.getConfig(key)) ?? null;
+    async getConfig(key: string, opts?: { timeoutMs?: number }): Promise<string | null> {
+      if (isBulkConfigExcludedKey(key)) return (await engine.getConfig(key, opts)) ?? null;
       return Object.hasOwn(rows, key) ? rows[key]! : null;
     },
   };

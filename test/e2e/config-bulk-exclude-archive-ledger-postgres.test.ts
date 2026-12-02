@@ -17,12 +17,16 @@
  *  - Seam: none. Real Postgres via `setupDB()` and real PGLite migration target.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
-import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import { preparationConfigView } from '../../src/core/persistence/config-snapshot.ts';
 import { readArchiveLedger } from '../../src/core/transcripts/archive.ts';
 import { copyMigrationConfig } from '../../src/commands/migrate-engine.ts';
+import { readSqlTrace } from '../helpers/statement-counter.ts';
 import { setupDB, teardownDB } from './helpers.ts';
 
 let engine: PostgresEngine;
@@ -65,15 +69,44 @@ describe('live Postgres bulk config exclusion (#10881)', () => {
   test('PostgresEngine.getAllConfig excludes all 40 KB ledger rows server-side', async () => {
     expect(Buffer.byteLength(SAMPLE_LEDGER_VALUE, 'utf8')).toBeGreaterThan(35_000);
 
-    const all = await engine.getAllConfig();
+    // Capture the exact wire SQL that PostgresEngine.getAllConfig() actually sends.
+    const traceDir = mkdtempSync(join(tmpdir(), 'gbrain-bulk-cfg-trace-'));
+    const traceFile = join(traceDir, 'trace.ndjson');
+    const prevTrace = process.env.GBRAIN_SQL_TRACE;
+    process.env.GBRAIN_SQL_TRACE = traceFile;
+    const traced = new PostgresEngine();
+    let all: Record<string, string>;
+    let capturedSql: string[];
+    try {
+      await traced.connect({ database_url: process.env.DATABASE_URL!, poolSize: 1 });
+      all = await traced.getAllConfig();
+      // sql-trace buffers in memory and flushes on a 1s interval (or process exit).
+      capturedSql = [];
+      const deadline = Date.now() + 3_000;
+      while (capturedSql.length === 0 && Date.now() < deadline) {
+        capturedSql = readSqlTrace(traceFile)
+          .filter(s => (s.kind === 'execute' || s.kind === 'simple' || s.kind === 'describe') && /\bFROM\s+config\b/i.test(s.sql) && !s.sql.includes('server_version_num'))
+          .map(s => s.sql.replace(/\s+/g, ' ').trim());
+        if (capturedSql.length === 0) await Bun.sleep(100);
+      }
+    } finally {
+      await traced.disconnect().catch(() => {});
+      if (prevTrace === undefined) delete process.env.GBRAIN_SQL_TRACE;
+      else process.env.GBRAIN_SQL_TRACE = prevTrace;
+      rmSync(traceDir, { recursive: true, force: true });
+    }
+
     expect(Object.keys(all).filter(k => k.startsWith('transcripts.archive.ledger.'))).toEqual([]);
     expect(all['search.mode']).toBe('balanced');
     expect(all['transcripts.archive.enabled']).toBe('true');
     expect(all['transcripts.archive.source']).toBe('conversations');
+    expect(capturedSql).toHaveLength(1);
+    const sentSql = capturedSql[0]!;
+    expect(sentSql).toBe("SELECT key, value FROM config WHERE key NOT LIKE 'transcripts.archive.ledger.%'");
 
-    // Confirm PostgreSQL filters all 20 ledger rows server-side before returning tuples.
+    // Confirm PostgreSQL filters all 20 ledger rows server-side for the exact statement sent.
     const explained = await engine.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>(
-      "EXPLAIN (ANALYZE, FORMAT JSON) SELECT key, value FROM config WHERE key NOT LIKE 'transcripts.archive.ledger.%'",
+      `EXPLAIN (ANALYZE, FORMAT JSON) ${sentSql}`,
     );
     const plan = explained[0]!['QUERY PLAN'][0]!.Plan;
     const planJson = JSON.stringify(plan);
