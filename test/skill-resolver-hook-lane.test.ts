@@ -557,7 +557,7 @@ describe('skill-resolver lane: fail open', () => {
     expect(r).toMatchObject({ exitCode: 0, stdout: '' });
     const last = laneLog(b).at(-1);
     expect(last.outcome).toBe('payload_dropped');
-    expect(last.dropped_chars).toBeGreaterThan(500);
+    expect(last.dropped_chars).toBeGreaterThan(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 lane_payload_chars budget of 500 chars
     expect(sessions(b)).toEqual([]);
   });
   test('one owner per event: user scope, workspace and plugin wired at once give exactly one block and one dedupe commit', async () => {
