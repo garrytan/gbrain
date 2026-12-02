@@ -475,14 +475,14 @@ function scopeMatchesSet(scope: string, wanted: ReadonlySet<string>): boolean {
 
 interface ScopeEvidenceMatcher {
   singleStems: Set<string>;
-  phraseRes: RegExp[];
+  phrases: string[][];
 }
 
 function buildScopeEvidenceMatcher(scopes: Iterable<string>): ScopeEvidenceMatcher {
   const singleStems = new Set<string>();
-  const phrases = new Set<string>();
+  const phraseKeys = new Set<string>();
   const addForm = (form: string) => {
-    if (form.includes('_')) phrases.add(form);
+    if (form.includes('_')) phraseKeys.add(form.toLowerCase());
     else singleStems.add(stemToken(form));
   };
   for (const s of scopes) {
@@ -491,13 +491,28 @@ function buildScopeEvidenceMatcher(scopes: Iterable<string>): ScopeEvidenceMatch
       if (canon === s) addForm(alias);
     }
   }
-  const phraseRes = [...phrases].map(p => new RegExp(`\\b${p.split('_').map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s_-]+')}\\b`, 'i'));
-  return { singleStems, phraseRes };
+  const phrases = [...phraseKeys]
+    .map(p => p.split('_').filter(Boolean))
+    .filter(parts => parts.length > 0);
+  return { singleStems, phrases };
 }
 
 function factMatchesScopeEvidence(fact: string, stems: ReadonlySet<string>, matcher: ScopeEvidenceMatcher): boolean {
   for (const s of matcher.singleStems) if (stems.has(s)) return true;
-  return matcher.phraseRes.some(re => re.test(fact));
+  if (!matcher.phrases.length) return false;
+  const words = fact.toLowerCase().match(WORD_SPAN_RE) ?? [];
+  for (const phrase of matcher.phrases) {
+    for (let i = 0; i + phrase.length <= words.length; i++) {
+      let ok = true;
+      for (let j = 0; j < phrase.length; j++) {
+        const w = words[i + j]!;
+        const p = phrase[j]!;
+        if (w !== p && stemToken(w) !== stemToken(p)) { ok = false; break; }
+      }
+      if (ok) return true;
+    }
+  }
+  return false;
 }
 
 function filterScopedSlotRows<T extends { dimension?: string | null; fact: string }>(
