@@ -3,12 +3,13 @@ import type { BrainEngine, FactAttribution } from '../engine.ts';
 import type { Page } from '../types.ts';
 import type { FactVisibility } from './visibility.ts';
 import type { OwnerEntityBasis } from '../identity/owner.ts';
-import { ownerEntityBasis, readRecordedOwnerEntity, recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
+import { activeDerivedOwnerEntities, ownerEntityBasis, readRecordedOwnerEntities, recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
 import { readSpeakerOwners } from '../identity/speaker-owner.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { lockPageKeys } from '../page-state/guards.ts';
 import { authorizeStoredRequest, authorizeWrite } from '../persistence/authority.ts';
+import { withTrustKeep } from '../persistence/context.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { writeDerivedFacts } from '../persistence/derived-facts.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
@@ -44,6 +45,7 @@ const COLUMNS = `f.id, f.source_markdown_slug AS page, f.entity_slug, f.fact, f.
       f.superseded_by,f.dimension,f.value_hash,extract(epoch FROM f.valid_from),extract(epoch FROM f.valid_until))::text,'UTF8')),'hex') AS revision`;
 type SkipCounts = Record<string, number>;
 const skip = (counts: SkipCounts, reason: string, n = 1) => { counts[reason] = (counts[reason] ?? 0) + n; };
+const gbrainCmd = (brainFlag?: string) => brainFlag ? ['gbrain', '--brain', brainFlag] : ['gbrain'];
 
 interface Candidate {
   id: number | string; page: string; entity_slug: string | null; fact: string; context: string | null;
@@ -52,10 +54,10 @@ interface Candidate {
 interface Item { id: number; page: string; revision: string; next: number | null; slot: string | null; after?: string }
 interface Target { source_id: string; source_incarnation: string; member: string | null; to_entity: string; to_basis: OwnerEntityBasis }
 interface Batch extends Target { rows: Item[]; approval?: string }
-interface MoveOpts { sourceId: string; brainId?: string; from?: string; apply?: boolean; expect?: string; limit?: number }
+interface MoveOpts { sourceId: string; brainId?: string; brainFlag?: string; from?: string; apply?: boolean; expect?: string; limit?: number }
 const asItem = (r: Candidate): Item => ({ id: Number(r.id), page: r.page, revision: r.revision, next: r.superseded_by === null ? null : Number(r.superseded_by), slot: null });
 const pagesOf = (rows: Item[]) => [...new Set(rows.map(r => r.page))];
-const moveArgv = (opts: MoveOpts) => ['gbrain', 'facts', 'relink', '--owner', '--move-entity', '--source', opts.sourceId,
+const moveArgv = (opts: MoveOpts) => [...gbrainCmd(opts.brainFlag), 'facts', 'relink', '--owner', '--move-entity', '--source', opts.sourceId,
   ...(opts.from === undefined ? [] : ['--from', opts.from]), ...(opts.limit === undefined ? [] : ['--limit', String(opts.limit)])];
 const previewFix = (argv: string[]) => readFix('Preview the rows again without changing them.', { argv });
 const changed = (expect: string, argv: string[]) => Object.assign(previewChangedError(expect, argv.join(' ')), { fix: previewFix(argv) });
@@ -65,23 +67,23 @@ function movedContext(context: string | null): string {
     .replace(/^entity promoted from candidate /, 'previous subject promoted from candidate ')).join(CONTEXT_NOTE_SEPARATOR);
   return appendContextNote(history, OWNER_MOVE_NOTE);
 }
-function writerFailure(error: unknown, sourceId: string): never {
+function writerFailure(error: unknown, sourceId: string, brainFlag?: string): never {
   if (error instanceof OperationError && error.code === 'writer_coordinator_required' || error instanceof Error && error.message.startsWith('writer_coordinator_required:')) {
     const failure = error instanceof OperationError ? error : new OperationError('writer_coordinator_required', error.message,
       `Run gbrain sources writer status --source ${sourceId} --json, then resume through the source's canonical writer.`);
-    failure.fix ??= readFix('Inspect the source writer and its canonical owner.', { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
+    failure.fix ??= readFix('Inspect the source writer and its canonical owner.', { argv: [...gbrainCmd(brainFlag), 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
     throw failure;
   }
   throw error;
 }
 
-async function resolveTarget(db: BrainEngine, sourceId: string) {
+async function resolveTarget(db: BrainEngine, sourceId: string, brainFlag?: string) {
   const [source] = await db.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1 AND archived IS NOT TRUE', [sourceId]);
-  if (!source) throw opError('invalid_params', 'The source is missing or archived.', 'Choose an active source.', { fix: previewFix(['gbrain', 'sources', 'list', '--json']) });
+  if (!source) throw opError('invalid_params', 'The source is missing or archived.', 'Choose an active source.', { fix: previewFix([...gbrainCmd(brainFlag), 'sources', 'list', '--json']) });
   const identity = await sourceIdentity(db, sourceId);
   if (identity.degraded) throw Object.assign(new OperationError('owner_degraded', 'The owner entity could not be resolved reliably. No facts were changed.',
     'Run gbrain identity --json and fix the reported owner identity issue before retrying.'),
-    { fix: readFix('Inspect the owner identity before retrying.', { argv: ['gbrain', 'identity', '--json'] }) });
+    { fix: readFix('Inspect the owner identity before retrying.', { argv: [...gbrainCmd(brainFlag), 'identity', '--json'] }) });
   const owner = ownerOf(identity, sourceId);
   const target: Target = { source_id: sourceId, source_incarnation: source.incarnation, member: identity.member, to_entity: owner.entity, to_basis: ownerEntityBasis(identity, sourceId, owner.entity) };
   return { identity, owner, target };
@@ -95,18 +97,22 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
   const audits = await db.executeRaw<{ source: string; source_session: string | null }>(
     'SELECT source,source_session FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source=ANY($3::text[]) AND expired_at IS NULL', [sourceId, page.slug, [...AUDIT_ROW_SOURCES]]);
   const token = regularPageVersionToken(page);
-  if (audits.length && (audits.some(a => a.source_session !== outcomeSession(a.source, page.slug, token)) ||
-    !(await findFreshExtractionOutcomes(db, sourceId, [page], { allowSidecar: false })).has(page.slug))) return { skip: 'stale_outcome' } as const;
+  if (!audits.length || audits.some(a => a.source_session !== outcomeSession(a.source, page.slug, token)) ||
+    !(await findFreshExtractionOutcomes(db, sourceId, [page], { allowSidecar: false })).has(page.slug)) return { skip: 'stale_outcome' } as const;
   const parsed = parseConversation(readSummaryBody(page), { page });
   if (parsed.phase !== 'regex_match' || parsed.unrecognized_headings?.length || parsed.date_fallback_count) return { skip: 'window_unprovable' } as const;
   const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, gapMinutes: pageSegmentGapMinutes(page) ??
     (parsed.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined) });
   const label = read.marker!.label;
+  const sameInstant = (a: string, b: string) => a === b || (Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b));
   return { provesWindow: (context: string | null) => {
     const head = (context ?? '').split(CONTEXT_NOTE_SEPARATOR, 1)[0]!;
     const span = /^from (\S+) segment (\S+)\.\.(\S+)$/.exec(head);
-    if (span) return span[1] === page.slug && parsed.messages.some(m => m.speaker === label &&
-      Date.parse(m.timestamp) >= Date.parse(span[2]!) && Date.parse(m.timestamp) <= Date.parse(span[3]!));
+    if (span) {
+      if (span[1] !== page.slug) return false;
+      const matching = segments.filter(s => sameInstant(s.startIso, span[2]!) && sameInstant(s.endIso, span[3]!));
+      return matching.length > 0 && matching.every(s => s.messages.some(m => m.speaker === label));
+    }
     return !/\bsegment\b/.test(head) && segments.length === 1 && segments[0]!.messages.some(m => m.speaker === label);
   } } as const;
 }
@@ -134,26 +140,52 @@ async function provenRows(db: BrainEngine, sourceId: string, rows: Candidate[], 
   return { eligible, fallback: [...fallback] };
 }
 
-export async function runOwnerFactRelink(engine: BrainEngine, config: GBrainConfig, opts: { sourceId: string; slugs?: string[]; apply?: boolean; limit?: number }) {
-  const { owner, target } = await resolveTarget(engine, opts.sourceId);
-  const rows = await engine.executeRaw<Candidate>(`WITH candidates AS (
-    SELECT DISTINCT p.slug FROM pages p JOIN facts f ON f.source_id=p.source_id AND f.source_markdown_slug=p.slug
-    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ($3::text[] IS NULL OR p.slug=ANY($3::text[]))
-      AND ${DERIVED} AND ${ACTIVE} AND ${UNLINKED} ORDER BY p.slug LIMIT $4)
-    SELECT ${COLUMNS} FROM facts f JOIN candidates c ON c.slug=f.source_markdown_slug
-    WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE} AND ${UNLINKED} ORDER BY c.slug, f.id`,
-  [opts.sourceId, [...AUDIT_ROW_SOURCES], opts.slugs ?? null, checkedLimit(opts.limit, 50)]);
+export async function runOwnerFactRelink(engine: BrainEngine, config: GBrainConfig,
+  opts: { sourceId: string; slugs?: string[]; apply?: boolean; limit?: number; brainFlag?: string }) {
+  const { owner, target } = await resolveTarget(engine, opts.sourceId, opts.brainFlag);
+  const limit = checkedLimit(opts.limit, 50);
   const skipped: SkipCounts = {};
-  const { eligible, fallback } = await provenRows(engine, opts.sourceId, rows, owner, skipped);
+  const eligible: Candidate[] = [];
+  const fallbackSet = new Set<string>();
+  const eligiblePages = new Set<string>();
+  let slugCursor = '';
+  let hasMore = false;
+  for (;;) {
+    const batch = await engine.executeRaw<Candidate>(`WITH candidates AS (
+      SELECT DISTINCT p.slug FROM pages p JOIN facts f ON f.source_id=p.source_id AND f.source_markdown_slug=p.slug
+      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ($3::text[] IS NULL OR p.slug=ANY($3::text[])) AND p.slug > $4
+        AND ${DERIVED} AND ${ACTIVE} AND ${UNLINKED} ORDER BY p.slug LIMIT 50)
+      SELECT ${COLUMNS} FROM facts f JOIN candidates c ON c.slug=f.source_markdown_slug
+      WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE} AND ${UNLINKED} ORDER BY c.slug, f.id`,
+    [opts.sourceId, [...AUDIT_ROW_SOURCES], opts.slugs ?? null, slugCursor]);
+    if (!batch.length) break;
+    const byPage = [...Map.groupBy(batch, r => r.page).entries()];
+    for (const [slug, group] of byPage) {
+      slugCursor = slug;
+      const res = await provenRows(engine, opts.sourceId, group, owner, skipped);
+      for (const s of res.fallback) fallbackSet.add(s);
+      if (!res.eligible.length) continue;
+      if (eligiblePages.size >= limit) { hasMore = true; break; }
+      eligiblePages.add(slug);
+      eligible.push(...res.eligible);
+    }
+    if (hasMore || byPage.length < 50) break;
+  }
+  const fallback = [...fallbackSet];
   let linked = eligible.length;
   if (opts.apply === true && eligible.length) {
-    const authority = await maintenancePreflight(engine, opts.sourceId).catch(e => writerFailure(e, opts.sourceId));
+    const authority = await maintenancePreflight(engine, opts.sourceId).catch(e => writerFailure(e, opts.sourceId, opts.brainFlag));
     linked = 0;
-    for (const group of Map.groupBy(eligible, r => r.page).values()) linked += await publish(engine, config, authority, { ...target, rows: group.map(asItem) });
+    for (const group of Map.groupBy(eligible, r => r.page).values()) {
+      linked += await publish(engine, config, authority, { ...target, rows: group.map(asItem) }, opts.brainFlag);
+    }
   }
-  const argv = ['gbrain', 'facts', 'relink', '--owner', '--source', opts.sourceId, ...(opts.slugs ? ['--slugs', opts.slugs.join(',')] : []), ...(opts.limit ? ['--limit', String(opts.limit)] : [])];
-  return { ...target, dry_run: opts.apply !== true, estimated_spend_usd: 0, eligible: eligible.length, linked, changed: eligible.length - linked, skipped,
-    reextract_slugs: fallback, ...(fallback.length ? { paid_reextract_preview_argv: ['gbrain', 'extract-conversation-facts', '--source-id', opts.sourceId, '--slugs', fallback.join(','), '--force', '--dry-run'] } : {}),
+  const cmd = gbrainCmd(opts.brainFlag);
+  const argv = [...cmd, 'facts', 'relink', '--owner', '--source', opts.sourceId,
+    ...(opts.slugs ? ['--slugs', opts.slugs.join(',')] : []), ...(opts.limit ? ['--limit', String(opts.limit)] : [])];
+  return { ...target, dry_run: opts.apply !== true, estimated_spend_usd: 0, eligible: eligible.length, linked, changed: eligible.length - linked,
+    has_more: hasMore, skipped, reextract_slugs: fallback,
+    ...(fallback.length ? { paid_reextract_preview_argv: [...cmd, 'extract-conversation-facts', '--source-id', opts.sourceId, '--slugs', fallback.join(','), '--force', '--dry-run'] } : {}),
     apply_argv: [...argv, '--apply'] };
 }
 
@@ -165,8 +197,8 @@ function checkedLimit(n: number | undefined, fallback: number) {
 
 async function previousEntities(db: BrainEngine, resolved: Awaited<ReturnType<typeof resolveTarget>>) {
   const { owner, target } = resolved;
-  const recorded = await readRecordedOwnerEntity(db, target.source_id);
-  return [...new Set([...owner.also, ...(recorded && recorded.member === target.member ? [recorded.entity_slug] : [])])].filter(s => s !== owner.entity).sort();
+  const recorded = (await readRecordedOwnerEntities(db, target.source_id)).filter(r => r.member === target.member).map(r => r.entity_slug);
+  return [...new Set([...owner.also, ...recorded])].filter(s => s !== owner.entity).sort();
 }
 
 async function safeMoves(db: BrainEngine, sourceId: string, target: string, rows: Candidate[], skipped: SkipCounts) {
@@ -175,11 +207,11 @@ async function safeMoves(db: BrainEngine, sourceId: string, target: string, rows
     if (await isFactWithdrawn(db, sourceId, r.visibility, r.fact, target)) skip(skipped, 'withdrawn_or_purged');
     else eligible.push(r);
   }
-  if (!eligible.length) return [];
   const ids = eligible.map(r => Number(r.id));
+  if (!ids.length) return [] as Item[];
   const crosses = await db.executeRaw<{ id: number }>(`WITH RECURSIVE crossing(id) AS (
-    SELECT f.id FROM facts f WHERE f.id=ANY($1::bigint[]) AND
-      ((f.superseded_by IS NOT NULL AND NOT(f.superseded_by=ANY($1::bigint[]))) OR
+    SELECT f.id FROM facts f WHERE f.id=ANY($1::bigint[]) AND (
+      (f.superseded_by IS NOT NULL AND NOT(f.superseded_by=ANY($1::bigint[]))) OR
        EXISTS (SELECT 1 FROM facts other WHERE other.superseded_by=f.id AND NOT(other.id=ANY($1::bigint[]))))
     UNION SELECT f.id FROM crossing c JOIN facts neighbour ON neighbour.id=c.id JOIN facts f ON f.id=neighbour.superseded_by OR f.superseded_by=c.id
       WHERE f.id=ANY($1::bigint[])) SELECT id FROM crossing`, [ids]);
@@ -197,6 +229,27 @@ async function safeMoves(db: BrainEngine, sourceId: string, target: string, rows
   return good;
 }
 
+function selectMoveBatch(items: Item[], limit: number, skipped: SkipCounts): { selected: Item[]; hasMore: boolean } {
+  if (items.length <= limit) return { selected: items, hasMore: false };
+  const byId = new Map(items.map(r => [r.id, r]));
+  const parent = new Map(items.map(r => [r.id, r.id]));
+  const find = (x: number): number => { while (parent.get(x) !== x) x = parent.get(x)!; return x; };
+  for (const r of items) if (r.next !== null && byId.has(r.next)) parent.set(find(r.id), find(r.next));
+  const components = [...Map.groupBy(items, r => find(r.id)).values()];
+  const selected: Item[] = [];
+  let oversized = 0;
+  for (const comp of components) {
+    if (comp.length > limit) { oversized += comp.length; continue; }
+    if (selected.length + comp.length > limit) {
+      if (oversized) skip(skipped, 'supersession_exceeds_limit', oversized);
+      return { selected, hasMore: true };
+    }
+    selected.push(...comp);
+  }
+  if (oversized) skip(skipped, 'supersession_exceeds_limit', oversized);
+  return { selected, hasMore: selected.length + oversized < items.length };
+}
+
 async function previewMove(db: BrainEngine, opts: MoveOpts, resolved: Awaited<ReturnType<typeof resolveTarget>>, brainId: string) {
   const { target } = resolved;
   const all = await previousEntities(db, resolved);
@@ -209,14 +262,24 @@ async function previewMove(db: BrainEngine, opts: MoveOpts, resolved: Awaited<Re
     FROM facts f WHERE f.source_id=$1 AND f.entity_slug=ANY($3::text[]) AND ${ACTIVE} AND ((${DERIVED}) IS NOT TRUE OR f.source_markdown_slug IS NULL)`,
     [opts.sourceId, [...AUDIT_ROW_SOURCES], from]);
   const limit = checkedLimit(opts.limit, 200);
-  const rows = await db.executeRaw<Candidate>(`SELECT ${COLUMNS} FROM facts f WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE}
-    AND f.entity_slug=ANY($3::text[]) AND f.source_markdown_slug IS NOT NULL ORDER BY f.id LIMIT $4`, [opts.sourceId, [...AUDIT_ROW_SOURCES], from, limit + 1]);
+  const candidates: Candidate[] = [];
+  let cursor = 0;
+  for (;;) {
+    const chunk = await db.executeRaw<Candidate>(`SELECT ${COLUMNS} FROM facts f WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE}
+      AND f.entity_slug=ANY($3::text[]) AND f.source_markdown_slug IS NOT NULL AND f.id > $4 ORDER BY f.id LIMIT 500`,
+      [opts.sourceId, [...AUDIT_ROW_SOURCES], from, cursor]);
+    if (!chunk.length) break;
+    candidates.push(...chunk);
+    cursor = Number(chunk[chunk.length - 1]!.id);
+    if (chunk.length < 500) break;
+  }
   const skipped: SkipCounts = {};
-  const items = await safeMoves(db, opts.sourceId, target.to_entity, rows.slice(0, limit), skipped);
-  const record = await readRecordedOwnerEntity(db, opts.sourceId);
-  const advanceEmpty = !rows.length && record?.member === target.member && from.includes(record.entity_slug);
-  return { kind: 'owner-move-entity-v1', brain_id: brainId, ...target, from_entities: from, from_filter: opts.from ?? null, limit, rows: items, advance_empty_record: advanceEmpty, skipped,
-    ...excluded!, slot_collisions: items.filter(i => i.slot !== null).length, has_more: rows.length > limit };
+  const allSafe = await safeMoves(db, opts.sourceId, target.to_entity, candidates, skipped);
+  const { selected: items, hasMore } = selectMoveBatch(allSafe, limit, skipped);
+  const recorded = await readRecordedOwnerEntities(db, opts.sourceId);
+  const advanceEmpty = !candidates.length && recorded.some(r => r.member === target.member && from.includes(r.entity_slug));
+  return { kind: 'owner-move-entity-v1', brain_id: brainId, ...target, from_entities: from, from_filter: opts.from ?? null, limit, rows: items,
+    advance_empty_record: advanceEmpty, skipped, ...excluded!, slot_collisions: items.filter(i => i.slot !== null).length, has_more: hasMore };
 }
 type Manifest = Awaited<ReturnType<typeof previewMove>>;
 
@@ -231,7 +294,7 @@ function moveGroups(rows: Item[]): Item[][] {
 export async function runOwnerMoveEntity(engine: BrainEngine, config: GBrainConfig, opts: MoveOpts) {
   const argv = moveArgv(opts);
   if (opts.apply === true && !opts.expect) throw opError('invalid_params', 'Moving owner facts requires the preview hash.', 'Preview first, then use --apply --expect with its hash.', { fix: previewFix(argv) });
-  const resolved = await resolveTarget(engine, opts.sourceId);
+  const resolved = await resolveTarget(engine, opts.sourceId, opts.brainFlag);
   const brainId = opts.brainId ?? await engine.readPersistenceBrainId() ?? 'host';
   const key = { command: MOVE_APPROVAL, hash: opts.expect ?? '', previewCommand: argv.join(' ') } as const;
   let manifest: Manifest | undefined;
@@ -248,10 +311,11 @@ export async function runOwnerMoveEntity(engine: BrainEngine, config: GBrainConf
   if (opts.apply === true) {
     if (hash !== key.hash) throw changed(key.hash, argv);
     if (moved || manifest.advance_empty_record) {
-      const authority = await maintenancePreflight(engine, opts.sourceId).catch(e => writerFailure(e, opts.sourceId));
+      const authority = await maintenancePreflight(engine, opts.sourceId).catch(e => writerFailure(e, opts.sourceId, opts.brainFlag));
       if (!resumed) await saveApprovedSet(engine, key, [manifest]);
       moved = 0;
-      for (const rows of manifest.advance_empty_record ? [[]] : moveGroups(manifest.rows)) moved += await publish(engine, config, authority, { ...resolved.target, approval: hash, rows });
+      const groups = manifest.advance_empty_record ? [[]] : moveGroups(manifest.rows);
+      for (const rows of groups) moved += await publish(engine, config, authority, { ...resolved.target, rows, approval: hash }, opts.brainFlag);
       await clearApprovedSet(engine, key);
     }
   }
@@ -292,45 +356,38 @@ async function applyBatch(db: BrainEngine, batch: Batch): Promise<number> {
   }
   const moving = pending.map(r => Number(r.id));
   if (moving.length) {
-    await dropRekeyDuplicates(db, sourceId, { where: 'f.id=ANY($2::bigint[])', entity: '$3::text', sms: 'f.source_markdown_slug', params: [moving,batch.to_entity] });
-    const contexts = pending.map(r => batch.approval ? movedContext(r.context) :
-      appendContextNote(r.context?.split(CONTEXT_NOTE_SEPARATOR).filter(note => note !== SPEAKER_UNKNOWN_NOTE).join(CONTEXT_NOTE_SEPARATOR), OWNER_RELINK_NOTE));
-    const done = await db.executeRaw<{ id: number }>(`UPDATE facts f SET entity_slug=$2, context=x.ctx FROM unnest($3::bigint[],$4::text[]) AS x(id,ctx)
-      WHERE f.source_id=$1 AND f.id=x.id RETURNING f.id`, [sourceId,batch.to_entity,moving,contexts]);
-    if (done.length !== moving.length) throw opError('revision_conflict', 'A fact row disappeared during the repair.', 'Preview the owner repair again.');
+    await withTrustKeep(db, ['facts'], async () => {
+      await dropRekeyDuplicates(db, sourceId, { where: 'f.id=ANY($2::bigint[])', entity: '$3::text', sms: 'f.source_markdown_slug', params: [moving, batch.to_entity] });
+      const contexts = pending.map(r => batch.approval ? movedContext(r.context) :
+        appendContextNote(r.context?.split(CONTEXT_NOTE_SEPARATOR).filter(note => note !== SPEAKER_UNKNOWN_NOTE).join(CONTEXT_NOTE_SEPARATOR), OWNER_RELINK_NOTE));
+      const done = await db.executeRaw<{ id: number }>(`UPDATE facts f SET entity_slug=$2, context=x.ctx FROM unnest($3::bigint[],$4::text[]) AS x(id,ctx)
+        WHERE f.source_id=$1 AND f.id=x.id RETURNING f.id`, [sourceId, batch.to_entity, moving, contexts]);
+      if (done.length !== moving.length) throw opError('revision_conflict', 'A fact row disappeared during the repair.', 'Preview the owner repair again.');
+    });
     if (!manifest) await recordOwnerEntityChoice(db, sourceId, resolved.identity, batch.to_entity);
   }
   if (manifest && moving.length + already === ids.length) {
-    const check = [...new Set([...manifest.from_entities, ...await previousEntities(db, resolved)])];
-    const remain = await db.executeRaw(`SELECT 1 FROM facts f WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE} AND f.entity_slug=ANY($3::text[]) LIMIT 1`,
-      [sourceId, [...AUDIT_ROW_SOURCES], check]);
-    if (!remain.length) {
-      const expected = new Map(manifest.rows.map(r => [r.id,r.after]));
-      const landed = await db.executeRaw<Candidate>(`SELECT ${COLUMNS} FROM facts f WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE} AND f.id=ANY($3::bigint[]) AND f.entity_slug=$4`,
-        [sourceId, [...AUDIT_ROW_SOURCES], [...expected.keys()], batch.to_entity]);
-      if (landed.length === expected.size && landed.every(r => expected.get(Number(r.id)) === moveEvidence(r,r.context))) {
-        await recordOwnerEntityChoice(db, sourceId, resolved.identity, batch.to_entity);
-      }
-    }
+    const remaining = await activeDerivedOwnerEntities(db, sourceId, manifest.from_entities);
+    if (!remaining.length) await recordOwnerEntityChoice(db, sourceId, resolved.identity, batch.to_entity);
   }
   return moving.length + already;
 }
 
-async function publish(engine: BrainEngine, config: GBrainConfig, authority: MaintenanceAuthority | null, batch: Batch): Promise<number> {
+async function publish(engine: BrainEngine, config: GBrainConfig, authority: MaintenanceAuthority | null, batch: Batch, brainFlag?: string): Promise<number> {
   const pages = [...new Set([...pagesOf(batch.rows), batch.to_entity])];
   if (!authority) return writeDerivedFacts(engine, batch.source_id, batch.rows[0]?.page ?? batch.to_entity, async tx => {
     await lockPageKeys(tx, pages.map(slug => ({ sourceId: batch.source_id, slug, incarnation: batch.source_incarnation })));
     if (await managedPersistenceEnabled(tx)) throw new OperationError('writer_coordinator_required', 'Managed owner facts must be updated through the coordinator.',
       `Run gbrain sources writer status --source ${batch.source_id} --json, then rerun through the canonical writer.`);
     return applyBatch(tx, batch);
-  }).catch(e => writerFailure(e, batch.source_id));
+  }).catch(e => writerFailure(e, batch.source_id, brainFlag));
   const kind = batch.approval ? OWNER_MOVE_INTENT : OWNER_RELINK_INTENT;
   const anchor = batch.approval ? OWNER_MOVE_ANCHOR : OWNER_RELINK_ANCHOR;
   for (let attempt = 0; ; attempt++) {
     const h = previewHash([kind,batch,attempt]);
     const id = `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`;
     const prior = await getWriteRequest(engine, authority.writer.principal, id);
-    if (prior && isTerminal(prior) && (prior.state !== 'committed' || Number(prior.outcome?.updated) < batch.rows.length)) continue;
+    if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
     try {
       if (prior) await authorizeStoredRequest(engine, prior);
       const receipt = prior ? writeResponse(await waitForWrite(engine, prior, config, authority.wait?.ms())) :
@@ -338,10 +395,10 @@ async function publish(engine: BrainEngine, config: GBrainConfig, authority: Mai
       return Number(receipt.updated);
     } catch (error) {
       if (error instanceof OperationError && error.code === 'write_pending') {
-        error.fix = readFix('Read the pending receipt, then resume the same repair.', { argv: ['gbrain','write-request','--',id] });
+        error.fix = readFix('Read the pending receipt, then resume the same repair.', { argv: [...gbrainCmd(brainFlag), 'write-request', '--', id] });
         error.requestId = id;
       }
-      writerFailure(error, batch.source_id);
+      writerFailure(error, batch.source_id, brainFlag);
     }
   }
 }

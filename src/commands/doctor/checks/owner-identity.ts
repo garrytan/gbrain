@@ -2,18 +2,19 @@
  * owner_identity doctor check (GST-3216): who gbrain takes the brain's owner to be. Warns when an identifier is claimed
  * by two members (it then counts for neither), when a Google source on a brain with several people is bound to no
  * member (its account is not counted), when the schema pack's person types cannot be loaded (no person page was
- * searched), or when a source's current owner entity differs from the recorded owner entity choice (read-only: never
- * writes the checkpoint; points at `gbrain facts relink --owner --move-entity`). Details carry counts, slugs and
- * kinds only; the identifiers themselves are printed by `gbrain identity` on the local CLI. Several person pages
- * carrying an owner email are not a problem: each counts as the owner and facts go to the fallback owner page.
+ * searched), or when a source's current owner entity differs from a recorded prior owner entity or an alternate owner
+ * page that still holds active derived conversation facts (read-only: never writes checkpoints; points at
+ * `gbrain facts relink --owner --move-entity`). Details carry counts, slugs and kinds only; the identifiers themselves
+ * are printed by `gbrain identity` on the local CLI. Several person pages carrying an owner email are not a problem:
+ * each counts as the owner and facts go to the fallback owner page.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
-import { ownerIdentity, type OwnerEntityBasis, type OwnerIdentity } from '../../../core/identity/owner.ts';
-import { listRecordedOwnerEntities, ownerEntityBasis } from '../../../core/identity/owner-entity-record.ts';
-import { ownerOf } from '../../../core/facts/conversation-owner-guard.ts';
+import { ownerIdentity, type OwnerEntityBasis } from '../../../core/identity/owner.ts';
+import { activeDerivedOwnerEntities, listSourceOwnerRecords, ownerEntityBasis } from '../../../core/identity/owner-entity-record.ts';
+import { ownerOf, sourceIdentity } from '../../../core/facts/conversation-owner-guard.ts';
 
 export interface OwnerEntityFlip {
   source_id: string;
@@ -23,28 +24,39 @@ export interface OwnerEntityFlip {
   to_basis: OwnerEntityBasis;
 }
 
-async function detectOwnerEntityFlips(engine: BrainEngine, defaultIdentity: OwnerIdentity): Promise<OwnerEntityFlip[]> {
-  const recorded = await listRecordedOwnerEntities(engine);
-  if (!recorded.length) return [];
-  const byMember = new Map<string, OwnerIdentity>([[defaultIdentity.member ?? '', defaultIdentity]]);
+async function detectOwnerEntityFlips(engine: BrainEngine): Promise<OwnerEntityFlip[]> {
+  const sources = await listSourceOwnerRecords(engine);
   const flips: OwnerEntityFlip[] = [];
-  for (const rec of recorded) {
-    const key = rec.member ?? '';
-    let identity = byMember.get(key);
-    if (!identity) {
-      identity = await ownerIdentity(engine, rec.member ? { member: rec.member } : {});
-      byMember.set(key, identity);
-    }
+  for (const src of sources) {
+    const identity = await sourceIdentity(engine, src.source_id);
     if (identity.degraded) continue;
-    const current = ownerOf(identity, rec.source_id);
-    if (current.entity === rec.entity_slug) continue;
-    flips.push({
-      source_id: rec.source_id,
-      from_entity: rec.entity_slug,
-      to_entity: current.entity,
-      from_basis: rec.basis,
-      to_basis: ownerEntityBasis(identity, rec.source_id, current.entity),
-    });
+    const current = ownerOf(identity, src.source_id);
+    const toBasis = ownerEntityBasis(identity, src.source_id, current.entity);
+    const seen = new Set<string>();
+    for (const rec of src.entries) {
+      if (rec.member !== identity.member || rec.entity_slug === current.entity || seen.has(rec.entity_slug)) continue;
+      seen.add(rec.entity_slug);
+      flips.push({
+        source_id: src.source_id,
+        from_entity: rec.entity_slug,
+        to_entity: current.entity,
+        from_basis: rec.basis,
+        to_basis: toBasis,
+      });
+    }
+    const unrecordedAlso = current.also.filter(slug => slug !== current.entity && !seen.has(slug));
+    if (unrecordedAlso.length) {
+      for (const slug of await activeDerivedOwnerEntities(engine, src.source_id, unrecordedAlso)) {
+        seen.add(slug);
+        flips.push({
+          source_id: src.source_id,
+          from_entity: slug,
+          to_entity: current.entity,
+          from_basis: ownerEntityBasis(identity, src.source_id, slug),
+          to_basis: toBasis,
+        });
+      }
+    }
   }
   return flips;
 }
@@ -57,7 +69,7 @@ export async function ownerIdentityCheck(engine: BrainEngine): Promise<Check> {
     const severalPages = id.pages.length > 1;
     const unbound = id.skipped_sources.filter(s => s.reason === 'unbound_on_shared_brain').length;
     const noTypes = id.degraded === 'person_types_unavailable';
-    const flips = await detectOwnerEntityFlips(engine, id);
+    const flips = await detectOwnerEntityFlips(engine);
     const details: Record<string, unknown> = {
       owner_member_set: id.member !== null, identifiers: id.identifiers.length, identifier_kinds: kinds,
       entity_basis: id.entity.basis, identifier_shared: shared, several_pages: severalPages, unbound_google_sources: unbound,

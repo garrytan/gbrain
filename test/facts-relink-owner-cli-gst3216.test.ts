@@ -16,6 +16,8 @@ import { renderThreadPage } from '../src/core/google/google-render.ts';
 import { slugifyPath } from '../src/core/sync.ts';
 import { appendContextNote } from '../src/core/facts/subject-infer.ts';
 import { SPEAKER_UNKNOWN_NOTE } from '../src/core/facts/conversation-owner-guard.ts';
+import { outcomeSession, regularPageVersionToken } from '../src/core/facts/conversation-window-extract.ts';
+import { TERMINAL_AUDIT_SOURCE } from '../src/core/facts/audit-sources.ts';
 
 const ACCOUNT = 'alice@example.com';
 const SOURCE_ID = 'mail-a';
@@ -53,6 +55,20 @@ beforeAll(async () => {
       account: ACCOUNT,
       messages: [
         {
+          id: 'm0',
+          threadId: 'thread-cli-1',
+          from: 'Bob Example <bob@example.com>',
+          fromAddress: 'bob@example.com',
+          to: [`Alice Example <${ACCOUNT}>`],
+          cc: [],
+          subject: 'Plans',
+          dateIso: '2026-01-10T09:50:00Z',
+          internalDateMs: Date.parse('2026-01-10T09:50:00Z'),
+          labelIds: ['INBOX'],
+          listUnsubscribe: false,
+          bodyText: 'Where are you headed next month?',
+        },
+        {
           id: 'm1',
           threadId: 'thread-cli-1',
           from: `Alice Example <${ACCOUNT}>`,
@@ -75,10 +91,15 @@ beforeAll(async () => {
       noEmbed: true,
       content_author: 'connector:google',
     });
+    const seededPage = (await engine.getPage(seededSlug, { sourceId: SOURCE_ID }))!;
     await engine.executeRaw(
       `INSERT INTO facts(source_id, source_markdown_slug, entity_slug, fact, context, attributed_to, source, row_num)
        VALUES($1, $2, NULL, 'Moving to Austin next month', $3, 'user', 'cli:extract-conversation-facts', 1)`,
-      [SOURCE_ID, seededSlug, appendContextNote(`from ${seededSlug} segment 2026-01-10T00:00:00Z..2026-01-10T23:59:59Z`, SPEAKER_UNKNOWN_NOTE)],
+      [SOURCE_ID, seededSlug, appendContextNote(`from ${seededSlug} segment 2026-01-10T09:50:00Z..2026-01-10T10:00:00Z`, SPEAKER_UNKNOWN_NOTE)],
+    );
+    await engine.executeRaw(
+      `INSERT INTO facts(source_id, source_markdown_slug, fact, source, source_session) VALUES($1, $2, 'EXTRACTION_COMPLETE', $3, $4)`,
+      [SOURCE_ID, seededSlug, TERMINAL_AUDIT_SOURCE, outcomeSession(TERMINAL_AUDIT_SOURCE, seededSlug, regularPageVersionToken(seededPage))],
     );
   } finally {
     await engine.disconnect();
@@ -147,6 +168,12 @@ describe('GST-3216 PR 2b real CLI journey', () => {
       code: 'preview_changed',
       fix: { argv: ['gbrain', 'identity', 'backfill', '--source', SOURCE_ID, '--json', '--brain', 'host'] },
     });
+
+    // 3b. Appending --dry-run to an approved apply command refuses and writes nothing.
+    const dryConflict = runCli(['identity', 'backfill', '--source', SOURCE_ID, '--apply', '--expect', bfPreview.preview_hash, '--dry-run']);
+    expect(dryConflict.status).toBe(2);
+    const stillPending = JSON.parse(runCli(['identity', 'backfill', '--source', SOURCE_ID, '--json']).stdout);
+    expect(stillPending.eligible).toBe(1);
 
     // 4. Apply with exact --expect stamps speaker_owner
     const bfApply = runCli(['identity', 'backfill', '--source', SOURCE_ID, '--apply', '--expect', bfPreview.preview_hash, '--json']);

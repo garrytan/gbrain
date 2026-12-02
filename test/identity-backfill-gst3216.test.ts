@@ -43,8 +43,8 @@ const text = `**Me** (${date}): Hello.`;
 const heading = `## → Alice Example <${account}> · ${date}`;
 const sourceId = 'texts';
 const slug = 'imessage/example/2026-01-01';
-const markdown = ['---', 'type: imessage', 'title: Bob Example 2026-01-01', 'messages: 1', 'connector: imessage', 'source_kind: imessage', 'visibility: private', '---', '', text].join('\n');
-const fm = { connector: 'imessage', source_kind: 'imessage', messages: 1 };
+const markdown = ['---', 'type: imessage', 'title: Bob Example 2026-01-01', 'group: false', 'messages: 1', 'connector: imessage', 'source_kind: imessage', 'visibility: private', '---', '', text].join('\n');
+const fm = { connector: 'imessage', source_kind: 'imessage', group: false, messages: 1 };
 const me = { label: 'Me', basis: 'is_from_me' as const, turns: 1 };
 const backfill = () => import('../src/core/identity/speaker-backfill.ts');
 
@@ -58,11 +58,15 @@ test('the renderer never puts the sent arrow on an incoming heading or hides an 
 
 test('proof requires connector evidence, exact turns and unambiguous labels', async () => {
   const { proveStoredSpeakerOwner: prove } = await backfill();
-  const page = { slug, title: 'Bob Example 2026-01-01', type: 'imessage', frontmatter: fm, compiled_truth: text, content_hash: 'hash',
+  const page = { slug, title: 'Bob Example 2026-01-01', type: 'imessage', frontmatter: fm as Record<string, unknown>, compiled_truth: text, content_hash: 'hash',
     content_author: 'connector:imessage', content_author_hash: 'hash' };
   const im = (change: Partial<typeof page> = {}) => prove({ ...page, ...change }, 'imessage', { member: null });
   expect(im()).toEqual({ marker: me });
   expect(im({ title: 'Me 2026-01-01' })).toEqual({ reason: 'label_collision' });
+  expect(im({ title: 'Me: 2026-01-01' })).toEqual({ reason: 'label_collision' });
+  expect(im({ title: '(Me) 2026-01-01' })).toEqual({ reason: 'label_collision' });
+  expect(im({ frontmatter: { ...fm, group: true }, title: 'Family 2026-01-01' })).toEqual({ reason: 'group_unproven' });
+  expect(im({ frontmatter: { connector: 'imessage', source_kind: 'imessage', messages: 1 } })).toEqual({ reason: 'group_unproven' });
   expect(im({ compiled_truth: text.replace('Me', '👤 Me') })).toEqual({ reason: 'label_collision' });
   expect(im({ compiled_truth: text + '\n' + text })).toEqual({ reason: 'turn_count_mismatch' });
   expect(im({ content_author: 'mcp:put_page' })).toEqual({ reason: 'untrusted_writer' });
@@ -75,8 +79,12 @@ test('proof requires connector evidence, exact turns and unambiguous labels', as
   expect(gmail({ compiled_truth: heading.replace(account, 'bob@example.com') })).toEqual({ reason: 'sent_unproven' });
   expect(gmail({ compiled_truth: heading + '\n' + heading })).toEqual({ reason: 'heading_count_mismatch' });
   expect(gmail({ compiled_truth: heading.replace('→ ', '→ → ') })).toEqual({ reason: 'sent_unproven' });
-  expect(gmail({ compiled_truth: heading + '\nFirst reply.\n' + heading.replace('14:00', '18:12') + '\nSecond reply.',
-    frontmatter: { ...mail.frontmatter, message_count: 2 } })).toEqual({ marker: { label: 'Alice Example', basis: 'gmail_sent', turns: 2 } });
+  // Pigeonhole proof: 1 arrow heading + 1 incoming heading proves the single arrow heading is Gmail SENT.
+  expect(gmail({ compiled_truth: '## Bob Example <bob@example.com> · 2026-01-01 13:00\nHello.\n' + heading + '\nReply.',
+    frontmatter: { ...mail.frontmatter, message_count: 2 } })).toEqual({ marker: { label: 'Alice Example', basis: 'gmail_sent', turns: 1 } });
+  // Multiple arrow headings on a pre-fix page cannot rule out a spoofed incoming "→" From header, so fail closed.
+  expect(gmail({ compiled_truth: heading + '\nFirst reply.\n' + heading.replace('14:00', '18:12') + '\nSpoofed or second.',
+    frontmatter: { ...mail.frontmatter, message_count: 2 } })).toEqual({ reason: 'sent_unproven' });
 });
 
 test('splicing preserves the rest of the file byte-for-byte, including CRLF and comments', async () => {
@@ -114,7 +122,7 @@ for (const backend of testBackends()) describe(`[${backend}] identity backfill`,
       [sourceId, slug, TERMINAL_AUDIT_SOURCE, outcomeSession(TERMINAL_AUDIT_SOURCE, slug, regularPageVersionToken(p))]);
     await engine.executeRaw(`INSERT INTO extract_atoms_page_state(source_incarnation,page_id,content_hash,fail_count,tombstoned)
       SELECT incarnation,$2,$3,2,true FROM sources WHERE id=$1`, [sourceId, p.id, p.content_hash]);
-    await engine.executeRaw(`INSERT INTO chronicle_page_state(source_id,page_id,content_hash,extractor_version,slug,state,trigger) VALUES($1,$2,$3,1,$4,'skipped','auto')`, [sourceId,p.id,p.content_hash,slug]);
+    await engine.executeRaw(`INSERT INTO chronicle_page_state(source_id,page_id,content_hash,extractor_version,slug,state,trigger,campaign_id,cost_usd) VALUES($1,$2,$3,1,$4,'extracted','backfill','camp-1',0.25),($1,$2,$3,2,$4,'pending','auto','camp-1',0)`, [sourceId,p.id,p.content_hash,slug]);
     await engine.executeRaw(`INSERT INTO page_extraction_state(page_id,pipeline,pipeline_version,watermark_bytes,watermark_sha256) VALUES($1,'conversation_facts',1,15,'example')`, [p.id]);
     await engine.setConfig('embedding_model', 'openai:text-embedding-3-small');
     const projection = (await readProjectionSnapshot(engine, slug, sourceId))!;
@@ -134,7 +142,10 @@ for (const backend of testBackends()) describe(`[${backend}] identity backfill`,
     expect(await vectors()).toEqual(embedded);
     expect(await engine.executeRaw('SELECT * FROM page_extraction_state')).toEqual(watermark);
     expect(await engine.executeRaw('SELECT tombstoned,fail_count FROM extract_atoms_page_state WHERE page_id=$1', [p.id])).toEqual(Array(2).fill({ tombstoned: true, fail_count: 2 }));
-    expect(await engine.executeRaw('SELECT state FROM chronicle_page_state WHERE page_id=$1', [p.id])).toEqual([{ state: 'skipped' }, { state: 'skipped' }]);
+    const { campaignSpentUsd } = await import('../src/core/chronicle/campaign.ts');
+    expect(await campaignSpentUsd(engine, 'camp-1')).toBe(0.25);
+    expect(await engine.executeRaw('SELECT extractor_version, state, campaign_id, cost_usd::float8 AS cost_usd FROM chronicle_page_state WHERE page_id=$1 AND content_hash=$2 ORDER BY extractor_version',
+      [p.id, live.items[0]!.new_content_hash])).toEqual([{ extractor_version: 1, state: 'extracted', campaign_id: null, cost_usd: 0 }]);
   }, 60_000);
   test('stale extraction tokens are not promoted, and a remote edit loses writer proof', async () => {
     const { previewIdentityBackfill: preview, applyIdentityBackfill: apply } = await backfill();
@@ -164,6 +175,16 @@ for (const backend of testBackends()) describe(`[${backend}] identity backfill`,
     await bindMemberSource(engine, 'alice-example', sourceId);
     await bindMemberSource(engine, 'bob-example', sourceId);
     await expect(preview(engine, { sourceId })).rejects.toMatchObject(refusal);
+    // Rebinding an iMessage source onto a different member on the same incarnation after prior owner facts were recorded fails closed.
+    const { recordOwnerEntityChoice } = await import('../src/core/identity/owner-entity-record.ts');
+    const { ownerIdentity } = await import('../src/core/identity/owner.ts');
+    await engine.executeRaw('DELETE FROM access_member_sources WHERE source_id=$1', [sourceId]);
+    await bindMemberSource(engine, 'alice-example', sourceId);
+    const aliceId = await ownerIdentity(engine, { member: 'alice-example' });
+    await recordOwnerEntityChoice(engine, sourceId, aliceId, aliceId.entity.slug);
+    await engine.executeRaw('DELETE FROM access_member_sources WHERE source_id=$1', [sourceId]);
+    await bindMemberSource(engine, 'bob-example', sourceId);
+    await expect(preview(engine, { sourceId })).rejects.toMatchObject({ code: 'shared_source_unowned' });
   });
 });
 
@@ -278,7 +299,7 @@ for (const backend of testBackends()) describe(`[${backend}] connector files dur
       throw new OperationError('commit_lock_busy', 'Another writer held the commit lock.', 'Retry once the other writer finishes.');
     });
     try {
-      await expect(applyIdentityBackfill(engine, cfg, { sourceId, expect: preview.preview_hash })).rejects.toMatchObject({
+      await expect(applyIdentityBackfill(engine, cfg, { sourceId, expect: preview.preview_hash, retryDelayMs: 0 })).rejects.toMatchObject({
         code: 'commit_lock_busy',
         fix: { argv: preview.apply_argv },
       });
@@ -292,7 +313,7 @@ for (const backend of testBackends()) describe(`[${backend}] connector files dur
 
   test('the iMessage owned folder can rebuild the trusted marker and the next sync does not hold the day', async () => {
     const sourceId = 'imessage-a';
-    const threadId = '+15555550100';
+    const threadId = 'chat-example-1';
     const day = '2026-01-01';
     const relPath = imessagePagePath(imessageChatKey(threadId), day);
     const slug = slugifyPath(relPath);
@@ -330,6 +351,48 @@ for (const backend of testBackends()) describe(`[${backend}] connector files dur
     expect((await sync()).failedFiles ?? 0).toBe(0);
     expect((await readOwnedState(engine, sourceId, incarnation, 'imessage'))?.held?.[relPath]).toBeUndefined();
     expect((await readSpeakerOwners(engine, [{ source_id: sourceId, slug }]))[0]?.status).toBe('trusted');
+  }, 60_000);
+
+  test('Google backfill honors config.g_dir over local_path, skips missing canonical files, holds commit lock and pins --brain', async () => {
+    const gDir = mkdtempSync(join(tmpdir(), 'gbrain-identity-gdir-'));
+    try {
+      const gGit = (...args: string[]) => { const r = git(gDir, args); if (r.code) throw new Error(r.stderr); return r.stdout.trim(); };
+      gGit('init', '-q', '-b', 'main');
+      gGit('config', 'user.name', 'alice-example');
+      gGit('config', 'user.email', 'alice@example.invalid');
+      gGit('commit', '--allow-empty', '-qm', 'Init gdir');
+      const sourceId = 'mail-gdir';
+      const thread = { threadId: 'gdir-1', account, messages: [msg(`Alice Example <${account}>`, ['SENT'])] };
+      const { relPath, markdown: mailMd } = renderThreadPage(thread)!;
+      const gPath = join(gDir, relPath);
+      const slug = slugifyPath(relPath);
+      await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+        [sourceId, root, JSON.stringify({ kind: 'google', g_account: account, g_dir: gDir })]);
+      await importFromContent(engine, slug, mailMd, { sourceId, sourcePath: relPath, noEmbed: true, content_author: 'connector:google' });
+      const { previewIdentityBackfill, applyIdentityBackfill } = await backfill();
+      // Missing expected file under g_dir must skip as file_drift rather than silently patching database-only.
+      expect(await previewIdentityBackfill(engine, { sourceId })).toMatchObject({ eligible: 0, skipped: { file_drift: 1 } });
+      mkdirSync(dirname(gPath), { recursive: true });
+      writeFileSync(gPath, mailMd);
+      gGit('add', '--', relPath);
+      gGit('commit', '-qm', 'Add canonical g_dir mail');
+      const preview = await previewIdentityBackfill(engine, { sourceId, brainFlag: 'work' });
+      expect(preview.eligible).toBe(1);
+      expect(preview.items[0]!.file_mode).toBe('google_file');
+      expect(preview.apply_argv.slice(0, 3)).toEqual(['gbrain', '--brain', 'work']);
+      let lockHeldDuringCommit = false;
+      const realCommit = commitPushMod.commitAndPush;
+      const spy = spyOn(commitPushMod, 'commitAndPush').mockImplementation((opts) => {
+        lockHeldDuringCommit = Boolean(process.env[commitPushMod.COMMIT_LOCK_ENV]);
+        return realCommit(opts);
+      });
+      try {
+        expect(await applyIdentityBackfill(engine, cfg, { sourceId, expect: preview.preview_hash, brainFlag: 'work' })).toMatchObject({ applied: 1 });
+      } finally { spy.mockRestore(); }
+      expect(lockHeldDuringCommit).toBe(true);
+      expect(readFileSync(gPath, 'utf8')).toContain('speaker_owner: ');
+      expect(existsSync(join(root, relPath))).toBe(false);
+    } finally { rmSync(gDir, { recursive: true, force: true }); }
   }, 60_000);
 });
 

@@ -28,8 +28,11 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
       setCliExitVerdict(1);
       return;
     }
+    const { getCliOptions } = await import('../../core/cli-options.ts');
     const config = ctx.SELECTED_CONFIG_BY_ENGINE.get(eng) ?? ({ engine: eng.kind } as never);
-    setCliExitVerdict(await facts.runFactsCommand(eng, args, config, sourceId));
+    const resolvedBrain = ctx.dbMarkerBrainId();
+    const brainFlag = getCliOptions().brain || (resolvedBrain && resolvedBrain !== 'host' ? resolvedBrain : undefined);
+    setCliExitVerdict(await facts.runFactsCommand(eng, args, config, sourceId, brainFlag));
   } finally {
     await finishCliTeardown({ engine: eng });
   }

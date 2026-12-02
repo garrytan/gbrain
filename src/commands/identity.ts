@@ -67,7 +67,7 @@ function formatArgv(argv: readonly string[]): string {
 
 export function renderIdentityBackfillPreview(p: IdentityBackfillPreview): string {
   const lines = [
-    `Preview: ${p.eligible} page(s) in source ${p.source_id} (${p.source_kind}) can be marked with speaker_owner (estimated spend: $${p.estimated_spend_usd.toFixed(2)}; no extraction watermark moves).`,
+    `Preview: ${p.eligible} page(s) in source ${p.source_id} (${p.source_kind}${p.member ? `, member ${p.member}` : ''}) can be marked with speaker_owner (estimated spend: $${p.estimated_spend_usd.toFixed(2)}; no extraction watermark moves).`,
   ];
   const skipped = Object.entries(p.skipped).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
   if (skipped.length) {
@@ -95,12 +95,13 @@ export function renderIdentityBackfillResult(r: Awaited<ReturnType<typeof applyI
   return `Backfilled speaker_owner in source ${r.source_id}: ${parts.join(', ')}.`;
 }
 
-async function runIdentityBackfill(engine: BrainEngine, args: string[], config?: GBrainConfig): Promise<void> {
+async function runIdentityBackfill(engine: BrainEngine, args: string[], config?: GBrainConfig, brainFlag?: string): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { console.log(HELP); return; }
   let sourceId: string | undefined;
   let slugs: string[] | undefined;
   let limit: number | undefined;
   let apply = false;
+  let dryRun = false;
   let expect: string | undefined;
   let json = false;
   for (let i = 0; i < args.length; i++) {
@@ -108,7 +109,7 @@ async function runIdentityBackfill(engine: BrainEngine, args: string[], config?:
     const v = args[i + 1];
     if (a === '--json') json = true;
     else if (a === '--apply') apply = true;
-    else if (a === '--dry-run') continue;
+    else if (a === '--dry-run') dryRun = true;
     else if (a === '--source' || a === '--slugs' || a === '--limit' || a === '--expect') {
       if (v === undefined || v.startsWith('--')) {
         throw usageError(`gbrain identity backfill: ${a} requires a value.`, 'Run gbrain identity backfill --source <id> to preview eligible pages.');
@@ -130,21 +131,24 @@ async function runIdentityBackfill(engine: BrainEngine, args: string[], config?:
   if (!sourceId) {
     throw usageError('gbrain identity backfill: pass --source <id>.', 'List active sources with gbrain sources list --json, then run gbrain identity backfill --source <id>.');
   }
+  if (apply && dryRun) {
+    throw usageError('gbrain identity backfill: pass either --dry-run or --apply, not both.', 'Omit --apply to preview, or omit --dry-run to apply the approved preview.');
+  }
   if (!apply && expect) {
     throw usageError('gbrain identity backfill: --expect requires --apply.', 'Run with --apply --expect <hash>, or omit --expect to preview.');
   }
   if (apply) {
     const cfg = config ?? ({ engine: engine.kind } as GBrainConfig);
-    const result = await applyIdentityBackfill(engine, cfg, { sourceId, slugs, limit, expect });
+    const result = await applyIdentityBackfill(engine, cfg, { sourceId, slugs, limit, expect, brainFlag });
     console.log(json ? JSON.stringify(result, null, 2) : renderIdentityBackfillResult(result));
     return;
   }
-  const preview = await previewIdentityBackfill(engine, { sourceId, slugs, limit });
+  const preview = await previewIdentityBackfill(engine, { sourceId, slugs, limit, brainFlag });
   console.log(json ? JSON.stringify(preview, null, 2) : renderIdentityBackfillPreview(preview));
 }
 
-export async function runIdentity(engine: BrainEngine, args: string[], config?: GBrainConfig): Promise<void> {
-  if (args[0] === 'backfill') { await runIdentityBackfill(engine, args.slice(1), config); return; }
+export async function runIdentity(engine: BrainEngine, args: string[], config?: GBrainConfig, brainFlag?: string): Promise<void> {
+  if (args[0] === 'backfill') { await runIdentityBackfill(engine, args.slice(1), config, brainFlag); return; }
   if (args.includes('--help') || args.includes('-h')) { console.log(HELP); return; }
   const at = args.indexOf('--member');
   const member = at >= 0 ? args[at + 1] : undefined;

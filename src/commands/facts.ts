@@ -257,7 +257,7 @@ export function formatOwnerMoveReport(r: Awaited<ReturnType<typeof runOwnerMoveE
 }
 
 /** GST-3216 `--owner` (and `--move-entity`): preview-first owner fact relink and entity-flip move. */
-async function runOwner(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string): Promise<number> {
+async function runOwner(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string, brainFlag?: string): Promise<number> {
   let targetSource = sourceId;
   let slugs: string[] | undefined;
   let from: string | undefined;
@@ -311,7 +311,7 @@ async function runOwner(engine: BrainEngine, args: string[], config: GBrainConfi
       console.error('gbrain facts relink --owner --move-entity: --expect requires --apply.');
       return 1;
     }
-    const report = await runOwnerMoveEntity(engine, config, { sourceId: targetSource, from, limit, apply, expect });
+    const report = await runOwnerMoveEntity(engine, config, { sourceId: targetSource, from, limit, apply, expect, brainFlag });
     console.log(json ? JSON.stringify(report, null, 2) : formatOwnerMoveReport(report));
     return 0;
   }
@@ -319,7 +319,7 @@ async function runOwner(engine: BrainEngine, args: string[], config: GBrainConfi
     console.error('gbrain facts relink --owner: --from and --expect are only valid with --move-entity.');
     return 1;
   }
-  const report = await runOwnerFactRelink(engine, config, { sourceId: targetSource, slugs, limit, apply });
+  const report = await runOwnerFactRelink(engine, config, { sourceId: targetSource, slugs, limit, apply, brainFlag });
   console.log(json ? JSON.stringify(report, null, 2) : formatOwnerRelinkReport(report));
   return 0;
 }
@@ -353,7 +353,7 @@ async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number
 }
 
 /** Exit code: 0 for complete and partial runs (limit or budget), 1 for usage errors. */
-export async function runFactsCommand(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string): Promise<number> {
+export async function runFactsCommand(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string, brainFlag?: string): Promise<number> {
   const sub = args[0];
   if (!sub || sub === '--help' || sub === '-h') {
     console.log(factsHelpText());
@@ -373,7 +373,7 @@ export async function runFactsCommand(engine: BrainEngine, args: string[], confi
     console.error('gbrain facts relink: pass either --owner or --conversation, not both.');
     return 1;
   }
-  if (rest.includes('--owner')) return runOwner(engine, rest, config, sourceId);
+  if (rest.includes('--owner')) return runOwner(engine, rest, config, sourceId, brainFlag);
   if (rest.includes('--conversation')) return runConversation(engine, rest, config, sourceId);
   const parsed = parseRelinkArgs(rest, sourceId);
   if (parsed.error) {

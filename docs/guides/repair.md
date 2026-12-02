@@ -5769,24 +5769,28 @@ What it checks and guarantees:
 
 - **Preview first, $0 spend:** running without `--apply` reads the source and
   prints eligible counts, skip reasons, sample slugs, `estimated_spend_usd: 0`,
-  and a `preview_hash`. Applying requires `--apply --expect <preview_hash>`.
+  and a `preview_hash`. Applying requires `--apply --expect <preview_hash>` and
+  refuses `--dry-run` alongside `--apply`.
 - **No paid re-extraction:** backfilling updates only `speaker_owner` in
   frontmatter, keeps verified connector authorship intact, preserves existing
-  embeddings, and never moves an extraction watermark.
-- **Canonical writes:** unmanaged files commit through `gbrain git commit-push`
-  (or the iMessage owned-folder writer) under the source lock; managed sources
-  publish through the coordinator and honor `writer_coordinator_required`.
+  embeddings and Chronicle ledger entries, and never moves an extraction
+  watermark.
+- **Canonical writes:** unmanaged Google files resolve under `config.g_dir`
+  and commit through `gbrain git commit-push` under the source commit lock
+  (iMessage uses the owned-folder writer); managed sources publish through the
+  coordinator and honor `writer_coordinator_required`.
 - **Recovery contract:** `commit_lock_busy` retries once before failing with
   `fix.argv` pointing to the same approved apply; `write_pending` exits 10
   with `fix.argv` naming `gbrain write-request -- <id>`; `shared_source_unowned`
-  and `preview_changed` carry read-only `fix.argv` recovery commands.
+  and `preview_changed` carry read-only `fix.argv` recovery commands. Passing
+  `--brain <name>` pins that brain in `apply_argv` and `fix.argv`.
 - **Stored-page evidence limits:** backfill works only from what the stored
   connector page holds (connector authorship, matching Google account, `SENT`
-  label, sent-arrow headings, message counts, and label-collision checks).
-  Because Gmail `labels` is a thread-level union and named iMessage groups may
-  have a group title separate from sender labels, structural checks are not an
-  independent per-message proof; any page that fails a structural or collision
-  check is skipped rather than guessed.
+  label, a single sent-arrow heading on legacy Gmail threads, explicit
+  `group: false` on iMessage 1:1 chats, message counts, and label-collision
+  checks). Group iMessage chats (`group_unproven`), multi-arrow legacy Gmail
+  threads, and any page that fails a structural or collision check are skipped
+  rather than guessed.
 
 After applying backfill, link any previously `speaker unknown` owner facts
 with `gbrain facts relink --owner --source <id>` (see

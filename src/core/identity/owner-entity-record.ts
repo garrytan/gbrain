@@ -13,19 +13,58 @@ export interface RecordedOwnerEntity {
   recorded_at: string;
 }
 
-const READ_RECORDS = `SELECT c.completed_keys->0 AS choice
-  FROM op_checkpoints c JOIN sources s ON s.id=c.fingerprint
-    AND s.incarnation::text=c.completed_keys->0->>'source_incarnation'
-  WHERE c.op=$1 AND s.archived IS NOT TRUE`;
+export interface SourceOwnerRecord {
+  source_id: string;
+  source_incarnation: string;
+  entries: RecordedOwnerEntity[];
+}
+
+function parseEntries(raw: unknown, sourceId: string, incarnation: string): RecordedOwnerEntity[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is RecordedOwnerEntity =>
+    !!item && typeof item === 'object'
+    && (item as RecordedOwnerEntity).source_id === sourceId
+    && (item as RecordedOwnerEntity).source_incarnation === incarnation
+    && typeof (item as RecordedOwnerEntity).entity_slug === 'string');
+}
+
+export async function listSourceOwnerRecords(engine: BrainEngine, sourceId?: string): Promise<SourceOwnerRecord[]> {
+  const rows = await engine.executeRaw<{ source_id: string; source_incarnation: string; completed_keys: unknown }>(
+    `SELECT s.id AS source_id, s.incarnation::text AS source_incarnation, c.completed_keys
+     FROM sources s LEFT JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id
+     WHERE s.archived IS NOT TRUE${sourceId ? ' AND s.id=$2' : ''} ORDER BY s.id`,
+    sourceId ? [OWNER_ENTITY_RECORD_OP, sourceId] : [OWNER_ENTITY_RECORD_OP],
+  );
+  return rows.map(row => ({
+    source_id: row.source_id,
+    source_incarnation: row.source_incarnation,
+    entries: parseEntries(row.completed_keys, row.source_id, row.source_incarnation),
+  }));
+}
+
+export async function readRecordedOwnerEntities(engine: BrainEngine, sourceId: string): Promise<RecordedOwnerEntity[]> {
+  return (await listSourceOwnerRecords(engine, sourceId))[0]?.entries ?? [];
+}
 
 export async function readRecordedOwnerEntity(engine: BrainEngine, sourceId: string): Promise<RecordedOwnerEntity | null> {
-  const [row] = await engine.executeRaw<{ choice: RecordedOwnerEntity }>(`${READ_RECORDS} AND s.id=$2`, [OWNER_ENTITY_RECORD_OP, sourceId]);
-  return row?.choice ?? null;
+  return (await readRecordedOwnerEntities(engine, sourceId))[0] ?? null;
 }
 
 export async function listRecordedOwnerEntities(engine: BrainEngine): Promise<RecordedOwnerEntity[]> {
-  const rows = await engine.executeRaw<{ choice: RecordedOwnerEntity }>(`${READ_RECORDS} ORDER BY s.id`, [OWNER_ENTITY_RECORD_OP]);
-  return rows.map(row => row.choice);
+  return (await listSourceOwnerRecords(engine)).flatMap(row => row.entries);
+}
+
+export async function activeDerivedOwnerEntities(engine: BrainEngine, sourceId: string, slugs: readonly string[]): Promise<string[]> {
+  if (!slugs.length) return [];
+  const rows = await engine.executeRaw<{ entity_slug: string }>(
+    `SELECT DISTINCT f.entity_slug FROM facts f
+     WHERE f.source_id=$1 AND f.entity_slug=ANY($2::text[])
+       AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
+       AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source <> ALL($3::text[])
+     ORDER BY f.entity_slug`,
+    [sourceId, [...new Set(slugs)], [...AUDIT_ROW_SOURCES]],
+  );
+  return rows.map(row => row.entity_slug);
 }
 
 export function ownerEntityBasis(identity: OwnerIdentity, sourceId: string, entitySlug: string): OwnerEntityBasis {
@@ -35,17 +74,28 @@ export function ownerEntityBasis(identity: OwnerIdentity, sourceId: string, enti
 }
 
 export async function recordOwnerEntityChoice(tx: BrainEngine, sourceId: string, identity: OwnerIdentity, entitySlug: string): Promise<void> {
-  await tx.executeRaw(`INSERT INTO op_checkpoints(op, fingerprint, completed_keys)
-    SELECT $1, s.id, jsonb_build_array(jsonb_build_object('source_id', s.id, 'source_incarnation', s.incarnation,
-      'member', $3::text, 'entity_slug', $4::text, 'basis', $5::text, 'recorded_at', now()))
-    FROM sources s WHERE s.id=$2 AND s.archived IS NOT TRUE
-    ON CONFLICT(op, fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()
-    WHERE ((op_checkpoints.completed_keys->0) - 'recorded_at') IS DISTINCT FROM ((EXCLUDED.completed_keys->0) - 'recorded_at')
-      AND (op_checkpoints.completed_keys->0->>'source_incarnation' IS DISTINCT FROM EXCLUDED.completed_keys->0->>'source_incarnation'
-        OR op_checkpoints.completed_keys->0->>'member' IS DISTINCT FROM $3
-        OR op_checkpoints.completed_keys->0->>'entity_slug' = $4
-        OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=$2 AND f.entity_slug=op_checkpoints.completed_keys->0->>'entity_slug'
-          AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
-          AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source <> ALL($6::text[])))`,
-    [OWNER_ENTITY_RECORD_OP, sourceId, identity.member, entitySlug, ownerEntityBasis(identity, sourceId, entitySlug), [...AUDIT_ROW_SOURCES]]);
+  const src = (await listSourceOwnerRecords(tx, sourceId))[0];
+  if (!src) return;
+  const basis = ownerEntityBasis(identity, sourceId, entitySlug);
+  const existing = src.entries;
+  const sameMember = existing.filter(entry => entry.member === identity.member);
+  const current = sameMember.find(entry => entry.entity_slug === entitySlug);
+  const others = sameMember.filter(entry => entry.entity_slug !== entitySlug);
+  const activeOthers = others.length ? new Set(await activeDerivedOwnerEntities(tx, sourceId, others.map(entry => entry.entity_slug))) : new Set<string>();
+  const kept = others.filter(entry => activeOthers.has(entry.entity_slug));
+  if (current && current.basis === basis && kept.length === others.length && sameMember.length === existing.length) return;
+  const nextEntry: RecordedOwnerEntity = {
+    source_id: src.source_id,
+    source_incarnation: src.source_incarnation,
+    member: identity.member,
+    entity_slug: entitySlug,
+    basis,
+    recorded_at: new Date().toISOString(),
+  };
+  const next = [...kept, nextEntry];
+  await tx.executeRaw(
+    `INSERT INTO op_checkpoints(op, fingerprint, completed_keys) VALUES ($1, $2, $3::text::jsonb)
+     ON CONFLICT(op, fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()`,
+    [OWNER_ENTITY_RECORD_OP, sourceId, JSON.stringify(next)],
+  );
 }

@@ -227,29 +227,33 @@ gbrain facts relink --owner --source <id> --json           # preview: counts and
 gbrain facts relink --owner --source <id> --apply --json   # apply only proven rows
 ```
 
-Only rows whose page now carries a trusted `speaker_owner` marker and proves
-the row's window link to the owner entity (no model call, $0). Rows whose
-owner subject came only from mention inference stay unlinked and list the paid
-`gbrain extract-conversation-facts --force --dry-run` preview command.
+Only rows whose page carries a trusted `speaker_owner` marker, a fresh
+revision-bound extraction audit, and an exact matching owner window link to the
+owner entity (no model call, $0), preserving each row's original trust tier and
+write origin. Rows whose owner subject came only from mention inference stay
+unlinked and list the paid `gbrain extract-conversation-facts --force --dry-run`
+preview command.
 
 When the owner entity changes later (for example, adding a person page with
 your email moves the owner entity from `memory/owner` to `people/alice-example`),
-`gbrain doctor --only owner_identity` reports the flip read-only and gives the
-preview command to move active derived conversation facts onto the new owner
-entity:
+`gbrain doctor --only owner_identity` reports the flip read-only (including
+across multiple flips or pre-upgrade split homes) and gives the preview command
+to move active derived conversation facts onto the new owner entity:
 
 ```bash
 gbrain facts relink --owner --move-entity --source <id> --json
 gbrain facts relink --owner --move-entity --source <id> --apply --expect <preview_hash> --json
 ```
 
-Moving requires `--apply --expect <preview_hash>` from the preview. Crossing
+Moving requires `--apply --expect <preview_hash>` from the preview. Skipped
+pages and rows never starve eligible batches under `--limit`, crossing
 supersession chains and withdrawn claims are skipped, and the recorded owner
-entity advances only after all moved rows land cleanly. On a managed brain,
-both commands publish through the coordinator; if a write stays pending (exit
-10, `write_pending`) or hits `writer_coordinator_required`, `preview_changed`,
-or `owner_degraded`, follow `fix.argv` in the JSON error envelope before
-resuming the same command.
+entity history advances only after all moved rows land cleanly. On a managed
+brain, both commands publish through the coordinator; if a write stays pending
+(exit 10, `write_pending`) or hits `writer_coordinator_required`,
+`preview_changed`, or `owner_degraded`, follow `fix.argv` in the JSON error
+envelope (preserving `--brain <name>` when passed) before resuming the same
+command.
 
 ## Why a fact was not linked
 

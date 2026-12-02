@@ -143,5 +143,33 @@ for (const kind of testBackends()) {
       expect((c.details as { owner_entity_changed?: unknown[] }).owner_entity_changed).toHaveLength(1);
       expect(JSON.stringify(c)).not.toContain(OWNER_MAIL);
     });
+
+    test('pre-upgrade split derived facts on an alternate owner page warn read-only without a checkpoint record', async () => {
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('mail-split', 'mail-split', jsonb_build_object('kind', 'google', 'g_account', $1::text))", [OWNER_MAIL]);
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A person.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'mail-split' });
+      await engine.executeRaw(
+        "INSERT INTO facts (source_id, entity_slug, fact, source, source_markdown_slug, row_num) VALUES ('mail-split', 'memory/owner', 'I live in Austin.', 'cli:extract-conversation-facts', 'emails/e1', 1)",
+      );
+      const c = await ownerIdentityCheck(engine);
+      expect(c.status).toBe('warn');
+      expect(c.details).toMatchObject({
+        owner_entity_changed: [expect.objectContaining({ source_id: 'mail-split', from_entity: 'memory/owner', to_entity: 'people/alice-example' })],
+      });
+      expect(c.fix?.argv).toEqual(['gbrain', 'facts', 'relink', '--owner', '--move-entity', '--source', 'mail-split', '--json']);
+    });
+
+    test('rebound source resolves its current owner via sourceIdentity consistently with move-entity', async () => {
+      await addMember(engine, 'alice-example', { email: OWNER_MAIL });
+      await addMember(engine, 'bob-example', { email: 'bob@example.com' });
+      await setOwner(engine, 'alice-example');
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('mail-rebind', 'mail-rebind', jsonb_build_object('kind', 'google', 'g_account', 'bob@example.com'))");
+      await engine.executeRaw("INSERT INTO access_member_sources (member_id, source_id) VALUES ('bob-example', 'mail-rebind')");
+      const aliceId = await ownerIdentity(engine, { member: 'alice-example' });
+      await recordOwnerEntityChoice(engine, 'mail-rebind', aliceId, 'memory/members/alice-example');
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A person.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'mail-rebind' });
+      // Source belongs to bob-example now; alice-example's stale record must not trigger an unfixable flip warning on mail-rebind.
+      const c = await ownerIdentityCheck(engine);
+      expect(c.status).toBe('ok');
+    });
   });
 }
