@@ -18,6 +18,7 @@ import { CONNECTOR_AUTHOR_KINDS, CONNECTOR_AUTHOR_PREFIX, TRUSTED_IMPORTER_VIAS,
 import type { BrainEngine } from '../engine.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { listMembers } from '../access/members.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 export const SPEAKER_OWNER_KEY = 'speaker_owner';
 export const SPEAKER_OWNER_BASES = ['is_from_me', 'gmail_sent', 'session_user', 'export_user'] as const;
@@ -95,8 +96,7 @@ export function speakerOwnerFromTurns(turns: ReadonlyArray<{ label: string; owne
  * is nobody's own, so its pages stay speaker-unknown (null).
  */
 export async function connectorSpeakerOwnerStamp(engine: BrainEngine, sourceId: string): Promise<SpeakerOwnerStamp | null> {
-  const bound = (await engine.executeRaw<{ member_id: string }>(
-    'SELECT member_id FROM access_member_sources WHERE source_id = $1 ORDER BY member_id', [sourceId])).map(r => r.member_id);
+  const bound = (await syncRows<{ member_id: string }>(engine, 'source_bound_members', [sourceId])).map(r => r.member_id);
   if (bound.length) return bound.length === 1 ? { member: bound[0]! } : null;
   const owner = await ownerMemberId(engine);
   const people = (await listMembers(engine)).filter(m => m.status === 'enabled' && m.kind === 'person');

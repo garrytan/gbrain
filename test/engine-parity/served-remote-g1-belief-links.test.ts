@@ -23,13 +23,17 @@ import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledg
 import { readBeliefHistoryPage } from '../../src/core/belief/history.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { withMemberClaim } from '../../src/core/member-claim.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { parityArms } from './harness.ts';
 
 const { parityTest } = parityArms(testBackends());
 
-const worldOnly = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: [], audience: null, audienceIdentities: [] }, fn));
+/** A remote world-only caller in the source `default`, with the member claim a remote operation carries (operation-load.ts). */
+const CLAIM = { clientId: 'belief-links-client', sourceId: 'default', allowedSources: null };
+const worldOnly = <T>(fn: () => Promise<T>) =>
+  withRemoteCaller(true, () => withCallerAccess({ identity: [], audience: null, audienceIdentities: [] }, () => withMemberClaim(CLAIM, fn)));
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const page = (title: string, frontmatter: Record<string, unknown> = {}) => ({ type: 'note' as const, title, compiled_truth: `${title}.`, timeline: '', frontmatter });
 

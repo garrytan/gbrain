@@ -19,6 +19,10 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   ...OWNER_IPC_TYPED_READS,
   'readStoredBodyBytes', 'readPageBodySizes', 'readFieldUsageSamples', 'listFiles', 'getCodeTraversalCache',
   'listSegmentedPages', 'hasWithdrawnFenceClaim',
+  // Hand reads refused for a remote caller (routes.ts OWNER_IPC_REMOTE_DENY): they still only read for a local caller.
+  'getAllConfig', 'batchLoadEmotionalInputs', 'getChunkReuseRows', 'getContradictionCacheEntry', 'getDreamVerdict', 'getFile',
+  'listEvalCandidates', 'listStalePagesForExtraction', 'listStaleTakes', 'sumStaleChunkChars',
+  'getPageTimestamps', 'getTakeEmbeddings', 'resolveSlugWithAliasDetailed', 'searchKeywordChunks',
   // The decide store: SELECTs only (getDecideProposal and getDecideReviewProposal may lock the row, released when
   // the call ends).
   'readDecideState', 'dailyDecideSpend', 'listDecideSpendBySlot', 'listDecideReceiptStats', 'decideSlotUsage',
@@ -122,8 +126,14 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
   importFromFile: 'getPage for the slug of that file',
   importImageFile: 'getPage for the slug of that file',
   importManagedFiles: 'getPage for each slug the call named',
+  // A forwarded registry write (whole-op.ts: put_page, add_tag, remove_tag): its request id replays the stored
+  // receipt, so the safe check is a rerun of runOperation with that same id, which also waits here until the earlier
+  // call has ended. The receipt reads (get_write_request) and get_page's snapshot read are named too, so each waits as well.
+  runOperation: 'getPage, readPageSnapshot, getTags or listFactsByEntity for the page the call named, or the write request the error names (readWriteRequestsByRequestId, readWriteRequest or readWriteRequestById); a rerun of runOperation with that same request id replays its receipt and never writes twice',
   snapshotStore: 'nothing: a snapshot writes only a new directory, so the brain is as it was; ask snapshotStatus for the operation id',
   snapshotStatus: 'nothing: it only reads what the owner remembers',
+  engineSwapFence: 'engineSwapFence with op read for the same run: install and accept are idempotent for one run, so run it again',
+  engineSwapProbeToken: 'nothing to read: a mint first removes every token of the run and remove is idempotent, so run it again',
 };
 
 /**

@@ -3,9 +3,10 @@
  *
  * The upsert, list, close, mute and thread-verdict statements are engine members
  * (engine-sql/open-loops.ts and engine-sql/loop-mutes.ts, served on Rust too);
- * this module lower-cases mute values and shapes the rows. The staleness pass and
- * the sender list still run through engine.executeRaw with the same SQL on both
- * SQL engines.
+ * this module lower-cases mute values and shapes the rows. The staleness pass is
+ * the named statement `stale_extracted_loops` (engine-sql/managed-connector-statements.ts,
+ * served on Rust by facts/loops.rs); the sender list still runs through
+ * engine.executeRaw with the same SQL on both SQL engines.
  *
  * JSONB discipline: evidence binds through `$N::text::jsonb` (the sanctioned
  * positional pattern) — never a bare `::jsonb` cast over JSON.stringify.
@@ -15,6 +16,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { connectorRows } from '../engine-sql/managed-connector-statements.ts';
 import { throwIfRequestAborted } from '../request-signal.ts';
 
 export type LoopType =
@@ -192,21 +194,7 @@ export async function listOpenLoops(
  * or >90 days without activity — aligned with HALFLIFE_DAYS.commitment.
  */
 export async function markStaleLoops(engine: BrainEngine, sourceId: string): Promise<number> {
-  const rows = await engine.executeRaw<{ id: number }>(
-    `UPDATE open_loops
-       SET status = 'stale', closed_at = now(), closed_by = 'staleness', updated_at = now()
-     WHERE source_id = $1 AND status = 'open' AND detector = 'llm_extract'
-       AND (
-         -- Overdue alone isn't stale: an actively-discussed commitment
-         -- (fresh last_activity_at) must not ping-pong stale->open->stale
-         -- against the upsert's reopen on every sweep.
-         (due_at IS NOT NULL AND due_at < now() - interval '14 days'
-            AND last_activity_at < now() - interval '14 days')
-         OR last_activity_at < now() - interval '90 days'
-       )
-     RETURNING id`,
-    [sourceId],
-  );
+  const rows = await connectorRows<{ id: number }>(engine, 'stale_extracted_loops', [sourceId]);
   return rows.length;
 }
 

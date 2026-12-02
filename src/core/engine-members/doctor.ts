@@ -58,8 +58,12 @@ export interface DoctorMembers {
   countAppliedTakeGrades(sourceIds: readonly string[] | null): Promise<number>;
 
   // Doctor reads, second set (engine-sql/doctor-derived.ts): the statements more doctor checks and their repairs ran through executeRaw.
-  /** The ignored-privacy-label values of live pages by key (at most 50 keys, 100001 pages scanned); `sourceIds` narrows it. */
-  readIgnoredPrivacyLabelCounts(opts: { sourceIds?: string[]; timeoutMs: number }): Promise<DoctorDerivedSql.IgnoredPrivacyLabelRow[]>;
+  /**
+   * The ignored-privacy-label values of live pages by key and value, largest first (at most `limit` groups, each row
+   * carrying the total group count; 100001 pages scanned); `sourceIds` narrows it. `honorAliases: false` (the brain's
+   * visibility.honor_aliases is off) counts the alias values (private, secret, ...) as ignored too; default true.
+   */
+  readIgnoredPrivacyLabelCounts(opts: { sourceIds?: string[]; honorAliases?: boolean; limit: number; timeoutMs: number }): Promise<DoctorDerivedSql.IgnoredPrivacyLabelRow[]>;
   /** Live pages of unarchived sources chunked below the safe-chunk fence: the ones a repair rebuilds and the ones it keeps. */
   countSafeIndexPending(sourceIds?: string[]): Promise<DoctorDerivedSql.RebuildableCounts>;
   /** Live pages whose text projection is behind and whose body holds a private key block: rebuildable and kept. */

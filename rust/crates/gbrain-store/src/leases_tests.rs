@@ -738,3 +738,67 @@ fn a_proven_dead_holder_s_live_lease_is_taken_over_only_at_the_epoch_proved() {
         store.assert_lease(&next).unwrap();
     }
 }
+
+/// Engine swap condition B (rust/docs/store/swap-fence.md): a lease taken before the swap fence keeps renewing through
+/// a probe wait longer than its term, while new takes are refused until the fence is accepted.
+#[test]
+fn a_lease_held_before_a_swap_fence_outlives_a_long_probe_wait_and_new_takes_are_refused() {
+    use crate::error::ENGINE_SWAP_WRITE_FENCED;
+    let clock = Clock::new();
+    for (mode, store) in both(&clock) {
+        let held = store
+            .acquire_lease("consumer:h", &origin("a"), 60_000)
+            .unwrap()
+            .unwrap();
+        let short = store
+            .acquire_lease("drain:s", &origin("a"), 1_000)
+            .unwrap()
+            .unwrap();
+        store.install_swap_fence("run-b").unwrap();
+        // Renew every 10 s for 90 s: one and a half lease terms with every other write refused.
+        for _ in 0..9 {
+            clock.advance_ms(10_000);
+            store.renew_lease(&held, 60_000).unwrap();
+        }
+        assert!(
+            store.read_lease("consumer:h").unwrap().unwrap().live,
+            "{mode}"
+        );
+        store.assert_lease(&held).unwrap();
+        // An expired lease stays expired: the exemption renews only a live lease.
+        assert_eq!(
+            reason(&store.renew_lease(&short, 1_000).unwrap_err()),
+            "expired",
+            "{mode}"
+        );
+        // New takes are refused while the store is fenced: a fresh acquire, re-taking the expired lease, a take-over.
+        for e in [
+            store
+                .acquire_lease("worker:h", &origin("b"), 60_000)
+                .unwrap_err(),
+            store
+                .acquire_lease("drain:s", &origin("b"), 60_000)
+                .unwrap_err(),
+            store
+                .take_over_lease("consumer:h", held.epoch, &origin("b"), 60_000)
+                .unwrap_err(),
+        ] {
+            assert_eq!(e.code, ENGINE_SWAP_WRITE_FENCED, "{mode}: {e}");
+        }
+        // The holder can still give its lease up.
+        store.release_lease(&held).unwrap();
+        assert!(
+            !store.read_lease("consumer:h").unwrap().unwrap().live,
+            "{mode}"
+        );
+        // Once the probe passes, takes work again.
+        store.accept_swap_fence("run-b").unwrap();
+        assert!(
+            store
+                .acquire_lease("worker:h", &origin("b"), 60_000)
+                .unwrap()
+                .is_some(),
+            "{mode}"
+        );
+    }
+}

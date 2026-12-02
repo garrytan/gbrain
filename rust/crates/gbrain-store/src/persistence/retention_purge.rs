@@ -63,6 +63,16 @@ pub struct ExpiringOrigin {
     pub slug: String,
 }
 
+/// One expired tombstone (`listExpiredPages`, `listOwedExpiredPages`): its soft-delete time in whole microseconds as
+/// decimal text, the instant an approved purge binds (GST-4183 `purgeTargetOf`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ExpiredPage {
+    pub id: u64,
+    pub source_id: String,
+    pub slug: String,
+    pub deleted_us: String,
+}
+
 /// The new fields of `recordPurgeFailureRecord`: `first` is the `[park]` JSON text the first failure stores.
 #[derive(Debug, Clone)]
 pub struct PurgeFailureRow {
@@ -579,17 +589,23 @@ impl Store {
         Ok(out)
     }
 
-    /// `listExpiredPages(hours)`: every tombstone deleted before now minus `hours`, by id.
-    pub fn list_expired_pages(&self, hours: &str) -> Result<Vec<ExpiringOrigin>> {
+    /// `listExpiredPages(hours)`: every tombstone deleted before now minus `hours`, by id, with its `deleted_us`. The SQL
+    /// reads them `FOR UPDATE` (a page restored and deleted again while the purge runs waits). This read takes no lock and
+    /// asserts nothing: inside a transaction it reads the bound view, where the writer is held (serialized) or the read is
+    /// validated at commit (multi-user), and outside one the SQL lock is a no-op too.
+    pub fn list_expired_pages(&self, hours: &str) -> Result<Vec<ExpiredPage>> {
         let read = self.read()?;
         let cutoff = cutoff_us(self.env.now_micros(), hours)?;
-        let mut pages: Vec<ExpiringOrigin> = all_pages(&*read)?
+        let mut pages: Vec<ExpiredPage> = all_pages(&*read)?
             .into_iter()
-            .filter(|p| p.deleted_at_us.is_some_and(|at| at < cutoff))
-            .map(|p| ExpiringOrigin {
-                id: p.id,
-                source_id: p.source_id,
-                slug: p.slug,
+            .filter_map(|p| match p.deleted_at_us {
+                Some(at) if at < cutoff => Some(ExpiredPage {
+                    id: p.id,
+                    source_id: p.source_id,
+                    slug: p.slug,
+                    deleted_us: at.to_string(),
+                }),
+                _ => None,
             })
             .collect();
         pages.sort_by_key(|p| p.id);
@@ -607,7 +623,7 @@ impl Store {
 
     /// `listOwedExpiredPages(ids, hours)`: the tombstones among `ids` deleted before now minus `hours` that no
     /// identity-downgrade, atom-retirement, derived-retirement or origin-park hold keeps, by `deleted_at`, then id.
-    pub fn list_owed_expired_pages(&self, ids: &[i64], hours: &str) -> Result<Vec<ExpiringOrigin>> {
+    pub fn list_owed_expired_pages(&self, ids: &[i64], hours: &str) -> Result<Vec<ExpiredPage>> {
         let read = self.read()?;
         let read: &dyn KvRead = &*read;
         let now = self.env.now_micros();
@@ -630,7 +646,8 @@ impl Store {
         kept.sort_by(|a, b| a.deleted_at_us.cmp(&b.deleted_at_us).then(a.id.cmp(&b.id)));
         Ok(kept
             .into_iter()
-            .map(|p| ExpiringOrigin {
+            .map(|p| ExpiredPage {
+                deleted_us: p.deleted_at_us.unwrap_or_default().to_string(),
                 id: p.id,
                 source_id: p.source_id,
                 slug: p.slug,
@@ -669,5 +686,43 @@ mod tests {
         assert_eq!(cutoff_us(0, " 0 ").unwrap(), 0);
         assert!(cutoff_us(0, "two").is_err());
         assert!(cutoff_us(0, "NaN").is_err());
+    }
+
+    #[test]
+    fn the_expired_page_reads_return_deleted_us_as_the_tombstone_text() {
+        let store = crate::test_support::store();
+        for slug in ["notes/gone", "notes/live"] {
+            let input: crate::pages::PageInput = serde_json::from_value(
+                json!({ "type": "note", "title": slug, "compiled_truth": "body" }),
+            )
+            .unwrap();
+            let opts: crate::pages::PutPageOptions =
+                serde_json::from_value(json!({ "sourceId": "default" })).unwrap();
+            store.put_page(slug, &input, &opts).unwrap();
+        }
+        store.soft_delete_page("notes/gone", None).unwrap();
+        let page = read_page(&*store.read().unwrap(), "default", "notes/gone")
+            .unwrap()
+            .unwrap();
+        let want = page.deleted_at_us.unwrap().to_string();
+        // A negative hour count puts the cutoff in the future, so the tombstone is expired at once.
+        let listed = store.list_expired_pages("-1").unwrap();
+        assert_eq!(
+            listed,
+            vec![ExpiredPage {
+                id: page.id,
+                source_id: "default".into(),
+                slug: "notes/gone".into(),
+                deleted_us: want.clone(),
+            }]
+        );
+        let owed = store
+            .list_owed_expired_pages(&[i64::try_from(page.id).unwrap()], "-1")
+            .unwrap();
+        assert_eq!(owed, listed);
+        let wire = serde_json::to_value(&listed[0]).unwrap();
+        assert_eq!(wire["deleted_us"], json!(want));
+        // Not yet expired: nothing is listed, live page or not.
+        assert!(store.list_expired_pages("1").unwrap().is_empty());
     }
 }

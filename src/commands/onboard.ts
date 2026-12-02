@@ -7,7 +7,7 @@
 //   - T4 onboard checks: runAllOnboardChecks (extra remediations)
 //   - T12 render: buildOnboardReport + renderHuman
 //
-// Three modes:
+// Three modes, plus --propose (src/commands/onboard-propose.ts: bring mail, calendar and agent sessions in, then rank jobs):
 //   --check    (default): print plan, no submission
 //   --auto:               run the plan's job steps (requires --max-usd); a
 //                         manual-only step (unify-types, takes bootstrap) is
@@ -18,6 +18,7 @@
 // `--json` switches to the stable JSON envelope. No CLI mode → human render.
 
 import type { BrainEngine } from '../core/engine.ts';
+import type { CliDispatchContext } from '../cli/command-table.ts';
 import { computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
 import { runAllOnboardChecks } from '../core/onboard/checks.ts';
 import { buildOnboardReport, renderHuman } from '../core/onboard/render.ts';
@@ -30,10 +31,10 @@ function parseInt10(args: string[], flag: string): number | null {
   return isNaN(v) ? null : v;
 }
 
-export async function runOnboard(engine: BrainEngine, args: string[]): Promise<void> {
+export async function runOnboard(engine: BrainEngine, args: string[], dispatch: Pick<CliDispatchContext, 'makeContext'> = {}): Promise<void> {
   if (args.includes('--propose')) {
-    // onboard means remediation; job proposals live in their own command (lane 5, O2).
-    console.log('Job proposals are their own command: gbrain propose [--days 7] (agents: MCP propose_jobs). gbrain onboard plans brain remediation.');
+    const { runOnboardPropose } = await import('./onboard-propose.ts');
+    await runOnboardPropose(engine, args, dispatch);
     return;
   }
   const check = args.includes('--check') || (!args.includes('--auto') && !args.includes('--history'));

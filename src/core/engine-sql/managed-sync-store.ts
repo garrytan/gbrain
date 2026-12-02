@@ -426,6 +426,15 @@ export const SYNC_STATEMENTS = {
 
 export type SyncStatementName = keyof typeof SYNC_STATEMENTS;
 
+/**
+ * The read statements whose text takes a row lock (`FOR UPDATE`, `FOR SHARE`, `FOR KEY SHARE`, `FOR NO KEY UPDATE`), read
+ * from the text itself so a new one is counted. The Rust store answers them with no lock, so its `runSyncStatement` asserts
+ * the skip first (store-members/managed-sync-store.ts). A write statement whose lock covers only what the same statement
+ * reads and writes (`connector_state_put`) is one store write, atomic in both store modes, and is not in the set.
+ */
+export const SYNC_LOCKING_READS: ReadonlySet<SyncStatementName> = new Set((Object.keys(SYNC_STATEMENTS) as SyncStatementName[])
+  .filter(name => SYNC_STATEMENTS[name].kind === 'read' && /\bFOR\s+(?:UPDATE|SHARE|KEY\s+SHARE|NO\s+KEY\s+UPDATE)\b/i.test(SYNC_STATEMENTS[name].sql)));
+
 /** The bounds `executeRaw` takes beside its parameters. */
 export interface SyncStatementOptions { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean;
   /** The caller's host fence (a multi-user Rust brain): the cursor statements that take, check or end a sync checkpoint claim run under it. PGLite and Postgres ignore it (`runSyncStatement` passes only the bounds to `executeRaw`). */

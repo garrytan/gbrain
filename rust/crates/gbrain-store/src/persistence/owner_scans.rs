@@ -194,6 +194,7 @@ impl Store {
     }
 
     /// `lockOverdueHold(hold)`.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_overdue_hold_refuses_when_the_request_changed`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_overdue_hold(
         &self,
         hold: &str,
@@ -201,6 +202,7 @@ impl Store {
         import_from: Option<&str>,
         max_wait_ms: f64,
     ) -> Result<bool> {
+        self.assert_serialized_transactions("lockOverdueHold")?;
         let now = self.env.now_micros();
         lock_overdue_hold(&*self.read()?, now, hold, id, import_from, max_wait_ms)
     }

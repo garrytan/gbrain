@@ -32,6 +32,7 @@ const siblingCanonical: typeof import('../mentions/siblings.ts').siblingCanonica
   (await import('../mentions/siblings.ts')).siblingCanonical(...args);
 import { isMissingSchemaObject, normalizeSlug } from '../utils.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
+import { refusesMember } from '../member-refusal.ts';
 import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
 
 /**
@@ -809,6 +810,9 @@ async function tryFuzzyMatch(
   raw: string,
   sameNameOnly = true,
 ): Promise<string | null> {
+  // An engine that refuses this read to the caller (a Rust client of its brain's owner, for a remote caller: the read
+  // returns private pages with no privacy argument) gives that caller no fuzzy arm, as a brain with no pg_trgm.
+  if (refusesMember(engine, 'findFuzzyEntityCandidates')) return null;
   const lc = raw.toLowerCase();
   const fragment = slugify(raw);
   // Prefer titles (display names) over slug fragments since user input

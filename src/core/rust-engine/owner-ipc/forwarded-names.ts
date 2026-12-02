@@ -4,8 +4,8 @@
  * socket code.
  */
 
-/** Sent whole whenever the owner reports persistence_journal. */
-export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page']);
+/** Sent whole, in any mode, whenever the owner reports persistence_journal. */
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page', 'add_tag', 'remove_tag']);
 
 /**
  * Multi-user mode only: more registry writes a client sends whole, because their handlers open a transaction (the
@@ -22,6 +22,15 @@ export const MULTIUSER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set([
 /** True when a client may send registry operation `name` whole (`multiuser`: this brain runs in multi-user mode). */
 export function forwardsWhole(name: string, multiuser: boolean): boolean {
   return OWNER_FORWARDED_OPERATIONS.has(name) || (multiuser && MULTIUSER_FORWARDED_OPERATIONS.has(name));
+}
+
+/**
+ * The registry operations an owner's runOperation runs for its clients, as its hello lists them (protocol.ts
+ * `operations`): OWNER_FORWARDED_OPERATIONS, and in multi-user mode MULTIUSER_FORWARDED_OPERATIONS too, so a client
+ * sends exactly what `forwardsWhole` lets it send (whole-op.ts refuses any operation the hello does not list).
+ */
+export function ownerRunOperations(multiuser: boolean): string[] {
+  return [...new Set([...OWNER_FORWARDED_OPERATIONS, ...(multiuser ? MULTIUSER_FORWARDED_OPERATIONS : [])])];
 }
 
 /** The whole operation that runs a registry operation on the brain owner (owner-ops.ts runOperation). */

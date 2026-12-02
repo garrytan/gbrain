@@ -23,7 +23,12 @@ export interface MemberClaim {
 }
 
 const MAX_ID = 256;
-const MAX_SOURCES = 256;
+/**
+ * The most sources a claim may name. A federated or bound caller's allowlist can be wide, so the bound is far above
+ * any real brain; a frame whose claim is over it (or not the claim shape) is refused by name where it is parsed
+ * (owner-ipc/routes.ts frameMemberClaim), never read as no claim.
+ */
+export const MAX_CLAIM_SOURCES = 4096;
 const store = new AsyncLocalStorage<MemberClaim | null>();
 
 /** Runs `fn` with `claim` as the ambient claim; null clears any outer claim, so a call never inherits another's. */
@@ -38,7 +43,10 @@ export function currentMemberClaim(): MemberClaim | null {
 
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_ID;
 
-/** The claim a frame carries, or null when it is absent or not exactly the claim shape (never partially trusted). */
+/**
+ * The claim a frame carries, or null when it is absent or not exactly the claim shape (never partially trusted). A
+ * caller that parses a frame refuses a present claim this returns null for, so an unreadable claim never reads as none.
+ */
 export function parseMemberClaim(raw: unknown): MemberClaim | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
@@ -46,7 +54,7 @@ export function parseMemberClaim(raw: unknown): MemberClaim | null {
   if (!text(o.clientId) || !text(o.sourceId)) return null;
   const sources = o.allowedSources;
   if (sources !== null && sources !== undefined) {
-    if (!Array.isArray(sources) || sources.length > MAX_SOURCES || !sources.every(text)) return null;
+    if (!Array.isArray(sources) || sources.length > MAX_CLAIM_SOURCES || !sources.every(text)) return null;
     return { clientId: o.clientId, sourceId: o.sourceId, allowedSources: Object.freeze([...sources]) };
   }
   return { clientId: o.clientId, sourceId: o.sourceId, allowedSources: null };

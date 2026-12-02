@@ -20,15 +20,18 @@
  *    `write_conflict`, so the engine's own optimistic retry runs it again after that approval committed. On the other
  *    arms it rolls the run back, the other sync approves, and the body runs again in a new transaction, as that retry does.
  *    Real engines, a scripted GitHub API.
- *  - On the served arm this test does not prove the forced rerun ran; owner LM, due Wed Dec 2 2026.
+ *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so it is not multi-user and the seam takes the
+ *    roll-back-and-run-again path on the client, against the owner's multi-user store. The case asserts the owner is the
+ *    arm named, and proves the rerun through what the store kept: the first sync counts 0 page admissions, the second 1,
+ *    and the retry pointer holds one attempt. A first approval that did not run again counts the admission itself.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect } from 'bun:test';
-import { rustServedRequested } from './rust-arm.ts';
 import { createSource, parityArms, rustArmMultiuser, type ParityBackend } from './harness.ts';
+import { rustServedRequested, servedOwnerOf } from './rust-arm.ts';
 import { liftManagedHold } from './rust-managed.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -174,6 +177,10 @@ describe('engine parity: a managed connector retry approval whose transaction ru
     const { seen, multiuser, restore } = forceRerun(engine, failed!.request_id, () => second!.importMarkdown(sourcePath, content));
     try { await first!.importMarkdown(sourcePath, content); } finally { restore(); }
     if (!rustServedRequested()) expect(multiuser).toBe(backend === 'rust' && rustArmMultiuser() !== 'off');
+    // A served client has no store of its own, so it takes the rollback-and-run-again path; the owner behind it always runs
+    // multi-user (openRustBrain sets GBRAIN_RUST_MULTIUSER=1 for a served owner), whichever multi-user arm is named.
+    else if (backend === 'rust') expect({ client: multiuser, owner: (servedOwnerOf(engine) as { multiuser?: boolean } | undefined)?.multiuser === true })
+      .toEqual({ client: false, owner: true });
     const [pointer] = await engine.runSyncStatement<{ completed_keys: Array<Record<string, unknown>> }>('checkpoint_keys', ['managed-connector-retry', failed!.request_id]);
     const out = {
       baseline: baseline.status, failed: failed!.state,
@@ -181,6 +188,11 @@ describe('engine parity: a managed connector retry approval whose transaction ru
       admissions: { first: first!.counts.page_admissions, second: second!.counts.page_admissions },
       pointer: (pointer?.completed_keys ?? []).map(k => ({ retryOf: k.retryOf === failed!.request_id, attempt: k.attempt })),
     };
+    // The rerun as the store shows it, on every arm the served one included (header): the run again found the other
+    // sync's approval and admitted nothing, and the retry pointer holds one attempt. Had the first approval not run again,
+    // it would count the admission and the other sync none.
+    expect({ admissions: out.admissions, pointer: out.pointer })
+      .toEqual({ admissions: { first: 0, second: 1 }, pointer: [{ retryOf: true, attempt: 1 }] });
     expect(out).toEqual({
       baseline: 'first_sync', failed: 'failed', forced: 1, bodies: 2,
       admissions: { first: 0, second: 1 }, pointer: [{ retryOf: true, attempt: 1 }],

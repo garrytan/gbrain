@@ -51,8 +51,8 @@ const PRIVACY_LABEL_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
           WHERE p.deleted_at IS NULL 
             AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL AND NOT (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
     AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
-    AND NOT (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
-    AND NOT (p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
+    AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
+    AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
     AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
     AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
           LIMIT 100001)
@@ -61,13 +61,13 @@ const PRIVACY_LABEL_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
        WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
        GROUP BY l.key, l.raw, l.is_string
        ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
-       LIMIT 50`;
+       LIMIT $1`;
 const PRIVACY_LABEL_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
           WHERE p.deleted_at IS NULL AND p.source_id = ANY($1::text[])
             AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL AND NOT (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
     AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
-    AND NOT (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
-    AND NOT (p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
+    AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
+    AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
     AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
     AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
           LIMIT 100001)
@@ -76,13 +76,56 @@ const PRIVACY_LABEL_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages 
        WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
        GROUP BY l.key, l.raw, l.is_string
        ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
-       LIMIT 50`;
+       LIMIT $2`;
+const PRIVACY_LABEL_NO_ALIAS_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
+          WHERE p.deleted_at IS NULL 
+            AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL
+    AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
+    AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
+    AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
+    AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
+    AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
+          LIMIT 100001)
+       SELECT l.key, l.raw, l.is_string, count(*)::int AS pages, (SELECT count(*)::int FROM hits) AS scanned, (count(*) OVER ())::int AS groups
+       FROM hits p CROSS JOIN LATERAL (VALUES ('access', p.frontmatter->>'access', jsonb_typeof(p.frontmatter->'access') = 'string'), ('confidentiality', p.frontmatter->>'confidentiality', jsonb_typeof(p.frontmatter->'confidentiality') = 'string')) AS l(key, raw, is_string)
+       WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
+       GROUP BY l.key, l.raw, l.is_string
+       ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
+       LIMIT $1`;
+const PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
+          WHERE p.deleted_at IS NULL AND p.source_id = ANY($1::text[])
+            AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL
+    AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
+    AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
+    AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
+    AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
+    AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
+          LIMIT 100001)
+       SELECT l.key, l.raw, l.is_string, count(*)::int AS pages, (SELECT count(*)::int FROM hits) AS scanned, (count(*) OVER ())::int AS groups
+       FROM hits p CROSS JOIN LATERAL (VALUES ('access', p.frontmatter->>'access', jsonb_typeof(p.frontmatter->'access') = 'string'), ('confidentiality', p.frontmatter->>'confidentiality', jsonb_typeof(p.frontmatter->'confidentiality') = 'string')) AS l(key, raw, is_string)
+       WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
+       GROUP BY l.key, l.raw, l.is_string
+       ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
+       LIMIT $2`;
 
-/** The ignored-privacy-label values of live pages by key (at most 50), scanning at most 100001 pages; `sourceIds` narrows it. */
-export function readIgnoredPrivacyLabelCounts(raw: EngineRawRead, opts: { sourceIds?: string[]; timeoutMs: number }): Promise<IgnoredPrivacyLabelRow[]> {
-  return opts.sourceIds
-    ? raw<IgnoredPrivacyLabelRow>(PRIVACY_LABEL_SCOPED_SQL, [opts.sourceIds], { timeoutMs: opts.timeoutMs })
-    : raw<IgnoredPrivacyLabelRow>(PRIVACY_LABEL_SQL, [], { timeoutMs: opts.timeoutMs });
+/** The group limit of `readIgnoredPrivacyLabelCounts`: a non-negative integer (a negative LIMIT is a Postgres error; the Rust store takes a u32). */
+export function checkPrivacyLabelLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 0 || limit > 0xffff_ffff) throw new Error(`readIgnoredPrivacyLabelCounts: limit must be a non-negative integer, got ${limit}`);
+}
+
+/**
+ * The ignored-privacy-label values of live pages by key and value, largest first (at most `limit` groups; each row
+ * carries the total group count), scanning at most 100001 pages; `sourceIds` narrows it. `honorAliases: false` (the
+ * brain's visibility.honor_aliases is off, so reads honor no alias) also counts the alias values (private, secret, ...)
+ * as ignored; it defaults to true. The `limit` is a bound parameter.
+ */
+export async function readIgnoredPrivacyLabelCounts(raw: EngineRawRead, opts: { sourceIds?: string[]; honorAliases?: boolean; limit: number; timeoutMs: number }): Promise<IgnoredPrivacyLabelRow[]> {
+  checkPrivacyLabelLimit(opts.limit);
+  const honor = opts.honorAliases !== false;
+  if (opts.sourceIds) {
+    return raw<IgnoredPrivacyLabelRow>(honor ? PRIVACY_LABEL_SCOPED_SQL : PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL, [opts.sourceIds, opts.limit], { timeoutMs: opts.timeoutMs });
+  }
+  return raw<IgnoredPrivacyLabelRow>(honor ? PRIVACY_LABEL_SQL : PRIVACY_LABEL_NO_ALIAS_SQL, [opts.limit], { timeoutMs: opts.timeoutMs });
 }
 
 // ---- safe_index_pending, credential re-seal --------------------------------------------------------------------
@@ -820,7 +863,7 @@ export function listRecordedHaltReasons7d(raw: EngineRawRead): Promise<RecordedH
 
 /** The statements built from other modules' composers, exposed for test/doctor-derived-sql.test.ts, which rebuilds each from the live composers. */
 export const COMPOSED_SQL = {
-  PRIVACY_LABEL_SQL, PRIVACY_LABEL_SCOPED_SQL, SAFE_INDEX_SQL, SAFE_INDEX_SCOPED_SQL, CREDENTIAL_PENDING_SQL, CREDENTIAL_PENDING_SCOPED_SQL,
+  PRIVACY_LABEL_SQL, PRIVACY_LABEL_SCOPED_SQL, PRIVACY_LABEL_NO_ALIAS_SQL, PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL, SAFE_INDEX_SQL, SAFE_INDEX_SCOPED_SQL, CREDENTIAL_PENDING_SQL, CREDENTIAL_PENDING_SCOPED_SQL,
   PAGE_TYPE_OWNER_SQL, PAGE_TYPE_OWNER_SCOPED_SQL, RECORDED_TOMBSTONES_SQL, DERIVED_VISIBILITY_SQL, UNTILED_SQL, TIMELINE_BATCH_SQL,
   BACKLOG_AGE_SQL, BUDGET_LIMITED_SQL, BUDGET_LIMITED_SOURCE_SQL, BUDGET_AGE_SQL, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL,
   ONTOLOGY_FACTS_SQL, ATOM_PROVENANCE_SQL,

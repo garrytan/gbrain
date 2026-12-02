@@ -6,6 +6,7 @@
  * Intended changes since: listPurgeTombstoneMatches also matches gbrain_fact_fingerprint_v2 (migration v353, fact fingerprint v3); sync 21 ports master's
  * #10443/#10288 statements (countPageConversationFacts counts active rows only, readConversationSlotValueHash reads COALESCE(valid_from, created_at),
  * listClearedRelinkedFacts reads every expired row with a `carried` flag, and BASE_CLEAR is the expire-everything clear), written from master's caller text.
+ * Sync 23 ports master's #9906 people promote: listClearedRelinkedFacts also carries a row a people promote linked (the PROMOTE_NOTE clause), written from master's caller text.
  */
 export const BASE_SQL: Record<string, string> = {
   readNewestConversationFactId: "SELECT max(id) AS id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source LIKE 'cli:extract-conversation-facts%'",
@@ -40,7 +41,7 @@ export const BASE_SQL: Record<string, string> = {
   listEntityHintPages: "SELECT p.slug, p.type, p.frontmatter, (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')\n    OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''\n    OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''\n    OR lower(COALESCE(p.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)') AS retired, (p.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug) OR (SELECT gbrain_access_state_unreadable())) AS folder_restricted FROM pages p\n      WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL",
   lockPageById: "SELECT id FROM pages WHERE id = $1 FOR UPDATE",
   narrowConversationExpiredCopies: "UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2\n    AND source LIKE 'cli:extract-conversation-facts%' AND expired_at IS NOT NULL AND visibility <> 'private'\n    AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)",
-  listClearedRelinkedFacts: "SELECT f.fact, f.entity_slug, f.context, (f.entity_slug IS NOT NULL AND COALESCE(f.context, '') LIKE '%entity relinked from %'\n        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n      FROM facts f\n      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL\n      ORDER BY f.id DESC",
+  listClearedRelinkedFacts: "SELECT f.fact, f.entity_slug, f.context, (f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'\n  OR COALESCE(f.context, '') LIKE '%entity promoted from candidate %')\n        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n      FROM facts f\n      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL\n      ORDER BY f.id DESC",
   countEmbeddedFactsAmong: "SELECT COUNT(*) AS n FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) AND embedding IS NOT NULL",
 };
 

@@ -889,9 +889,9 @@ The JSON Schemas are checked in under `docs/schemas/`:
   carries `vectors`.
 - `skill-resolver.v1.build-input.json`: the `--from-json` catalog,
   `[{id, name, description?, when_to_use?, triggers?, routing?, body?, path?,
-  eligible?, disable_model_invocation?, deprecated?, replaced_by?, audience?}]`. With the
+  eligible?, disable_model_invocation?, deprecated?, replaced_by?, audience?, gbrain_jobs?}]`. With the
   same fields a SKILL.md folder has (`when_to_use`, `disable-model-invocation`,
-  `deprecated`, `replaced_by`, `audience`), a JSON build gives
+  `deprecated`, `replaced_by`, `audience`, `gbrain_jobs`), a JSON build gives
   the same `catalog_hash` and `index_hash` as the folder build.
 - `skill-resolver.v1.build-receipt.json`: the build receipt, also saved as
   `receipt.json` beside the index.
@@ -1052,6 +1052,11 @@ machine; see [Skill vectors](#skill-vectors) and
 | `sessions/<key>.json` | skill ids and turn counters; never turn text |
 | `logs/lane-<date>.jsonl`, `logs/resolver-<date>.log` | one line per lane turn, and scrubbed stack traces of unexpected failures; never turn text; one file per day, kept 14 days |
 | `logs/session-gc.stamp` | empty; its mtime is the last session GC |
+
+The hook lane also writes `$GBRAIN_HOME/.gbrain/skill-surfaced.json`, outside
+`skill-index/`: the names of the skills it surfaced and the UTC day, plus the
+days it ran for each harness; never turn text. `gbrain skills candidates`
+reads it ([skill-development.md](skill-development.md#check-a-skill-before-it-goes-live)).
 
 The block never echoes the user's text. Summaries (each skill's description
 cut at 120 characters, the `summary` field) are catalog text, so they are

@@ -314,7 +314,7 @@ export async function readSources(engine: BrainEngine): Promise<Map<string, Reco
  * old engine they would name nothing; they also must never carry a swap run's probe token back (probe-token.ts).
  */
 export const FAILBACK_LOCAL_CONFIG = new Set(['engine', 'version', 'embedding_columns', 'search_embedding_column',
-  'rust_server.owner_token_ids', 'rust_server.owner_token_expires']);
+  'rust_server.owner_token_ids', 'rust_server.owner_token_expires', 'rust_server.probe_token_ids']);
 
 export async function readConfig(engine: BrainEngine): Promise<Map<string, string>> {
   const all = await engine.getAllConfig();

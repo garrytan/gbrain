@@ -20,8 +20,14 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const PRIVACY_LABEL_IGNORED = 'privacy_label_ignored';
 export const PRIVACY_LABEL_KEYS: readonly string[] = Object.keys(PRIVACY_ALIASES);
-/** A value whose plain meaning is private: the doctor check warns on these and reports the rest as information. */
-export const PLAINLY_PRIVATE_RE = /private|confidential|secret|restricted|personal|health|therapy/i;
+const PLAINLY_PRIVATE_WORDS = 'private|confidential|secret|restricted|personal|health|therapy|sensitive|classified|privileged|medical|pii|do[-_\\s]*not[-_\\s]*share|owner[-_\\s]*only';
+/**
+ * A value whose plain meaning is private: the doctor check warns on these and reports the rest as information. A word
+ * counts on its own or with a plain ending ("secrets", "healthcare", "privateNotes"), not inside another word ("secretary",
+ * "unrestricted") and not after a negation ("non-confidential", "not private").
+ */
+export const PLAINLY_PRIVATE_RE = new RegExp(`(?<![a-z])(?<!\\b(?:non|not|un|no)[-_\\s]*)(?:${PLAINLY_PRIVATE_WORDS})(?:s|es|ly|care)?(?![a-z])`, 'i');
+export const plainlyPrivate = (value: string): boolean => PLAINLY_PRIVATE_RE.test(value.replace(/([a-z])([A-Z])/g, '$1 $2'));
 const DISPLAY_CHARS = 80;
 const NOTICE_VALUES = 5;
 /** Pages a bulk run's notice or the doctor check reads at most. */
@@ -52,13 +58,16 @@ export function ignoredPrivacyLabels(page: { type?: string | null; frontmatter?:
   });
 }
 
-/** SQL twin of ignoredPrivacyLabels (non-empty) on a page alias, a code-provided literal. */
-export function ignoredPrivacyLabelSql(p: string): string {
+/**
+ * SQL twin of ignoredPrivacyLabels (non-empty) on a page alias, a code-provided literal. `honorAliases: false` (the
+ * brain's visibility.honor_aliases is off, so reads honor no alias) also counts the alias values as ignored.
+ */
+export function ignoredPrivacyLabelSql(p: string, opts: { honorAliases?: boolean } = {}): string {
   const fm = (key: string) => `${p}.frontmatter->>'${key}'`;
-  return `(${fm('visibility')} IS NULL AND NOT ${privacyAliasSql(p)}
+  return `(${fm('visibility')} IS NULL${opts.honorAliases === false ? '' : ` AND NOT ${privacyAliasSql(p)}`}
     AND ${fm('pinned_question')} IS NULL AND COALESCE(${p}.type, '') NOT IN ('atom', 'question')
-    AND NOT (${p}.type = 'concept' AND ${fm('synthesized_by')} IS NOT NULL)
-    AND NOT (${p}.type = 'event' AND ${fm('captured_via')} LIKE 'life-chronicle:%')
+    AND NOT (COALESCE(${p}.type, '') = 'concept' AND ${fm('synthesized_by')} IS NOT NULL)
+    AND NOT (COALESCE(${p}.type, '') = 'event' AND COALESCE(${fm('captured_via')}, '') LIKE 'life-chronicle:%')
     AND ${fm('derived_from')} IS NULL AND ${fm('source_slug')} IS NULL
     AND (${PRIVACY_LABEL_KEYS.map(key => `NULLIF(${edgeTrimSql(fm(key))}, '') IS NOT NULL`).join(' OR ')}))`;
 }

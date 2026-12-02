@@ -2,9 +2,11 @@
  * The swap readiness policy (docs/designs/RUST_ENGINE.md "Swap readiness"): the values a readiness verdict depends on
  * that an approved policy may change. Today that is criterion 1's minimum shadow duration.
  *
- * It is a policy value, not a flag: the plan prints it and its hash, the hash is part of the plan hash and of the
- * evidence epoch, so changing it starts a new epoch and needs a new plan. Only this file sets it, and a change is a
- * reviewed commit. A duration with an expiry date falls back to the design's default once the date has passed.
+ * It is a policy value, not a flag. The swap plan resolves the minimum in force for the brain (`policyInForce`), passes
+ * it to the readiness evaluator and prints it under criterion 1. `policyHash()` is part of the shadow evidence epoch,
+ * so changing the version, the base duration or the unwaivable list starts a new epoch; overrides, their expiry and
+ * their binding are not inputs to it. Only this file sets the policy, and a change is a reviewed commit. A duration
+ * with an expiry date falls back to the design's default once the date has passed.
  *
  * Privacy, fingerprints, topology, platform, capabilities, recovery drills, caught-up following and the final digests
  * are never part of a policy: `UNWAIVABLE` names them, and the evaluator applies them whatever the policy says.
@@ -29,11 +31,12 @@ export interface OverrideRuling {
 }
 
 /**
- * A dated override of criterion 1's duration. It applies only while `now` is before `expires`, and then either to every
- * brain that opts in to the swap (`applies_to: 'every_opt_in_brain'`; only the opt-in swap reads this policy) or to the
- * one brain whose `brainRefFor(persistence_brain.brain_id)` equals `brain_ref` (a null `brain_ref` binds no brain yet,
- * so it applies nowhere). Once it expires the policy's own duration (14 days) stands again. An override changes the
- * duration only: lag, clean reconciles, caught-up following and every other criterion still gate.
+ * A dated override of criterion 1's duration. It applies only while `now` is before `expires`, and never to a brain
+ * with managed storage (which the swap refuses anyway; the guard fails closed, see `overrideMiss`). Past that it applies
+ * either to every brain that opts in to the swap (`applies_to: 'every_opt_in_brain'`; only the opt-in swap reads this
+ * policy) or to the one brain whose `brainRefFor(persistence_brain.brain_id)` equals `brain_ref` (a null `brain_ref`
+ * binds no brain yet, so it applies nowhere). Once it expires the policy's own duration (14 days) stands again. An
+ * override changes the duration only: lag, clean reconciles, caught-up following and every other criterion still gate.
  */
 export type ShadowOverride = {
   id: string;
@@ -58,16 +61,18 @@ export const READINESS_POLICY: ReadinessPolicy = {
   shadow_min: { kind: 'days', days: DEFAULT_SHADOW_MIN_DAYS },
   approved_by: 'D14 (docs/designs/RUST_ENGINE.md "Swap readiness")',
   overrides: [{
-    // The opt-in swap opens Thu 2026-12-03. Criterion 1's minimum shadow is 5 days for every brain that opts in until
-    // the end of Tue 2026-12-08 PST (2026-12-09 08:00 UTC); after that the 14-day default stands again. Shadow days
-    // still count only in the evidence epoch of the exact Rust build the brain switches to (shadow/evidence-epoch.ts).
-    id: 'c1-opt-in-short-shadow',
+    // Ruling B1 (the maintainer, "Do it", 2026-11-29 at 4:07 PM PST) replaces A1's 5 days until the end of Dec 8 PST:
+    // criterion 1's minimum shadow is 2 days for every brain that opts in, and does not apply to a brain with managed
+    // storage, until the end of Sun 2026-12-13 PST (2026-12-14 08:00 UTC); after that the 14-day default stands again.
+    // Shadow days still count only in the evidence epoch of the exact Rust build the brain switches to
+    // (shadow/evidence-epoch.ts). Neither value is a `policyHash()` input, so no epoch restarts.
+    id: 'c1-dec1-swap',
     applies_to: 'every_opt_in_brain',
-    shadow_min: { kind: 'days', days: 5 },
-    expires: '2026-12-09T08:00:00.000Z',
+    shadow_min: { kind: 'days', days: 2 },
+    expires: '2026-12-14T08:00:00.000Z',
     ruling: {
-      words: 'Do it', by: 'the maintainer', at: '2026-11-25 at 3:20 PM PST',
-      place: 'Slack channel C0CJDTJG5PE, message 1795648831.786269',
+      words: 'Do it', by: 'the maintainer', at: '2026-11-29 at 4:07 PM PST',
+      place: 'maintainer ruling (2026-11-29, B1)',
     },
   }],
 };
@@ -75,7 +80,7 @@ export const READINESS_POLICY: ReadinessPolicy = {
 /** The brain reference an override binds: a one-way digest of `persistence_brain.brain_id` (src/core/brain-ref.ts). */
 export { brainRefFor };
 
-export type OverrideMiss = 'another_brain' | 'expired' | 'unknown_brain' | 'unbound';
+export type OverrideMiss = 'another_brain' | 'expired' | 'managed' | 'unbound' | 'unknown_brain';
 
 /** The policy in force for one brain at `now`: the base policy, or the base with an applying override's duration. */
 export interface PolicyInForce {
@@ -89,9 +94,17 @@ export interface PolicyInForce {
   brain_ref: string | null;
 }
 
-function overrideMiss(o: ShadowOverride, ref: string | null, now: Date): OverrideMiss | null {
+/** What the policy needs to know about the brain besides its identity. `managed` comes from `readManagedMode`. */
+export interface BrainFacts {
+  managed: boolean;
+}
+
+function overrideMiss(o: ShadowOverride, ref: string | null, brain: BrainFacts, now: Date): OverrideMiss | null {
   const expiry = Date.parse(o.expires);
   if (!Number.isFinite(expiry) || now.getTime() >= expiry) return 'expired';
+  // Fail closed: only an explicit `managed: false` lets an override apply, so a missing or unreadable managed mode
+  // reads as managed and the 14-day default stands.
+  if (brain?.managed !== false) return 'managed';
   if (o.applies_to === 'every_opt_in_brain') return null;
   if (o.brain_ref === null) return 'unbound';
   if (ref === null) return 'unknown_brain';
@@ -101,24 +114,29 @@ function overrideMiss(o: ShadowOverride, ref: string | null, now: Date): Overrid
 const MISS_TEXT: Record<OverrideMiss, string> = {
   another_brain: 'it is for another brain',
   expired: 'it has expired',
-  unknown_brain: 'this brain has no persistence identity',
+  managed: 'this brain uses managed storage',
   unbound: 'it names no brain yet',
+  unknown_brain: 'this brain has no persistence identity',
 };
 
 function quote(r: OverrideRuling): string {
   return `${r.by}, "${r.words}" (${r.place}, ${r.at})`;
 }
 
-/** Resolves the policy for the brain whose `persistence_brain.brain_id` is `brainId` (null when unknown). */
-export function policyInForce(base: ReadinessPolicy, brainId: string | null, now: Date): PolicyInForce {
+/**
+ * Resolves the policy for the brain whose `persistence_brain.brain_id` is `brainId` (null when unknown) and whose
+ * managed mode is `brain.managed`. The swap plan passes the result to `evaluateReadiness`.
+ */
+export function policyInForce(base: ReadinessPolicy, brainId: string | null, now: Date, brain: BrainFacts): PolicyInForce {
   const ref = brainId ? brainRefFor(brainId) : null;
   const { overrides, ...plain } = base;
   const list = overrides ?? [];
-  const hit = list.find(o => overrideMiss(o, ref, now) === null);
+  const hit = list.find(o => overrideMiss(o, ref, brain, now) === null);
   const shown = hit ?? list[0];
-  const why = shown && !hit ? overrideMiss(shown, ref, now) : null;
+  const why = shown && !hit ? overrideMiss(shown, ref, brain, now) : null;
+  const scope = hit?.applies_to === 'every_opt_in_brain' ? 'every opt-in brain without managed storage' : 'this brain only';
   const policy: ReadinessPolicy = hit
-    ? { ...plain, shadow_min: { ...hit.shadow_min, expires: hit.expires }, approved_by: `${quote(hit.ruling)}; override ${hit.id}, ${hit.applies_to === 'every_opt_in_brain' ? 'every opt-in brain' : 'this brain only'}` }
+    ? { ...plain, shadow_min: { ...hit.shadow_min, expires: hit.expires }, approved_by: `${quote(hit.ruling)}; override ${hit.id}, ${scope}` }
     : plain;
   const note = shown && why ? `; override ${shown.id} (${quote(shown.ruling)}, until ${shown.expires}) does not apply: ${MISS_TEXT[why]}` : '';
   return {
@@ -129,6 +147,15 @@ export function policyInForce(base: ReadinessPolicy, brainId: string | null, now
       .digest('hex').slice(0, 16),
     brain_ref: ref,
   };
+}
+
+/** The criterion 1 line the swap report prints: the minimum in force and where it comes from. */
+export function shadowMinLine(p: PolicyInForce, now: Date): string {
+  const e = effectiveShadowMin(p.policy, now);
+  const value = e.required ? `${e.days} days` : 'not required';
+  if (p.override?.applies && !e.expired) return `minimum in force: ${value}, from override ${p.override.id} until ${p.override.expires}`;
+  const miss = p.override && p.override.why ? ` (override ${p.override.id} does not apply: ${MISS_TEXT[p.override.why]})` : '';
+  return `minimum in force: ${value}, the default${miss}`;
 }
 
 /** What no policy can waive (the design's list); the evaluator checks each whatever the policy says. */

@@ -60,7 +60,7 @@ getOnThisDay	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getOntology	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getPage	server-pinned	src/core/rust-engine/served/remote-arg-scope.ts sets excludePrivate from the server's flag and narrows sources to the grant; test/rust-served-hand-reads.serial.test.ts
 getPageSealState	a1 row	a row of a1-arg-guards.tsv: no server guard yet
-getPageTimestamps	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getPageTimestamps	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
 getRawData	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getRecentSalience	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getSalienceScores	a1 row	a row of a1-arg-guards.tsv: no server guard yet
@@ -70,11 +70,12 @@ getSource	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getSourceStrictness	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getStats	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getTags	a1 row	a row of a1-arg-guards.tsv: no server guard yet
-getTakeEmbeddings	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getTakeEmbeddings	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
 getTimeline	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getTimelineForDate	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getUnverifiedExtractionPageIds	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getVersions	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+hasNonOwnerAccessHolder	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 hasNotifierCoverage	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 hasSupersedeEdges	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 hasUnsealedPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
@@ -96,6 +97,7 @@ listFactsKeyset	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 listFactsSince	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 listFilesForPage	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 listIdentityDecisions	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listKnownNames	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 listLinkSources	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 listPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 listPrefixSampledPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
@@ -132,11 +134,11 @@ relationalFanout	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 resolveAliases	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 resolveCaseSensitiveAliases	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 resolveSlugWithAlias	a1 row	a row of a1-arg-guards.tsv: no server guard yet
-resolveSlugWithAliasDetailed	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+resolveSlugWithAliasDetailed	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
 resolveSlugs	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 resolveSlugsByPaths	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 searchKeyword	a1 row	a row of a1-arg-guards.tsv: no server guard yet
-searchKeywordChunks	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+searchKeywordChunks	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
 searchKeywordPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 searchTakes	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 searchTakesVector	a1 row	a row of a1-arg-guards.tsv: no server guard yet

@@ -210,7 +210,7 @@ export const MW_CASES: readonly MwCase[] = [
     members: ['acquireCycleLock', 'transaction', 'assertCycleLease', 'putPage', 'readPageSnapshot'],
     storeTests: {
       runnable: ['c06_stale_holder_data_write_refused_by_its_token', 'c06_old_holder_cannot_refresh_release_or_write_after_a_takeover', 'c06_partitioned_host_claims_and_leases_are_refused_by_reason', 'c06_stale_holder_data_write_refused_by_its_token_multi_writer', 'c06_partitioned_host_old_epoch_work_refused_multi_writer'],
-      pending: [],
+      pending: ['c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer'],
     },
     cells: {
       pglite: RUNS, postgres: RUNS,
@@ -572,8 +572,8 @@ export const MW_CASES: readonly MwCase[] = [
     needs: 'commit_log',
     members: ['putPage', 'transaction', 'readCommitLog', 'lastCommitPosition'],
     storeTests: {
-      runnable: ['c22_commit_position_strictly_increases', 'c22_commit_position_strictly_increases_multi_writer', 'c22_logged_single_writer_positions_have_index_zero_and_each_matches_a_record'],
-      pending: ['c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_multi_writer'],
+      runnable: ['c22_commit_position_strictly_increases', 'c22_commit_position_strictly_increases_multi_writer', 'c22_logged_single_writer_positions_have_index_zero_and_each_matches_a_record', 'c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_multi_writer'],
+      pending: [],
     },
     cells: {
       pglite: na('a SQL engine keeps no commit log: it refuses engine_capability_missing, reason commit_log'), postgres: na('a SQL engine keeps no commit log: it refuses engine_capability_missing, reason commit_log'),

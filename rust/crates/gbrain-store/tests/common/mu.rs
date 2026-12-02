@@ -106,37 +106,69 @@ pub use gbrain_store::transactions::Transaction as MuTxn;
 
 // ---- the store side ----------------------------------------------------------------------------
 
-/// The multi-user members of `Store` no lane has landed yet, as the frozen interfaces spell them. Landed and called on `Store`
-/// directly: `begin_with` and `single_flight` (I-1), `last_commit_time` (I-4.v2) and `read_commit_log` (I-4).
+/// The multi-user members of `Store` as the frozen interfaces spell them. Landed and called on `Store` directly: `begin_with` and
+/// `single_flight` (I-1), `last_commit_time` (I-4.v2) and `read_commit_log` (I-4). The follower's apply and promotion (I-4) are not
+/// `Store` members: they landed as `gbrain_store::follower::Follower` (`follow`, `apply_log` and `promote_from_log` below).
 pub trait MuStore {
     /// I-1 and I-2 `Transaction::commit(self) -> Result<CommitPosition>`: the real `Transaction::commit`.
     fn commit_position(&self, txn: MuTxn) -> MuResult<CommitPosition>;
-    /// A follower applies the given commit records, in order, to its own brain and returns the position of the last one
-    /// (`None` for no records). Pending: the commit-log lane has `commit_log::apply_record(&mut dyn KvWrite, &CommitRecord)`, a
-    /// function over a raw write handle, and no `Store` member (and no public follower open) that applies records.
-    fn apply_log(&self, records: &[CommitRecord]) -> MuResult<Option<CommitPosition>>;
-    /// A follower that applied the log up to `applied` and takes over as primary: opens its clock at the floor
-    /// `clock_floor(its M\0ctime, the last applied record)` and returns that floor. Stand-in for the promotion step; owners:
-    /// L2 (the log) and L5 (the election).
-    fn promote_from_log(&self, applied: Option<CommitPosition>) -> MuResult<Option<i64>>;
 }
 
 impl MuStore for Store {
     fn commit_position(&self, txn: MuTxn) -> MuResult<CommitPosition> {
         txn.commit()
     }
-    fn apply_log(&self, _records: &[CommitRecord]) -> MuResult<Option<CommitPosition>> {
-        pending(
-            L2_LOG,
-            "no Store member applies commit records (commit_log::apply_record takes a raw KvWrite); a public follower-apply path",
-        )
-    }
-    fn promote_from_log(&self, _applied: Option<CommitPosition>) -> MuResult<Option<i64>> {
-        pending(
-            L2_LOG,
-            "no Store member promotes a follower from the log (clock floor = max(M\\0ctime, last applied commit_time)); election: L5 hosts",
-        )
-    }
+}
+
+// ---- the follower (I-4 apply, I-4.v2 promotion floor) ------------------------------------------------------------------
+
+/// The follower, landed with the commit-log lane: re-exported (`gbrain_store::follower`).
+pub use gbrain_store::follower::{Follower, OldPrimaryStopped};
+
+/// A follower of `primary` in the brain directory `dir`, seeded with a snapshot of the primary as it is now (written to `snapshot`).
+/// An empty follower takes only a snapshot; after it, every record from the primary's log.
+pub fn follow(primary: &Store, dir: &Path, snapshot: &Path) -> MuResult<Follower> {
+    let follower = Follower::open(dir)?;
+    let manifest = primary.snapshot_to(snapshot, &gbrain_store::snapshot::SnapshotOp::new())?;
+    follower.install_snapshot(snapshot, Some(&manifest))?;
+    Ok(follower)
+}
+
+/// A follower applies a page the primary's `read_commit_log` returned, in order (a record at or before its cursor is skipped), and
+/// returns its cursor after the apply.
+pub fn apply_log(follower: &Follower, page: &LogPage) -> MuResult<Option<CommitPosition>> {
+    follower.apply_page(page)?;
+    Ok(follower.cursor())
+}
+
+/// A follower promoted to primary: the logged multi-user store it opened, and the clock floor its commits start above.
+pub struct Promoted {
+    pub store: Store,
+    /// `clock_floor(the follower's M\0ctime, the last applied record)`, read from the follower before the promotion.
+    pub floor: Option<i64>,
+}
+
+/// Promotes `follower`, which applied the log up to `last_applied`, as host `host_id` on `env` (its clock), on the single-writer or
+/// the optimistic store, with multi-user mode and the commit log on (asserted). The old primary never took the primary lease in these
+/// tests, so the caller attests it stopped (`stopped`, the reason the promotion note keeps), as the commit-log lane's own tests do.
+pub fn promote_from_log(
+    follower: Follower,
+    last_applied: Option<&CommitRecord>,
+    optimistic: bool,
+    env: Arc<dyn Env>,
+    host_id: &str,
+    stopped: &str,
+) -> MuResult<Promoted> {
+    let floor = clock_floor(Some(follower.last_commit_time()?), last_applied);
+    let stopped = OldPrimaryStopped::attest(stopped)?;
+    let store = follower.promote_with(
+        logged_options(optimistic, host_id),
+        env,
+        &gbrain_store::takeover::TakeoverSettings::default(),
+        Some(&stopped),
+    )?;
+    assert_logged(&store);
+    Ok(Promoted { store, floor })
 }
 
 /// Stand-in for a step a lane owns that has no member yet (the server, host election, and so on).
@@ -216,6 +248,18 @@ pub fn assert_logged(store: &Store) {
 /// resolved state.
 pub fn open_dir_logged(dir: &Path, optimistic: bool, host_id: &str) -> MuResult<Store> {
     let store = Store::open_dir(dir, logged_options(optimistic, host_id))?;
+    assert_logged(&store);
+    Ok(store)
+}
+
+/// `open_dir_logged` on the clock `env`: a brain directory a follower can be seeded from (`snapshot_to` copies its `FORMAT`).
+pub fn open_dir_logged_on(
+    dir: &Path,
+    optimistic: bool,
+    env: Arc<dyn Env>,
+    host_id: &str,
+) -> MuResult<Store> {
+    let store = Store::open_dir_with_env(dir, logged_options(optimistic, host_id), env)?;
     assert_logged(&store);
     Ok(store)
 }

@@ -28,10 +28,9 @@ import { MEMBER_AUTH, remote, remoteView, seedEntityBrain, watchRefusals } from 
 
 const { parityTest } = parityArms(testBackends());
 parityTest('a remote question that names an entity by a bare name, a title or two pages of one name answers the open pages only', {
-  // On a served route the fuzzy candidates read is refused (findFuzzyEntityCandidates, a remote deny pinned in
-  // test/rust-stop-pins/l3-served-denies.tsv), so the relational seed step that follows it (readSeedTitleSlugs) runs in process only (servedSkips).
+  // On a served route the fuzzy candidates read stays refused (findFuzzyEntityCandidates, OWNER_IPC_REMOTE_DENY); entity
+  // resolution sees the refusal before it sends the read and skips the fuzzy step, so the seed step still runs there.
   methods: ['putPage', 'sealChunks', 'setPageAliases', 'addLink', 'setConfig', 'readPageTitle', 'readPrefixCandidates', 'readPrefixDirs', 'readPrefixTitleMatches', 'readSiblingGroupRows', 'readSeedTitleSlugs'],
-  servedSkips: ['readSeedTitleSlugs'],
   timeout: 240_000,
 }, async (engine: BrainEngine) => {
   await seedEntityBrain(engine);

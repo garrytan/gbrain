@@ -10,7 +10,9 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
+import type { RustStore } from '../../src/core/rust-engine/store.ts';
 import { FollowChild } from '../../src/shadow/follow-child.ts';
+import * as fingerprints from '../../src/shadow/fingerprints.ts';
 import * as followStatus from '../../src/shadow/follow-status.ts';
 import { buildFollowStatus, readFollowerFile, readPasses } from '../../src/shadow/follow-status.ts';
 import { rowDigest, sortKey } from '../../src/shadow/follow-digest.ts';
@@ -37,7 +39,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5)); // a pass r
 const status = (rig: FollowRig) => { rig.child.tick(); return buildFollowStatus(rig.dir, STATE); };
 
 export function defineFollowScenarios(ctx: FollowScenarioContext): void {
-  async function rig(opts: { dirty?: (relation: string) => void } = {}): Promise<FollowRig> {
+  async function rig(opts: { dirty?: (relation: string) => void; retryMs?: { first: number; max: number } } = {}): Promise<FollowRig> {
     const primary = ctx.primary();
     await fillSeedFixture(primary);
     const r = await openFollowRig(primary, ctx.addon(), ctx.tempDir(), ctx.kind, opts);
@@ -216,6 +218,345 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
+    test('a fact a transaction wrote is fingerprint-checked by the pass that repairs it', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        const before = status(r).fingerprints;
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Bob likes C++ and .NET, v3.5.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(pass.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        const s = status(r).fingerprints;
+        expect(s.relation_level_fact_writes ?? 0).toBeGreaterThan(before.relation_level_fact_writes ?? 0);
+        expect(s.checked_rows).toBeGreaterThan(before.checked_rows);
+        expect(s.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a fact row reconcile repairs counts a fingerprint mismatch when the store fingerprints it differently', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => texts.map(() => ({ fingerprint: 'differs', fingerprint_v1: 'differs' })) as never);
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Carol ships widgets weekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(status(r).fingerprints.mismatches).toBeGreaterThanOrEqual(1);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a failed fingerprint check of a repaired fact names the error, restores no coverage, and the next full pass repairs and checks it again', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
+        // Refuses only the repaired fact, so the probe the dirty pass runs still passes and cannot be what keeps coverage invalid.
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Dana reviews budgets monthly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Dana reviews budgets monthly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBe('fact_fingerprint:store_refused');
+        expect(status(r).fingerprints.checked_rows).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A transient failure: the next full pass finds the interval still different, repairs it and checks the fact again.
+        refuse = false;
+        await tick();
+        const full = await r.reconciler.run('full');
+        expect(full.error).toBeUndefined();
+        expect(asked.length).toBe(2);
+        expect(full.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a full pass stopped after a failed fact check leaves the fact for the resumed pass, which repairs and checks it, and a fresh full pass then brings coverage back', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Erin audits invoices quarterly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Erin audits invoices quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        // The scheduled pass repairs everything but the refused fact, so the full pass below has nothing else to repair
+        // (a stopped pass with a repair goes on record and is not resumed).
+        expect((await scheduledPass(r, dirtied)).error).toBe('fact_fingerprint:store_refused');
+        await tick();
+        // A full pass whose fact check fails again, then the process closes at its next read of the store.
+        let failed = false;
+        let small: Reconciler;
+        const stopping = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          if (failed && (method === 'relationDigest' || method === 'allocatorCheck')) small.stop();
+          try { return await r.rpc<T>(method, args); } finally { if (method === 'factCheck') failed = true; }
+        };
+        small = new Reconciler({ dir: r.dir, reads: base, rpc: stopping, follower: r.follower, intervalRows: 2 });
+        const stopped = await small.run('full', undefined, { resume: true });
+        expect(stopped.error).toBe('stopped');
+        expect(asked.length).toBe(2);
+        expect(existsSync(join(r.dir, 'reconcile', 'progress.json'))).toBe(true);
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // The next process continues the same pass: it reads the fact's interval again, repairs and checks it.
+        refuse = false;
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.id).toBe(stopped.id);
+        // The resumed pass repairs and checks the fact but ends with `restore_invalid`: the failed check marked `facts` dirty (reason
+        // `fact_fingerprint_failed`) after this pass started, so the child answers the watermark restore as invalid, and a pass that
+        // does not restore coverage reports the child's answer as its error (the restore code rule from master, #10730).
+        expect(resumed.error).toBe('restore_invalid');
+        expect(asked.length).toBe(3);
+        expect(resumed.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        // The failed check took coverage away when it failed, after this pass started, and a pass settles only what was marked
+        // before it started: the resumed pass repaired and checked the fact but cannot restore coverage. A fresh pass can.
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A resumed pass that restored nothing is not a clean pass: the clean streak is not counted for it.
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(0);
+        await tick();
+        const fresh = await r.reconciler.run('full');
+        expect(fresh.error).toBeUndefined();
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    /** Waits, at most `ms`, for `find` to return something; fails the test when it never does. */
+    async function waitFor<T>(find: () => T | null | undefined, ms: number): Promise<T> {
+      const until = Date.now() + ms;
+      for (;;) {
+        const found = find();
+        if (found) return found;
+        if (Date.now() > until) throw new Error(`nothing found within ${ms} ms`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+
+    test('a dirty pass whose fact check fails queues its relations again, and the retry repairs and checks the fact and restores coverage', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation), retryMs: { first: 50, max: 200 } });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Hana sorts receipts weekly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Hana sorts receipts weekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBe('fact_fingerprint:store_refused');
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A transient failure. No new write and no full pass follow: the reconciler's own retry repairs and checks the fact.
+        refuse = false;
+        const retried = await waitFor(() => readPasses(r.dir).find((p) => p.kind === 'dirty' && p.id !== pass.id && p.started_at >= pass.finished_at), 10_000);
+        expect(retried.error).toBeUndefined();
+        expect(retried.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(asked.length).toBe(2);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a store that keeps refusing the fact check is retried after a doubling delay that stops growing at its cap, never in a hot loop', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation), retryMs: { first: 40, max: 120 } });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Ivan files reports nightly.')) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Ivan files reports nightly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        expect((await scheduledPass(r, dirtied)).error).toBe('fact_fingerprint:store_refused');
+        const failed = await waitFor(() => {
+          const refused = readPasses(r.dir).filter((p) => p.kind === 'dirty' && p.error === 'fact_fingerprint:store_refused');
+          return refused.length >= 6 ? refused : null;
+        }, 20_000);
+        r.reconciler.stop();
+        await r.reconciler.idle(10_000);
+        // Each retry starts at least its delay after the failed pass before it ended: 40, 80, then the 120 cap.
+        const gaps = failed.slice(1, 6).map((p, i) => Date.parse(p.started_at) - Date.parse(failed[i]!.finished_at));
+        expect(gaps[0]!).toBeGreaterThanOrEqual(39);
+        expect(gaps[1]!).toBeGreaterThanOrEqual(79);
+        for (const gap of gaps.slice(2)) expect(gap).toBeGreaterThanOrEqual(119);
+        // Capped: an uncapped doubling would wait 640 ms before the fifth retry.
+        expect(gaps[4]!).toBeLessThan(480);
+        // A stopped reconciler schedules no more retries.
+        const count = readPasses(r.dir).length;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(readPasses(r.dir).length).toBe(count);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    // A fact written straight to the primary, behind the follower, leaves coverage valid while the store lacks it. A full pass
+    // finds its interval different, then the fact check fails before the follow child runs it, so the child cannot say the
+    // stale facts are not covered: only the reconciler can.
+    test('a full pass whose fact check cannot read the primary\'s fingerprints takes coverage away until a later full pass repairs and checks the fact', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().insertFact({ fact: 'Hugo files expenses biweekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const refusing = spyOn(fingerprints, 'sqlFingerprints').mockRejectedValue(Object.assign(new Error('refused'), { code: 'fp_read_refused' }));
+        try {
+          expect((await r.reconciler.run('full')).error).toBe('fact_fingerprint:fp_read_refused');
+        } finally { refusing.mockRestore(); }
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(again.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a full pass whose fact check call times out before the child answers takes coverage away until a later full pass repairs and checks the fact', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().insertFact({ fact: 'Iris renews licences yearly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The call never reaches the child, as a call the supervisor gave up on after its timeout.
+          const timingOut = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'factCheck') throw new Error('timeout');
+            return r.rpc<T>(method, args);
+          };
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: timingOut, follower: r.follower }).run('full');
+          expect(lost.error).toBe('fact_fingerprint:failed');
+        } finally { await base.close(); }
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(again.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a fact check the child accepts but never finishes takes coverage away when the call times out', async () => {
+      const r = await rig();
+      let release!: () => void;
+      const hung = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await ctx.primary().insertFact({ fact: 'Alice audits vendors quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const original = r.store.factFingerprints.bind(r.store);
+        const stalled = spyOn(r.store, 'factFingerprints').mockImplementation(async (...args: Parameters<typeof original>) => { await hung; return original(...args); });
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The supervisor's request(): the pending handler is dropped and the caller gets 'timeout', the child keeps going. 1 ms stands for 1 s here.
+          const supervised = <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => Promise.race([
+            r.rpc<T>(method, args),
+            new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs / 1000)),
+          ]);
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: supervised, follower: r.follower }).run('full');
+          expect(lost.error).toContain('timeout');
+          expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        } finally { await base.close(); release(); stalled.mockRestore(); }
+        await r.settle();
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { release(); await r.close(); }
+    }, 90_000);
+
+    test('a fact check stuck acquiring the Rust store still has its dirty mark applied when the call times out', async () => {
+      const r = await rig();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let stuck = false;
+      const o = (r.child as unknown as { o: { store: () => Promise<unknown> } }).o;
+      const acquire = o.store;
+      o.store = () => (stuck ? gate.then(acquire) : acquire());
+      try {
+        await ctx.primary().insertFact({ fact: 'Alice audits vendors quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        await tick();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        try {
+          // The supervisor's request(): the pending handler is dropped and the caller gets 'timeout', the child keeps going. 1 ms stands for 1 s here.
+          const supervised = <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => {
+            if (method === 'factCheck') stuck = true; // from the fact check on, acquiring the store never returns
+            return Promise.race([r.rpc<T>(method, args), new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs / 1000))]);
+          };
+          const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: supervised, follower: r.follower }).run('full');
+          expect(lost.error).toContain('timeout');
+          expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
+        } finally { await base.close(); stuck = false; release(); }
+        await r.settle();
+        await tick();
+        const again = await r.reconciler.run('full');
+        expect(again.error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { release(); await r.close(); }
+    }, 90_000);
+
+    test('a primary that gains the fingerprint functions while the reconciler runs has the next facts it repairs checked', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      const original = fingerprints.hasFingerprintFunctions;
+      let absent = true; // an older schema first, then an online upgrade adds the functions
+      const lookup = spyOn(fingerprints, 'hasFingerprintFunctions').mockImplementation(async (tx) => (absent ? false : original(tx)));
+      try {
+        const write = (fact: string) => r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact, entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        await write('Frank tracks shipments daily.');
+        expect((await scheduledPass(r, dirtied)).error).toBeUndefined();
+        const before = status(r).fingerprints.checked_rows;
+        absent = false;
+        await write('Grace plans releases monthly.');
+        expect((await scheduledPass(r, dirtied)).error).toBeUndefined();
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThan(before);
+      } finally { lookup.mockRestore(); await r.close(); }
+    }, 90_000);
+
     // Not tested here, by design (residual F4): a pass that repairs a table a transaction wrote counts as an unknown writer
     // path. Crediting that table-level recheck to the known writer also hid an unwrapped write to the same table in the
     // same window (the swap check passed falsely), so the credit was taken out. Until a writer source can tell those
@@ -266,6 +607,190 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
         expect(status(r).reconcile.consecutive_clean_full_passes).toBe(2);
       } finally { await r.close(); }
+    }, 90_000);
+
+    test('a held flag the follower never saw is held by the next pass over the marks and counted as a follower miss', async () => {
+      const r = await rig();
+      const held = async () => (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held;
+      try {
+        expect(await held()).toBe(false);
+        // The flag is a catalog comment: an owner-only state that came and went before the follower read leaves only it.
+        await ctx.primary().executeRaw('SELECT gbrain_owner_only_hold()');
+        const dirty = await r.reconciler.run('dirty', ['owner_only_marks']);
+        expect(dirty.error).toBeUndefined();
+        expect(dirty.repaired_by_relation).toEqual({ owner_only_marks: 1 });
+        expect(await held()).toBe(true);
+        const full = await r.reconciler.run('full');
+        expect(full.error).toBeUndefined();
+        expect(full.repaired_rows).toBe(0);
+        expect(await held()).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a full pass holds a store whose held flag was lost', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().executeRaw('SELECT gbrain_owner_only_hold()');
+        const pass = await r.reconciler.run('full');
+        expect(pass.error).toBeUndefined();
+        expect(pass.repaired_by_relation).toEqual({ owner_only_marks: 1 });
+        expect(pass.follower_misses).toBe(1);
+        expect((await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a followed sources write copies the primary held flag, read in the same snapshot as its rows', async () => {
+      const r = await rig();
+      try {
+        // The flag is set where the follower cannot see it; the next followed write of a source carries it.
+        await ctx.primary().executeRaw('SELECT gbrain_owner_only_hold()');
+        await r.wrapped.markSourceSynced('default');
+        await r.settle();
+        expect((await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a sync timestamp on an owner-only source the primary never held for holds nothing, once the source opens', async () => {
+      const r = await rig();
+      const primary = ctx.primary();
+      const held = async () => ({
+        primary: (await primary.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_held() AS held'))[0]?.held,
+        store: (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held,
+      });
+      try {
+        // A restore can leave an owner-only source without the flag its trigger set.
+        await primary.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
+        await primary.executeRaw('COMMENT ON TABLE owner_only_marks IS NULL');
+        await tick();
+        expect((await r.reconciler.run('dirty', ['sources', 'owner_only_marks'])).error).toBeUndefined();
+        // A sync writes only last_sync_at: the primary's UPDATE OF config trigger does not run.
+        await r.wrapped.markSourceSynced('vault');
+        await r.settle();
+        await r.wrapped.updateSourceConfig('vault', { owner_only: false });
+        await r.settle();
+        expect(await held()).toEqual({ primary: false, store: false });
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a pass whose login cannot read every mark leaves the stored marks and is not verified', async () => {
+      const r = await rig();
+      const primary = ctx.primary();
+      const state = async () => await (r.store as unknown as RustStore).brain.ownerOnlyMarkState();
+      const [{ def }] = await primary.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
+      try {
+        await primary.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded')");
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
+        expect((await state()).closed).toBe(true);
+        // Row-level security now hides the mark from this login: it reads as gone, though the primary still has it.
+        await primary.executeRaw("CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied(p_cmd TEXT) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'");
+        await primary.executeRaw("DELETE FROM owner_only_marks WHERE row_table = '*'");
+        const pass = await r.reconciler.run('full');
+        expect(pass.error).toBe('owner_only_marks_unreadable');
+        expect((await state()).closed).toBe(true);
+      } finally {
+        await primary.executeRaw(def);
+        await r.close();
+      }
+    }, 90_000);
+
+    test('marks that turn unreadable after the pass checked them are still left alone', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      // The first check of the marks finds them readable; every later one finds them denied, as when row-level security
+      // takes effect after the pass checked: the read of the interval itself must see it.
+      let checks = 0;
+      const reads$ = {
+        pauseMs: 0, close: () => base.close(),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) =>
+          /gbrain_owner_only_marks_denied\('r'\)/.test(sql) ? [{ denied: ++checks === 1 ? 'false' : 'true' }] : query(sql, params)) as typeof query)),
+      };
+      const state = async () => await (r.store as unknown as RustStore).brain.ownerOnlyMarkState();
+      try {
+        await ctx.primary().executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded')");
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
+        expect((await state()).closed).toBe(true);
+        await ctx.primary().executeRaw("DELETE FROM owner_only_marks WHERE row_table = '*'");
+        const racing = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const pass = await racing.run('dirty', ['owner_only_marks']);
+        expect(checks).toBeGreaterThan(1);
+        expect(pass.error).toBe('owner_only_marks_unreadable');
+        expect((await state()).closed).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('a stopped pass that could not read the marks leaves them for the resumed pass to read', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      let small: Reconciler;
+      // Row-level security limits this login's reads of the marks; the reconciler stops as soon as the pass has checked.
+      const reads$ = {
+        pauseMs: 0, close: () => base.close(),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+          if (!/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
+          small.stop();
+          return [{ denied: 'true' }];
+        }) as typeof query)),
+      };
+      try {
+        small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const stopped = await small.run('full', undefined, { resume: true });
+        expect(stopped.error).toBe('stopped');
+        const progress = JSON.parse(readFileSync(join(r.dir, 'reconcile', 'progress.json'), 'utf8')) as { id: string; verified: boolean; done: string[] };
+        expect(progress.id).toBe(stopped.id);
+        expect(progress.verified).toBe(false);
+        expect(progress.done).not.toContain('owner_only_marks');
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('marks a pass cannot read leave the coverage watermark invalid until a pass reads them in full', async () => {
+      const r = await rig();
+      const primary = ctx.primary();
+      const [{ def }] = await primary.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
+      try {
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        await primary.executeRaw("CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied(p_cmd TEXT) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'");
+        const pass = await r.reconciler.run('dirty', ['owner_only_marks']);
+        expect(pass.error).toBe('owner_only_marks_unreadable');
+        expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'owner_only_marks_unreadable' });
+        await primary.executeRaw(def);
+        await tick();
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally {
+        await primary.executeRaw(def);
+        await r.close();
+      }
+    }, 90_000);
+
+    test('a resumed pass that reads the marks in full is verified and restores the watermark', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      let small: Reconciler;
+      let denied = true;
+      const reads$ = {
+        pauseMs: 0, close: () => base.close(),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+          if (!denied || !/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
+          small.stop();
+          return [{ denied: 'true' }];
+        }) as typeof query)),
+      };
+      try {
+        // A write only a full pass settles, so the watermark is valid at the end only if the resumed pass restores it.
+        await r.wrapped.executeRaw(`INSERT INTO access_tokens (name, token_hash) VALUES ('resume-key', $1)`, [createHash('sha256').update('shadow-resume-token').digest('hex')]);
+        await r.settle();
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        await tick();
+        small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const stopped = await small.run('full', undefined, { resume: true });
+        expect(stopped.error).toBe('stopped');
+        denied = false;
+        small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const resumed = await small.run('full', undefined, { resume: true });
+        expect(resumed.id).toBe(stopped.id);
+        expect(resumed.error).toBeUndefined();
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await base.close(); await r.close(); }
     }, 90_000);
 
     test('each interval is its own short read, and nothing talks to the store while a read is open', async () => {
@@ -351,6 +876,79 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const fresh = await new Reconciler({ dir: r.dir, reads: base, rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => { if (method === 'relationDigest') freshDigests++; return r.rpc<T>(method, args); }, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
         expect(fresh.id).not.toBe(stopped.id);
         expect(resumedDigests).toBeLessThan(freshDigests);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    // A close that arrives while the watermark restore is pending (the read source then refuses, and the supervisor rejects
+    // the restore call as child_unavailable) is no failed restore. The walk is done, so the pass is a stopped one: no
+    // `restore_failed` record, no end to the clean streak when it saw nothing, and a resume point that says the walk is
+    // complete, so the next process repeats only the restore for the same pass start.
+    const restoreCutByClose = async (r: FollowRig, base: ReturnType<typeof openReadSource>) => {
+      let small: Reconciler;
+      let restores = 0;
+      const stopping = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        if (method === 'watermark') { restores++; small.stop(); throw Object.assign(new Error('the follow child is not available'), { code: 'child_unavailable' }); }
+        return r.rpc<T>(method, args);
+      };
+      small = new Reconciler({ dir: r.dir, reads: base, rpc: stopping, follower: r.follower, intervalRows: 2 });
+      const stopped = await small.run('full', undefined, { resume: true });
+      expect(restores).toBe(1);
+      return stopped;
+    };
+
+    test('a close that arrives while the watermark restore is pending is a stopped pass: no failed restore, the clean streak stays, and the next process repeats only the restore', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const before = status(r).reconcile.consecutive_clean_full_passes;
+        const beforeAt = status(r).reconcile.last_clean_full_pass_at;
+        const passes = readPasses(r.dir).length;
+        expect(before).toBeGreaterThanOrEqual(1);
+        const stopped = await restoreCutByClose(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(readPasses(r.dir).filter((p) => p.error === 'restore_failed')).toHaveLength(0);
+        expect(readPasses(r.dir)).toHaveLength(passes);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(before);
+        expect(status(r).reconcile.last_clean_full_pass_at).toBe(beforeAt);
+        const file = join(r.dir, 'reconcile', 'progress.json');
+        expect(existsSync(file)).toBe(true);
+        const progress = JSON.parse(readFileSync(file, 'utf8')) as { id: string; pass_start: number; walk_complete?: boolean };
+        expect(progress.id).toBe(stopped.id);
+        expect(progress.walk_complete).toBe(true);
+        // The next process walks nothing and asks for the restore of the original pass start.
+        const calls: string[] = [];
+        let since: unknown = null;
+        const counting = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          calls.push(method);
+          if (method === 'watermark') since = args?.since;
+          return r.rpc<T>(method, args);
+        };
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: counting, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.error).toBeUndefined();
+        expect(resumed.id).toBe(stopped.id);
+        expect(resumed.started_at).toBe(stopped.started_at);
+        expect(calls.filter((m) => m === 'relationDigest' || m === 'replaceInterval')).toHaveLength(0);
+        expect(calls.filter((m) => m === 'watermark')).toHaveLength(1);
+        expect(since).toBe(progress.pass_start);
+        expect(existsSync(file)).toBe(false);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(before + 1);
+        expect(status(r).reconcile.last_clean_full_pass_at).toBe(resumed.finished_at);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('a close during the watermark restore of a pass that repaired a row goes on record as stopped, not as a failed restore', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        await ctx.primary().executeRaw(`UPDATE pages SET title = 'Changed Before The Restore' WHERE id = (SELECT max(id) FROM pages)`);
+        const stopped = await restoreCutByClose(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(stopped.repaired_rows).toBeGreaterThanOrEqual(1);
+        const rows = readPasses(r.dir).filter((p) => p.id === stopped.id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.error).toBe('stopped');
+        expect(readPasses(r.dir).filter((p) => p.error === 'restore_failed')).toHaveLength(0);
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBe(0);
       } finally { await base.close(); await r.close(); }
     }, 90_000);
 
@@ -864,10 +1462,188 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } };
       try {
         const pass = await new Reconciler({ dir: r.dir, reads, rpc: r.rpc, follower: r.follower }).run('full');
-        expect(pass.error).toBeUndefined();
+        expect(pass.error).toBe('restore_invalid'); // the delete dirtied a relation after the pass started, so the child refused the restore
         expect(stale).toBe(false);
         expect(await r.rust.getPage('people/alice-example')).toBeNull();
         expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    // The row-gone race: an interval of a relation that hangs off pages is read, then its page is deleted on the primary and
+    // followed into the store, and only then is the interval written. The store refuses rows whose page is gone (the
+    // whole write rolls back), and that refusal ends the pass. These scenarios pin what the pass does about it.
+    describe('a page deleted between the read of an interval and its write', () => {
+      async function raced(opts: { deleteOnce: boolean; failEvery?: boolean; invalidateWhole?: boolean }) {
+        const r = await rig();
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        const writes: Array<{ relation: string; generation: number; rows: number }> = [];
+        const calls: string[] = [];
+        let reads = 0;
+        let deleted = false;
+        const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          calls.push(method);
+          if (method === 'relationDigest' && args?.relation === 'tags' && opts.deleteOnce && !deleted) {
+            // The tags interval was read just before this call: its page goes now, and the store has applied that before the write.
+            deleted = true;
+            await r.wrapped.deletePage('people/alice-example');
+            await r.settle();
+            // A write the follower could not carry (as a full queue loses one) invalidates the whole watermark during the pass.
+            if (opts.invalidateWhole) r.follower.invalidate('queue_overflow');
+          }
+          if (method === 'replaceInterval' && args?.relation === 'tags') {
+            writes.push({ relation: 'tags', generation: args.generation as number, rows: (args.rows as unknown[]).length });
+            if (opts.failEvery) throw Object.assign(new Error('page_not_found: the page of a tags row is not in the store'), { code: 'page_not_found' });
+          }
+          return r.rpc<T>(method, args);
+        };
+        const counting = { pauseMs: 0, close: () => base.close(), read: <T>(fn: Parameters<typeof base.read<T>>[0]): Promise<T> => { reads++; return base.read(fn); } };
+        const reconciler = new Reconciler({ dir: r.dir, reads: counting, rpc, follower: r.follower });
+        return { r, base, writes, calls, reads: () => reads, reconciler };
+      }
+
+      test('the interval is read again with a newer generation and written again, and the pass does not fail', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: true });
+        try {
+          const pass = await reconciler.run('full');
+          expect(pass.error).toBe('restore_invalid'); // the pass itself did not fail; the child refused its restore (the delete dirtied a relation after it started)
+          // The first write carried alice's tag (read before the delete); the retry read the interval fresh, so it has none.
+          expect(writes.length).toBe(2);
+          expect(writes[0]!.rows).toBe(1);
+          expect(writes[1]!.rows).toBe(0);
+          expect(writes[1]!.generation).toBeGreaterThan(writes[0]!.generation);
+          expect(await r.rust.getPage('people/alice-example')).toBeNull();
+          // The delete itself invalidated relations while this pass ran, so this pass restores nothing (it started before them);
+          // a full pass that follows finds the store equal and restores the watermark.
+          expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a dirty pass for one relation survives the same race: the interval is read again and written again, and the pass does not fail', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: true, failEvery: false });
+        try {
+          const pass = await reconciler.run('dirty', ['tags']);
+          expect(pass.error).toBeUndefined();
+          expect(writes.length).toBe(2);
+          expect(writes[1]!.generation).toBeGreaterThan(writes[0]!.generation);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a store that keeps refusing is tried the bounded number of times (one write and three re-reads), and then the pass fails as before', async () => {
+        const { r, base, writes, calls, reconciler } = await raced({ deleteOnce: false, failEvery: true });
+        try {
+          const pass = await reconciler.run('full');
+          expect(writes.length).toBe(4);
+          expect(new Set(writes.map((w) => w.generation)).size).toBe(4); // each attempt is a fresh read
+          expect(pass.error).toContain('page_not_found');
+          // A failed pass restores nothing: it never asks the store to mark the watermark valid.
+          expect(calls.includes('watermark')).toBe(false);
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('an error that is not a missing page is not retried', async () => {
+        const { r, base, writes, reconciler } = await raced({ deleteOnce: false, failEvery: true });
+        try {
+          const failing = new Reconciler({
+            dir: r.dir, reads: { pauseMs: 0, close: () => base.close(), read: (fn) => base.read(fn) }, follower: r.follower,
+            rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+              if (method === 'replaceInterval' && args?.relation === 'tags') { writes.push({ relation: 'tags', generation: args.generation as number, rows: 0 }); throw Object.assign(new Error('disk full'), { code: 'store_io' }); }
+              return r.rpc<T>(method, args);
+            },
+          });
+          const before = writes.length;
+          const pass = await failing.run('full');
+          expect(writes.length - before).toBe(1);
+          expect(pass.error).toContain('store_io');
+        } finally { await base.close(); await r.close(); }
+      }, 90_000);
+
+      // The retry timer is the reconciler's own (a serving process has one); the test takes the two timers a started reconciler
+      // sets (its first check, and the retry) out of real time and fires the retry itself, so no pass is started by hand.
+      function takeTimers() {
+        const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+        const held = new Map<unknown, { ms: number; by: string; fire: () => void }>();
+        const set = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+          const by = /planFullRetry|startNightly/.exec(new Error().stack ?? '')?.[0];
+          if (!by) return real.set(fn, ms, ...rest);
+          const handle = real.set(() => undefined, 2 ** 30);
+          (handle as { unref?: () => void }).unref?.();
+          held.set(handle, { ms: ms ?? 0, by, fire: fn });
+          return handle;
+        }) as never);
+        const clear = spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: never) => { held.delete(handle); real.clear(handle); }) as never);
+        return {
+          retries: () => [...held.values()].filter((t) => t.by === 'planFullRetry').map((t) => t.ms),
+          fireRetry: () => { const [handle, t] = [...held].find(([, t]) => t.by === 'planFullRetry')!; held.delete(handle); t.fire(); },
+          release: () => { set.mockRestore(); clear.mockRestore(); },
+        };
+      }
+
+      test('a delete during a repair ends with the shadow valid, without anyone starting a pass: the pass that saw it armed a retry, and the retry restores the watermark', async () => {
+        const { r, base, reconciler } = await raced({ deleteOnce: true });
+        const timers = takeTimers();
+        try {
+          reconciler.startNightly();
+          expect((await reconciler.run('full')).error).toBe('restore_invalid');
+          // The delete dirtied a relation after this pass started, so the child refused its restore: the shadow is invalid.
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
+          expect(timers.retries()).toEqual([60_000]);
+          await tick();
+          timers.fireRetry();
+          await reconciler.idle(60_000);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+          expect(timers.retries()).toEqual([]); // the retry ended clean, so none is set
+        } finally { timers.release(); reconciler.stop(); await base.close(); await r.close(); }
+      }, 90_000);
+
+      test('a delete during a repair and another write the follower could not carry: the pass restores nothing, a retry is armed anyway, and it ends valid', async () => {
+        const { r, base, reconciler } = await raced({ deleteOnce: true, invalidateWhole: true });
+        const timers = takeTimers();
+        try {
+          reconciler.startNightly();
+          const pass = await reconciler.run('full');
+          expect(pass.error).toBe('restore_invalidated');
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
+          expect(timers.retries()).toEqual([60_000]);
+          await tick();
+          timers.fireRetry();
+          await reconciler.idle(60_000);
+          expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(true);
+        } finally { timers.release(); reconciler.stop(); await base.close(); await r.close(); }
+      }, 90_000);
+    });
+
+    // A failed full pass is put on record and its resume point removed, so the retry that follows it is a fresh pass even when it asks to resume.
+    test('a full pass that fails partway leaves no resume point, so its retry walks the whole brain again', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        let digests = 0;
+        const failing = new Reconciler({
+          dir: r.dir, reads: base, follower: r.follower, intervalRows: 2,
+          rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'relationDigest' && ++digests === 3) throw Object.assign(new Error('disk full'), { code: 'store_io' });
+            return r.rpc<T>(method, args);
+          },
+        });
+        const passes = readPasses(r.dir).length;
+        const failed = await failing.run('full', undefined, { resume: true });
+        expect(failed.error).toContain('store_io');
+        expect(readPasses(r.dir)).toHaveLength(passes + 1);
+        expect(existsSync(join(r.dir, 'reconcile', 'progress.json'))).toBe(false);
+        let retryDigests = 0;
+        let firstLo: unknown = 'unset';
+        const retry = await new Reconciler({
+          dir: r.dir, reads: base, follower: r.follower, intervalRows: 2,
+          rpc: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+            if (method === 'relationDigest' && ++retryDigests === 1) firstLo = args?.lo;
+            return r.rpc<T>(method, args);
+          },
+        }).run('full', undefined, { resume: true });
+        expect(retry.error).toBeUndefined();
+        expect(retry.id).not.toBe(failed.id); // a resumed pass keeps the id of the one it continues
+        expect(firstLo).toBeNull(); // it starts at the beginning of the first relation
+        expect(retryDigests).toBeGreaterThan(3); // and reads more than the three intervals the failed pass got through
       } finally { await base.close(); await r.close(); }
     }, 90_000);
 
@@ -927,6 +1703,74 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const pass = await r.reconciler.run('full');
         expect(pass.repaired_rows).toBe(0);
       } finally { await r.close(); }
+    }, 90_000);
+
+    // Readiness asks for three consecutive clean full passes. A full pass whose rewrite moved rows aside restored nothing, so it
+    // must not count, and the one after it that moves none is the first clean one.
+    test('a full pass whose rewrite displaced rows is not a clean pass: it ends with restore_displaced, and the next one is the first clean pass', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        const out = await r.rpc<T>(method, args);
+        return method === 'replaceInterval' && args?.relation === 'tags' ? { ...(out as object), displaced: 1 } as T : out;
+      };
+      try {
+        const pass = await new Reconciler({ dir: r.dir, reads: base, rpc, follower: r.follower }).run('full');
+        expect(status(r).reconcile).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+        expect(pass.error).toBe('restore_displaced');
+        await tick();
+        expect((await r.reconciler.run('full')).error).toBeUndefined();
+        expect(status(r).reconcile).toMatchObject({ state: 'ok', consecutive_clean_full_passes: 1 });
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    // The same rule across a restart: rows displaced in a relation that was already checkpointed are not seen again by the
+    // process that finishes the pass, so the resume point must carry that they were displaced.
+    async function stoppedAfterDisplacing(r: FollowRig, base: ReturnType<typeof openReadSource>) {
+      let displaced = false;
+      let small!: Reconciler;
+      const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        if (displaced && method === 'relationDigest' && args?.relation !== 'tags') small.stop(); // the tags relation is done and checkpointed
+        const out = await r.rpc<T>(method, args);
+        if (method === 'replaceInterval' && args?.relation === 'tags') { displaced = true; return { ...(out as object), displaced: 1 } as T; }
+        return out;
+      };
+      small = new Reconciler({ dir: r.dir, reads: base, rpc, follower: r.follower, intervalRows: 2 });
+      const stopped = await small.run('full', undefined, { resume: true });
+      const file = join(r.dir, 'reconcile', 'progress.json');
+      return { stopped, file, progress: JSON.parse(readFileSync(file, 'utf8')) as { done: string[]; verified: boolean; displaced?: boolean } & Record<string, unknown> };
+    }
+
+    test('a full pass that displaced rows, was stopped after that relation was checkpointed and then resumed, is not a clean pass', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const { stopped, progress } = await stoppedAfterDisplacing(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(progress.done).toContain('tags');
+        expect(progress.verified).toBe(false);
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.id).toBe(stopped.id);
+        expect(status(r).reconcile).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+        expect(resumed.error).toBe('restore_displaced');
+        expect(progress.displaced).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    // A resume point written before the field existed cannot say whether rows were displaced, so it is not continued: the
+    // pass starts again from the beginning and is counted only for what it verifies itself.
+    test('a resume point written without the displaced field is not continued: the pass walks the whole brain again', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const { stopped, file, progress } = await stoppedAfterDisplacing(r, base);
+        const { displaced: _dropped, ...older } = progress;
+        writeFileSync(file, JSON.stringify(older));
+        const next = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(next.id).not.toBe(stopped.id);
+        expect(next.error).toBeUndefined();
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBeGreaterThanOrEqual(1);
+      } finally { await base.close(); await r.close(); }
     }, 90_000);
   });
 

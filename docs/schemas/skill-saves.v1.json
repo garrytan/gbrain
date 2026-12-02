@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "skill-saves.v1.json",
+  "title": "gbrain skill save log: gbrain skills saves --json (schema_version 1)",
+  "description": "Skill saves recorded by GBrain's skill-creator and skillify, oldest first, after a cursor. Metadata only, never file contents. Readers ignore unknown event, saver and target.kind values and unknown fields; schema_version changes only on a breaking change. Feature probe: `gbrain skills saves --json --limit 0` prints schema_version 1, a saves array and a string next_cursor.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "saves",
+    "next_cursor",
+    "gap",
+    "earliest_cursor",
+    "skipped_corrupt",
+    "next"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "saves": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/save"
+      }
+    },
+    "next_cursor": {
+      "type": "string",
+      "description": "Store it and pass it as --after next time. Never null: on an empty log it is the start cursor v1.0.0."
+    },
+    "gap": {
+      "type": "boolean",
+      "description": "True when saves may be missing between the caller's cursor and earliest_cursor: rotated away, an older or unknown cursor format, or a damaged line. Rescan next.dirs."
+    },
+    "earliest_cursor": {
+      "type": "string",
+      "description": "The cursor just before the oldest retained save."
+    },
+    "skipped_corrupt": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Damaged lines in the retained log, skipped."
+    },
+    "next": {
+      "description": "null without a gap; with one, the folders to diff.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "dirs"
+          ],
+          "properties": {
+            "action": {
+              "const": "rescan"
+            },
+            "dirs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "save": {
+      "type": "object",
+      "required": [
+        "cursor",
+        "id",
+        "at",
+        "event",
+        "saver",
+        "skill",
+        "dir",
+        "target",
+        "skill_md_sha256",
+        "files",
+        "save_dir_source",
+        "harness",
+        "agent"
+      ],
+      "properties": {
+        "cursor": {
+          "type": "string",
+          "description": "v1.<generation>.<n>"
+        },
+        "id": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "description": "ISO-8601 time of the save."
+        },
+        "event": {
+          "type": "string",
+          "description": "created, updated, restored (gbrain skills undo put a kept version back), deleted (gbrain skills retire removed the folder; skill_md_sha256 and files are null) or pending (a save into this folder started; no later created or updated means only that folder needs a look). Unknown values: ignore."
+        },
+        "saver": {
+          "type": "string",
+          "description": "skill-creator, skillify, skillify-scaffold, gbrain-activate, gbrain-undo, gbrain-retire, manual, ... Unknown values: ignore."
+        },
+        "prev_skill_md_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "gbrain-activate, gbrain-undo and gbrain-retire: SHA-256 of the SKILL.md this save replaced or removed; null for a new skill."
+        },
+        "check": {
+          "type": "object",
+          "description": "gbrain-activate: the gbrain skills check that let the skill go live.",
+          "properties": {
+            "verdict": {
+              "type": "string"
+            },
+            "receipt_sha256": {
+              "type": "string"
+            }
+          }
+        },
+        "restored_from": {
+          "type": "string",
+          "description": "gbrain-undo: the version (gbrain skills versions) that was live before the restore."
+        },
+        "skill": {
+          "type": "string",
+          "description": "The frontmatter name (pending: the folder name)."
+        },
+        "dir": {
+          "type": "string",
+          "description": "The skill folder's realpath."
+        },
+        "link_path": {
+          "type": "string",
+          "description": "The path the save named, when it differs from dir (a symlinked folder)."
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "description": "folder. Unknown kinds: ignore."
+            }
+          }
+        },
+        "skill_md_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "SHA-256 of SKILL.md's bytes only; null for pending."
+        },
+        "files": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Regular files under the folder (depth 4, at most 64, sorted); null for pending."
+        },
+        "files_truncated": {
+          "type": "boolean"
+        },
+        "save_dir_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

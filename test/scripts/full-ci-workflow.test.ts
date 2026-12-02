@@ -35,7 +35,8 @@ function evaluate(expression: string, context: Context): unknown {
     github: { event_name: context.event, repository: 'acme-example/gbrain',
       event: { action: context.action, label: { name: context.label }, pull_request: context.pr ?? {} } },
     inputs: context.inputs ?? {},
-    needs: { changes: { outputs, result: context.changes ?? 'success' }, 'prepare-e2e': { outputs }, 'dynamic-ci': { outputs: context.verdicts ?? {} } },
+    needs: { changes: { outputs, result: context.changes ?? 'success' }, 'prepare-e2e': { outputs }, 'dynamic-ci': { outputs: context.verdicts ?? {} },
+      'macos-scope': { result: context.event === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: context.event === 'workflow_dispatch' ? 'run' : '' } } },
   }, { timeout: 100 });
 }
 const template = (value: string, context: Context) => value.replace(/\$\{\{(.*?)\}\}/g, (_, expression) => String(evaluate(expression.trim(), context)));
@@ -282,7 +283,7 @@ describe('full CI on pull requests', () => {
   describe('full-ci label lifetime', () => {
     const job = dispatcher.jobs.dispatch!;
     const own = { head: { repo: { full_name: 'acme-example/gbrain' } } };
-    const dispatch = (opts: { refuse?: string; moved?: boolean; removal?: number } = {}) => {
+    const dispatch = (opts: { refuse?: string; moved?: boolean; removal?: number; macos?: boolean; macosError?: string } = {}) => {
       const dir = mkdtempSync(join(tmpdir(), 'gbrain-full-ci-'));
       try {
         const log = join(dir, 'gh.log');
@@ -291,11 +292,12 @@ describe('full CI on pull requests', () => {
           `echo "$*" >> ${log}`,
           `if [ "$1 $2" = "api repos/acme-example/gbrain/commits/heads/feature" ]; then echo ${opts.moved ? 'b'.repeat(40) : 'a'.repeat(40)}; exit 0; fi`,
           `if [ "$1 $2 $3" = "workflow run ${opts.refuse ?? 'none'}" ]; then echo "HTTP 422: refused" >&2; exit 1; fi`,
+          ...(opts.macosError ? [`if [ "$*" = "workflow run test.yml -R acme-example/gbrain --ref feature -f macos=true" ]; then echo '${opts.macosError}' >&2; exit 1; fi`] : []),
           ...(opts.removal ? [`if [ "$1 $2 $3" = "api -X DELETE" ]; then echo "gh: refused (HTTP ${opts.removal})" >&2; exit 1; fi`] : []),
           'exit 0',
         ].join('\n'), { mode: 0o755 });
         const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', job.steps![0]!.run!], { encoding: 'utf8', env: {
-          PATH: `${dir}:${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'acme-example/gbrain', BRANCH: 'feature', HEAD_SHA: 'a'.repeat(40), PR: '42',
+          PATH: `${dir}:${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'acme-example/gbrain', BRANCH: 'feature', HEAD_SHA: 'a'.repeat(40), PR: '42', MACOS: opts.macos ? 'true' : 'false',
           GITHUB_STEP_SUMMARY: join(dir, 'summary.md') } });
         return { status: result.status, calls: readFileSync(log, 'utf8').trim().split('\n') };
       } finally {
@@ -321,6 +323,18 @@ describe('full CI on pull requests', () => {
       expect(gone.status).toBe(0);
       expect(gone.calls).toContain(removal);
       expect(dispatch({ removal: 403 }).status).not.toBe(0);
+    });
+
+    test('the macos-validation label dispatches Test with macos=true; an older head without the input falls back, any other error fails', () => {
+      const test = 'workflow run test.yml -R acme-example/gbrain --ref feature';
+      const e2e = 'workflow run e2e.yml -R acme-example/gbrain --ref feature';
+      expect(dispatch({ macos: true }).calls.slice(1)).toEqual([`${test} -f macos=true`, e2e, removal]);
+      const old = dispatch({ macos: true, macosError: 'could not create workflow dispatch event: HTTP 422: Unexpected inputs provided: ["macos"]' });
+      expect(old.status).toBe(0);
+      expect(old.calls.slice(1)).toEqual([`${test} -f macos=true`, test, e2e, removal]);
+      const flaky = dispatch({ macos: true, macosError: 'HTTP 502: Bad Gateway' });
+      expect(flaky.status).not.toBe(0);
+      expect(flaky.calls.slice(1)).toEqual([`${test} -f macos=true`]);
     });
 
     test('a head that moved after the event dispatches nothing and keeps the label for the push that moved it', () => {

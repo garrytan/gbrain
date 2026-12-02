@@ -1253,6 +1253,7 @@ pub(crate) fn put_page_in(
         .source_id
         .clone()
         .unwrap_or_else(|| DEFAULT_SOURCE.into());
+    let _upsert = crate::write_scope::grant::page_upsert(page_key(&source_id, &slug));
     require_source(&*tx, &source_id)?;
     let existing = read_page(&*tx, &source_id, &slug)?;
     if options.expected_revision.is_some() || options.force.is_some() {
@@ -1753,11 +1754,13 @@ impl Store {
             .count() as u64)
     }
 
-    /// `lockPageKeys(keys)`: one process owns the brain, and each store call is one transaction
-    /// that serializes with every other one it conflicts with (`occ_kv`), so every key a call
-    /// touches is already held for that call. The store has no transaction that spans calls, so
-    /// there is nothing more to hold. The call checks that the keys are well formed.
+    /// `lockPageKeys(keys)`: each store call is one transaction that serializes with every other one it
+    /// conflicts with (`occ_kv`), so every key a call touches is already held for that call. Holding keys
+    /// across calls is skipped while explicit transactions hold the writer (`serialized_transactions`), which
+    /// this fn asserts. The call checks that the keys are well formed.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (single flight, `page_keys_are_held_single_flight_so_a_slug_is_created_once`): the keys are held in the brain's single-flight table until the transaction ends.
     pub fn lock_page_keys(&self, keys: &[PageKey]) -> Result<()> {
+        self.assert_serialized_transactions("lockPageKeys")?;
         for key in keys {
             validate_slug(&key.slug)?;
             if key.source_id.is_empty() || key.source_id.contains('\0') {

@@ -131,14 +131,17 @@ describe('a remote-marked read on the owner socket runs under the remote caller\
     return { raw, scopes };
   }
 
-  test('a reflex page read marked remote that sends privacy none is narrowed to caller; the same read unmarked runs as sent', async () => {
+  test('a reflex page read marked remote that sends privacy none and a source outside its claim is narrowed to caller and the claim; with no claim it reads nothing; the same read unmarked runs as sent', async () => {
     on();
     const { raw, scopes } = await reflexOwner();
-    await raw.send(call(1, 'readReflexPages', [{ sourceIds: ['default'], privacy: 'none' }, { kind: 'titles', titlesLc: ['x'] }], { remote: true }));
+    const claim = { clientId: 'alice-client', sourceId: 'default', allowedSources: null };
+    await raw.send(call(1, 'readReflexPages', [{ sourceIds: ['default', 'team'], privacy: 'none' }, { kind: 'titles', titlesLc: ['x'] }], { remote: true, claim }));
     expect((await raw.next(f => f.t === 'result' && f.id === 1))?.ok).toBe(true);
-    await raw.send(call(2, 'readReflexPages', [{ sourceIds: ['default'], privacy: 'none' }, { kind: 'titles', titlesLc: ['x'] }]));
+    await raw.send(call(2, 'readReflexPages', [{ sourceIds: ['default'], privacy: 'none' }, { kind: 'titles', titlesLc: ['x'] }], { remote: true }));
     expect((await raw.next(f => f.t === 'result' && f.id === 2))?.ok).toBe(true);
-    expect(scopes).toEqual([{ sourceIds: ['default'], privacy: 'caller' }, { sourceIds: ['default'], privacy: 'none' }]);
+    await raw.send(call(3, 'readReflexPages', [{ sourceIds: ['default', 'team'], privacy: 'none' }, { kind: 'titles', titlesLc: ['x'] }]));
+    expect((await raw.next(f => f.t === 'result' && f.id === 3))?.ok).toBe(true);
+    expect(scopes).toEqual([{ sourceIds: ['default'], privacy: 'caller' }, { sourceIds: ['default', 'team'], privacy: 'none' }]);
   });
 });
 

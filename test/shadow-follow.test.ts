@@ -39,6 +39,12 @@ const dirs: string[] = [];
 const STOP_COMMAND = 'gbrain engine shadow stop --delete';
 const ON = { version: 1, enabled: true, started_at: 'x', sample_rate: 0, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as unknown as ShadowState;
 /** The record a seed wrote before follow existed: no `digests` field, and a store with no digest entries. */
+/**
+ * A stderr line a successful seed does not print: its progress lines (`seeding ...`), the disk estimate it prints before
+ * it starts, and the gap-table warning (the fixture holds gap rows) are expected.
+ */
+const unexpectedSeedLine = (l: string): boolean =>
+  !l.includes('seeding ') && !l.startsWith('engine shadow: Estimated store size:') && !l.startsWith('engine shadow: warning: gap tables');
 const legacyRecord = (seed: SeedRecord): SeedRecord => { const { digests: _digests, ...rest } = seed; return rest as SeedRecord; };
 const sampleRecord = (): SeedRecord => ({
   version: 1, seed_id: 'seed-legacy', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', primary_engine: 'pglite',
@@ -186,13 +192,14 @@ describe('a seed written before shadow follow existed', () => {
       expect(attachShadowParts(primary, dir, ON, { gbrainArgv: ['unused'] }).follower).toBeUndefined();
       const again = capture();
       expect(await runEngineShadow(['seed'], { ...deps, ...again.deps })).toBe(1);
-      expect(again.err.join('\n')).toContain(STOP_COMMAND);
+      // The refusal names the seed's own replace path, which deletes nothing; this test still takes the stop --delete path.
+      expect(again.err.join('\n')).toContain('gbrain engine shadow seed --reseed');
       const stop = capture();
       expect(await runEngineShadow(['stop', '--delete'], { ...deps, ...stop.deps })).toBe(0);
       expect(existsSync(dir)).toBe(false);
       const seeded = capture();
       expect(await runEngineShadow(['seed'], { ...deps, ...seeded.deps })).toBe(0);
-      expect(seeded.err.filter((l) => !l.includes('seeding '))).toEqual([]);
+      expect(seeded.err.filter(unexpectedSeedLine)).toEqual([]);
       expect(readSeedRecord(dir)?.digests).toBe(true);
       const attached = attachShadowParts(primary, dir, ON, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', 'src', 'cli.ts')] });
       try {
@@ -235,7 +242,7 @@ describe('a seed written before shadow follow existed', () => {
 
     // A brain whose seed was written before follow existed: seed it with the real command, then drop the `digests` mark.
     const first = await gbrain(['engine', 'shadow', 'seed']);
-    expect(first.err.split('\n').filter((l) => l && !l.includes('seeding '))).toEqual([]);
+    expect(first.err.split('\n').filter((l) => l && unexpectedSeedLine(l))).toEqual([]);
     expect(first.code).toBe(0);
     const dir = await withEnv({ GBRAIN_HOME: home }, async () => shadowDirFor(shadowBrainKey({ engine: 'pglite', database_path: databasePath })!));
     writeSeedRecord(dir, legacyRecord(readSeedRecord(dir)!));
@@ -252,7 +259,7 @@ describe('a seed written before shadow follow existed', () => {
       if (step.includes('<plan_hash>')) expect(planHash).not.toBeNull();
       const args = step.replace('<plan_hash>', planHash ?? '').split(' ');
       const run = await gbrain(['engine', 'shadow', ...args]);
-      expect({ step, code: run.code, err: run.err.split('\n').filter((l) => l && !l.includes('seeding ')) }).toEqual({ step, code: 0, err: [] });
+      expect({ step, code: run.code, err: run.err.split('\n').filter((l) => l && unexpectedSeedLine(l)) }).toEqual({ step, code: 0, err: [] });
       if (step.includes('--plan')) planHash = /plan_hash: ([0-9a-f]+)/.exec(run.out)?.[1] ?? null;
     }
 

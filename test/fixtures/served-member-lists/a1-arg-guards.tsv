@@ -54,7 +54,6 @@ getLinks	outbound links for any slug; privacy flag-gated
 getOnThisDay	timeline rows reveal private pages unless excludePrivate forced
 getOntology	ontology rows reveal private entities unless excludePrivate forced
 getPageSealState	client picks page id; the server does not check that the caller may read those pages
-getPageTimestamps	timestamps for any slug, no source or privacy filter
 getRawData	raw page data; privacy flag-gated
 getRecentSalience	salience rows per page; privacy flag-gated
 getSalienceScores	salience scores per page; privacy flag-gated
@@ -64,11 +63,12 @@ getSource	returns host local_path to remote
 getSourceStrictness	source config for any source; no remote need
 getStats	aggregate stats, no row text; counted across every source and private page, with the scope the client chose
 getTags	tags per page; privacy flag-gated
-getTakeEmbeddings	client picks take ids
 getTimeline	timeline rows reveal private pages unless excludePrivate forced
 getTimelineForDate	timeline rows reveal private pages unless excludePrivate forced
 getUnverifiedExtractionPageIds	client picks page ids; the server does not check that the caller may read those pages
 getVersions	old page bodies; privacy flag-gated
+getWorktreeBinding	answers the worktree binding (host checkout path, coordination path, owner host) of any source the client names; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
+hasNonOwnerAccessHolder	client picks the owner member id; the answer says whether the brain has any other enabled access holder
 hasNotifierCoverage	boolean only; counted across every source and private page, with the scope the client chose
 hasSupersedeEdges	boolean only; counted across every source and private page, with the scope the client chose
 hasUnsealedPages	reveals presence of unsealed private pages unless excludePrivate forced
@@ -92,19 +92,19 @@ listFactsKeyset	keyset pages through facts across sources
 listFactsSince	facts since time for any source; no privacy filter
 listFilesForPage	client picks page id; storage paths exposed
 listIdentityDecisions	decisions and evidence for all members
+listKnownNames	client picks the sources and passes the read policy as an argument (none reads every person page)
 listLinkSources	per-source link counts with no privacy filter
 listLivePageTitles	returns the title of any live slug the client names, with no page-policy check
 listNameVariantCandidates	no privacy argument at all; the caller-scoped variant is a separate member, and the all-pages path is reachable on a relaxed brain with no members
 listNearestFacts	the fact pool comes from the client scope and filters; excludePrivate and the source grant are not checked
-listOpenLoops	sourceIds, null meaning every source, come from the client; no privacy predicate and no caller check
 listPageAliasNames	returns the aliases of any slug the client names, with no page-policy check
 listPages	page list; privacy flag-gated
-listPinnedQuestions	sourceIds and states come from the client; no sourceIds returns the pins of every source, with no caller check
 listPoolEntityPairs	the entity pairs come from the client pool scope; the source grant is not checked and privacy applies only when the client scope carries excludePrivate
 listPoolUnbackedKeys	the keys and fact pool scope come from the client; privacy applies only when the pool scope carries excludePrivate and the source grant is not checked
 listPrefixSampledPages	prefix sample exposes private slugs
 listRelationshipNoteRows	the server keeps only granted subjects and sets excludePrivate, but the store read does not filter a relationship's target by source, so a granted subject's relationship names a page in a source outside the claim's grant
 listRestrictedIdentityMembers	restricted identity data; no remote need
+listSharedSkillPackRoots	lists every shared skill pack with its source root and worktree path for a client-named host, across all sources; the server guard (served/remote-arg-scope.ts) keeps only the packs of granted sources, row kept by ruling EMBER-L3-g1-split:1727-PST
 listSourceLocalPaths	returns host local paths
 listStaleChunks	stale chunk rows; no remote caller
 listStaleFrontmatterKeyPages	maintenance page rows; no remote caller
@@ -117,14 +117,15 @@ pageCollapseFacts	client picks page id; the server does not check that the calle
 pagesLinkingTo	client picks page ids; exposes linking slugs
 projectionRebuildProgress	progress counters only; counted across every source and private page, with the scope the client chose
 readAccessMembers	by-id form answers for any id the client names (display_name, email, kind, groups): household placement looks up stored reader ids, so it cannot be limited to the caller; the list and email forms are refused
-readBeliefCoverageEvents	the source id comes from the client and the coverage event list is source-wide with no caller scope
+readAccessTokenWriteGrant	answers the scopes, source grant and revocation of any client-named legacy token; the server guard (served/remote-arg-scope.ts) refuses any token but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
+readAdmissionSource	answers the local path, kind, role and guest settings of any source the client names; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
 readBeliefHistoryRows	source-wide history by the client's source id and cursor; the caller filters it in JS after the raw rows return (scanned and lastScannedId cursors), so the server returns private rows too
 readCycleLocks	operator job state; no remote need
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
 readEntityAnchoredPages	no privacy clause at all: the entity title and anchored pages come back for any id the client names; add the caller's page policy or drop unreadable ids
 readEntityIdentityIdsForPages	any source and slug the client names returns its entity id for a live page, private or not; keep only pages the caller may read
-readFactCacheWatermark	answers withdrawal counts, the latest withdrawal time and a digest of the source's access rules, for any source the client names
 readFolderAccess	readers is a client argument and coverage rows are not filtered to readable sources; pin readers to the caller's bound identity
+readGuestRefPages	guest ref pages by ids and keys the client chose, soft-deleted pages included; the server guard (served/remote-arg-scope.ts) narrows them to the grant and forces the caller's page policy, row kept by ruling EMBER-L3:0912-PST
 readHeldCoverageRows	sync hold rows; no remote need
 readHeldHitRows	page ids and source ids are client arguments; limit them to pages and sources the caller may read
 readLedgerSource	ledger source internals; no remote need
@@ -132,7 +133,8 @@ readLiveSlugs	existence oracle: answers for any slug the client names, private p
 readLocalWriterRow	returns credential hash to remote
 readManagedModeRows	host configuration; no remote need
 readManifest	client picks page id; the server does not check that the caller may read those pages
-readNotifierStatusRows	returns host fields (trace_path, owner_pid, owner_host_id) for any source the client names; limit source ids to readable sources
+readOAuthClientWriteGrant	answers the scopes, source and deletion of any client-named OAuth client; the server guard (served/remote-arg-scope.ts) refuses any client but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
+readOwnerOnlySourceConfig	answers the full config of any source the client names, an owner-only source included; the server guard (served/remote-arg-scope.ts) refuses a source outside the grant and answers only the owner-only mark, row kept by ruling EMBER-L3-g1-split:1727-PST
 readPageAliasRows	slugs are client arguments and identity siblings can be private pages; limit slugs to pages the caller may read
 readPageReferenceDate	existence and date oracle: answers for any source and slug the client names, private pages included; the slug must be readable by the caller
 readPageRevisionAttribution	the page id is a client argument and the writer's principal id comes back for any page; the op checks visibility first, the raw member does not
@@ -147,27 +149,25 @@ readPrefixTitleMatches	sourceId, patterns and title come from the client; no pri
 readProjectionReadiness	readiness counters only; counted across every source and private page, with the scope the client chose
 readProjectionReadinessGeneration	generation counter only; counted across every source and private page, with the scope the client chose
 readReferrerRecordPages	page ids come from the client; no privacy or member check, so it answers the title and dates of any page id, soft-deleted ones too
-readReflexLiveKeys	sourceIds come from the client (privacy none is served as the caller policy, but the source list is not narrowed); it names live pages of any source the client lists
-readReflexPages	sourceIds come from the client (privacy none is served as the caller policy, but the source list is not narrowed); it reads pages of any source the client lists
-readScopeSourceConfigs	source ids come from the client and the lock variants (FOR SHARE, FOR UPDATE) cross; it answers the config of any source and takes row locks on the brain
 readSeedTitleSlugs	sourceId, types and title come from the client; no privacy or member predicate, so it lists the slugs of private pages by exact title
 readSegmentDerivations	client picks occurrence ids
 readSegmentRegions	page and chunk ids come from the client; no privacy or member check, so it answers the stored byte position of any chunk
 readSegmentTexts	client picks content hashes; no page binding
+readSourceMembership	tells whether any client-named source exists, its incarnation and whether it is archived; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
+readSourcesNotReadable	the readable set and `excludePrivate` come from the client; the server guard (served/remote-arg-scope.ts) reads the grant as the readable set and sets excludePrivate, row kept by ruling EMBER-L3-g1-split:1727-PST
 readTextMentionPages	sourceIds and slugs come from the client; no privacy or member predicate, so it lists private pages that name an entity in text
 readTransactionSettings	operator settings; no remote need
-readVolunteerUsage	sourceIds come from the client; aggregate usage counts of any source, no per-caller scoping
 readWriteAttributionNames	the request, OAuth client, token and local writer ids are client arguments; the operation, client name, token name and writer lane come back for any id named
+readWriteRequestsByRequestIds	the principal comes from the client, so a caller could read the write requests of another principal; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
+readWriterSlugFence	the principal comes from the client, so a caller could read another OAuth client's or local writer's slug fence; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 relationalChainHop	client picks page ids; the server does not check that the caller may read those pages
 relationalFanout	client picks page ids; the server does not check that the caller may read those pages
 resolveAliases	alias resolution reveals private slugs unless excludePrivate forced
 resolveCaseSensitiveAliases	alias rows with no privacy filter
 resolveSlugWithAlias	slug resolution reveals private slugs unless excludePrivate forced
-resolveSlugWithAliasDetailed	slug resolution reveals private slugs unless excludePrivate forced
 resolveSlugs	slug list; privacy flag-gated
 resolveSlugsByPaths	path to slug map with no privacy filter
 searchKeyword	keyword search over private pages unless excludePrivate forced
-searchKeywordChunks	chunk search over private pages unless excludePrivate forced
 searchKeywordPages	page search over private pages unless excludePrivate forced
 searchTakes	takes search over private takes unless excludePrivate forced
 searchTakesVector	takes vector search over private takes unless excludePrivate forced

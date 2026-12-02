@@ -68,6 +68,7 @@ import type { EntityCandidate } from './entity-salience.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { PointerBlock } from './retrieval-reflex.ts';
 import type { TurnContextResult } from './turn-context.ts';
+import type { PolicyHookRequest, PolicyHookResponse } from './policy-hook-ipc.ts';
 import type {
   SyncAbortRequest,
   SyncAbortResponse,
@@ -120,6 +121,8 @@ export const SYNC_ABORT_CLIENT_TIMEOUT_MS = 1000;
  */
 export const SWEEP_START_CLIENT_TIMEOUT_MS = 1500;
 export const SWEEP_STATUS_CLIENT_TIMEOUT_MS = 1000;
+/** The policy hook's socket budget; the hook's own deadline (policy/hook.ts HOOK_DEADLINE_MS) bounds the whole call. */
+export const POLICY_HOOK_CLIENT_TIMEOUT_MS = 2000;
 const MAX_MSG_BYTES = 256 * 1024;
 
 /** Marker the client returns when no server is reachable (vs. a real null result). */
@@ -231,6 +234,8 @@ export interface ContextPackRequest {
    * the OpenClaw assemble lane. An older serve ignores it and assembles.
    */
   coreOnly?: boolean;
+  /** Three-features PR 1 (coreOnly companion): the lane still owes this session the at_risk block; an older serve ignores it. */
+  atRisk?: boolean;
   /**
    * #5575 ENG-11 (additive, coreOnly companion): the trust cache identity of
    * the client's memoized core block. When the serve's current identity
@@ -263,7 +268,8 @@ export type IpcRequest =
   | SyncAbortRequest
   | SyncNudgeRequest
   | SweepStartRequest
-  | SweepStatusRequest;
+  | SweepStatusRequest
+  | PolicyHookRequest;
 
 export interface ResolveResponse {
   ok: boolean;
@@ -303,6 +309,7 @@ export type SyncAbortIpcHandler = (req: SyncAbortRequest) => SyncAbortResponse |
 export type SyncNudgeIpcHandler = (req: SyncNudgeRequest) => SyncNudgeResponse | Promise<SyncNudgeResponse>;
 export type SweepStartIpcHandler = (req: SweepStartRequest) => SweepStartResponse | Promise<SweepStartResponse>;
 export type SweepStatusIpcHandler = (req: SweepStatusRequest) => SweepStatusResponse | Promise<SweepStatusResponse>;
+export type PolicyHookIpcHandler = (req: PolicyHookRequest) => PolicyHookResponse | Promise<PolicyHookResponse>;
 
 /** Handler MAP replacing the single closure [ENG-3]. */
 export interface IpcHandlers {
@@ -315,6 +322,8 @@ export interface IpcHandlers {
   sync_nudge?: SyncNudgeIpcHandler;
   sweep_start?: SweepStartIpcHandler;
   sweep_status?: SweepStatusIpcHandler;
+  /** GST-4183 3c-B: the harness policy hook's authoritative answer (policy/hook-serve.ts). */
+  policy_hook?: PolicyHookIpcHandler;
 }
 
 export interface IpcServerOpts {
@@ -746,6 +755,18 @@ export async function requestSweepStatus(
   return syncRoundTrip<SweepStatusResponse>(socketPath, line, opts.timeoutMs ?? SWEEP_STATUS_CLIENT_TIMEOUT_MS);
 }
 
+export type PolicyHookIpcResult = PolicyHookResponse | TurnContextStaleServe | typeof IPC_UNAVAILABLE;
+
+/** GST-4183 3c-B: ask the serve for the policy hook's answer. Never throws; trouble is IPC_UNAVAILABLE or stale_serve. */
+export async function requestPolicyHook(
+  socketPath: string,
+  req: Omit<PolicyHookRequest, 'kind' | 'protocol'>,
+  opts: { timeoutMs?: number } = {},
+): Promise<PolicyHookIpcResult> {
+  const line = JSON.stringify({ kind: 'policy_hook', protocol: 2, ...req } satisfies PolicyHookRequest);
+  return syncRoundTrip<PolicyHookResponse>(socketPath, line, opts.timeoutMs ?? POLICY_HOOK_CLIENT_TIMEOUT_MS);
+}
+
 async function syncRoundTrip<Resp extends { ok: boolean; protocol: 2 }>(
   socketPath: string,
   line: string,
@@ -948,6 +969,10 @@ export async function startResolveIpcServer(
           } else if (kind === 'sweep_status') {
             resp = JSON.stringify(
               await handleSyncKind(parsed as SweepStatusRequest, handlers.sweep_status, opts),
+            );
+          } else if (kind === 'policy_hook') {
+            resp = JSON.stringify(
+              await handleSyncKind(parsed as PolicyHookRequest, handlers.policy_hook, opts),
             );
           } else {
             resp = JSON.stringify({ ok: false, error: `unknown_kind:${String(kind)}` });

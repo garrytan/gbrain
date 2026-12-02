@@ -276,7 +276,7 @@ async function openRealOwner(addon: object, storePath: string, live: () => boole
   ]);
   // The imports above are an await: the check runs after them, right before the connect that creates missing directories.
   if (!live()) throw new Error('the shadow is gone: the store is not opened');
-  const engine = openRustEngine({ addon: addon as Parameters<typeof openRustEngine>[0]['addon'], databasePath: storePath });
+  const engine = openRustEngine({ addon: addon as Parameters<typeof openRustEngine>[0]['addon'], databasePath: storePath, foldersUnseeded: true });
   await engine.connect({ database_path: storePath } as never);
   return {
     via: engine.ownerRole === 'client' ? 'owner_ipc' : 'in_process',
@@ -334,7 +334,7 @@ export async function probeCopy(engine: ProbeEngine, expectKeywordHit: boolean):
 async function openCopyReal(addon: object, dir: string, expectKeywordHit: boolean, live: () => boolean = () => true): Promise<OpenCheck> {
   const { openRustEngine } = await import('../core/rust-engine.ts');
   if (!live()) throw new Error('the shadow or its copy is gone: not opened');
-  const engine = openRustEngine({ addon: addon as Parameters<typeof openRustEngine>[0]['addon'], databasePath: dir });
+  const engine = openRustEngine({ addon: addon as Parameters<typeof openRustEngine>[0]['addon'], databasePath: dir, foldersUnseeded: true });
   await engine.connect({ database_path: dir } as never);
   try {
     return await probeCopy(engine, expectKeywordHit);

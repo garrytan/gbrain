@@ -94,6 +94,9 @@ text, and a page-keyed record joins its page only when its fingerprint is the pa
   statements have no order; the callers use them as sets).
 - `listOwedExpiredPages(ids, hours)`: the tombstones among `ids` deleted before the cutoff under the identity-downgrade,
   retirement and origin-park holds, by `deleted_at`, then id.
+- `listExpiredPages` and `listOwedExpiredPages` rows carry `deleted_us`, the soft-delete time in whole microseconds as
+  decimal text: an approved purge (GST-4183) binds each page to it. The SQL read locks the rows `FOR UPDATE`; the store's
+  single writer transaction gives the same guarantee.
 
 An hour count is text, as the statements bind it; text that is not a finite number refuses, as the interval cast does.
 With these members the retention purge has no raw-SQL stop on a Rust brain (`persistence/purge-path-members.ts`), and the

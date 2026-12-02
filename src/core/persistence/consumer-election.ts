@@ -19,7 +19,7 @@
  *            │ probing ├──────────────────────────────────────────────────────────────┐
  *            └────┬────┘                                                              │
  *                 │ live full resident owner (not this process, not wedged)           │
- *          ┌──────▼──────┐  owner lapsed 60 s · wedged · not full · gone          ┌───▼───┐
+ *          ┌──────▼──────┐  owner lapsed 60 s · wedged · not full · stopped 30 s  ┌───▼───┐
  *     ┌───►│ waiter_only ├────────────────────────────────────────────────────►┐  │ full  │  (never demoted)
  *     │    └──────▲──────┘                                                     │  └───▲───┘
  *     │           │ promote() (forced: --no-delegate, skew fallback) ─────────────────┘
@@ -38,6 +38,11 @@
  * consumers that both started full stay full until one exits (doctor names
  * them). PGLite admits one process, so the probe is inert there and the
  * consumer goes full on its first tick.
+ *
+ * GST-4230: an owner whose row is gone stopped cleanly (its `stop()` deletes the row; a crash leaves it to lapse),
+ * which is usually a restart, so the waiter keeps deferring for `OWNER_RESTART_GRACE_MS` and adopts a successor that
+ * registers inside it with no promotion. A process the operator's autopilot pause holds (`held`: autopilot and the
+ * jobs worker) never promotes and never starts full on an unanswered probe; it keeps deferring until the pause clears.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -56,6 +61,8 @@ export type ConsumerMode = 'probing' | 'full' | 'waiter_only' | 'promoted';
 export const DRAIN_BACK_HEALTHY_TICKS = 3;
 /** Consecutive probe timeouts before the consumer stops waiting for an answer and starts full. */
 export const PROBE_TIMEOUT_MISSES = 3;
+/** How long a waiter keeps deferring to an owner that stopped cleanly (its row removed) before it promotes. */
+export const OWNER_RESTART_GRACE_MS = CONSUMER_LIVE_MS;
 
 let ownConsumerForced: string | null = null;
 /**
@@ -66,6 +73,21 @@ export function forceOwnConsumer(reason: string): void { ownConsumerForced = rea
 export function ownConsumerForcedReason(): string | null { return ownConsumerForced; }
 /** Test seam. */
 export function resetOwnConsumerForTest(): void { ownConsumerForced = null; }
+
+/**
+ * The owner-socket role of an engine that has one (the Rust engine: `owner` when this process opened the store,
+ * `client` when it reaches the owner over its socket, null mid-election), or undefined for an engine with no owner
+ * socket (PGLite, Postgres, and a Rust client of a brain server).
+ *
+ * A client of a brain server (multi-user trunk, rust-engine/served/engine.ts) never elects, so its `ownerRole` stays null
+ * for good; read as mid-election, its consumer would back off forever and every write it admits would stay queued
+ * (`write_pending`). Its transactions cross protocol v3, unlike the owner socket's, so it publishes what it admits with
+ * the full consumer it ran before the owner-role rule.
+ */
+export function ownerSocketRole(engine: object): 'owner' | 'client' | null | undefined {
+  if (!('ownerRole' in engine) || (engine as { servedClient?: unknown }).servedClient === true) return undefined;
+  return (engine as { ownerRole: 'owner' | 'client' | null }).ownerRole;
+}
 
 /** The owner a waiter defers to, as its status and the `writer_pending` envelope name it. */
 export interface ElectedOwner { kind: string; pid: number; nonce: string; pid_ns: string | null; version: string; started_at: string; renewed_age_ms: number;
@@ -105,6 +127,10 @@ export interface WaiterOnlyConsumerOpts {
   hostLeaseTtlMs?: number;
   pool?: () => ConsumerPool | null;
   log?: (line: string) => void;
+  /** The reason this process may not take over the owner's work right now (the operator's autopilot pause), or null. */
+  held?: () => string | null;
+  /** Test seam: the monotonic clock (milliseconds) the restart grace reads. */
+  now?: () => number;
 }
 
 export class WaiterOnlyConsumer implements PersistenceConsumerLike {
@@ -114,8 +140,13 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
   /** The host registration of a full consumer on a multi-user Rust brain (host-registration.ts); none elsewhere. */
   private registration: HostRegistrationHandle | undefined;
   private owner: ListedConsumer | null = null;
+  /** The owner this waiter last deferred to, kept for its log lines once the election finds it stopped or lapsed. */
+  private departedOwner: ListedConsumer | null = null;
   private healthyOwnerTicks = 0;
   private probeTimeouts = 0;
+  /** When this waiter first saw its owner's row gone (a clean stop); undefined while an owner is elected. */
+  private ownerGoneAt: number | undefined;
+  private heldLogged = false;
   private stopping = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private tickPromise: Promise<void> | undefined;
@@ -135,8 +166,12 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
   electedOwner(): ElectedOwner | null { return this.owner ? ownerOf(this.owner) : null; }
   start(): void {
     this.stopping = false;
-    // A Rust brain in multi-user mode has clients on several hosts, so it elects like Postgres (audit row B8).
-    const elects = this.engine.kind === 'postgres' || rustMultiuserEngine(this.engine);
+    // A Rust brain in multi-user mode has clients on several hosts, so it elects like Postgres (audit row B8). That is the
+    // process whose open store runs multi-user; a client of an owner has no open store and follows the owner role below.
+    const multiuser = rustMultiuserEngine(this.engine);
+    // An engine with an owner socket (Rust) follows its owner role on every tick, so a client never consumes.
+    if (!multiuser && ownerSocketRole(this.engine) !== undefined) { this.schedule(0); return; }
+    const elects = this.engine.kind === 'postgres' || multiuser;
     if (!elects || ownConsumerForced !== null) { this.becomeFull('full', !elects ? 'single_process_engine' : `forced:${ownConsumerForced}`); return; }
     this.schedule(0);
   }
@@ -168,8 +203,39 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     if (this.opts.log) { this.opts.log(line); return; }
     process.stderr.write(`[persistence] ${line}; fix: gbrain sources writer status --json; docs: docs/guides/live-sync.md#one-consumer-per-host\n`);
   }
+  /**
+   * GST-4230: a probing process the pause holds claims nothing instead of starting full; true when it did. With no live
+   * owner it waits as a waiter (it promotes once the pause clears); after an unanswered probe it keeps probing, so the
+   * probe's own fallback still runs once the pause clears.
+   */
+  private holdInsteadOfConsuming(why: string, mode: 'probing' | 'waiter_only'): boolean {
+    const hold = this.opts.held?.() ?? null;
+    if (hold === null) return false;
+    this._mode = mode;
+    if (!this.heldLogged) {
+      this.heldLogged = true;
+      this.log(`phase=consumer_probe reason=held_by_pause message="${why}, but this ${this.opts.kind} process is paused (${hold.replace(/\s+/g, ' ').slice(0, 160)}); it claims nothing until the pause clears"`);
+    }
+    this.backoff();
+    return true;
+  }
   private async doTick(): Promise<void> {
     if (this.stopping || this._mode === 'full') return;
+    // A multi-user Rust owner elects among the hosts' consumers like Postgres (start()), so the owner-role rule is for the rest.
+    const role = rustMultiuserEngine(this.engine) ? undefined : ownerSocketRole(this.engine);
+    if (role !== undefined) {
+      // The Rust engine: one process owns the store and runs the brain's one consumer. A client reaches it over the
+      // owner socket, where transactions do not cross, so it can never publish: it submits, waits and claims nothing,
+      // whatever persistence.single_consumer says (the setting's one-consumer rule always holds here, as on PGLite).
+      // When an election makes this process the owner, it consumes.
+      if (role === 'owner') { await this.becomeFull(this._mode === 'probing' ? 'full' : 'promoted', this._mode === 'probing' ? 'single_process_engine' : 'owner_lapsed'); return; }
+      if (role === 'client' && this._mode === 'probing') {
+        this._mode = 'waiter_only';
+        this.log('phase=consumer_probe reason=waiter_only message="this process reaches the brain\'s owner over its socket; the owner\'s consumer publishes, and this process claims nothing"');
+      }
+      this.backoff();
+      return;
+    }
     if (ownConsumerForced !== null) { await this.becomeFull('full', `forced:${ownConsumerForced}`); return; }
     const cancel = new AbortController();
     const timer = setTimeout(() => cancel.abort(new Error('probe_timeout')), this.opts.phaseMs ?? 5000);
@@ -194,29 +260,67 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
       if (this.stopping) return;
       if (cancel.signal.aborted) {
         // The database did not answer in time: stay in this mode for this tick; after three misses a probing consumer starts full.
-        if (++this.probeTimeouts >= PROBE_TIMEOUT_MISSES && this._mode === 'probing') { this.log(`phase=consumer_probe reason=probe_timeout message="no answer in ${PROBE_TIMEOUT_MISSES} probes; running own consumer"`); await this.becomeFull('full', 'probe_timeout'); }
+        if (++this.probeTimeouts >= PROBE_TIMEOUT_MISSES && this._mode === 'probing') {
+          if (this.holdInsteadOfConsuming(`no answer in ${PROBE_TIMEOUT_MISSES} probes`, 'probing')) return;
+          this.log(`phase=consumer_probe reason=probe_timeout message="no answer in ${PROBE_TIMEOUT_MISSES} probes; running own consumer"`); await this.becomeFull('full', 'probe_timeout'); }
         else this.backoff();
         return;
       }
       // A read the database cannot answer (an older schema, a refused statement): today's behaviour, one log line.
-      if (this._mode === 'probing') { this.log(`phase=consumer_probe reason=probe_failed message="${error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 200) : String(error)}; running own consumer"`); await this.becomeFull('full', 'probe_failed'); }
+      if (this._mode === 'probing') {
+        const message = error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 200) : String(error);
+        if (this.holdInsteadOfConsuming(`the probe failed (${message})`, 'probing')) return;
+        this.log(`phase=consumer_probe reason=probe_failed message="${message}; running own consumer"`); await this.becomeFull('full', 'probe_failed');
+      }
       else this.backoff();
       return;
     } finally { clearTimeout(timer); }
     if (this.stopping) return;
     this.probeTimeouts = 0;
-    const owner = electOwner(rows, this.owner, ceiling, this.self);
+    const owner = electOwner(rows, this.owner ?? this.departedOwner, ceiling, this.self);
     if (this._mode === 'probing') {
-      if (!owner) { await this.becomeFull('full', 'no_live_owner'); return; }
-      this.owner = owner; this._mode = 'waiter_only';
+      if (!owner) {
+        // GST-4230: a held process starting with no live owner waits as a waiter; once the pause clears it promotes, and drains back to a serve.
+        if (!this.holdInsteadOfConsuming('no live owner', 'waiter_only')) await this.becomeFull('full', 'no_live_owner');
+        return;
+      }
+      this.owner = owner; this._mode = 'waiter_only'; this.heldLogged = false;
       this.log(`phase=consumer_probe reason=waiter_only message="deferring to ${owner.kind} pid ${owner.pid} on this host; this process claims nothing"`);
       this.backoff();
       return;
     }
     if (this._mode === 'waiter_only') {
-      if (owner) { this.owner = owner; this.backoff(); return; }
-      const was = this.owner;
-      this.log(`phase=consumer_probe reason=owner_lapsed promoted_to_consumer message="${was ? `${was.kind} pid ${was.pid} is ${was.renewed_age_ms >= CONSUMER_LAPSED_MS ? 'lapsed' : was.restart_required ? 'restart_required' : 'wedged or gone'}` : 'no live owner'}"`);
+      const was = this.owner ?? this.departedOwner;
+      if (owner) {
+        if (this.ownerGoneAt !== undefined && was && !(owner.pid === was.pid && owner.nonce === was.nonce)) {
+          this.log(`phase=consumer_probe reason=owner_replaced message="deferring to ${owner.kind} pid ${owner.pid}, which registered after ${was.kind} pid ${was.pid} stopped; this process claims nothing"`);
+        }
+        this.owner = owner; this.departedOwner = null; this.ownerGoneAt = undefined; this.heldLogged = false; this.backoff(); return;
+      }
+      // The election found no owner, so status and writer_pending name none; the departed one stays for the log lines.
+      if (this.owner) { this.departedOwner = this.owner; this.owner = null; }
+      const stopped = was !== null && !rows.some(row => row.pid === was.pid && row.nonce === was.nonce);
+      if (stopped) {
+        const now = this.opts.now?.() ?? performance.now();
+        if (this.ownerGoneAt === undefined) {
+          this.ownerGoneAt = now;
+          this.log(`phase=consumer_probe reason=owner_restarting message="${was.kind} pid ${was.pid} stopped; deferring up to ${OWNER_RESTART_GRACE_MS / 1000} s for a successor before consuming"`);
+        }
+        if (now - this.ownerGoneAt < OWNER_RESTART_GRACE_MS) { this.backoff(); return; }
+      }
+      const hold = this.opts.held?.() ?? null;
+      if (hold !== null) {
+        if (!this.heldLogged) {
+          this.heldLogged = true;
+          this.log(`phase=consumer_probe reason=held_by_pause message="${was ? `${was.kind} pid ${was.pid} is gone` : 'no live owner'}, but this ${this.opts.kind} process is paused (${hold.replace(/\s+/g, ' ').slice(0, 160)}); it claims nothing until the pause clears"`);
+        }
+        this.backoff();
+        return;
+      }
+      const state = !was ? 'no live owner' : stopped ? `${was.kind} pid ${was.pid} stopped and no successor registered within ${OWNER_RESTART_GRACE_MS / 1000} s`
+        : `${was.kind} pid ${was.pid} is ${was.renewed_age_ms >= CONSUMER_LAPSED_MS ? 'lapsed' : was.restart_required ? 'restart_required' : 'wedged or gone'}`;
+      this.log(`phase=consumer_probe reason=owner_lapsed promoted_to_consumer message="${state}"`);
+      this.ownerGoneAt = undefined; this.heldLogged = false; this.departedOwner = null;
       await this.becomeFull('promoted', 'owner_lapsed');
       return;
     }
@@ -278,7 +382,7 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
       await inner.stop();
       await this.heartbeat?.stop();
       await this.registration?.stop();
-      if (this.inner === inner) { this.inner = undefined; this.heartbeat = undefined; this.registration = undefined; this._mode = 'waiter_only'; this.owner = owner; this.healthyOwnerTicks = 0; }
+      if (this.inner === inner) { this.inner = undefined; this.heartbeat = undefined; this.registration = undefined; this._mode = 'waiter_only'; this.owner = owner; this.departedOwner = null; this.healthyOwnerTicks = 0; }
     })().finally(() => { this.transition = undefined; });
     return this.transition;
   }

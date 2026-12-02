@@ -98,6 +98,12 @@ mod lane_head;
 mod lane_head_tests;
 #[cfg(test)]
 mod lease_order_tests;
+mod managed_connector_apple;
+#[cfg(test)]
+mod managed_connector_apple_tests;
+mod managed_connector_google;
+#[cfg(test)]
+mod managed_connector_google_tests;
 mod managed_connector_store;
 #[cfg(test)]
 mod managed_connector_store_tests;
@@ -139,6 +145,7 @@ mod worktree_claim_tests;
 mod worktree_rows;
 mod worktrees;
 pub(crate) use worktrees::worktree_owner_host;
+pub(crate) use worktrees::{brain_managed_in, is_brain_mode_key};
 
 /// Whether the source holds a worktree binding at its current incarnation (the doctor's `bound`).
 pub(crate) fn is_source_claimed(read: &dyn KvRead, source_id: &str) -> Result<bool> {
@@ -201,7 +208,7 @@ pub use purge_effects::{
 pub use receipt_list::{IncarnationRequestFilter, WriteRequestListFilter};
 pub use refresh_store::{RefreshRead, RefreshWrite};
 pub use retention_purge::{
-    ExpiringOrigin, ManagedPurgeCandidate, PurgeFailureRow, ReleasedPurgeOrigin,
+    ExpiredPage, ExpiringOrigin, ManagedPurgeCandidate, PurgeFailureRow, ReleasedPurgeOrigin,
 };
 pub(crate) use retention_purge::{identity_downgrade_open, origin_parked};
 pub use sync_pass_pages::{SyncImportPageQuery, SyncImportPageWindow};
@@ -1884,7 +1891,9 @@ pub(crate) fn select_claimable_write_in(
 
 impl Store {
     /// `lockPersistenceCounters(keys)`: the counter rows, created at zero when missing.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_persistence_counters_refuses_when_a_counter_was_charged`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_persistence_counters(&self, names: &[String]) -> Result<Vec<Value>> {
+        self.assert_serialized_transactions("lockPersistenceCounters")?;
         self.write(|tx| lock_persistence_counters_in(tx, names))
     }
 
@@ -2085,7 +2094,9 @@ impl Store {
 
     /// `selectClaimableWrite(spec)`: the row `claimNextWrite` claims next, or `None`; the claim's
     /// stamp is `stamp_write_claim`.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `select_claimable_write_never_hands_one_request_to_two_claimants`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn select_claimable_write(&self, spec: &ClaimableSpec) -> Result<Option<Value>> {
+        self.assert_serialized_transactions("selectClaimableWrite")?;
         let read = self.read()?;
         crate::leases::check_fence(self, &*read, spec.fence.as_ref(), "select_claimable_write")?;
         select_claimable_write_in(&*read, &*self.claim_env(), spec)

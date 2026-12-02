@@ -35,7 +35,13 @@ file, the workflow pins, and the affected assertions together.
   installs land at `~/.hermes/hermes-agent` (root installs use FHS
   `/usr/local/lib/hermes-agent`; the door's runners are non-root); npm-dep
   failures abort the install, absorbed by the door's 3-attempt retry;
-  managed Node is v26.
+  managed Node is v26. CI puts a `sudo` and a `cargo` that always refuse first
+  on the installer's PATH: it then skips its optional ripgrep and ffmpeg installs
+  (apt, then `cargo install ripgrep`) with a warning, none of its sudo calls
+  (all found through PATH) runs as root, and it finishes in about a minute
+  (observed 2026-11-29 on Ubuntu 24.04 without either package). Each attempt is
+  bounded at 180 s (then killed 15 s after SIGTERM) and a retry starts from a
+  fresh checkout directory, so all three attempts fit the step cap.
   CI downloads these reviewed bytes from the immutable upstream URL
   `https://raw.githubusercontent.com/NousResearch/hermes-agent/95d42656021a22f20201c618a67da07a618d16f3/scripts/install.sh`,
   then verifies the digest before execution. The public install.sh endpoint is

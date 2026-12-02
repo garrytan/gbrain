@@ -11,7 +11,8 @@
 #   3 parity-arm   test/rust-engine-{store,shell,differential}.test.ts, then every test/engine-parity/*.test.ts
 #                  one bun process per file, GBRAIN_TEST_RUST_ARM=1 GBRAIN_TEST_RUST_ADDON_REQUIRED=1
 #                  GBRAIN_RUST_ENGINE_ADDON=<worktree>/rust/target/addon/gbrain_engine.linux-x64-glibc.node
-#                  (rust-engine.yml "Rust engine store tests and the parity suite's Rust arm"), with the
+#                  (the store lane of rust-engine.yml's "Engine tests against the built addon" step, which runs the parity files
+#                  as pool lanes, then the managed-mode and swap steps after it), with the
 #                  Postgres arm on (DATABASE_URL = the fresh gbrain_test_pushgate database on :55434)
 #   3b addon-serial the three serial files no workflow runs with the addon (docs/research/rust-test-audit-r2.md, item 10):
 #                  test/rust-export.serial.test.ts, test/rust-jsonb-key-order.serial.test.ts and
@@ -20,9 +21,12 @@
 #                  in for a rust-engine.yml line until the .github freeze ends (20:30Z Nov 24); drop it when that line lands.
 #   3c addon-job   everything else the rust-engine.yml addon job runs with the addon (added 2026-11-22 after rust-engine/main
 #                  720bc21296 passed this gate and then failed the "Rust engine" workflow): test/rust-cli-parity.serial.test.ts
-#                  (GBRAIN_TEST_RUST_ADDON_REQUIRED=1) and test/rust-engine-withdrawn-lead.test.ts through
-#                  scripts/run-with-receipt.sh (GBRAIN_TEST_REQUIRE_RUST_ADDON=1, a receipt dir), then
-#                  scripts/require-executed-tests.ts rust-store. First it reads the addon job out of the checked-out
+#                  (GBRAIN_TEST_RUST_ADDON_REQUIRED=1), the addon-required files (install, swap run and kill, the managed
+#                  parity files and tests with the multi-user switch on, the apply-migrations files), and the receipt lanes
+#                  (test/rust-engine-withdrawn-lead.test.ts and the shadow, transaction, private-read and source-target files)
+#                  through scripts/run-with-receipt.sh (GBRAIN_TEST_REQUIRE_RUST_ADDON=1, a receipt dir), then
+#                  scripts/require-executed-tests.ts rust-store, rust-private-reads and rust-cli. The workflow runs the
+#                  pool lanes and the steps after it in two halves per target; this gate runs every file once. First it reads the addon job out of the checked-out
 #                  rust-engine.yml and fails if that job names a test or script file, or a GBRAIN_ variable, that this
 #                  script does not know, so the list cannot drift from the workflow.
 #   TMPDIR         parity-arm and addon-job run with TMPDIR set to $G/linktmp, a symlink to $G/realtmp, as macOS tmpdir() goes
@@ -187,8 +191,8 @@ link_tmp() {   # run inside a step function (a subshell): TMPDIR becomes a symli
 }
 
 # ---- 3 Rust parity arm
-# The files rust-engine.yml's "Rust engine store tests and the parity suite's Rust arm" step runs; the addon-job step checks the workflow against this.
-PARITY_HEAD_FILES=(test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts)
+# The files the workflow's store lane runs with the Rust arm on (and the managed hold files its first-half step ran); the addon-job step checks the workflow against this.
+PARITY_HEAD_FILES=(test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts test/rust-engine-store-snapshot.test.ts test/rust-managed-hold.test.ts test/rust-managed-recovery-hold.test.ts test/rust-managed-refresh-hold.test.ts test/rust-skill-activation-serialized.test.ts test/serialized-transactions.test.ts)
 PARITY_GLOB='test/engine-parity/*.test.ts'
 s_parity() {
   cd "$WT"
@@ -227,14 +231,36 @@ step addon-serial 1 0 s_addon_serial
 
 # ---- 3c the rest of the rust-engine.yml addon job (see header): CLI parity, withdrawn-lead with its receipt, the receipt check
 ADDON_JOB_FILES=(test/rust-cli-parity.serial.test.ts test/token-member-cli-parity.serial.test.ts test/rust-mcp-receipts.serial.test.ts test/rust-engine-withdrawn-lead.test.ts scripts/run-with-receipt.sh scripts/require-executed-tests.ts)
-ADDON_JOB_VARS=(GBRAIN_TEST_RUST_ADDON_REQUIRED GBRAIN_TEST_RUST_ARM GBRAIN_TEST_REQUIRE_RUST_ADDON GBRAIN_TEST_RECEIPT_DIR GBRAIN_RUST_ENGINE_ADDON)
+# <file>:<bun timeout ms>, each in its own bun process with GBRAIN_TEST_RUST_ADDON_REQUIRED=1 (the workflow's addon-install lane and swap step).
+ADDON_PLAIN_FILES=(test/rust-engine-addon-install.test.ts:60000 test/engine-swap-run.serial.test.ts:120000 test/engine-swap-kill.serial.test.ts:300000)
+# The managed-mode step: the multi-user switch on for the Rust arm (GBRAIN_TEST_RUST_MU_ARM=env, GBRAIN_TEST_RUST_ARM=1); the parity files are a glob and one file.
+ADDON_MU_FILES=(test/managed-lock.test.ts:120000 test/managed-multiuser-callers.test.ts:120000 test/managed-multiuser-fairness.test.ts:120000 test/rust-managed-claim-fences.test.ts:120000 test/managed-lock-callers.test.ts:120000 test/engine-parity/sync-stamp.test.ts:240000)
+ADDON_MU_GLOB='test/engine-parity/managed-*-on-rust.test.ts'
+# <receipt group>:<lane>:<file>:<bun timeout ms>: run through scripts/run-with-receipt.sh with GBRAIN_TEST_REQUIRE_RUST_ADDON=1 (the workflow's receipt lanes and steps).
+ADDON_RECEIPT_LANES=(
+  rust-store:write-compare:test/shadow-write-compare.test.ts:60000
+  rust-store:drill-addon:test/shadow-drill-addon.test.ts:60000
+  rust-store:writer-seed:test/shadow-writer-seed.test.ts:60000
+  rust-store:transaction-gate:test/rust-engine-transaction-gate.test.ts:60000
+  rust-store:transaction-lifetime:test/rust-engine-transaction-lifetime.test.ts:60000
+  rust-store:write-drain:test/rust-engine-write-drain.test.ts:60000
+  rust-store:apply-migrations-rust-owner:test/apply-migrations-rust-owner.serial.test.ts:900000
+  rust-store:apply-migrations-rust-swap:test/apply-migrations-rust-swap.serial.test.ts:900000
+  rust-store:apply-migrations-rust-client-conflict:test/apply-migrations-rust-client-conflict.serial.test.ts:900000
+  rust-store:apply-migrations-rust-skill-adoption:test/apply-migrations-rust-skill-adoption.serial.test.ts:900000
+  rust-private-reads:private-reads:test/rust-engine-private-reads.test.ts:60000
+  rust-cli:source-target:test/rust-cli-source-target.test.ts:60000
+)
+ADDON_JOB_VARS=(GBRAIN_TEST_RUST_ADDON_REQUIRED GBRAIN_TEST_RUST_ARM GBRAIN_TEST_RUST_MU_ARM GBRAIN_TEST_REQUIRE_RUST_ADDON GBRAIN_TEST_RECEIPT_DIR GBRAIN_RUST_ENGINE_ADDON GBRAIN_PGLITE_SNAPSHOT GBRAIN_NO_SNAPSHOT)
 addon_job_drift() {   # fail when the workflow's addon job names a file or GBRAIN_ variable this script does not run or set
   local wf=.github/workflows/rust-engine.yml job known tok bad=0
   [ -f "$wf" ] || { echo "PARITY_FAIL $wf does not exist"; return 1; }
   job=$(awk '/^  addon:[[:space:]]*$/ { on=1; next } on && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { exit } on' "$wf" | grep -Ev '^[[:space:]]*#')
   [ -n "$job" ] || { echo "PARITY_FAIL no addon job found in $wf"; return 1; }
   set -f   # the workflow names a glob (test/engine-parity/*.test.ts): compare it as text, never expand it
-  known=" ${PARITY_HEAD_FILES[*]} $PARITY_GLOB ${ADDON_JOB_FILES[*]} scripts/ci-bun-install.ts "
+  local lane
+  known=" ${PARITY_HEAD_FILES[*]} $PARITY_GLOB $ADDON_MU_GLOB ${ADDON_JOB_FILES[*]} ${ADDON_PLAIN_FILES[*]%%:*} ${ADDON_MU_FILES[*]%%:*} scripts/ci-bun-install.ts "
+  for lane in "${ADDON_RECEIPT_LANES[@]}"; do lane=${lane#*:*:}; known="$known${lane%%:*} "; done
   for tok in $(printf '%s\n' "$job" | grep -oE '(^|[^A-Za-z0-9_/.-])(test|scripts)/[A-Za-z0-9_./*-]+\.(ts|sh)' | sed -E 's/^[^ts]//' | sort -u); do
     case "$known" in *" $tok "*) ;; *) echo "PARITY_FAIL $wf addon job names $tok, which trunk-push-gate.sh does not run (add it to ADDON_JOB_FILES and s_addon_job)"; bad=1 ;; esac
   done
@@ -273,8 +299,42 @@ s_addon_job() {
   done
   echo "== test/rust-engine-withdrawn-lead.test.ts (with a receipt)"
   F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_TEST_RUST_ARM GBRAIN_TEST_REQUIRE_RUST_ADDON=1 GBRAIN_TEST_RECEIPT_DIR="$dir" bash scripts/run-with-receipt.sh rust-store withdrawn-lead -- bun test --timeout=60000 test/rust-engine-withdrawn-lead.test.ts || { echo "PARITY_FAIL test/rust-engine-withdrawn-lead.test.ts"; return 1; }
-  echo "== scripts/require-executed-tests.ts (the withdrawn-lead lane ran, nothing skipped)"
-  F bun scripts/require-executed-tests.ts "$dir" rust-store || { echo "PARITY_FAIL scripts/require-executed-tests.ts rust-store"; return 1; }
+  # The receipt lanes the workflow's pool and steps run (a file the checkout lacks is a red step: the workflow names it).
+  local entry group name file tmo rest
+  for entry in "${ADDON_RECEIPT_LANES[@]}"; do
+    group=${entry%%:*}; rest=${entry#*:}; name=${rest%%:*}; rest=${rest#*:}; file=${rest%%:*}; tmo=${rest#*:}
+    echo "== $file (with a receipt: $group $name)"
+    [ -f "$file" ] || { echo "PARITY_FAIL $file does not exist"; return 1; }
+    F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_TEST_RUST_ARM GBRAIN_TEST_REQUIRE_RUST_ADDON=1 GBRAIN_TEST_RECEIPT_DIR="$dir" bash scripts/run-with-receipt.sh "$group" "$name" -- bun test --timeout="$tmo" "$file" || { echo "PARITY_FAIL $file"; return 1; }
+  done
+  # Addon-required files without a receipt: the install lane and the swap run and kill tests.
+  for entry in "${ADDON_PLAIN_FILES[@]}"; do
+    file=${entry%%:*}; tmo=${entry#*:}
+    echo "== $file"
+    [ -f "$file" ] || { echo "PARITY_FAIL $file does not exist"; return 1; }
+    out="$G/addon-job-$(basename "$file" .ts).out"
+    F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_TEST_RUST_ARM GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout="$tmo" "$file" > "$out" 2>&1; rc=$?
+    cat "$out"
+    [ "$rc" -eq 0 ] || { echo "PARITY_FAIL $file"; return 1; }
+    if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL $file skipped or ran no test with the addon required"; return 1; fi
+  done
+  # Managed mode on a multi-user Rust brain: the multi-user switch on for the Rust arm.
+  local mu
+  # shellcheck disable=SC2086
+  for entry in "${ADDON_MU_FILES[@]}" $ADDON_MU_GLOB; do
+    file=${entry%%:*}; tmo=240000; case "$entry" in *:*) tmo=${entry#*:} ;; esac
+    echo "== $file (multi-user switch on)"
+    [ -f "$file" ] || { echo "PARITY_FAIL $file does not exist"; return 1; }
+    out="$G/addon-job-mu-$(basename "$file" .ts).out"
+    F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1 GBRAIN_TEST_RUST_MU_ARM=env bun test --timeout="$tmo" "$file" > "$out" 2>&1; rc=$?
+    cat "$out"
+    [ "$rc" -eq 0 ] || { echo "PARITY_FAIL $file"; return 1; }
+    if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL $file skipped or ran no test with the addon required"; return 1; fi
+  done
+  echo "== scripts/require-executed-tests.ts (every receipt lane ran, nothing skipped)"
+  for group in rust-store rust-private-reads rust-cli; do
+    F bun scripts/require-executed-tests.ts "$dir" "$group" || { echo "PARITY_FAIL scripts/require-executed-tests.ts $group"; return 1; }
+  done
 }
 step addon-job 1 0 s_addon_job
 

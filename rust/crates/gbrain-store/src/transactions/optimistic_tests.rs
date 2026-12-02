@@ -257,6 +257,230 @@ fn concurrent_counter_bumps_in_transactions_never_conflict_and_sum_exactly() {
     assert_eq!(counter(&s, b"ycount"), 24);
 }
 
+/// A big-endian counter (the vector generation) raised inside optimistic transactions: concurrent
+/// transactions and a plain writer all commit, and a dropped savepoint or statement takes its add
+/// with it.
+#[test]
+fn concurrent_big_endian_bumps_in_transactions_never_conflict_and_drop_with_a_rollback() {
+    let s = mu_store();
+    let be = |s: &Store| {
+        s.read()
+            .unwrap()
+            .get(b"ygen")
+            .unwrap()
+            .map(|v| u64::from_be_bytes(v.as_slice().try_into().unwrap()))
+    };
+    let txns: Vec<Store> = (0..4)
+        .map(|_| s.begin_bound(optimistic()).unwrap())
+        .collect();
+    for (i, t) in txns.iter().enumerate() {
+        t.write(|w| w.add_u64_be(b"ygen", 1)).unwrap();
+        t.write(|w| w.put(format!("ypage/{i}").as_bytes(), b"x"))
+            .unwrap();
+        let depth = t.savepoint().unwrap();
+        t.write(|w| w.add_u64_be(b"ygen", 10)).unwrap();
+        t.rollback_savepoint(depth).unwrap();
+        let _ = t.write(|w| -> Result<()> {
+            w.add_u64_be(b"ygen", 100)?;
+            Err(StoreError::invalid("boom"))
+        });
+        t.write(|w| w.add_u64_be(b"ygen", 1)).unwrap();
+    }
+    s.write(|w| w.add_u64_be(b"ygen", 1)).unwrap();
+    for t in &txns {
+        t.commit_transaction().unwrap();
+    }
+    assert_eq!(be(&s), Some(9));
+}
+
+/// The keyword pending count's drop (`add_i64_or_remove`) inside optimistic transactions: two
+/// transactions that each take one off a count of 2 both commit and the record goes; a dropped
+/// statement takes its drop with it, and a pending drop counts in a later admission check.
+#[test]
+fn concurrent_add_or_remove_in_transactions_never_conflict_and_remove_at_zero() {
+    let s = mu_store();
+    s.write(|w| w.add_i64(b"ycount", 2)).unwrap();
+    let a = s.begin_bound(optimistic()).unwrap();
+    let b = s.begin_bound(optimistic()).unwrap();
+    for t in [&a, &b] {
+        t.write(|w| w.add_i64_or_remove(b"ycount", -1)).unwrap();
+        let _ = t.write(|w| -> Result<()> {
+            w.add_i64_or_remove(b"ycount", -1)?;
+            Err(StoreError::invalid("boom"))
+        });
+        assert_eq!(t.write(|w| w.counter_below(b"ycount", 2)).unwrap(), None);
+    }
+    a.commit_transaction().unwrap();
+    assert_eq!(counter(&s, b"ycount"), 1);
+    b.commit_transaction().unwrap();
+    assert_eq!(get(&s, b"ycount"), None);
+}
+
+/// No wait cycle between an admission and a retried holder (`occ_kv.rs`, `counter_below`). T2, a
+/// retry, holds the count key and waits for page p; T1 holds p. T1's admission at the count key
+/// ends `write_conflict` instead of waiting behind T2, and T2 takes p once T1 rolls back. Here T2
+/// already waits for p when T1 comes to the count.
+#[test]
+fn an_optimistic_admission_at_a_held_key_conflicts_instead_of_closing_a_cycle() {
+    let s = mu_store();
+    s.write(|w| w.add_i64(b"ycount", 3)).unwrap();
+    let t1 = s.begin_bound(optimistic()).unwrap();
+    t1.hold_page_keys(&[page("p")], false).unwrap();
+    let t2 = s
+        .begin_bound(TxnOptions {
+            retry_keys: vec![b"ycount".to_vec()],
+            deadline: Some(Instant::now() + Duration::from_secs(10)),
+            ..optimistic()
+        })
+        .unwrap();
+    std::thread::scope(|sc| {
+        let waiter = sc.spawn(|| t2.hold_page_keys(&[page("p")], false));
+        std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        let err = t1.write(|w| w.counter_below(b"ycount", 64)).unwrap_err();
+        assert_eq!(err.code, WRITE_CONFLICT);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        t1.rollback_transaction().unwrap();
+        assert_eq!(waiter.join().unwrap().unwrap(), vec![held("p")]);
+    });
+    t2.commit_transaction().unwrap();
+}
+
+/// The same cycle, closed the other way round: T1 already waits at the count key when T2 comes to
+/// wait for p. T1's wait sees the new waiter, ends `write_conflict` well before the 10 s deadline,
+/// and T2 takes p once T1 rolls back.
+#[test]
+fn an_optimistic_admission_wait_stops_when_the_holder_comes_to_wait_for_its_page() {
+    let (s, kv) = crate::test_support::mu_store_and_kv();
+    s.write(|w| w.add_i64(b"ycount", 3)).unwrap();
+    let t1 = s
+        .begin_bound(TxnOptions {
+            deadline: Some(Instant::now() + Duration::from_secs(10)),
+            ..optimistic()
+        })
+        .unwrap();
+    t1.hold_page_keys(&[page("p")], false).unwrap();
+    let t2 = s
+        .begin_bound(TxnOptions {
+            retry_keys: vec![b"ycount".to_vec()],
+            deadline: Some(Instant::now() + Duration::from_secs(10)),
+            ..optimistic()
+        })
+        .unwrap();
+    std::thread::scope(|sc| {
+        let start = Instant::now();
+        let t1 = &t1;
+        let admission = sc.spawn(move || {
+            crate::call_context::with_deadline(Some(start + Duration::from_secs(10)), || {
+                t1.write(|w| w.counter_below(b"ycount", 64))
+            })
+        });
+        // The page waiter comes only once the admission is in its wait, so the wait's own asks
+        // (not the ask before it) see the waiter.
+        while kv.waits_started() == 0 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            kv.waits_started(),
+            1,
+            "the admission never started its wait"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !admission.is_finished(),
+            "the admission waits while nobody waits for p"
+        );
+        let waiter = sc.spawn(|| t2.hold_page_keys(&[page("p")], false));
+        let err = admission.join().unwrap().unwrap_err();
+        assert_eq!(err.code, WRITE_CONFLICT);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        t1.rollback_transaction().unwrap();
+        assert_eq!(waiter.join().unwrap().unwrap(), vec![held("p")]);
+    });
+    t2.commit_transaction().unwrap();
+}
+
+/// An admission wait ends at the transaction's own deadline ([`TxnOptions::deadline`]), with no
+/// call deadline set, while the retried holder of the count stays open: the wait never outlives
+/// the transaction (the TS path sets only this deadline, and its rollback runs on the same thread).
+#[test]
+fn an_optimistic_admission_wait_ends_at_the_transaction_deadline() {
+    let s = mu_store();
+    s.write(|w| w.add_i64(b"ycount", 3)).unwrap();
+    let holder = s
+        .begin_bound(TxnOptions {
+            retry_keys: vec![b"ycount".to_vec()],
+            deadline: Some(Instant::now() + Duration::from_secs(10)),
+            ..optimistic()
+        })
+        .unwrap();
+    let t1 = s
+        .begin_bound(TxnOptions {
+            deadline: Some(Instant::now() + Duration::from_millis(150)),
+            ..optimistic()
+        })
+        .unwrap();
+    std::thread::scope(|sc| {
+        let start = Instant::now();
+        let t1 = &t1;
+        let admission = sc.spawn(move || t1.write(|w| w.counter_below(b"ycount", 64)));
+        while !admission.is_finished() && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ended = admission.is_finished();
+        // Let a wait that did not end go on.
+        holder.rollback_transaction().unwrap();
+        let got = admission.join().unwrap();
+        assert!(ended, "the admission still waited after 3 s: {got:?}");
+        assert!(got.is_err(), "{got:?}");
+    });
+    t1.rollback_transaction().unwrap();
+}
+
+/// An optimistic transaction that holds a page key nobody waits for does wait at the count key for
+/// the retried holder, and commits after it: holding a page key alone does not refuse the wait.
+#[test]
+fn an_optimistic_admission_that_holds_a_page_nobody_waits_for_waits_and_commits() {
+    let s = mu_store();
+    s.write(|w| w.add_i64(b"ycount", 3)).unwrap();
+    let t1 = s.begin_bound(optimistic()).unwrap();
+    t1.hold_page_keys(&[page("p")], false).unwrap();
+    let t2 = s
+        .begin_bound(TxnOptions {
+            retry_keys: vec![b"ycount".to_vec()],
+            deadline: Some(Instant::now() + Duration::from_secs(10)),
+            ..optimistic()
+        })
+        .unwrap();
+    std::thread::scope(|sc| {
+        let start = Instant::now();
+        let t1 = &t1;
+        let admission = sc.spawn(move || {
+            crate::call_context::with_deadline(Some(start + Duration::from_secs(10)), || {
+                t1.write(|w| {
+                    let below = w.counter_below(b"ycount", 64)?;
+                    w.add_i64(b"ycount", 1)?;
+                    Ok(below)
+                })
+            })
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !admission.is_finished(),
+            "the admission waits for the holder"
+        );
+        t2.write(|w| w.add_i64(b"ycount", 10)).unwrap();
+        t2.commit_transaction().unwrap();
+        assert_eq!(admission.join().unwrap().unwrap(), None);
+    });
+    t1.commit_transaction().unwrap();
+    assert_eq!(counter(&s, b"ycount"), 14);
+}
+
 #[test]
 fn a_dropped_savepoint_or_statement_leaves_no_counter_delta_and_no_check() {
     let s = mu_store();
@@ -309,6 +533,25 @@ fn a_kept_admission_check_refuses_the_commit_when_the_cap_was_reached_meanwhile(
     assert_eq!(counter(&s, b"yroom"), 2);
 }
 
+/// A kept admission in a statement holds for the exact value the transaction leaves: one that saw
+/// 0, took one off and was admitted under 1 must not commit once another writer has set the count
+/// to i64::MIN, where taking one off wraps to i64::MAX.
+#[test]
+fn a_kept_admission_in_a_statement_fails_the_commit_when_its_add_wraps_on_the_latest_value() {
+    let s = mu_store();
+    let t = s.begin_bound(optimistic()).unwrap();
+    t.write(|w| {
+        w.add_i64(b"ycount", -1)?;
+        assert_eq!(w.counter_below(b"ycount", 1)?, None);
+        Ok(())
+    })
+    .unwrap();
+    s.write(|w| w.put(b"ycount", &i64::MIN.to_le_bytes()))
+        .unwrap();
+    assert_eq!(t.commit_transaction().unwrap_err().code, WRITE_CONFLICT);
+    assert_eq!(counter(&s, b"ycount"), i64::MIN);
+}
+
 #[test]
 fn a_swallowed_conflict_dooms_the_transaction() {
     let s = mu_store();
@@ -352,6 +595,35 @@ fn the_deadline_ends_statements_and_the_commit_with_timeout() {
     assert!(err.message.starts_with("transaction_deadline: "));
     assert!(!t.transaction_conflicted());
     assert_eq!(get(&s, b"ya"), None);
+}
+
+/// F-L1-deadline: a page-key wait ends at the deadline of the call it runs in when that comes
+/// before the transaction's own (multi-user: the owner runs a client's call under its
+/// `deadline_at`). It ends `timeout` reason `key_wait`, takes nothing, and the holder keeps the key.
+#[test]
+fn a_page_key_wait_ends_at_the_call_deadline_before_the_transaction_deadline() {
+    let s = mu_store();
+    let flights = s.single_flight_table();
+    let holder = s.begin_bound(optimistic()).unwrap();
+    holder.hold_page_keys(&[page("p")], false).unwrap();
+    let owner = flights.holder(&held("p")).expect("held");
+    let waiter = s.begin_bound(with_deadline(3_000)).unwrap();
+    let start = Instant::now();
+    let got = crate::call_context::with_deadline(Some(start + Duration::from_millis(150)), || {
+        waiter.hold_page_keys(&[page("p")], false)
+    });
+    let waited = start.elapsed();
+    let err = got.unwrap_err();
+    assert_eq!(err.code, TIMEOUT);
+    assert!(err.message.starts_with("key_wait: "), "{}", err.message);
+    assert!(
+        waited >= Duration::from_millis(150) && waited < Duration::from_millis(1_500),
+        "the wait took {waited:?}, not the 150 ms call deadline"
+    );
+    assert_eq!(flights.holder(&held("p")), Some(owner));
+    waiter.rollback_transaction().unwrap();
+    holder.commit_transaction().unwrap();
+    assert_eq!(flights.holder(&held("p")), None);
 }
 
 /// C15: single flight holds only its keys, sorted, never two holders, released at commit and abort.
@@ -693,4 +965,91 @@ fn a_lease_record_that_moved_after_the_check_refuses_the_optimistic_commit() {
         Some(&b"written under epoch 2"[..])
     );
     assert_eq!(get(&s, b"ylease").as_deref(), Some(&b"epoch=3"[..]));
+}
+
+/// An optimistic transaction's counter calls combine as the calls one after the other, inside one
+/// statement and across statements and a savepoint: 1, then -2 (removed), then +1 leaves 1. Every
+/// pair of calls on every start, the ends of the range included (adds wrap), for the transaction's
+/// own read, its admission at every cap and the commit.
+#[test]
+fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
+    use crate::test_support::{CounterCall, counter_reference};
+    let s = mu_store();
+    // The example, across a savepoint: 1, then -2 (the record goes), then +1 leaves 1.
+    s.write(|w| w.put(b"ycount", &1i64.to_le_bytes())).unwrap();
+    let t = s.begin_bound(optimistic()).unwrap();
+    t.write(|w| w.add_i64_or_remove(b"ycount", -2)).unwrap();
+    let depth = t.savepoint().unwrap();
+    t.write(|w| w.add_i64(b"ycount", 1)).unwrap();
+    t.release_savepoint(depth).unwrap();
+    t.commit_transaction().unwrap();
+    assert_eq!(counter(&s, b"ycount"), 1, "1, then -2, then +1");
+    let starts = [
+        None,
+        Some(-1),
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(i64::MAX),
+        Some(i64::MIN),
+    ];
+    for start in starts {
+        for first in CounterCall::ALL {
+            for second in CounterCall::ALL {
+                let want = counter_reference(start, &[first, second]);
+                for split in [false, true] {
+                    let case = format!("start {start:?}, {first:?} then {second:?}, split {split}");
+                    s.write(|w| match start {
+                        Some(v) => w.put(b"ycount", &v.to_le_bytes()),
+                        None => w.delete(b"ycount"),
+                    })
+                    .unwrap();
+                    let seen = want.unwrap_or(0);
+                    let caps = [1, i64::MAX - 1, i64::MAX, i64::MIN];
+                    // An admission while the calls are still in a layer above the base.
+                    let admit_in_layer = |w: &mut dyn crate::kv::KvWrite| {
+                        for cap in caps {
+                            let admitted = w.counter_below(b"ycount", cap)?;
+                            assert_eq!(
+                                admitted,
+                                (seen >= cap).then_some(seen),
+                                "admission below {cap} in the layer: {case}"
+                            );
+                        }
+                        Ok(())
+                    };
+                    let t = s.begin_bound(optimistic()).unwrap();
+                    if split {
+                        t.write(|w| first.run(w, b"ycount")).unwrap();
+                        let depth = t.savepoint().unwrap();
+                        t.write(|w| second.run(w, b"ycount")).unwrap();
+                        let read = t.write(|w| w.get(b"ycount")).unwrap();
+                        let read = read.map(|v| i64::from_le_bytes(v.try_into().unwrap()));
+                        assert_eq!(read, want, "read in the savepoint: {case}");
+                        t.write(admit_in_layer).unwrap();
+                        t.release_savepoint(depth).unwrap();
+                    } else {
+                        t.write(|w| {
+                            first.run(w, b"ycount")?;
+                            second.run(w, b"ycount")?;
+                            admit_in_layer(w)
+                        })
+                        .unwrap();
+                    }
+                    for cap in caps {
+                        let admitted = t.write(|w| w.counter_below(b"ycount", cap)).unwrap();
+                        assert_eq!(
+                            admitted,
+                            (seen >= cap).then_some(seen),
+                            "admission below {cap}: {case}"
+                        );
+                    }
+                    t.commit_transaction().unwrap();
+                    let after =
+                        get(&s, b"ycount").map(|v| i64::from_le_bytes(v.try_into().unwrap()));
+                    assert_eq!(after, want, "commit: {case}");
+                }
+            }
+        }
+    }
 }

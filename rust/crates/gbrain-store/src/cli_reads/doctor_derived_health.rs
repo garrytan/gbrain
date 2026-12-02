@@ -35,8 +35,6 @@ use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 const BACKFILLED_KEY: &str = "embedding_pending_since_backfilled_at";
 /// The scan cap of the ignored-privacy-label statement (`LIMIT 100001`).
 const LABEL_SCAN_CAP: usize = 100_001;
-/// The group cap of the same statement (`LIMIT 50`).
-const LABEL_GROUPS: usize = 50;
 
 /// `btrim(x, <edge spaces>)`.
 fn edge_trim(text: &str) -> &str {
@@ -526,14 +524,19 @@ impl Store {
         Ok(json!({ "rebuildable": rebuild, "kept": kept }))
     }
 
-    /// `readIgnoredPrivacyLabelCounts({ sourceIds?, timeoutMs })`: among live pages with an
-    /// `access` or `confidentiality` key and no `visibility`, whose label the privacy filter does
-    /// not recognize (and that no derived-page rule covers), the groups of non-blank
-    /// `(key, raw value, is_string)` by page count: at most 50, largest first. At most 100001
-    /// pages are scanned. The statement deadline does not apply: the read has no cancellation point.
+    /// `readIgnoredPrivacyLabelCounts({ sourceIds?, honorAliases?, limit, timeoutMs })`: among live
+    /// pages with an `access` or `confidentiality` key and no `visibility`, whose label the privacy
+    /// filter does not recognize (and that no derived-page rule covers), the groups of non-blank
+    /// `(key, raw value, is_string)` by page count: at most `limit`, largest first, each row
+    /// carrying the total group count. `honor_aliases == false` (the brain's
+    /// `visibility.honor_aliases` is off) stops excluding the alias values (private, secret, ...),
+    /// so they count as ignored. At most 100001 pages are scanned. The statement deadline does not
+    /// apply: the read has no cancellation point.
     pub fn read_ignored_privacy_label_counts(
         &self,
         source_ids: Option<&[String]>,
+        honor_aliases: bool,
+        limit: usize,
     ) -> Result<Vec<Value>> {
         let read = self.read()?;
         let blank = |text: Option<&str>| text.is_none_or(|t| edge_trim(t).is_empty());
@@ -549,7 +552,7 @@ impl Store {
                 || !in_scope(source_ids, &page.source_id)
                 || !(fm.contains_key("access") || fm.contains_key("confidentiality"))
                 || fm_text(fm, "visibility").is_some()
-                || alias_private(fm)
+                || (honor_aliases && alias_private(fm))
                 || fm_text(fm, "pinned_question").is_some()
                 || matches!(page.page_type.as_str(), "atom" | "question")
                 || synthesized_concept(&page)
@@ -572,7 +575,7 @@ impl Store {
         let mut rows: Vec<_> = groups.into_iter().collect();
         // `ORDER BY pages DESC, key, raw`: the map already orders by key, raw (bytes).
         rows.sort_by_key(|a| std::cmp::Reverse(a.1));
-        rows.truncate(LABEL_GROUPS);
+        rows.truncate(limit);
         Ok(rows
             .into_iter()
             .map(|((key, raw, is_string), pages)| {

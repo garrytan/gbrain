@@ -58,7 +58,7 @@ const DEFAULT_WEIGHTS_PATH = resolve(REPO_ROOT, "scripts/test-weights.json");
  * test.yml's unit matrix size, also e2e.yml's coverage-full-unit matrix;
  * test/scripts/unit-shard-budget.test.ts pins both workflows to it.
  */
-export const UNIT_SHARDS = 46;
+export const UNIT_SHARDS = 64;
 /** Unit shards each test.yml `test` job runs at once (scripts/test-shard-pack.sh); test/scripts/ci-gates.test.ts pins the matrix to it. */
 export const UNIT_SHARDS_PER_JOB = 2;
 /** test.yml's `test` job `timeout-minutes: 22`: the only bound on a unit shard, its setup steps included. */
@@ -87,10 +87,11 @@ export function unitShards(root: string, n: number = UNIT_SHARDS): string[][] {
  * (`/usr/bin/time -f %M`, 4 vCPU and 16 GB, like a test.yml runner; 2026-11-28).
  * A runner holds UNIT_SHARDS_PER_JOB shard processes in 16 GB. Packing by time
  * alone put ten of these in shards 11 and 12, and that runner was killed twice
- * (exit 143), so the unit lane spreads them over the runners first.
+ * (exit 143), so the unit lane spreads them over the runners first. Only unit
+ * lane files belong here: test/belief-ledger-restore.serial.test.ts, also
+ * memory-heavy, runs in the serial lane, which does not use this list.
  */
 export const MEMORY_HEAVY_UNIT_FILES: readonly string[] = [
-  "test/belief-ledger-restore.test.ts",
   "test/concept-rebuild-holds-managed-9653.test.ts",
   "test/contacts-relist-checkpoint-8906.slow.test.ts",
   "test/large-pages/remote-get-page-privacy.test.ts",

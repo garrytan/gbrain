@@ -31,7 +31,10 @@ export interface LegacyOriginPair { legacy_id: number; legacy_path: string; lega
  */
 export interface OriginClaimantRow {
   id: number; slug: string; revision: string; body_hash: string | null; fm_id: string | null; trust_tier: string | null;
-  private: boolean; guarded: boolean; restricted: boolean;
+  private: boolean;
+  /** The page names readers, sits under a folder rule, is hidden by a privacy rule or derives from a restricted page. */
+  guarded: boolean;
+  restricted: boolean;
 }
 
 /** A live page and the origin it records. */

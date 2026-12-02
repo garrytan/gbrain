@@ -156,7 +156,7 @@ const PINS: Pin[] = [
     sent: [{ text: 'SELECT id, claim_value FROM facts WHERE id = ANY($1::bigint[])', params: [[1, 2]] }],
   },
   {
-    from: 'src/core/cycle/phases/consolidate.ts writeValidUntilChain (GST-4049: the close at the successor\'s own time, an earlier expiry kept)',
+    from: 'src/core/cycle/phases/consolidate.ts:142 writeValidUntilChain',
     run: e => e.setConsolidatedFactValidUntil(8, 7),
     sent: [{ text: `UPDATE facts
          SET valid_until = LEAST(valid_until, s.at)

@@ -153,6 +153,21 @@ describe('skill-resolver lane: delivery per harness', () => {
     expect(laneLog(b).map((l) => l.outcome)).toEqual(['delivered', 'empty']);
   });
 
+  test('a delivered turn records the skills it surfaced by name and day only, which gbrain skills candidates reads', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const before = new Date().toISOString().slice(0, 10);
+    const first = await hook(b, wired(b, 'claude-code'), { prompt: 'please deploy the widget to staging', session_id: 'sess-s' }, WIDE);
+    const after = new Date().toISOString().slice(0, 10);
+    expect(contextOf(first)).toContain('id: "deploy-widget"');
+    const rec = readJson(join(b.home, '.gbrain', 'skill-surfaced.json'));
+    expect(rec.skill_surfaced).toBe(1);
+    expect([before, after]).toContain(rec.skills['deploy-widget'].last);
+    expect(rec.skills['deploy-widget'].days).toBe(1);
+    expect(JSON.stringify(rec)).not.toContain('staging');
+  });
+
   test('codex: the wired command passes --harness codex; the block carries each SKILL.md path and the Codex load line', async () => {
     const b = box();
     seedSkills(codexSkills(b));

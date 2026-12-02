@@ -212,7 +212,7 @@ export function summarizeRound(level: ShadowLevel, state: PassApplyState): void 
 }
 
 /** Design §2.5: retire markers whose origin left both `T` and the disk, or that a live page claims again (compare-and-delete). */
-async function retireMarkers(engine: BrainEngine, level: ShadowLevel, state: PassApplyState): Promise<void> {
+export async function retireMarkers(engine: BrainEngine, level: ShadowLevel, state: PassApplyState): Promise<void> {
   const retire = await filterYielding(level.paths, entry => !isCompactMatched(entry) && entry.state.marker && !entry.legacyPageless
     && ((entry.state.tree === null && !entry.state.present) || entry.state.page?.live === true));
   await inFencedSlices(engine, level.sourceId, retire, async (tx, entry) => {
@@ -279,7 +279,7 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
  * replaced; that one still holds `file_unreadable` at the freeze. A held dangling link with no live page is released (the
  * hold row only; no page is touched). Each pass checks the link again, so one whose target appears is imported.
  */
-async function skipDanglingLinks(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
+export async function skipDanglingLinks(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
   const step = loopYield();
   let links: Array<{ entry: ShadowPath; path: string; slug: string | null }> = [];
   for (const entry of level.paths) {

@@ -196,7 +196,8 @@ describe('the members that spell a helper out still carry the helper\'s text', (
   });
 
   test('the relinked-row predicate and the retired-label marker', () => {
-    expect(RELINKED_DERIVED_ROW).toBe(`f.entity_slug IS NOT NULL AND COALESCE(f.context, '') LIKE '%entity relinked from %'`);
+    expect(RELINKED_DERIVED_ROW).toBe(`f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
+  OR COALESCE(f.context, '') LIKE '%entity promoted from candidate %')`);
     expect(LABEL_RETIRED_MARKER).toBe('retired: conversation-labels');
     // #10443: a clear expires every active extractor row (the relinked and the retired ones too), so only the carry read names the predicate.
     expect(BASE_SQL.listClearedRelinkedFacts).toContain(RELINKED_DERIVED_ROW);

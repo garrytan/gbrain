@@ -437,6 +437,8 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     'post-upgrade': ['--type', '--aliases'],
     // bundled-skill's skill_not_found hint names setup's refresh command; it parses its own flags strictly.
     'bundled-skill': ['--skill-loading', '--skills-index-only', '--install'],
+    // propose's job hints name other commands' flags (skillify scaffold's --description); propose never reads it.
+    propose: ['--description'],
   };
   const consumes = (text: string, flag: string): boolean =>
     new RegExp(`['"\`]${flag}['"\`]`).test(text);

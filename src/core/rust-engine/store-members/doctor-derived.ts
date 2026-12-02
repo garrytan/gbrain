@@ -13,7 +13,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import { withEmbeddingColumn } from '../../engine-sql/doctor-derived.ts';
+import { checkPrivacyLabelLimit, withEmbeddingColumn } from '../../engine-sql/doctor-derived.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -50,8 +50,11 @@ export const readAtomProvenanceCounts: Member<'readAtomProvenanceCounts'> = asyn
 export const countCredentialProjectionPending: Member<'countCredentialProjectionPending'> = async (brain, sourceIds) =>
   storeCall({ member: 'countCredentialProjectionPending' }, () => brain.countCredentialProjectionPending(sourceIds ?? null));
 /** The statement deadline (`timeoutMs`) bounds a SQL scan; the store answers from one snapshot with no cancellation point. */
-export const readIgnoredPrivacyLabelCounts: Member<'readIgnoredPrivacyLabelCounts'> = async (brain, opts) =>
-  storeCall({ member: 'readIgnoredPrivacyLabelCounts' }, () => brain.readIgnoredPrivacyLabelCounts(opts.sourceIds ?? null));
+export const readIgnoredPrivacyLabelCounts: Member<'readIgnoredPrivacyLabelCounts'> = async (brain, opts) => {
+  checkPrivacyLabelLimit(opts.limit);
+  return storeCall({ member: 'readIgnoredPrivacyLabelCounts' }, () =>
+    brain.readIgnoredPrivacyLabelCounts(opts.sourceIds ?? null, opts.honorAliases !== false, opts.limit));
+};
 export const countDerivedVisibility: Member<'countDerivedVisibility'> = async (brain, sourceIds) =>
   storeCall({ member: 'countDerivedVisibility' }, () => brain.countDerivedVisibility(sourceIds));
 export const listUntiledSegmentedPageRows: Member<'listUntiledSegmentedPageRows'> = async (brain, sourceIds, slugs, limit) =>

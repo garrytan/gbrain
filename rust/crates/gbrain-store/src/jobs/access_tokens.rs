@@ -102,6 +102,13 @@ fn private_default() -> String {
     "none".to_string()
 }
 
+/// Compares a stored token digest with the one a bearer check asks for in time that depends only on their lengths, so
+/// how long a sign-in takes does not tell how many leading characters of a stored digest matched.
+fn digests_equal(stored: &str, asked: &str) -> bool {
+    let (a, b) = (stored.as_bytes(), asked.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
 fn refuse_check(constraint: &str) -> StoreError {
     StoreError::new(
         CONSTRAINT_VIOLATION,
@@ -134,18 +141,39 @@ impl TokenRecord {
 
 pub(super) fn all_tokens(read: &dyn KvRead) -> Result<Vec<TokenRecord>> {
     let mut rows = Vec::new();
-    let mut bad = None;
-    scan_prefix(read, &prefix(TOKEN), false, &mut |_, v| {
-        match serde_json::from_slice::<TokenRecord>(v) {
-            Ok(r) => rows.push(r),
-            Err(e) => {
-                bad = Some(StoreError::invalid(format!("unreadable token record: {e}")));
-                return false;
-            }
-        }
+    each_token(read, &mut |r| {
+        rows.push(r);
         true
     })?;
-    bad.map_or(Ok(rows), Err)
+    Ok(rows)
+}
+
+/// Whether some token matches `pred`; the scan stops at the first match.
+pub(super) fn any_token(read: &dyn KvRead, pred: impl Fn(&TokenRecord) -> bool) -> Result<bool> {
+    let mut hit = false;
+    each_token(read, &mut |r| {
+        hit = pred(&r);
+        !hit
+    })?;
+    Ok(hit)
+}
+
+/// Visit every token in key order until `f` returns `false`.
+fn each_token(read: &dyn KvRead, f: &mut dyn FnMut(TokenRecord) -> bool) -> Result<()> {
+    let mut bad = None;
+    scan_prefix(
+        read,
+        &prefix(TOKEN),
+        false,
+        &mut |_, v| match serde_json::from_slice::<TokenRecord>(v) {
+            Ok(r) => f(r),
+            Err(e) => {
+                bad = Some(StoreError::invalid(format!("unreadable token record: {e}")));
+                false
+            }
+        },
+    )?;
+    bad.map_or(Ok(()), Err)
 }
 
 /// The shadow seed (`seed/state.rs`): stores a token copied from another engine, as the primary holds it: its own id, hash,
@@ -474,9 +502,11 @@ impl Store {
 
     /// `lockActiveAccessTokens(target)` (`SELECT * ... AND revoked_at IS NULL FOR UPDATE`, the row `auth rescope` edits):
     /// the whole rows of the tokens not revoked whose id is `id` (a UUID, so any case) or whose name is exactly `name`,
-    /// oldest first and a tie by id. The store runs one write at a time, so no lock is needed. Exactly one of the two
+    /// oldest first and a tie by id. The lock is skipped while explicit transactions hold the writer (`serialized_transactions`), which this fn asserts. Exactly one of the two
     /// names the target; anything else is `invalid_argument`. The rows leave out `token_hash`, as every store row does.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_active_access_tokens_refuses_when_a_token_is_revoked`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_active_access_tokens(&self, id: Option<&str>, name: Option<&str>) -> Result<Value> {
+        self.assert_serialized_transactions("lockActiveAccessTokens")?;
         let read = self.read()?;
         let mut rows: Vec<TokenRecord> = match (id, name) {
             (Some(id), None) => {
@@ -516,7 +546,9 @@ impl Store {
         let (mut found, mut target_unreadable) = (None, None);
         scan_prefix(&*read, &prefix(TOKEN), false, &mut |_, v| {
             match serde_json::from_slice::<TokenRecord>(v) {
-                Ok(t) if t.revoked_at.is_none() && t.token_hash == hash => found = Some(t),
+                Ok(t) if t.revoked_at.is_none() && digests_equal(&t.token_hash, hash) => {
+                    found = Some(t)
+                }
                 Ok(_) => {}
                 Err(e) => {
                     let is_target = match serde_json::from_slice::<Value>(v) {
@@ -648,8 +680,11 @@ impl Store {
 
     /// `lockLegacyAccessTokens()` (`SELECT * ... WHERE revoked_at IS NULL AND source_grant IS NULL ORDER BY created_at, id
     /// FOR UPDATE`): the whole rows of the active tokens still on the legacy shape, oldest first and a tie by id. The store
-    /// runs one write at a time, so no lock is needed. The rows leave out `token_hash`.
+    /// The lock is skipped while explicit transactions hold the writer (`serialized_transactions`), which this fn asserts.
+    /// The rows leave out `token_hash`.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_legacy_access_tokens_refuses_when_a_token_changes`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_legacy_access_tokens(&self) -> Result<Value> {
+        self.assert_serialized_transactions("lockLegacyAccessTokens")?;
         let read = self.read()?;
         let mut rows: Vec<TokenRecord> = all_tokens(&*read)?
             .into_iter()
@@ -967,5 +1002,17 @@ mod tests {
             row["last_used_at"].as_str().map(str::to_owned),
             Some(iso(clock.0.load(SeqCst)))
         );
+    }
+
+    #[test]
+    fn digests_equal_matches_only_the_same_digest() {
+        let d = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        assert!(digests_equal(d, d));
+        assert!(digests_equal("", ""));
+        assert!(!digests_equal(d, &d[..63]));
+        assert!(!digests_equal(&d[..63], d));
+        assert!(!digests_equal(d, &format!("{}9", &d[..63])));
+        assert!(!digests_equal(d, &format!("0{}", &d[1..])));
+        assert!(!digests_equal(d, ""));
     }
 }

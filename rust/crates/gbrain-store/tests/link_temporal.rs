@@ -906,6 +906,22 @@ fn referrer_target_sources_name_the_live_page_sources_in_input_order() {
 }
 
 #[test]
+fn referrer_target_sources_leave_out_a_page_the_policy_hides() {
+    let b = referrer_page_brain("lt-referrer-sources-private");
+    let read = |slug: &str, exclude: Value| {
+        let input: ReferrerTargetSourcesInput =
+            de(json!({"slug": slug, "sources": ["default"], "excludePrivate": exclude}));
+        b.store.list_referrer_target_sources(&input).unwrap()
+    };
+    let private = json!({"honorAliases": false, "entityPrivacy": true});
+    // A private page answers a trusted read and resolves like a missing one under the policy.
+    assert_eq!(read("secret", Value::Null), ["default"]);
+    assert!(read("secret", private.clone()).is_empty());
+    assert!(read("gone", private.clone()).is_empty());
+    assert_eq!(read("acme", private), ["default"]);
+}
+
+#[test]
 fn referrer_record_candidates_keep_the_newest_per_index_and_name_titles() {
     let b = referrer_page_brain("lt-referrer-records");
     b.page("widget");

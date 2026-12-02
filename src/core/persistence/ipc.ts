@@ -25,7 +25,7 @@ export const PERSISTENCE_IPC_OPERATIONS = [
   'remember', 'forget', 'extract_facts', 'get_write_request', 'list_write_requests', 'cancel_write_request',
   'get_page', 'fetch', 'get_recent_transcripts',
   'find_pages', 'list_pages', 'search', 'query', 'search_exact', 'get_tags', 'get_links', 'get_backlinks', 'get_timeline',
-  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops',
+  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names',
   'list_skills', 'get_skill', 'get_skill_asset', 'list_brain_skillpack',
   'put_skill', 'delete_skill', 'join_brain', 'sync_brain_skills', 'leave_brain',
   'get_skill_policy', 'set_skill_policy', 'get_skill_retention', 'prune_skill_revisions',
@@ -39,7 +39,7 @@ export const PERSISTENCE_IPC_OPERATIONS = [
  */
 export const PERSISTENCE_IPC_READ_EXTENSIONS: readonly PersistenceIpcOperation[] = [
   'find_pages', 'list_pages', 'search', 'query', 'search_exact', 'get_tags', 'get_links', 'get_backlinks', 'get_timeline',
-  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops',
+  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names',
 ];
 /**
  * Owner-only operations the resident owner runs for its verified local CLI
@@ -77,6 +77,8 @@ export interface PersistenceIpcRequest {
   room?: string;
   /** G8: a read asks for its degraded stamp and notices; sent only to owners advertising `meta`, which answer `{ [PERSISTENCE_META_KEY]: … }`. */
   with_meta?: true;
+  /** GST-4183: the calling CLI's agent marker (interaction.ts ownerWriteAgentMarker); sent only to owners advertising `agent_marker`. */
+  agent_marker?: string;
 }
 
 export interface PersistenceIpcCapabilities {
@@ -94,10 +96,17 @@ export interface PersistenceIpcCapabilities {
   room?: true;
   /** G8: the owner returns its trusted local CLI's answer with the call's degraded stamp and rendered notices on `with_meta`. */
   meta?: true;
+  /** GST-4183: the owner runs its trusted local CLI's call under the `agent_marker` it names. */
+  agent_marker?: true;
   /** G8: the reads beyond `operations` this owner answers (PERSISTENCE_IPC_READ_EXTENSIONS); an entry this build does not know is ignored. */
   read_extensions?: readonly PersistenceIpcOperation[];
   /** G8: the owner's read-behavior environment (cli-socket behaviorEnv: value hashes and credential names, never a value). */
   read_env?: BehaviorEnv;
+  /**
+   * The local writer lanes this serve has not registered yet because an engine swap fences its Rust store; sent only while
+   * one is pending. A CLI with no credential file for a listed lane retries instead of reporting itself unregistered.
+   */
+  local_writers_pending?: ReadonlyArray<'cli' | 'stdio'>;
 }
 
 /** GBRA-498: the one key of an owner's answer to a request that named a room: the marked result, its room meta and notices. */
@@ -134,6 +143,8 @@ export interface PersistenceIpcProvider {
   dispatch(request: PersistenceIpcRequest): Promise<unknown>;
   /** Verify the live CLI registration again; never accept stdio or a wire trust assertion. */
   administer?(request: PersistenceIpcAdminRequest): Promise<unknown>;
+  /** The local writer lanes waiting on an engine swap fence (persistence/identity.ts), reported in capabilities. */
+  pendingLocalWriters?(): Array<'cli' | 'stdio'>;
 }
 
 export interface PersistenceIpcBinding {
@@ -172,9 +183,10 @@ export function isPersistenceIpcRegistration(value: unknown): value is Persisten
 
 const OPERATION_REQUEST_KEYS = ['version', 'kind', 'brain_id', 'operation', 'params', 'registration', 'routing'];
 function operationRequest(value: unknown): value is PersistenceIpcRequest {
-  if (!record(value) || !exactKeys(value, [...OPERATION_REQUEST_KEYS, ...['write_wait_ms', 'room', 'with_meta'].filter(k => Object.prototype.hasOwnProperty.call(value, k))])) return false;
+  if (!record(value) || !exactKeys(value, [...OPERATION_REQUEST_KEYS, ...['write_wait_ms', 'room', 'with_meta', 'agent_marker'].filter(k => Object.prototype.hasOwnProperty.call(value, k))])) return false;
   if (value.room !== undefined && !(typeof value.room === 'string' && value.room.length <= PERSISTENCE_ROOM_MAX_CHARS)) return false;
   if (value.with_meta !== undefined && value.with_meta !== true) return false;
+  if (value.agent_marker !== undefined && !(typeof value.agent_marker === 'string' && /^[A-Za-z0-9_]{1,128}$/.test(value.agent_marker))) return false;
   if (value.write_wait_ms !== undefined && !(typeof value.write_wait_ms === 'number'
     && Number.isSafeInteger(value.write_wait_ms) && value.write_wait_ms >= 0)) return false;
   if (value.version !== 1 || value.kind !== 'operation' || !isWriteRequestId(value.brain_id)
@@ -283,6 +295,7 @@ export async function startPersistenceIpcServer(
         try {
           const request: unknown = JSON.parse(payload);
           if (record(request) && exactKeys(request, ['version', 'kind']) && request.version === 1 && request.kind === 'capabilities') {
+            const pendingWriters = provider.pendingLocalWriters?.() ?? [];
             socket.end(responseFrame({ version: 1, ok: true, result: {
               version: 1, brain_id: provider.brainId, operations: PERSISTENCE_IPC_OPERATIONS.filter(op => !PERSISTENCE_IPC_READ_EXTENSIONS.includes(op)),
               max_frame_bytes: PERSISTENCE_IPC_MAX_BYTES,
@@ -290,8 +303,10 @@ export async function startPersistenceIpcServer(
               write_wait: true,
               room: true,
               meta: true,
+              agent_marker: true,
               read_extensions: PERSISTENCE_IPC_READ_EXTENSIONS,
               read_env: readEnv,
+              ...(pendingWriters.length > 0 ? { local_writers_pending: pendingWriters } : {}),
             } satisfies PersistenceIpcCapabilities }));
             return;
           }
@@ -512,9 +527,10 @@ export async function requestPersistenceCapabilities(socketPath: string, timeout
   const extensions = Array.isArray(value.administration_extensions) ? value.administration_extensions.filter(isPersistenceAdminExtension) : undefined;
   const reads = Array.isArray(value.read_extensions) ? value.read_extensions.filter(isPersistenceIpcOperation) : undefined;
   const env = record(value.read_env) && record(value.read_env.values) && Array.isArray(value.read_env.credentials) ? value.read_env : undefined;
-  const { administration_extensions: _ignored, read_extensions: _reads, read_env: _env, ...rest } = value;
+  const pending = Array.isArray(value.local_writers_pending) ? value.local_writers_pending.filter(lane => lane === 'cli' || lane === 'stdio') : [];
+  const { administration_extensions: _ignored, read_extensions: _reads, read_env: _env, local_writers_pending: _pending, ...rest } = value;
   return { ...rest, ...(extensions ? { administration_extensions: extensions } : {}), ...(reads ? { read_extensions: reads } : {}),
-    ...(env ? { read_env: env } : {}) } as unknown as PersistenceIpcCapabilities;
+    ...(env ? { read_env: env } : {}), ...(pending.length > 0 ? { local_writers_pending: pending } : {}) } as unknown as PersistenceIpcCapabilities;
 }
 
 /** Whether a resident owner's capabilities include an administration operation (a frozen one or an extension). */

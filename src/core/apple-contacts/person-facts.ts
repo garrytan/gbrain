@@ -16,6 +16,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { canonicalPhone } from '../phone-key.ts';
+import { syncRows, type SyncExec } from '../engine-sql/managed-sync-store.ts';
 import { retireConnectorFacts } from '../persistence/connector-fact-retirement.ts';
 
 /** op_checkpoints row (fingerprint = source id): each person page carrying this source's facts, and the contact behind it. */
@@ -64,11 +65,9 @@ export type PersonFactsWrite = 'written' | 'unchanged' | 'skipped';
 export async function syncPersonFacts(engine: BrainEngine, contactsSourceId: string, person: { source_id: string; slug: string }, claims: string[],
   log: (line: string) => void): Promise<PersonFactsWrite> {
   const tag = personFactSource(contactsSourceId);
-  const claimFps = claims.length ? await engine.executeRaw<{ fp: string }>(
-    'SELECT gbrain_fact_fingerprint(c) AS fp FROM unnest($1::text[]) WITH ORDINALITY AS t(c, n) ORDER BY n', [claims]) : [];
+  const claimFps = claims.length ? await syncRows<{ fp: string }>(engine, 'apple_contacts_claim_fingerprints', [claims]) : [];
   const fpOf = new Map(claims.map((c, i) => [c, claimFps[i]!.fp]));
-  const active = await engine.executeRaw<{ id: number; fact: string; source: string | null; fp: string }>(
-    'SELECT id,fact,source,gbrain_fact_fingerprint(fact) AS fp FROM facts WHERE source_id=$1 AND (source_markdown_slug=$2 OR entity_slug=$2 OR (entity_slug IS NULL AND gbrain_fact_fingerprint(fact) = ANY($3::text[]))) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) ORDER BY id',
+  const active = await syncRows<{ id: number; fact: string; source: string | null; fp: string }>(engine, 'apple_contacts_person_facts',
     [person.source_id, person.slug, [...fpOf.values()]]);
   const ours = active.filter(r => r.source === tag).map(r => ({ id: Number(r.id), fact: r.fact.trim(), fp: r.fp }));
   // An owner's copy of a claim (any case or spacing, the way remember matches) counts as known: writing it linked would supersede that copy.
@@ -155,19 +154,18 @@ export async function retirePersonFactsBeforeRemove(engine: BrainEngine, sourceI
 export type PersonFactHolders = Record<string, string>;
 export const holderKey = (p: { source_id: string; slug: string }) => p.source_id + '\t' + p.slug;
 
-export async function readPersonFactHolders(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<PersonFactHolders> {
-  const [row] = await engine.executeRaw<{ v: unknown }>('SELECT completed_keys AS v FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId]);
-  let value = row?.v;
+export async function readPersonFactHolders(engine: SyncExec, sourceId: string): Promise<PersonFactHolders> {
+  const [row] = await syncRows<{ completed_keys: unknown }>(engine, 'checkpoint_keys', [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId]);
+  let value = row?.completed_keys;
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { value = null; } }
   const first = Array.isArray(value) ? value[0] : null;
   return first && typeof first === 'object' ? first as PersonFactHolders : {};
 }
 
-export async function writePersonFactHolders(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, holders: PersonFactHolders): Promise<void> {
+export async function writePersonFactHolders(engine: SyncExec, sourceId: string, holders: PersonFactHolders): Promise<void> {
   if (!Object.keys(holders).length) {
-    await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId]);
+    await syncRows(engine, 'checkpoint_delete', [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId]);
     return;
   }
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId, JSON.stringify([holders])]);
+  await syncRows(engine, 'slice_put', [APPLE_CONTACTS_PERSON_FACTS_OP, sourceId, JSON.stringify([holders])]);
 }

@@ -6,7 +6,7 @@
  * refuses for a caller whose members, grants or lineage change it. `readRetirementHop` applies the hop's page policy
  * the same way (retirementHopPolicy).
  */
-import type { CoverageCountOpts, EntityAnchoredPages, TextMentionPageRow, EntityCardMatch, EntityCardRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TrigramCandidateQuery, TrigramCandidateRow, FuzzyEntityCandidateRow, NameVariantCardCandidateRow, VariantPageRow } from '../../engine-sql/entity-reads.ts';
+import type { CoverageCountOpts, EntityAnchoredPages, TextMentionPageRow, EntityCardMatch, EntityCardRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueCountAt, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TrigramCandidateQuery, TrigramCandidateRow, FuzzyEntityCandidateRow, NameVariantCardCandidateRow, VariantPageRow } from '../../engine-sql/entity-reads.ts';
 import { ignoredPrivacyLabels, SCAN_CAP } from '../../search/ignored-privacy-labels.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
@@ -39,9 +39,10 @@ export const countMentionDueSince: StoreMember<[sourceId: string, since: string,
 
 /** The compare-and-set on the source's status row's fingerprint; a source with no row is untouched. */
 export const recountMentionIndexStatus: StoreMember<[sourceId: string, recount: MentionIndexRecount], void> = async (brain, sourceId, recount) => {
-  const r = takeOptions('recountMentionIndexStatus', recount, ['pending', 'fingerprint', 'expectedFingerprint']);
+  const r = takeOptions('recountMentionIndexStatus', recount, ['pending', 'fingerprint', 'expectedFingerprint', 'countedAt']);
   await storeCall({ member: 'recountMentionIndexStatus', sourceId }, () =>
-    brain.recountMentionIndexStatus({ sourceId, pending: r.pending, fingerprint: r.fingerprint, expectedFingerprint: r.expectedFingerprint ?? null }));
+    brain.recountMentionIndexStatus({ sourceId, pending: r.pending, fingerprint: r.fingerprint, expectedFingerprint: r.expectedFingerprint ?? null,
+      countedAt: r.countedAt ?? null }));
 };
 
 export const countPagesDueForMentions: StoreMember<[q: MentionDueQuery], number> = async (brain, q) => {
@@ -50,6 +51,16 @@ export const countPagesDueForMentions: StoreMember<[q: MentionDueQuery], number>
   return Number(await storeCall({ member: 'countPagesDueForMentions', sourceId: q.sourceId ?? undefined }, () =>
     brain.countPagesDueForMentions({ sourceId: opts.sourceId ?? null, mentionVersion: opts.mentionVersion, aliases: opts.aliases ?? null,
       excludePrivate: excludePrivate ?? null })));
+};
+
+/** The due count and the store's clock reading taken with it (ISO, microseconds), for the status write's `countedAt`. */
+export const countPagesDueForMentionsAt: StoreMember<[q: MentionDueQuery], MentionDueCountAt> = async (brain, q) => {
+  const opts = takeOptions('countPagesDueForMentionsAt', q, ['sourceId', 'mentionVersion', 'aliases', 'excludePrivate']);
+  const excludePrivate = storePagePolicy('countPagesDueForMentionsAt', opts.excludePrivate, { callerReaders: true });
+  const r = await storeCall({ member: 'countPagesDueForMentionsAt', sourceId: q.sourceId ?? undefined }, () =>
+    brain.countPagesDueForMentionsAt({ sourceId: opts.sourceId ?? null, mentionVersion: opts.mentionVersion, aliases: opts.aliases ?? null,
+      excludePrivate: excludePrivate ?? null })) as { n: number | string; counted_at: string };
+  return { n: Number(r.n), countedAt: String(r.counted_at) };
 };
 
 export const readIdentitySiblingCandidates: StoreMember<[sourceId: string, q: SiblingCandidateQuery], SiblingCandidateRow[]> = (brain, sourceId, q) => {

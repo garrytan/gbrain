@@ -7,11 +7,13 @@
  * the SQL returns. The row locks the SQL takes become stated guarantees (the module doc of managed_sync_store.rs): an explicit
  * transaction is Serialized (it holds the store's writer, so no other commit interleaves with what it read), and under optimistic
  * transactions the rows read are in the transaction's read set, so a racing change aborts the commit with `write_conflict`.
+ * A read statement whose SQL locks (SYNC_LOCKING_READS) asserts that one of the two holds before its store call (site
+ * `runSyncStatement`, MULTIUSER_PROVEN; test/multiuser-lock-skips.serial.test.ts proves each such statement).
  */
-import { SYNC_STATEMENTS, type SyncStatementName, type SyncStatementOptions } from '../../engine-sql/managed-sync-store.ts';
+import { SYNC_LOCKING_READS, SYNC_STATEMENTS, type SyncStatementName, type SyncStatementOptions } from '../../engine-sql/managed-sync-store.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall } from './common.ts';
+import { assertStoreSerializedTransactions, storeCall } from './common.ts';
 import { heldRefusal, managedServed } from './managed-hold.ts';
 import { EARLIER_PAGE_REFUSAL_MESSAGE, LEGACY_KNOCK_ON_CANCEL_MESSAGES, LEGACY_KNOCK_ON_CANCEL_PATTERNS, SYNC_KNOCK_ON_ORIGIN } from '../../persistence/sync-knock-on.ts';
 
@@ -32,6 +34,7 @@ const INLINED_TEXT: Partial<Record<SyncStatementName, readonly unknown[]>> = { r
 /** While the managed hold is on (a user's Rust brain) the statement refuses as the `executeRaw` it replaced did (managed-hold.ts). */
 export const runSyncStatement = async function runSyncStatement(this: RustEngine, brain: StoreBrain, name: SyncStatementName, params: readonly unknown[] = [], opts?: SyncStatementOptions): Promise<unknown[]> {
   if (!managedServed(this)) return heldRefusal(this);
+  if (SYNC_LOCKING_READS.has(name)) assertStoreSerializedTransactions(brain, 'runSyncStatement');
   const bound = [...params, ...INLINED_TEXT[name] ?? [], ...statementExtras(name)];
   const rows = await storeCall({ member: 'runSyncStatement' }, () =>
     (SYNC_STATEMENTS[name].kind === 'write' ? (opts?.fence ? brain.syncStoreWrite(name, bound, opts.fence) : brain.syncStoreWrite(name, bound)) : brain.syncStoreRows(name, bound)) as Promise<unknown[]>);

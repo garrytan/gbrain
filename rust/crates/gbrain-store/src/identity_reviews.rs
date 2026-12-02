@@ -63,10 +63,10 @@ struct ReviewRecord {
     /// fingerprint was kept (a record written before the column existed reads as none).
     #[serde(default)]
     evidence: Option<Vec<String>>,
-    /// `Some("never")`: a database decision built on private or owner-only evidence (`gbrain people
-    /// reject|hold`) that no reconcile commits to git. A record written before the column reads none,
-    /// and none is not written, so older records keep their bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `never` on a people reject or hold built on private or owner-only evidence: reconcile and a
+    /// repository attach must never write it to git. None otherwise, and on a record written before
+    /// the mark existed.
+    #[serde(default)]
     git_export: Option<String>,
 }
 
@@ -128,7 +128,7 @@ pub struct DecisionInput {
     /// Stored when it is not empty, else none.
     #[serde(default)]
     pub evidence: Option<Vec<String>>,
-    /// None or `"never"` (the column's check).
+    /// `never` or none (the SQL column's CHECK).
     #[serde(default)]
     pub git_export: Option<String>,
 }
@@ -422,6 +422,11 @@ impl Store {
                     "{MEMBER}: verdict must be same or different"
                 )));
             }
+            if !matches!(d.git_export.as_deref(), None | Some("never")) {
+                return Err(StoreError::invalid(format!(
+                    "{MEMBER}: git_export must be never or null"
+                )));
+            }
             if !matches!(d.origin.as_str(), "database" | "git") {
                 return Err(StoreError::invalid(format!(
                     "{MEMBER}: origin must be database or git"
@@ -654,13 +659,6 @@ mod tests {
         let rec: ReviewRecord = serde_json::from_value(old).unwrap();
         assert_eq!(rec.evidence, None);
         assert_eq!(rec.git_export, None);
-        // None is not written back, so the record keeps its bytes.
-        assert!(
-            serde_json::to_value(&rec)
-                .unwrap()
-                .get("git_export")
-                .is_none()
-        );
     }
 
     #[test]

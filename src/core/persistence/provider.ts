@@ -2,10 +2,11 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { operations } from '../operations.ts';
 import { opError, OperationError, type AuthInfo } from '../ops/contract.ts';
+import { CODES } from '../error-registry.ts';
 import { hasScope, operationScopesAllowed } from '../scope.ts';
 import { localFederatedSourceIds, resolveSourceId } from '../source-resolver.ts';
 import { dispatchToolCall } from '../../mcp/dispatch.ts';
-import { readBrainIdentity, registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
+import { pendingLocalWriterLanes, readBrainIdentity, registerLocalWriter, setLocalWriterRegistrationPending, withVerifiedLocalRegistration } from './identity.ts';
 import { rustOwnerServesPersistence } from '../rust-engine/owner-ipc/client.ts';
 import { startPersistenceConsumer, assertPersistenceAccepting } from './service.ts';
 import { isWriteErrorCode, isWriteReceipt } from './types.ts';
@@ -48,12 +49,84 @@ export async function servePersistenceIpcProvider(engine: BrainEngine, config: G
  * (readPersistenceBrainId, readLocalWriterRow, insertLocalWriterRow) every engine serves. A revoked registration stays
  * revoked across restarts and is skipped; other principals can still use this serve.
  */
-export async function registerServeLocalWriters(engine: BrainEngine): Promise<void> {
+export async function registerServeLocalWriters(engine: BrainEngine, retryMs = SWAP_FENCE_RETRY_MS): Promise<void> {
+  const fenced: Array<'cli' | 'stdio'> = [];
   for (const lane of ['cli', 'stdio'] as const) {
     try { await registerLocalWriter(engine, lane); }
     catch (error) {
+      if (isSwapFenced(error)) { fenced.push(lane); continue; }
       if (!(error instanceof OperationError && error.code === 'permission_denied')) throw error;
     }
+  }
+  if (fenced.length === 0) return;
+  // An engine swap fences this Rust store until its route probe passes, and this serve is the server the probe checks:
+  // it starts without the missing registrations and makes them once the swap run accepts the fence. Until then a caller
+  // of a missing lane is refused writer_registration_pending (persistence/identity.ts), which says to retry.
+  const brain = await readBrainIdentity(engine);
+  for (const lane of fenced) setLocalWriterRegistrationPending(brain, lane, true);
+  process.stderr.write(`[gbrain serve] an engine swap fences this brain's Rust store; the ${fenced.join(' and ')} local writer registration waits until the swap accepts the fence, and local callers are told to retry until then\n`);
+  void registerAfterSwapFence(engine, brain, fenced, retryMs);
+}
+
+const SWAP_FENCE_RETRY_MS = 1_000;
+const isSwapFenced = (error: unknown): boolean => error instanceof OperationError && error.code === 'engine_swap_write_fenced';
+/** A registered error code the catalogue marks retryable (a busy registration lock, an owner briefly unavailable). */
+const isRetryableCode = (error: unknown): boolean => {
+  if (!(error instanceof OperationError)) return false;
+  const entry = (CODES as Record<string, { class: string; retryable?: boolean }>)[error.code];
+  return !!entry && (entry.retryable ?? entry.class === 'retryable');
+};
+
+/**
+ * Retries `lanes` every `retryMs` until each is registered or ends another way (revoked, a non-retryable error). A
+ * retryable error keeps the lane waiting. It logs once per change of state: one line when the registrations have landed,
+ * one per lane on its first retryable error, one per lane that fails otherwise. It stops, silently, when the engine
+ * disconnects (serve shutdown), after the attempt in flight settles.
+ */
+async function registerAfterSwapFence(engine: BrainEngine, brain: string, lanes: Array<'cli' | 'stdio'>, retryMs: number): Promise<void> {
+  let pending = lanes;
+  let stopped = false;
+  let wake: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let attempt: Promise<void> = Promise.resolve();
+  const made: Array<'cli' | 'stdio'> = [];
+  const noted = new Set<'cli' | 'stdio'>();
+  const lifecycle = engine as BrainEngine & { registerBeforeDisconnect?: (run: () => Promise<void>) => unknown };
+  const unregister = lifecycle.registerBeforeDisconnect?.(async () => { stopped = true; clearTimeout(timer); wake?.(); await attempt; });
+  const end = (lane: 'cli' | 'stdio') => setLocalWriterRegistrationPending(brain, lane, false);
+  try {
+    while (pending.length > 0 && !stopped) {
+      await new Promise<void>(resolve => { wake = resolve; timer = setTimeout(resolve, retryMs); (timer as { unref?: () => void }).unref?.(); });
+      if (stopped) break;
+      const still: Array<'cli' | 'stdio'> = [];
+      attempt = (async () => {
+        for (const lane of pending) {
+          try { await registerLocalWriter(engine, lane); made.push(lane); end(lane); }
+          catch (error) {
+            if (isSwapFenced(error)) { still.push(lane); continue; }
+            if (stopped) { end(lane); continue; }
+            if (isRetryableCode(error)) {
+              still.push(lane);
+              if (!noted.has(lane)) {
+                noted.add(lane);
+                process.stderr.write(`[gbrain serve] the ${lane} local writer registration hit a retryable error after the engine swap fence and keeps retrying: ${error instanceof Error ? error.message : String(error)}\n`);
+              }
+              continue;
+            }
+            end(lane);
+            if (!(error instanceof OperationError && error.code === 'permission_denied')) {
+              process.stderr.write(`[gbrain serve] the ${lane} local writer registration failed after the engine swap fence: ${error instanceof Error ? error.message : String(error)}\n`);
+            }
+          }
+        }
+      })();
+      await attempt;
+      pending = still;
+    }
+    if (pending.length === 0 && made.length > 0 && !stopped) process.stderr.write(`[gbrain serve] the engine swap fence lifted; the ${made.sort().join(' and ')} local writer registration is made\n`);
+  } finally {
+    for (const lane of pending) end(lane);
+    if (typeof unregister === 'function') unregister();
   }
 }
 
@@ -64,7 +137,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
   const brain = { brain_id: await readBrainIdentity(engine) };
   startPersistenceConsumer(engine, config);
   const projectionStatus = startProjectionStatusCache(engine);
-  return { brainId: brain.brain_id, projectionStatus: () => projectionStatus.read(), dispatch: request => withVerifiedLocalRegistration(engine, request.registration, async verified => {
+  return { brainId: brain.brain_id, projectionStatus: () => projectionStatus.read(), pendingLocalWriters: () => pendingLocalWriterLanes(brain.brain_id), dispatch: request => withVerifiedLocalRegistration(engine, request.registration, async verified => {
     assertPersistenceAccepting(engine);
     if (request.brain_id !== brain.brain_id) {
       throw opError('permission_denied', 'This registration belongs to a different brain.',
@@ -112,7 +185,8 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     const federated = unrestricted && unsourcedLocal && verified.principal.kind === 'local_cli' ? await localFederatedSourceIds(engine, sourceId, 'local_path') : undefined;
     // G8: the trusted local CLI's read comes back as a cold CLI run prints it: a fresh notice ledger per call, as per process.
     const withMeta = request.with_meta === true && !verified.remote && verified.principal.kind === 'local_cli';
-    const result = await dispatchToolCall(engine, request.operation, params, {
+    const marker = !verified.remote && verified.principal.kind === 'local_cli' ? request.agent_marker : undefined;
+    const result = await (await import('../interaction.ts')).withDelegatedAgentMarker(marker, async () => dispatchToolCall(engine, request.operation, params, {
       // #6696 (A5): a verified local registration is the user's CLI or agent, as on the in-process entry points.
       admissionOrigin: 'interactive', pendingAsError: true,
       config, remote: verified.remote, transport: verified.remote || localSkillAdministration || localCliLocalOnly ? 'stdio' : undefined, sourceId, auth,
@@ -121,7 +195,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
       ...(unrestricted ? (federated ? { localFederatedSourceIds: federated } : {}) : { localFederatedSourceIds: verified.grant.sourceIds }),
       ...(unsourcedLocal ? { localSourceImplicit: true } : {}),
       ...(unsourcedLocal && await sourceNamedByCheckout(engine, request.operation, request.routing.cwd, sourceId) ? { localSourceFromCheckout: true } : {}),
-    });
+    }));
     const body = JSON.parse(result.content[0].text) as Record<string, unknown>;
     // GBRA-498: the trusted local CLI's --room is marked here, where the brain is; any other lane's answer goes back
     // unmarked and the CLI marks every item unknown.
