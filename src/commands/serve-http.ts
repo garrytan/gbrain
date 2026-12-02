@@ -16,7 +16,7 @@
  */
 
 import { rustHttpServing } from '../core/rust-engine/served/http-session.ts';
-import { listenOrRefuse, type AdoptableServer } from './serve-http-listen.ts';
+import { listenOrRefuse, serveListener, type AdoptableServer } from './serve-http-listen.ts';
 import express from 'express';
 import type { Socket } from 'net';
 import type { Request, RequestHandler, CookieOptions } from 'express';
@@ -849,18 +849,18 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
 /** The HTTP server runs in a local scope; each POST /mcp enters its engine's scope (serve-http-mcp.ts). */
 export function runServeHttp(engine: BrainEngine, options: ServeHttpOptions) {
   return withLocalScope(async () => {
-    const { port, tokenTtl, enableDcr, enableDcrInsecure } = options;
-    // Express 5 app
-    const app = express();
+    const { tokenTtl, enableDcr, enableDcrInsecure } = options;
+    const app = express(); // Express 5 app; --port 0 listens first so the issuer URL and banner carry the OS port
+    const { port, adopt: adoptServer, release } = await serveListener(options.port, options.bind ?? '127.0.0.1', options.adoptServer);
     const { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint } =
-      await buildServeHttpApp(app, engine, options);
+      await buildServeHttpApp(app, engine, { ...options, port, adoptServer }).catch((e: unknown) => { release(); throw e; });
 
     // ---------------------------------------------------------------------------
     // Start server
     // ---------------------------------------------------------------------------
     const clientCount = rustHttpServing(engine) ? [{ count: 'n/a' }] : await sql`SELECT count(*)::int as count FROM oauth_clients`; // multi-user Rust: no SQL
 
-    const httpServer = await listenOrRefuse(app, port, bind, options.adoptServer);
+    const httpServer = await listenOrRefuse(app, port, bind, adoptServer);
     console.error(`
 ╔══════════════════════════════════════════════════════╗
 ║  GBrain MCP Server v${VERSION.padEnd(37)}║

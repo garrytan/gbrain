@@ -380,7 +380,9 @@ async function serveBrain(
 
   if (isHttp) {
     const portIdx = args.indexOf('--port');
-    const port = portIdx >= 0 ? parseInt(args[portIdx + 1]) || 3131 : 3131;
+    // An explicit --port 0 asks the OS for a free port; only a missing or non-numeric value is 3131.
+    const { parseServeHttpPort } = await import('./serve-http-listen.ts');
+    const port = parseServeHttpPort(portIdx >= 0 ? args[portIdx + 1] : undefined);
 
     const ttlIdx = args.indexOf('--token-ttl');
     // auth.ts reaches the whole operations graph; only --http needs it.
