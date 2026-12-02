@@ -5,12 +5,13 @@
  * Mode: the brain is created and seeded with the switch off (members, the owner member, tokens), then reopened with
  * GBRAIN_RUST_MULTIUSER=1 set in-run, and the test asserts its store reports `multiuser: true`.
  *
- * 1. Protects: `gbrain serve --http` starts (no raw SQL at startup); the brain owner's own key gets in over /mcp, each
- *    call in a principal session the store opened from the request's bearer token, released after it; every other key
- *    (another member's, an unbound one, an unknown one, none) is refused before any tool runs; the owner's page reads
- *    refuse typed (fail closed) until lane L4 models member lineage on a Rust brain.
- * 2. Fails on: a startup that needs raw SQL; an owner call refused for the missing access_control capability; a
- *    non-owner key that reads; a session left open; an owner read that comes back wider than the store models.
+ * 1. Protects: `gbrain serve --http` starts (no raw SQL at startup); a key bound to an enabled member (the brain owner's
+ *    or another member's) gets in over /mcp, each call in a principal session the store opened from the request's bearer
+ *    token, released after it; another member reads the owner's public page and not the owner's private one, which
+ *    answers as a page that does not exist; every other key (an unbound one, an unknown one, none) is refused before any
+ *    tool runs.
+ * 2. Fails on: a startup that needs raw SQL; an owner call refused for the missing access_control capability; a member
+ *    key refused, or reading the owner's private page; an unbound key that reads; a session left open.
  * 3. Existing coverage: rust-principal-session.serial.test.ts covers the store session alone; nothing served it.
  * 4. Seam: none below HTTP: the real app (buildServeHttpApp), the real bearer check, the real store session.
  */
@@ -125,13 +126,25 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
     expect({ body: page?.compiled_truth, visibility: page?.frontmatter.visibility ?? null }).toEqual({ body: 'Second entry.', visibility: 'private' });
   });
 
-  test('another member\'s key and an unbound key are refused before any tool runs; a session never lingers', async () => {
+  test('another member\'s key gets in as that member: the public page reads, the owner\'s private page answers as a missing one', async () => {
     const before = sessionMark(sessions);
-    for (const bearer of ['secret-alice', 'secret-unbound']) {
-      const r = await callMcp(bearer, 'get_page', { slug: 'notes/hello' });
-      expect({ bearer, isError: r.isError, code: r.code }).toEqual({ bearer, isError: true, code: 'permission_denied' });
-      expect(r.text).not.toContain('Hello from the owner.');
-    }
+    const hello = await callMcp('secret-alice', 'get_page', { slug: 'notes/hello' });
+    expect({ isError: hello.isError, code: hello.code }).toEqual({ isError: false, code: undefined });
+    expect(hello.text).toContain('Hello from the owner.');
+    const diary = await callMcp('secret-alice', 'get_page', { slug: 'notes/diary' });
+    const missing = await callMcp('secret-alice', 'get_page', { slug: 'notes/no-such-page' });
+    expect({ isError: diary.isError, code: diary.code }).toEqual({ isError: missing.isError, code: missing.code });
+    expect(missing.isError).toBe(true);
+    expect(diary.text).not.toContain('entry.');
+    // One session per call on the read lane, each released.
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 3, released: 3 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
+  });
+
+  test('an unbound key is refused before any tool runs; a session never lingers', async () => {
+    const before = sessionMark(sessions);
+    const r = await callMcp('secret-unbound', 'get_page', { slug: 'notes/hello' });
+    expect({ isError: r.isError, code: r.code }).toEqual({ isError: true, code: 'permission_denied' });
+    expect(r.text).not.toContain('Hello from the owner.');
     // Refused at the store's gate: no session was opened, so none is left open.
     expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
   });

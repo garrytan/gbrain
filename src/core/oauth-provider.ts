@@ -1082,7 +1082,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
         principal: { kind: 'legacy_token', id: String(legacyRows[0].id) },
         ...withAttestRight(await tokenMemberBinding(this.sql, legacyRows[0], legacyRows[0].created_at, this.engine), legacyRows[0], 'legacy'),
         clientName: name,
-        scopes: grant.scopes,
+        scopes: grant.scopes, grantRevision: grant.revision,
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
         expiresAt: Math.floor(Date.now() / 1000) + 365 * 24 * 3600, // Legacy tokens never expire — set 1yr future
         // #3242 parity: hasSourceGrant=false only on the historical no-grant
