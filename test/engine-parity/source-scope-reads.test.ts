@@ -1,6 +1,7 @@
 /**
  * BrainEngine parity — the two source-scope checks every read op runs before it reads: `assertExplicitSourceLive`
- * (src/core/ops/context.ts, through `readSourceRow`) and `assertUnscopedReadReachesPages`
+ * (src/core/ops/context.ts, through `readSourceRow`, or `listSourceRoutingRows` inside a request snapshot such as an
+ * MCP call's) and `assertUnscopedReadReachesPages`
  * (src/core/sources-not-readable.ts, through `readSourcesNotReadable`).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
@@ -125,8 +126,9 @@ describe('engine parity: source-scope checks', () => {
       return steps;
     }));
 
+  // An MCP call runs inside a request snapshot, so the check reads the request's source rows (listSourceRoutingRows).
   parityTest('through MCP, get_page with an explicit source_id reads a live source and refuses an archived one',
-    { methods: ['readSourceRow'], timeout: 90_000 },
+    { methods: ['listSourceRoutingRows'], timeout: 90_000 },
     async (engine, backend) => withHome(async () => {
       await createSource(engine, backend, 'team');
       await createSource(engine, backend, 'old');

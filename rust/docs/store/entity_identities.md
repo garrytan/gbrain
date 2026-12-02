@@ -63,7 +63,9 @@ The owner's "same person" and "different people" verdicts on a group of pages (m
 
 Keys: `i 0x03 <decision_id>` holds one decision as JSON (`verdict`, `members` as given, `group_id`, `entity_id`,
 `canonical_source_id`, `canonical_slug`, `decided_by`, `decided_at_us`, `origin`, `home_source_id`, `git_blob`,
-`evidence`; a record without `evidence` reads as null). A
+`evidence`, `git_export`; a record without `evidence` or `git_export` reads as null; `git_export` is `never` on a
+decision built on private or owner-only evidence, which no reconcile writes to git, and an apply refuses any other
+value). A
 decision names its pages by `(source_id, slug)`, so a page delete or rename leaves it alone, as the table has no
 foreign key. An apply runs in one `Store::write`: the decision rows and the `dedupe:confirm` memberships change together
 or not at all, and applies run one at a time (the advisory lock of the SQL).

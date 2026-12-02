@@ -108,7 +108,7 @@ const GUARDED_SITES: PurgePathSite[] = [
   ['originCommitted (persistence/sync-markers.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['writeOriginDeletedMarker (persistence/sync-markers.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['readSyncImportProvenance (persistence/sync-holds.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
-  ['sweepPeopleStores (people/purge.ts)', 'no people stores on Rust (#9906): scrubPurgedSlugStores sweeps them only when lacksRawSql is false'],
+  ['sweepPeopleStores (people/purge.ts)', 'a Rust brain has no people stores (#9906): isRustEngineKind returns before the raw SQL'],
 ].map(([site, guarded]) => ({ site: site!, owner: ours, guarded: guarded! }));
 
 /**
@@ -191,12 +191,12 @@ export const PURGE_PATH: readonly PurgePathEntry[] = [
     // generation ledger scrub (the page purge's last raw reads)
     'listTopologyRecoveries', 'readOpCheckpointRecords', 'readOwnerHostBinding', 'readPageDatabaseOnlyReason', 'readWorktreeAdmission',
     'scrubGenerationPageRows',
-    // the census of other live pages that record the purged page's file (persistence/file-claims.ts findLiveFileClaimants),
-    // typed reads every engine serves since conflict row 61a
-    'readSourceMaxPageId', 'listFileClaimCandidates',
     // the knowledge guard's reads on a brain with a shared skillpack (shared-skills/knowledge-guard.ts): the tombstone's path, its
     // pack membership and the page's file aliases, typed members the Rust store serves since lane 2b doctor-raw-rust
     'readPageTombstoneSourcePath', 'isSharedSkillPackMember', 'readPageFileAliases',
+    // the census of other live pages that record the purged page's file (persistence/file-claims.ts findLiveFileClaimants),
+    // typed reads every engine serves since conflict row 61a
+    'readSourceMaxPageId', 'listFileClaimCandidates',
   ),
   ...GUARDED_SITES,
 ];

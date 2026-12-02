@@ -31,6 +31,8 @@ import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-eng
 import { mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
+import { withSeededStore } from './rust-engine/seeded-store.ts';
+import { brainForSwapRun } from './rust-engine/swap-run.ts';
 import { brainWithCallDeadline, endOptimisticTransactions, runOptimisticTransaction, type OptimisticTransactions, type TransactionScopes } from './rust-engine/optimistic-transaction.ts';
 import { servedCapabilities, storeCapabilities } from './rust-engine/store-capabilities.ts';
 import { ownerStoreMultiuserOf, rustMultiuserFromEnv, rustMultiuserOfOwner, rustMultiuserSubSwitch } from './rust-engine/multiuser-switch.ts';
@@ -44,6 +46,7 @@ import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/o
 import { ownerMemberOnlyReads } from './rust-engine/owner-ipc/routes.ts';
 import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
 import type { OwnerEngineServer, OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
+import { ownerRunOperations } from './rust-engine/owner-ipc/forwarded-names.ts';
 import { withAccessStore } from './rust-engine/access-self-check.ts';
 import { provenUnderMultiuser } from './rust-engine/lock-skip-guarantees.ts';
 import { servedServerOptionsFor } from './rust-engine/served/serve-listen.ts';
@@ -123,9 +126,16 @@ export interface OpenRustEngineOptions {
    * (the seed copies none of them). The store's brain handles then carry `foldersUnseeded`, which makes the page reads that
    * judge a caller by folder rules or a private-readable grant refuse (`folder_rules_unseeded`, `private_grant`,
    * `suppress_flagged_unseeded`; store-members/private-provenance.ts `storeFoldersUnseeded`). Every shadow open sets it; a
-   * served or multi-user brain leaves it unset and judges those callers from its own rules.
+   * served or multi-user brain leaves it unset and judges those callers from its own rules. `seeded` and `foldersUnseeded`
+   * are one flag: either sets both the brain mark and the seeded-store scope below.
    */
   foldersUnseeded?: boolean;
+  /**
+   * True: the store is a shadow seed's copy of a primary brain, which lacks the tables the seed leaves behind
+   * (rust/docs/store/seed.md), so the members that would read them refuse by name (rust-engine/seeded-store.ts). The
+   * shadow child and the shadow replay set it. Unset for a store that holds its brain.
+   */
+  seeded?: boolean;
 }
 
 /**
@@ -309,7 +319,8 @@ export class RustEngine implements BrainEngine {
     this._served = opts.served;
     this._servedOptions = opts.servedOptions;
     this._createStore = opts.createStore !== false;
-    this._foldersUnseeded = opts.foldersUnseeded === true;
+    this.seeded = opts.seeded === true || opts.foldersUnseeded === true;
+    this._foldersUnseeded = this.seeded;
   }
 
   /** The store is a shadow's seeded copy (`OpenRustEngineOptions.foldersUnseeded`): its brain handles are marked at open and in each transaction. */
@@ -370,6 +381,9 @@ export class RustEngine implements BrainEngine {
     return this.multiuser ? [...storeCapabilities({ multiuser: true }), 'multi_writer'] : [...servedCapabilities()];
   }
 
+  /** `OpenRustEngineOptions.seeded` (or `foldersUnseeded`): every served call runs in the seeded-store scope. */
+  readonly seeded: boolean;
+
   /** `OpenRustEngineOptions.createStore`. */
   private readonly _createStore: boolean;
 
@@ -381,6 +395,13 @@ export class RustEngine implements BrainEngine {
    * reaches the owner, null before connect or when a takeover failed.
    */
   get ownerRole(): 'owner' | 'client' | null { return this._claiming ? 'owner' : this._owner?.role ?? null; }
+
+  /**
+   * True for a client of a brain server (`OpenRustEngineOptions.served`, rust-engine/served/engine.ts): it runs no owner
+   * election and has no owner socket, so `ownerRole` stays null, and its transactions cross protocol v3 (`txn`), so it
+   * can publish what it admits (persistence/consumer-election.ts `ownerSocketRole`).
+   */
+  get servedClient(): boolean { return this._served !== undefined; }
 
   /** The owner's call pool, when this process owns the brain. */
   ownerStats(): OwnerServerStats | null { return this._owner?.role === 'owner' ? this._owner.server.stats() : null; }
@@ -456,6 +477,9 @@ export class RustEngine implements BrainEngine {
         get served() { return servedOpts; },
         wholeOperations: ownerWholeOperations({ config: (this._savedConfig ?? undefined) as GBrainConfig | undefined }),
         writerGate: { waitFor: (member) => this._writeWouldWait(member) },
+        // Read after onLock, like `served`: an owner whose store is in multi-user mode also lists the multi-user writes its
+        // clients send whole (forwarded-names.ts), or a client refuses them (`owner_operations`) and sends nothing.
+        get forwardedOperations() { return ownerRunOperations(opened?.multiuser === true); },
         ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),
         ...(this._createStore ? {} : { createStore: false }),
         // Holding the owner lock: open the store before the socket serves, so no client call reaches this engine
@@ -1068,12 +1092,16 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
         return this._runAdmitted(member, () => {
           // A member that only reads waits in the pool's read lane, not behind queued writes (store.ts, readView). The
           // audited list decides (routes.ts ownerMemberOnlyReads), not the name: an unlisted member stays general. A
-          // transaction scope keeps its own handle: its reads must see its uncommitted writes.
+          // transaction scope keeps its own handle: its reads must see its uncommitted writes. Its calls take the caller's
+          // deadline too: a counter admission inside a multi-user transaction can wait for a key a retried write holds.
           const base = !this._txScope && ownerMemberOnlyReads(member) ? readView(store) : store.brain;
-          const brain = this.multiuser && !this._txScope ? brainWithCallDeadline(base) : base;
+          // A call the engine swap run makes as itself (swap-run.ts) passes that run's store fence and no other.
+          const brain = brainForSwapRun(this.multiuser ? brainWithCallDeadline(base) : base);
           // Multi-user lane L4: a store in multi-user mode runs the member with its answer in context (access-self-check.ts).
-          return withAccessStore(store, this.addon, () =>
+          const call = () => withAccessStore(store, this.addon, () =>
             (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args));
+          // A seeded store (the shadow's) runs each call in the seeded-store scope, which the members that read tables the seed leaves behind consult.
+          return this.seeded ? withSeededStore(call) : call();
         });
       });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.

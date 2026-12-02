@@ -17,9 +17,8 @@ import type { BrainEngine } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
 import { PROMOTE_NOTE, RELINKED_DERIVED_ROW } from '../engine-sql/facts-conversation.ts';
 
-/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked, and the
- * promote note (both defined with the statements that read them, engine-sql/facts-conversation.ts). */
-export { PROMOTE_NOTE, RELINKED_DERIVED_ROW };
+/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (defined with the statements that read it, engine-sql/facts-conversation.ts). */
+export { RELINKED_DERIVED_ROW, PROMOTE_NOTE };
 const NOTE = /entity relinked from ([a-z]+)/;
 const PROMOTED = new RegExp(`${PROMOTE_NOTE} [0-9a-f]+`);
 

@@ -21,6 +21,10 @@
  *
  * Freshness (decision 5): `recheck` re-verifies the token; the server calls it at most every RECHECK_MS for a live
  * connection and refuses new work as soon as it fails.
+ *
+ * The engine swap's probe token (engine-swap/probe-token.ts) is a second, narrower kind: a read-scope legacy token
+ * whose id the key `rust_server.probe_token_ids` lists with its expiry. Its connection gets the hello and one call,
+ * `readPersistenceBrainId`; the session refuses every other call, transaction and follower request before it runs.
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { CallerAccess } from '../../search/private-visibility.ts';
@@ -29,16 +33,35 @@ import { servedAuthRefused } from './errors.ts';
 export const OWNER_TOKEN_IDS_CONFIG_KEY = 'rust_server.owner_token_ids';
 /**
  * Optional expiry times for listed owner tokens: a JSON object of token id to epoch ms. A legacy token row has no
- * expiry of its own, so a short-lived owner token (the engine swap's probe token, engine-swap/probe-token.ts) is
- * listed here; past its time the server refuses it `token_expired`, at hello and on every recheck.
+ * expiry of its own, so a short-lived owner token is listed here; past its time the server refuses it `token_expired`,
+ * at hello and on every recheck.
  */
 export const OWNER_TOKEN_EXPIRES_CONFIG_KEY = 'rust_server.owner_token_expires';
+/**
+ * The engine swap's probe tokens: a JSON object of token id to epoch ms expiry. Id and expiry are one entry, so a probe
+ * token never exists without its expiry; an entry whose time is not a finite number, or a value that does not parse,
+ * refuses every probe token (fail closed). A listed token must be a read-scope legacy token with no other grant.
+ */
+export const PROBE_TOKEN_IDS_CONFIG_KEY = 'rust_server.probe_token_ids';
+/** The one call a probe token's connection may make, after its hello. */
+export const PROBE_TOKEN_MEMBER = 'readPersistenceBrainId';
+
+/**
+ * The served session's gate for a probe token (session.ts): null for any other principal and for the probe's one call
+ * (`readPersistenceBrainId`, with no caller record and no transaction); a `probe_only` refusal for every other call,
+ * whole operation and transaction frame, before it runs.
+ */
+export function probeCallRefusal(principal: AuthenticatedPrincipal, kind: string, member: string, frame: { txn?: unknown; access?: unknown }): Error | null {
+  if (principal.kind !== 'probe_token') return null;
+  const allowed = kind === 'call' && member === PROBE_TOKEN_MEMBER && frame.txn === undefined && frame.access === undefined;
+  return allowed ? null : servedAuthRefused('probe_only', member);
+}
 /** How old a connection's last credential check may be when the server admits a call. */
 export const RECHECK_MS = 2_000;
 
 export interface AuthenticatedPrincipal {
-  kind: 'local_owner' | 'owner_token';
-  /** A stable key for request ids: `local_owner` or `owner_token:<id>`. */
+  kind: 'local_owner' | 'owner_token' | 'probe_token';
+  /** A stable key for request ids: `local_owner`, `owner_token:<id>` or `probe_token:<id>`. */
   key: string;
   /** True when every call on the connection is a remote caller's (never for the owner floor). */
   floorRemote: boolean;
@@ -81,6 +104,25 @@ export async function ownerTokenExpiries(engine: Pick<BrainEngine, 'getConfig'>)
   } catch { return null; } // silent-read-ok: an unreadable expiry list refuses every owner token (fail closed)
 }
 
+/**
+ * The probe token expiry times the brain config lists. A missing key is no probe token; a value that does not parse as
+ * an object of finite numbers is null, and every probe token then refuses (fail closed).
+ */
+export async function probeTokenExpiries(engine: Pick<BrainEngine, 'getConfig'>): Promise<Map<string, number> | null> {
+  try {
+    const raw = await engine.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY);
+    if (!raw) return new Map();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const out = new Map<string, number>();
+    for (const [id, at] of Object.entries(parsed)) {
+      if (typeof at !== 'number' || !Number.isFinite(at)) return null;
+      out.set(id, at);
+    }
+    return out;
+  } catch { return null; } // silent-read-ok: an unreadable probe list refuses every probe token (fail closed)
+}
+
 type AuthInfo = Record<string, unknown> & { principal?: { kind?: unknown; id?: unknown }; scopes?: unknown; expiresAt?: unknown };
 
 const RESTRICTION_FIELDS = ['allowedOperations', 'allowedSources', 'boundSlugPrefixes', 'fenceProjectionDegraded',
@@ -90,6 +132,17 @@ const RESTRICTION_FIELDS = ['allowedOperations', 'allowedSources', 'boundSlugPre
 export function ownerTokenRestriction(info: AuthInfo): string | null {
   const scopes = Array.isArray(info.scopes) ? info.scopes as unknown[] : [];
   for (const scope of ['read', 'write', 'admin']) if (!scopes.includes(scope)) return `scope_${scope}_missing`;
+  return grantRestriction(info);
+}
+
+/** What a probe token carries beyond the read scope, or null when it carries nothing more. Exported for the tests. */
+export function probeTokenRestriction(info: AuthInfo): string | null {
+  const scopes = Array.isArray(info.scopes) ? info.scopes as unknown[] : [];
+  if (scopes.length !== 1 || scopes[0] !== 'read') return 'scope_not_read_only';
+  return grantRestriction(info);
+}
+
+function grantRestriction(info: AuthInfo): string | null {
   for (const field of RESTRICTION_FIELDS) {
     const value = info[field];
     if (value === undefined || value === null || value === false) continue;
@@ -108,6 +161,8 @@ export interface VerifyDeps {
   ownerIds?: (engine: BrainEngine) => Promise<Set<string>>;
   /** The owner token expiry times (default: the brain config key `rust_server.owner_token_expires`). */
   ownerExpiries?: (engine: BrainEngine) => Promise<Map<string, number> | null>;
+  /** The probe token ids and expiry times (default: the brain config key `rust_server.probe_token_ids`). */
+  probeExpiries?: (engine: BrainEngine) => Promise<Map<string, number> | null>;
   now?: () => number;
 }
 
@@ -127,6 +182,16 @@ export async function authenticateToken(engine: BrainEngine, token: unknown, dep
   try { info = await (deps.verify ?? defaultVerify)(engine, token); } catch { throw servedAuthRefused('token_invalid', null); }
   const principal = info.principal;
   if (!principal || principal.kind !== 'legacy_token' || typeof principal.id !== 'string') throw servedAuthRefused('token_not_owner', null);
+  // A probe token is checked first: an id on both lists gets the narrower principal. An unreadable probe list admits
+  // no probe token; the owner check below still applies to the rest.
+  const probeAt = (await (deps.probeExpiries ?? probeTokenExpiries)(engine))?.get(principal.id);
+  if (probeAt !== undefined) {
+    if (probeTokenRestriction(info) !== null) throw servedAuthRefused('token_not_owner', null);
+    const own = typeof info.expiresAt === 'number' ? info.expiresAt * 1000 : undefined;
+    const expiresAt = own === undefined ? probeAt : Math.min(own, probeAt);
+    if (expiresAt <= (deps.now ?? Date.now)()) throw servedAuthRefused('token_expired', null);
+    return { kind: 'probe_token', key: `probe_token:${principal.id}`, floorRemote: false, expiresAt };
+  }
   const owners = await (deps.ownerIds ?? ownerTokenIds)(engine);
   if (!owners.has(principal.id)) throw servedAuthRefused('token_not_owner', null);
   if (ownerTokenRestriction(info) !== null) throw servedAuthRefused('token_not_owner', null);

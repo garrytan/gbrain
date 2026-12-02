@@ -5,7 +5,8 @@
  * `readPageDatabaseOnlyReason` (engine-sql/write-guards.ts; rust/crates/gbrain-store/src/write_guards.rs on Rust).
  *
  * Fail-first: on rust-engine/row61-managed-prepare 7b6eff52b7 the Rust arm refuses `engine_capability_missing`
- * (raw_sql): both checks read the marker with an `executeRaw` statement, which the Rust engine refuses.
+ * (raw_sql): both checks read the marker with an `executeRaw` statement, which the Rust engine refuses. rust-engine/main
+ * already had the typed checks; there the pin is new coverage of the true answers.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: (1) `isMirrorOnlyPage` is true only for a page whose marker is `mirror_read_only`, `isUnboundSourcePage`

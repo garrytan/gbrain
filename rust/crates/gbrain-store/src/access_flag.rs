@@ -281,6 +281,22 @@ impl KvWrite for FlaggingWriter<'_> {
         self.0.add_i64(key, delta)
     }
 
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<()> {
+        self.0.add_u64_be(key, delta)
+    }
+
+    fn set_key_wait_guard(
+        &mut self,
+        give_up: crate::kv::KeyWaitGuard,
+        deadline: Option<std::time::Instant>,
+    ) {
+        self.0.set_key_wait_guard(give_up, deadline);
+    }
+
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
+        self.0.add_i64_or_remove(key, delta)
+    }
+
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>> {
         self.0.counter_below(key, cap)
     }
@@ -436,6 +452,9 @@ mod tests {
         //   transaction fail like a disk and passes every call on (4 calls and definitions);
         // - `leases_tests.rs`, a whole file under `#[cfg(test)]` whose read-set test opens raw write transactions on the
         //   concurrent store to show a lease read is checked again at commit (3 calls);
+        // - `occ_kv_counter_tests.rs`, a whole file under `#[cfg(test)]` that opens raw write transactions
+        //   on the concurrent record file to show shared counter adds of two writers never conflict and an
+        //   admission waits for a retried write's key (36 calls);
         // - `lib.rs`'s multi-user open, which records the clock floor once in its own write (no page record);
         // - `kv.rs`'s `Unserialized`, which wraps a record store to withhold
         //   `serialized_transactions` and passes every call on (8 calls and definitions beside the
@@ -453,6 +472,7 @@ mod tests {
             ("leases_tests.rs", 3),
             ("lib.rs", 7),
             ("occ_kv.rs", 8),
+            ("occ_kv_counter_tests.rs", 75),
             ("owner_only_marks.rs", 1),
             ("page_body/purge_record.rs", 1),
             ("redb_kv.rs", 9),

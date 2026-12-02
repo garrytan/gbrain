@@ -22,13 +22,15 @@ import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { ensureEpoch, epochPath, readEpoch, SHADOW_ADAPTER_VERSION, withLock } from '../src/shadow/evidence-epoch.ts';
+import { ensureEpoch, epochPath, readEpoch, withLock } from '../src/shadow/evidence-epoch.ts';
+import { shadowAdapterVersion } from '../src/shadow/adapter-identity.ts';
 import { buildFollowStatus, renderFollowStatus } from '../src/shadow/follow-status.ts';
 import { encodeArgs, encodeValue } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { samplePostgresWritesForTests, sampleTransactionWritesForTests } from '../src/shadow/write-capture.ts';
 import { plainArgs } from '../src/shadow/statement-hold.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
@@ -78,7 +80,7 @@ describe('the locked write tally', () => {
   const OTHER = process.ppid; // a second child that is running
   const STATE = { sample_rate: 0.1 } as never;
   const put = (over: Partial<WriteEvent> = {}): WriteEvent => ({
-    t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[],
+    t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[],
     pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over,
   });
   /** Makes this child's save fail (its temp file is a directory) until the returned function is called. */
@@ -386,7 +388,7 @@ describe('a client child records no write comparison (lane owner ruling)', () =>
   const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
   const BASE = { loadAddon: ADDON, capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1' };
   const sample = JSON.stringify({ t: 'write', op: 'addTag', outcome: 'capability_missing', family: 'tags' }) + '\n';
-  const replay = JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
+  const replay = JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
   async function run(dir: string, role: 'owner' | 'client', sha: string, lines: string[]): Promise<void> {
     const input = new PassThrough();
     const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, addonSha256: () => sha, openEngine: () => ({ ownerRole: role, async connect() {}, async disconnect() {} }) as never });
@@ -473,7 +475,7 @@ describe('a client child\'s verdicts are counted, never dropped (no_epoch)', () 
 
 describe('write comparison rules (review findings)', () => {
   const sample = (over: Partial<WriteEvent> = {}): WriteEvent => ({
-    t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[],
+    t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[],
     pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over,
   });
 
@@ -498,11 +500,27 @@ describe('write comparison rules (review findings)', () => {
     // A serving process that outlived an upgrade keeps sampling with its old build while the new child compares: the old build's
     // read-back is not this build's, so its samples are no evidence for this epoch. The line names its producer; a line that names none is an older producer's.
     const comparer = fakeComparer(tmp());
-    const mine = { producer_adapter_version: SHADOW_ADAPTER_VERSION } as Partial<WriteEvent>;
+    const mine = { producer_adapter_version: shadowAdapterVersion() } as Partial<WriteEvent>;
     const bare = sample(mine); delete (bare as { producer_adapter_version?: number }).producer_adapter_version;
-    await settle(comparer, [sample(mine), sample({ producer_adapter_version: 27 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=27 an older producer's adapter version, named on purpose */ sample({ producer_adapter_version: SHADOW_ADAPTER_VERSION + 1 } as Partial<WriteEvent>), bare]);
-    expect(SHADOW_ADAPTER_VERSION).toBe(62);
-    expect(comparer.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 3, uncomparable_by_reason: { producer_version: 3 } });
+    await settle(comparer, [sample(mine), sample({ producer_adapter_version: 27 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=27 an older producer's adapter version, named on purpose */ sample({ producer_adapter_version: 55 } as Partial<WriteEvent>), /* pregate-literal: SHADOW_ADAPTER_VERSION=55 a newer hand number, named on purpose */ sample({ producer_adapter_version: '-0123456789abcdef.rules-01234567' } as Partial<WriteEvent>), bare]);
+    // The live version moves with any adapter file or rule tag, so only its difference from the four other producers is asserted here (the legacy 54 mapping is pinned in shadow-adapter-identity.test.ts).
+    for (const other of [27, 55, '-0123456789abcdef.rules-01234567']) expect(shadowAdapterVersion()).not.toBe(String(other)); // pregate-literal: SHADOW_ADAPTER_VERSION=27 SHADOW_ADAPTER_VERSION=55 the other producers above, named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 4, uncomparable_by_reason: { producer_version: 4 } });
+  });
+
+  test('a producer version that is neither a number nor a string is uncomparable (producer_version), and it never stops the child', async () => {
+    // A string in an array would read as the same text, and an object whose toString is not a function makes String() throw: neither names a producer.
+    const comparer = fakeComparer(tmp(), { adapterVersion: '54' }); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the legacy-mapped text, injected so a rule-tag change cannot move it
+    await settle(comparer, [sample({ producer_adapter_version: ['54'] } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: { toString: 1 } } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: null } as unknown as Partial<WriteEvent>), sample({ producer_adapter_version: '54' } as Partial<WriteEvent>)]); // pregate-literal: SHADOW_ADAPTER_VERSION=54 named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 1, uncomparable: 3, uncomparable_by_reason: { producer_version: 3 } });
+  });
+
+  test('a sample from a serving process of the last hand-numbered build (the number 54) is this build\'s adapter (the text 54): comparable, not producer_version', async () => {
+    // The two builds have the same adapter files and rule tags, so they share one evidence epoch (adapter54); a server that outlived that upgrade sends the same rules' samples.
+    // The child is given the text '54' (what the legacy mapping yields on this tree), so a later rule-tag change cannot move this test.
+    const comparer = fakeComparer(tmp(), { adapterVersion: '54' }); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the legacy-mapped text, named on purpose
+    await settle(comparer, [sample({ producer_adapter_version: 54 } as Partial<WriteEvent>)]); // pregate-literal: SHADOW_ADAPTER_VERSION=54 the last hand number, named on purpose
+    expect(comparer.counts()).toMatchObject({ comparable: 1, uncomparable: 0 });
   });
 
   test('a sample from the previous build (adapter 37, which still sampled Postgres writes) is uncomparable (producer_version) to the sampling-off build (p19 review)', async () => {
@@ -547,7 +565,7 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
   const A = R({ id: '1', source_id: 'default', slug: 'a/x', title: 'X' }); const B = R({ id: '2', source_id: 'default', slug: 'a/y', title: 'Y' });
   const L = R({ id: '10', from_page_id: '1', to_page_id: '2', link_type: 'knows' });
   const pre = { sources: [], pages: [A, B], links: [L] };
-  const sample = (over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
+  const sample = (over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
 
   test('rows outside the write\'s footprint must be unchanged, and no link may appear that the write did not add', () => {
     const link = ['a/x', 'a/y', 'c', 'knows'];
@@ -702,7 +720,7 @@ describe('shadow mode off', () => {
 describe('every sample the child was sent ends in the tally (sample accounting)', () => {
   const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
   const BASE = { loadAddon: ADDON, capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1' };
-  const replayLine = (n: number) => JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([`people/queued-${n}-example`, { type: 'person', title: `Queued ${n}`, compiled_truth: 'Q.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
+  const replayLine = (n: number) => JSON.stringify({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/queued-${n}-example`, { type: 'person', title: `Queued ${n}`, compiled_truth: 'Q.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } }) + '\n';
 
   /** The record a serving process leaves for a session: `owed` samples accepted, closed or not. */
   const owe = (dir: string, session: string, owed: number, over: Partial<OwedRecord> = {}): void => writeOwed(dir, { v: 1, session, serving_pid: process.pid, owed, closed: true, child_exited: false, ...over });
@@ -1016,7 +1034,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
     const dir = tmp(); let release = (): void => {};
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const comparer = fakeComparer(dir, { connect: () => gate });
-    const sample = (n: number): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([`people/bytes-${n}-example`, { type: 'person', title: 'B', compiled_truth: 'B.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } });
+    const sample = (n: number): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/bytes-${n}-example`, { type: 'person', title: 'B', compiled_truth: 'B.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } });
     const MIB = 1024 * 1024;
     for (let n = 0; n < 3; n++) comparer.handle(sample(n), 7 * MIB); // 7 + 7 fit in 16 MiB, the third would be 21
     release();
@@ -1119,6 +1137,30 @@ describe('worker engines opened beside a shadowed primary (sync and import worke
     expect(owed).toEqual([5]); // owed through the same supervisor option the primary uses, never left only in the worker's memory
   });
 
+  test('more than 10,000 samples abandoned at the settle bound are recorded in batches of at most 10,000, not one flushed append per sample', async () => {
+    const calls: Array<{ reason: string; n: number }> = []; const lines: string[] = [];
+    const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, preimageTimeoutMs: 60_000, send: (line) => { lines.push(line); return true; },
+      lost: (reason, n = 1) => { calls.push({ reason, n }); return n <= 10_000; } }); // the recorder takes at most 10,000 samples in one call (recordLost) and refuses more
+    const engine = { capabilities: new Set<string>(), transaction: () => new Promise<never>(() => {}) }; // a preimage read that never ends keeps each sample waiting, at no cost
+    const put = (slug: string, page: unknown): Promise<unknown> => (sampler.wrap('putPage', async () => ({}), { engine: { ...engine }, inTransaction: false, mayWrite: () => true }) as (slug: string, page: unknown) => Promise<unknown>)(slug, page); // one engine per write: a write begun while another's statement hold is still closed on the same engine is not sampled (hold_overtaken)
+    for (let i = 0; i < 10_001; i++) void put(`people/batch-cap-${i}`, { type: 'person', title: `Batch Cap ${i}`, compiled_truth: 'x' });
+    await sampler.settle(50);
+    expect(calls.length).toBe(2); // was 10,002: the whole batch was refused, then each sample was recorded alone (one append and two syncs each)
+    expect(calls).toEqual([{ reason: 'readback_abandoned', n: 10_000 }, { reason: 'readback_abandoned', n: 1 }]);
+    expect(lines).toHaveLength(0);
+  });
+
+  test('a batch the recorder refuses is carried whole and recorded once: the samples of the batches before it are not counted again', async () => {
+    const calls: number[] = []; let down = true;
+    const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, preimageTimeoutMs: 60_000, send: () => true,
+      lost: (_reason, n = 1) => { calls.push(n); if (n === 10_000) return true; if (down) { down = false; return false; } return true; } }); // the first batch is recorded, the second fails once
+    const engine = { capabilities: new Set<string>(), transaction: () => new Promise<never>(() => {}) };
+    const put = (slug: string, page: unknown): Promise<unknown> => (sampler.wrap('putPage', async () => ({}), { engine: { ...engine }, inTransaction: false, mayWrite: () => true }) as (slug: string, page: unknown) => Promise<unknown>)(slug, page); // one engine per write: a write begun while another's statement hold is still closed on the same engine is not sampled (hold_overtaken)
+    for (let i = 0; i < 10_001; i++) void put(`people/batch-carry-${i}`, { type: 'person', title: `Batch Carry ${i}`, compiled_truth: 'x' });
+    await sampler.settle(50);
+    expect(calls).toEqual([10_000, 1, 1]); // the batch of 10,000, the refused batch of 1, and the one carried sample recorded by the final handoff: 10,001 samples, each once
+  });
+
   test('a loss a worker\'s sampler could not record is carried by the next line its primary sends, after the worker is gone', async () => {
     const lines: string[] = []; let accept = false;
     const sampler = createWriteSampler({ rate: 1, send: (line) => { if (!accept) return false; lines.push(line); return true; }, active: () => true, lost: () => false });
@@ -1144,7 +1186,7 @@ describe('S2c: a durable per-session obligation for write samples', () => {
   const passing = (dir: string, epoch: string, extra: Record<string, unknown> = {}): void => writeFileSync(writeTallyPath(dir), JSON.stringify(tallyFile(epoch, extra)) + '\n');
   const worker = (dir: string, epoch: string, session: string, pid = process.pid, now?: () => number): WriteTally => new WriteTally(dir, () => epoch, () => true, pid, session, now);
   const deadPid = (): number => spawnSync(process.execPath, ['-e', '0']).pid!;
-  const put = (over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
+  const put = (over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/pat-example', { type: 'person', title: 'Pat', compiled_truth: 'Pat.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
   const settledOf = (dir: string, epoch: string, session: string): number | undefined => readWriteTally(dir, epoch)?.settled?.[session];
 
   // A-G: each gap the S2b review named, as a failing test on the S2b head.
@@ -1688,7 +1730,7 @@ describe('S2c: the shadow child settles its session', () => {
 describe('S2c: every credit site settles exactly the weight it stands for', () => {
   const SEED_F1 = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never;
   const INPUTS = { seed_id: 's', rust_addon_sha256: 'a', comparator_version: 1, adapter_version: 'x', capability_set_hash: null, readiness_policy_hash: 'p' } as const;
-  const put = (n = 0, over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([`people/credit-${n}-example`, { type: 'person', title: 'C', compiled_truth: 'C.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
+  const put = (n = 0, over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/credit-${n}-example`, { type: 'person', title: 'C', compiled_truth: 'C.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
   /** The line the sampler writes for `e` carrying `dropped` earlier losses (its last field), and its weight as the serving process counts it. */
   const wire = (e: WriteEvent, dropped = 0): { line: string; event: WriteEvent; weight: number } => {
     const line = dropped ? `${JSON.stringify(e).slice(0, -1)},"dropped":${dropped}}\n` : `${JSON.stringify(e)}\n`;
@@ -2104,9 +2146,9 @@ describe('a malformed write record never stops the comparison child', () => {
     const comparer = fakeComparer(dir);
     const pre = { sources: [], pages: [], links: [] };
     await settle(comparer, [
-      { t: 'write', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: [], pre, post: { pages: [], links: [] } } as never,
-      { t: 'write', op: 7, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: [], pre, post: { pages: [], links: [] } } as never,
-      { t: 'write', op: 'softDeletePages', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([['notes/a-example']]) as unknown[], pre, post: { pages: [null], links: [] } },
+      { t: 'write', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: [], pre, post: { pages: [], links: [] } } as never,
+      { t: 'write', op: 7, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: [], pre, post: { pages: [], links: [] } } as never,
+      { t: 'write', op: 'softDeletePages', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([['notes/a-example']]) as unknown[], pre, post: { pages: [null], links: [] } },
     ]);
     expect(comparer.counts()).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, capability_missing: 1 });
   });
@@ -2119,12 +2161,55 @@ describe('the child counts only the writes this build compares', () => {
     const pre = { sources: [], pages: [], links: [] };
     for (const op of ['softDeletePages', 'softDeletePage', 'stripStaleFrontmatterKeys']) expect(PILOT_WRITES.has(op)).toBe(false);
     await settle(comparer, [
-      { t: 'write', op: 'softDeletePages', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([['notes/a-example'], { sourceId: 'default' }]) as unknown[], pre, post: { pages: [null], links: [] } },
-      { t: 'write', op: 'stripStaleFrontmatterKeys', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encodeArgs([['notes/a-example']]) as unknown[], pre, post: { pages: [null], links: [] } },
+      { t: 'write', op: 'softDeletePages', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([['notes/a-example'], { sourceId: 'default' }]) as unknown[], pre, post: { pages: [null], links: [] } },
+      { t: 'write', op: 'stripStaleFrontmatterKeys', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([['notes/a-example']]) as unknown[], pre, post: { pages: [null], links: [] } },
     ]);
     const counts = comparer.counts();
     expect(counts).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 2 });
     const families: Record<string, number> = {}; for (const op of ['softDeletePages', 'stripStaleFrontmatterKeys']) families[writeFamily(op)] = (families[writeFamily(op)] ?? 0) + 1;
     expect(counts.capability_missing_by_family).toEqual(families);
+  });
+});
+
+describe('a write made inside a transaction ships unsampled; only the tests-only transaction switch samples it', () => {
+  /** A postgres-kind stub that records each statement; the real wrapShadowEngine and createWriteSampler (rate 1) run around it. */
+  const inTransaction = async (caps: string[]): Promise<{ log: string[]; events: Array<{ outcome?: string; reason?: string }> }> => {
+    const log: string[] = []; const events: Array<{ outcome?: string; reason?: string }> = [];
+    const engine: Record<string, unknown> = {
+      kind: 'postgres', capabilities: new Set(caps),
+      async executeRaw(sql: string) { log.push(sql); return []; },
+      async setPageEmbeddingSignature(slug: string) { log.push(`write ${slug}`); },
+      async transaction<T>(run: (tx: unknown) => Promise<T>) { log.push('BEGIN'); const r = await run(engine); log.push('COMMIT'); return r; },
+    };
+    const sampler = createWriteSampler({ rate: 1, active: () => true, send: (line) => { events.push(JSON.parse(line)); return true; } });
+    const wrapped = wrapShadowEngine(engine as never, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as unknown as {
+      transaction<T>(run: (tx: { setPageEmbeddingSignature(slug: string, o: unknown): Promise<void> }) => Promise<T>): Promise<T>;
+    };
+    await wrapped.transaction((tx) => tx.setPageEmbeddingSignature('notes/in-tx', { signature: 's' }));
+    await sampler.settle(1_000);
+    return { log, events };
+  };
+  const preimageReads = (log: string[]): string[] => log.filter((q) => q.startsWith('SET LOCAL statement_timeout') || q.includes('FROM pg_attribute') || q.includes('shadow write preimage'));
+
+  test('with the switch absent (default off), and with only the Postgres sampling switch on, an in-transaction write is booked in_transaction, with no preimage read and no comparison', async () => {
+    try {
+      // Default: the Postgres rule is not what stops the write (an engine without `postgres_admin`); then the Postgres switch on, with `postgres_admin`.
+      for (const [postgresOn, caps] of [[false, []], [true, ['postgres_admin']]] as const) {
+        samplePostgresWritesForTests(postgresOn); // the transaction switch is not touched: this is its module default
+        const { log, events } = await inTransaction([...caps]);
+        expect(log.filter((s) => s.startsWith('write '))).toEqual(['write notes/in-tx']); // the write ran, at its call
+        expect(preimageReads(log)).toEqual([]);
+        expect(events.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]);
+      }
+    } finally { samplePostgresWritesForTests(false); sampleTransactionWritesForTests(false); }
+  });
+
+  test('the same write is sampled once both tests-only switches are on (the switch is live, so the case above proves the rule)', async () => {
+    try {
+      samplePostgresWritesForTests(true); sampleTransactionWritesForTests(true);
+      const { log, events } = await inTransaction(['postgres_admin']);
+      expect(preimageReads(log).length).toBeGreaterThan(0); // the preimage read ran, on the transaction
+      expect(events.some((e) => e.reason === 'in_transaction')).toBe(false);
+    } finally { samplePostgresWritesForTests(false); sampleTransactionWritesForTests(false); }
   });
 });

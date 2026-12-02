@@ -39,6 +39,7 @@ import {
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 import { VERSION } from '../../version.ts';
 import { SlackChannelUnavailableError, slackApi, type SlackApi } from './client.ts';
 import { nextSlackDay, renderSlackDay, skippedMessage, slackAlignToDay, slackDayFingerprint, slackDayKey, slackDayStartMs, slackPagePath } from './render.ts';
@@ -138,8 +139,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   }
   const resolved = slackConnectorAccount(account);
 
-  const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
-    'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1', [sourceId]);
+  const [source] = await syncRows<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(engine, 'connector_source_text_row', [sourceId]);
   const identity = connectorIdentity('slack', source.config, source.local_path);
   const cursorKey = connectorDbCursorKey(sourceId, source.incarnation, identity);
   let state: SlackState;
@@ -237,9 +237,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
    * Slack no longer returns (a free plan's retention) is kept, never deleted. Days inside the window re-render as usual.
    */
   const makeChannelPrivate = async (channelId: string) => {
-    const rows = await engine.executeRaw<{ day: string }>(
-      `SELECT DISTINCT frontmatter->>'date' AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'slack_channel_id'=$2
-        AND COALESCE(frontmatter->>'visibility','') <> 'private' AND frontmatter->>'date' IS NOT NULL ORDER BY 1`, [sourceId, channelId]);
+    const rows = await syncRows<{ day: string }>(engine, 'slack_public_channel_days', [sourceId, channelId]);
     for (const { day } of rows) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
       const relPath = slackPagePath(channelId, day);
@@ -265,7 +263,7 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
   };
 
   const pageExists = async (slug: string) =>
-    (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]))[0]!.n > 0;
+    (await syncRows<{ n: number }>(engine, 'live_page_count', [sourceId, slug]))[0]!.n > 0;
 
   const syncChannel = async (channelId: string) => {
     const info = infos.get(channelId) ?? await api!.conversationInfo(channelId, signal);

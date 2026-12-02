@@ -31,7 +31,7 @@ use super::site_reads::kept_inbound_links;
 use super::{InboundCountInput, Pages, QUARANTINE_KEY, origin_links};
 use crate::env::{iso, parse_iso};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
-use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::{LinkRecord, in_links, out_links, put_link};
 use crate::pages::{PageRecord, all_pages, next_id, read_page, read_page_by_id};
@@ -603,12 +603,14 @@ pub struct ReferrerTargetCountRow {
     pub n: u64,
 }
 
-/// `listReferrerTargetSources`: the sources among `sources` holding a live page with this slug.
+/// `listReferrerTargetSources`: the sources among `sources` holding a live page with this slug. `exclude_private`
+/// is the page policy of `excludePrivate` (`privatePagesFilterForCaller`): a page it hides counts as missing.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReferrerTargetSourcesInput {
     pub slug: String,
     pub sources: Vec<String>,
+    pub exclude_private: Option<PrivacyPolicy>,
 }
 
 /// `countReferrerRows` and `readReferrerRows`: the referrer page (`get_backlinks` group `page`).
@@ -2535,7 +2537,7 @@ impl Store {
     }
 
     /// `listReferrerTargetSources`: each source in `sources` holding a live page with this slug,
-    /// once, in input order.
+    /// once, in input order. With `exclude_private`, a page the policy hides is left out.
     pub fn list_referrer_target_sources(
         &self,
         input: &ReferrerTargetSourcesInput,
@@ -2543,10 +2545,21 @@ impl Store {
         let read = self.read()?;
         let read = &*read;
         let mut out: Vec<String> = Vec::new();
+        // The owner-only sources are read once for the whole lookup.
+        let mut owner_only = OwnerOnlyCache::default();
         for source_id in &input.sources {
-            if !out.contains(source_id) && live_page(read, source_id, &input.slug)?.is_some() {
-                out.push(source_id.clone());
+            if out.contains(source_id) {
+                continue;
             }
+            let Some(page) = live_page(read, source_id, &input.slug)? else {
+                continue;
+            };
+            if let Some(policy) = &input.exclude_private
+                && owner_only.page_hidden(read, &page, policy)?
+            {
+                continue;
+            }
+            out.push(source_id.clone());
         }
         Ok(out)
     }

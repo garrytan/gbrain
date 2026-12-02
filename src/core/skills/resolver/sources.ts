@@ -35,7 +35,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node
 import { basename, dirname, join, sep } from 'node:path';
 import { ResolverError } from './errors.ts';
 import { readBounded, readHead } from './fsutil.ts';
-import { boundBody, cleanText, parseSkillDoc, restricted, SKILL_FILE_CAP_BYTES } from './frontmatter.ts';
+import { boundBody, cleanText, parseSkillDoc, parseSkillJobs, restricted, SKILL_FILE_CAP_BYTES, type SkillJob } from './frontmatter.ts';
 import { parseRoutingTable } from './routing.ts';
 import { listingKey, skippedEntry } from './catalog-files.ts';
 export { fingerprintChanged } from './catalog-files.ts';
@@ -69,6 +69,8 @@ export interface SkillRecord {
   replacedBy?: string;
   /** `audience: owner` frontmatter: suggested and pinned only in the agent owner's own sessions. */
   audience?: 'owner';
+  /** `gbrain_jobs`: the jobs the skill says it does for gbrain propose. */
+  jobs?: SkillJob[];
 }
 
 export type SkipReason = 'duplicate_id' | 'not_model_invocable' | 'ineligible' | 'symlink_outside_root' | 'unreadable' | 'invalid_entry';
@@ -188,7 +190,7 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
           if (won !== undefined) { skipped.push({ reason: 'duplicate_id', id, path: real, kept: won }); continue; }
           seen.set(id, real);
           skills.push({ id, name: name0, description: cut(doc.description, MAX_DESCRIPTION), ...(doc.whenToUse ? { whenToUse: cut(doc.whenToUse, MAX_DESCRIPTION) } : {}),
-            triggers: boundTriggers(doc.triggers), routing: [], body: doc.body, path: real, ...(ns ? { namespace: ns } : {}), ...deprecation(doc.deprecated, doc.replacedBy), ...(doc.audience ? { audience: doc.audience } : {}) });
+            triggers: boundTriggers(doc.triggers), routing: [], body: doc.body, path: real, ...(ns ? { namespace: ns } : {}), ...deprecation(doc.deprecated, doc.replacedBy), ...(doc.audience ? { audience: doc.audience } : {}), ...(doc.jobs ? { jobs: doc.jobs } : {}) });
         }
       }
       level = next.sort();
@@ -209,13 +211,13 @@ export async function readBundledSource(): Promise<SourceRead> {
     const text = b.bundledSkillText(s);
     const description = cleanText(oneLineDescription(parseSkillFrontmatter(text)?.raw ?? '', text.replace(/^---\n[\s\S]*?\n---\n?/, '')));
     const doc = parseSkillDoc(text);
-    return { id: `gbrain:${s.name}`, name: s.name, description, triggers: boundTriggers(b.bundledSkillTriggers(s).map(cleanText)), routing: [], body: boundBody(text), namespace: 'gbrain', ...deprecation(doc.deprecated, doc.replacedBy) };
+    return { id: `gbrain:${s.name}`, name: s.name, description, triggers: boundTriggers(b.bundledSkillTriggers(s).map(cleanText)), routing: [], body: boundBody(text), namespace: 'gbrain', ...deprecation(doc.deprecated, doc.replacedBy), ...(doc.jobs ? { jobs: doc.jobs } : {}) };
   });
   return { kind: 'bundled', skills, skipped: [] };
 }
 
 function invalid(message: string): ResolverError {
-  return new ResolverError('skill_source_invalid', message, { suggestion: 'Pass a JSON array of {id, name, description, when_to_use?, triggers?, routing?, body?, path?, eligible?, disable_model_invocation?, deprecated?, replaced_by?} objects, or OpenClaw\'s skills list --json output as is (at most 10,000 entries, 64 MB).' });
+  return new ResolverError('skill_source_invalid', message, { suggestion: 'Pass a JSON array of {id, name, description, when_to_use?, triggers?, routing?, body?, path?, eligible?, disable_model_invocation?, deprecated?, replaced_by?, gbrain_jobs?} objects, or OpenClaw\'s skills list --json output as is (at most 10,000 entries, 64 MB).' });
 }
 
 const optStr = (v: unknown) => v === undefined || typeof v === 'string';
@@ -240,7 +242,7 @@ function badField(o: Record<string, unknown>, openclaw: boolean): string | null 
 }
 
 /**
- * An adapter's catalog snapshot: `[{id, name, description, when_to_use?, triggers?, routing?, body?, path?, eligible?, disable_model_invocation?, deprecated?, replaced_by?, audience?}]`,
+ * An adapter's catalog snapshot: `[{id, name, description, when_to_use?, triggers?, routing?, body?, path?, eligible?, disable_model_invocation?, deprecated?, replaced_by?, audience?, gbrain_jobs?}]`,
  * `{skills: [...]}`, or OpenClaw's `skills list --json` document.
  */
 export function readJsonSource(text: string): SourceRead {
@@ -272,11 +274,12 @@ export function readJsonSource(text: string): SourceRead {
     if (seen.has(id)) { skipped.push({ reason: 'duplicate_id', id, kept: id }); return; }
     seen.set(id, id);
     const whenToUse = cut(cleanText(o.when_to_use ?? ''), MAX_DESCRIPTION);
+    const jobs = parseSkillJobs(o.gbrain_jobs).jobs;
     skills.push({ id, name: cut(cleanText(o.name), MAX_NAME), description: cut(cleanText(o.description ?? ''), MAX_DESCRIPTION), ...(whenToUse ? { whenToUse } : {}),
       triggers: boundTriggers(((o.triggers as string[] | undefined) ?? []).map(cleanText).filter(Boolean)),
       routing: ((o.routing as string[] | undefined) ?? []).map(cleanText).filter(Boolean).slice(0, MAX_ROUTING_ROWS),
       body: typeof o.body === 'string' ? bodyOf(o.body) : '', ...at, ...deprecation(o.deprecated === true, typeof o.replaced_by === 'string' ? cleanText(o.replaced_by) : undefined),
-      ...(restricted(o.audience) ? { audience: 'owner' as const } : {}) });
+      ...(restricted(o.audience) ? { audience: 'owner' as const } : {}), ...(jobs.length ? { jobs } : {}) });
   });
   if (bytes <= JSON_SOURCE_CAP_BYTES) return { kind: 'json', skills, skipped, snapshot: text };
   for (const e of list) { const o = e as Record<string, unknown>; if (typeof o.body === 'string') o.body = settledBody(o.body); }
@@ -301,7 +304,7 @@ export function mergeSkillFolders(json: SourceRead, folders: SourceRead): Source
     if (!f) return s;
     return { ...s, description: s.description || f.description, ...(s.whenToUse ?? f.whenToUse ? { whenToUse: s.whenToUse ?? f.whenToUse } : {}),
       triggers: s.triggers.length ? s.triggers : f.triggers, body: s.body || f.body, ...(s.path ?? f.path ? { path: s.path ?? f.path } : {}),
-      ...deprecation(s.deprecated ?? f.deprecated, s.replacedBy ?? f.replacedBy) };
+      ...deprecation(s.deprecated ?? f.deprecated, s.replacedBy ?? f.replacedBy), ...(s.jobs ?? f.jobs ? { jobs: s.jobs ?? f.jobs } : {}) };
   });
   return { ...json, skills };
 }

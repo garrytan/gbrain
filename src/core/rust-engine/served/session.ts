@@ -37,7 +37,7 @@ import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_
 import { OWNER_RUN_OPERATION } from '../owner-ipc/whole-op.ts';
 import { frameAccessWire } from '../owner-ipc/frame-access.ts';
 import { remoteWholeOperationCall, replayableWholeCall } from './remote-whole-ops.ts';
-import { LOCAL_OWNER, RECHECK_MS, authenticateToken, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
+import { LOCAL_OWNER, RECHECK_MS, authenticateToken, probeCallRefusal, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
 import {
   servedAdminPath, servedAuthRefused, servedPositionNotReached, servedPositionRefused, servedProtocol, servedReqConflict,
   servedOutcomeUnknown,
@@ -116,6 +116,8 @@ export interface ServedHooks {
   /** The engine call settled: keep the outcome, add the position, answer when the caller still waits. */
   settle(call: ServedCall, ok: boolean, value: unknown): Promise<void>;
   wrapRun<T>(fn: () => T): T;
+  /** True on a network connection (served/listener.ts); false on the owner's local socket. */
+  network?: boolean;
   /** The refusal for a call whose connection's credential stopped working, or null. */
   staleCredential?(): Error | null;
   rebuildFunction?(wire: { [key: string]: Wire }, call: ServedCall): unknown;
@@ -282,7 +284,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (follower) caps.add(FOLLOWER_CAP);
       const answer = { ...ctx.hello, t: 'hello', v: OWNER_IPC_VERSION_V3, version: OWNER_IPC_VERSION_V3, caps: [...caps], server_id: state.serverId };
       writeFrame(answer);
-      if (who.kind === 'owner_token' && token !== null) {
+      if (who.kind !== 'local_owner' && token !== null) {
         recheckTimer = setInterval(() => {
           if (closed || invalid || checkingSince !== null) return;
           checkingSince = Date.now();
@@ -327,7 +329,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     const kind = frame.t === 'fn' ? 'fn' : 'call';
     const member = String(kind === 'fn' ? frame.name : frame.member);
     if (refusedReusedId(id, member)) return; // before every answer by id (a replay too); frames prepare one at a time
-    const stale = staleCredential();
+    const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);
     if (stale) { replyDirect(id, member, stale); return; }
     let remote: boolean;
     try { remote = effectiveRemote(principal!, frame.remote, member); } catch (error) { replyDirect(id, member, error); return; }
@@ -339,8 +341,9 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     try {
       if (tail) { args = restoreTail(args, tail); if (access !== undefined) access = restoreTail(access, tail); }
     } catch { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=tail_reference')); return; }
-    // B3: the record the call runs under is the principal's decision; the owner's narrowing claim passes unchanged.
-    try { access = frameAccessWire(principal!, access, member); } catch (error) { replyDirect(id, member, error); return; }
+    // B3: the record the call runs under is the principal's decision; the owner's narrowing claim passes unchanged. A
+    // probe token's one call carries no record and needs none: it only reads the brain id.
+    if (principal!.kind !== 'probe_token') try { access = frameAccessWire(principal!, access, member); } catch (error) { replyDirect(id, member, error); return; }
     // A call inside a transaction the client holds runs on that transaction at once, outside the permit queue: the
     // call that holds the transaction already holds a permit (a borrowed handle) or the writer (a client's own).
     // Not awaited: such a call may call back into the client, whose own calls on the transaction arrive behind it.
@@ -399,7 +402,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         }
       }
       const hooks: ServedHooks = {
-        encodeError: encodeErr,
+        encodeError: encodeErr, network,
         neverRan: () => { if (tracked) state.requests.abandon(tracked); },
         settle: async (call, ok, value) => {
           let outcome: StoredOutcome;
@@ -420,8 +423,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
           return remote ? withRemoteCaller(true, inScope) : inScope();
         },
-        staleCredential,
-        rebuildFunction: (wire, call) => rebuildFunction(wire, call),
+        staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call),
       };
       // A write that would wait for a replica past the budget is refused before it runs.
       const busy = await replica.busy(member, req, !ownerMemberOnlyReads(member) || kind === 'fn'); if (busy) { replyDirect(id, member, busy); return; }
@@ -466,7 +468,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': onTxnFrame(frame); return; // at once: a call frame sent before it holds its id from arrival (queued)
+      case 'txn': { const refused = probeCallRefusal(principal, 'txn', 'transaction', frame); if (refused) replyDirect(Number(frame.id), 'transaction', refused); else onTxnFrame(frame); return; } // at once: a call frame sent before it holds its id from arrival (queued)
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)

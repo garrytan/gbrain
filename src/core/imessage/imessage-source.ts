@@ -28,6 +28,7 @@ import { withConnectorSync, pendingConnectorResult, type ManagedConnectorSync } 
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import {
@@ -138,8 +139,7 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     unreachable = error;
   }
 
-  const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
-    'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1', [sourceId]);
+  const [source] = await syncRows<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(engine, 'connector_source_text_row', [sourceId]);
   const identity = connectorIdentity('imessage', source.config, source.local_path);
   const cursorKey = connectorDbCursorKey(sourceId, source.incarnation, identity);
   const state: IMessageState = managed ? { ...emptyState(), ...managed.state<IMessageState>(emptyState()) }
@@ -241,7 +241,7 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     delete state.chats[op.chatKey]!.days[op.day];
   };
 
-  const pageExists = async (slug: string) => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]))[0]!.n > 0;
+  const pageExists = async (slug: string) => (await syncRows<{ n: number }>(engine, 'live_page_count', [sourceId, slug]))[0]!.n > 0;
 
   const dayOf = (m: IMessageMessage) => slackDayKey(Date.parse(m.timestamp), cfg.timezone);
 

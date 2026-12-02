@@ -25,8 +25,9 @@ export interface InternalConfigState {
 
 export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'rust_server.owner_token_ids', reason: 'the owner server token ids gbrain auth create --rust-server-owner writes (rust-engine/served/owner-token.ts); the brain server reads it to admit an owner token (served/auth.ts). A config set would make any token an owner, so it is minted, never set' },
-  { key: 'rust_server.owner_token_expires', reason: 'the expiry time of each short-lived owner server token, by token id, that gbrain auth create --rust-server-owner and the engine swap probe token write beside rust_server.owner_token_ids (rust-engine/served/owner-token.ts, engine-swap/probe-token.ts); the brain server reads it to refuse an expired owner token (served/auth.ts). A config set could extend an owner token, so it is minted, never set' },
+  { key: 'rust_server.owner_token_expires', reason: 'the expiry time of each short-lived owner server token, by token id, that gbrain auth create --rust-server-owner writes beside rust_server.owner_token_ids (rust-engine/served/owner-token.ts; the engine swap probe token removal clears what an older release left from its probe, engine-swap/probe-token.ts); the brain server reads it to refuse an expired owner token (served/auth.ts). A config set could extend an owner token, so it is minted, never set' },
   { key: 'engine.rust.multiuser', reason: 'the config half of the multi-user Rust switch (rust-engine/multiuser-switch.ts, design I-0): the store reads it at open, and the engine swap shadow copies it to the Rust store. It changes how every write on the brain is fenced, so it is turned on with GBRAIN_RUST_MULTIUSER=1 or by writing the brain config row directly, not with config set' },
+  { key: 'rust_server.probe_token_ids', reason: 'the engine swap probe token ids and expiries the swap run writes and removes (engine-swap/probe-token.ts); the brain server reads it to admit a probe token for one brain id read (served/auth.ts). A config set would let a token in, so it is minted, never set' },
   { key: 'dedupe.exa_spent_usd', reason: 'the running total gbrain dedupe --exa has paid Exa (entities/evidence/exa.ts); the total cap dedupe.exa_total_cap_usd is checked against it' },
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
@@ -37,6 +38,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'correct.receipt.', prefix: true, reason: 'one receipt per correction (rules/correct.ts): which step a correct call reached and what is next; written only by correct, gbrain rules approve and retire' },
   { key: 'policy.approved.', prefix: true, reason: 'the owner-approved agent policy record per scope (policy/store.ts); written only by an owner-confirmed gbrain policy command, refused to config set' },
   { key: 'policy.enforcement', reason: 'the enforcement mode with the owner\'s proof (policy/enforcement.ts); written only by an owner-confirmed gbrain policy enforce under withReservedConfigWrite, refused to config set' },
+  { key: 'policy.tool_map', reason: 'the owner-approved tool map the policy hooks gate (policy/tool-map.ts); written only by an owner-confirmed gbrain policy map set under withReservedConfigWrite, refused to config set' },
   { key: 'policy.approval.', prefix: true, reason: 'one held or approved agent action per approval id (policy/approvals.ts); written by the policy guard and gbrain policy approve under withReservedConfigWrite, refused to config set' },
   { key: 'transcripts.archive.pinned_timezone.', prefix: true, reason: 'the timezone the conversation archive pinned for a source on its first run (transcripts/archive.ts); a hand edit would re-slice every archived day' },
   { key: 'transcripts.archive.audience.', prefix: true, reason: 'the audience (personal or shared) the conversation archive last ran under per source (transcripts/archive.ts); it decides when earlier pages are kept to the owner' },
@@ -112,6 +114,10 @@ export interface UnresolvedConfigRead {
 const P = 'parameter' as const;
 
 export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
+  { file: 'src/core/policy/approvals.ts', expr: 'bindingKey(binding)', why: 'the one-time approval index key of a binding (policy.approval.by.<digest>, internal policy state under the policy.approval. prefix)' },
+  { file: 'src/core/policy/approvals.ts', expr: 'index', why: 'pruneApprovalRecords walks the policy.approval.by.<digest> keys listConfigKeys returns (internal policy state)' },
+  { file: 'src/core/ledger/store.ts', expr: 'key', why: 'pruneDispatchedIndex walks the ledger.dispatched.<hash> keys listConfigKeys returns (internal ledger state)' },
+  { file: 'src/core/ledger/store.ts', expr: 'dispatchedKey(replay)', why: 'the open-hold index key of a replayed settle (ledger.dispatched.<hash>, internal ledger state)' },
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
   { file: 'src/core/rust-engine/store-members/managed-sync-orphans.ts', expr: 'key', why: P },

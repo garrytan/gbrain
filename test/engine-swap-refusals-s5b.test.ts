@@ -18,7 +18,7 @@ import { renderCliError } from '../src/core/agent-output.ts';
 import { opError } from '../src/core/ops/contract.ts';
 import { runEngineSwap, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
 import { brainRefFor, READINESS_POLICY, type ReadinessPolicy } from '../src/core/engine-swap/policy.ts';
-import { readinessReadyFor } from './helpers/swap-ready-status.ts';
+import { readinessReadyFor, noSeedGaps } from './helpers/swap-ready-status.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
@@ -46,7 +46,7 @@ async function run(args: string[], extra: Partial<EngineSwapCliDeps> = {}) {
   const code = await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => runEngineSwap(args, {
     openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
     env: { HOME: home }, home, dataDir: home, resolveBrain: () => 'host', cliBrain: null, now: READY_AT,
-    readShadowStatus: async () => readinessReadyFor(),
+    readShadowStatus: async () => readinessReadyFor(), readGapEvidence: noSeedGaps,
     out: t => { stdout += t; }, err: () => undefined,
     writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
     run: { brainInUse: () => false, addonCheck: async () => null, ...extra.run },
@@ -187,7 +187,7 @@ describe('the readiness policy (criterion 1 minimum shadow duration)', () => {
     expect(none.policy.text).toContain('not required');
   });
 
-  test('the shipped dated override names its ruling and expiry, and applies to every brain without managed storage', async () => {
+  test('the shipped dated override names its ruling and expiry, and applies to every opt-in brain', async () => {
     const p = await plan(READINESS_POLICY);
     expect(p.policy.override).toMatchObject({ id: 'c1-dec1-swap', applies: true, why: null });
     expect(p.policy.text).toContain('"Do it" (maintainer ruling (2026-11-29, B1)');
@@ -198,7 +198,7 @@ describe('the readiness policy (criterion 1 minimum shadow duration)', () => {
 
   test('bound to this brain, the dated override sets the duration, and the plan hash changes', async () => {
     const shipped = READINESS_POLICY.overrides![0]!;
-    const bound: ReadinessPolicy = { ...READINESS_POLICY, overrides: [{ ...shipped, brain_ref: brainRefFor((await engine.readPersistenceBrainId())!), shadow_min: { kind: 'days', days: 0 } }] };
+    const bound: ReadinessPolicy = { ...READINESS_POLICY, overrides: [{ ...shipped, applies_to: 'brain', brain_ref: brainRefFor((await engine.readPersistenceBrainId())!), shadow_min: { kind: 'days', days: 0 } }] };
     const before = await plan(READINESS_POLICY);
     const after = await plan(bound);
     expect(after.policy.override).toMatchObject({ applies: true, why: null });

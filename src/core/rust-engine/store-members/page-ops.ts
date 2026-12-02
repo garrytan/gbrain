@@ -135,16 +135,24 @@ export const deletePages: StoreMember<[slugs: string[], opts: { sourceId: string
 
 type PurgedPages = { slugs: string[]; count: number; pages?: { slug: string; source_id: string; deleted_at: Date }[] };
 
-export const purgeDeletedPages: StoreMember<[olderThanHours: number, opts?: { dryRun?: boolean; excludeIds?: number[] }], PurgedPages> = async (
+export const purgeDeletedPages: StoreMember<[olderThanHours: number, opts?: { dryRun?: boolean; excludeIds?: number[]; onlyIds?: number[] }], PurgedPages> = async (
   brain,
   olderThanHours,
   opts,
 ) => {
   // The same typed refusal as the SQL engines (the store refuses the same inputs with code invalid_argument too).
   assertPurgeAge(olderThanHours);
-  const { excludeIds, ...options } = takeOptions('purgeDeletedPages', opts, ['dryRun', 'excludeIds']);
+  const { excludeIds, onlyIds, ...options } = takeOptions('purgeDeletedPages', opts, ['dryRun', 'excludeIds', 'onlyIds']);
+  const exclude = Array.isArray(excludeIds) ? excludeIds.map(Number) : [];
+  // `onlyIds` (GST-4183 approved purge, #9653 concept rebuild) limits the purge to those tombstones: every other
+  // tombstone is excluded. The store has no onlyIds option; the caller's writer transaction keeps the set from moving.
+  if (Array.isArray(onlyIds)) {
+    const only = new Set(onlyIds.map(Number));
+    const deleted = ((await storeCall({ member: 'purgeDeletedPages' }, () => brain.listExpiredPageIds('0'))) as unknown[]).map(Number);
+    exclude.push(...deleted.filter(id => !only.has(id)));
+  }
   // PGLite filters on excludeIds only when the list is not empty.
-  if (Array.isArray(excludeIds) && excludeIds.length) options.excludeIds = excludeIds;
+  if (exclude.length) options.excludeIds = exclude;
   const out: { slugs: string[]; count: number; pages?: Array<{ slug: string; source_id: string; deleted_at: unknown }> } = await storeCall(
     { member: 'purgeDeletedPages' },
     () => brain.purgeDeletedPages(olderThanHours, options),
@@ -206,10 +214,12 @@ function sinceIso(since: string): string {
 }
 
 export const countPagesBy: StoreMember<[query: PageCountQuery, groupTypes?: TypeGrouper], PageCounts> = async (brain, query, groupTypes) => {
-  const taken = takeOptions('countPagesBy', query, ['sourceId', 'sourceIds', 'since']);
+  const { untrusted, ...taken } = takeOptions('countPagesBy', query, ['sourceId', 'sourceIds', 'since', 'untrusted']);
   // PGLite's `since` is a truthiness test: an empty string adds no bound.
   if (typeof taken.since === 'string' && taken.since !== '') taken.since = sinceIso(taken.since);
   else delete taken.since;
+  // As in findPages: PGLite applies an untrusted policy (any object) as a live page read filter; the store reads it as a read scope.
+  if (untrusted) (taken as Record<string, unknown>).untrusted = readScope('countPagesBy', untrusted as PageReadScope);
   const plain: PageCounts = await storeCall({ member: 'countPagesBy' }, () => brain.countPagesBy(taken));
   if (!groupTypes) return plain;
   const types = [...new Set(plain.bySourceType.map((row) => row.type))];

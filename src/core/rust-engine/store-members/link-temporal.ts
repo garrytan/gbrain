@@ -24,7 +24,7 @@ import { temporalLinkTypes } from '../../link-validity.ts';
 import { isRemoteCaller } from '../../remote-caller.ts';
 import type { VectorBackfillOpts } from '../../search-vector-backfill.ts';
 import type { StoreBrain } from '../store.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { coverageScope } from './coverage-scope.ts';
 import { plainPageFlags, retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
 import type { ResolverPrivacy } from '../../engine-sql/entity-reads.ts';
@@ -130,8 +130,13 @@ export const readReferrerTargetCounts: StoreMember<[target: { sources: readonly 
       suppressFlagged: scope.eligibility?.suppressFlagged === true, includeQuarantined: scope.includeQuarantined === true }));
   };
 
-export const listReferrerTargetSources: StoreMember<[slug: string, sources: readonly string[]], string[]> = async (brain, slug, sources) =>
-  sources.length === 0 ? [] : storeCall({ member: 'listReferrerTargetSources' }, () => brain.listReferrerTargetSources({ slug, sources: [...sources] }));
+export const listReferrerTargetSources: StoreMember<[slug: string, sources: readonly string[], opts?: { excludePrivate?: boolean }], string[]> =
+  async (brain, slug, sources, opts) => {
+    const o = takeOptions('listReferrerTargetSources', opts, ['excludePrivate']);
+    if (sources.length === 0) return [];
+    const excludePrivate = storePagePolicy('listReferrerTargetSources', o.excludePrivate, { callerReaders: true }) ?? null;
+    return storeCall({ member: 'listReferrerTargetSources' }, () => brain.listReferrerTargetSources({ slug, sources: [...sources], excludePrivate }));
+  };
 
 /** The referrer page's read scope, in the store's input shape. */
 function referrerRowInput(member: string, target: { sources: readonly string[]; slugs: readonly string[] }, scope: LinkTemporalSql.ReferrerTypeScope & { type?: string | null }) {

@@ -37,7 +37,9 @@ import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>;
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>
+  // The engine swap's store fence (docs/guides/engine-swap.md#write-fence); a store without it refuses the call.
+  & Partial<Pick<RustStore, 'swapFence'>>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -381,6 +383,9 @@ export class FollowChild {
     const apply = event.t === 'apply';
     if (apply && this.depth >= FOLLOW_CHILD_QUEUE_BOUND) { this.invalidate('child_queue_full'); return; }
     if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.waiting.push(event.committed_at); }
+    // A relation the serving process reports as unverified goes dirty at once, not behind the queue: a fact check that never
+    // returns holds every line behind it. It only marks, and `changes` moves, so a read waiting on the queue is dropped.
+    if (event.t === 'rpc' && event.method === 'relationDirty') { void this.run(event); return; }
     this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
   }
 
@@ -655,6 +660,9 @@ export class FollowChild {
     let line: Record<string, unknown>;
     try { line = { t: 'resp', id: e.id, ok: true, value: await this.call(e.method, e.args) }; } catch (error) {
       this.o.onRustError?.(e.method === 'probe' || e.method === 'factCheck' ? 'fingerprint' : 'reconcile', error);
+      // The interval this check covered stays unrewritten, so the store still holds the stale facts: coverage goes with them
+      // until a pass that starts after this failure repairs and checks them.
+      if (e.method === 'factCheck') this.invalidate('fact_fingerprint_failed', 'facts');
       line = { t: 'resp', id: e.id, ok: false, error: { code: errorCode(error), message: errorCode(error) } }; // a code, never the exception's text: the control channel carries no content
     }
     try { this.o.writeControl(JSON.stringify(line) + '\n'); } catch { /* parent gone */ }
@@ -664,6 +672,16 @@ export class FollowChild {
     const file = this.file;
     if (!file) throw Object.assign(new Error('the store has no seed'), { code: 'not_seeded' });
     if (!this.owner()) throw Object.assign(new Error('another process owns the Rust store'), { code: 'not_owner' });
+    // Before the store is acquired: the mark does not use it, and a store that is slow or refused must not leave coverage valid.
+    if (method === 'relationDirty') {
+      // The serving process found a relation it could not verify (owner-only marks it cannot read in full): dirty here
+      // until a pass that reads it in full restores it. `at` is just before the start of the pass that found it, so a
+      // resumed run of that pass, which reads the relation again, can settle it; never later than now.
+      const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
+      const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
+      this.invalidate(reason, a.relation as string, at);
+      return { ...file.watermark };
+    }
     const store = await this.o.store();
     if (!store) throw Object.assign(new Error('the Rust addon is unavailable'), { code: 'addon_unavailable' });
     const id = file.seed_id;
@@ -685,15 +703,6 @@ export class FollowChild {
         file.applied_rows += result.upserted + result.deleted;
         if (result.displaced > 0) this.relationDisplaced(a.relation as string);
         return result;
-      }
-      case 'relationDirty': {
-        // The serving process found a relation it could not verify (owner-only marks it cannot read in full): dirty here
-        // until a pass that reads it in full restores it. `at` is just before the start of the pass that found it, so a
-        // resumed run of that pass, which reads the relation again, can settle it; never later than now.
-        const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
-        const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
-        this.invalidate(reason, a.relation as string, at);
-        return { ...file.watermark };
       }
       case 'holdOwnerOnly': {
         const wrote = await store.holdOwnerOnly(id);
@@ -724,6 +733,10 @@ export class FollowChild {
       }
       // The same for a reset: the earlier passing probe is off the disk before reconcile moves on.
       case 'probeReset': file.probe = NOT_RUN_PROBE; this.recorded(); return file.probe;
+      // The engine swap's store fence (rust/docs/store/swap-fence.md): installed before the authority switch, accepted after the route probe passes.
+      case 'swapFence':
+        if (!store.swapFence) throw new Error('this Rust store has no swap fence');
+        return store.swapFence(a.op as 'install' | 'accept' | 'read', a.runId as string | undefined);
       // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
       case 'factCheck': {
         const texts = a.texts as string[];

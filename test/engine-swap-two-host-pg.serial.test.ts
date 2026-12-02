@@ -35,7 +35,7 @@ import { subprocessProber } from '../src/core/engine-swap/route.ts';
 import { probeServedUntil } from '../src/core/engine-swap/served-probe.ts';
 import { readSwapRecord, swapRecordPath } from '../src/core/engine-swap/record.ts';
 import { PROBE_TOKEN_PREFIX } from '../src/core/engine-swap/probe-token.ts';
-import { OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
+import { OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY, PROBE_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { readinessReadyFor } from './helpers/swap-ready-status.ts';
@@ -240,11 +240,12 @@ const probeTokensOnPostgres = async (w: World) =>
     expect(w.serveLog).not.toContain(token);
 
     await stopServe(w);
-    // The probe token is revoked and both owner token keys list only the second host's token.
+    // The probe token is revoked, the probe key is gone, and both owner token keys list only the second host's token.
     const after = await withStore(w, async (e) => ({
       probes: (await e.listAccessTokens()).filter(r => r.name.startsWith(PROBE_TOKEN_PREFIX)),
       ids: JSON.parse((await e.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)) ?? '[]') as string[],
       expiries: await e.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY),
+      probeKey: await e.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY),
       tokens: await e.listAccessTokens(),
     }));
     expect(after.probes.length).toBe(1);
@@ -253,6 +254,7 @@ const probeTokensOnPostgres = async (w: World) =>
     const second = after.tokens.find(t => t.name === 'second-host')!;
     expect(after.ids).toEqual([second.id]);
     expect(after.expiries).toBeNull();
+    expect(after.probeKey).toBeNull();
   }, 600_000);
 
   test('engine swap --to postgres fails back; every write from both hosts is on Postgres, none lost and none doubled', async () => {
@@ -270,8 +272,9 @@ const probeTokensOnPostgres = async (w: World) =>
     const rows = await w.db.engine.executeRaw<{ slug: string; n: number }>(
       `SELECT slug, count(*)::int AS n FROM pages WHERE deleted_at IS NULL AND slug LIKE 'notes/%' GROUP BY slug ORDER BY slug COLLATE "C"`);
     expect(rows).toEqual(['notes/client-after-seed', 'notes/client-before', 'notes/client-on-rust', 'notes/server-before', 'notes/server-on-rust'].map(slug => ({ slug, n: 1 })));
-    // No probe token row and no owner token key reached Postgres.
+    // No probe token row, no probe key and no owner token key reached Postgres.
     expect(await probeTokensOnPostgres(w)).toEqual([]);
+    expect(await w.db.engine.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
     expect(await w.db.engine.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
     expect(await w.db.engine.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
 

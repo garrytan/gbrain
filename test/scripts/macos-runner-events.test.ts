@@ -20,7 +20,9 @@ const root = join(import.meta.dir, '../..');
 const load = (name: string) => loadYaml(readFileSync(join(root, '.github/workflows', name), 'utf8')) as { jobs: Record<string, Job> };
 const strip = (expression: string) => expression.trim().replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').replace(/\.([A-Za-z_]\w*(?:-\w+)+)/g, "['$1']");
 
-interface Event { event_name: string; reuse?: string; scope?: string; macos?: string; darwin?: string }
+/** `macos` is the decision: the macos-scope job's on a dispatch (the changes job then says run), the changes job's otherwise; `scopeFailed` leaves the macos-scope output empty. */
+interface Event { event_name: string; reuse?: string; scope?: string; macos?: string; darwin?: string; scopeFailed?: boolean }
+const dispatch = (e: Event) => e.event_name === 'workflow_dispatch';
 const context = (e: Event, matrix: Record<string, string> = {}) => ({
   fromJSON: (text: string) => JSON.parse(text),
   startsWith: (text: string, prefix: string) => String(text).toLowerCase().startsWith(String(prefix).toLowerCase()),
@@ -30,7 +32,8 @@ const context = (e: Event, matrix: Record<string, string> = {}) => ({
   github: { event_name: e.event_name },
   inputs: { scope: e.scope ?? 'full', darwin: e.darwin ?? 'run', native_only: false, race_hunt: false, stress_files: '', stress_base: '' },
   needs: {
-    changes: { result: 'success', outputs: { reuse: e.reuse ?? '', 'native-scope': e.scope ?? 'full', macos: e.macos ?? (e.event_name === 'pull_request' ? 'skip' : 'run') } },
+    changes: { result: 'success', outputs: { reuse: e.reuse ?? '', 'native-scope': e.scope ?? 'full', macos: dispatch(e) ? 'run' : e.macos ?? (e.event_name === 'pull_request' ? 'skip' : 'run') } },
+    'macos-scope': { result: dispatch(e) ? (e.scopeFailed ? 'failure' : 'success') : 'skipped', outputs: { macos: dispatch(e) && !e.scopeFailed ? e.macos ?? 'run' : '' } },
     'dynamic-ci': { result: e.event_name === 'pull_request' ? 'success' : 'skipped', outputs: { 'security-regressions': '', 'native-locks': '' } },
   },
 });
@@ -80,6 +83,21 @@ describe('macOS jobs by event (GST-2926, GST-4289)', () => {
     for (const job of ['openclaw', 'windows-backup-console', 'windows-backup-dotnet', 'musl']) expect(run[job], job).toBeDefined();
   });
 
+  test('a full-ci dispatch whose macos-scope job failed starts neither job that waits on it, so the run fails instead of passing on a narrowed set', () => {
+    const e = { event_name: 'workflow_dispatch', macos: 'skip', scopeFailed: true };
+    expect(security(e)).toEqual([]);
+    expect(nativeRun({ scope: 'full', ...e })).toEqual({});
+  });
+
+  test('the dispatch decision comes from the macos-scope job, which the macOS consumers wait for and which runs only on a dispatch', () => {
+    const scope = test_.jobs['macos-scope']!;
+    expect(evaluate(scope.if!, { event_name: 'workflow_dispatch' })).toBe(true);
+    for (const event_name of ['pull_request', 'push', 'schedule', 'merge_group']) expect(evaluate(scope.if!, { event_name }), event_name).toBe(false);
+    expect(scope.needs).toBeUndefined();
+    expect(test_.jobs['security-regressions']!.needs).toContain('macos-scope');
+    expect(call.needs).toContain('macos-scope');
+  });
+
   test('a master push that reuses a run whose macOS cells all passed starts no macOS job and no native lane', () => {
     expect(security({ event_name: 'push', reuse: 'true', macos: 'skip' })).toEqual(['ubuntu-latest', 'windows-latest']);
     expect(nativeRun({ event_name: 'push', reuse: 'true', macos: 'skip' })).toEqual({});
@@ -101,8 +119,9 @@ describe('macOS jobs by event (GST-2926, GST-4289)', () => {
   });
 });
 
-describe('the planning job\'s macOS step (GST-4289)', () => {
+describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)', () => {
   const step = test_.jobs.changes!.steps!.find(entry => entry.id === 'macos')!;
+  const scopeStep = test_.jobs['macos-scope']!.steps!.find(entry => entry.id === 'macos')!;
   const files = (list: string[]) => `printf '%s\\n' ${list.map(f => `'${f}'`).join(' ')}`;
   /** The pull request as the API returns it; the fake applies the step's own --jq filter to it. */
   const pr = (head = 'abc', changed = 1, base: string | null = 'master') => `echo '${JSON.stringify({ head: { sha: head }, changed_files: changed, ...(base === null ? {} : { base: { ref: base } }) })}'`;
@@ -112,9 +131,10 @@ describe('the planning job\'s macOS step (GST-4289)', () => {
    * script extension) and package.json when the block runs a package script.
    */
   const gateInputs = (() => {
-    const scripts = (JSON.parse(readFileSync(join(root, '.gstack/pregate.json'), 'utf8')) as { run_profiles: Record<string, { skippable: { scripts: string[] } }> }).run_profiles['native-locks.yml/native']!.skippable.scripts;
+    const { scripts, gate } = (JSON.parse(readFileSync(join(root, '.gstack/pregate.json'), 'utf8')) as { run_profiles: Record<string, { skippable: { scripts: string[]; gate: string } }> }).run_profiles['native-locks.yml/native']!.skippable;
     const lines = readFileSync(join(root, '.github/workflows/test.yml'), 'utf8').split('\n');
-    const start = lines.indexOf('  changes:');
+    const start = lines.indexOf(`  ${gate}:`);
+    expect(start).toBeGreaterThan(0);
     const end = lines.findIndex((line, i) => i > start && /^  [\w-]+:\s*$/.test(line));
     const block = lines.slice(start, end).join('\n');
     expect(block).not.toContain('working-directory:');
@@ -159,7 +179,7 @@ describe('the planning job\'s macOS step (GST-4289)', () => {
       chmodSync(join(dir, 'gh'), 0o755);
       const output = join(dir, 'out');
       writeFileSync(output, '');
-      const result = spawnSync('bash', ['-c', step.run!], { cwd: work, encoding: 'utf8',
+      const result = spawnSync('bash', ['-c', (env.EVENT === 'workflow_dispatch' ? scopeStep : step).run!], { cwd: work, encoding: 'utf8',
         env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME ?? dir, REPO: 'example/repo', OWNER: 'example', REF_NAME: 'branch', GITHUB_SHA: 'abc', GITHUB_OUTPUT: output, FORCE: '', REUSE: '', SOURCE: '', ...env } });
       expect(result.status, result.stderr).toBe(0);
       return { output: readFileSync(output, 'utf8').trim(), skips: result.stdout.split('\n').filter(line => line.startsWith('GSTACK_SKIP ')) };
@@ -200,7 +220,7 @@ describe('the planning job\'s macOS step (GST-4289)', () => {
     const profile = (JSON.parse(readFileSync(join(root, '.gstack/pregate.json'), 'utf8')) as { run_profiles: Record<string, { workflow: string; jobs: string[]; skippable?: { jobs: string[]; gate: string; scripts: string[]; dispatch?: boolean } }> }).run_profiles['native-locks.yml/native']!;
     const matrix = native.jobs.native!.strategy!.matrix as { bun: string[]; target: string[] };
     const darwinJobs = matrix.target.filter(t => t.startsWith('darwin-')).flatMap(t => matrix.bun.map(bun => `native-locks / ${t} / Bun ${bun}`));
-    expect(profile.skippable).toMatchObject({ jobs: darwinJobs, gate: 'changes', dispatch: true });
+    expect(profile.skippable).toMatchObject({ jobs: darwinJobs, gate: 'macos-scope', dispatch: true });
     for (const job of darwinJobs) expect(profile.jobs).toContain(job);
     for (const file of profile.skippable!.scripts) expect(existsSync(join(root, file)), file).toBe(true);
     expect(exec({ EVENT: 'workflow_dispatch' }).skips).toEqual(darwinJobs.map(job => `GSTACK_SKIP ${job}`));
@@ -212,7 +232,7 @@ describe('the planning job\'s macOS step (GST-4289)', () => {
   });
 
   test('a dispatch skips only when every gate input gstack compares matches master; one that differs on either side runs the cells', () => {
-    expect(gateInputs).toEqual(expect.arrayContaining(['.github/workflows/test.yml', 'package.json', '.gstack/pregate.json', 'scripts/ci-macos-scope.sh', 'docs/ci-event-parity.md', 'docs/TESTING.md']));
+    expect(gateInputs.sort()).toEqual(['.github/workflows/native-locks.yml', '.github/workflows/test.yml', '.gstack/pregate.json', 'scripts/ci-macos-scope.sh', 'scripts/ci-native-scope.sh']);
     expect(exec({ EVENT: 'workflow_dispatch' }).skips).toHaveLength(2);
     for (const file of gateInputs) {
       // Master changed it after the branch point: the pull request's file list does not show it.
@@ -230,6 +250,19 @@ describe('the planning job\'s macOS step (GST-4289)', () => {
       git(work, 'checkout', '-q', '--detach', base);
     }
     expect(exec({ EVENT: 'workflow_dispatch' }).skips).toHaveLength(2);
+    // Files outside that set (a release's package.json bump, another lane's CI scripts, the docs) never void the skip (GST-4399).
+    for (const file of ['package.json', '.gstack/ship-policy.json', 'scripts/select-e2e.ts', 'scripts/ci-reuse.ts', 'docs/ci-event-parity.md']) {
+      git(upstream, 'checkout', '-q', '--detach', base);
+      mkdirSync(dirname(join(upstream, file)), { recursive: true });
+      appendFileSync(join(upstream, file), 'changed on master\n');
+      git(upstream, 'add', file);
+      git(upstream, 'commit', '-q', '-m', `master changes ${file}`);
+      git(upstream, 'push', '-q', 'origin', '+HEAD:refs/heads/master');
+      const result = exec({ EVENT: 'workflow_dispatch' });
+      expect(result.output, `master changed ${file}`).toBe('macos=skip');
+      expect(result.skips, `master changed ${file}`).toHaveLength(2);
+      git(upstream, 'push', '-q', 'origin', `+${base}:refs/heads/master`);
+    }
     // Master that cannot be fetched is never read as a match.
     git(work, 'remote', 'set-url', 'origin', join(fixture, 'missing.git'));
     try { expect(exec({ EVENT: 'workflow_dispatch' })).toEqual({ output: 'macos=run', skips: [] }); }
@@ -274,8 +307,8 @@ describe('scripts/ci-macos-scope.sh', () => {
 
   test('runs for every file the planning job reads: a skip it prints is one the native pregate profile can accept', () => {
     const profile = (JSON.parse(readFileSync(join(root, '.gstack/pregate.json'), 'utf8')) as { run_profiles: Record<string, { skippable: { scripts: string[] } }> }).run_profiles['native-locks.yml/native']!;
-    const checkout = ((test_.jobs.changes!.steps as Array<{ id?: string; with?: { 'sparse-checkout'?: string } }>).find(step => step.id === 'checkout')!.with!['sparse-checkout'] ?? '').split('\n').map(line => line.trim()).filter(Boolean);
-    expect(checkout.length).toBeGreaterThan(5);
+    const checkout = ((test_.jobs['macos-scope']!.steps as Array<{ id?: string; with?: { 'sparse-checkout'?: string } }>).find(step => step.id === 'checkout')!.with!['sparse-checkout'] ?? '').split('\n').map(line => line.trim()).filter(Boolean);
+    expect(checkout).toEqual(['scripts/ci-native-scope.sh', 'scripts/ci-macos-scope.sh']);
     for (const file of checkout) expect(profile.skippable.scripts, file).toContain(file);
     expect([...profile.skippable.scripts, '.gstack/pregate.json'].filter(file => scope([file]) !== 'run')).toEqual([]);
   });
@@ -299,15 +332,40 @@ describe('scripts/ci-macos-scope.sh', () => {
     const steps = (workflow: string, job: string) => ((loadYaml(readFileSync(join(root, '.github/workflows', workflow), 'utf8')) as { jobs: Record<string, { steps: Array<{ run?: string }> }> }).jobs[job]!.steps).map(step => step.run ?? '').join('\n');
     const run = [...new Set([steps('test.yml', 'security-regressions'), steps('native-locks.yml', 'native')].join('\n').match(/(?:test|scripts)\/[\w./-]+\.(?:ts|sh|mjs)/g) ?? [])].filter(file => existsSync(join(root, file)));
     expect(run.length).toBeGreaterThan(30);
-    const subjects = new Set<string>([...run, 'bunfig.toml', 'src/core/self-upgrade.ts', 'test/helpers/end-pool-bounded-probe.ts']);
-    for (const file of run.filter(file => file.endsWith('.ts'))) {
-      for (const match of readFileSync(join(root, file), 'utf8').matchAll(/['"`]((?:\.{1,2}\/|src\/|test\/|scripts\/)[\w./-]+)['"`]/g)) {
-        const path = match[1]!.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), match[1]!)) : match[1]!;
-        const found = [path, `${path}.ts`].find(candidate => existsSync(join(root, candidate)) && statSync(join(root, candidate)).isFile());
-        if (found) subjects.add(found);
+    const subjects = new Set<string>([...run, 'bunfig.toml', 'src/core/self-upgrade.ts']);
+    const isFile = (path: string) => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
+    /** The repository files `file` names: quoted paths, and `join(import.meta.dir, 'helpers', 'x.ts')` spawn targets. */
+    const named = (file: string) => {
+      const text = readFileSync(join(root, file), 'utf8');
+      const quoted = [...text.matchAll(/['"`]((?:\.{1,2}\/|src\/|test\/|scripts\/)[\w./-]+)['"`]/g)].map(match => match[1]!.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), match[1]!)) : match[1]!)
+        .map(path => [path, `${path}.ts`].find(isFile));
+      const joined = [...text.matchAll(/join\(import\.meta\.dir, ((?:'[\w.-]+'(?:, )?)+)\)/g)].map(match => posix.normalize(posix.join(posix.dirname(file), ...match[1]!.split(', ').map(part => part.slice(1, -1))))).filter(isFile);
+      return [...quoted, ...joined].filter((path): path is string => !!path);
+    };
+    // Every file the cells run names; then bunfig.toml's preloads and each helper reached, helper to helper, with the source
+    // they import (a helper's comments may name other suites, which do not run here).
+    const roots = run.filter(file => file.endsWith('.ts'));
+    const queue = [...roots, 'bunfig.toml'];
+    for (const seen = new Set<string>(); queue.length;) {
+      const file = queue.pop()!;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const path of named(file)) {
+        if (!roots.includes(file) && !/^(src|test\/helpers)\//.test(path)) continue;
+        subjects.add(path);
+        if (path.startsWith('test/helpers/') && path.endsWith('.ts')) queue.push(path);
       }
     }
+    expect(subjects).toContain('test/helpers/end-pool-bounded-probe.ts');
+    expect(subjects).toContain('test/helpers/operator-env-policy.ts');
     expect([...subjects].filter(path => scope([path]) !== 'run')).toEqual([]);
+  });
+
+  test('skips a test helper that no macOS suite reaches (GST-4399): the blanket test/helpers/ rule ran the cells for most dispatches', () => {
+    expect(scope(['test/helpers/shadow-follow-scenarios.ts'])).toBe('skip');
+    expect(scope(['test/helpers/tx-sibling-savepoint.ts', 'test/helpers/seed-evidence.ts'])).toBe('skip');
+    expect(scope(['test/helpers/with-env.ts'])).toBe('run');
+    expect(scope(['test/helpers/git-hermetic-preload.ts'])).toBe('run');
   });
 
   test('an empty list runs, and an early match in a long list still runs', () => {

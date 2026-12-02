@@ -172,7 +172,9 @@ test/engine-status-brain-ref-safety.test.ts	the PGLite lock is unchanged	3	readF
 test/engine-status-brain-ref-safety.test.ts	the brain_ref write is best-effort and off the critical path	4	readFileSync
 test/engine-swap-cli.test.ts	engine_swap_refused recovery table	1	readFileSync
 test/engine-swap-cli.test.ts	the swap report names each write type criterion 5 does not compare	10	readFileSync
+test/engine-swap-managed-storage.test.ts	engine swap refuses a managed brain unless this build's Rust can hold it and the managed-swap switch is on (${kind})	27	readFileSync
 test/engine-swap-managed-storage.test.ts	the managed known losses match the open managed-mode rows of the conflict table	3	readFileSync
+test/engine-swap-managed-storage.test.ts	the managed-storage refusals name no way out that drops a deletion review hold	2	readFileSync
 test/env-trust-protected-keys.test.ts	CWD_DOTENV_PROTECTED_KEYS covers every suspicious GBRAIN_* env read in src/	3	readFileSync
 test/error-catalogue.test.ts	error code registry (agent contract v1)	5	readFileSync
 test/error-registry-6317-contract.test.ts	#6317 codes are registered with a full envelope	3	readFileSync
@@ -293,7 +295,7 @@ test/openclaw-plugin-manifest.test.ts	bundled-skill reference closure (nothing b
 test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugin ∪ exclusions, disjoint)	9	readFileSync
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.serial.test.ts	(file-level)	95	readFileSync
+test/openclaw-skill-plugin-session-classes.serial.test.ts	(file-level)	21	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
@@ -334,6 +336,7 @@ test/reranker-default-seam.test.ts	DEFAULT_RERANKER_MODEL seam (#3657, flipped v
 test/resolver.test.ts	RESOLVER.md trigger round-trip (D5/C)	2	readFileSync
 test/resolver.test.ts	Skill example-name validator (D13)	4	readFileSync
 test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is MECE with the query skill (#4292)	5	readFileSync
+test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
 test/rust-permanent-losses.test.ts	(file-level)	3	readFileSync
 test/rust-served-frame-access-wiring.test.ts	the served session resolves each frame\'s access record by its principal (B3)	3	readFileSync
@@ -386,8 +389,9 @@ test/scripts/full-ci-workflow.test.ts	full-ci label lifetime	5	readFileSync
 test/scripts/full-ci-workflow.test.ts	master-push reuse of a passed full-suite run	2	readFileSync
 test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
-test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	5	readFileSync
-test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289)	5	readFileSync
+test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
+test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	5	readFileSync
+test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	4	exec-scan,readFileSync
 test/scripts/native-lock-prebuilds.test.ts	native lock distribution integrity	2	readFileSync
 test/scripts/native-setup-toolchain.test.ts	scripts/native/setup-toolchain.ts download budget	4	readFileSync
 test/scripts/nightly-e2e.test.ts	full E2E shard classification (#6040)	2	readFileSync
@@ -415,7 +419,7 @@ test/scripts/require-executed-tests.test.ts	require-executed-tests	9	readFileSyn
 test/scripts/run-verify-parallel.test.ts	guard registration ⇒ execution coverage	1	readFileSync
 test/scripts/run-verify-parallel.test.ts	run-verify-parallel.sh — no-timeout-binary fallback rc capture (regression)	8	readFileSync
 test/scripts/rust-cli-parity-workflow.test.ts	Rust CLI parity workflow	5	readFileSync
-test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job shards	9	readFileSync
+test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job: one cell per target, one pool of test lanes	9	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
 test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	2	readFileSync
@@ -443,14 +447,16 @@ test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync
 test/setup-pi-skill-extension.test.ts	(file-level)	8	readFileSync
+test/shadow-adapter-identity.test.ts	parallel branches	5	readFileSync
 test/shadow-drill.test.ts	the probe of the opened copy	7	readFileSync
 test/shadow-drill.test.ts	the stop word list is the Rust engine list (review round 2)	2	readFileSync
+test/shadow-process-bookkeeping-map.test.ts	process bookkeeping members in the shadow write map	1	readFileSync
 test/shadow-replay.test.ts	comparison	2	readFileSync
 test/shadow-replay.test.ts	replay child (in-memory arms)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship final review of the queued head)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship pass 2)	3	readFileSync
 test/shadow-replay.test.ts	the per-brain hash key (review of 3e7a623341)	3	readFileSync
-test/shadow-write-order-switch.test.ts	the Postgres sampling switch is for tests only	1	readFileSync
+test/shadow-write-order-switch.test.ts	the Postgres sampling switch is for tests only	2	readFileSync
 test/shared-skills-adoption-keeps-files.test.ts	re-adoption after a reviewed SKILL.md edit (${name})	12	readFileSync
 test/shared-skills-case-collisions.test.ts	two skills cannot publish paths that collide by letter case (${name})	7	readFileSync
 test/shared-skills-catalog.test.ts	(file-level)	22	readFileSync
@@ -468,7 +474,7 @@ test/skill-resolver-contract.test.ts	build input (the --from-json catalog)	2	rea
 test/skill-resolver-contract.test.ts	turn input	1	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: codex project catalog	2	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: compiled binaries	1	readFileSync
-test/skill-resolver-hook-lane.test.ts	skill-resolver lane: delivery per harness	4	readFileSync
+test/skill-resolver-hook-lane.test.ts	skill-resolver lane: delivery per harness	5	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: fail open	6	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: session GC before the process exits	1	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: skill vectors	2	readFileSync
@@ -476,7 +482,7 @@ test/skill-resolver-module-graph.test.ts	the skill resolver module graph	4	readF
 test/skill-resolver-off-pin.test.ts	(file-level)	1	readFileSync
 test/skill-resolver-packaging.test.ts	skill resolver packaging	4	bun-file,readFileSync
 test/skill-saves.test.ts	gbrain skills save-dir|saved|saves (CLI)	8	readFileSync
-test/skill-saves.test.ts	skillify scaffold in a harness folder	9	readFileSync
+test/skill-saves.test.ts	skillify scaffold in a harness folder	10	readFileSync
 test/skillify-scaffold.test.ts	11-item scaffold contract (T9 + Phase 3 cross-modal eval)	1	readFileSync
 test/skillify-scaffold.test.ts	applyScaffold	3	readFileSync
 test/skillify-scaffold.test.ts	planScaffold	13	readFileSync
@@ -497,6 +503,10 @@ test/skillpack-scaffold.test.ts	runScaffold — IRON-RULE regressions (R1, R2)	3
 test/skillpack-scaffold.test.ts	runScaffold — happy path	3	readFileSync
 test/skillpack-scrub-legacy.test.ts	runScrubLegacy	8	readFileSync
 test/skillpack-writer-guard.test.ts	(file-level)	6	readFileSync
+test/skills-loop-retire.test.ts	retire	6	readFileSync
+test/skills-loop-retire.test.ts	review follow-ups	3	readFileSync
+test/skills-loop.test.ts	activate	22	readFileSync
+test/skills-loop.test.ts	skill loop review notes: per-folder history, diff, modes, the lock, file and folder swaps, the base record	23	readFileSync
 test/skills-refusal-honesty.test.ts	agent-loaded text reports refusals and asks for narrow access	3	readFileSync
 test/slug-move-keeps-trust-9735.test.ts	#9735 slug move census	2	readFileSync
 test/snapshot-shape-guard.test.ts	(file-level)	10	readFileSync

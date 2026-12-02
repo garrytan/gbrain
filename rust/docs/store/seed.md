@@ -134,7 +134,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `slug_rename_history` | the old-to-new pair | alias rows are not touched |
 | `fact_withdrawals` | the withdrawal, with the primary's `fact_hash` and `withdrawn_at` | the hash is not computed again |
 | `page_purges` | the purge tombstone (slug, request id, time) | |
-| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at` | every other column is reported as unmapped (the store keeps no credentials yet) |
+| `oauth_clients` | the spend columns: client id, name, scope, bound tools, daily budget, `deleted_at`; and the member binding `member_id`, which `whoami`'s `shared` and `listUnboundClientIds` read | every other column is reported as unmapped (the store keeps no credentials yet). A store seeded before the binding was kept holds its clients unbound; seed it again to carry the bindings. A seeded store that finds no other holder answers `hasNonOwnerAccessHolder` with `invalid_state` (whoami's `shared` reads null); a holder it finds answers true: the seed copies no `access_members`, so it cannot tell |
 | `guest_sources` | source id, writers (in the primary's order) and trust ceiling; imported after the pages, so the trust stamp's guest-source rules never refuse the seed's own page rows | `created_at` is reported as unmapped |
 | `page_versions` | the snapshot, its tier and origin, change reason and body reference | the version id and `snapshot_at` are kept |
 | `files` | the file, its page index entry | a path held by another id is `constraint_violation` |
@@ -189,6 +189,8 @@ every other op are machine-local.
 | `page_segment_texts`, `page_body_manifest`, `page_segment_derivations`, `page_segment_derivation_purges`, `page_segment_derivation_purge_pages`, `page_body_staging*` | a segmented page reads as its shell, without its text or its sealed keyword vector (`segmented_body`) |
 | `page_write_guards` | a lock anchor, with no read that differs. A page write inserts the row (`INSERT ... ON CONFLICT DO NOTHING`) and then selects it `FOR UPDATE` (`src/core/page-state/guards.ts`); the row holds nothing a read returns. The store holds the same lock on the page key inside the transaction (`transactions.rs`, `lockPageKeys` and `hold_page_keys`). Its kind in `seed.json` is `lock_anchor` |
 | `persistence_*`, `write_gate_holds`, `write_gate_receipts`, `op_checkpoints` (except the rows below), `op_checkpoint_paths`, `gbrain_cycle_locks`, `sync_notifier_*`, `sync_wanted_markers`, `session_context_state`, `extract_atoms_*_state`, `page_mention_state`, `mention_index_status`, `reason_purge_tombstones`, `planner_stats_*`, `trust_policy_state`, `file_migration_ledger`, `engine_writer_observations`, `engine_writer_sessions`, `engine_writer_coverage_gaps` | the write path, locks, checkpoints and run state of the primary machine; an interrupted bulk operation starts again; the swap's writer evidence starts empty |
+| `git_canonical_brain` | nothing: a counter of the sources whose config says `canonical: git`, kept by triggers on `sources`. Only the Postgres writer-guard trigger reads it (`src/core/persistence/writer-guard-schema.ts`); the store reads strictness from each copied source's config (`getSourceStrictness`) and has no reader of the table |
+| `shared_skill_state` | catalog view tokens and cursors issued before the swap stop working once; the store makes its own secret and derives its serving epoch from the brain id, as after a restore. The other `shared_skill_*` tables stay gaps, so a brain that uses shared skills still blocks a swap |
 
 ### Gaps: not served by the Rust store on master
 
@@ -213,6 +215,10 @@ relation when that family reaches master, in the same PR as the store bridge tha
 | `budget_ledger`, `budget_reservations` | key tag only on `rust-engine/main` | the resolver's daily budget restarts at zero |
 | `retrieval_weights` | key tag only on `rust-engine/main` | ranking: every page weight reads 0.5, so the feedback boost is off |
 | `belief_*`, `core_edit_notices`, `derived_generation_activations`, `derived_generation_attempts`, `derived_generation_valve`, `drift_decisions`, `entity_identity_reviews`, `git_canonical_brain`, `ingest_applied_captures`, `link_edge_proposals`, `loop_suppressions`, `memory_proposals`, `page_derivation_spend`, `page_extraction_state`, `page_label_guards`, `pinned_questions`, `question_evidence`, `secret_store`, `secret_store_occurrence`, `shared_skill_*`, `source_ingestion_receipts`, `take_domain_assignments`, `take_horizons`, `take_proposals` | none on master or `rust-engine/main` | each is user data, security or spend state the primary reads |
+
+`git_canonical_brain` and `shared_skill_state` in the row above have since moved to the not-copied list ("Left behind on
+purpose"): every fresh brain holds one row of each, so a fresh brain now has no gap. `shared_skill_*` above means the
+other shared-skill tables.
 
 ### Gap columns (`seed::GAP_COLUMNS`)
 
@@ -260,6 +266,9 @@ Its Rust family must reach master first. "Branch" is the newest branch with a re
 | `guest_sources` | 0 / 1 / 0 | `guest_sources.rs` | `rust-engine/guest-sources-rust` (copied by the seed since then) | no |
 | `pinned_questions` | 0 / 1 / 0 | `jobs/pinned_questions.rs` | `rust-engine/collate-equal` 3a2532707c | no |
 | `context_volunteer_events` | 0 / 1 / 0 | `volunteer_events.rs` | `rust-engine/collate-equal` 3a2532707c | no |
+
+The `git_canonical_brain` and `shared_skill_state` rows above are now on the not-copied list, so they no longer block a
+swap: A shows no gap. The other shared-skill rows still do.
 
 `page_generation_clock` (1 row on every brain) was a gap in this measurement and is now left behind on purpose (a
 cache). Since the measurement, `link_relationships` (0 / 68 / 0 rows), `link_transitions` (0 / 7 / 0), `access_tokens`
@@ -385,7 +394,10 @@ A delete removes a row's digest entry, which would take its generation along, so
   generation. Entries it removed need no tombstone, and a key it found absent is covered by the fence. The fences of a
   relation are disjoint pieces of one function from sort key to the highest generation that read the key: a new fence
   raises the pieces it overlaps and merges neighbours of equal generation, so repeating a pass over the same intervals
-  leaves one fence per interval and passes over adjacent intervals at one generation leave one fence in all.
+  leaves one fence per interval and passes over adjacent intervals at one generation leave one fence in all. Only the
+  pieces the new fence overlaps or touches are looked at, found by position, and only the pieces that changed are
+  written. A piece left as it was is not written again and one that merged away is deleted. One more fence therefore
+  costs the pieces it reaches, not the pieces the relation holds.
 
 A `replaceInterval` at `g` also removes the tombstones inside `[lo, hi)` with a generation up to `g`, which its own
 fence supersedes. What stays is bounded by the keys followers deleted since the last pass over their sort range, plus
@@ -414,6 +426,13 @@ the holder's entry generation, tombstone and covering fence. When one of them is
 nothing is displaced. A new row (no old version) that meets a newer holder when it is stored is skipped the same way,
 before the holder is removed. An older holder is displaced as before, so a newer call still wins either order.
 
+That check is one scan for the whole batch, however many rows take a key. The keys the rows take are indexed first and
+each distinct key gets one id, however many rows ask for it. The scan then reads the relation's digest entries one at a
+time and keeps only the entries that hold a key, each once, with the ids of the keys it holds, so what is kept grows
+with the holders, the rows and the distinct keys, not with the relation and not with each pair of row and holder. A
+holder's generation is read once; a row is skipped when a newer holder holds any key it takes. A batch with no row that
+moves a key (and none that takes a stored token's hash) does not scan.
+
 A page is the one row whose record holds rows of other relations: its tags and their sources. Displacing a page removes
 the record, so the tags go with it, and when the page is stored again nothing carries them back (a replace carries them
 across; a displacement has no row to carry them from). So displacing a page also deletes the digest entries of its
@@ -430,8 +449,10 @@ type, source, origin), `slug_aliases`, `page_aliases`, `facts` (the markdown row
 `code_edges_chunk`, `code_edges_symbol`, `decide_proposals`, `decide_review_proposals`, `wake_forgets`, `entity_identities` (source, page) and
 `link_transitions` (origin, from, to, type, link source, kind, day, producer). The holder is
 found through the digest entries' identity columns (an `access_tokens` row that takes the hash of a stored token finds that
-token by the hash itself, which no digest entry holds), scanning the relation's entries once per call that has a row to
-check (a row that moves a key, or collides), so a swap costs a pass over the relation. A stored row that has no digest entry (imported without digests) cannot be found:
+token by the hash itself, which no digest entry holds). The batch check above is one scan of the relation's entries, so a
+swap costs one pass however many rows trade keys. A row that then collides with a stored row the call does not name
+displaces it, and finding that holder is one more scan, made for that row alone so that it sees what the call has
+stored and displaced since, so a displacing clash costs one more pass. Every scan decodes one entry at a time. A stored row that has no digest entry (imported without digests) cannot be found:
 the collision stays an error, except for a row with no entry of its own, which replaces the stored row it names by its
 primary key as before.
 
@@ -442,7 +463,11 @@ primary key as before.
   and their digest entries, `SET NULL` clears the column. Deleting a page removes its tags, chunks (and their
   code edges), links from and to it, timeline entries, versions, raw data, takes (and the citations of those takes),
   wanted links, facts reconcile mark, entity identity memberships, link relationship state and link transitions, and the
-  digest entries of those rows go with them.
+  digest entries of those rows go with them. The dependents' entries are found by one scan of each dependent relation
+  per delete batch, however many rows the batch deletes. The scan decodes one entry at a time and keeps only the sort
+  keys of the entries that name a deleted row, which are deleted once the scan is over. Deleting one page therefore
+  holds the matching entries, not the dependent tables, and the memory it needs stops at what the database's read
+  cache holds instead of growing with the table.
 - Replace (the row changed): the old row is removed or overwritten in place and the new one stored, and its dependents
   stay. Replacing a page keeps its chunks, links and tags readable. Where a relation's importer
   overwrites a different stored value itself (`sources`, `config`), the row is stored over the old one.

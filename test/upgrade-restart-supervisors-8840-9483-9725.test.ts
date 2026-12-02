@@ -30,6 +30,9 @@ const NEW = '0.60.800.0';
 const OLD = '0.60.790.0';
 const LAUNCHER: AutopilotLauncher = { kind: 'declared', wait_ms: 360_000, pid: null };
 const MCP_UNIT = { name: 'gbrain-mcp.service', scope: 'user' as const };
+// The doctor reads a bare `gbrain` worker's install from PATH; a gbrain installed on the host running the test must not
+// count as that worker's install, so the fake brain's PATH drops every directory that holds one.
+const pathWithoutHostGbrain = (first: string) => [first, ...(process.env.PATH ?? '').split(':').filter(d => d && !existsSync(join(d, 'gbrain')))].join(':');
 const ctx = (over: Partial<RestartContext> = {}): RestartContext => ({ expected: PENDING_BUILD, serveService: null, autopilotService: null, stopMcp: false, ...over });
 const serve = (pid = 40, over: Partial<HostProcess> = {}): HostProcess =>
   ({ pid, ppid: null, role: 'serve', version: OLD, started_ms: 1_000, ancestors: [1], args: ['serve', '--http', '--port', '3131'], ...over });
@@ -257,14 +260,15 @@ describe('#10291: a jobs worker run by a container process manager', () => {
     try {
       mkdirSync(join(dir, '.gbrain'));
       writeFileSync(join(dir, 'ps'), `#!/bin/sh\nprintf '%s\\n' '2147483647 1 00:02 /usr/bin/tini -s -- ${command}' '${running.pid} 2147483647 00:01 ${command}'\n`, { mode: 0o700 });
-      await withEnv({ GBRAIN_HOME: dir, GBRAIN_SELF_UPGRADE_MODE: 'auto', PATH: `${dir}:${process.env.PATH}` }, async () => {
+      await withEnv({ GBRAIN_HOME: dir, GBRAIN_SELF_UPGRADE_MODE: 'auto', PATH: pathWithoutHostGbrain(dir) }, async () => {
         const config = { engine: 'pglite', database_path: join(dir, '.gbrain', 'brain.db') };
         const configPath = join(dir, '.gbrain', 'config.json');
         writeFileSync(configPath, JSON.stringify(config));
         expect(checkSelfUpgradeHealth(await upgradeRestartReadiness()).status).toBe('warn');
         writeFileSync(configPath, JSON.stringify({ ...config, self_upgrade: { worker_launcher: 'external' } }));
         const health = checkSelfUpgradeHealth(await upgradeRestartReadiness());
-        expect(health.status).toBe('ok');
+        // The message rides along so a red run names why doctor still warned (an unreadable worker home, an unreadable ps row) instead of only "warn".
+        expect({ status: health.status, message: health.message }).toMatchObject({ status: 'ok' });
         expect(health.message).toContain(`upgrades restart worker pid ${running.pid} through the launcher self_upgrade.worker_launcher declares`);
       });
     } finally {

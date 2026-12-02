@@ -442,7 +442,7 @@ listFenceRowGroups	local owner code only: a gbrain command reads it with the own
 listFenceRowSupersession	ruling A default
 listFenceVersionBodies	ruling A default
 listFencedFactsOfMissingPages	no caller in src outside the engine and its tests: no operation reaches it
-listFileClaimCandidates	local owner code only: the managed reconcile and purge file-claim census (persistence/file-claims.ts findLiveFileClaimants) reads it on the owner's engine; no remote-callable operation reaches it
+listFileClaimCandidates	the file-claim census (persistence/file-claims.ts findLiveFileClaimants) runs only in the process that owns the store: reconcile, drift checks, purge, and delete_page's file prepare (a remote whole operation runs on the owner); not in routes.ts, so no remote caller sends it
 listFileRowsForVerify	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 listFileTombstones	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 listForcedCutSeqs	ruling A default
@@ -1001,6 +1001,7 @@ readConceptStatedKinds	ruling A default
 readConfigForUpdate	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readConsolidationTakesMaxRowNum	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readContentReceiptBinding	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+readContentSetupSource	gbrain init only: content-root setup reads the selected source on the brain host and refuses a remote connection before it reads (shared-skills/setup.ts)
 readConversationSlotValueHash	ruling A default
 readCounterDrift	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readCounterRows	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
@@ -1086,6 +1087,7 @@ readFirstLiveSlugAtPath	owner process only: a gbrain command, a job worker or cy
 readFirstSourceId	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readForecastPredictions	ruling A default
 readForgetTarget	ruling A default
+readFreshContentDatabase	gbrain init only: the new-database check runs once at init on the brain host; no remote-callable operation reaches it (shared-skills/setup.ts isNewContentDatabase)
 readGenerationActivationState	ruling A default
 readGenerationFenceBlocks	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readGenerationItemsByIds	ruling A default
@@ -1321,7 +1323,6 @@ readReceiptBudget	ruling A default
 readReceiptCompactionWindow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readRecoveringHeadRow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readReextractOutcomeRow	ruling A default
-readReferrerTypes	ruling A default
 readRefreshTiming	ruling A default
 readReindexSpendInputs	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readRelinkSource	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it

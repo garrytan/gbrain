@@ -15,9 +15,10 @@
  *    every arm (the legacy token write grant is served on Rust since batch 10); (3) a
  *    trusted `capture` of a local file outside any source root commits as `cli-file`; (4) a revert_version on an
  *    unclaimed rooted source whose current revision has no file is judged by the version's file: file-backed, it
- *    claims the source and commits on PGLite and Rust (Postgres refuses owner_unavailable until a writer claims it, as
- *    bench-save-repro case 1). The preparation's database-only checks read the typed `readPageDatabaseOnlyReason`
- *    (RUST_ENGINE.md conflict row 64, closed), so the Rust arm no longer stops on raw_sql before the claim.
+ *    claims the source and commits on PGLite (Postgres refuses owner_unavailable until a writer claims it, as
+ *    bench-save-repro case 1); the Rust arm claims and commits as PGLite does (RUST_ENGINE.md conflict row 64); (5) the
+ *    claim follows the page's database-only reads (row 61): a refusal later in preparation (file drift) keeps the
+ *    automatic claim on PGLite and Rust alike, and Postgres claims nothing by itself.
  *  - Regression: the three reads were `executeRaw` calls in page-mutations.ts; the Rust engine refuses raw SQL, so a
  *    quoted put_page, a capture of a file and a revert on an unclaimed rooted source failed there before admission.
  *  - Why existing coverage misses it: test/search-transcript-quote-*.test.ts and test/capture-*.test.ts run on PGLite

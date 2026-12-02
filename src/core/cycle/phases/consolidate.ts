@@ -140,8 +140,8 @@ async function writeValidUntilChain(tx: BrainEngine, cluster: FactRow[]): Promis
   const members = [...cluster].sort((a, b) => a.id - b.id);
   for (const { member: older, next: newer } of consolidationCloses(members, f => ({ text: f.fact, value: values.get(f.id),
     at: eventTime(f).getTime(), dated: f.valid_from !== null }))) {
-    // The successor's effective time is read in SQL, so the close keeps its full precision and never moves an expiry the fact
-    // already carries (`remember --ttl`) later (GST-4049).
+    // The successor's effective time is read in SQL (the member takes its id), so the close keeps its full precision. Only
+    // UPDATE when the new value would actually change: no updated_at churn, and zero affected rows on a stable re-run.
     await tx.setConsolidatedFactValidUntil(newer.id, older.id);
   }
 }

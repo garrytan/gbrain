@@ -22,6 +22,7 @@ import {
 import type { PersistenceAdminOperation } from './admin-contract.ts';
 import { currentCliWriteWait, replayWhilePending, writeExchangeBudget } from './write-wait.ts';
 import { persistenceResidentOwner } from './resident-owner.ts';
+import { localWriterRegistrationPending } from './registration-pending.ts';
 
 function noDiscoveryPath(message: string, holder: LockHolderInfo, brainId?: string): OperationError {
   const who = holder.pid ? `process ${holder.pid}${holder.subcommand ? ` (gbrain ${holder.subcommand})` : ''}` : 'another process';
@@ -60,7 +61,7 @@ export function residentPersistenceConfig(hostConfig: GBrainConfig | null, cwd =
 }
 
 /** Reads an existing registration only. Revocation/missing credentials never create a new principal. */
-export function readPersistenceCliRegistration(brainId: string): PersistenceIpcRegistration {
+export function readPersistenceCliRegistration(brainId: string, capability?: Pick<PersistenceIpcCapabilities, 'local_writers_pending'>): PersistenceIpcRegistration {
   // Capability validation has already constrained this filename component to a UUID.
   const id = isWriteRequestId(brainId) ? brainId.toLowerCase() : undefined;
   if (!id) {
@@ -70,7 +71,10 @@ export function readPersistenceCliRegistration(brainId: string): PersistenceIpcR
   }
   let value: unknown;
   try { value = JSON.parse(readFileSync(join(configDir(), 'persistence', `${id}.cli.json`), 'utf8')); }
-  catch { throw new OperationError('permission_denied', 'This CLI has no readable durable writer registration for the selected brain.',
+  catch {
+    // The serve has not written the registration yet (an engine swap fences its store): a retry, not a credentials step.
+    if (capability?.local_writers_pending?.includes('cli')) throw localWriterRegistrationPending('cli');
+    throw new OperationError('permission_denied', 'This CLI has no readable durable writer registration for the selected brain.',
     'Register or explicitly regrant the CLI writer on this brain, then retry the same request ID.'); }
   if (!isPersistenceIpcRegistration(value) || value.lane !== 'cli') {
     throw trustedCliRequired('The local CLI writer registration is invalid.');
@@ -137,7 +141,7 @@ export async function maybeDelegateLocalAdministration(
   const capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs);
   if (!ownerAdministers(capability, operation)) throw new OperationError('owner_unavailable',
     'The running owner does not support this local administration command.', 'Upgrade and restart the owner before administering this brain.');
-  const registration = readPersistenceCliRegistration(capability.brain_id);
+  const registration = readPersistenceCliRegistration(capability.brain_id, capability);
   const result = await requestPersistenceAdministration(socketPath, {
     version: 1, kind: 'administration', brain_id: capability.brain_id, operation, params, registration,
   }, options.timeoutMs);
@@ -231,7 +235,7 @@ export async function maybeDelegateLocalOperation(
       }
     } else if (behaviorEnvMismatch(capability.read_env, env) !== null) return { handled: false };
   }
-  const registration = readPersistenceCliRegistration(capability.brain_id);
+  const registration = readPersistenceCliRegistration(capability.brain_id, capability);
   const roomSent = options.room !== undefined && options.room.length <= PERSISTENCE_ROOM_MAX_CHARS && capability.room === true;
   // GST-4183: the owner checks the agent policy for this caller; an owner that cannot hear the agent marker gets no call that derives a policy effect.
   const marker = (await import('../interaction.ts')).ownerWriteAgentMarker();

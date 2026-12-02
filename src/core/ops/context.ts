@@ -21,6 +21,7 @@ import { CJK_SLUG_CHARS } from '../cjk.ts';
 import { isOpPageSlug, OP_PAGE_SLUG_RE } from '../page-slug-grammar.ts';
 import { normalizeSlug, validateSlug } from '../utils.ts';
 import { ALL_SOURCES, NO_SOURCES, isValidSourceId } from '../source-id.ts';
+import { requestSourceLive } from '../source-resolver.ts';
 import { encodeDeepResearchId } from '../deep-research-id.ts';
 import { isSearchMode } from '../search/mode.ts';
 import { stampEvidence, type EvidenceOpts } from '../search/evidence.ts';
@@ -1041,12 +1042,31 @@ export async function assertExplicitSourceLive(
   sourceIdParam: string | undefined,
 ): Promise<void> {
   if (sourceIdParam === undefined || sourceIdParam === ALL_SOURCES) return;
-  // One source's row, not listAllSources (wave review): this runs on every
-  // search/query/get_page/list_pages call that names a source. Same liveness
-  // predicate as listAllSources' default filter (`archived IS NOT TRUE`).
-  const row = await ctx.engine.readSourceRow(sourceIdParam);
-  if (row && row.archived !== true) return;
+  // Inside a request snapshot the request's source rows answer it (#7147: the
+  // sources read startup already paid). Otherwise one source's row, not
+  // listAllSources (wave review): this runs on every search/query/get_page/
+  // list_pages call that names a source. Same liveness predicate as
+  // listAllSources' default filter (`archived IS NOT TRUE`).
+  // A remote caller on a served client of a multi-user Rust brain reads its one row: the brain server refuses it the
+  // brain-wide routing rows the request snapshot holds (every source's path and config, owner-ipc/routes.ts), and
+  // readSourceRow is a remote read it serves.
+  const fromRequest = ctx.remote !== false && servedMultiuserClient(ctx.engine) ? undefined : await requestSourceLive(ctx.engine, sourceIdParam);
+  if (fromRequest === true) return;
+  if (fromRequest === undefined) {
+    const row = await ctx.engine.readSourceRow(sourceIdParam);
+    if (row && row.archived !== true) return;
+  }
   throw archivedSourceError(ctx, sourceIdParam);
+}
+
+/**
+ * A served client (no store of its own) whose brain server runs multi-user: the same predicate as
+ * rust-engine/served/remote-whole-ops.ts `servedMultiuserClient`, read from the capabilities so this module does not load
+ * the served client's code.
+ */
+function servedMultiuserClient(engine: unknown): boolean {
+  const caps = (engine as { capabilities?: ReadonlySet<string> } | null)?.capabilities;
+  return !!caps && caps.has('served') && caps.has('multi_writer');
 }
 
 /** The #4620 refusal for an explicit source_id that names no live source; also a granted source archived since (GST-3163). */

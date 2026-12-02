@@ -10,7 +10,7 @@
  * engine-swap-readiness.test.ts and engine-swap-cli.test.ts. This proves eligibility only: moving a two-host brain
  * through shadow mode and back is a separate acceptance item that waits for the swap run on the multi-user trunk.
  * (4) Seam: the injected destination probe drives the evidence rules; the production default, this host's configuration
- * only (destination.ts configDestination), is driven through an injected environment and `rust_server.url`; the switch is set with withEnv; the disk reading is fixed, and the byte-identical cases write to the
+ * only (destination.ts configDestination), is driven through an injected environment and `rust_server.url`; the switch is set with withEnv; the disk reading and the fresh seed-gap count are fixed, and the byte-identical cases write to the
  * disk between their two plans (diskMoves) so a live reading fails them.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -25,10 +25,11 @@ import { runEngineSwap, runProber, type EngineSwapCliDeps } from '../src/command
 import type { ProbeWindow, ServedProbeInput, ServedProbeVerdict } from '../src/core/engine-swap/served-probe.ts';
 import type { RouteProber } from '../src/core/engine-swap/route.ts';
 import { configDestination, type SwapDestinationProbe } from '../src/core/engine-swap/destination.ts';
-import { plannedProbeTarget } from '../src/core/engine-swap/served-probe.ts';
+import { OLDER_SERVER_PROBE_LOSS, plannedProbeTarget } from '../src/core/engine-swap/served-probe.ts';
 import { readStoreBrainId, swapStoreDir } from '../src/shadow/store-identity.ts';
 import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { noSeedGaps } from './helpers/swap-ready-status.ts';
 import { RUST_MULTIUSER_CONFIG_KEY } from '../src/core/rust-engine/multiuser-switch.ts';
 
 const NOW = new Date('2026-12-01T00:00:00Z');
@@ -90,6 +91,9 @@ async function run(extra: Partial<EngineSwapCliDeps> & { hosts?: number | null; 
     rustServerUrl: () => null,
     // The swap's Rust store already exists and has this brain id (store-identity.ts); the cases that read FORMAT pass undefined.
     storeBrainId: () => STORE_ID,
+    // Criterion 1 needs a fresh gap count on the primary (seed-gap-recheck.ts); its default reads the Rust addon's seed
+    // plan, which a test run does not load. A count that finds no gap keeps the status document passing every criterion.
+    readGapEvidence: noSeedGaps,
     out: t => { stdout += t; },
     writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
     ...deps,
@@ -391,6 +395,16 @@ describe('engine swap --plan reads the destination from this host\'s configurati
     expect(accepted.plan.write_pause.basis).toBe(`${single.plan.write_pause.basis}, then up to 60 s waiting for the brain server at gbrain+tls://${at}`);
     expect(single.plan.write_pause.basis).not.toContain('brain server');
     expect((await run({ env: serving(), text: true })).stdout).toContain(`Expected write pause: about ${accepted.plan.write_pause.seconds} s (`);
+  });
+
+  test('a plan that will check a brain server names the older-server probe loss; others name none', async () => {
+    const accepted = await run({ env: serving() });
+    const single = await run({ hosts: 1, env: { HOME: home } });
+    expect(accepted.plan.served_probe_known_losses).toEqual([OLDER_SERVER_PROBE_LOSS]);
+    expect(OLDER_SERVER_PROBE_LOSS).toContain('older than this release');
+    expect(OLDER_SERVER_PROBE_LOSS).toContain('upgrade the brain server');
+    expect(single.plan.served_probe_known_losses).toBeUndefined();
+    expect((await run({ env: serving(), text: true })).stdout).toContain(`Brain server check, known loss: ${OLDER_SERVER_PROBE_LOSS}`);
   });
 
   test('config evidence that does not count leaves a single-host plan\'s JSON and hash as before', async () => {

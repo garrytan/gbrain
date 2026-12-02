@@ -86,7 +86,7 @@ function agentPurge(engine: BrainEngine, params: Record<string, unknown>): Promi
 }
 
 async function approvalCount(engine: BrainEngine): Promise<number> {
-  return Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM config WHERE key LIKE 'policy.approval.%'"))[0]!.n);
+  return Number((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM config WHERE key LIKE 'policy.approval.%' AND key NOT LIKE 'policy.approval.by.%'"))[0]!.n);
 }
 
 async function setRules(engine: BrainEngine, rules: PolicyRule[]): Promise<void> {
@@ -507,16 +507,24 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
     expect(code(await caught(() => withCallerAccess(CAROL, () => getLedgerAction(remote, { action_id: open.action_id }))))).toBe('ledger_action_not_found');
   });
 
-  test('an engine without raw SQL (the Rust engine): whoami shared is null and a member reads only actions labelled for it, never a raw SQL error', async () => {
+  test('an engine without raw SQL (the Rust engine): whoami answers shared through its typed read, null only when that read fails too, and a member reads only actions labelled for it, never a raw SQL error', async () => {
+    // On the Rust trunk the access check runs on the typed readCallerPageAccess, which the Rust engine serves. Refusing it
+    // too keeps this case on the path it checks: an engine that cannot run the access check reads only labelled actions.
     const noRawSql = new Proxy(engine, { get(target, prop, receiver) {
       if (prop === 'executeRaw' || prop === 'executeRawDirect') return async () => { throw capabilityMissing('raw_sql', String(prop)); };
-      // The reader check is a typed read on the multi-user trunk; the Rust store refuses its member-access part for a
-      // caller whose member pages, grants or lineage widen it, and the ledger falls back to the labelled rule.
-      if (prop === 'readCallerPageAccess') return async () => { throw capabilityMissing('pages', 'readCallerPageAccess'); };
+      if (prop === 'readCallerPageAccess') return async () => { throw capabilityMissing('pages', String(prop)); };
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     } }) as BrainEngine;
-    expect((await op('whoami').handler(localCtx(noRawSql), {}) as { shared: boolean | null }).shared).toBeNull();
+    // whoami's shared read is the typed hasNonOwnerAccessHolder, which the Rust engine serves, so an engine without raw
+    // SQL still answers; it answers null only when that typed read fails too, never "not shared".
+    expect((await op('whoami').handler(localCtx(noRawSql), {}) as { shared: boolean | null }).shared).toBe(false);
+    const noTypedReads = new Proxy(noRawSql, { get(target, prop, receiver) {
+      if (prop === 'hasNonOwnerAccessHolder') return async () => { throw capabilityMissing('access_control', String(prop)); };
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } }) as BrainEngine;
+    expect((await op('whoami').handler(localCtx(noTypedReads), {}) as { shared: boolean | null }).shared).toBeNull();
 
     await engine.setConfig(OWNER_MEMBER_KEY, 'owner-example');
     const remote = { ...localCtx(engine), remote: true } as OperationContext;

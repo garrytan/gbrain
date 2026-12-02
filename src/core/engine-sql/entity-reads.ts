@@ -7,6 +7,7 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import { extractionLagStatement } from './pages.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { MENTION_COUNT_MARGIN_SECONDS } from './mention-pass.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { QUARANTINE_KEY, quarantineFilterFragment } from '../quarantine.ts';
@@ -113,6 +114,11 @@ export interface MentionIndexRecount {
   fingerprint: string;
   /** The fingerprint the caller read; the row is updated only while it still holds this one. */
   expectedFingerprint: string | null;
+  /**
+   * The clock reading taken with `pending` (`countPagesDueForMentionsAt`, microsecond ISO text); the row saves it less
+   * `MENTION_COUNT_MARGIN_SECONDS` as `counted_at`. Unset: the write's own time less the margin.
+   */
+  countedAt?: string | null;
 }
 
 /**
@@ -122,24 +128,53 @@ export interface MentionIndexRecount {
  */
 export async function recountMentionIndexStatus(exec: SqlExecutor, sourceId: string, r: MentionIndexRecount): Promise<void> {
   await exec.executeRaw(
-        `UPDATE mention_index_status SET pending = $2, counted_at = now(), policy_fingerprint = $3, updated_at = now(),
+        `UPDATE mention_index_status SET pending = $2, counted_at = COALESCE($5::text::timestamptz, now()) - ($6::int * interval '1 second'), policy_fingerprint = $3, updated_at = now(),
                 state = CASE WHEN state = 'complete' AND $2::int > 0 THEN 'pending' ELSE state END
           WHERE source_id = $1 AND policy_fingerprint IS NOT DISTINCT FROM $4`,
-        [sourceId, r.pending, r.fingerprint, r.expectedFingerprint]);
+        [sourceId, r.pending, r.fingerprint, r.expectedFingerprint, r.countedAt ?? null, MENTION_COUNT_MARGIN_SECONDS]);
 }
 
-/** Live pages due for the mention pass: no mention state, or state behind the page's content or the extractor version. */
-export async function countPagesDueForMentions(exec: LegacyUnscopedRead, q: MentionDueQuery): Promise<number> {
+/** The due count and the clock reading taken in the same statement (`countPagesDueForMentionsAt`). */
+export interface MentionDueCountAt {
+  n: number;
+  /** `2026-08-10T12:00:00.000123Z`: the statement's time with its microseconds, for a status row's `counted_at`. */
+  countedAt: string;
+}
+
+/**
+ * `2026-08-10T12:00:00.000123Z`: a time with its microseconds, the text `counted_at` is read and written as.
+ * Under READ COMMITTED it is the count statement's own time, so a page written after it cannot fall before it.
+ * Under REPEATABLE READ or SERIALIZABLE (a role or database default can set them) the count sees the
+ * transaction's snapshot, so it is the transaction's start: never newer than that snapshot.
+ */
+const STATEMENT_TIME_US = `to_char((CASE WHEN current_setting('transaction_isolation') = 'read committed' THEN statement_timestamp() ELSE now() END) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+function dueForMentionsFrom(q: MentionDueQuery) {
   const source = q.sourceId ?? null;
   const due = sqlFragment`(s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM ${q.mentionVersion})`;
   const aliasDue = q.aliases
     ? sqlFragment` OR (p.type = ANY(${[...q.aliases.types]}::text[]) AND (s.alias_revision IS DISTINCT FROM p.knowledge_revision OR s.alias_version IS DISTINCT FROM ${q.aliases.version}))`
     : sqlFragment``;
   const priv = q.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('p'))}` : sqlFragment``;
-  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
-        WHERE p.deleted_at IS NULL AND (${source}::text IS NULL OR p.source_id = ${source}) AND (${due}${aliasDue})${priv}`);
+  return sqlFragment`FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
+        WHERE p.deleted_at IS NULL AND (${source}::text IS NULL OR p.source_id = ${source}) AND (${due}${aliasDue})${priv}`;
+}
+
+/** Live pages due for the mention pass: no mention state, or state behind the page's content or the extractor version. */
+export async function countPagesDueForMentions(exec: LegacyUnscopedRead, q: MentionDueQuery): Promise<number> {
+  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n ${dueForMentionsFrom(q)}`);
   const rows = await exec.executeRaw<{ n: number }>(text, params);
   return Number(rows[0]?.n ?? 0);
+}
+
+/**
+ * `countPagesDueForMentions` and the time of its own statement, read in that statement so no write can fall between the
+ * count and the time. A status write saves the time (less the margin) as `counted_at`.
+ */
+export async function countPagesDueForMentionsAt(exec: LegacyUnscopedRead, q: MentionDueQuery): Promise<MentionDueCountAt> {
+  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n, ${trustedSql(STATEMENT_TIME_US)} AS counted_at ${dueForMentionsFrom(q)}`);
+  const rows = await exec.executeRaw<{ n: number; counted_at: string }>(text, params);
+  return { n: Number(rows[0]?.n ?? 0), countedAt: String(rows[0]?.counted_at) };
 }
 
 export interface SiblingCandidateRow { slug: string; title: string | null; type: string | null; identity: string | null }

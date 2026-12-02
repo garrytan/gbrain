@@ -125,7 +125,7 @@ impl Brain {
         })
     }
 
-    /// `countPagesBy({ sourceId?, sourceIds?, since?, typeGroups? })`: `{ bySourceType,
+    /// `countPagesBy({ sourceId?, sourceIds?, since?, typeGroups?, untrusted? })`: `{ bySourceType,
     /// byTypeGroup, total }`.
     #[napi]
     pub fn count_pages_by<'env>(

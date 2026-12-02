@@ -67,6 +67,7 @@ getTimelineForDate	timeline rows reveal private pages unless excludePrivate forc
 getUnverifiedExtractionPageIds	client picks page ids; the server does not check that the caller may read those pages
 getVersions	old page bodies; privacy flag-gated
 getWorktreeBinding	answers the worktree binding (host checkout path, coordination path, owner host) of any source the client names; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
+hasNonOwnerAccessHolder	client picks the owner member id; the answer says whether the brain has any other enabled access holder
 hasNotifierCoverage	boolean only; counted across every source and private page, with the scope the client chose
 hasSupersedeEdges	boolean only; counted across every source and private page, with the scope the client chose
 hasUnsealedPages	reveals presence of unsealed private pages unless excludePrivate forced

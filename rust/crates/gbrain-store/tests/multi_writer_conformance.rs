@@ -22,7 +22,7 @@ mod common;
 mod memory_env;
 
 use common::mu::{
-    self, CommitPosition, L2_LOG, L3_SERVER, LEASE_LOST, LeaseToken, LostReason, MuStore, MuTxn,
+    self, CommitPosition, L3_SERVER, LEASE_LOST, LeaseToken, LostReason, MuStore, MuTxn,
     SingleFlightKey, TxnMode, TxnOptions, WriteOrigin,
 };
 use common::{StoreMode, TempDir, clock, open, open_in};
@@ -783,6 +783,68 @@ fn assert_lost(e: &StoreError, reason: LostReason, what: &str) {
         Some(reason.as_str()),
         "{what}: {e}"
     );
+}
+
+/// C06 twin, the managed write guard's lease fence once explicit transactions stop holding the writer
+/// (M3): a transaction that passed its drain lease fence and then paused past the lease's expiry
+/// commits nothing, on a cursor-only write path as on a guarded page write. Today an explicit
+/// transaction holds the writer (`serialized_transactions`), so no takeover can commit while it is
+/// open, and the fence is checked at the transaction's start time, as Postgres checks `now()` once
+/// under `FOR KEY SHARE`. The multi-writer mode must recheck every recorded fence at commit against
+/// the current clock, or refuse `engine_capability_missing` while `serialized_transactions` is off.
+#[test]
+#[ignore = "multi_writer"]
+fn c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer() {
+    let b = brain("c06-fence");
+    b.set_brain_enabled(true).unwrap();
+    let holder = "00000000-0000-4000-8000-0000000000c6";
+    let fenced = |write: &dyn Fn(&Store) -> gbrain_store::error::Result<Value>| {
+        b.acquire_cycle_lock("drain", &lock(1, holder, 1.0))
+            .unwrap()
+            .expect("the drain lease");
+        let tx = b.begin_transaction(false).unwrap();
+        let passed = tx
+            .sync_store_rows("lease_fence", &[json!("drain"), json!(holder)])
+            .unwrap();
+        assert_eq!(passed.as_array().map(Vec::len), Some(1), "the fence holds");
+        // The holder pauses past the one-minute lease; nobody renews it.
+        b.clock.advance(120_000_000);
+        let outcome = write(&tx).and_then(|_| tx.commit_transaction());
+        if outcome.is_err() {
+            let _ = tx.rollback_transaction();
+        }
+        outcome
+    };
+    // A cursor-only write: no guarded row changes, only the checkpoint.
+    let cursor = fenced(&|tx| {
+        tx.sync_store_write(
+            "cursor_insert",
+            &[json!("sync"), json!("k1"), json!("[{}]")],
+        )
+    });
+    assert_eq!(cursor.unwrap_err().code, LEASE_LOST);
+    let fresh = b
+        .sync_store_write(
+            "cursor_insert",
+            &[json!("sync"), json!("k1"), json!("[{}]")],
+        )
+        .unwrap();
+    assert_eq!(
+        fresh,
+        json!([{ "fingerprint": "k1" }]),
+        "the stale cursor committed"
+    );
+    // A guarded page write in scope.
+    let page_write = fenced(&|tx| {
+        tx.apply_write_trust(&["gbrain.write_sources".into()], &[r#"["default"]"#.into()])?;
+        tx.put_page(
+            "protected",
+            &page("from the paused holder"),
+            &PutPageOptions::default(),
+        )
+    });
+    assert_eq!(page_write.unwrap_err().code, LEASE_LOST);
+    assert!(!exists(&b, "protected"));
 }
 
 /// C06, the token-fenced cycle lock (today's `acquire_lease`): after a takeover the old holder cannot refresh the lock, release it, or write
@@ -3085,16 +3147,14 @@ fn page_created_us(s: &Store, slug: &str) -> i64 {
     gbrain_store::env::parse_iso(snap["page"]["created_at"].as_str().unwrap()).unwrap()
 }
 
-/// PENDING ON L5 hosts (the follower row-time floor is the hosts lane's: the ruling is that the promoted primary's clock floor and
-/// its fence arrive with the host lane) and on a public follower-apply member (`apply_log` stays a stub: L2 has only
-/// `commit_log::apply_record` over a raw write handle). Not a C22 failure.
 /// C22, log replay by a follower (I-4.v2, I-4.v2.1): the log's commit times strictly rise in position order and the newest equals
 /// `last_commit_time()`. The primary reopens on a clock BELOW its persisted floor and every row time it then writes is at or above
 /// that floor. A follower is given the log's actual records (not just its newest position), on a clock below the applied floor, and
-/// is promoted: its floor is `max(its M\0ctime, the last applied commit_time)` and every row time it writes is at or above it. Row
-/// times are compared with the floor only, never with each other as commit order.
+/// is promoted: its floor is `max(its M\0ctime, the last applied commit_time)`, its first commit time is above it, and every row time
+/// it writes is at or above it. Row times are compared with the floor only, never with each other as commit order. The follower is
+/// the commit-log lane's real one (`gbrain_store::follower`, through `mu::follow`, `mu::apply_log` and `mu::promote_from_log`): seeded
+/// with a snapshot of the primary before its commits, it applies the primary's own log page.
 #[test]
-#[ignore = "multi_writer"]
 fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_multi_writer() {
     use memory_env::{Clock, T0};
     const PRIMARY_HOST: &str = "a0000000-0000-4000-8000-0000000000a1";
@@ -3109,9 +3169,7 @@ fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_m
     // already exists keeps its old `created_at`, which would say nothing about the clock at this open.
     let open_at = |dir: &Path, clock: Arc<Clock>, host: &str| -> Store {
         std::fs::create_dir_all(dir).unwrap();
-        mu::open_logged(&dir.join("records.redb"), true, clock, host)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .store
+        mu::open_dir_logged_on(dir, true, clock, host).unwrap_or_else(|e| panic!("{e}"))
     };
     let write_fresh = |s: &Store, prefix: &str| -> Vec<i64> {
         for n in 0..4 {
@@ -3126,6 +3184,8 @@ fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_m
     let primary = open_at(&primary_at, Clock::at(T0), PRIMARY_HOST);
     primary
         .read_commit_log(None, 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let follower = mu::follow(&primary, &follower_at, &follower_dir.path().join("snap"))
         .unwrap_or_else(|e| panic!("{e}"));
     for i in 0..8 {
         let tx = begin_host(&primary, i);
@@ -3153,21 +3213,30 @@ fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_m
     clock::row_times_at_or_above_floor(floor, &write_fresh(&reopened, "primary-after-open"))
         .unwrap_or_else(|e| panic!("{e}"));
 
-    // The follower: its clock reads far below the applied floor. It is given every record, applies them in order, and is promoted.
-    let follower = open_at(&follower_at, Clock::at(floor - 10_000_000), FOLLOWER_HOST);
-    let applied = follower
-        .apply_log(&log.records)
-        .unwrap_or_else(|e| panic!("{e}"));
+    // The follower is given the primary's log page, applies it in order, and is promoted on a clock far below the applied floor.
+    let applied = mu::apply_log(&follower, &log).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         applied, log.newest,
         "the follower did not apply the whole log"
     );
-    let own = follower
-        .last_commit_time()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let promoted_floor = follower
-        .promote_from_log(applied)
-        .unwrap_or_else(|e| panic!("{e}"))
+    let own = Some(
+        follower
+            .last_commit_time()
+            .unwrap_or_else(|e| panic!("{e}")),
+    );
+    drop(reopened);
+    let promoted = mu::promote_from_log(
+        follower,
+        log.records.last(),
+        true,
+        Clock::at(floor - 10_000_000),
+        FOLLOWER_HOST,
+        "test: the primary was closed before the promotion",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let follower = promoted.store;
+    let promoted_floor = promoted
+        .floor
         .expect("a floor after a promotion from a non-empty log");
     assert_eq!(
         Some(promoted_floor),
@@ -3177,6 +3246,18 @@ fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_m
     assert!(
         promoted_floor >= floor,
         "the promoted floor is below the applied commit time"
+    );
+    let first = follower
+        .read_commit_log(applied, 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        first
+            .records
+            .first()
+            .expect("the promotion's first commit")
+            .commit_time
+            > promoted_floor,
+        "the promoted follower's first commit time is not above its floor"
     );
     clock::row_times_at_or_above_floor(promoted_floor, &write_fresh(&follower, "promoted"))
         .unwrap_or_else(|e| panic!("{e}"));
@@ -3374,14 +3455,30 @@ fn mu_adapter_stubs_are_still_pending() {
     let store = open(&dir);
     // Landed members (I-1 `begin_with`, `single_flight`, `Transaction::commit`) are asserted in
     // `mu_adapter_landed_members_behave` below; this test lists only the stubs.
+    // Landed with the commit-log lane, so no longer stubs: the follower's apply and promotion (`mu::apply_log`,
+    // `mu::promote_from_log`, over `gbrain_store::follower::Follower`). An empty follower refuses a log page with the
+    // follower's own `snapshot_required`, never a pending error.
+    let empty = mu::Follower::open(&dir.path().join("follower")).unwrap();
+    let no_brain = mu::apply_log(
+        &empty,
+        &mu::LogPage {
+            records: Vec::new(),
+            oldest_retained: None,
+            newest: None,
+            snapshot_required: false,
+            lineage: Vec::new(),
+            brain_id: "no-brain".into(),
+        },
+    )
+    .unwrap_err();
     assert_eq!(
-        owner("apply_log", store.apply_log(&[])),
-        L2_LOG,
-        "no Store member applies commit records: a public follower-apply path is still missing"
+        no_brain.code,
+        gbrain_store::follower::SNAPSHOT_REQUIRED,
+        "{no_brain}"
     );
-    assert_eq!(
-        owner("promote_from_log", store.promote_from_log(None)),
-        L2_LOG
+    assert!(
+        mu::pending_owner(&no_brain).is_none(),
+        "apply_log is real: {no_brain}"
     );
     // Landed with the commit-log lane, so no longer stubs: on a store with the switch off, the clock floor is unset and the
     // log read is refused as a brain that keeps no log (never a pending error).

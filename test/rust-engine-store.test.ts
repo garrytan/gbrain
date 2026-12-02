@@ -181,11 +181,12 @@ describe('Rust engine on the store', () => {
 
   withAddon('a transaction setting the engine does not keep refuses before any work', async () => {
     const { engine } = await open();
-    // gbrain.topology_change is read by a PGLite guard trigger the store does not run: setting it would be a guard
-    // nobody enforces, so both setting members refuse it (transaction-settings parity covers the kept names).
+    // gbrain.refresh_barrier is read by PGLite schema SQL the store does not run: setting it would be a check nobody
+    // enforces, so both setting members refuse it (transaction-settings parity covers the kept names, and
+    // gbrain.topology_change is now kept: the managed writer guard reads it).
     for (const run of [
-      (tx: RustEngine): Promise<unknown> => tx.readTransactionSettings(['gbrain.topology_change']),
-      (tx: RustEngine): Promise<unknown> => tx.applyTransactionSettings(['gbrain.topology_change'], ['true']),
+      (tx: RustEngine): Promise<unknown> => tx.readTransactionSettings(['gbrain.refresh_barrier']),
+      (tx: RustEngine): Promise<unknown> => tx.applyTransactionSettings(['gbrain.refresh_barrier'], ['true']),
     ]) {
       const refusal = await engine.transaction((tx) => run(tx as RustEngine)).then(() => null, (error: unknown) => error);
       expect(refusal).toMatchObject({ code: 'engine_capability_missing', reason: 'transactions' });

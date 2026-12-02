@@ -18,7 +18,7 @@ Jobs your agent could take on (last 7 days, ranked by estimated minutes saved in
    Pages: email/launch-follow-up, email/contract-question
    Do it with: gbrain waiting
    Take it: gbrain propose accept 2 --expect waiting_on_you@1a2b3c4d
-Nothing found for: meeting_prep, repeat_question, bulk_senders.
+Nothing found for: meeting_prep, repeat_question, bulk_senders, repeat_task, repasted_context.
 Estimates are assumptions, not measurements, and jobs overlap, so there is no total. Change one with
 gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with gbrain config set value.hourly_usd <rate>.
 ```
@@ -32,6 +32,26 @@ gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with 
 | `meeting_prep` | Meetings with the same title at least twice in the window, at least once in the next 7 days, and no prep page (no note whose title contains it, and no non-meeting page linking to it) | calendar pages |
 | `repeat_question` | A question you asked in two different agents (for example Claude Code and Codex) | the [conversation archive](conversation-archive.md) |
 | `bulk_senders` | Senders of three or more threads, or of promotions, social or forum mail, that you have never written to (a thread listing several of them counts once) | email pages |
+| `repeat_task` | The same opening request (its first sentence, at least 4 words, not a question) in three or more conversations | the conversation archive |
+| `repasted_context` | The same pasted block of 200 or more characters in two or more conversations (Claude Code marks pastes; other agents' sessions have none to find) | the conversation archive |
+
+The three conversation signals share one bounded read of the archive (at most 8 MiB of page text leaves the database)
+and count conversations, not day pages: a conversation that runs over several days counts once, and so does one
+archived into two sources. They read only pages whose speaker marker the archive wrote for you and gbrain trusts, so a
+headless or scripted session the importer could not tie to you is read as nobody's. On those pages they read only your
+messages, skip slash commands and the harness's own bookkeeping, and treat pasted text as paste even when the archive
+split a long message across blocks or pages. Pages are read in part order (part 10 after part 9), and a paste carries
+from one page to the next only between consecutive parts of one day; a paste split across pages counts the same as
+the same paste read whole. A paste cut off before its closing tag never counts as a repeat, and
+nothing is saved. When the read stopped at its size limit and a conversation signal found nothing, the listing says
+so (`quiet_capped` in `--json`). `repeat_task` suggests `gbrain skillify scaffold <name> --description "<what the task does>"
+--dry-run`, a preview that writes nothing; outside an agent, where no skills folder is known, it lists the files under
+`<skills folder>` and says how to name one. Accepting
+`repasted_context` returns pages to read, not a command that saves the paste. A page saved from it must have readers no
+broader than those of every conversation the brief cites, up to three (`readable_by` is set per page, so the same source
+is not enough); when that cannot be shown, leave it as a draft. A conversation that began before
+the window opens with its first message inside it. The sentences for `repeat_task` and `repasted_context` also say how
+many conversations were read.
 
 `--days N` (1 to 90, default 7) sets how far back it looks. Calendar series are counted over four times that window
 and the days ahead. Each detector reads a bounded number of rows. The sentences carry counts only: never a name, a
@@ -50,6 +70,8 @@ printed with every job so you can check and change them:
 | `meeting_prep` | 8 per meeting | the meetings in the series in the next 7 days |
 | `bulk_senders` | 0.25 per thread | per week: bulk threads a week, from the window |
 | `repeat_question` | 3 per repeat | per week: repeats beyond the first, from the window |
+| `repeat_task` | 5 per repeat | per week: conversations beyond the first that opened with the same request |
+| `repasted_context` | 2 per repeat | per week: conversations beyond the first that got the same paste |
 
 Jobs are ranked by minutes in the next 7 days (a one-time backlog counts once, a weekly rate one week). Minutes are
 rounded down (under 5, to the minute; from 5 up, to a multiple of 5). Jobs overlap, so nothing adds them up.
@@ -64,7 +86,28 @@ the key.
 
 ## Which skill does the job
 
-For each job, gbrain asks the [skill resolver](skill-resolver.md) which installed skill fits, using the same word match
+An installed skill can say which jobs it does, in its SKILL.md front matter (gskills' registry uses the same shape):
+
+```yaml
+gbrain_jobs:
+  - signal: owe_reply                 # one of the signals above
+    job: Draft replies to threads you owe   # one line, at most 80 characters
+    requires: [gmail]                 # any of gmail, calendar, transcripts
+    est_minutes_per_unit: 2           # optional: the skill's own estimate
+    install: <how to install it>      # optional; never shown, never run
+```
+
+The field is optional. A skill that declares a job, and whose `requires` this brain meets (a synced Google source that
+reads mail or calendar, or one of your archived conversations), does that job ahead of the word match below; when several
+qualify, the first in catalog order wins. Its job line shows beside the skill, and its `est_minutes_per_unit` as "the
+skill's own figure: about N minutes each, estimated" under gbrain's own estimate. gbrain never ranks on that figure and
+never shows `install`. gbrain reads only skills already in a built skill index: rebuild the
+index after adding the field, for Claude Code with `gbrain skills index build --catalog claude-user --dir ~/.claude/skills
+--harness claude-code` (each harness's command is in the [skill resolver guide](skill-resolver.md#build-a-catalog-per-harness)). It never reads a deprecated, ineligible or hidden skill, and never one from a
+catalog that shows names only (a cloned repository's skills), whose author it does not trust to claim one of your jobs. An entry naming a signal this gbrain does not know is ignored with a `propose_skill_jobs_ignored` notice;
+`gbrain skills check <skill folder>` lists it, and any entry it had to leave out, as a row.
+
+Otherwise, for each job, gbrain asks the [skill resolver](skill-resolver.md) which installed skill fits, using the same word match
 as `gbrain skills resolve --text`. It sends a fixed description of the job (for example "reply to email threads I
 owe an answer"), never the job's own text, and it runs with skill vectors and the model picker off, whatever your
 resolver settings say. When no skill matches, or no skill index is built, the job names the gbrain command that does
@@ -97,18 +140,20 @@ with `propose_list_changed` and nothing is recorded, so the stored estimate and 
 
 Accepting keeps the estimate you were shown (your rate included) and the job's pages (for `meeting_prep`, every meeting
 in the series in the next 7 days that the estimate counted, up to 100; the brief names the earliest), and repeating the accept
-changes neither; declining and accepting again starts a new record. Accept then prints a first unit of work, a preview
-that sends, writes and changes nothing:
+changes neither; declining and accepting again starts a new record. Accept then prints a first unit of work, a preview:
+only the acceptance is saved and no work has started. When the listing named an installed skill for the job, the
+brief names it too (`brief.skill` in `--json` and `propose_decide`):
 
 ```text
 $ gbrain propose accept 1 --expect owe_reply@1a2b3c4d
 owe_reply (rank 1): accepted (verified in the stored state).
 Estimate kept: about 25 min, one-time (9 threads × 3 min; estimate).
-First unit (a preview: accepting sent, wrote and changed nothing):
+First unit (a preview: only your acceptance was saved; no work has started):
   Draft a reply to each of these threads, oldest first, for the owner to review. Send nothing.
   - email/offsite-dates (source mail)
   - email/hiring-loop (source mail)
   - email/intro-acme-example (source mail)
+  Do it with: skill reply-drafter (claude-code-user)
   Command: gbrain loops list --type unanswered_inbound
 Track it: gbrain propose status
 ```
@@ -129,7 +174,7 @@ the CLI exits 1 and MCP returns `propose_answer_unverified`; run `gbrain propose
   when one of the loops the job counted on it closed as done (a mute, a drop or an expiry does not count, and neither
   does a newer loop on the same page; a job accepted before loops were stored counts any of the page's loops). For
   `meeting_prep`, a meeting counts when a page linking to it was created after you accepted and before the meeting
-  started (a note written afterwards is a recap, not prep; a meeting whose start is not a real date is skipped). `bulk_senders` and `repeat_question` say "not measured" rather
+  started (a note written afterwards is a recap, not prep; a meeting whose start is not a real date is skipped). `bulk_senders`, `repeat_question`, `repeat_task` and `repasted_context` say "not measured" rather
   than 0. A read that fails says "unavailable", never 0.
 - **Logged**: actions agents logged to the [action ledger](action-ledger.md) with approval rule `propose:<signal>`
   ("at least N" when the ledger read hit its bound).

@@ -98,6 +98,12 @@ mod lane_head;
 mod lane_head_tests;
 #[cfg(test)]
 mod lease_order_tests;
+mod managed_connector_apple;
+#[cfg(test)]
+mod managed_connector_apple_tests;
+mod managed_connector_google;
+#[cfg(test)]
+mod managed_connector_google_tests;
 mod managed_connector_store;
 #[cfg(test)]
 mod managed_connector_store_tests;
@@ -139,6 +145,7 @@ mod worktree_claim_tests;
 mod worktree_rows;
 mod worktrees;
 pub(crate) use worktrees::worktree_owner_host;
+pub(crate) use worktrees::{brain_managed_in, is_brain_mode_key};
 
 /// Whether the source holds a worktree binding at its current incarnation (the doctor's `bound`).
 pub(crate) fn is_source_claimed(read: &dyn KvRead, source_id: &str) -> Result<bool> {

@@ -12,8 +12,9 @@
  *   (`write_conflict`) and the transaction runs again. Single-user mode reads nothing, as before.
  * - `lockWorktrees` and `lockChange` are plain reads, which put the rows in that read set; the callers' compare-and-set
  *   checks (owner epoch, topology generation, incarnation, state) stay as they are.
- * - `bound`, `synchronousCommit` and `markTopologyChange` change nothing and skip no lock: the store commits durably, has
- *   no lock wait to bound and no trigger that a topology change must pass.
+ * - `bound` and `synchronousCommit` change nothing and skip no lock: the store commits durably and has no lock wait to bound.
+ * - `markTopologyChange` sets `gbrain.topology_change` to `on` for the rest of the transaction, as its SQL does: the
+ *   store's managed writer guard (gbrain-store `write_scope.rs`) reads it there.
  *
  * While the managed_persistence hold is on (every user's Rust brain), each call refuses exactly as the executeRaw it
  * replaced did (managed-hold.ts).
@@ -29,10 +30,12 @@ import { assertStoreSerializedTransactions, storeCall } from './common.ts';
 import { heldStore } from './managed-hold.ts';
 import { readAccessTokenWriteGrant, readLocalWriterRow, readOAuthClientWriteGrant } from './persistence.ts';
 import { readBrainMode } from './writer-release.ts';
+import { applyTransactionSettings } from './transactions.ts';
+import { TOPOLOGY_CHANGE } from './write-scope.ts';
 
 const MEMBER = 'topologyStore';
 
-function rustTopologyStore(brain: StoreBrain): TopologyStore {
+function rustTopologyStore(engine: RustEngine, brain: StoreBrain): TopologyStore {
   const call = <T>(run: () => Promise<T>): Promise<T> => storeCall({ member: MEMBER }, run);
   const rows = <T>(kind: string, args: Record<string, unknown>): Promise<T> => call<T>(() => brain.topologyRows({ kind, ...args }));
   const write = <T>(kind: string, args: Record<string, unknown>): Promise<T> => call<T>(() => brain.topologyWrite({ kind, ...args }));
@@ -41,7 +44,8 @@ function rustTopologyStore(brain: StoreBrain): TopologyStore {
   return {
     contentReceiptRows: (worktreeIds, hostId, sourceIds) => call<ContentReceiptRow[]>(() => brain.contentReceiptRows(worktreeIds, hostId, sourceIds ?? null)),
     async swapConfigValue(key, value, expected) { await call(() => brain.swapConfigValue(key, value, expected)); },
-    bound: none, synchronousCommit: none, markTopologyChange: none,
+    bound: none, synchronousCommit: none,
+    markTopologyChange: () => applyTransactionSettings.call(engine, brain, [TOPOLOGY_CHANGE], ['on']),
     async lockBrain() {
       assertStoreSerializedTransactions(brain, 'topologyStore.lockBrain');
       // Multi-user mode: the brain row's lock becomes a read of the brain's stored mode, so a mode change committed before the
@@ -156,5 +160,5 @@ function rustTopologyStore(brain: StoreBrain): TopologyStore {
 
 /** `topologyStore()`: the store over this engine's store handle; called on a transaction, every call runs in it. */
 export const topologyStore = async function topologyStore(this: RustEngine, brain: StoreBrain): Promise<TopologyStore> {
-  return heldStore(this, rustTopologyStore(brain));
+  return heldStore(this, rustTopologyStore(this, brain));
 };

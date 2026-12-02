@@ -16,8 +16,9 @@ import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { servedCapabilities } from '../src/core/rust-engine/store-capabilities.ts';
 import { capabilitiesForEngineKind } from '../src/core/engine-capabilities.ts';
 import { rustMultiuserFromEnv, RUST_MULTIUSER_CONFIG_KEY } from '../src/core/rust-engine/multiuser-switch.ts';
-import { OPTIMISTIC_TRANSACTION_RETRIES, rustTransactionDeadlineMs } from '../src/core/rust-engine/optimistic-transaction.ts';
+import { OPTIMISTIC_TRANSACTION_RETRIES, rustTransactionDeadlineMs, withTransactionDeadline } from '../src/core/rust-engine/optimistic-transaction.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { rustLeases } from '../src/core/rust-engine/store-members/leases.ts';
 
 const TARGET = detectAddonTarget();
@@ -267,6 +268,40 @@ describe('Rust engine in multi-user mode', () => {
     // Pools shut down when their attempt ends; their threads exit right after.
     for (let i = 0; i < 50 && live() > before; i++) await new Promise((resolve) => setTimeout(resolve, 20));
     expect(live()).toBeLessThanOrEqual(before);
+  });
+
+  // The brain server's transaction time limit reaches the store as this deadline, so a key wait inside a served
+  // transaction ends with it even when neither the call nor the environment sets one.
+  withAddon('a deadline the options carry ends the transaction with timeout and keeps nothing', async () => {
+    const engine = await open(true);
+    delete process.env.GBRAIN_RUST_TXN_DEADLINE_MS;
+    const err = await errorOf(() => engine.transaction(async (tx) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await tx.putPage('notes/served-late', note('Late'));
+      return 'done';
+    }, withTransactionDeadline(undefined, Date.now() + 100)));
+    expect(err.code).toBe('timeout');
+    expect(await engine.getPage('notes/served-late')).toBeNull();
+  });
+
+  // Inside a multi-user transaction a statement's store calls run under the statement's own deadline too, so a counter
+  // admission that waits for a key a retried write holds ends with the statement, not only with the transaction. The
+  // wait itself needs a holder this file cannot make; the store's tests cover it (occ_kv_counter_tests.rs).
+  withAddon('a statement inside a transaction runs its store calls under the statement deadline', async () => {
+    const engine = await open(true);
+    const proto = (addon!.Brain as { prototype: { withDeadline(at: number): unknown } }).prototype;
+    const original = proto.withDeadline;
+    const seen: number[] = [];
+    proto.withDeadline = function (this: unknown, at: number) { seen.push(at); return original.call(this, at); };
+    const deadlineAt = Date.now() + 20_000;
+    try {
+      await engine.transaction(async (tx) => {
+        await withStatementDeadline({ startedAt: Date.now(), deadlineAt, expired: false },
+          () => tx.putPage('notes/statement', note('Statement')));
+      });
+    } finally { proto.withDeadline = original; }
+    expect(seen).toContain(deadlineAt);
+    expect((await engine.getPage('notes/statement'))?.title).toBe('Statement');
   });
 
   // Second-model review 2.3: a callback that resumes after its deadline cannot write through the outer engine.

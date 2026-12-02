@@ -74,6 +74,21 @@ export function ownConsumerForcedReason(): string | null { return ownConsumerFor
 /** Test seam. */
 export function resetOwnConsumerForTest(): void { ownConsumerForced = null; }
 
+/**
+ * The owner-socket role of an engine that has one (the Rust engine: `owner` when this process opened the store,
+ * `client` when it reaches the owner over its socket, null mid-election), or undefined for an engine with no owner
+ * socket (PGLite, Postgres, and a Rust client of a brain server).
+ *
+ * A client of a brain server (multi-user trunk, rust-engine/served/engine.ts) never elects, so its `ownerRole` stays null
+ * for good; read as mid-election, its consumer would back off forever and every write it admits would stay queued
+ * (`write_pending`). Its transactions cross protocol v3, unlike the owner socket's, so it publishes what it admits with
+ * the full consumer it ran before the owner-role rule.
+ */
+export function ownerSocketRole(engine: object): 'owner' | 'client' | null | undefined {
+  if (!('ownerRole' in engine) || (engine as { servedClient?: unknown }).servedClient === true) return undefined;
+  return (engine as { ownerRole: 'owner' | 'client' | null }).ownerRole;
+}
+
 /** The owner a waiter defers to, as its status and the `writer_pending` envelope name it. */
 export interface ElectedOwner { kind: string; pid: number; nonce: string; pid_ns: string | null; version: string; started_at: string; renewed_age_ms: number;
   restart_required: boolean; root_barrier_age_ms: number | null; mode: string }
@@ -151,8 +166,12 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
   electedOwner(): ElectedOwner | null { return this.owner ? ownerOf(this.owner) : null; }
   start(): void {
     this.stopping = false;
-    // A Rust brain in multi-user mode has clients on several hosts, so it elects like Postgres (audit row B8).
-    const elects = this.engine.kind === 'postgres' || rustMultiuserEngine(this.engine);
+    // A Rust brain in multi-user mode has clients on several hosts, so it elects like Postgres (audit row B8). That is the
+    // process whose open store runs multi-user; a client of an owner has no open store and follows the owner role below.
+    const multiuser = rustMultiuserEngine(this.engine);
+    // An engine with an owner socket (Rust) follows its owner role on every tick, so a client never consumes.
+    if (!multiuser && ownerSocketRole(this.engine) !== undefined) { this.schedule(0); return; }
+    const elects = this.engine.kind === 'postgres' || multiuser;
     if (!elects || ownConsumerForced !== null) { this.becomeFull('full', !elects ? 'single_process_engine' : `forced:${ownConsumerForced}`); return; }
     this.schedule(0);
   }
@@ -202,6 +221,21 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
   }
   private async doTick(): Promise<void> {
     if (this.stopping || this._mode === 'full') return;
+    // A multi-user Rust owner elects among the hosts' consumers like Postgres (start()), so the owner-role rule is for the rest.
+    const role = rustMultiuserEngine(this.engine) ? undefined : ownerSocketRole(this.engine);
+    if (role !== undefined) {
+      // The Rust engine: one process owns the store and runs the brain's one consumer. A client reaches it over the
+      // owner socket, where transactions do not cross, so it can never publish: it submits, waits and claims nothing,
+      // whatever persistence.single_consumer says (the setting's one-consumer rule always holds here, as on PGLite).
+      // When an election makes this process the owner, it consumes.
+      if (role === 'owner') { await this.becomeFull(this._mode === 'probing' ? 'full' : 'promoted', this._mode === 'probing' ? 'single_process_engine' : 'owner_lapsed'); return; }
+      if (role === 'client' && this._mode === 'probing') {
+        this._mode = 'waiter_only';
+        this.log('phase=consumer_probe reason=waiter_only message="this process reaches the brain\'s owner over its socket; the owner\'s consumer publishes, and this process claims nothing"');
+      }
+      this.backoff();
+      return;
+    }
     if (ownConsumerForced !== null) { await this.becomeFull('full', `forced:${ownConsumerForced}`); return; }
     const cancel = new AbortController();
     const timer = setTimeout(() => cancel.abort(new Error('probe_timeout')), this.opts.phaseMs ?? 5000);

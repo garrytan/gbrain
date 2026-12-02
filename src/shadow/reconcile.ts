@@ -50,6 +50,8 @@ export const RECONCILE_INTERVAL_ROWS = 500;
 const ENTRY_PAGE = 5000;
 const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
+/** How long a close waits for the dirty repairs it still owes (`drainThenStop`); a store that is slower leaves them owed to the next session. */
+export const DRAIN_AT_CLOSE_MS = 2_000;
 /** The retry of a dirty pass whose fact check failed: first after the debounce, then doubling, at most every 15 minutes. */
 const FACT_RETRY_MS = { first: DEBOUNCE_MS, max: 15 * 60_000 };
 const TICK_MS = 15 * 60_000;
@@ -206,6 +208,8 @@ const pause = (ms: number): Promise<void> => (ms > 0 ? new Promise((resolve) => 
 export class Reconciler {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly dirty = new Set<string>();
+  /** Dirty passes queued or running: the debounce timer takes `dirty` before it queues its pass, so the set alone does not say one is owed. */
+  private dirtyPasses = 0;
   /** Whether the primary has the fact fingerprint functions; read once, at the first repaired fact. */
   private fingerprintFunctions?: boolean;
   /** Fingerprint checks of repaired fact rows that failed (the store or the primary refused); a pass with one restores no coverage. */
@@ -246,6 +250,7 @@ export class Reconciler {
     if (whole) { this.fullQueued++; this.clearFullRetry(); } // a full pass queued for any reason takes the pending retry over
     const next = this.chain.then(() => this.pass(kind, relations, o.resume === true, o.fromDirty === true)).finally(() => { if (whole) this.fullQueued--; });
     this.chain = next.catch(() => undefined);
+    if (kind === 'dirty') { this.dirtyPasses++; void next.then(() => { this.dirtyPasses--; }, () => { this.dirtyPasses--; }); }
     return next;
   }
 
@@ -372,7 +377,49 @@ export class Reconciler {
   }
 
   /**
-   * The exit step of a closing process, run before `stop()`. A short command exits before the debounce above fires,
+   * The close's last repair, then `stop()`. Waits at most `ms` in all, and only when a dirty repair is owed: relations still
+   * waiting on the debounce (cancelled and coalesced into ONE final pass, queued after what is running, never alongside it) or
+   * a dirty pass already queued or running (its set is empty already). With nothing owed it just stops, so a quiet close
+   * costs nothing. On the deadline `stop()` ends the pass at its next read, keeping its progress; the relation stays owed to
+   * the child (its obligation is kept until a pass starting after it settles it), so the next session repairs it. A drain that
+   * ends on its deadline with relations coalesced also appends an `exit_cap` pass record naming them (`recordExitCap`). Returns whether it ended on the deadline: the pass is then
+   * blocked on a store call, and the caller must not wait for it again (only `stop()` ends it), or the close takes the bound twice.
+   */
+  async drainThenStop(ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let capped = false;
+    try {
+      if (this.stopped) return false;
+      if (this.debounce) clearTimeout(this.debounce);
+      this.debounce = null;
+      const relations = [...this.dirty];
+      this.dirty.clear();
+      if (relations.length === 0 && this.dirtyPasses === 0) return false;
+      const owed = relations.length > 0 ? this.run('dirty', relations) : this.chain;
+      const outcome = await Promise.race([owed, new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), ms); unref(timer); })]);
+      capped = outcome === 'cap';
+      if (capped && relations.length > 0) this.recordExitCap(relations);
+      return capped;
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.stop();
+    }
+  }
+
+  /**
+   * The line the close leaves when its drain hit the bound: a dirty pass with `error: 'exit_cap'` that names the relations
+   * still owed (`unreconciled`). The same record PR 10623's `drainDirty` writes: same fields, same order, same values.
+   * Only the relations this close took from the dirty set are named; a dirty pass already running (its set empty) is not.
+   */
+  private recordExitCap(relations: string[]): void {
+    const at = new Date().toISOString();
+    const rec: PassRecord = { id: `pass-${at.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind: 'dirty', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: relations };
+    try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
+  }
+
+  /**
+   * A closing process's exit step as PR 10623 built it. The close no longer calls it: attach.ts runs `drainThenStop` once instead,
+   * and this stays with its unit tests. It runs before `stop()`. A short command exits before the debounce above fires,
    * so the relations the follower marked dirty would wait for the next full pass, and that pass would then find them
    * repaired-not-clean: this runs their dirty pass now, after any pass already running, and gives up at `capMs`. At the
    * cap it stops the reconciler (the pass ends at its next read) and appends an `exit_cap` record naming the relations
@@ -583,7 +630,13 @@ export class Reconciler {
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
         const factFailuresBefore = this.factCheckFailures;
-        const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
+        // A failed fact check leaves the interval unrewritten, so the child is told at once that the facts are not covered. It
+        // may never have seen the failure (the primary's fingerprint read failed, or the call timed out), so the child's own
+        // note of a failed check cannot be what keeps coverage honest. `at` is as for the marks above: a later pass settles it.
+        const factsUnchecked = async (): Promise<void> => {
+          try { await this.o.rpc('relationDirty', { relation: rp.relation, reason: 'fact_fingerprint_failed', at: passStart - 1 }, 30_000); } catch { /* the child may be unreachable too */ } // silent-read-ok: the pass error already names the failed check
+        };
+        const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); }, factsUnchecked);
         // The marks turned unreadable after the check above: the interval that saw it replaced nothing.
         if (displaced === null) { await unreadable(); continue; }
         // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
@@ -728,7 +781,7 @@ export class Reconciler {
   private async relation(
     rp: SeedRelationPlan, read: DigestPlan, validAtStart: boolean, rec: PassRecord,
     from: { lo: string; after: string[]; displaced: number } | null = null, onInterval?: (lo: string, after: string[], displaced: number) => void,
-    onRepaired?: () => void,
+    onRepaired?: () => void, onFactCheckFailed?: () => Promise<void>,
   ): Promise<number | null> {
     const size = this.o.intervalRows ?? RECONCILE_INTERVAL_ROWS;
     const marks = rp.relation === 'owner_only_marks';
@@ -741,7 +794,11 @@ export class Reconciler {
       if (interval === null) return null; // the marks turned unreadable after the check above: the interval that saw it replaced nothing
       const { rows, hi, result } = interval;
       displaced += result.displaced;
-      if (result.fingerprintError) { rec.error ??= result.fingerprintError; this.factCheckFailures++; checkFailed = true; }
+      if (result.fingerprintError) {
+        rec.error ??= result.fingerprintError; this.factCheckFailures++;
+        if (!checkFailed) await onFactCheckFailed?.(); // once per walk of the relation: one failed check is one mark
+        checkFailed = true;
+      }
       if (result.repaired) {
         rec.repaired_rows += result.repaired;
         rec.repaired_by_relation[rp.relation] = (rec.repaired_by_relation[rp.relation] ?? 0) + result.repaired;

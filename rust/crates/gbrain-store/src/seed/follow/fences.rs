@@ -183,6 +183,10 @@ impl Fences {
     }
 
     /// Raises the fence over `[lo, hi)` to at least `generation` and stores the result.
+    ///
+    /// Only the pieces the interval overlaps or touches change, and they are found by position, as
+    /// [`Fences::covering`] finds one: the cost is the number of pieces the interval reaches, not
+    /// the number the relation holds. A touching piece is taken in so an equal generation merges.
     pub(super) fn raise(
         &mut self,
         tx: &mut dyn KvWrite,
@@ -194,20 +198,31 @@ impl Fences {
         if generation == 0 || from >= to {
             return Ok(());
         }
+        // The pieces that end at or before `from` lie wholly before the interval, the ones that
+        // start at or after `to` wholly after it; a piece that ends at `from` or starts at `to`
+        // touches it and stays in range.
+        let first = self.pieces.partition_point(|p| p.end() < from);
+        let last = self.pieces.partition_point(|p| p.start() <= to);
+        let reached = &self.pieces[first..last.max(first)];
         let mut points: Vec<Pos> = vec![from.clone(), to.clone()];
-        for p in &self.pieces {
+        for p in reached {
             points.push(p.start());
             points.push(p.end());
         }
         points.sort();
         points.dedup();
         let mut merged: Vec<Piece> = Vec::new();
+        let mut at = 0;
         for pair in points.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
-            let old = self
-                .pieces
-                .iter()
-                .find(|p| p.start() <= *a && *a < p.end())
+            // Windows come in order and the pieces are disjoint and sorted, so the piece that
+            // holds `a`, if any, is found by moving forward.
+            while at < reached.len() && reached[at].end() <= *a {
+                at += 1;
+            }
+            let old = reached
+                .get(at)
+                .filter(|p| p.start() <= *a)
                 .map_or(0, |p| p.generation);
             let inside = from <= *a && *b <= to;
             let generation = old.max(if inside { generation } else { 0 });
@@ -229,25 +244,33 @@ impl Fences {
                 _ => merged.push(piece),
             }
         }
-        self.pieces = merged;
-        self.store(tx)
+        let old: Vec<Piece> = self
+            .pieces
+            .splice(first..last.max(first), merged.iter().cloned())
+            .collect();
+        self.store(tx, &old, &merged)
     }
 
-    fn store(&self, tx: &mut dyn KvWrite) -> Result<()> {
+    /// Writes the change from the pieces `old` to the pieces `new`, both in sort order: a piece
+    /// that is the same in both is left alone, one that is gone is deleted, one that is new or
+    /// changed is put.
+    fn store(&self, tx: &mut dyn KvWrite, old: &[Piece], new: &[Piece]) -> Result<()> {
         let prefix = fence_prefix(&self.relation);
-        let end = prefix_end(&prefix).unwrap_or_else(|| vec![0xFF; 64]);
-        let mut old = Vec::new();
-        tx.scan(&prefix, &end, false, &mut |k, _| {
-            old.push(k.to_vec());
-            true
-        })?;
-        for key in old {
-            tx.delete(&key)?;
-        }
-        for piece in &self.pieces {
+        let key = |piece: &Piece| {
             let mut key = prefix.clone();
             key.extend_from_slice(&piece.lo);
-            tx.put(&key, &encode(piece))?;
+            key
+        };
+        let at = |pieces: &[Piece], lo: &[u8]| pieces.binary_search_by(|p| p.lo.as_slice().cmp(lo));
+        for piece in old {
+            if at(new, &piece.lo).is_err() {
+                tx.delete(&key(piece))?;
+            }
+        }
+        for piece in new {
+            if !at(old, &piece.lo).is_ok_and(|i| old[i] == *piece) {
+                tx.put(&key(piece), &encode(piece))?;
+            }
         }
         Ok(())
     }

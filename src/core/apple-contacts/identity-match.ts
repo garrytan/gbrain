@@ -26,13 +26,13 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
+import { syncRows, type SyncExec } from '../engine-sql/managed-sync-store.ts';
 import { identityEmailKey } from '../ops/whois.ts';
 import { canonicalPhone, phoneProbeDigits } from '../phone-key.ts';
 import { linkEntityIdentity, listEntityIdentities, unlinkEntityIdentity } from '../entity-identity.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import { namesAgree } from '../entities/name-variants.ts';
-import { CONNECTOR_KINDS_SQL, isConnectorSourceKind } from '../persistence/connector-kinds.ts';
+import { CONNECTOR_SOURCE_KINDS, isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
 
@@ -81,15 +81,13 @@ export async function exactPersonMatches(engine: BrainEngine, sourceId: string, 
   const emailKeys = [...new Set(emails.map(e => identityEmailKey(e)).filter((e): e is string => !!e))];
   const phoneKeys = [...new Set(phones.map(p => canonicalPhone(p, countryCode)).filter((p): p is string => !!p))];
   if (!emailKeys.length && !phoneKeys.length) return { pages: [], truncated: false, titles: new Map(), matched: new Map(), keys: new Map() };
-  const sourceIds = (await engine.executeRaw<{ id: string }>(
-    `SELECT id FROM sources WHERE archived IS NOT TRUE AND id <> $1 AND COALESCE(config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL}) ORDER BY id COLLATE "C"`, [sourceId])).map(r => r.id);
+  const sourceIds = (await syncRows<{ id: string }>(engine, 'apple_contacts_identity_sources', [sourceId, [...CONNECTOR_SOURCE_KINDS]])).map(r => r.id);
   if (!sourceIds.length) return { pages: [], truncated: false, titles: new Map(), matched: new Map(), keys: new Map() };
-  const { text, params } = exactIdentityStatement({
+  const rows = await engine.listExactIdentityCandidates({
     probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set([...emails.map(e => e.trim()), ...emailKeys])],
       phones: [...new Set(phoneKeys.flatMap(p => phoneProbeDigits(p, countryCode)))] },
     sourceIds, types: { types: ['person'], per_source: [] }, limit: CANDIDATE_CAP + 1,
   });
-  const rows = await engine.executeRaw<ExactIdentityRow>(text, params);
   const matched = new Map<string, MatchedKey[]>();
   const keys = new Map<string, string[]>();
   for (const row of rows.slice(0, CANDIDATE_CAP)) {
@@ -244,18 +242,16 @@ export async function decidedDifferent(engine: BrainEngine, candidates: Identity
   return decidedSets(read).apart.some(set => { const keys = new Set(set.map(refKey)); return wanted.every(k => keys.has(k)); });
 }
 
-export async function readIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<IdentityReview[]> {
-  const [row] = await engine.executeRaw<{ reviews: unknown }>('SELECT completed_keys AS reviews FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_REVIEW_OP, sourceId]);
-  const value = decoded(row?.reviews);
+export async function readIdentityReviews(engine: SyncExec, sourceId: string): Promise<IdentityReview[]> {
+  const [row] = await syncRows<{ completed_keys: unknown }>(engine, 'checkpoint_keys', [APPLE_CONTACTS_REVIEW_OP, sourceId]);
+  const value = decoded(row?.completed_keys);
   return Array.isArray(value) ? value as IdentityReview[] : [];
 }
 
-export async function writeIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, reviews: IdentityReview[]): Promise<void> {
+export async function writeIdentityReviews(engine: SyncExec, sourceId: string, reviews: IdentityReview[]): Promise<void> {
   if (!reviews.length) {
-    await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_REVIEW_OP, sourceId]);
+    await syncRows(engine, 'checkpoint_delete', [APPLE_CONTACTS_REVIEW_OP, sourceId]);
     return;
   }
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
-  [APPLE_CONTACTS_REVIEW_OP, sourceId, JSON.stringify([...reviews].sort((a, b) => a.slug.localeCompare(b.slug)))]);
+  await syncRows(engine, 'slice_put', [APPLE_CONTACTS_REVIEW_OP, sourceId, JSON.stringify([...reviews].sort((a, b) => a.slug.localeCompare(b.slug)))]);
 }

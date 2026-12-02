@@ -787,6 +787,12 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   },
   readReferrerGroupRows: referrers(false),
   readReferrerRecordCandidates: referrers(true),
+  // The observed referrer types an unknown-type refusal of get_backlinks names: the same target and referrer scope.
+  readReferrerTypes: referrers(false),
+  // The pages of one source due for a mention scan since a count time: a source outside the grant counts nothing, and
+  // only pages the caller may read are counted (mentions/coverage.ts sends excludePrivate for a remote caller in process).
+  countMentionDueSince: (_e, grant, [sourceId, since, mentionVersion, opts, ...rest]) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, since, mentionVersion, privateOff(opts, true), ...rest) : empty(0),
   readSiblingGroupRows: (_e, grant, [sourceId, slugs, opts, ...rest], { floor }) =>
     typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, slugs, privateOff(opts, floor), ...rest) : empty([]),
   // The probe asks whether the caller's readable sources hold nothing while others do: the sources it named that are in

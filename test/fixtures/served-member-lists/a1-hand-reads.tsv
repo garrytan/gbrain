@@ -75,6 +75,7 @@ getTimeline	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getTimelineForDate	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getUnverifiedExtractionPageIds	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 getVersions	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+hasNonOwnerAccessHolder	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 hasNotifierCoverage	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 hasSupersedeEdges	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 hasUnsealedPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet

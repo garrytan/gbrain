@@ -23,7 +23,7 @@
 //! A request id that is not a UUID is refused `invalid` here where Postgres raises 22P02; the pending ledger holds only
 //! the UUIDs the sync wrote, so the sync never sends one.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde_json::{Value, json};
 
@@ -35,11 +35,13 @@ use super::op_checkpoint::delete_op_checkpoint_in;
 use super::worktrees::{SourceBindingRecord, read_worktree_record, source_binding_key};
 use super::write_claim_terms::worktree_of;
 use super::{RequestRecord, all_requests, json_text, uuid_param};
+use crate::cli_reads::entities::arrow_text;
 use crate::cli_reads::export::jsonb_timestamptz;
 use crate::env::Env;
 use crate::error::Result;
 use crate::get_json;
 use crate::kv::{KvRead, KvWrite};
+use crate::pages::{PageRecord, all_pages, read_page};
 use crate::sources::read_source;
 
 /// `jsonb_array_elements_text`: the elements of a jsonb array as text (a string as itself, any other value as its JSON
@@ -390,7 +392,44 @@ pub(super) fn read(
                     .collect(),
             )
         }
-        _ => return Ok(None),
+        // Row 74a, the API connector kinds: the source row with its incarnation as text (`incarnation::text`; the store
+        // keeps it as text already).
+        "connector_source_text_row" => match read_source(read, &text(p, 0)?)? {
+            Some(s) => rows(vec![json!({
+                "incarnation": s.incarnation, "local_path": s.local_path, "config": Value::Object(s.config.clone()),
+            })]),
+            None => rows(vec![]),
+        },
+        // `count(*)::int` of the live page at (source, slug): the store keeps one page per (source, slug).
+        "live_page_count" => {
+            let live = read_page(read, &text(p, 0)?, &text(p, 1)?)?
+                .is_some_and(|pg| pg.deleted_at_us.is_none());
+            rows(vec![json!({ "n": i64::from(live) })])
+        }
+        // The distinct `frontmatter->>'date'` of the source's live pages of a Slack channel that are not private,
+        // `ORDER BY 1`. Postgres orders by the database collation; the store keeps byte order (the C collation), the
+        // same for the `YYYY-MM-DD` days the caller keeps.
+        "slack_public_channel_days" => {
+            let (source, channel) = (text(p, 0)?, text(p, 1)?);
+            let field = |pg: &PageRecord, key: &str| pg.frontmatter.get(key).and_then(arrow_text);
+            let days: BTreeSet<String> = all_pages(read)?
+                .into_iter()
+                .filter(|pg| pg.source_id == source && pg.deleted_at_us.is_none())
+                .filter(|pg| field(pg, "slack_channel_id").as_deref() == Some(channel.as_str()))
+                .filter(|pg| field(pg, "visibility").as_deref() != Some("private"))
+                .filter_map(|pg| field(&pg, "date"))
+                .collect();
+            rows(days.into_iter().map(|day| json!({ "day": day })).collect())
+        }
+        // The members the source is bound to (`access_member_sources`). The store keeps no member-source bindings
+        // (the same answer as `read_shared.rs` `owners` and `handover_reads.rs`), so the list is empty and the
+        // speaker-owner stamp falls through to the owner member.
+        "source_bound_members" => {
+            text(p, 0)?;
+            rows(vec![])
+        }
+        // Row 74a, the Google kind (managed_connector_google.rs).
+        _ => return super::managed_connector_google::read(read, env, name, p),
     }))
 }
 
@@ -481,6 +520,6 @@ pub(super) fn write(
             }
             rows(vec![])
         }
-        _ => return Ok(None),
+        _ => return super::managed_connector_google::write(tx, env, name, p),
     }))
 }

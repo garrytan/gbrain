@@ -92,6 +92,8 @@ beforeAll(async () => {
     wholeOperations: {
       importFromContent: async () => { ran.push('fn:importFromContent'); return { ok: true }; },
       importFromFile: async () => { ran.push('fn:importFromFile'); return { ok: true }; },
+      engineSwapFence: async () => { ran.push('fn:engineSwapFence'); return null; },
+      engineSwapProbeToken: async () => { ran.push('fn:engineSwapProbeToken'); return null; },
     },
   }))!;
   listener = await listenServed(server, { host: '127.0.0.1', port: 0 });
@@ -328,6 +330,21 @@ describe('callbacks and transactions over the wire', () => {
 });
 
 describe('the Unix owner socket', () => {
+  test('the engine swap fence and probe token run for a process on the owner socket only, never a network client', async () => {
+    // An owner-token network client that claims to be the trusted local caller is still refused: the swap is local.
+    const c = await client();
+    for (const member of ['engineSwapFence', 'engineSwapProbeToken']) {
+      const refused = await c.request('fn', member, ['read', 'run-n']).then(() => null, (e: unknown) => e as { code?: string });
+      expect(refused?.code).toBe('engine_capability_missing');
+    }
+    expect(ran).toEqual([]);
+    const local = await connectServed(`gbrain+unix://${server.socketPath}`);
+    open.push(local);
+    expect(await local.request('fn', 'engineSwapFence', ['read', 'run-n'])).toBeNull();
+    expect(await local.request('fn', 'engineSwapProbeToken', ['remove', 'run-n'])).toBeNull();
+    expect(ran).toEqual(['fn:engineSwapFence', 'fn:engineSwapProbeToken']);
+  });
+
   test('a v3 hello on the owner socket is served without a token (the kernel proved the peer); v2 stays v2', async () => {
     const c = await connectServed(`gbrain+unix://${server.socketPath}`);
     open.push(c);

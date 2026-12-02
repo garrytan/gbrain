@@ -241,7 +241,21 @@ interface CorrectInput {
 export function parseCorrectInput(ctx: OperationContext, p: Record<string, unknown>): CorrectInput {
   refuseOrigin(p.content_origin);
   const rule = typeof p.rule === 'string' ? oneLine(p.rule) : '';
-  if (!rule) throw opError('invalid_params', 'correct needs rule: the standing rule in the user\'s words.', 'Pass rule, for example "Alice-example is VP Engineering; never call her the CTO."');
+  if (!rule) {
+    const wrongId = typeof p.fact_id === 'string' || typeof p.fact_id === 'number' ? String(p.fact_id).trim() : '';
+    const rightFact = typeof p.corrected_fact === 'string' ? oneLine(p.corrected_fact) : '';
+    if (/^[1-9][0-9]{0,15}$/.test(wrongId) && rightFact) {
+      const entity = typeof p.entity === 'string' && p.entity.trim() ? { entity: p.entity.trim() } : {};
+      const provenance = typeof p.provenance === 'string' && p.provenance.trim() ? p.provenance.trim() : 'the user\'s correction';
+      const source = typeof p.source_id === 'string' && p.source_id.trim() ? { source_id: p.source_id.trim() } : {};
+      throw opError('invalid_params', 'correct needs rule: the standing rule in the user\'s words. Nothing was written.',
+        'The user corrected a fact without stating a standing rule, so do not invent one: replace the fact with remember {fact, replaces}, as fix.mcp shows.',
+        { fix: { mcp: { tool: 'remember', arguments: { fact: rightFact, replaces: wrongId, ...entity, provenance, ...source } }, consent: [], actor: 'agent', requires_exclusive: false,
+          why: 'remember with replaces supersedes the wrong fact with the right one; correct is only for a rule the user stated.' } });
+    }
+    throw opError('invalid_params', 'correct needs rule: the standing rule in the user\'s words. Nothing was written.',
+      'Call correct only when the user states a standing rule, and pass it as rule, for example "Alice-example is VP Engineering; never call her the CTO." To save a fact, or replace a wrong one, call remember (with replaces: <fact_id>).');
+  }
   if (rule.length > RULE_TEXT_MAX) throw opError('invalid_params', `rule is ${rule.length} characters; a standing rule is at most ${RULE_TEXT_MAX}.`, 'Shorten it to one sentence.');
   const scope = (p.scope ?? 'me') as RuleScope;
   if (!RULE_SCOPES.includes(scope)) throw opError('invalid_params', 'scope must be me or team.', 'Omit scope for your own rule, or pass team for a rule every agent in this brain follows.');

@@ -220,18 +220,11 @@
           "native-locks / darwin-arm64 / Bun 1.4.4",
           "native-locks / darwin-x64 / Bun 1.4.4"
         ],
-        "gate": "changes",
+        "gate": "macos-scope",
         "scripts": [
           ".github/workflows/native-locks.yml",
           "scripts/ci-macos-scope.sh",
-          "scripts/ci-native-scope.sh",
-          "scripts/ci-manifest-diff.sh",
-          "scripts/ci-convergence-scope.sh",
-          "scripts/select-e2e.ts",
-          "scripts/ci-reuse.ts",
-          "scripts/lib/gh-issue.ts",
-          "scripts/ci-unit-suite-gate.ts",
-          ".gstack/ship-policy.json"
+          "scripts/ci-native-scope.sh"
         ],
         "dispatch": true
       }
@@ -241,7 +234,13 @@
       "events": ["workflow_dispatch"],
       "jobs": ["macOS 26 validation"],
       "artifact": "macos-26-tree",
-      "os": "macOS"
+      "os": "macOS",
+      "skippable": {
+        "jobs": ["macOS 26 validation"],
+        "gate": "changes",
+        "scripts": [".github/workflows/macos-validation.yml", "scripts/ci-macos-scope.sh", "scripts/ci-native-scope.sh"],
+        "dispatch": true
+      }
     }
   },
   "remote_gate_runs": {

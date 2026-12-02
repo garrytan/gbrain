@@ -29,7 +29,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Notice } from '../agent-output.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from './policy.ts';
-import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION, countIndexDuePages, splitStoredFingerprint } from './pass.ts';
+import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION, countIndexDuePages, countIndexDuePagesAt, splitStoredFingerprint } from './pass.ts';
 
 export type CoverageState = 'complete' | 'pending' | 'disabled' | 'type_not_linkable' | 'failed';
 
@@ -57,7 +57,7 @@ const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const countedSince = (v: unknown): string | null => (typeof v === 'string' && MICRO_ISO.test(v) ? v : toIso(v));
 
 /** Coverage over `sourceIds` (the caller's permitted sources); `excludePrivate` for a caller that may not read private pages. */
-export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'countPagesDueForMentions' | 'readMentionIndexStatus' | 'countLivePagesInSource' | 'countMentionDueSince' | 'recountMentionIndexStatus'>, sourceIds: string[],
+export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'countPagesDueForMentions' | 'countPagesDueForMentionsAt' | 'readMentionIndexStatus' | 'countLivePagesInSource' | 'countMentionDueSince' | 'recountMentionIndexStatus'>, sourceIds: string[],
   opts: { excludePrivate?: boolean } = {}): Promise<MentionCoverage> {
   const policy = await readMentionPolicy(engine);
   const hide = opts.excludePrivate === true;
@@ -85,8 +85,9 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
     const stored = splitStoredFingerprint(row.policy_fingerprint);
     if (stored.versions !== INDEX_VERSION_STAMP) {
       // Counted by another binary: recount once (pages behind this binary's versions are due whatever their updated_at) and save it.
-      const due = await countIndexDuePages(engine, sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId), policy));
-      await engine.recountMentionIndexStatus(sourceId, { pending: due, fingerprint: `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, expectedFingerprint: row.policy_fingerprint })
+      const { pending: due, countedAt } = await countIndexDuePagesAt(engine, sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId), policy));
+      // counted_at is the count's own statement time less the margin, never the write's time (see MENTION_COUNT_MARGIN_SECONDS).
+      await engine.recountMentionIndexStatus(sourceId, { pending: due, fingerprint: `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, expectedFingerprint: row.policy_fingerprint, countedAt })
         .catch(() => undefined);
       pending += hide ? await callerDue(sourceId) : due;
       continue;

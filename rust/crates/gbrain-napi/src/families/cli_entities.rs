@@ -76,6 +76,19 @@ impl Brain {
         })
     }
 
+    /// `countPagesDueForMentionsAt({ sourceId? })`: the count and the clock reading taken with it
+    /// (`{ n, counted_at }`), for the status write's `countedAt`.
+    #[napi]
+    pub fn count_pages_due_for_mentions_at<'env>(
+        &self,
+        env: &'env Env,
+        query: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.count_pages_due_for_mentions_at(&required(query, "countPagesDueForMentionsAt query")?)
+        })
+    }
+
     /// `readIdentitySiblingCandidates(sourceId, { types, subject, limit, excludeQuarantined? })`.
     #[napi]
     pub fn read_identity_sibling_candidates<'env>(

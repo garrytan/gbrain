@@ -18,7 +18,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { LANE_BUSY, type PersistenceConsumer } from '../src/core/persistence/consumer.ts';
-import { DRAIN_BACK_HEALTHY_TICKS, electOwner, forceOwnConsumer, OWNER_RESTART_GRACE_MS, PROBE_TIMEOUT_MISSES, resetOwnConsumerForTest, WaiterOnlyConsumer } from '../src/core/persistence/consumer-election.ts';
+import { DRAIN_BACK_HEALTHY_TICKS, electOwner, forceOwnConsumer, OWNER_RESTART_GRACE_MS, ownerSocketRole, PROBE_TIMEOUT_MISSES, resetOwnConsumerForTest, WaiterOnlyConsumer } from '../src/core/persistence/consumer-election.ts';
 import { CONSUMER_CAPABILITIES, CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, type ListedConsumer } from '../src/core/persistence/consumer-heartbeat.ts';
 import { RENEW_CONSUMER_SQL } from '../src/core/engine-sql/persistence-claims.ts';
 import { consumerRowsThroughRaw } from './helpers/consumer-rows-through-raw.ts';
@@ -415,5 +415,41 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(h.made[0]!.calls).toContain('wake:true');
     expect(h.consumer.status()).toMatchObject({ from_inner: true, consumer_election: { mode: 'full' } });
     await h.consumer.stop();
+  });
+});
+
+describe('the Rust owner-role rule and a client of a brain server', () => {
+  // A client of a brain server (multi-user trunk, served/engine.ts) never elects, so its ownerRole is null for good. Read as
+  // mid-election, its consumer backed off forever and every write it admitted stayed queued (`write_pending`): 38 files of the
+  // served parity set at sync 25. It has no owner socket, so the owner-role rule is not its rule.
+  const rustEngine = (over: Record<string, unknown>) => {
+    const fake = fakeEngine();
+    Object.assign(fake.engine, { kind: 'rust' }, over);
+    return fake.engine;
+  };
+  const start = (engine: BrainEngine) => {
+    const made: ReturnType<typeof stubConsumer>[] = [];
+    const consumer = new WaiterOnlyConsumer(engine, { engine: 'rust' } as never, () => { const stub = stubConsumer(); made.push(stub); return stub.consumer; },
+      { kind: 'cli', hostId: 'h', pollMs: 1_000_000, idleMaxMs: 1_000_000, phaseMs: 200, readConsumers: async () => { throw new Error('never read'); },
+        singleConsumer: async () => true, ceilingMs: async () => CEILING, heartbeatEveryMs: 1_000_000, log: () => undefined });
+    consumer.start();
+    return { consumer, made };
+  };
+  test('ownerSocketRole: the owner and an owner-socket client keep their role; a brain server client and a SQL engine have none', () => {
+    expect(ownerSocketRole(rustEngine({ ownerRole: 'owner', servedClient: false }))).toBe('owner');
+    expect(ownerSocketRole(rustEngine({ ownerRole: 'client', servedClient: false }))).toBe('client');
+    expect(ownerSocketRole(rustEngine({ ownerRole: null, servedClient: false }))).toBeNull();
+    expect(ownerSocketRole(rustEngine({ ownerRole: null, servedClient: true }))).toBeUndefined();
+    expect(ownerSocketRole(fakeEngine().engine)).toBeUndefined();
+  });
+  test('a brain server client runs the full consumer at start; an engine mid-election claims nothing', async () => {
+    const served = start(rustEngine({ ownerRole: null, servedClient: true }));
+    expect(served.consumer.mode).toBe('full');
+    expect(served.made).toHaveLength(1);
+    await served.consumer.stop();
+    const electing = start(rustEngine({ ownerRole: null, servedClient: false }));
+    expect(electing.consumer.mode).toBe('probing');
+    expect(electing.made).toHaveLength(0);
+    await electing.consumer.stop();
   });
 });

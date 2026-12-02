@@ -198,8 +198,6 @@ const submit_job: Operation = {
       translateAdmissionError(e);
     }
     if (ctx.dryRun) return { dry_run: true, action: 'submit_job', name };
-    const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
-    if ((name === 'purge' || name === APPROVED_PURGE_JOB) && ctx.remote === false) ({ name, data: jobData } = await (await import('../persistence/purge-deleted.ts')).guardPurgeJob(ctx.engine, jobData));
 
     // Submit-side MCP guard: reject protected job names from untrusted callers
     // BEFORE we touch the DB. This is the first of the two security layers
@@ -238,19 +236,25 @@ const submit_job: Operation = {
       validateShellJobParams(jobData);
     }
 
+    const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
+    const enqueue = (jobName: string, data: Record<string, unknown>) => queue.add(jobName, data, {
+      queue: (p.queue as string) || 'default',
+      priority: (p.priority as number) || 0,
+      max_attempts: (p.max_attempts as number) || 3,
+      delay: (p.delay as number) || undefined,
+      timeout_ms: (p.timeout_ms as number) || undefined,
+      // #4145 [CEO-F7/R2-6]: range enforcement lives in queue.add's
+      // clampLockDurationMs (ParamDef has no min/max support; wrong TYPE is
+      // rejected by the shared number validation upstream of this handler).
+      lock_duration_ms: (p.lock_duration_ms as number) || undefined,
+    }, trusted);
     const job = await (async () => {
       try {
-        return await queue.add(name, jobData, {
-          queue: (p.queue as string) || 'default',
-          priority: (p.priority as number) || 0,
-          max_attempts: (p.max_attempts as number) || 3,
-          delay: (p.delay as number) || undefined,
-          timeout_ms: (p.timeout_ms as number) || undefined,
-          // #4145 [CEO-F7/R2-6]: range enforcement lives in queue.add's
-          // clampLockDurationMs (ParamDef has no min/max support; wrong TYPE is
-          // rejected by the shared number validation upstream of this handler).
-          lock_duration_ms: (p.lock_duration_ms as number) || undefined,
-        }, trusted);
+        // GST-4183: a purge's policy guard runs last, so no refusal before the enqueue spends the owner's approval.
+        if ((name === 'purge' || name === APPROVED_PURGE_JOB) && ctx.remote === false) {
+          return await (await import('../persistence/purge-deleted.ts')).enqueueGuardedPurge(ctx.engine, jobData, (n, d) => { name = n; jobData = d; return enqueue(n, d); });
+        }
+        return await enqueue(name, jobData);
       } catch (e) {
         return translateAdmissionError(e);
       }

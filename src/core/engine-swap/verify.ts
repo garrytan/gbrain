@@ -1,5 +1,5 @@
 /**
- * State 3 of a swap run, behind the write fence: a final reconcile, the Rust allocators raised to at least the
+ * State 3 of a swap run, behind the write fence: a fresh count of the rows the Rust store has no home for (any refuses), a final reconcile, the Rust allocators raised to at least the
  * primary's high-water marks, a second full reconcile that must repair nothing, the fingerprint probe, and a full
  * relation digest of every copied relation on both engines.
  *
@@ -16,6 +16,7 @@ import type { ReadSource } from '../../shadow/read-pool.ts';
 import { Reconciler } from '../../shadow/reconcile.ts';
 import { relationRead } from '../../shadow/seed.ts';
 import type { SwapRecord } from './record.ts';
+import { gapSummary, recountSeedGaps, seedPlanDigest } from './seed-gap-recheck.ts';
 
 export type Rpc = <T>(method: string, args?: Record<string, unknown>, timeoutMs?: number) => Promise<T>;
 
@@ -113,14 +114,27 @@ export interface VerifyDeps {
   rpc: Rpc;
   dir: string;
   intervalRows?: number;
+  /** The seed plan digest the plan counted gaps with (SwapRecord.seed_plan_digest); absent skips the comparison. */
+  seedPlanDigest?: string;
 }
 
 /** Runs state 3. Throws `SwapVerifyError` when the engines cannot be shown equal; the fence stays either way. */
 export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapRecord['verify']>> {
+  const plan = await d.rpc<SeedPlan>('seedPlan', {}, 30_000);
+  // The plan's count read the seed plan without the store (advisory); the store's plan is the authority. A different
+  // plan means the plan counted against other homes, so its READY does not stand.
+  if (d.seedPlanDigest !== undefined && seedPlanDigest(plan) !== d.seedPlanDigest) {
+    throw new SwapVerifyError('verification_incomplete', `the Rust store's seed plan (${seedPlanDigest(plan)}) differs from the one the plan counted gaps with (${d.seedPlanDigest})`);
+  }
+  // Behind the fence no write can land, so this count is the one the switch acts on: a row the Rust store has no home
+  // for would be left behind by the swap (the seed's count in seed.json is taken at seed time and may be stale).
+  const gaps = await recountSeedGaps(plan, d.reads);
+  if (gaps.total > 0) {
+    throw new SwapVerifyError('verification_incomplete', `${gaps.total} row(s) on the fenced primary have no home in the Rust store (${gapSummary(gaps)}), so the swap would leave them behind`);
+  }
   const reconciler = new Reconciler({ dir: d.dir, reads: d.reads, rpc: d.rpc, intervalRows: d.intervalRows });
   const first = await reconciler.run('full');
   if (first.error) throw new SwapVerifyError('verification_incomplete', `the final reconcile failed (${first.error.split(':')[0]})`);
-  const plan = await d.rpc<SeedPlan>('seedPlan', {}, 30_000);
   const floors = await primaryFloors(d.reads, plan);
   const allocators = await d.rpc<Array<{ relation: string; counter: string; primary_max: string | null; ok: boolean }>>('allocatorAdvance', { primaryFloor: floors }, 60_000);
   if (!allocators.every(a => a.ok)) throw new SwapVerifyError('verification_incomplete', `${allocators.filter(a => !a.ok).length} allocator(s) stayed at or below the primary's high-water mark`);
@@ -147,6 +161,7 @@ export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapReco
     digests,
     allocators: allocators.map(a => ({ relation: a.relation, counter: a.counter, floor: floors[a.relation] ?? null, ok: a.ok })),
     probe,
+    gaps: { total: gaps.total, observed_at: gaps.observed_at },
     at: new Date().toISOString(),
   };
 }

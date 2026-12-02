@@ -497,6 +497,7 @@ src/core/google/loops-reciprocity.ts	module_collection	1	W6: per-engine state, o
 src/core/google/people-calendar-sweep.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/sweep-shared.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/guarded-http.ts	process_env	1	W6: settings plane out of the core
+src/core/guardrails.ts	fs_import	1	Guardrails: realpath and SHA-256 of the GBRAIN_GUARDRAILS_MODULE file as it loads, so the Rust owner compares the classifier each process loaded; the module file is a filesystem object, so this stays with the local app (W7)
 src/core/guardrails.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/guardrails.ts	process_env	2	W6: settings plane out of the core
 src/core/hardened-git.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -642,10 +643,12 @@ src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate find
 src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
 src/core/persistence/host-fence.ts	module_collection	2	L5: per-engine state (a WeakMap keyed by the engine object: the host registration of that engine, never shared between engines); and a Map of claim execution token to the fence the claim was stamped under (bounded at 16384, entries die with the claim's process)
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
+src/core/policy/served.ts	fs_import	1	stays: served.json and prefilter.tsv are the files the engine-free policy hooks read, beside the brain home (GST-4183 3c-B)
 src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/rust-engine/access-self-check.ts	als_store	1	Rust multi-user access self-check (lane L4): the served store's multi-user answer and its derivation for one member call, so two brains in one process never share a mode; W2: engine scope (decision E) carries it
 src/core/rust-engine/fence-dispatch.ts	als_store	1	Rust multi-user host fence (lane L5, decision A): marks a client's call the owner runs over the owner socket so the owner's registration never refuses it; W2: engine scope (decision E) carries it
 src/core/rust-engine/multiuser-switch.ts	process_env	1	Rust multi-user switch (I-0): reads GBRAIN_RUST_MULTIUSER once when the caller passes no env; the brain's config row is read by the store itself; stays until engine settings carry the switch (embedded core, W2)
+src/core/rust-engine/native-call-deadline.ts	als_store	1	Rust multi-user owner (F-L1-deadline, decision A1): the caller's wire deadline_at for one owner call, fn frame or served-transaction statement, so the store handle ends that call's key waits at the caller's deadline; W2: engine scope (decision E) carries it
 src/core/rust-engine/served/client-files.ts	fs_import	1	Rust served client file import (multi-user L3): the client reads the file it imports and the server imports a private copy; a client file import is filesystem work by definition; W7: filesystem boundary moves to the local app
 src/core/rust-engine/served/engine.ts	fs_import	1	Rust served client (multi-user L3): reads the CA file rust_server.ca_file names to verify the server certificate; W7: filesystem boundary moves to the local app
 src/core/rust-engine/served/engine.ts	process_env	1	Rust served client (multi-user L3): the brain server URL and the owner token come from GBRAIN_RUST_SERVER_URL and the variable rust_server.token_env names when the caller passes no env; the token is never in config; stays until engine settings carry the server target (W2)
@@ -657,8 +660,13 @@ src/core/rust-engine/served/read-position.ts	als_store	1	Rust served read-your-w
 src/core/rust-engine/served/retrieval-event-policy.ts	module_collection	1	Rust brain server (multi-user L3 S4, F5): the in-process lock keyed by answer id that orders two callers' writes of one answer; emptied when the write ends; W6: per-engine state
 src/core/rust-engine/served/serve-listen.ts	process_env	2	Rust brain server start (multi-user L3): GBRAIN_RUST_SERVER_LISTEN as the default listen address of gbrain serve, and the environment half of the switch for a store that gives no answer; stays until serve settings carry them (W2)
 src/core/rust-engine/served/session.ts	module_collection	1	Rust brain server (multi-user L3): a WeakMap from one owner's served options object to its request-id table, parser budget and pre-auth count, so every connection of that owner shares them and two owners never do; keyed by the options object, so no state crosses brains
+src/core/rust-engine/swap-run.ts	als_store	1	Rust engine swap store fence (lane L5, ruling 2226 condition A): marks the swap run's own store calls (its probe token) so the fence passes them and no other caller; W2: engine scope (decision E) carries it
+src/core/setup/policy-hook.ts	fs_import	1	W7: harness hook files and the prefilter script are the setup lane's filesystem boundary (moves to the local app with setup/)
 src/core/skills/check.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
 src/core/skills/drafts.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
+src/core/skills/versions.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill undo history is files under GBRAIN_HOME)
+src/core/skills/candidates.ts	fs_import	1	W7: filesystem boundary moves to the local app (retire offers read the skills folder and the dismissals under GBRAIN_HOME)
+src/core/skills/surfaced.ts	fs_import	2	W7: filesystem boundary moves to the local app (the surfaced record is one file under GBRAIN_HOME)
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core
@@ -740,7 +748,7 @@ src/core/persistence/hosted-repo.ts	spawn_import	1	W7: process-wide effects move
 src/core/persistence/housekeeping-turn.ts	process_env	1	W6: settings plane out of the core
 src/core/persistence/identity.ts	als_store	3	W2: engine scope (decision E) replaces ad hoc async context
 src/core/persistence/identity.ts	fs_import	1	W5: repo-less persistence for hosts
-src/core/persistence/identity.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/persistence/identity.ts	module_collection	2	W6: per-engine state, or mark as a constant table; the serve-process map of local writer lanes that wait for an engine swap fence (writer_registration_pending) moves with it
 src/core/persistence/identity.ts	process_env	2	W6: settings plane out of the core
 src/core/persistence/ignore-rules.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/ignore-rules.ts	module_collection	3	W6: per-engine state, or mark as a constant table
@@ -982,8 +990,12 @@ src/core/rust-engine/owned-brains.ts	module_collection	1	Rust owned brains: the 
 src/core/rust-engine/owner-ipc/client.ts	fs_import	1	Rust owner IPC: lstat of the owner socket file and its directory before connecting (socket owner and mode check); the socket is a filesystem object, so this stays with the local app (W7)
 src/core/rust-engine/owner-ipc/client.ts	module_collection	3	Rust owner IPC: WeakMaps keyed by engine object (its owner connection), by connection (its engine's election rerun after the owner exits) and by grouper function (its countPagesBy table); entries die with the engine, connection or call; stays until engine state moves per engine (W6)
 src/core/rust-engine/owner-ipc/election.ts	fs_import	1	Rust owner IPC: creates the parent directory of the owner lock (beside the store directory); filesystem boundary moves to the local app (W7)
+src/core/rust-engine/owner-ipc/forward-settings.ts	fs_import	1	Rust owner IPC: realpath and SHA-256 of the GBRAIN_GUARDRAILS_MODULE file this process's page write would load, so the owner refuses a forwarded write whose classifier file differs (reads only, writes nothing); filesystem boundary moves to the local app (W7)
+src/core/rust-engine/owner-ipc/forward-settings.ts	process_env	1	Rust owner IPC: reads GBRAIN_GUARDRAILS_MODULE, the classifier module this process's page write would load, so the owner refuses a forwarded write whose module differs; a process variable until the settings plane leaves the core (W6)
+src/core/rust-engine/owner-ipc/owner-ops.ts	load_config	1	Rust owner IPC: a journaled write sent whole runs with the config the CLI would load for it (storage, provider keys), as cli-socket/execute.ts does; the engine connect config holds none of them; settings plane out of the core (W6)
 src/core/rust-engine/owner-ipc/protocol.ts	fs_import	1	Rust owner IPC: resolves symlinks in the store path (realpath) so every alias of one brain names one owner lock and socket, as pglite-lock.ts does; filesystem boundary moves to the local app (W7)
 src/core/rust-engine/owner-ipc/server.ts	fs_import	1	Rust owner IPC: removes only a stale socket file and sets 0600 on the owner socket, like persistence/ipc.ts; filesystem boundary moves to the local app (W7)
+src/core/rust-engine/seeded-store.ts	als_store	1	Rust engine, seeded-store scope: RustEngine runs each served member of a store opened as a shadow seed inside this async context, so the members that read tables the seed never copies refuse by name; the flag comes from the engine's own open option, per call, not from the process or the machine; stays until engine scope (decision E) carries per-engine call context
 src/core/rust-engine/store-snapshot.ts	fs_import	1	Rust brain snapshot: reads the free space of the target's and the brain's filesystems (statfs) to stop a copy before it fills the disk; the disk is a local-app object (W7)
 src/core/rust-engine/store-snapshot.ts	module_collection	2	Rust brain snapshot: the owner's table of operation ids and what became of them (bounded to 32 finished entries) and a WeakMap of the store a snapshot is running on; entries die with the store; stays until engine state moves per engine (W6)
 src/core/schema-events.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1316,6 +1328,7 @@ src/core/setup/cursor-skill-pins.ts	spawn_import	1	GBRA-435 Cursor pinned skills
 src/core/entities/identity-decisions.ts	fs_import	1	W7: filesystem boundary moves to the local app (decision files under .gbrain/identity/, same door as access/policy-git.ts)
 src/core/entities/identity-decisions.ts	process_env	4	W7: the commit-lock marker (COMMIT_LOCK_ENV) exported to commitAndPush while the lock is held, as in access/policy-git.ts; it moves with the filesystem boundary
 src/core/entities/identity-decisions.ts	spawn_import	1	W7: process-wide effects move to src/cli (git show of the committed decision file)
+src/core/ledger/store.ts	als_store	1	W6: per-call context (GST-4183 3c-B part 2: withHookWrite marks the policy hook's own ledger writes, so only the hook may use the reserved hook request ids)
 src/core/owned-folder/destination.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks the default source checkout exists and resolves its real top level before any file is written there
 src/core/owned-folder/paths.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: realpath of a sync root, import target or uploaded file, so a symlink cannot reach .gbrain-owned/
 src/core/owned-folder/remove.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks OWNER.json and prunes the directories a source removal leaves empty, never following a symlink
@@ -1335,6 +1348,10 @@ src/core/persistence/managed-operations.ts	module_collection	2	LM slice 3: per-e
 src/core/persistence/managed-registration.ts	module_collection	1	LM slice 3: per-engine state, a WeakMap of the in-flight host registration keyed by the engine object (never shared between engines)
 src/core/policy/authority.ts	process_env	1	W6: settings plane out of the core (GST-3824 L1: terminalAuthorityProblem reads the agent markers of this process)
 src/core/policy/authority.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3824 L1: the owner proof of the running policy command)
+src/core/policy/hosted.ts	fs_import	1	W7: filesystem boundary moves to the local app (served.json and the fetch stamp on a thin client)
+src/core/policy/hosted.ts	process_env	1	W7: thin-client hook refresh spawns gbrain hook policy-fetch with the hook's own environment (GST-4183 3c-B part 2)
+src/core/policy/hosted.ts	spawn_import	1	W7: the detached policy fetch is a local-app concern
+src/core/policy/post-spool.ts	fs_import	1	W7: filesystem boundary moves to the local app (the hook's post spool)
 src/core/policy/store.ts	load_config	1	W6: settings plane out of the core (GST-3824 L1: the trusted local write context of a policy command)
 src/core/rules/admission.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3827 C2: the rule-writer scope of the correct verb and gbrain rules)
 src/core/rules/correct.ts	load_config	1	W6: settings plane out of the core (GST-3827 C2: the trusted local write context of gbrain rules approve and retire, as in policy/store.ts)
