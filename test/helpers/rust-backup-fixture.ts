@@ -4,7 +4,7 @@
  * itself would never write.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeInstallReceipt, privateWrite } from '../../src/core/agent-install/state.ts';
 import { writeBackupArchive } from '../../src/core/backup/archive.ts';
@@ -65,21 +65,43 @@ export async function forgeArchive(addon: RustAddon, root: string, output: strin
   const snapshot = join(root, `.forged-${randomUUID()}`);
   try {
     const manifest = await store.snapshotTo(snapshot, { opId: `forge-${randomUUID()}` });
-    const sources = (await store.brain.listAllSources({ includeArchived: true }) as any[]).map(s => ({ id: s.id, incarnation: s.incarnation, local_path: s.local_path,
-      managed_relative_path: s.local_path === join(root, 'memory') ? 'memory' : null }));
-    const metadata: Record<string, any> = { kind: 'gbrain-rust', created_at: new Date().toISOString(), gbrain_version: 'test', schema_version: manifest.schema_version,
-      original_root: root, classification: 'sensitive-full-database-state',
-      store: { engine_format_version: manifest.engine_format_version, generation: manifest.generation, brain_id: manifest.brain_id, schema_version: manifest.schema_version,
-        snapshot_manifest_sha256: createHash('sha256').update(readFileSync(join(snapshot, 'SNAPSHOT.json'))).digest('hex') },
-      sources, managed_paths: ['memory'], installation: null, credential_references: [], omitted: [] };
-    change?.(metadata);
-    damage?.(snapshot);
-    const config = join(snapshot, 'config.json');
-    writeFileSync(config, readFileSync(join(root, '.gbrain', 'config.json')));
-    await writeBackupArchive(output, metadata, [
-      ...['records.redb', 'FORMAT', 'SNAPSHOT.json'].map(name => ({ path: `store/${name}`, file: join(snapshot, name) })),
-      { path: 'config.json', file: config }, { path: 'files/memory/note.md', file: join(root, 'memory', 'note.md') },
-    ]);
+    const sources = await store.brain.listAllSources({ includeArchived: true }) as ArchivedSource[];
+    await writeForgedArchive(root, output, snapshot, manifest, sources, change, damage);
     return manifest;
   } finally { await store.close(); }
+}
+
+/** A source as `listAllSources` returns it: what the archive's `sources` list is made from. */
+export type ArchivedSource = { id: string; incarnation: string; local_path: string | null };
+
+/**
+ * An archive of a snapshot that another build made and that is checked in (`snapshotDir` holds its `records.redb`, `FORMAT`
+ * and `SNAPSHOT.json`). This build never opens that store, so the archive holds the other build's bytes and format number;
+ * opening it here first would move a seeded store's number. The snapshot is copied, so the checked-in files stay as they are.
+ */
+export async function archiveFromSnapshot(root: string, output: string, snapshotDir: string, sources: ArchivedSource[]): Promise<StoreSnapshotManifest> {
+  const snapshot = join(root, `.forged-${randomUUID()}`);
+  mkdirSync(snapshot, { recursive: true, mode: 0o700 });
+  for (const name of ['records.redb', 'FORMAT', 'SNAPSHOT.json']) copyFileSync(join(snapshotDir, name), join(snapshot, name));
+  const manifest = JSON.parse(readFileSync(join(snapshot, 'SNAPSHOT.json'), 'utf8')) as StoreSnapshotManifest;
+  await writeForgedArchive(root, output, snapshot, manifest, sources);
+  return manifest;
+}
+
+async function writeForgedArchive(root: string, output: string, snapshot: string, manifest: StoreSnapshotManifest, listed: ArchivedSource[], change?: (metadata: Record<string, any>) => void, damage?: (snapshotDir: string) => void): Promise<void> {
+  const sources = listed.map(s => ({ id: s.id, incarnation: s.incarnation, local_path: s.local_path,
+    managed_relative_path: s.local_path === join(root, 'memory') ? 'memory' : null }));
+  const metadata: Record<string, any> = { kind: 'gbrain-rust', created_at: new Date().toISOString(), gbrain_version: 'test', schema_version: manifest.schema_version,
+    original_root: root, classification: 'sensitive-full-database-state',
+    store: { engine_format_version: manifest.engine_format_version, generation: manifest.generation, brain_id: manifest.brain_id, schema_version: manifest.schema_version,
+      snapshot_manifest_sha256: createHash('sha256').update(readFileSync(join(snapshot, 'SNAPSHOT.json'))).digest('hex') },
+    sources, managed_paths: ['memory'], installation: null, credential_references: [], omitted: [] };
+  change?.(metadata);
+  damage?.(snapshot);
+  const config = join(snapshot, 'config.json');
+  writeFileSync(config, readFileSync(join(root, '.gbrain', 'config.json')));
+  await writeBackupArchive(output, metadata, [
+    ...['records.redb', 'FORMAT', 'SNAPSHOT.json'].map(name => ({ path: `store/${name}`, file: join(snapshot, name) })),
+    { path: 'config.json', file: config }, { path: 'files/memory/note.md', file: join(root, 'memory', 'note.md') },
+  ]);
 }

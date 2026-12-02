@@ -2,7 +2,8 @@
  * A shadow store that is refused at admission keeps its format number (src/core/rust-engine.ts `_openVerified`,
  * src/shadow/store-admission.ts `storeGuard`, src/core/rust-engine/store.ts `keepSeedFormat`).
  *
- * Protects: a writable open moves a seeded store from format 7 to 19 and rewrites its FORMAT file, so the admission must ask
+ * Protects: a writable open upgrades a seeded store at format 7 and moves it to 19 in one write transaction, and rewrites
+ * its FORMAT file, so the admission must ask
  * which seed the store holds BEFORE that move. A misplaced store of another seed (a partial restore put it beside seed.json) is
  * refused `store_seed_mismatch` and stays byte for byte as it was (FORMAT and records.redb), at format 7, where an older build still reads it; a store of
  * the right seed is accepted and then moves to 19.
@@ -18,7 +19,7 @@ import { join } from 'node:path';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustEngine } from '../src/core/rust-engine.ts';
-import { openRustStore, verifyStoreDir } from '../src/core/rust-engine/store.ts';
+import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { storeAdmissionPath, storeGuard } from '../src/shadow/store-admission.ts';
 
@@ -40,16 +41,14 @@ let addon: RustAddon;
 let temporary: string;
 
 /**
- * A shadow directory whose seed.json names `seedId`, with the format-7 fixture store beside it. The fixture was written by a test
- * helper that names another `created_by` than the gbrain build does, and any writable open rewrites FORMAT to say so; one open
- * that keeps the number settles that first, so what the tests compare is only the move of the number.
+ * A shadow directory whose seed.json names `seedId`, with the format-7 fixture store beside it, as it is: no open first, because
+ * any writable open of a seeded store at an older native format moves it to 19 (`keepSeedFormat` keeps only the native number).
  */
 async function shadowWith(seedId: string): Promise<{ shadow: string; store: string }> {
   const shadow = mkdtempSync(join(temporary, 'shadow-'));
   const store = join(shadow, 'store');
   mkdirSync(store, { recursive: true });
   for (const name of ['records.redb', 'FORMAT']) copyFileSync(join(FIXTURE, name), join(store, name));
-  await (await openRustStore(addon, store, { keepSeedFormat: true })).close();
   writeSeedRecord(shadow, seedRecord(seedId));
   return { shadow, store };
 }
