@@ -52,7 +52,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import type { RustAddon } from '../src/core/rust-engine/addon-loader.ts';
-import { connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
+import { CLIENT_DEADLINE_GRACE_MS, connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { ownerSocketPath } from '../src/core/rust-engine/owner-ipc/protocol.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { NATIVE_DEADLINE_HORIZON_MS, nativeCallDeadline, nativeDeadlineAt, withNativeCallDeadline } from '../src/core/rust-engine/native-call-deadline.ts';
@@ -409,25 +409,31 @@ describeAddon('a multi-user owner runs the store work under the caller\'s deadli
     const slug = 'notes/grace-taken';
     const proto = ((await loadRustArmAddon()).Brain as unknown as { prototype: { commitTransaction(): Promise<unknown> } }).prototype;
     const original = proto.commitTransaction;
-    let committed = false;
+    let committedAt = 0;
     // The store takes the commit, then its answer comes back past the owner's grace (the gap this pins).
     proto.commitTransaction = async function (this: unknown) {
       const position = await original.call(this);
-      committed = true;
+      committedAt = Date.now();
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, deadlineAt + OWNER_NATIVE_ANSWER_GRACE_MS + 500 - Date.now())));
       return position;
     };
     // Far enough for the import to reach its commit before the deadline.
     const deadlineAt = Date.now() + 3_000;
     let err = null as { code?: unknown; reason?: unknown } | null;
+    let answeredAt = 0;
+    let committedAtAnswer = false;
     try {
       await statement(deadlineAt, () => connection.request('fn', 'importFromContent',
         [slug, '---\ntitle: Grace taken\ntype: note\ntags: [grace-tag]\n---\nCommitted before the deadline, answered after the grace.\n', {}]))
-        .catch((e: unknown) => { err = e as never; });
+        .catch((e: unknown) => { answeredAt = Date.now(); committedAtAnswer = committedAt > 0; err = e as never; });
     } finally { proto.commitTransaction = original; }
     // The owner holds a read that would confirm the write until the write has settled, so this read is final.
     const parts = [(await engine.getPage(slug)) !== null, (await engine.getChunks(slug)).length > 0, (await engine.getTags(slug)).includes('grace-tag')];
-    expect({ code: err?.code, reason: err?.reason, committed }).toEqual({ code: 'owner_unavailable', reason: 'outcome_unknown', committed: true });
+    expect({ code: err?.code, reason: err?.reason, committedAtAnswer, committedBeforeDeadline: committedAt > 0 && committedAt < deadlineAt })
+      .toEqual({ code: 'owner_unavailable', reason: 'outcome_unknown', committedAtAnswer: true, committedBeforeDeadline: true });
+    // The owner's grace timer answered (not at deadline_at, and not the client's own give-up CLIENT_DEADLINE_GRACE_MS later).
+    expect(answeredAt - deadlineAt).toBeGreaterThanOrEqual(OWNER_NATIVE_ANSWER_GRACE_MS - 50);
+    expect(answeredAt - deadlineAt).toBeLessThan(CLIENT_DEADLINE_GRACE_MS - 300);
     expect(parts.every((part) => part === parts[0])).toBe(true);
     expect(parts).toEqual([true, true, true]);
   }, 30_000);

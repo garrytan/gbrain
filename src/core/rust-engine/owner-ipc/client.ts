@@ -59,7 +59,7 @@ import { HELD_ROW_HOOK, HELD_ROW_MEMBERS, HELD_ROW_TAG, withHeldRowHook } from '
 import { setDeadlineTimer, type DeadlineTimer } from './timer.ts';
 
 /** How long past `deadline_at` the client waits for the owner's own timeout before it ends the call itself. */
-const CLIENT_DEADLINE_GRACE_MS = 2_000;
+export const CLIENT_DEADLINE_GRACE_MS = 2_000;
 
 export interface OwnerConnection {
   readonly hello: OwnerHello;

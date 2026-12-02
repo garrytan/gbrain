@@ -82,7 +82,7 @@ import { withRemoteCaller } from '../../remote-caller.ts';
 import { remoteMemberPolicy } from '../served/remote-member-policy.ts';
 
 /**
- * How long past `deadline_at` the owner waits for a running call's own answer when its store work took that deadline
+ * How long past `deadline_at` (counted from `deadline_at`, not from when the owner's timer ran) the owner waits for a running call's own answer when its store work took that deadline
  * (`NativeDeadlineMark`). The store's key wait ends at `deadline_at` itself (it polls every 2 ms), then rolls back and
  * returns through N-API in milliseconds; a second covers a busy event loop or a GC pause by a wide margin. It is half
  * the clients' own grace (CLIENT_DEADLINE_GRACE_MS, 2 s, in client.ts and served/client.ts), so the owner's answer,
@@ -825,7 +825,9 @@ export async function serveOwnerEngine(
       call.timer = setDeadlineTimer(() => {
         // A running call whose store work took this deadline ends there in the store: its own answer (sent when it
         // settles, answerCall) says whether anything committed. outcome_unknown only when it has not come in the grace.
-        if (!call.done && !call.queued && native.installed) { call.timer = setDeadlineTimer(timeOut, OWNER_NATIVE_ANSWER_GRACE_MS, { unref: true }); return; }
+        // The grace ends at deadline_at + OWNER_NATIVE_ANSWER_GRACE_MS however late this timer ran.
+        const graceMs = deadlineAt + OWNER_NATIVE_ANSWER_GRACE_MS - Date.now();
+        if (!call.done && !call.queued && native.installed && graceMs > 0) { call.timer = setDeadlineTimer(timeOut, graceMs, { unref: true }); return; }
         timeOut();
       }, ms, { unref: true });
     }
