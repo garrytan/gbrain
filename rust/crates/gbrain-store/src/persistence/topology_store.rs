@@ -933,6 +933,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
             config,
         } => {
             let config = object(config, "config")?;
+            crate::guest_sources::refuse_local_path_on_guest(&*tx, id)?;
             with_source(tx, id, |s| {
                 s.local_path = Some(local_path.clone());
                 if let Some(name) = name {
@@ -1009,6 +1010,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
             Ok(Value::Null)
         }
         TopologyWrite::SetSourceLocalPath { id, local_path } => {
+            crate::guest_sources::refuse_local_path_on_guest(&*tx, id)?;
             with_source(tx, id, |s| {
                 s.local_path = Some(local_path.clone());
                 Ok(())
