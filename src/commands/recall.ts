@@ -698,12 +698,7 @@ async function splitMayMatch(engine: BrainEngine, sourceId: string, names: strin
   const tokens = [...new Set(names.map(n => slugify(n)).filter(Boolean))];
   if (!tokens.length) return false;
   try {
-    const rows = await engine.executeRaw(
-      `SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug ~ ANY($2::text[])
-       UNION ALL SELECT 1 FROM page_aliases WHERE source_id = $1 AND alias_norm = ANY($3::text[])
-       LIMIT 1`,
-      [sourceId, tokens.map(t => `(^|/)${t}(-|$)`), [...new Set(names.map(n => normalizeAlias(n)).filter(Boolean))]]);
-    return rows.length > 0;
+    return await engine.factsOrAliasesMayMatch(sourceId, tokens, [...new Set(names.map(n => normalizeAlias(n)).filter(Boolean))]);
   } catch {
     return true;
   }
@@ -1351,8 +1346,8 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         process.stdout.write(`Close matches still active: ${similar.candidates.map(c => `#${c.fact_id} (${c.similarity})`).join(', ')}\n`);
       }
       if (similar?.next) {
-        const [{ directiveBlock }, { isHumanStderr }] = await Promise.all([import('../core/agent-markers.ts'), import('../core/interaction.ts')]);
-        process.stderr.write(directiveBlock({ next: similar.next }, { human: isHumanStderr() }));
+        const { agentBlock } = await import('../core/agent-markers.ts');
+        process.stderr.write(agentBlock({ next: similar.next }));
       }
     }
   } catch (error) {

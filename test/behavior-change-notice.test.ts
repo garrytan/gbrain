@@ -216,15 +216,9 @@ for (const backend of testBackends()) {
       await withEnv({ GBRAIN_HOME: freshHome(), GBRAIN_CHAT_FALLBACK_CHAIN: 'openai:gpt-5.6-luna', OPENAI_API_KEY: 'fake-openai' }, async () => {
         const a = await takeHttpBehaviorNotice(engine, 'client-a', { cfg: null, brainKey: 'http' });
         expect(a?.code).toBe('behavior_changes');
-        const chainItemMatch = a!.why.match(/v0\.60\.68\.0: \(1\) ([\s\S]+?) \(2\) On a managed brain/);
-        expect(chainItemMatch).not.toBeNull();
-        const chainItem = chainItemMatch![1]!;
-        expect(chainItem.length).toBeGreaterThan(0);
-        expect(chainItem).toContain('A chat fallback chain is configured on this brain host');
-        expect(chainItem.toLowerCase()).not.toContain('openai');
+        expect(a!.why).toContain('A chat fallback chain is configured on this brain host');
         expect(a!.why).not.toContain('gpt-5.6-luna');
-        expect(a!.why).not.toContain('openai:gpt-5.6-luna');
-        expect(a!.why).not.toContain('chat_fallback_chain is live');
+        expect(a!.why).not.toContain('openai');
         expect(a!.fix?.actor).toBe('host_admin');
         expect(await takeHttpBehaviorNotice(engine, 'client-a', { cfg: null, brainKey: 'http' })).toBeNull();
         expect(await takeHttpBehaviorNotice(engine, 'client-b', { cfg: null, brainKey: 'http' })).not.toBeNull();
@@ -364,7 +358,7 @@ describe('concurrent initializations', () => {
     writeFileSync(script, `
       const { takeLocalBehaviorNotice } = await import(${JSON.stringify(modulePath)});
       const old = new Date(Date.now() - 3 * 86400000).toISOString();
-      const engine = { executeRaw: async () => [{ at: old }], getConfig: async () => null };
+      const engine = { listSourceRecords: async () => [{ created_at: old }], getConfig: async () => null };
       const n = await takeLocalBehaviorNotice(engine, 'stdio', { cfg: null, brainKey: 'race' });
       console.log(JSON.stringify({ delivered: n !== null }));
     `);
@@ -394,7 +388,7 @@ describe('upgrades across releases (each step a new process pinned to a gbrain V
       const store = existsSync(storePath) ? JSON.parse(readFileSync(storePath, 'utf8')) : {};
       const created = new Date(Date.now() - ${opts.createdAgoMs ?? 3 * DAY}).toISOString();
       const engine = {
-        executeRaw: async () => [{ at: created }],
+        listSourceRecords: async () => [{ created_at: created }],
         getConfig: async (k) => store[k] ?? null,
         setConfig: async (k, v) => { store[k] = v; writeFileSync(storePath, JSON.stringify(store)); },
       };
@@ -471,7 +465,7 @@ describe('fence rows (#6188 D25, D26)', () => {
   const fenceRows = BEHAVIOR_CHANGES.filter(c => typeof c.text === 'string' && (c.text.startsWith(NORMALIZE) || c.text.startsWith(REPAIR)));
   const earliest = fenceRows.map(c => c.since).sort(compareReleases)[0]!;
   const before = BEHAVIOR_CHANGES.map(c => c.since).filter(v => compareReleases(v, earliest) < 0).sort(compareReleases).at(-1)!;
-  const freshEngine = (createdAt: string) => ({ executeRaw: async () => [{ at: createdAt }], getConfig: async () => null }) as unknown as BrainEngine;
+  const freshEngine = (createdAt: string) => ({ listSourceRecords: async () => [{ created_at: createdAt }], getConfig: async () => null }) as unknown as BrainEngine;
 
   test('an upgraded brain sees the never-block row and the automatic repair row, each with its opt-out, the sweep disclosure and undo guidance', async () => {
     expect(fenceRows.length).toBe(2);

@@ -21,13 +21,13 @@ import { CJK_SLUG_CHARS } from '../cjk.ts';
 import { isOpPageSlug, OP_PAGE_SLUG_RE } from '../page-slug-grammar.ts';
 import { normalizeSlug, validateSlug } from '../utils.ts';
 import { ALL_SOURCES, NO_SOURCES, isValidSourceId } from '../source-id.ts';
+import { requestSourceLive } from '../source-resolver.ts';
 import { encodeDeepResearchId } from '../deep-research-id.ts';
 import { isSearchMode } from '../search/mode.ts';
 import { stampEvidence, type EvidenceOpts } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { SearchResult, HybridSearchMeta, PageReadScope, PageReadPolicy } from '../types.ts';
 import { ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
-import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../access/member-facts.ts';
 import { pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
 
@@ -1042,15 +1042,17 @@ export async function assertExplicitSourceLive(
   sourceIdParam: string | undefined,
 ): Promise<void> {
   if (sourceIdParam === undefined || sourceIdParam === ALL_SOURCES) return;
-  // Point lookup, not listAllSources (wave review): this runs on every
-  // search/query/get_page/list_pages call that names a source, and the full
-  // enumeration hauled every row's config JSONB across the wire each time.
-  // Same liveness predicate as listAllSources' default filter.
-  const live = await ctx.engine.executeRaw<{ ok: number }>(
-    `SELECT 1 AS ok FROM sources WHERE id = $1 AND archived IS NOT TRUE LIMIT 1`,
-    [sourceIdParam],
-  );
-  if (live.length > 0) return;
+  // Inside a request snapshot the request's source rows answer it (#7147: the
+  // sources read startup already paid). Otherwise one source's row, not
+  // listAllSources (wave review): this runs on every search/query/get_page/
+  // list_pages call that names a source. Same liveness predicate as
+  // listAllSources' default filter (`archived IS NOT TRUE`).
+  const fromRequest = await requestSourceLive(ctx.engine, sourceIdParam);
+  if (fromRequest === true) return;
+  if (fromRequest === undefined) {
+    const row = await ctx.engine.readSourceRow(sourceIdParam);
+    if (row && row.archived !== true) return;
+  }
   throw archivedSourceError(ctx, sourceIdParam);
 }
 
@@ -1122,7 +1124,7 @@ export async function requireWritablePage(
   const otherSources = (visibleScope.sourceIds ?? (visibleScope.sourceId !== undefined ? [visibleScope.sourceId] : [])).filter(id => id !== writeSource);
   if (otherSources.length) {
     const visible = await ctx.engine.getPage(slug, await readPolicyOpts(ctx, { sourceIds: otherSources }));
-    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
+    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, slug)) {
       throw opError(
         'permission_denied',
         `${operation}${endpoint === 'page' ? '' : ` ${endpoint}`} page "${slug}" is readable from source "${visible.source_id}" but this client writes to source "${writeSource}".`,

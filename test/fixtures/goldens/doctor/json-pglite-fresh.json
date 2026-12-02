@@ -697,6 +697,21 @@
         {
           "category": "ops",
           "details": {
+            "count": 0,
+            "docs": "docs/ENGINES.md#topology-recovery-on-the-rust-engine",
+            "more": false,
+            "recovering": [],
+            "stop": null
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No topology change is recovering on this host.",
+          "name": "topology_recovery_stopped",
+          "priority": "p0",
+          "status": "ok"
+        },
+        {
+          "category": "ops",
+          "details": {
             "docs": "docs/guides/repair.md#receipt-compaction",
             "last_compaction": {
               "at": "<ts>",
@@ -818,16 +833,16 @@
             "actor": "user",
             "argv": [
               "gbrain",
-              "init",
-              "--force",
+              "embeddings",
+              "enable",
               "--embedding-model",
               "voyage:voyage-4",
               "--embedding-dimensions",
               "1024",
-              "--path",
-              "<home>/.gbrain/brain.pglite"
+              "--brain",
+              "host"
             ],
-            "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
+            "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
             "consent": [
               "credentials",
               "paid"
@@ -1465,16 +1480,16 @@
             "actor": "user",
             "argv": [
               "gbrain",
-              "init",
-              "--force",
+              "embeddings",
+              "enable",
               "--embedding-model",
               "voyage:voyage-4",
               "--embedding-dimensions",
               "1024",
-              "--path",
-              "<home>/.gbrain/brain.pglite"
+              "--brain",
+              "host"
             ],
-            "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
+            "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
             "consent": [
               "credentials",
               "paid"
@@ -1516,16 +1531,16 @@
             "actor": "user",
             "argv": [
               "gbrain",
-              "init",
-              "--force",
+              "embeddings",
+              "enable",
               "--embedding-model",
               "voyage:voyage-4",
               "--embedding-dimensions",
               "1024",
-              "--path",
-              "<home>/.gbrain/brain.pglite"
+              "--brain",
+              "host"
             ],
-            "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
+            "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
             "consent": [
               "credentials",
               "paid"
@@ -1797,6 +1812,10 @@
               },
               {
                 "name": "persistence_requests_slug_sequence",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_source_slug_c",
                 "state": "valid"
               },
               {
@@ -4401,17 +4420,48 @@
           "details": {
             "bytes": 32768,
             "docs": "docs/mcp/ADMIN.md#request-log-retention",
-            "last_prune": null,
-            "pruned_before": null,
-            "retention_days": 90,
+            "retention_days": null,
             "rows": 0,
-            "rows_exact": true,
-            "rows_past_window": false
+            "rows_exact": true
           },
           "elapsed_ms": "<volatile>",
-          "message": "Request-log retention is 90 days; the log holds 0 row(s) (0.0 MB). No prune has run yet.",
+          "fix": {
+            "actor": "agent",
+            "argv": [
+              "gbrain",
+              "config",
+              "set",
+              "cycle.purge.mcp_request_log_retention_days",
+              "90",
+              "--brain",
+              "host"
+            ],
+            "command": "gbrain config set cycle.purge.mcp_request_log_retention_days 90 --brain host",
+            "consent": [
+              "destructive"
+            ],
+            "docs": "https://github.com/garrytan/gbrain/blob/master/docs/mcp/ADMIN.md#request-log-retention",
+            "next": "ask_user",
+            "requires_exclusive": false,
+            "user_message": "Your MCP request log holds 0 row(s) (0.0 MB) and nothing prunes it. Turn on 90-day retention? Request details older than 90 days (operation, status, parameters, errors) will be deleted and cannot be restored; per-client totals and audit rows are kept.",
+            "verify": {
+              "argv": [
+                "gbrain",
+                "doctor",
+                "--only",
+                "mcp_request_log_retention",
+                "--json",
+                "--brain",
+                "host"
+              ]
+            },
+            "why": "Turns on the request-log prune: the next cycle purge phase (or, on a PGLite brain, a live serve within the hour) deletes request rows older than 90 days. Per-client lifetime totals and the audit rows (surface, memory-setting and access changes) are kept."
+          },
+          "message": "The MCP request log holds 0 row(s) (0.0 MB); request-log retention is off, so it keeps every request.",
           "name": "mcp_request_log_retention",
           "priority": "hygiene",
+          "readiness_state": "disabled_by_choice",
+          "severity": "info",
           "status": "ok"
         },
         {
@@ -4808,16 +4858,16 @@
             "actor": "user",
             "argv": [
               "gbrain",
-              "init",
-              "--force",
+              "embeddings",
+              "enable",
               "--embedding-model",
               "voyage:voyage-4",
               "--embedding-dimensions",
               "1024",
-              "--path",
-              "<home>/.gbrain/brain.pglite"
+              "--brain",
+              "host"
             ],
-            "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
+            "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
             "consent": [
               "credentials",
               "paid"

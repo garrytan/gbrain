@@ -119,8 +119,7 @@
         "./commands/household.ts"
       ],
       "identity": [
-        "./commands/identity.ts",
-        "./core/cli-options.ts"
+        "./commands/identity.ts"
       ],
       "import": [
         "./commands/import.ts",

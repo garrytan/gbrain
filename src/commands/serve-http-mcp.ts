@@ -32,7 +32,7 @@ import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { scopeDeniedError } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
-import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
+import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
 import { buildToolDefs } from '../mcp/tool-defs.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import {
@@ -59,7 +59,6 @@ const actorResourceRefusal = () => new McpError(ErrorCode.InvalidRequest,
   { code: 'actor_not_attested', reason: 'op_not_attested' });
 import { serializeError } from '../core/errors.ts';
 import { VERSION } from '../version.ts';
-import { executeRawJsonb } from '../core/sql-query.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
 import { mcpForegroundMiddleware } from '../core/foreground-activity.ts';
@@ -78,8 +77,6 @@ interface McpRequestState {
   resultRows: ResultRowsMode;
   /** Large pages: the same header marks gbrain's thin client, whose default get_page mode stays whole. Never authority. */
   thinClient: boolean;
-  /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog; keeps legacy request_tools {} object entries. Shape only. */
-  legacyBridgeCatalog: boolean;
   /** GBRA-231: the X-Gbrain-On-Behalf-Of header (a shared agent's audience); bounded by the credential's may_act_for in dispatch. */
   onBehalfOfHeader: string | undefined;
   /** GBRA-498: the X-Gbrain-Room header (the room an answer goes into); it only marks results, never narrows or widens them. */
@@ -212,10 +209,8 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     authInfo.effectiveSurface = surface;
     const surfaceAllowedOps: ReadonlySet<string> | undefined =
       surface === 'full' && authInfo.allowedOperations == null ? undefined : new Set(mcpOperations.map(o => o.name));
-    const clientHeader = req.get(GBRAIN_CLIENT_HEADER);
-    const thinClient = isGbrainThinClient(clientHeader);
-    const legacyBridgeCatalog = isLegacyBridgeCatalogClient(clientHeader);
-    const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog,
+    const thinClient = isGbrainThinClient(req.get(GBRAIN_CLIENT_HEADER));
+    const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient,
       onBehalfOfHeader: req.get(ON_BEHALF_OF_HEADER), roomHeader: req.get(ROOM_HEADER), guestHeader: req.get(GUEST_HEADER), actorHeader: req.get(ACTOR_HEADER), audienceHeader: req.get(QM_AUDIENCE_HEADER),
       userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)) };
     const server = createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
@@ -342,13 +337,10 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   // queryable (`params->>'tool_count'`) without new telemetry plumbing.
   const latency = Date.now() - startTime;
   try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-      [authInfo.clientId, agentName, 'tools/list', latency, 'success'],
-      [{ tool_count: tools.length }],
-    );
+    await engine.logMcpRequest({
+      token_name: authInfo.clientId, agent_name: agentName, operation: 'tools/list', latency_ms: latency, status: 'success',
+      params: { tool_count: tools.length },
+    });
   } catch { /* best effort */ }
   broadcastEvent({
     agent: agentName,
@@ -363,7 +355,7 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
 
 async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, request: CallToolRequest, notifyToolListChanged?: () => Promise<void>): Promise<ToolResult> {
   const { engine, broadcastEvent, logFullParams } = ctx;
-  const { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog } = state;
+  const { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient } = state;
   const { name, arguments: params } = request.params;
   // A server that recovered from status-only mode answers clients still holding the status tool list (never listed).
   const statusMode = name === STATUS_TOOL_NAME ? statusModeOf(engine) : null;
@@ -399,8 +391,8 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   // a JSON-string into that JSONB column via the postgres.js template
   // tag's loose typing — readable but semantically wrong (params->>'op'
   // would return the encoded string, not the value). Post-v0.31 we
-  // pass the OBJECT through executeRawJsonb with an explicit ::jsonb
-  // cast, so reads return real objects and `params->>'op'` returns
+  // pass the OBJECT through engine.logMcpRequest (executeRawJsonb with
+  // an explicit ::jsonb cast), so reads return real objects and `params->>'op'` returns
   // 'tools/list'. Pre-existing string-shaped rows are normalized by
   // migration v41 in src/core/migrate.ts.
   const safeParamsSummary = summarizeMcpParams(name, params);
@@ -493,7 +485,6 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       isListed: async op => advertisedOps([op], surface, await clientAdvertisedSurface(authInfo, engine, ctx.config, ctx.advertise ?? null)).length > 0,
       resultRows,
       ...(thinClient ? { thinClient: true } : {}),
-      ...(legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
       // v0.31 follow-up fix: thread auth so the whoami op (and any
       // future scope-aware handlers) can introspect the caller. The
       // original D12/eE1 refactor moved dispatch into dispatchToolCall
@@ -510,18 +501,15 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
     // dispatchToolCall absorbs OperationError + Error and returns
     // isError:true; only an unexpected throw lands here. Treat as the
     // F15 unified envelope. v0.31 wave (D1): mcp_request_log.params is
-    // JSONB — write the object via executeRawJsonb so reads return a
+    // JSONB — write the object via engine.logMcpRequest so reads return a
     // real object, not a JSON-encoded string.
     const latency = Date.now() - startTime;
     const errorPayload = serializeError(e);
     try {
-      await executeRawJsonb(
-        engine,
-        `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [authInfo.clientId, agentName, name, latency, 'error', errorPayload.message],
-        [logParamsObj],
-      );
+      await engine.logMcpRequest({
+        token_name: authInfo.clientId, agent_name: agentName, operation: name, latency_ms: latency, status: 'error',
+        error_message: errorPayload.message, params: logParamsObj,
+      });
     } catch { /* best effort */ }
     broadcastEvent({
       agent: agentName,
@@ -548,13 +536,10 @@ async function rejectUnknownMcpOperation(ctx: ServeHttpContext, state: McpReques
   // valid-op success/error.
   const latency = Date.now() - startTime;
   try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, 'error', `unknown_operation: ${name}`],
-      [null],
-    );
+    await engine.logMcpRequest({
+      token_name: authInfo.clientId, agent_name: agentName, operation: name, latency_ms: latency, status: 'error',
+      error_message: `unknown_operation: ${name}`, params: null,
+    });
   } catch { /* best effort */ }
   broadcastEvent({
     agent: agentName,
@@ -591,13 +576,10 @@ async function rejectInsufficientMcpScope(
   // honest-catalog metric a one-line count that trends to zero.
   const latency = Date.now() - startTime;
   try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, 'denied_after_list', `insufficient_scope: requires '${requiredScope}'`],
-      [null],
-    );
+    await engine.logMcpRequest({
+      token_name: authInfo.clientId, agent_name: agentName, operation: name, latency_ms: latency, status: 'denied_after_list',
+      error_message: `insufficient_scope: requires '${requiredScope}'`, params: null,
+    });
   } catch { /* best effort */ }
   broadcastEvent({
     agent: agentName,
@@ -647,13 +629,10 @@ async function recordMcpToolResult(
     // #5249: the opaque request id lets admin stats count pending writes that later fail.
     const pending = errStatus === 'accepted_pending' ? acceptedPendingReceipt(toolResult) : null;
     try {
-      await executeRawJsonb(
-        engine,
-        `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, params)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
-        [authInfo.clientId, agentName, name, latency, errStatus, errMsg],
-        [pending ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: pending.request_id } : logParamsObj],
-      );
+      await engine.logMcpRequest({
+        token_name: authInfo.clientId, agent_name: agentName, operation: name, latency_ms: latency, status: errStatus, error_message: errMsg,
+        params: pending ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: pending.request_id } : logParamsObj,
+      });
     } catch { /* best effort */ }
     broadcastEvent({
       agent: agentName,
@@ -674,13 +653,10 @@ async function recordMcpToolResult(
   // status column). Warn CONTENTS (the raw unknown keys) are never logged.
   const successStatus = requestLogStatusForResult(toolResult);
   try {
-    await executeRawJsonb(
-      engine,
-      `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, params)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-      [authInfo.clientId, agentName, name, latency, successStatus],
-      [successStatus === 'accepted_pending' ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: acceptedPendingReceipt(toolResult)?.request_id } : logParamsObj],
-    );
+    await engine.logMcpRequest({
+      token_name: authInfo.clientId, agent_name: agentName, operation: name, latency_ms: latency, status: successStatus,
+      params: successStatus === 'accepted_pending' ? { ...(logParamsObj && typeof logParamsObj === 'object' ? logParamsObj : {}), write_request_id: acceptedPendingReceipt(toolResult)?.request_id } : logParamsObj,
+    });
   } catch { /* best effort */ }
   broadcastEvent({
     agent: agentName,

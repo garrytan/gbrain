@@ -15,7 +15,7 @@
  * on starter/full, while the seven-verb surface remains memory-only.
  */
 
-import { existsSync, lstatSync, readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import type { BrainEngine } from '../../core/engine.ts';
@@ -319,8 +319,9 @@ async function stubPreflight(gbrainRoot: string, slugs: readonly string[]): Prom
     }
 
     // (3) surface warn — best-effort, local config only.
-    const surface = (config as { mcp_surface?: string } | null)?.mcp_surface;
-    if (surface === 'verbs' || surface === 'core') {
+    const dbSurface = await dualPlaneConfig(engine, 'mcp_surface');
+    const surface = dbSurface ?? (config as { mcp_surface?: string } | null)?.mcp_surface;
+    if (surface === 'verbs') {
       console.error(
         `warn: your configured MCP surface is '${surface}', which does not expose get_skill\n` +
           '      The stubs need surface starter or full, plus explicit operation grants\n' +
@@ -652,7 +653,6 @@ export async function cmdRemove(args: string[]): Promise<void> {
   }
   const dest = resolveDest(a);
   try {
-    const recordedBefore = loadBridgeState().entries.some(e => e.harness === a.harness && e.dest === dest);
     const result = removeHarnessBridge({
       harness: a.harness,
       destDir: dest,
@@ -660,26 +660,14 @@ export async function cmdRemove(args: string[]): Promise<void> {
       dryRun: a.dryRun,
       nowIso: new Date().toISOString(),
     });
-    // Silent-no-op guard: nothing owned at THIS (harness, dest), so distinguish
-    // a shared-only record from an unrecorded destination (skipping the warning
-    // when this call just retired a deleted entry).
+    // Silent-no-op guard: nothing owned at THIS (harness, dest), but the
+    // ledger knows other installs for the harness — name them instead of
+    // printing a success-shaped zero.
     if (result.removedFiles.length === 0 && result.keptEdited.length === 0 && result.notOwned.length === 0) {
-      const entries = loadBridgeState().entries;
-      const remaining = entries.find(e => e.harness === a.harness && e.dest === dest);
-      const others = entries
-        .filter(e => e.harness === a.harness && e.dest !== dest)
+      const others = loadBridgeState()
+        .entries.filter(e => e.harness === a.harness && e.dest !== dest)
         .map(e => e.dest);
-      if (remaining && ownedBridgeSlugs(remaining).length === 0) {
-        let destMissing = false;
-        if (a.dryRun) {
-          try { lstatSync(dest); } catch (err) { destMissing = (err as NodeJS.ErrnoException).code === 'ENOENT'; }
-        }
-        console.error(
-          destMissing
-            ? `note: ${dest} has only shared files recorded and no longer exists; re-run without dry run to retire the ledger entry.`
-            : `note: ${dest} has only shared files recorded; shared convention files are kept.`,
-        );
-      } else if (!recordedBefore && others.length > 0) {
+      if (others.length > 0) {
         console.error(
           `note: no bridge install recorded at ${dest}; this harness has installs at: ${others.join(', ')} (pass --dest).`,
         );

@@ -10,8 +10,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 mod archive;
+#[cfg(test)]
+mod owner_only_hold_tests;
 pub use archive::{
     ArchivedSource, ArchivedSourceListRow, ExpiredArchivedSource, SourceDeleteImpact,
+};
+pub(crate) use archive::{
+    delete_page_batch_in, delete_source_incarnation_in, remove_sync_cursors,
+    rescrub_removed_source_in, source_expired, source_page_count_in,
+    source_pages as all_source_pages,
 };
 
 pub const DEFAULT_SOURCE: &str = "default";
@@ -25,8 +32,7 @@ pub(crate) struct SourceRecord {
     /// When the sync anchor last advanced (`sources.last_sync_at`).
     #[serde(default)]
     pub last_sync_at_us: Option<i64>,
-    #[serde(deserialize_with = "crate::jsonb::de_map")]
-    pub config: Map<String, Value>,
+    pub config: crate::jsonb_exact::Exact<Map<String, Value>>,
     /// Changes when a source is deleted and created again; page snapshots carry it.
     pub incarnation: String,
     pub archived: bool,
@@ -87,7 +93,7 @@ impl From<SourceRecord> for SourceRow {
             name: r.name,
             local_path: r.local_path,
             last_sync_at: r.last_sync_at_us.map(iso),
-            config: r.config,
+            config: r.config.into_inner(),
             incarnation: r.incarnation,
         }
     }
@@ -119,7 +125,7 @@ impl From<SourceRecord> for SourceDetailRow {
             local_path: r.local_path,
             last_commit: r.last_commit,
             last_sync_at: r.last_sync_at_us.map(iso),
-            config: r.config,
+            config: r.config.into_inner(),
             created_at: iso(r.created_at_us),
             contextual_retrieval_mode: None,
             trust_frontmatter_overrides: false,
@@ -134,7 +140,7 @@ impl From<SourceRecord> for SourceDetailRow {
 pub struct SyncCheckpointAdvance {
     pub source_id: String,
     pub incarnation: String,
-    pub commit: String,
+    pub commit: Option<String>,
     pub from: Option<String>,
     pub accept_at_commit: bool,
     pub slug_mode: String,
@@ -232,7 +238,7 @@ pub(crate) fn seed_default_source(tx: &mut dyn KvWrite, env: &dyn Env) -> Result
         name: Some(DEFAULT_SOURCE.into()),
         local_path: None,
         last_sync_at_us: None,
-        config,
+        config: config.into(),
         incarnation: env.new_uuid(),
         archived: false,
         created_at_us: env.now_micros(),
@@ -317,7 +323,7 @@ impl Store {
                     name: None,
                     local_path: None,
                     last_sync_at_us: None,
-                    config: Map::new(),
+                    config: Map::new().into(),
                     incarnation: self.env.new_uuid(),
                     archived: false,
                     created_at_us: self.env.now_micros(),
@@ -344,7 +350,7 @@ impl Store {
                 record.last_sync_at_us = last_sync;
             }
             if let Some(config) = &input.config {
-                record.config = config.clone();
+                record.config = config.clone().into();
             }
             if sets_config && owner_only_config(&record.config) {
                 crate::owner_only_marks::hold(tx)?;
@@ -363,12 +369,25 @@ impl Store {
                 return Ok(false);
             };
             for (key, value) in patch {
-                record.config.insert(key.clone(), value.clone());
+                record.config.set(key.clone(), value.clone());
             }
             // The sources trigger holds on the new config only: opening an owner-only source holds nothing.
             if owner_only_config(&record.config) {
                 crate::owner_only_marks::hold(tx)?;
             }
+            put_json(tx, &source_key(id), &record)?;
+            Ok(true)
+        })
+    }
+
+    /// `renameSource(id, name)`: sets the source's display name. Returns whether the source exists;
+    /// an unknown id changes nothing.
+    pub fn rename_source(&self, id: &str, name: &str) -> Result<bool> {
+        self.write(|tx| {
+            let Some(mut record) = read_source(&*tx, id)? else {
+                return Ok(false);
+            };
+            record.name = Some(name.to_string());
             put_json(tx, &source_key(id), &record)?;
             Ok(true)
         })
@@ -511,8 +530,10 @@ impl Store {
             }
             let pinned = config_text(&record.config, "slug_root_mode");
             let at_from = record.last_commit == input.from;
+            // `last_commit = $commit` is never true for a NULL commit (SQL equality), so only a commit accepts.
             let at_commit = input.accept_at_commit
-                && record.last_commit.as_deref() == Some(input.commit.as_str());
+                && input.commit.is_some()
+                && record.last_commit == input.commit;
             let mode_ok = input.keep_pinned_slug_mode
                 || pinned.is_none()
                 || pinned.as_deref() == Some(input.slug_mode.as_str());
@@ -533,7 +554,7 @@ impl Store {
                 .config
                 .insert("slug_root_mode".into(), Value::String(mode));
             // The checkpoint's UPDATE sets `config`, so the sources trigger holds when the new config is owner-only.
-            record.last_commit = Some(input.commit.clone());
+            record.last_commit = input.commit.clone();
             record.last_sync_at_us = Some(self.env.now_micros());
             record.newest_content_at_us = newest_live_page_us(&*tx, &input.source_id)?;
             if owner_only_config(&record.config) {
@@ -708,6 +729,67 @@ mod tests {
         assert!(back.get("last_commit").is_none() && back.get("newest_content_at_us").is_none());
         assert!(
             back.get("upstream_commit").is_none() && back.get("upstream_checked_at_us").is_none()
+        );
+    }
+
+    /// A value nested 127 levels deep: the deepest a client can send (napi boundary tests).
+    fn deep(levels: usize) -> serde_json::Value {
+        let mut v = serde_json::json!(1);
+        for _ in 0..levels {
+            v = serde_json::Value::Array(vec![v]);
+        }
+        v
+    }
+
+    #[test]
+    fn a_source_config_too_deep_to_read_back_is_refused_and_the_source_still_reads() {
+        let store = crate::test_support::store();
+        let wiki = super::SourceInput {
+            id: "wiki".into(),
+            ..Default::default()
+        };
+        store.upsert_source(&wiki).unwrap();
+        let mut patch = serde_json::Map::new();
+        patch.insert("x".into(), deep(127));
+        let refused = store.update_source_config("wiki", &patch).unwrap_err();
+        assert_eq!(refused.code, crate::error::INVALID_ARGUMENT, "{refused}");
+        let mut config = serde_json::Map::new();
+        config.insert("x".into(), deep(127));
+        let deep_create = super::SourceInput {
+            id: "deep".into(),
+            config: Some(config),
+            ..Default::default()
+        };
+        assert_eq!(
+            store.upsert_source(&deep_create).unwrap_err().code,
+            crate::error::INVALID_ARGUMENT
+        );
+        // Nothing unreadable was stored: both sources read, and the shallow config still writes.
+        assert!(store.get_source_by_id("wiki").unwrap().is_some());
+        assert!(store.get_source_by_id("deep").unwrap().is_none());
+        // The deepest config that still fits: the record, the config object and 125 arrays are 127 levels,
+        // the most serde_json reads back, and it does. One level more is refused.
+        let mut over = serde_json::Map::new();
+        over.insert("x".into(), deep(126));
+        assert_eq!(
+            store.update_source_config("wiki", &over).unwrap_err().code,
+            crate::error::INVALID_ARGUMENT
+        );
+        let mut edge = serde_json::Map::new();
+        edge.insert("x".into(), deep(125));
+        assert!(store.update_source_config("wiki", &edge).unwrap());
+        let row = store.get_source_by_id("wiki").unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&row).unwrap()["config"]["x"],
+            deep(125)
+        );
+        let mut shallow = serde_json::Map::new();
+        shallow.insert("x".into(), deep(100));
+        assert!(store.update_source_config("wiki", &shallow).unwrap());
+        let row = store.get_source_by_id("wiki").unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&row).unwrap()["config"]["x"],
+            deep(100)
         );
     }
 

@@ -26,6 +26,8 @@ import { entityLookupFault, FAULT_MESSAGE } from '../helpers/entity-lookup-fault
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from '../../src/shadow/write-map.ts';
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
+import { unexplainedReadRoutes } from '../helpers/read-route-allowance.ts';
+import { rethrowByDesignStop } from '../helpers/rust-by-design-stop.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 
@@ -38,9 +40,10 @@ describe('engine parity: raw_sql', () => {
     async (engine) => {
       await engine.putPage('notes/raw-a', PAGE('Raw A', 'first'));
       await engine.putPage('notes/raw-b', PAGE('Raw B', 'second'));
+      // The Rust arm's stop, by design (RUST_ENGINE.md row 60): no SQL dialect.
       const scalar = await engine.executeRaw<{ n: number; s: string; nothing: null }>(
         'SELECT $1::int + 1 AS n, $2::text AS s, NULL AS nothing', [41, 'text'],
-      );
+      ).catch((e: unknown) => rethrowByDesignStop(e, 'executeRaw', '55'));
       expect(scalar).toEqual([{ n: 42, s: 'text', nothing: null }]);
       const pages = await engine.executeRaw<{ slug: string; title: string }>(
         `SELECT slug, title FROM pages WHERE slug LIKE $1 AND deleted_at IS NULL ORDER BY slug`, ['notes/raw-%'],
@@ -55,7 +58,8 @@ describe('engine parity: raw_sql', () => {
     { methods: ['putPage', 'executeRawDirect', 'transaction'], requires: 'raw_sql' },
     async (engine) => {
       await engine.putPage('notes/direct', PAGE('Direct', 'body'));
-      const direct = await engine.executeRawDirect<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', ['notes/direct']);
+      const direct = await engine.executeRawDirect<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', ['notes/direct'])
+        .catch((e: unknown) => rethrowByDesignStop(e, 'executeRawDirect', '55'));
       // Inside a transaction the tx handle's direct read sees the tx's own uncommitted write.
       const inTx = await engine.transaction(async (tx) => {
         await tx.putPage('notes/direct-tx', PAGE('Direct tx', 'body'));
@@ -73,7 +77,7 @@ describe('engine parity: raw_sql', () => {
       await engine.runMigration(9_000_001, `
         CREATE TABLE IF NOT EXISTS parity_raw_probe (id int PRIMARY KEY, label text NOT NULL);
         INSERT INTO parity_raw_probe (id, label) VALUES (1, 'one'), (2, 'two');
-      `);
+      `).catch((e: unknown) => rethrowByDesignStop(e, 'runMigration', '55'));
       const rows = await engine.executeRaw<{ id: number; label: string }>('SELECT id, label FROM parity_raw_probe ORDER BY id');
       await engine.runMigration(9_000_002, 'DROP TABLE parity_raw_probe;');
       const gone = await engine.executeRaw<{ present: boolean }>(`SELECT to_regclass('parity_raw_probe') IS NOT NULL AS present`);
@@ -88,7 +92,8 @@ describe('engine parity: raw_sql', () => {
     async (engine) => {
       await engine.putPage('notes/bounded', PAGE('Bounded', 'body'));
       const read = await engine.keywordBoundedRead((db) =>
-        db.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', ['notes/bounded']));
+        db.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', ['notes/bounded']))
+        .catch((e: unknown) => rethrowByDesignStop(e, 'keywordBoundedRead', '55'));
       const thrown = await engine.keywordBoundedRead(async () => { throw new Error('read refused'); })
         .then(() => 'no error', (e: unknown) => (e instanceof Error ? e.message : String(e)));
       const after = (await engine.getPage('notes/bounded'))?.title ?? null;
@@ -97,26 +102,22 @@ describe('engine parity: raw_sql', () => {
     },
   );
 
-  // The `entity` card finds its page with a raw read over `pages` (src/core/verbs/entity-card.ts, arm 2). A read that
-  // fails is never a miss: on the SQL arms the card is marked `entity_lookup_failed` (the injected failure stands in
-  // for a timeout or a permission error). The Rust engine serves no raw SQL, so there the real lookup read refuses and the
-  // card ends on the typed `raw_sql` refusal (before: it swallowed the refusal and answered found:false on every Rust
-  // brain). Known stop: the Rust store owns a typed page-row lookup (exact title / slug / slug-suffix with the card's
-  // columns) in its pages store member family (rust/crates/gbrain-store, store-members/pages.ts); until it lands the
-  // card cannot run there.
+  // The `entity` card finds its page through the typed `readEntityCardRows` member (arm 2). A read that fails is never a
+  // miss: the card is marked `entity_lookup_failed` on every arm, the Rust engine included (the injected failure stands in
+  // for a timeout or a permission error). Not a raw-SQL case: the member is typed, so the Rust arm serves it.
   parityTest(
-    'entity: a failed page lookup read is marked degraded, never found:false alone (Rust: typed raw_sql refusal)',
-    { methods: ['putPage', 'executeRaw'], requires: 'raw_sql' },
-    async (engine, backend) => {
+    'entity: a failed page lookup read is marked degraded, never found:false alone',
+    { methods: ['putPage', 'readEntityCardRows', 'getPage'] },
+    async (engine) => {
       await engine.putPage('people/alice-example', PAGE('Alice Example', 'Alice Example runs operations at Acme Example.'));
       const card = (e: typeof engine) => buildEntityCard(e, 'default', 'people/alice-example', { remote: false, variants: false });
-      const failing = await card(backend === 'rust' ? engine : entityLookupFault(engine, { arm2: () => new Error(FAULT_MESSAGE) }));
+      const failing = await card(entityLookupFault(engine, { arm2: () => new Error(FAULT_MESSAGE) }));
       const healthy = await card(engine);
-      const present = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug = $1', ['people/alice-example']);
+      const present = await engine.getPage('people/alice-example');
       const observed = {
         failing: { found: failing.found, degraded: failing.degraded ?? null },
         healthy: { found: healthy.found, degraded: healthy.degraded ?? null, slug: healthy.card?.entity.slug ?? null },
-        pagePresent: present.length === 1,
+        pagePresent: present !== null,
       };
       expect(observed).toEqual({
         failing: { found: false, degraded: [{ stage: 'entity_lookup_failed', reason: 'provider_error' }] },
@@ -138,6 +139,7 @@ describe('engine parity: raw_sql', () => {
  */
 const READ_ROUTES = ['preparationRead', 'engineSqlRead', 'ownRawRead'] as const;
 const postgresTest = testBackends().includes('postgres') ? test : test.skip;
+
 describe('engine parity: raw_sql (Postgres read routes)', () => {
   postgresTest('no write member runs on a read route, and every read route refuses a write statement', async () => {
     // (1) Each write member is entered with every read route replaced by a recorder; a route entry stops the call before SQL.
@@ -172,11 +174,12 @@ describe('engine parity: raw_sql (Postgres read routes)', () => {
     const ROUTE_HELPERS = new Set<string>([...READ_ROUTES, 'decideRead', 'engineRead', 'timelineBoundedRead', 'writeMiscRead', 'jitOffRead', 'configRead']);
     const writes = [...members].filter(name => !ROUTE_HELPERS.has(name) && isWrite(name)).sort();
     expect(writes.length).toBeGreaterThan(100);
-    const onReadRoute: string[] = [];
+    const writesOnRoutes: Array<[string, string]> = [];
     for (const name of writes) {
       const route = await enteredBy(name);
-      if (route && !route.endsWith('(unbounded)')) onReadRoute.push(`${name} -> ${route}`);
+      if (route) writesOnRoutes.push([name, route]);
     }
+    const onReadRoute = unexplainedReadRoutes(writesOnRoutes);
     // The recorder sees a read member enter its route (the scan is not blind).
     expect(await enteredBy('getSource')).toBe('preparationRead');
     expect(onReadRoute).toEqual([]);
@@ -221,4 +224,3 @@ describe('engine parity: raw_sql (Postgres read routes)', () => {
     expect(observed).toEqual(expected);
   }, 60_000);
 });
-

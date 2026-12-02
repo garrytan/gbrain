@@ -57,7 +57,7 @@ function ambientSourceEnv(opts: { env?: string }): string | undefined {
   return Object.hasOwn(opts, 'env') ? opts.env : process.env.GBRAIN_SOURCE;
 }
 
-export function readDotfileWalk(startDir: string): string | null {
+function readDotfileWalk(startDir: string): string | null {
   let dir = resolve(startDir);
   // Guard against infinite loops on malformed paths.
   for (let i = 0; i < 50; i++) {
@@ -371,6 +371,17 @@ function requestSourceRows(
     rethrowCapabilityRefusal(err);
     return null;
   }));
+}
+
+/**
+ * Whether `id` names a live (unarchived) source, answered by the request's source rows inside a request snapshot
+ * (#7147: a read that names its source checks it without a second sources read); undefined outside a snapshot or on a
+ * brain older than the `archived` column, where the caller reads the row live.
+ */
+export async function requestSourceLive(engine: BrainEngine, id: string): Promise<boolean | undefined> {
+  const pending = requestSourceRows(engine);
+  const request = pending && await pending;
+  return request ? request.some(row => row.id === id && row.archived === false) : undefined;
 }
 
 async function pickSoleNonDefaultSource(

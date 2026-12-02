@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { linuxStatIsDead } from '../src/core/bounded-child-exec.ts';
 import { execFileBounded, isDurabilityHardenedAsync } from '../src/core/brain-repo-durability.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -141,23 +140,11 @@ test('#6932: a caller-set termGraceMs lets a slow-to-clean-up child remove its l
   expect(await stop(10_000)).toBe(false);
 }, 30_000);
 
-test('linuxStatIsDead classifies Linux Z and X/x exit states as dead and active states as alive', () => {
-  expect(linuxStatIsDead('13809 (sleep) Z 1 13809 13809 0 -1')).toBe(true);
-  expect(linuxStatIsDead('13809 (sleep) X 0 -1 -1 0 -1')).toBe(true);
-  expect(linuxStatIsDead('13809 (sleep) x 0 -1 -1 0 -1')).toBe(true);
-  expect(linuxStatIsDead('42 (odd ) comm) X 0 -1 -1 0 -1')).toBe(true);
-  expect(linuxStatIsDead('13809 (sleep) S 12360 13809 13809 0 -1')).toBe(false);
-  expect(linuxStatIsDead('13809 (sleep) R 12360 13809 13809 0 -1')).toBe(false);
-  expect(linuxStatIsDead('13809 (sleep) D 12360 13809 13809 0 -1')).toBe(false);
-  expect(linuxStatIsDead('13809 (sleep) T 12360 13809 13809 0 -1')).toBe(false);
-  expect(linuxStatIsDead('malformed')).toBe(false);
-});
-
 test('killTree kills descendants on Linux even when ps fails and catches late-forked/setsid descendants', async () => {
   if (process.platform !== 'linux') return;
   const pidAlive = (pid: number): boolean => {
     try { process.kill(pid, 0); } catch { return false; }
-    try { return !linuxStatIsDead(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+    try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return !stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z'); } catch { return false; }
   };
 
   // Forced probe 1: shadow ps with a failing stub; Linux /proc + process-group kill still terminates the grandchild.

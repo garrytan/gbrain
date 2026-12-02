@@ -9,7 +9,7 @@
  */
 
 import type { Operation } from './contract.ts';
-import { readPolicyOpts } from './context.ts';
+import { sourceScopeOpts } from './context.ts';
 
 // ──────────────────────────────────────────────────────────────────────
 // v0.40.6.0 Schema Cathedral v3 — 9 new MCP ops for the agent on-ramp.
@@ -96,11 +96,10 @@ const schema_stats: Operation = {
   scope: 'read',
   handler: async (ctx) => {
     const { runStatsCore } = await import('../schema-pack/stats.ts');
-    const policy = await readPolicyOpts(ctx);
-    const opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean } = {};
-    if (policy.sourceIds !== undefined) opts.sourceIds = policy.sourceIds;
-    else if (policy.sourceId) opts.sourceId = policy.sourceId;
-    if (policy.excludePrivate) opts.excludePrivate = true;
+    const scope = sourceScopeOpts(ctx);
+    const opts: { sourceId?: string; sourceIds?: string[] } = {};
+    if (scope.sourceIds && scope.sourceIds.length > 0) opts.sourceIds = scope.sourceIds;
+    else if (scope.sourceId) opts.sourceId = scope.sourceId;
     return runStatsCore(ctx, opts);
   },
 };
@@ -224,7 +223,7 @@ const schema_review_orphans: Operation = {
     const { isMissingSchemaObject } = await import('../utils.ts');
     const pack = await loadActivePackBestEffort(ctx);
     try {
-      return { schema_version: 1, ...await findTypeOrphans(ctx.engine, pack?.manifest ?? null, await readPolicyOpts(ctx), limit) };
+      return { schema_version: 1, ...await findTypeOrphans(ctx.engine, pack?.manifest ?? null, sourceScopeOpts(ctx), limit) };
     } catch (err) {
       if (isMissingSchemaObject(err, 'table', 'pages')) return { schema_version: 1, orphan_count: 0, orphans: [], undeclared_types: [], pack: pack?.manifest.name ?? null, truncated: false };
       throw err;

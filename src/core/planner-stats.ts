@@ -27,6 +27,7 @@
  * and an operator runs `gbrain repair planner-stats --apply`.
  */
 import type { BrainEngine } from './engine.ts';
+import { answersFromCatalog } from './rust-engine/store-members/catalog.ts';
 import { lockTableForAnalyze } from './analyze-lock.ts';
 import { PLANNER_STATS_TABLES, type PlannerStatsTable } from './planner-stats-schema.ts';
 import { lacksRawSql } from './engine-capabilities.ts';
@@ -152,6 +153,8 @@ export interface ExpressionIndexGap { index: string; table: PlannerStatsTable }
  * repair only, never a search's first read.
  */
 export async function readExpressionIndexesWithoutStats(engine: BrainEngine): Promise<ExpressionIndexGap[]> {
+  // Rust: the store has no planner and no expression indexes, so nothing lacks statistics.
+  if (answersFromCatalog(engine)) return [];
   const rows = await engine.executeRaw<{ index_name: string; table_name: PlannerStatsTable }>(
     `SELECT ix.relname AS index_name, t.relname AS table_name
        FROM pg_index i
@@ -192,6 +195,8 @@ export async function readPostgresPlannerStats(engine: BrainEngine): Promise<Pla
 
 /** The engine's table states: the F4b deltas on PGLite (null before the migration), autovacuum's counters on Postgres. */
 export async function readPlannerTableStates(engine: BrainEngine): Promise<PlannerTableState[] | null> {
+  // Rust: the store has no planner and keeps no table statistics, so no table is stale (catalog probe).
+  if (answersFromCatalog(engine)) return [];
   return engine.kind === 'pglite' ? readPlannerStatsState(engine) : readPostgresPlannerStats(engine);
 }
 

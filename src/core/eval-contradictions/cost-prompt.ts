@@ -25,8 +25,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { isHumanStderr, isInteractive } from '../interaction.ts';
-import { directiveBlock } from '../agent-markers.ts';
+import { isInteractive } from '../interaction.ts';
+import { agentBlock } from '../agent-markers.ts';
 import { estimateUpperBoundCost } from './cost-tracker.ts';
 import { PROMPT_VERSION } from './types.ts';
 
@@ -52,12 +52,7 @@ export type CostPromptResult =
 /** Read the prompt_version of the most recent persisted run. */
 async function readLastPromptVersion(engine: BrainEngine): Promise<string | null> {
   try {
-    const rows = await engine.executeRaw<{ prompt_version: string }>(
-      `SELECT prompt_version FROM eval_contradictions_runs ORDER BY ran_at DESC LIMIT 1`,
-    );
-    if (rows && rows.length > 0 && typeof rows[0].prompt_version === 'string') {
-      return rows[0].prompt_version;
-    }
+    return await engine.readLastContradictionsPromptVersion();
   } catch {
     // Table missing (pre-v0.32 brains) or transient error — treat as null
     // (which fires the prompt on first run, the correct default).
@@ -125,9 +120,8 @@ export async function maybePromptForCostBeforeProbe(
   if (!isTty) {
     // Autopilot / scripted invocation: emit the estimate and proceed.
     // A4 "no silent flip": unattended runs proceed under the --budget-usd hard cap and say so.
-    const human = opts.isTtyOverride === undefined && isHumanStderr();
     stderr(`${banner}\nNon-TTY: proceeding automatically. Set GBRAIN_NO_PROBE_PROMPT=1 to suppress.\n`
-      + directiveBlock({ why: `The contradiction probe re-judges unattended (upper bound ~$${estimatedCost.toFixed(2)}), capped by --budget-usd.`, consent: 'paid', next: 'run' }, { human }));
+      + agentBlock({ why: `The contradiction probe re-judges unattended (upper bound ~$${estimatedCost.toFixed(2)}), capped by --budget-usd.`, consent: 'paid', next: 'run' }));
     return { kind: 'proceed', reason: 'non_tty_auto' };
   }
 

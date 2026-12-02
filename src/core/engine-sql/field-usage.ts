@@ -46,7 +46,7 @@ export async function readFieldUsageSamples(exec: LegacyUnscopedRead, query: Fie
   const only = query.type !== undefined ? sqlFragment` AND pages.type = ${query.type}` : sqlFragment``;
   const types = await rows<{ type: string; pages: number }>(exec, sqlFragment`SELECT pages.type, count(*)::int AS pages FROM pages
       WHERE pages.deleted_at IS NULL AND coalesce(pages.type, '') <> ''${scope}${only}
-      GROUP BY pages.type ORDER BY count(*) DESC, pages.type LIMIT ${Math.max(0, Math.floor(query.maxTypes))}`);
+      GROUP BY pages.type ORDER BY count(*) DESC, pages.type COLLATE "C" LIMIT ${Math.max(0, Math.floor(query.maxTypes))}`);
   const sample = Math.max(1, Math.floor(query.samplePerType));
   const out: FieldUsageTypeSample[] = [];
   for (const { type, pages } of types) {

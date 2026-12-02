@@ -25,7 +25,7 @@
  */
 
 import { requireLedgerPoliciesSql } from '../derived-state-maintainers.ts';
-import { unbackedEntitySql } from './withdrawal-schema.ts';
+import { legacyFingerprintV2Sql, unbackedEntitySql } from './withdrawal-schema.ts';
 
 const RLS = (table: string) => `DO $rls$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
@@ -87,45 +87,6 @@ CREATE TABLE IF NOT EXISTS needs_rederive (
 ${RLS('needs_rederive')}
 `;
 
-/** `needs_rederive.derived_id` as a bigint when it is a non-negative signed 64-bit row id (0..=9223372036854775807), else NULL: the cast never fails. */
-export const rederiveRowIdSql = (alias: string) => `CASE WHEN ${alias}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${alias}.derived_id ~ '^[1-9][0-9]{18}$' AND ${alias}.derived_id <= '9223372036854775807') THEN ${alias}.derived_id::bigint END`;
-
-/** The source of the row a `needs_rederive` mark names (a take's and a timeline row's is its page's); NULL when the row is gone or is not in one of these four tables. */
-export function rederiveOwnerSql(alias: string): string {
-  const id = rederiveRowIdSql(alias);
-  return `CASE ${alias}.derived_table
-    WHEN 'pages' THEN (SELECT rop.source_id FROM pages rop WHERE rop.id = ${id})
-    WHEN 'facts' THEN (SELECT rof.source_id FROM facts rof WHERE rof.id = ${id})
-    WHEN 'takes' THEN (SELECT rop.source_id FROM takes rot JOIN pages rop ON rop.id = rot.page_id WHERE rot.id = ${id})
-    WHEN 'timeline_entries' THEN (SELECT rop.source_id FROM timeline_entries roe JOIN pages rop ON rop.id = roe.page_id WHERE roe.id = ${id})
-  END`;
-}
-
-/**
- * #10924: moves each mark filed under a source other than its row's own to that source. Releases before the fix filed
- * a cross-source mark under the purged input's source, so deleting that source cascaded the mark away and the derived
- * row became readable again. `scopeParam` (for example `$1`) limits the statement to marks filed under one source.
- * Re-running it changes nothing.
- */
-export function rehomeNeedsRederiveSql(scopeParam?: string): string {
-  return `UPDATE needs_rederive nr SET source_id = resolved.owner_source_id
-    FROM (SELECT n.derived_table, n.derived_id, ${rederiveOwnerSql('n')} AS owner_source_id
-            FROM needs_rederive n${scopeParam ? ` WHERE n.source_id = ${scopeParam}` : ''}) resolved
-   WHERE nr.derived_table = resolved.derived_table AND nr.derived_id = resolved.derived_id
-     AND nr.source_id IS DISTINCT FROM resolved.owner_source_id
-     AND EXISTS (SELECT 1 FROM sources s WHERE s.id = resolved.owner_source_id)`;
-}
-
-/**
- * #10924: clears cached `pages.emotional_weight` on any page that owns a `needs_rederive`-marked take so a marked take
- * cannot keep inflating salience scores until the next recomputation. Idempotent.
- */
-export function clearMarkedTakeEmotionalWeightSql(): string {
-  return `UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
-    WHERE id IN (SELECT DISTINCT t.page_id FROM needs_rederive nr JOIN takes t ON t.id = ${rederiveRowIdSql('nr')} WHERE nr.derived_table = 'takes')
-      AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`;
-}
-
 /**
  * The guards. Installed by the migration only (facts and takes are created by
  * migrations, not schema.sql). Each serializes with a purge through a shared
@@ -169,7 +130,7 @@ export const REFUSE_PURGED_FACT_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrai
     IF EXISTS (SELECT 1 FROM fact_purges
       WHERE source_id = NEW.source_id AND visibility = NEW.visibility
         AND (subject = '*' OR subject = NEW.entity_slug OR ${unbackedEntitySql('NEW')})
-        AND fact_hash = gbrain_fact_fingerprint(NEW.fact)) THEN
+        AND fact_hash IN (gbrain_fact_fingerprint(NEW.fact), ${legacyFingerprintV2Sql('NEW.fact')})) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
@@ -186,7 +147,7 @@ export const REFUSE_PURGED_TAKE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrai
     SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
     IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
       WHERE source_id = src AND (subject = '*' OR subject = subj)
-        AND claim_hash = gbrain_fact_fingerprint(NEW.claim)) THEN
+        AND claim_hash IN (gbrain_fact_fingerprint(NEW.claim), ${legacyFingerprintV2Sql('NEW.claim')})) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;

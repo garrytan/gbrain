@@ -2267,7 +2267,7 @@ More: [docs/guides/enforced-member.md#refused](../../docs/guides/enforced-member
 |---|---|---|---|---|---|---|
 | The brain's engine does not implement the capability this call needs (reason names it), so the call was refused before any work and nothing was written. | The Rust engine preview grows one capability at a time. A call that needs a capability it does not report is refused up front instead of running part of the way; detail names the member, the capability and whether anything was written (written=nothing unless the outcome is partial or unknown). | Run the call on a pglite or postgres brain, or wait for a gbrain release whose Rust engine reports the capability. | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `raw_sql`, `persistence_journal`, `managed_persistence`, `minion_queue`, `access_control`, `belief_ledger`, `single_owner`, `postgres_admin`, `schema`, `transactions`, `sources`, `config`, `pages`, `page_versions`, `page_body`, `tags`, `chunks`, `embeddings`, `keyword_search`, `vector_search`, `links`, `timeline`, `graph`, `facts`, `takes`, `files`, `code_edges`, `salience`, `health`, `raw_data`, `eval_capture`, `telemetry`, `entity_identities`, `ingest_log`, `dream_verdicts`, `contradictions`, `ontology`, `session_state`.
+Reasons: `raw_sql`, `persistence_journal`, `managed_persistence`, `minion_queue`, `access_control`, `belief_ledger`, `single_owner`, `postgres_admin`, `schema`, `transactions`, `sources`, `config`, `pages`, `page_versions`, `page_body`, `tags`, `chunks`, `embeddings`, `keyword_search`, `vector_search`, `links`, `timeline`, `graph`, `facts`, `takes`, `files`, `code_edges`, `salience`, `health`, `raw_data`, `eval_capture`, `telemetry`, `entity_identities`, `ingest_log`, `dream_verdicts`, `contradictions`, `ontology`, `session_state`, `guest_sources`, `oauth_refresh_families`.
 
 More: [docs/ENGINES.md#the-rust-engine-shell](../../docs/ENGINES.md#the-rust-engine-shell)
 
@@ -2357,11 +2357,13 @@ More: [docs/ENGINES.md#opening-an-engine-from-settings-experimental](../../docs/
 |---|---|---|---|---|---|---|
 | The move to another engine (`gbrain engine swap`) was refused before anything changed; the current engine keeps authority. | A swap needs a settled, unmanaged brain and readiness evidence that cannot be waived: managed storage, unfinished worktree refreshes, failing readiness criteria, more than one writer host, a team brain, a lagging follower, differing digests or fingerprints, an engine-selecting override, host access that would change, or a shadow evidence epoch that changed while the plan was read. Each reason has one recovery row in docs/guides/engine-swap.md. | Correct the request using the message above, then retry. Run: gbrain engine swap --to rust --plan --json | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `refresh_unsettled`, `managed_storage`, `no_shadow`, `not_ready`, `multiple_writer_hosts`, `writer_coverage_unknown`, `team_brain`, `follower_behind`, `digest_mismatch`, `route_override`, `host_access_unbound`, `host_access_changed`, `fingerprint_semantics_differ`, `evidence_epoch_changed`.
+Reasons: `refresh_unsettled`, `managed_storage`, `no_shadow`, `not_ready`, `multiple_writer_hosts`, `writer_coverage_unknown`, `team_brain`, `follower_behind`, `digest_mismatch`, `route_override`, `host_access_unbound`, `host_access_changed`, `fingerprint_semantics_differ`, `folder_rules_unserved`, `remote_access_unserved`, `brain_in_use`, `verification_incomplete`, `checkpoint_unavailable`, `failback_unavailable`, `failback_mismatch`, `evidence_epoch_changed`.
 
 Override: reason `refresh_unsettled`: retryable, exit 1, retryable.
 
 Override: reason `evidence_epoch_changed`: retryable, exit 1, retryable.
+
+Override: reason `failback_mismatch`: unavailable, exit 1, not retryable.
 
 Override: reason `managed_storage`: consent, exit 3, not retryable.
 
@@ -2385,7 +2387,27 @@ Override: reason `digest_mismatch`: unavailable, exit 1, not retryable.
 
 Override: reason `fingerprint_semantics_differ`: unavailable, exit 1, not retryable.
 
+Override: reason `folder_rules_unserved`: unavailable, exit 1, not retryable.
+
+Override: reason `remote_access_unserved`: unavailable, exit 1, not retryable.
+
+Override: reason `brain_in_use`: retryable, exit 1, retryable.
+
+Override: reason `verification_incomplete`: unavailable, exit 1, not retryable.
+
+Override: reason `checkpoint_unavailable`: unavailable, exit 1, not retryable.
+
 More: [docs/guides/engine-swap.md#refusals](../../docs/guides/engine-swap.md#refusals)
+
+### engine_swap_write_fenced
+
+<a id="engine_swap_write_fenced"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An engine swap is between its authority switch and its route probe, and it fences the brain's Rust store until the probe passes, so this write did not happen. | If the probe fails, authority goes back to the old engine; a write that landed only in the Rust store would be lost. Earlier writes of a compound operation may already have happened. | On the brain host, read the run with gbrain engine swap --status --json, then finish it with gbrain engine swap --to rust --resume; retry the write once after. Run: gbrain engine swap --status --json | user | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/engine-swap.md#write-fence](../../docs/guides/engine-swap.md#write-fence)
 
 ### entity_types_unavailable
 
@@ -4755,16 +4777,6 @@ Reasons: `queue_full`, `inflight_bytes`, `connections`.
 
 More: [docs/guides/google-socket.md#error-codes](../../docs/guides/google-socket.md#error-codes)
 
-### owner_degraded
-
-<a id="owner_degraded"></a>
-
-| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
-|---|---|---|---|---|---|---|
-| The brain owner identity could not be resolved reliably, so no owner facts were changed. | When the schema pack person types cannot be loaded or the owner identity is degraded, guessing an owner page could file facts on the wrong entity. | Inspect owner identity with gbrain identity --json and fix the reported issue before retrying. Run: gbrain identity --json | agent | `gbrain doctor --json` | 1 | no |
-
-More: [docs/guides/facts-relink.md#owner](../../docs/guides/facts-relink.md#owner)
-
 ### owner_ipc_peer_refused
 
 <a id="owner_ipc_peer_refused"></a>
@@ -4889,7 +4901,7 @@ More: [docs/guides/windowed-reads.md#page_too_large_for_inline](../../docs/guide
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A remote caller passed a parameter that its tool surface leaves out of the tool's schema; nothing ran. | The tool surface the brain operator set for a connection (verbs, core, starter, full) limits the parameters it may pass as well as the tools it may call, so a narrow client cannot reach behaviour such as include_deleted that only the full surface offers. | Repeat the call without that parameter, or widen the surface with request_tools when the fix offers it. | agent | `repeat the read that failed` | 1 | no |
+| A remote caller passed a parameter that its tool surface leaves out of the tool's schema; nothing ran. | The tool surface the brain operator set for a connection (verbs, starter, full) limits the parameters it may pass as well as the tools it may call, so a starter client cannot reach behaviour such as include_deleted that only the full surface offers. | Repeat the call without that parameter, or widen the surface with request_tools when the fix offers it. | agent | `repeat the read that failed` | 1 | no |
 
 ### parse_error
 
@@ -5247,7 +5259,7 @@ More: [docs/guides/agent-policy.md#policy_approval_required](../../docs/guides/a
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A write to a reserved agent-policy setting (policy.approved.<scope>) was refused, so nothing was changed. | The approved agent policy is what policy_check serves, so only an owner-confirmed gbrain policy command may write it; a plain config set, an agent session or a remote caller cannot approve a policy for itself. | Change the policy with gbrain policy allow\|ask\|deny\|edit, or approve a pending revision with gbrain policy accept <revision>, in your own terminal. | user | `gbrain doctor --json` | 1 | no |
+| A write to a reserved agent-policy setting (policy.approved.<scope>, or brain_first.policy_line from an agent session) was refused, so nothing was changed. | The approved agent policy is what policy_check serves, so only an owner-confirmed gbrain policy command may write it; a plain config set, an agent session or a remote caller cannot approve a policy for itself. | Change the policy with gbrain policy allow\|ask\|deny\|edit, or approve a pending revision with gbrain policy accept <revision>, in your own terminal. | user | `gbrain doctor --json` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_approval_reserved](../../docs/guides/agent-policy.md#policy_approval_reserved)
 
@@ -7103,16 +7115,6 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 |---|---|---|---|---|---|---|
 | The server does not expose the shared-skills protocol. | A capability this request needs is not configured or not reachable on this brain. | A required capability is not available on this brain. Run `gbrain doctor --json` to see what is missing. | agent | `gbrain doctor --json` | 1 | no |
 
-### shared_source_unowned
-
-<a id="shared_source_unowned"></a>
-
-| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
-|---|---|---|---|---|---|---|
-| This source does not belong to one member, so no owner speaker can be proven for backfill. | Backfilling speaker_owner requires a source owned by one person (a personal brain or a source bound to one member); on a shared source, connector labels like Me cannot be attributed to one member. | Bind the source to its owning member with gbrain access member source add, or inspect owner identity with gbrain identity --json. Run: gbrain identity --json | agent | `repeat the read that failed` | 1 | no |
-
-More: [docs/guides/repair.md#identity-backfill](../../docs/guides/repair.md#identity-backfill)
-
 ### skill_activate_conflict
 
 <a id="skill_activate_conflict"></a>
@@ -8211,9 +8213,9 @@ More: [docs/guides/troubleshooting.md#sync-freshness-no-successful-sync](../../d
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| Sync does not apply to this source or path: it is not a registered Git checkout. | Sync imports changes between Git commits of a registered source. `reason: content_directory`: a gbrain-owned content directory (created by init) holds files gbrain manages itself and is not a Git repo; use `gbrain import`. `reason: plain_directory` (#7973): a user plain directory registered with `sources add` has no Git history, so the managed Git path refuses it and `gbrain sync --source <id>` imports it without Git. `reason: unregistered_repo`: `--repo <path>` is not a registered source on this managed brain; register a Git repo with `gbrain sources add` or import a plain folder with `gbrain import`. `reason: checkout_missing`: a Git-synced source lost its checkout, so the user restores it instead of overwriting pages with an import. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+| Sync does not apply to this source: its directory is not a Git checkout. | Sync imports changes between Git commits. A gbrain-owned content directory (created by init) holds files gbrain manages itself and is not a Git repository, so there is nothing to sync; gbrain never initializes Git on its own. `reason: plain_directory` (#7973): a plain directory registered with `sources add --force` is not a Git checkout, so the managed Git path refuses it; `gbrain sync --source <id>` imports its files without Git. `reason: checkout_missing`: a source that has synced from Git and whose root is no longer inside a Git checkout is refused, so its pages are not overwritten by an import; the user restores the checkout. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `checkout_missing`, `content_directory`, `plain_directory`, `unregistered_repo`.
+Reasons: `checkout_missing`, `content_directory`, `plain_directory`.
 
 ### sync_parser_regression
 
@@ -9157,7 +9159,7 @@ More: [docs/architecture/topologies.md#transfer-manifest-scope](../../docs/archi
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The canonical worktree manifest cannot be recorded safely: the checkout holds a symlink Git does not track as one (any symlink outside a Git checkout), a symlinked folder or a Git submodule, a Git-scoped comparison ran on a directory Git cannot list, or Git cannot read a directory that holds .git. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+| The canonical worktree manifest cannot be recorded safely: the checkout holds a symlink or a Git submodule, a Git-scoped comparison ran on a directory Git cannot list, or Git cannot read a directory that holds .git. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
 ### writer_not_initialized
 

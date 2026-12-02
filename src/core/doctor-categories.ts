@@ -404,7 +404,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'url_source_origin',
   // F4b: PGLite row-delta planner statistics / Postgres autovacuum ANALYZE lag on the hot tables.
   'planner_stats_stale',
-  // #6770: MCP request-log size and retention prune (mcp-request-log-retention.ts).
+  // #6770: MCP request-log size and the opt-in retention prune (mcp-request-log-retention.ts).
   'mcp_request_log_retention',
   'alternative_providers',
   'autopilot_fanout_concurrency',
@@ -476,6 +476,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'host_identity_mismatch',
   // GBRA-248 W0a: managed writes waiting on an owner host quiet past the stale window (doctor/checks/owner-host-stale.ts).
   'owner_host_stale',
+  // A topology change recovering on this host that the Rust engine stops by name (doctor/checks/topology-recovery-stopped.ts).
+  'topology_recovery_stopped',
   // #6696 C6: a live serve or worker on an older build than this checkout (doctor/checks/persistence-consumers.ts).
   'serve_build_drift',
   // #7245: serve, the jobs supervisor, worker parents and job children on different builds (doctor/checks/runtime-build-skew.ts).

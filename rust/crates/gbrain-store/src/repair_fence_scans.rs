@@ -10,7 +10,6 @@
 
 use crate::Store;
 use crate::chunks::segmented;
-use crate::cli_reads::pg_text::fm_text;
 use crate::error::Result;
 use crate::kv::KvRead;
 use crate::page_body::manifest_rows;
@@ -143,7 +142,7 @@ fn segmented_split(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
 
 /// `concat_ws(E'\n', title, compiled_truth, frontmatter->>'source_quote')`: the present parts.
 fn atom_text(page: &PageRecord) -> String {
-    let quote = fm_text(&page.frontmatter, "source_quote");
+    let quote = page.frontmatter.field_text("source_quote");
     [
         Some(page.title.as_str()),
         page.compiled_truth.as_deref(),
@@ -236,11 +235,11 @@ impl Store {
                 || atom.page_type != "atom"
                 || atom.id <= q.after_id
                 || q.atom_id.is_some_and(|id| id != atom.id)
-                || fm_text(&atom.frontmatter, "visibility").as_deref() != Some("world")
+                || atom.frontmatter.field_text("visibility").as_deref() != Some("world")
             {
                 continue;
             }
-            let Some(origin_slug) = fm_text(&atom.frontmatter, "source_slug") else {
+            let Some(origin_slug) = atom.frontmatter.field_text("source_slug") else {
                 continue;
             };
             let Some(origin) = live.get(&(atom.source_id.as_str(), origin_slug.as_str())) else {

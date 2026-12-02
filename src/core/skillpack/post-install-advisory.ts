@@ -38,7 +38,6 @@ import { autoDetectSkillsDir } from '../repo-root.ts';
 import { join, resolve as resolvePath } from 'path';
 import { currentRecommendedSet, type RecommendedSkill } from '../advisor/recommended-set.ts';
 import { renderRecommendedSkills } from '../advisor/render.ts';
-import { isHumanStderr } from '../interaction.ts';
 
 /**
  * Read the managed block's cumulative-slugs receipt to find what's
@@ -92,7 +91,6 @@ export function buildAdvisory(opts: {
   context: 'init' | 'upgrade';
   targetWorkspace?: string | null;
   targetSkillsDir?: string | null;
-  human?: boolean;
 }): string | null {
   let workspace = opts.targetWorkspace ?? null;
   let skillsDir = opts.targetSkillsDir ?? null;
@@ -105,7 +103,7 @@ export function buildAdvisory(opts: {
     }
   }
   if (!workspace || !skillsDir) {
-    return buildAdvisoryWithoutWorkspace(opts.version, opts.context, opts.human);
+    return buildAdvisoryWithoutWorkspace(opts.version, opts.context);
   }
 
   const installed = detectInstalledSlugs(skillsDir, workspace);
@@ -121,7 +119,6 @@ export function buildAdvisory(opts: {
     context: opts.context,
     skills: missing,
     scaffoldAllCommand: scaffoldCommandFor(missing, all),
-    human: opts.human,
   });
 }
 
@@ -134,7 +131,6 @@ function scaffoldCommandFor(missing: RecommendedSkill[], all: RecommendedSkill[]
 function buildAdvisoryWithoutWorkspace(
   version: string,
   context: 'init' | 'upgrade',
-  human?: boolean,
 ): string {
   const all = currentRecommendedSet();
   return renderRecommendedSkills({
@@ -143,7 +139,6 @@ function buildAdvisoryWithoutWorkspace(
     skills: all,
     scaffoldAllCommand: 'gbrain skillpack scaffold --all',
     workspaceNotDetected: true,
-    human,
   });
 }
 
@@ -193,7 +188,7 @@ export function printAdvisoryIfRecommended(opts: {
   targetSkillsDir?: string | null;
 }): void {
   try {
-    const advisory = buildAdvisory({ ...opts, human: isHumanStderr() });
+    const advisory = buildAdvisory(opts);
     if (advisory) process.stderr.write(advisory);
   } catch {
     /* advisory is best-effort decoration — never break the command */

@@ -19,7 +19,6 @@
 import { expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { worktreeManifest } from '../src/core/persistence/worktree-manifest.ts';
@@ -138,7 +137,7 @@ test('a parent directory swapped to a symlink after the first file of the manife
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test('a submodule (160000) refuses from the index before any read; a tracked symlink (120000) is deleted when missing and hashed without following when present', () => {
+test('a tracked symlink (mode 120000) and a submodule (160000) refuse from the index before any read', () => {
   fixture((root) => {
     git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'synthetic');
     const head = git(root, 'rev-parse', 'HEAD');
@@ -147,18 +146,7 @@ test('a submodule (160000) refuses from the index before any read; a tracked sym
     git(root, 'update-index', '--force-remove', 'caf\u00e9');
     const linkBlob = execFileSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: 'target.md' }).toString().trim();
     git(root, 'update-index', '--add', '--cacheinfo', '120000', linkBlob, 'link.md');
-    // In the index, missing on disk: counted as deleted, like any tracked file.
-    const absent = worktreeManifest(root, { withFiles: true });
-    expect(Object.keys(absent.files!)).toEqual([NFC]);
-    // On disk and dangling: only the target string is hashed, under a tag no file digest carries.
-    fs.symlinkSync('target.md', join(root, 'link.md'));
-    const reads = spyOn(fs, 'readFileSync');
-    try {
-      const present = worktreeManifest(root, { withFiles: true });
-      expect(present.files!['link.md']).toBe(`symlink:${createHash('sha256').update('target.md').digest('hex')}`);
-      expect(present.file_count).toBe(2);
-      expect(reads.mock.calls.map(([p]) => String(p))).toEqual([join(root, NFC)]);
-    } finally { reads.mockRestore(); }
+    expect(() => worktreeManifest(root)).toThrow(unsafe);
   });
 });
 

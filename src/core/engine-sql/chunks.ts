@@ -23,7 +23,6 @@ import type { BrainEngine } from '../engine.ts';
 import type { EmbeddingState, EmbeddingStateCounts, EmbeddingStateRow } from '../embedding-state.ts';
 import type { Chunk, ChunkInput, ChunklessPageRow, ChunkReuseRow, ResolvedColumn, StaleChunkRow } from '../types.ts';
 import type { ChunkMove } from '../page-state/chunk-moves.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { pageSearchVectorSql } from '../fts-language.ts';
 import { rowToChunk, validateSlug } from '../utils.ts';
 import { createHash } from 'node:crypto';
@@ -64,7 +63,7 @@ export interface ChunkPageGuards {
  * UPDATE through the transaction clone's own `executeRaw`, exactly as master
  * did (raw gauge, and the clone's `executeRaw` is the seam callers observe).
  */
-export type ChunkTransactionRunner = <T>(fn: (tx: Pick<BrainEngine, 'executeRaw'>) => Promise<T>) => Promise<T>;
+export type ChunkTransactionRunner = <T>(fn: (tx: Pick<BrainEngine, 'executeRaw' | 'invalidateContentDriftChunks'>) => Promise<T>) => Promise<T>;
 
 type StaleChunkOpts = { sourceId?: string; signature?: string; includeNullSignature?: boolean };
 
@@ -400,13 +399,12 @@ async function moveDisplacedChunksAndPrune(exec: SqlExecutor, pageId: number, ch
 function chunkReadWhere(
   slug: string,
   scope: { sourceIds?: string[]; sourceId: string },
-  opts?: { excludePrivate?: boolean; requireSafeChunks?: boolean; includeUnsealed?: boolean; hideRederive?: boolean; chunkManifest?: boolean },
+  opts?: { excludePrivate?: boolean; requireSafeChunks?: boolean; includeUnsealed?: boolean; chunkManifest?: boolean },
 ): SqlFragment {
   const scopeSql = scope.sourceIds
     ? sqlFragment`p.source_id = ANY(${scope.sourceIds}::text[])`
     : sqlFragment`p.source_id = ${scope.sourceId}`;
   return sqlFragment`p.slug = ${slug} AND ${scopeSql}
-          ${opts?.hideRederive ? sqlFragment`AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}` : sqlFragment``}
           ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}`) : sqlFragment``}
           AND ${trustedSql(opts?.includeUnsealed ? chunkGenerationFilter('p', 'cc', opts.chunkManifest ?? true) : chunkVisibleFilter('p', 'cc'))}
           ${requiresSafeChunks(opts) ? trustedSql(`AND ${safeChunksFilter('p')}`) : sqlFragment``}`;
@@ -417,7 +415,7 @@ export async function getChunks(
   column: string,
   slug: string,
   scope: { sourceIds?: string[]; sourceId: string },
-  opts?: { includeEmbedding?: boolean; excludePrivate?: boolean; requireSafeChunks?: boolean; includeUnsealed?: boolean; hideRederive?: boolean; chunkManifest?: boolean; indexRange?: { from: number; to: number; ordinal?: boolean } },
+  opts?: { includeEmbedding?: boolean; excludePrivate?: boolean; requireSafeChunks?: boolean; includeUnsealed?: boolean; chunkManifest?: boolean; indexRange?: { from: number; to: number; ordinal?: boolean } },
 ): Promise<Chunk[]> {
       const colId = trustedSql(quoteIdentifier(column));
       const includeEmbedding = opts?.includeEmbedding === true;
@@ -442,7 +440,9 @@ export async function getChunks(
         JOIN pages p ON p.id = cc.page_id
         ${trustedSql(chunkManifestJoin('p', 'cc', 'm', opts?.chunkManifest ?? true))}
         WHERE ${chunkReadWhere(slug, scope, opts)}`;
-      const order = trustedSql(chunkDocumentOrder('cc', 'm'));
+      // A read over several sources finds one page per source, and their chunks tie on document order (chunk 0 of each
+      // page), so the source id, in byte order, breaks the tie and every engine returns the same order.
+      const order = trustedSql(`${chunkDocumentOrder('cc', 'm')}, p.source_id COLLATE "C"`);
       const range = opts?.indexRange;
       if (range?.ordinal) {
         const { rows } = await exec.run(sqlFragment`
@@ -483,19 +483,18 @@ export async function getChunkPage(
   scope: { sourceIds?: string[]; sourceId: string },
   opts: { fromIndex: number; limit: number; excludePrivate?: boolean; requireSafeChunks?: boolean; chunkManifest?: boolean },
 ): Promise<{ chunks: Chunk[]; total_chunks: number; max_chunk_index: number | null }> {
-      const readOpts = { ...opts, hideRederive: true };
       const { rows } = await exec.run<{ total: number | string; max_index: number | null; segmented: boolean | null; max_page_chunks: number | string | null }>(sqlFragment`
         SELECT COALESCE(sum(t.n), 0) AS total, max(t.max_index) AS max_index, bool_or(t.segmented) AS segmented, max(t.n) AS max_page_chunks
         FROM (
           SELECT count(*) AS n, max(cc.chunk_index) AS max_index, bool_or(cc.body_generation IS NOT NULL) AS segmented
           FROM content_chunks cc
           JOIN pages p ON p.id = cc.page_id
-          WHERE ${chunkReadWhere(slug, scope, readOpts)}
+          WHERE ${chunkReadWhere(slug, scope, opts)}
           GROUP BY cc.page_id
         ) t
       `);
       const segmented = rows[0]?.segmented === true;
-      const chunks = await getChunks(exec, column, slug, scope, { ...readOpts, indexRange: { from: opts.fromIndex, to: opts.fromIndex + opts.limit, ordinal: segmented } });
+      const chunks = await getChunks(exec, column, slug, scope, { ...opts, indexRange: { from: opts.fromIndex, to: opts.fromIndex + opts.limit, ordinal: segmented } });
       const maxIndex = segmented ? Number(rows[0]?.max_page_chunks) - 1 : rows[0]?.max_index == null ? null : Number(rows[0].max_index);
       return { chunks, total_chunks: Number(rows[0]?.total ?? 0), max_chunk_index: maxIndex };
   }
@@ -646,33 +645,9 @@ export async function invalidateContentDriftBatch(
   column: string,
   opts: { afterChunkId: number; limit: number; sourceId?: string },
 ): Promise<ContentDriftBatch> {
-    const after = Math.trunc(opts.afterChunkId);
-    const limit = Math.trunc(opts.limit);
-    if (!Number.isFinite(after) || !Number.isFinite(limit) || after < 0 || limit < 1) {
-      throw new Error(`invalid content-drift batch window: after ${opts.afterChunkId}, limit ${opts.limit}`);
-    }
-    const colId = trustedSql(quoteIdentifier(column));
-    const window = trustedSql(`id > ${after} ORDER BY id LIMIT ${limit}`);
-    const srcClause = opts.sourceId !== undefined ? sqlFragment` AND p.source_id = ${opts.sourceId}` : sqlFragment``;
+    // The batch statement is the typed member invalidateContentDriftChunks (engine-sql/embed-stale-work.ts), so every engine runs it.
     return inTransaction(async tx => {
-      const sources = await lockEmbeddingSources(tx, opts.sourceId);
-      // chunk-visibility-ok: the drift sweep visits every chunk row by id; the UPDATE's predicates decide eligibility
-      const { text, params } = renderFragment(sqlFragment`WITH b AS (SELECT id FROM content_chunks WHERE ${window}),
-             w AS (UPDATE content_chunks cc
-            SET ${colId} = NULL, embedded_at = NULL, embedded_text_hash = NULL, embedding_pending_since = now()
-           FROM b, pages p
-          WHERE cc.id = b.id
-            AND cc.page_id = p.id
-            AND p.source_id=ANY(${sources}::text[])
-            AND EXISTS (SELECT 1 FROM sources s WHERE s.id=p.source_id AND NOT s.archived)
-            AND p.deleted_at IS NULL
-            AND cc.${colId} IS NOT NULL
-            AND cc.embedded_text_hash IS NOT NULL
-            AND cc.embedded_text_hash <> md5(cc.chunk_text)
-            AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}${srcClause}
-          RETURNING 1)
-        SELECT (SELECT max(id) FROM b) AS last_id, (SELECT count(*) FROM b)::int AS checked, (SELECT count(*) FROM w)::int AS drifted`);
-      const [row] = await tx.executeRaw<{ last_id: number | string | null; checked: number | string; drifted: number | string }>(text, params);
+      const row = await tx.invalidateContentDriftChunks({ column, afterChunkId: opts.afterChunkId, limit: opts.limit, ...(opts.sourceId !== undefined && { sourceId: opts.sourceId }) });
       return {
         checked: Number(row?.checked ?? 0),
         drifted: Number(row?.drifted ?? 0),
@@ -1046,7 +1021,7 @@ export async function listEmbeddingStateRows(exec: ScopedRead, column: string,
          WHERE p.deleted_at IS NULL AND ${NO_CHUNK_ROWS}${scope}
       ) r
      WHERE r.state = ANY(${[...opts.states]}::text[])
-     ORDER BY r.state, r.source_id, r.slug
+     ORDER BY r.state COLLATE "C", r.source_id COLLATE "C", r.slug COLLATE "C"
      LIMIT ${opts.limit}`);
   return rows.map(row => normalizeStateRow(row));
 }
@@ -1188,7 +1163,6 @@ export async function getEmbeddingsByChunkIds(exec: LegacyUnscopedRead, ids: num
     const { text, params } = renderFragment(sqlFragment`
       SELECT cc.id, vector_send(cc.${quotedCol}::vector) AS embedding FROM content_chunks cc JOIN pages p ON p.id=cc.page_id
       WHERE cc.id = ANY(${ids}::int[]) AND cc.${quotedCol} IS NOT NULL AND ${trustedSql(chunkVisibleFilter('p', 'cc'))}
-        AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
     `);
     const { rows } = await exec.unsafe(text, params);
     const result = new Map<number, Float32Array>();
@@ -1216,7 +1190,6 @@ export function cosineByChunkIdsStatement(ids: number[], column: string, query: 
                        THEN 0::float8 ELSE 1 - (${col}::vector <=> ${q}::text::vector) END AS cosine
       FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
      WHERE cc.id = ANY(${ids}::int[]) AND ${col} IS NOT NULL AND ${trustedSql(chunkVisibleFilter('p', 'cc'))}
-       AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
   `);
 }
 
@@ -1254,7 +1227,6 @@ export async function getChunkWindows(exec: ScopedRead, requests: ChunkWindowReq
         JOIN sources s ON s.id = p.source_id
        WHERE p.id = ANY(${[...new Set(requests.map(r => r.page_id))]}::int[]) ${scopeSql}
          AND p.deleted_at IS NULL AND ${trustedSql(servedTextProjectionFilter('p'))} AND NOT s.archived
-         AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
          AND ${trustedSql(QUARANTINE_FILTER_FRAGMENT)} ${privateSql} ${safeSql}
     ), chunk_rows AS (
       SELECT cc.page_id, cc.id AS chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source, cc.projected_byte_start, cc.projected_byte_end, cc.occurrence_id, a.prio
@@ -1283,9 +1255,7 @@ export async function getChunkWindows(exec: ScopedRead, requests: ChunkWindowReq
 
 export async function getChunksWithEmbeddings(exec: LegacyUnscopedRead, slug: string, opts?: { sourceId?: string; includeUnsealed?: boolean }): Promise<Chunk[]> {
     const sourceId = opts?.sourceId;
-    const projection = opts?.includeUnsealed
-      ? trustedSql(chunkGenerationFilter('p', 'cc'))
-      : sqlFragment`${trustedSql(chunkVisibleFilter('p', 'cc'))} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`;
+    const projection = trustedSql(opts?.includeUnsealed ? chunkGenerationFilter('p', 'cc') : chunkVisibleFilter('p', 'cc'));
     const { rows } = sourceId
       ? await exec.run(sqlFragment`
           SELECT cc.* FROM content_chunks cc

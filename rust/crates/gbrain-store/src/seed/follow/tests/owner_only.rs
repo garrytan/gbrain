@@ -224,7 +224,7 @@ fn archive_restore_checkpoint_and_attach_hold_an_owner_only_source_as_sql_does()
             let input = crate::sources::SyncCheckpointAdvance {
                 source_id: "vault".to_owned(),
                 incarnation: INCARNATION.to_owned(),
-                commit: "c0ffee".to_owned(),
+                commit: Some("c0ffee".to_owned()),
                 from: None,
                 accept_at_commit: false,
                 slug_mode: "source-root".to_owned(),
@@ -340,7 +340,7 @@ fn a_config_writer_that_changes_no_row_holds_nothing() {
             let input = crate::sources::SyncCheckpointAdvance {
                 source_id: "vault".to_owned(),
                 incarnation: "33333333-3333-4333-8333-333333333333".to_owned(),
-                commit: "c0ffee".to_owned(),
+                commit: Some("c0ffee".to_owned()),
                 from: None,
                 accept_at_commit: false,
                 slug_mode: "source-root".to_owned(),
@@ -778,51 +778,4 @@ fn a_mark_past_a_bigint_is_not_read_as_a_mark_an_older_build_dropped() {
             );
         }
     }
-}
-
-/// A follower older than this build read a page mark's `row_id` as a number, so its removal of the mark spelled `'007'`
-/// cleared the mark of page 7 while the digest entry of `'7'` stayed. The store keeps its trusted marker `2` and ordinary
-/// digest reconciliation sees nothing to repair, so on the next open of this build the scan must find the entry of page 7
-/// with no mark and stop trusting the copy, as it does for a fact, a take or a timeline entry.
-#[test]
-fn a_store_an_older_follower_cleared_a_page_mark_of_refuses_until_a_reseed() {
-    let seeded = || {
-        let s = store();
-        seeded_with_row_marks(&s, "pages");
-        s
-    };
-    // This build's follow removes the `'007'` entry and leaves the mark of page 7: trusted.
-    let s = seeded();
-    s.replace_relation_rows(
-        SEED,
-        "owner_only_marks",
-        2,
-        &[key(2, &[("row_table", "pages"), ("row_id", "007")])],
-        &[],
-        &[],
-    )
-    .unwrap();
-    let s = reopen(s);
-    assert!(
-        s.owner_only_mark_state().unwrap().mirror_gap.is_none(),
-        "a store only this build followed was distrusted"
-    );
-    assert!(row_7_hidden(&s, "pages"));
-
-    // The older follower's removal of `'007'` cleared the mark of page 7; the entry of `'7'` stays.
-    let s = seeded();
-    s.write(|tx| tx.delete(&row_mark("pages", 7))).unwrap();
-    assert!(!row_7_hidden(&s, "pages"));
-    let s = reopen(s);
-    let gap = s.owner_only_mark_state().unwrap().mirror_gap;
-    assert!(gap.is_some(), "the lost page mark went unnoticed");
-    // A function-form read of any row now refuses instead of reading a copy that lost a mark.
-    let read = s.read().unwrap();
-    let refused = crate::owner_only::OwnerOnlySources::read(&*read)
-        .unwrap()
-        .row_hidden(&*read, crate::owner_only::OwnerOnlyForm::Fn, "facts", 9);
-    assert_eq!(
-        refused.err().map(|e| e.code),
-        Some(crate::error::SHADOW_RESEED_REQUIRED)
-    );
 }

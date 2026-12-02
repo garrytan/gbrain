@@ -11,28 +11,24 @@ import { resolveMaxChunkTokens } from '../embedding-input-limit.ts';
 import { assertPageRevision, PageProjectionConflictError, PageRevisionConflictError, type PageSnapshot, type ProjectionConflictField } from './types.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { digest } from '../persistence/digest.ts';
-import { quoteIdentifier, resolveWriteColumnFromConfigRows, vectorCastSuffix } from '../search/embedding-column.ts';
-import { getFtsLanguage, pageSearchVectorSql } from '../fts-language.ts';
+import { resolveWriteColumnFromConfigRows } from '../search/embedding-column.ts';
+import { getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { jsonRowBatches } from '../batch-rows.ts';
 import { refreshProjectionStatistics } from '../search/projection-statistics.ts';
-import { belowSafeChunkFence, chunkGenerationFilter, movableChunkSql } from '../search/safe-chunks.ts';
+import { belowSafeChunkFence } from '../search/safe-chunks.ts';
 import { applyMoveWaves, CHUNK_VECTOR_WRITE_BUDGET, planMoveWaves, type ChunkMove } from './chunk-moves.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { pageReadFilter } from '../search/read-policy-sql.ts';
 import type { PageReadScope } from '../types.ts';
-import { projectionClassSql, sealableImageSql } from './projection-class.ts';
-import { advanceProjectionCursor, ineligibleKey, rememberIneligible, residentWindowCtes, type ProjectionScanCursor } from './projection-window.ts';
+import { advanceProjectionCursor, ineligibleKey, rememberIneligible, type ProjectionScanCursor } from './projection-window.ts';
 import { acceptedEmbeddingInputHashes, embeddingInputHash, plainEmbeddingTier, synopsisBodyHash,
   type EmbeddingInputContext, type EmbeddingTier } from '../embedding-input-hash.ts';
-import { chunkModelMatchesSql } from '../embedding-invalidation.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
-import { ACTIVATION_SERVED_REVISION } from '../search/safe-chunks.ts';
+import { DEFERRED_CHUNK_CLAIM, DEFERRED_CHUNK_REPLACEMENT, projectionJobProbes } from '../engine-sql/projection-rebuild.ts';
 
 export { sealPageTextProjection } from './text-seal.ts';
 import { sealPageTextProjection } from './text-seal.ts';
-import { DEFERRED_CHUNK_CLAIM, DEFERRED_CHUNK_REPLACEMENT, projectionJobProbes } from '../engine-sql/projection-rebuild.ts';
 
 /**
  * A coordinated import's one closing page write: the chunker version its apply
@@ -512,8 +508,8 @@ export async function noteProjectionRebuilds(engine: BrainEngine, rebuilt: numbe
   if (owed.rows !== null && owed.rebuilt < 50 + owed.rows * 0.1) return;
   if (!await drained()) return;
   await refreshProjectionStatistics(engine);
-  const [pages] = await engine.executeRaw<{ rows: number }>("SELECT GREATEST(reltuples,0)::float8 AS rows FROM pg_class WHERE oid='pages'::regclass");
-  statisticsDebt.set(engine, { rebuilt: 0, rows: Number(pages?.rows ?? 0) });
+  // An engine without planner statistics (Rust) answers 0: its debt restarts from no rows.
+  statisticsDebt.set(engine, { rebuilt: 0, rows: await engine.readPagesRowEstimate() });
   statisticsRefreshes.set(engine, projectionStatisticsRefreshes(engine) + 1);
 }
 
@@ -608,13 +604,10 @@ type WindowKey = { source_incarnation: string; slug: string };
  */
 async function selectWindowJobs(engine: BrainEngine, cursor: ProjectionScanCursor, retryCooldown: boolean):
   Promise<{ jobs: Array<QueuedJob & { ord: number }>; window: WindowKey[]; highWater: string | null }> {
-  const params: unknown[] = [];
-  const ctes = residentWindowCtes(cursor, params, retryCooldown ? PROJECTION_RETRY_READY_SQL : 'TRUE');
-  const rows = await engine.executeRaw<WindowKey & { lane: string | null; ord: number; revision: string; high_water: string | null }>(`WITH ${ctes}
-    SELECT r.lane,r.ord,r.source_incarnation::text AS source_incarnation,r.slug,r.revision::text AS revision,h.at AS high_water
-    FROM high_water h LEFT JOIN (SELECT source_incarnation,slug,revision,updated_at,lane,ord FROM recent
-      UNION ALL SELECT source_incarnation,slug,revision,updated_at,lane,ord FROM win) r ON true
-    ORDER BY r.lane,r.ord`, params);
+  // engine-sql/persistence-housekeeping.ts holds the statement; on an empty queue it returns one row of nulls that carries the high water.
+  const all = await engine.selectProjectionWindowJobs(cursor, retryCooldown);
+  const rows = all.filter((row): row is typeof row & WindowKey & { lane: string; ord: number; revision: string } =>
+    row.lane !== null && row.source_incarnation !== null && row.slug !== null && row.revision !== null);
   const window = rows.filter(row => row.lane === 'window').sort((a, b) => Number(a.ord) - Number(b.ord));
   const seen = new Set<string>();
   const candidates = [...rows.filter(row => row.lane === 'recent'), ...window].filter(row => {
@@ -623,13 +616,7 @@ async function selectWindowJobs(engine: BrainEngine, cursor: ProjectionScanCurso
     seen.add(key);
     return true;
   });
-  const probed = candidates.length ? await engine.executeRaw<{ i: number; source_id: string | null; archived: boolean | null; page_kind: string | null; body_storage: string | null }>(
-    `SELECT k.i,s.id AS source_id,s.archived,p.page_kind,p.body_storage
-      FROM jsonb_to_recordset($1::text::jsonb) AS k(i int, source_incarnation uuid, slug text)
-      LEFT JOIN LATERAL (SELECT s.id,s.archived FROM sources s WHERE s.incarnation=k.source_incarnation OFFSET 0) s ON true
-      LEFT JOIN LATERAL (SELECT p.page_kind,p.body_storage FROM (SELECT p.id FROM pages p WHERE p.source_id=s.id AND p.slug=k.slug OFFSET 0) q
-        JOIN pages p ON p.id=q.id WHERE p.deleted_at IS NULL) p ON true`,
-    [JSON.stringify(candidates.map((row, i) => ({ i, source_incarnation: row.source_incarnation, slug: row.slug })))]) : [];
+  const probed = candidates.length ? await engine.probeProjectionWindowCandidates(candidates) : [];
   const jobs: Array<QueuedJob & { ord: number }> = [];
   for (const probe of probed.sort((a, b) => Number(a.i) - Number(b.i))) {
     const row = candidates[Number(probe.i)]!;
@@ -638,7 +625,7 @@ async function selectWindowJobs(engine: BrainEngine, cursor: ProjectionScanCurso
     jobs.push({ source_id: probe.source_id, source_incarnation: row.source_incarnation, slug: row.slug, revision: row.revision,
       page_kind: probe.page_kind, ord: row.lane === 'window' ? Number(row.ord) : 0 });
   }
-  return { jobs, window, highWater: rows[0]?.high_water ?? null };
+  return { jobs, window, highWater: all[0]?.high_water ?? null };
 }
 
 /**
@@ -664,30 +651,9 @@ export interface ProjectionBacklog {
   as_of?: string;
 }
 
-/** Every class of the queue in one aggregate; `scope` narrows to the pages a caller may read. */
-export async function projectionBacklog(engine: Pick<BrainEngine, 'executeRaw'>, scope: PageReadScope = {}): Promise<Required<ProjectionBacklog>> {
-  const params: unknown[] = [];
-  const read = pageReadFilter('p', scope, params);
-  const [row] = await engine.executeRaw<Record<'pending' | 'failed' | 'sealable' | 'sealable_with_visual' | 'reimport' | 'ocr_required' | 'protected' | 'archived', number>
-    & { oldest: number | null; as_of: string }>(`SELECT COUNT(*) FILTER (WHERE k.cls='text')::int AS pending,
-      COUNT(*) FILTER (WHERE k.cls='text' AND j.reason='rebuild_failed')::int AS failed,
-      COUNT(*) FILTER (WHERE k.cls='sealable')::int AS sealable,
-      COUNT(*) FILTER (WHERE k.cls='sealable' AND EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id=p.id AND c.embedding_image IS NOT NULL
-        AND ${chunkGenerationFilter('p', 'c')}))::int AS sealable_with_visual,
-      COUNT(*) FILTER (WHERE k.cls='reimport')::int AS reimport,
-      COUNT(*) FILTER (WHERE k.cls='reimport' AND p.chunker_version < 0)::int AS ocr_required,
-      COUNT(*) FILTER (WHERE k.cls='protected')::int AS protected,
-      COUNT(*) FILTER (WHERE k.cls='archived')::int AS archived,
-      EXTRACT(EPOCH FROM now()-MIN(j.updated_at) FILTER (WHERE k.cls IN ('text','sealable','reimport')))::float8 AS oldest,
-      now()::text AS as_of
-    FROM page_projection_jobs j JOIN sources s ON s.incarnation=j.source_incarnation
-    JOIN pages p ON p.source_id=s.id AND p.slug=j.slug AND p.deleted_at IS NULL
-    CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS cls) k
-    WHERE ${read}`, params);
-  const oldest = row?.oldest === null || row?.oldest === undefined ? null : Math.max(0, Math.floor(Number(row.oldest)));
-  const n = (key: 'pending' | 'failed' | 'sealable' | 'sealable_with_visual' | 'reimport' | 'ocr_required' | 'protected' | 'archived') => Number(row?.[key] ?? 0);
-  return { pending: n('pending'), failed: n('failed'), oldest_age_seconds: oldest, sealable: n('sealable'), sealable_with_visual: n('sealable_with_visual'),
-    reimport: n('reimport'), ocr_required: n('ocr_required'), protected: n('protected'), archived: n('archived'), as_of: String(row?.as_of ?? '') };
+/** Every class of the queue in one aggregate; `scope` narrows to the pages a caller may read (the engine's `readProjectionBacklog`). */
+export function projectionBacklog(engine: Pick<BrainEngine, 'readProjectionBacklog'>, scope: PageReadScope = {}): Promise<Required<ProjectionBacklog>> {
+  return engine.readProjectionBacklog(scope);
 }
 
 /**
@@ -698,14 +664,10 @@ export async function projectionBacklog(engine: Pick<BrainEngine, 'executeRaw'>,
  * queue reason, so a row that last failed (`rebuild_failed`) is named before
  * anything is rebuilt.
  */
-export async function previewProjectionDrain(engine: Pick<BrainEngine, 'executeRaw'>, limit = 50):
+export async function previewProjectionDrain(engine: Pick<BrainEngine, 'readProjectionBacklog' | 'listProjectionDrainPreview'>, limit = 50):
   Promise<Required<ProjectionBacklog> & { rows: Array<{ source_id: string; slug: string; page_kind: string; reason: string; updated_at: string }> }> {
   const backlog = await projectionBacklog(engine);
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; page_kind: string; reason: string; updated_at: string }>(`SELECT s.id AS source_id,j.slug,p.page_kind,j.reason,j.updated_at::text AS updated_at
-    FROM page_projection_jobs j ${projectionJobProbes({ media: true })}
-    ORDER BY CASE WHEN p.page_kind NOT IN ('markdown','code') THEN 1
-      WHEN EXISTS (SELECT 1 FROM pages q WHERE q.source_id=s.id AND q.slug=j.slug AND q.text_projection_revision='${ACTIVATION_SERVED_REVISION}'::uuid) THEN 2
-      ELSE 0 END,j.updated_at,j.source_incarnation,j.slug LIMIT $1`, [Math.max(1, limit)]);
+  const rows = await engine.listProjectionDrainPreview(Math.max(1, limit));
   return { ...backlog, rows };
 }
 
@@ -726,31 +688,11 @@ export async function previewProjectionDrain(engine: Pick<BrainEngine, 'executeR
 export async function rebuildPendingPageProjections(engine: BrainEngine, limit = 20, opts: ProjectionRebuildOptions = {}): Promise<{ rebuilt: number; superseded: number }> {
   const now = opts.now ?? Date.now;
   const startedAt = now();
-  const params: unknown[] = [Math.max(1, Math.min(limit, 100))];
-  const filters: string[] = [];
-  if (opts.retryCooldown) filters.push(PROJECTION_RETRY_READY_SQL);
-  if (opts.notAfter !== undefined) { params.push(opts.notAfter); filters.push(`j.updated_at<=$${params.length}::text::timestamptz`); }
-  if (opts.reasons) { params.push(opts.reasons); filters.push(`j.reason=ANY($${params.length}::text[])`); }
-  if (opts.pages) { params.push(opts.pages.slugs); filters.push(`j.slug=ANY($${params.length}::text[])`); }
-  const after = opts.window ? undefined : opts.walk?.after;
-  if (after) {
-    params.push(after.updated_at, after.source_incarnation, after.slug);
-    filters.push(`(j.updated_at,j.source_incarnation,j.slug)>($${params.length - 2}::text::timestamptz,$${params.length - 1}::uuid,$${params.length})`);
-  }
-  const outer: string[] = [];
-  if (opts.pages) outer.push(`s.id=$${params.push(opts.pages.sourceId)}`);
-  if (opts.served) {
-    outer.push(`${opts.served === 'waiting' ? 'NOT ' : ''}EXISTS (SELECT 1 FROM pages q WHERE q.source_id=s.id AND q.slug=j.slug
-      AND q.text_projection_revision='${ACTIVATION_SERVED_REVISION}'::uuid)`);
-  }
-  const sourceFilter = outer.length ? `WHERE ${outer.join(' AND ')}` : '';
+  const max = Math.max(1, Math.min(limit, 100));
   const selected = opts.window ? await selectWindowJobs(engine, opts.window, opts.retryCooldown === true) : null;
-  const jobs = selected ? selected.jobs.slice(0, Number(params[0])) : await engine.executeRaw<QueuedJob>(`SELECT s.id AS source_id,j.source_incarnation,j.slug,j.revision,p.page_kind,j.updated_at::text AS updated_at
-    FROM (SELECT source_incarnation,slug,revision,updated_at FROM page_projection_jobs j
-      ${filters.length ? `WHERE ${filters.join(' AND ')}` : ''}
-      ORDER BY updated_at,source_incarnation,slug OFFSET 0) j
-    ${PROJECTION_JOB_PROBES} ${sourceFilter}
-    ORDER BY j.updated_at,j.source_incarnation,j.slug LIMIT $1`, params);
+  const jobs = selected ? selected.jobs.slice(0, max) : await engine.listQueuedPageProjections({ limit: max,
+    retryCooldown: opts.retryCooldown, notAfter: opts.notAfter, reasons: opts.reasons, pages: opts.pages,
+    after: opts.window ? undefined : opts.walk?.after, served: opts.served });
   let rebuilt = 0;
   let superseded = 0;
   let attempted = 0;
@@ -762,28 +704,24 @@ export async function rebuildPendingPageProjections(engine: BrainEngine, limit =
   // false: a refused or dropped connection handed this page back and this worker stops.
   const runJob = async (index: number): Promise<boolean> => {
     const job = jobs[index]!;
-    const observed = [job.source_incarnation, job.slug, job.revision];
+    const key = { sourceIncarnation: job.source_incarnation, slug: job.slug, revision: job.revision };
     try {
       const prepared = await engine.transaction(async tx => {
         await tx.lockPageKeys([{ sourceId: job.source_id, slug: job.slug }]);
-        const pending = await tx.executeRaw<{ reason: string }>(`SELECT reason FROM page_projection_jobs
-          WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid`, observed);
-        if (!pending.length) return null;
-        if (pending[0]!.reason === DEFERRED_CHUNK_REPLACEMENT || pending[0]!.reason.split(':')[0] === DEFERRED_CHUNK_CLAIM) return 'deferred';
+        const pending = await tx.readProjectionJobReason(key);
+        if (pending === null) return null;
+        if (pending === DEFERRED_CHUNK_REPLACEMENT || pending.split(':')[0] === DEFERRED_CHUNK_CLAIM) return 'deferred';
         const read = await readGuardedProjectionSnapshot(tx, job.slug, job.source_id, { allowUnsealed: true });
         if (!read) {
-          const [segmented] = await tx.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND body_storage='segmented' AND deleted_at IS NULL`,
-            [job.source_id, job.slug]);
-          return segmented ? 'segmented' : null;
+          return await tx.hasSegmentedPage(job.source_id, job.slug) ? 'segmented' : null;
         }
         const { snapshot } = read;
         if (snapshot.sourceIncarnation === job.source_incarnation && snapshot.revision === job.revision) return read;
         if (snapshot.sourceIncarnation !== job.source_incarnation || snapshot.page.text_projection_revision === snapshot.revision) {
-          await tx.executeRaw('DELETE FROM page_projection_jobs WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid', observed);
+          await tx.deleteProjectionJob(key);
           return 'removed';
         }
-        await tx.executeRaw(`UPDATE page_projection_jobs SET revision=$4::uuid,updated_at=now()
-          WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid`, [...observed, snapshot.revision]);
+        await tx.rekeyProjectionJob(key, snapshot.revision);
         return read;
       });
       if (!prepared) { superseded++; return true; }
@@ -797,17 +735,14 @@ export async function rebuildPendingPageProjections(engine: BrainEngine, limit =
         else {
           superseded++;
           // A skipped page (sealed meanwhile, or no longer inline Markdown) goes back to the ordinary rebuild.
-          await engine.executeRaw(`UPDATE page_projection_jobs SET updated_at=now()${step === 'skipped' ? ",reason='canonical_change'" : ''}
-            WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid`, observed);
+          await engine.stampDeferredProjectionJob(key, step === 'skipped');
         }
         return true;
       }
       if (prepared === 'segmented') {
         const built = await buildSegmentedProjection(engine, { sourceId: job.source_id, slug: job.slug });
-        await engine.executeRaw(built.sealed
-          ? 'DELETE FROM page_projection_jobs WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid'
-          : `UPDATE page_projection_jobs j SET updated_at=now() WHERE j.source_incarnation=$1::uuid AND j.slug=$2 AND j.revision=$3::uuid
-            AND NOT ${SEGMENTED_PROJECTION_CLAIMED_SQL}`, observed);
+        if (built.sealed) await engine.deleteProjectionJob(key);
+        else await engine.touchUnclaimedProjectionJob(key);
         if (built.sealed) rebuilt++;
         else superseded++;
         return true;
@@ -824,17 +759,14 @@ export async function rebuildPendingPageProjections(engine: BrainEngine, limit =
         return false;
       }
       if (!(error instanceof PageRevisionConflictError)) {
-        await engine.executeRaw(`UPDATE page_projection_jobs j SET reason='rebuild_failed',updated_at=now()
-          WHERE j.source_incarnation=$1::uuid AND j.slug=$2 AND j.revision=$3::uuid AND NOT ${SEGMENTED_PROJECTION_CLAIMED_SQL}`, observed);
+        await engine.markProjectionRebuildFailed(key);
         if (opts.onFailure) opts.onFailure({ source_id: job.source_id, slug: job.slug, reason: (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 300) });
         else process.stderr.write('[gbrain] Projection rebuild failed; work remains queued. Inspect projection readiness and the recorded source path.\n');
         return true;
       }
       // The page moved under its install: defer the exact row this call listed
       // (a newer trigger-queued row already carries its own stamp) and report it.
-      const deferred = await engine.executeRaw(`UPDATE page_projection_jobs SET updated_at=now()
-        WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid RETURNING slug`, observed);
-      if (!deferred.length) { superseded++; return true; }
+      if (!(await engine.deferProjectionJob(key))) { superseded++; return true; }
       opts.onHeal?.({ kind: 'deferred', source_id: job.source_id, slug: job.slug });
       opts.onFailure?.({ source_id: job.source_id, slug: job.slug, reason: `revision_conflict: ${error.message.split('\n')[0].slice(0, 280)}` });
     }
@@ -857,9 +789,7 @@ export async function rebuildPendingPageProjections(engine: BrainEngine, limit =
   }
   // The resident's statistics probe stays inside its window: what it selected and did not rebuild.
   await noteProjectionRebuilds(engine, rebuilt, async () => selected ? selected.jobs.length <= rebuilt
-    : !(await engine.executeRaw(`SELECT 1 FROM page_projection_jobs j
-      ${projectionJobProbes({ media: opts.media })}
-      WHERE j.reason<>'rebuild_failed' LIMIT 1`)).length);
+    : !(await engine.hasDrainableProjectionJob({ media: opts.media })));
   const last = jobs[attempted - 1];
   if (opts.walk && !selected && last?.updated_at !== undefined) {
     opts.walk.after = { updated_at: last.updated_at, source_incarnation: last.source_incarnation, slug: last.slug };
@@ -904,10 +834,10 @@ export interface ProjectionDrainResult {
  */
 export async function drainProjections(engine: BrainEngine, opts: { limit?: number; progress?: ProgressReporter; reasons?: readonly string[]; media?: boolean;
   concurrency?: number; onNarrow?: (concurrency: number, error: unknown) => void } = {}): Promise<ProjectionDrainResult> {
-  const [{ runStart }] = await engine.executeRaw<{ runStart: string }>('SELECT now()::text AS "runStart"');
+  const runStart = await engine.readDrainRunStart();
   // PGLite's clock can be coarse: wait until it passes the run start, so a page
   // that fails in this run is stamped after it and is not tried again.
-  while (!(await engine.executeRaw<{ passed: boolean }>('SELECT now()>$1::text::timestamptz AS passed', [runStart]))[0]?.passed) {
+  while (!await engine.isDrainClockPast(runStart)) {
     await new Promise(resolve => setTimeout(resolve, 1));
   }
   const before = await projectionBacklog(engine);
@@ -916,7 +846,6 @@ export async function drainProjections(engine: BrainEngine, opts: { limit?: numb
   const refreshes = projectionStatisticsRefreshes(engine);
   if (before.pending > 0) await refreshProjectionStatistics(engine, total);
   const failed: ProjectionRebuildFailure[] = [];
-  const probes = projectionJobProbes({ media: opts.media });
   let rebuilt = 0;
   let superseded = 0;
   let tried = 0;
@@ -968,8 +897,7 @@ export async function drainProjections(engine: BrainEngine, opts: { limit?: numb
       seal = await sealImageProjections(engine, { limit: opts.limit === undefined ? undefined : opts.limit - tried, notAfter: runStart });
       tried += seal.sealed;
       opts.progress?.tick(seal.sealed, `${seal.sealed} images sealed`);
-      await noteProjectionRebuilds(engine, seal.sealed, async () => !(await engine.executeRaw(`SELECT 1 FROM page_projection_jobs j ${probes}
-        WHERE j.reason<>'rebuild_failed' LIMIT 1`)).length);
+      await noteProjectionRebuilds(engine, seal.sealed, async () => !(await engine.hasDrainableProjectionJob({ media: opts.media })));
     }
     await rebuildInline('answering');
   } finally {
@@ -977,8 +905,7 @@ export async function drainProjections(engine: BrainEngine, opts: { limit?: numb
   }
   const after = await projectionBacklog(engine);
   const more = opts.limit !== undefined && tried >= opts.limit
-    && (await engine.executeRaw(`SELECT 1 FROM page_projection_jobs j ${probes}
-      UNION ALL SELECT 1 FROM page_projection_jobs j ${SEGMENTED_JOB_PROBES} LIMIT 1`)).length > 0;
+    && await engine.hasQueuedProjectionWork({ media: opts.media });
   const result: ProjectionDrainResult = { rebuilt, superseded, failed, remaining: after.pending, limited: more };
   return opts.media ? { ...result, ...seal, statistics_refreshed: projectionStatisticsRefreshes(engine) > refreshes, remaining_by_class: after } : result;
 }

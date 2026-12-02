@@ -49,10 +49,13 @@ chunks costs far more than scoring a vector, so the store scores first and reads
    split across the machine's cores when there are at least 4,096 vectors. Helper threads come from one
    process-wide budget (cores minus one), so concurrent searches share the cores.
 2. The window walk (`window_walk`): the vectors are sorted nearest first a batch at a time
-   (`select_nth_unstable`, each run of equal distances kept whole and ordered by chunk id). Each page is
+   (`select_nth_unstable`, each run of equal distances kept whole). A run of more than one vector is ordered
+   by chunk id from the chunk records alone (`in_chunk_id_order`, no page read). Each page is
    read once, with every filter, the model guard and the source factor, when its first vector comes up,
    and admitted chunks fill the window; the window widens as above, continuing from where it stopped.
-   Pages past the window are never read.
+   Pages past the window are never read, inside a run of equal distances too: a run of 300 identical vectors
+   under a window of 100 reads 100 pages, not 300 (unit test
+   `a_run_of_identical_vectors_loads_only_as_many_pages_as_the_window_takes`).
    The walk keeps a page only with the chunks the filters admit and drops a page with none (it keeps the
    page's id), so memory follows the candidates, not the pages read; a filter that admits nothing holds nothing.
 3. The bounded scan, when every vector fits the first window (so the window holds every admitted chunk).
@@ -70,7 +73,7 @@ With no model and an embedding
 migration running, the store returns no rows at once, as the full scan would. The unit tests run every case
 through all three paths and compare the bytes.
 
-Measured with the vector-scan bench, which a later part of this update adds (an invented corpus, 1536 dims, 2 chunks per page on average,
+Measured with `rust/bench/vector-scan.sh` (an invented corpus, 1536 dims, 2 chunks per page on average,
 limit 50, 8 vCPU Xeon 6975P-C): unfiltered p50 165 ms before and 8.6 ms after at 10,000 pages, 887 ms
 before and 28.5 ms after at 50,000 pages. A filter that keeps few pages reads more of them before the top
 settles (a 4% source at 50,000 pages: 239 ms before, 74 ms after). With the candidate window (same bench and machine, 40 queries,

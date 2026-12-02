@@ -188,10 +188,13 @@ export async function maybeDelegateLocalOperation(
     if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation) && operation !== 'known_names') return { handled: false };
     throw error;
   }
-  if (!config || pgliteDatabasePath(config) === null) return { handled: false };
-  const holder = inspectLockHolder(config.database_path);
-  if (!holder.held) return { handled: false };
-  const socketPath = persistenceSocketPathForConfig(config);
+  // A PGLite lock holder, or a Rust serve owner whose engine reports `persistence_journal` and answers its persistence
+  // socket (resident-owner.ts, the one owner probe: `inspectRustOwner` + `rustOwnerServesPersistence`); any other owner
+  // leaves the call to the engine path, which reaches the owner as its client and refuses typed where a capability is
+  // missing (rust-engine/owner-ipc/).
+  const owner = await persistenceResidentOwner(config);
+  if (!owner) return { handled: false };
+  const { holder, socketPath } = owner;
   if (!socketPath) throw noDiscoveryPath('The selected PGLite owner has no persistence discovery path.', holder, brainId);
 
   // An op that owns `source` (claim or timeline provenance) gets it on the wire, never as routing scope.
@@ -205,7 +208,7 @@ export async function maybeDelegateLocalOperation(
   if (sourceInParams) delete wireParams.source;
   delete wireParams.json;
   let capability: PersistenceIpcCapabilities;
-  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(config.database_path), holder, options.startupWaitMs); }
+  try { capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs); }
   catch (error) {
     // A holder that is not a serve and answers no owner socket is another
     // command, such as a concurrent CLI call: the engine path waits for its lock.

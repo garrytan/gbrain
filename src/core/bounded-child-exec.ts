@@ -12,20 +12,8 @@ import { execFile, type ChildProcess, type ExecFileException } from './spawn.ts'
 const BOUNDED_EXEC_TERM_GRACE_MS = 2_000;
 
 /**
- * True when a Linux `/proc/<pid>/stat` line reports an exited process:
- * `Z` (zombie waiting to be reaped) or `X`/`x` (dead, mid-reap in `release_task()`,
- * where `kill(pid, 0)` and `/proc/<pid>/stat` can still answer briefly).
- */
-export function linuxStatIsDead(stat: string): boolean {
-  const close = stat.lastIndexOf(')');
-  if (close < 0) return false;
-  const state = stat[close + 2];
-  return state === 'Z' || state === 'X' || state === 'x';
-}
-
-/**
  * Whether a stopped child has exited even if the runtime lost its exit event:
- * on Linux an exited-but-unreaped child is `Z` or `X`/`x` in `/proc/<pid>/stat`.
+ * on Linux an exited-but-unreaped child is a zombie ('Z' in /proc/<pid>/stat).
  * Elsewhere only the delivered exit counts, so the grace timer bounds the wait.
  */
 function childHasExited(child: ChildProcess): boolean {
@@ -33,11 +21,12 @@ function childHasExited(child: ChildProcess): boolean {
   return child.pid === undefined ? false : process.platform === 'linux' ? pidGone(child.pid) : false;
 }
 
-/** Whether `pid` no longer runs: no such process, or on Linux a zombie/dead task being reaped. */
+/** Whether `pid` no longer runs: no such process, or on Linux a zombie waiting for its parent to reap it. */
 function pidGone(pid: number): boolean {
   if (process.platform === 'linux') {
     try {
-      return linuxStatIsDead(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
     } catch {
       return true;
     }
@@ -74,10 +63,10 @@ function linuxDescendantsOf(roots: number[]): number[] {
     const pid = Number(name);
     let stat: string;
     try { stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch { continue; }
-    if (linuxStatIsDead(stat)) continue;
     const close = stat.lastIndexOf(')');
     if (close < 0) continue;
     const fields = stat.slice(close + 2).split(' ');
+    if (fields[0]?.startsWith('Z')) continue;
     const ppid = Number(fields[1]);
     if (ppid) {
       const list = children.get(ppid);

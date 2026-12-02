@@ -1,5 +1,6 @@
-//! The six candidate-pool reads of a fact recall: `readFactsEmbeddingColumn`, `listNearestFacts`, `listSlotRows`,
-//! `listPoolUnbackedKeys`, `listCallOffCueFacts` and `listPoolEntityPairs`.
+//! The candidate-pool reads of a fact recall: `readFactsEmbeddingColumn`, `listNearestFacts`, `listSlotRows`,
+//! `listPoolUnbackedKeys`, `listCallOffCueFacts`, `listPoolEntityPairs` and `listPooledFactRows`, and memory_recall's two reads,
+//! `readFactWrittenDates` and `readOwnMemberFactIds` (its dates and own-page flag).
 //!
 //! One `#[napi] impl Brain` block; each method runs one `gbrain_store::facts::recall` call on the pool through
 //! `Brain::run` and resolves plain JSON. The TypeScript members (src/core/rust-engine/store-members/facts-recall.ts)
@@ -11,7 +12,9 @@ use napi_derive::napi;
 use serde_json::Value;
 
 use crate::store_binding::{Brain, required};
-use gbrain_store::facts::recall::{CueArgs, NearestArgs, PairsArgs, SlotArgs, UnbackedArgs};
+use gbrain_store::facts::recall::{
+    CueArgs, NearestArgs, OwnMemberArgs, PairsArgs, PooledRowsArgs, SlotArgs, UnbackedArgs,
+};
 
 #[napi]
 impl Brain {
@@ -19,6 +22,63 @@ impl Brain {
     #[napi]
     pub fn read_facts_embedding_column<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.read_facts_embedding_column())
+    }
+
+    /// `listFactSourcePages(ids)`: resolves `[{ id, page_id, slug, title, type }]`, the holding page of each fact.
+    #[napi]
+    pub fn list_fact_source_pages<'env>(
+        &self,
+        env: &'env Env,
+        ids: Vec<f64>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_fact_source_pages(&ids))
+    }
+
+    /// `readFactWrittenDates(ids)`: resolves `[{ id, d }]`, the UTC day (`YYYY-MM-DD`) each named fact is valid from.
+    #[napi]
+    pub fn read_fact_written_dates<'env>(
+        &self,
+        env: &'env Env,
+        ids: Vec<f64>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_fact_written_dates(&ids))
+    }
+
+    /// `readOwnMemberFactIds(args)`: resolves `[{ id }]`, the named private facts that sit on the caller's own member page.
+    #[napi]
+    pub fn read_own_member_fact_ids<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: OwnMemberArgs = required(args, "readOwnMemberFactIds args")?;
+            s.read_own_member_fact_ids(&a)
+        })
+    }
+
+    /// `listTypedClaimFactsAtPages(pageSlugs, entitySlugs)`: resolves the typed-claim facts held on those pages about
+    /// those entities, `valid_from` as ISO text.
+    #[napi]
+    pub fn list_typed_claim_facts_at_pages<'env>(
+        &self,
+        env: &'env Env,
+        page_slugs: Vec<String>,
+        entity_slugs: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_typed_claim_facts_at_pages(&page_slugs, &entity_slugs)
+        })
+    }
+
+    /// `listFactHoldingRefs(ids)`: resolves `[{ id, source_id, slug, entity_slug }]`, each fact's holding page ref.
+    #[napi]
+    pub fn list_fact_holding_refs<'env>(
+        &self,
+        env: &'env Env,
+        ids: Vec<f64>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_fact_holding_refs(&ids))
     }
 
     /// `listNearestFacts(args)`: resolves the pool rows nearest the vector, each with its `similarity`.
@@ -79,6 +139,19 @@ impl Brain {
         self.run(env, move |s| {
             let a: PairsArgs = required(args, "listPoolEntityPairs args")?;
             s.list_pool_entity_pairs(&a)
+        })
+    }
+
+    /// `listPooledFactRows(args)`: resolves the whole rows of the ids the pool admits now.
+    #[napi]
+    pub fn list_pooled_fact_rows<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: PooledRowsArgs = required(args, "listPooledFactRows args")?;
+            s.list_pooled_fact_rows(&a)
         })
     }
 }

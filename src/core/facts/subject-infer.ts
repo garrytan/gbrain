@@ -24,7 +24,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { extractCandidates, isCommonCapitalizedWord } from '../context/entity-salience.ts';
 import { isFactEntityPage, resolveStrictEntityReference, type StrictResolution } from '../entities/resolve.ts';
-import { remoteReadFloorSql } from '../search/private-visibility.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from './gone-page-facts.ts';
 
 export type InferredVia = 'page' | 'mention';
@@ -114,8 +113,8 @@ const SENTENCE_OPENERS = new Set([
  */
 const LABEL_OPENERS = new Set(['work', 'invoice', 'invoiced', 'billed', 'receipt', 'payment', 'notes', 'capture', 'log', 'review', 'watch']);
 
-/** #7827 / #10895: speaker labels the fact extractor writes ("User ...", "Assistant ...", "L'utilisateur ...", "L'assistant ..."). */
-const ATTRIBUTION_LABELS = new Set(['user', 'assistant', 'utilisateur', 'utilisatrice', 'assistante']);
+/** #7827: the speaker labels the fact extractor writes ("User accepted ...", "Assistant recommended ...", extract.ts ATTRIBUTION_BLOCK). */
+const ATTRIBUTION_LABELS = new Set(['user', 'assistant']);
 
 /** #7405: ISO 4217 codes; one counts as a unit (not a name) only where every use sits next to an amount ("CHF 80", "80 CHF"). */
 const CURRENCY_CODES = new Set(Intl.supportedValuesOf('currency'));
@@ -147,21 +146,8 @@ export async function inferFactSubject(engine: BrainEngine, sourceId: string, in
     const key = query.toLowerCase();
     let r = memo.get(key);
     if (!r) {
-      const opts = { sameName: input.mode === 'relink', excludePrivate: input.excludePrivate };
-      r = await resolveStrictEntityReference(engine, sourceId, query, opts);
-      if (r.slug === null && r.miss === 'no_page') {
-        const alternates = [
-          ...(query.includes('’') ? [query.replace(/’/g, "'")] : []),
-          ...(query.includes("'") ? [query.replace(/'/g, '’')] : []),
-        ];
-        for (const alt of alternates) {
-          const altRes = await resolveStrictEntityReference(engine, sourceId, alt, opts);
-          if (altRes.slug !== null || altRes.miss !== 'no_page') {
-            r = altRes;
-            break;
-          }
-        }
-      }
+      r = await resolveStrictEntityReference(engine, sourceId, query,
+        { sameName: input.mode === 'relink', excludePrivate: input.excludePrivate });
       memo.set(key, r);
     }
     return r;
@@ -178,13 +164,10 @@ export async function inferFactSubject(engine: BrainEngine, sourceId: string, in
     const uses = referenceUses(input.fact, query);
     return uses.length > 0 && uses.every(at => digitNames.some(d => at >= d.start && at + query.length <= d.end));
   };
-  const candidates: Array<{ query: string; sentenceStart?: true; isHandle?: true }> = [
+  const candidates: Array<{ query: string; sentenceStart?: true }> = [
     ...[...new Set(input.fact.match(SLUG_IN_TEXT_RE) ?? [])].map(query => ({ query })),
     ...digitNames.map(({ query }) => ({ query })),
-    ...extractCandidates(input.fact)
-      .filter(c => !c.weak)
-      .map(c => ({ ...shedOpener(c), ...(c.display.startsWith('@') ? { isHandle: true as const } : {}) }))
-      .filter(c => !insideDigitName(c.query)),
+    ...extractCandidates(input.fact).filter(c => !c.weak).map(shedOpener).filter(c => !insideDigitName(c.query)),
   ];
   const resolved = new Set<string>();
   const subjects = new Set<string>();
@@ -204,7 +187,7 @@ export async function inferFactSubject(engine: BrainEngine, sourceId: string, in
     // an amount with no page is no name evidence; anything else unresolved is
     // a real competing reference.
     if (r.miss === 'not_entity') continue;
-    if (r.miss === 'no_page' && !candidate.isHandle && (isNonName(candidate.query) || isAmountUnit(input.fact, candidate.query)
+    if (r.miss === 'no_page' && (isNonName(candidate.query) || isAmountUnit(input.fact, candidate.query)
       || (candidate.sentenceStart && (SENTENCE_OPENERS.has(candidate.query.toLowerCase()) || LABEL_OPENERS.has(candidate.query.toLowerCase()))))) continue;
     vetoed = true;
   }
@@ -228,15 +211,9 @@ function shedOpener<T extends { query: string }>(c: T): T {
   return rest.length && SENTENCE_OPENERS.has(first!.toLowerCase()) ? { ...c, query: rest.join(' ') } : c;
 }
 
-function attributionLabel(query: string): string {
-  return query.replace(/^[Ll]['’](?=\p{Ll})/u, '').toLowerCase();
-}
-
 function isNonName(query: string): boolean {
   if (/\s/.test(query)) return false;
-  return isCommonCapitalizedWord(query)
-    || ROLE_AND_TERM_TOKENS.has(query.toLowerCase())
-    || ATTRIBUTION_LABELS.has(attributionLabel(query));
+  return isCommonCapitalizedWord(query) || ROLE_AND_TERM_TOKENS.has(query.toLowerCase()) || ATTRIBUTION_LABELS.has(query.toLowerCase());
 }
 
 const WORD_CHAR = /[\p{L}\p{N}_/-]/u;
@@ -274,10 +251,6 @@ function onlyExampleUses(fact: string, query: string): boolean {
 }
 
 async function liveFactEntityPage(engine: BrainEngine, sourceId: string, slug: string, excludePrivate?: boolean): Promise<string | null> {
-  const privacy = excludePrivate ? `AND ${remoteReadFloorSql('p')}` : '';
-  const [row] = await engine.executeRaw<{ slug: string; type: string | null }>(
-    `SELECT p.slug, p.type FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ${privacy} LIMIT 1`,
-    [sourceId, slug],
-  );
+  const row = await engine.readLiveFactEntityPage(sourceId, slug, excludePrivate);
   return row && isFactEntityPage(row.slug, row.type) ? row.slug : null;
 }

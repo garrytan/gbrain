@@ -20,7 +20,7 @@ import { assertSourceFilesystemActive } from '../../core/minions/source-filesyst
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../../core/persistence/root-registry.ts';
+import { underGitCheckout } from '../../core/git-remote.ts';
 
 
 /**
@@ -33,8 +33,7 @@ import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../
 export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts, managed: boolean): Promise<string | null> {
   if (opts.githubItem || opts.srcSubpath) return null;
   const sourceId = opts.sourceId ?? 'default';
-  const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null; config: { kind?: unknown } | null }>(
-    'SELECT local_path,last_commit,config FROM sources WHERE id=$1 AND NOT archived', [sourceId]);
+  const source = await engine.readPlainSyncSource(sourceId);
   const registered = source?.local_path;
   if (!registered || !isAbsolute(registered) || source.config?.kind != null) return null;
   let root: string;
@@ -43,18 +42,15 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
     if (!statSync(root).isDirectory()) return null;
     if (opts.repoPath && realpathSync(opts.repoPath) !== root) return null;
   } catch { return null; }
-  if (belongsToGitCheckout(root) || hasOwnGitFile(root)) return null;
+  if (underGitCheckout(root)) return null;
   if (!managed && await isAnchorOwnedSyncPath(engine, opts, root)) return null;
-  if (source.last_commit) {
-    if (enclosingRepoHasCommit(root, source.last_commit)) return null;
-    throw opError('sync_not_applicable',
+  if (source.last_commit) throw opError('sync_not_applicable',
     `Sync refused for source ${sourceId}: it last synced from Git commit ${source.last_commit.slice(0, 12)}, but ${root} is no longer inside a Git checkout.`,
     `Ask the user whether the checkout was moved or deleted. Restore the Git checkout at ${root} (or point the source at where it now lives) and sync again. Nothing was synced.`,
     { reason: 'checkout_missing', why: 'Importing a former Git checkout as a plain directory would overwrite pages edited since the last commit and stop deletions from propagating.',
       fix: { argv: ['gbrain', 'sources', 'status', sourceId], consent: [], actor: 'user', ask_user: true, requires_exclusive: false,
         user_message: `Source ${sourceId} used to sync from a Git checkout at ${root}, but that folder is no longer a Git checkout. Was it moved or deleted? Restore it (or tell me where it lives now) and I will sync again.`,
         why: 'Shows the source and its registered path; nothing changes until the checkout is back.' } });
-  }
   return root;
 }
 
@@ -63,7 +59,7 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
  * brain, reserved skill-bundle paths (the pack the 0.53.0 export installs) stay with the shared skill publisher, as in
  * managed Git sync discovery, so the importer never refuses them and blocks the source.
  */
-export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean, deferredSlugs?: string[]): Promise<SyncResult> {
+export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
   const exclude = await syncExcludePatterns(engine, opts.exclude);
   const empty = { fromCommit: null, toCommit: '', modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
@@ -79,7 +75,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
-      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
+      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noticeRun: 'sync', ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
     // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).
@@ -93,7 +89,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   // A managed brain fences source checkpoints to coordinated writers; the classic import stamps last_sync_at itself.
   if (managed) {
     const attribution = await maintenanceAttribution(engine);
-    await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1', [sourceId]), attribution));
+    await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.markSourceSynced(sourceId), attribution));
   }
   return { ...empty, status: 'synced', added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
     ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}) };

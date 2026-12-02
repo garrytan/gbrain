@@ -98,41 +98,6 @@ describe('engine parity: config', () => {
       return { owned };
     },
   );
-
-  parityTest(
-    'getAllConfig excludes transcripts.archive.ledger.* while getConfig, getConfigValues and listConfigKeys still read them',
-    { methods: ['setConfig', 'getAllConfig', 'getConfig', 'getConfigValues', 'listConfigKeys'] },
-    async (engine) => {
-      const ledgerKey = 'transcripts.archive.ledger.conversations.claude-code.0123456789abcdef.2026-12-01';
-      const adjacentKey = 'transcripts.archive.enabled';
-      await engine.setConfig(ledgerKey, '{"hash":"sha-parity","complete":true}');
-      await engine.setConfig(adjacentKey, 'true');
-      await engine.setConfig(`${OWN}keep`, 'yes');
-
-      const all = await engine.getAllConfig();
-      expect(all[ledgerKey]).toBeUndefined();
-      expect(all[adjacentKey]).toBe('true');
-      expect(all[`${OWN}keep`]).toBe('yes');
-
-      const single = await engine.getConfig(ledgerKey);
-      const listed = await engine.listConfigKeys('transcripts.archive.ledger.');
-      const values = await engine.getConfigValues([ledgerKey, adjacentKey]);
-      expect(single).toBe('{"hash":"sha-parity","complete":true}');
-      expect(listed).toEqual([ledgerKey]);
-      expect(values).toEqual([
-        { key: adjacentKey, value: 'true' },
-        { key: ledgerKey, value: '{"hash":"sha-parity","complete":true}' },
-      ]);
-      return {
-        excludedFromAll: !(ledgerKey in all),
-        adjacentInAll: all[adjacentKey],
-        keepInAll: all[`${OWN}keep`],
-        single,
-        listed,
-        values,
-      };
-    },
-  );
 });
 
 describe('engine parity: stats + ingest log', () => {
@@ -261,6 +226,35 @@ describe('engine parity: stats + ingest log', () => {
         limitedCount: limited.length,
         scopedDefault: sorted(scopedDefault.map(view), (e) => e.summary),
         scopedOther: scopedOther.map(view),
+      };
+    },
+  );
+});
+
+describe('engine parity: per-source live counts (sources status)', () => {
+  parityTest(
+    'countLivePagesBySource and countChunksBySource count live pages, their chunks and embedded chunks per source',
+    { methods: ['putPage', 'upsertChunks', 'softDeletePage', 'countLivePagesBySource', 'countChunksBySource'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'counts-b');
+      await createSource(engine, backend, 'counts-empty');
+      const empty = { pages: await engine.countLivePagesBySource(), chunks: await engine.countChunksBySource('embedding') };
+      await engine.putPage('notes/cnt-a', { type: 'note', title: 'A', compiled_truth: 'A.', timeline: '' });
+      await engine.putPage('notes/cnt-gone', { type: 'note', title: 'Gone', compiled_truth: 'Gone.', timeline: '' });
+      await engine.putPage('notes/cnt-b', { type: 'note', title: 'B', compiled_truth: 'B.', timeline: '' }, { sourceId: 'counts-b' });
+      await engine.upsertChunks('notes/cnt-a', [
+        { chunk_index: 0, chunk_text: 'A.', chunk_source: 'compiled_truth', embedding: basisEmbedding(5) },
+        { chunk_index: 1, chunk_text: 'A later.', chunk_source: 'timeline' },
+      ]);
+      await engine.upsertChunks('notes/cnt-gone', [
+        { chunk_index: 0, chunk_text: 'Gone.', chunk_source: 'compiled_truth', embedding: basisEmbedding(6) },
+      ]);
+      await engine.softDeletePage('notes/cnt-gone');
+      const byId = <T extends { source_id: string }>(rows: T[]) => [...rows].sort((a, b) => a.source_id.localeCompare(b.source_id));
+      return {
+        empty,
+        pages: byId(await engine.countLivePagesBySource()),
+        chunks: byId(await engine.countChunksBySource('embedding')),
       };
     },
   );

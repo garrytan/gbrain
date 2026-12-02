@@ -20,7 +20,6 @@
 //! bytes).
 
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, PAGE_NOT_FOUND, Result, StoreError};
-use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageRecord, clean, double_option, next_id, read_page};
 use crate::sources::{DEFAULT_SOURCE, all_sources};
@@ -33,6 +32,7 @@ use std::rc::Rc;
 use crate::facts::PrivacyPolicy;
 
 mod link_read;
+pub mod phantom_merge;
 use link_read::EdgeRules;
 pub use link_read::{During, EdgeTemporal, FromType, Keep, LinkPage, RelationshipKeep};
 
@@ -68,22 +68,6 @@ pub(crate) struct LinkRecord {
 }
 
 impl LinkRecord {
-    pub(crate) fn touches_marked_page(&self, read: &dyn KvRead) -> Result<bool> {
-        for id in [
-            Some(self.from_page_id),
-            Some(self.to_page_id),
-            self.origin_page_id,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if page_marked(read, id)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     pub(crate) fn unique_key(&self) -> Vec<u8> {
         keys::link_unique(
             self.from_page_id,
@@ -306,7 +290,7 @@ fn read_link(read: &dyn KvRead, from: u64, id: u64) -> Result<Option<LinkRecord>
 }
 
 /// The link that holds a unique key, if any.
-fn link_at(read: &dyn KvRead, from: u64, unique: &[u8]) -> Result<Option<LinkRecord>> {
+pub(crate) fn link_at(read: &dyn KvRead, from: u64, unique: &[u8]) -> Result<Option<LinkRecord>> {
     match read.get(unique)? {
         Some(bytes) => {
             let id = keys::be8(&bytes).ok_or_else(|| corrupt("link unique"))?;
@@ -415,10 +399,8 @@ impl<'a> Heads<'a> {
             return Ok(head.clone());
         }
         let head = match self.read.get(&keys::page_id(id))? {
-            Some(key) if !page_marked(self.read, id)? => {
-                get_json::<PageHead>(self.read, &key)?.map(Rc::new)
-            }
-            _ => None,
+            Some(key) => get_json::<PageHead>(self.read, &key)?.map(Rc::new),
+            None => None,
         };
         self.cache.insert(id, head.clone());
         Ok(head)
@@ -521,7 +503,7 @@ fn bfs_walk(
 ) -> Result<Vec<(u64, i64)>> {
     let mut seed: Vec<(String, u64)> = Vec::new();
     for page in scope.pages(read, slug)? {
-        if page.deleted_at_us.is_none() && !page_marked(read, page.id)? && rules.page_ok(page.id)? {
+        if page.deleted_at_us.is_none() && rules.page_ok(page.id)? {
             seed.push((page.slug, page.id));
         }
     }

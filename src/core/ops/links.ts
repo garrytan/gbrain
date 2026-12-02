@@ -33,8 +33,6 @@ import {
   assertSourceInCallerScope,
 } from './context.ts';
 import { listWantedPages } from '../wanted-links-store.ts';
-import { currentCallerAccess, privateLinkOriginFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
-import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { ALL_SOURCES } from '../source-id.ts';
@@ -396,14 +394,11 @@ async function hintScopedLinkMiss(
   if (readSources === undefined) return;
   const slug = p.slug as string;
   try {
-    const rows = await ctx.engine.executeRaw<{ source_id: string }>(
-      `SELECT DISTINCT p.source_id FROM pages p JOIN sources s ON s.id = p.source_id
-       WHERE p.slug = $1 AND p.deleted_at IS NULL AND s.archived IS NOT TRUE
-       ORDER BY p.source_id`,
-      [slug],
-    );
+    // Every unarchived source outside the read, through typed members (served on every engine): a source with no live
+    // page at this slug reads no links, so it never counts.
+    const sourceIds = (await ctx.engine.listAllSources()).map((s) => s.id).sort();
     const counts: Array<{ sourceId: string; count: number }> = [];
-    for (const { source_id: sourceId } of rows) {
+    for (const sourceId of sourceIds) {
       if (readSources.includes(sourceId)) continue;
       const opts = { sourceId, excludePrivate: policy.excludePrivate };
       const links = direction === 'out' ? await ctx.engine.getLinks(slug, opts) : await ctx.engine.getBacklinks(slug, opts);
@@ -483,48 +478,9 @@ const list_link_sources: Operation = {
   description: 'Link provenances (e.g. markdown, manual) with their edge counts.',
   params: {},
   handler: async (ctx) => {
-    const policy = await readPolicyOpts(ctx);
-    const caller = currentCallerAccess();
-    if (ctx.remote === false && !caller.applyRemoteReadPolicy && !policy.excludePrivate) {
-      return ctx.engine.listLinkSources(sourceScopeOpts(ctx));
-    }
-    const scope = linkReadScopeOpts(ctx);
-    if (scope.sourceIds?.length === 0) return [];
-    const params: unknown[] = [];
-    const where: string[] = ['f.deleted_at IS NULL', 't.deleted_at IS NULL'];
-    let originScope = '';
-    if (scope.sourceIds && scope.sourceIds.length > 0) {
-      params.push(scope.sourceIds);
-      const p = `$${params.length}::text[]`;
-      where.push(`f.source_id = ANY(${p})`, `t.source_id = ANY(${p})`);
-      originScope = ` AND lo.source_id = ANY(${p})`;
-    } else if (scope.sourceId) {
-      params.push(scope.sourceId);
-      const p = `$${params.length}`;
-      where.push(`f.source_id = ${p}`, `t.source_id = ${p}`);
-      originScope = ` AND lo.source_id = ${p}`;
-    }
-    where.push(`(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${originScope}))`);
-    if (policy.excludePrivate) {
-      where.push(
-        privatePagesFilterForCaller('f'),
-        privatePagesFilterForCaller('t'),
-        privateLinkOriginFilterForCaller('l'),
-      );
-    }
-    const rows = await scopedRawRead<{ link_source: string | null; count: number }>(
-      ctx.engine,
-      scope,
-      `SELECT l.link_source, COUNT(*)::int AS count
-       FROM links l
-       JOIN pages f ON f.id = l.from_page_id
-       JOIN pages t ON t.id = l.to_page_id
-       WHERE ${where.join(' AND ')}
-       GROUP BY l.link_source
-       ORDER BY count DESC, l.link_source ASC NULLS LAST`,
-      params,
-    );
-    return rows.map((r) => ({ link_source: r.link_source, count: Number(r.count) }));
+    // Route through sourceScopeOpts so the read honors both scalar ctx.sourceId
+    // and federated ctx.auth.allowedSources (no cross-source provenance leak).
+    return ctx.engine.listLinkSources(sourceScopeOpts(ctx));
   },
   scope: 'read',
   cliHints: { name: 'link-sources' },
@@ -726,7 +682,7 @@ const wanted_pages: Operation = {
         limitOk ? { def: wanted_pages.params.offset, example: 0 } : { def: wanted_pages.params.limit, example: WANTED_DEFAULT_LIMIT });
     }
     const { total, rows } = await listWantedPages(ctx.engine, { sourceId: policy.sourceId, sourceIds: policy.sourceIds,
-      excludePrivate: policy.excludePrivate, privateFilter: privatePagesFilterForCaller,
+      excludePrivate: policy.excludePrivate,
       limit: p.count_only === true ? 1 : limit, offset });
     const next = offset + limit < total ? offset + limit : null;
     return {

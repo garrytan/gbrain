@@ -12,8 +12,7 @@
 //! atoms of those sources, the origin page check reads any live page of the atom's source.
 
 use super::{
-    ATOM_REEXTRACT_RETIRED_BY, atom_hash, atom_not_imported, atom_origin_key, fm_nonempty, fm_text,
-    ledger_replaced_atoms,
+    ATOM_REEXTRACT_RETIRED_BY, atom_hash, atom_not_imported, atom_origin_key, fm_nonempty,
 };
 use crate::Store;
 use crate::error::Result;
@@ -51,11 +50,7 @@ fn ranks_before(a: (&Option<String>, u64), b: (&Option<String>, u64)) -> bool {
 }
 
 /// Every re-extraction retirement of the pages of `sources`, with its flags, by id.
-fn retirements<'a>(
-    read: &dyn crate::kv::KvRead,
-    pages: &'a [PageRecord],
-    sources: &BTreeSet<&str>,
-) -> Result<Vec<Retirement<'a>>> {
+fn retirements<'a>(pages: &'a [PageRecord], sources: &BTreeSet<&str>) -> Vec<Retirement<'a>> {
     let in_scope = |p: &PageRecord| sources.contains(p.source_id.as_str());
     let live_slugs: HashSet<(&str, &str)> = pages
         .iter()
@@ -80,7 +75,7 @@ fn retirements<'a>(
             p.deleted_at_us.is_some()
                 && atom_not_imported(p)
                 && in_scope(p)
-                && fm_text(&p.frontmatter, "retired_by").as_deref()
+                && p.frontmatter.field_text("retired_by").as_deref()
                     == Some(ATOM_REEXTRACT_RETIRED_BY)
         })
         .map(|p| (p, atom_origin_key(p), atom_hash(p)))
@@ -90,7 +85,7 @@ fn retirements<'a>(
     for (page, key, hash) in &retired {
         let Some(key) = key else { continue };
         let rank = (
-            fm_text(&page.frontmatter, "retired_at"),
+            page.frontmatter.field_text("retired_at"),
             page.id,
             hash.clone(),
         );
@@ -101,16 +96,7 @@ fn retirements<'a>(
             *slot = rank;
         }
     }
-    let retired_sources: HashSet<&str> = retired
-        .iter()
-        .map(|(p, _, _)| p.source_id.as_str())
-        .collect();
-    let ledger_replaced = if retired_sources.is_empty() {
-        HashSet::new()
-    } else {
-        ledger_replaced_atoms(read, pages, &retired_sources)?
-    };
-    Ok(retired
+    retired
         .into_iter()
         .map(|(page, key, hash)| {
             let group = key.as_ref().map(|k| (page.source_id.as_str(), k.clone()));
@@ -121,14 +107,7 @@ fn retirements<'a>(
             let replaced = group
                 .as_ref()
                 .and_then(|g| live_hashes.get(g))
-                .is_some_and(|hashes| hashes.iter().any(|h| *h != hash))
-                || key.as_ref().is_some_and(|k| {
-                    ledger_replaced.contains(&(
-                        page.source_id.clone(),
-                        page.slug.clone(),
-                        k.clone(),
-                    ))
-                });
+                .is_some_and(|hashes| hashes.iter().any(|h| *h != hash));
             let latest = group
                 .as_ref()
                 .and_then(|g| latest.get(g))
@@ -141,7 +120,7 @@ fn retirements<'a>(
                 latest,
             }
         })
-        .collect())
+        .collect()
 }
 
 impl Store {
@@ -163,7 +142,7 @@ impl Store {
             .map(|p| ((p.source_id.as_str(), p.slug.as_str()), p.id))
             .collect();
         let mut out = Vec::new();
-        for r in retirements(&*read, &pages, &sources)? {
+        for r in retirements(&pages, &sources) {
             if !r.restorable()
                 || atom_id.is_some_and(|id| i64::try_from(r.page.id).is_ok_and(|own| own != id))
             {
@@ -173,15 +152,15 @@ impl Store {
             let origin_slug = fm_nonempty(page, "source_slug");
             let origin = origin_slug
                 .clone()
-                .or_else(|| fm_text(&page.frontmatter, "source_path"));
+                .or_else(|| page.frontmatter.field_text("source_path"));
             let origin_page_id = origin_slug
                 .as_deref()
                 .and_then(|slug| live_ids.get(&(page.source_id.as_str(), slug)).copied());
             let version_id = versions_of(&*read, page.id)?
                 .into_iter()
                 .filter(|v| {
-                    !v.is_deleted && fm_text(&v.frontmatter, "retired_by").is_none() && {
-                        let raw = fm_text(&v.frontmatter, "source_hash").unwrap_or_default();
+                    !v.is_deleted && v.frontmatter.field_text("retired_by").is_none() && {
+                        let raw = v.frontmatter.field_text("source_hash").unwrap_or_default();
                         raw.strip_prefix("pending:").unwrap_or(&raw) == r.hash
                     }
                 })
@@ -197,7 +176,7 @@ impl Store {
                 "origin": origin,
                 "origin_page_id": origin_page_id,
                 "hash": r.hash,
-                "retired_at": fm_text(&page.frontmatter, "retired_at"),
+                "retired_at": page.frontmatter.field_text("retired_at"),
                 "version_id": version_id,
             }));
         }
@@ -214,7 +193,7 @@ impl Store {
         let read = self.read()?;
         let pages = all_pages(&*read)?;
         let (mut gone, mut replaced, mut older) = (0u64, 0u64, 0u64);
-        for r in retirements(&*read, &pages, &sources)? {
+        for r in retirements(&pages, &sources) {
             if !r.origin_live {
                 gone += 1;
             } else if r.replaced {

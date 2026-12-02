@@ -9,7 +9,7 @@ use super::{
 use crate::chunks::{ChunkRecord, EmbedState};
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::extraction::ExtractionRecord;
-use crate::facts::{FactRecord, md5_hex, read_fact};
+use crate::facts::{FactRecord, UNDATED_US, md5_hex, read_fact};
 use crate::kv::KvWrite;
 use crate::links::{LinkRecord, check_link};
 use crate::pages::{PageRecord, PageText, read_page_by_id, write_page};
@@ -65,7 +65,7 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
         name: row.text("name"),
         local_path: row.text("local_path"),
         last_sync_at_us: row.ts("last_sync_at")?,
-        config: row.object("config")?,
+        config: row.exact_object("config")?,
         incarnation: row.req("incarnation")?,
         archived: row.bool("archived")?.unwrap_or(false),
         created_at_us: row.req_ts("created_at")?,
@@ -83,7 +83,11 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
     // timestamp) holds nothing there, and a restore can leave an owner-only source the primary never held for. So the row
     // holds nothing here; the seed, the follow and the reconcile copy the primary's own flag (`seedOwnerOnlyHeld`).
     let stored = read_source(&*tx, &record.id)?;
-    if stored.is_some_and(|s| serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()) {
+    // The config's Postgres digits count too: a Value compares a 20-digit integer through f64.
+    if stored.is_some_and(|s| {
+        serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()
+            && s.config.pg_text() == record.config.pg_text()
+    }) {
         return Ok(Outcome::Skipped);
     }
     put_json(tx, &source_key(&record.id), &record)?;
@@ -206,7 +210,7 @@ fn import_page(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<O
         title: row.req("title")?,
         compiled_truth: text("compiled_truth"),
         timeline: text("timeline"),
-        frontmatter: row.object("frontmatter")?,
+        frontmatter: row.exact_object("frontmatter")?,
         content_hash: row.text("content_hash"),
         chunker_version: Some(chunker_version.unwrap_or(1)),
         source_path: row.text("source_path"),
@@ -699,7 +703,7 @@ static FACTS: Relation = Relation {
     import: import_fact,
 };
 
-fn import_fact(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<Outcome> {
+fn import_fact(tx: &mut dyn KvWrite, row: &Row, _losses: &mut Losses) -> Result<Outcome> {
     let id = row.req_id("id")?;
     if read_fact(&*tx, id)?.is_some() {
         return Ok(Outcome::Skipped);
@@ -707,14 +711,8 @@ fn import_fact(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<O
     let source_id = row.text_or("source_id", "default");
     require_source(&*tx, &source_id)?;
     let created_at_us = row.req_ts("created_at")?;
-    // The store cannot hold an unknown event date yet (#10288), so an undated fact keeps its save time here.
-    let valid_from_us = match row.ts("valid_from")? {
-        Some(at) => at,
-        None => {
-            losses.add("fact_unknown_event_date");
-            created_at_us
-        }
-    };
+    // A NULL `valid_from` is an unknown event date, kept as the store keeps it (`UNDATED_US`), as Postgres does.
+    let valid_from_us = row.ts("valid_from")?.unwrap_or(UNDATED_US);
     let record = FactRecord {
         id,
         source_id,

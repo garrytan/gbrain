@@ -12,7 +12,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'apple.helper.port', // imessage/imessage-source.ts: the GBrain Helper's loopback port an imessage source reads (set by setup; no default)
   'dedupe.exa', 'dedupe.exa_run_cap', 'dedupe.exa_total_cap_usd', // entities/evidence/exa.ts (GST-3609): web search for gbrain dedupe classes/sample --exa, off unless on and EXA_API_KEY is set; queries per run, default 2000; total spend cap in USD, default 25
   'google.gmail.redact_credentials', // google/gmail-redact.ts (#9389): true = each Gmail sweep replaces labelled one-time codes, sign-in links, credentials and labelled passwords in message bodies with placeholders before they are stored, default false
-  'google_contacts.identity_links', // google/contact-identity.ts (GST-3609): on = each Google sync links the contacts it changed by exact email or phone; off / --unlink disables, default on
+  'google_contacts.identity_links', // google/contact-identity.ts (GST-3609): on = each Google sync links the contacts it changed by exact email or phone; set by gbrain dedupe link-contacts --apply / --unlink, default off
   'identity.phone_country_code', // phone-key.ts, read by ops/whois.ts and apple-contacts/apple-contacts-source.ts: country code for phone numbers written without one, default 1
   'apple_contacts.write', 'apple_contacts.destructive_writes', 'apple_contacts.owner_key_file', // commands/apple-contacts.ts (GST-3278): write switch off|dry_run|on and destructive switch, both default off; absolute path of the 0600 owner key file
   'apple_contacts.enrich', 'apple_contacts.write_token_file', 'apple_contacts.enrich.create_cards', // apple-contacts/enrich.ts (GST-3278 PR 2): enrichment after each pull off|dry_run|on, default off; absolute path of the 0600 write:contacts:enrich token file; new cards from Google Contacts, default false
@@ -31,6 +31,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'entity_identity.union', // entity-identity.ts: links/backlinks union across identity co-members, default off
   'writer.lint_on_put_page', // output/post-write.ts lint after put_page, default off
   'context.hot_memory.session_only', // facts/meta-hook.ts, read by the turn_context and context_pack IPC handlers: hot memory never falls back to other sessions' facts, default off
+  'engine.swap.managed', // engine-swap/plan.ts managedSwapSwitchOn: lets `gbrain engine swap --to rust` plan a managed brain (GBRAIN_SWAP_MANAGED, when set, wins), default off; only for testing a build that carries managed mode across the swap
   'serve.cli_socket', // config.ts loadConfigWithEngine (snapshot only) → serve.ts: a Postgres serve answers CLI reads over a private Unix socket, default off
   'sources.refresh_fetch_timeout_ms', 'sources.refresh_drain_wait_ms', // persistence/worktree-refresh.ts: refresh fetch bound (default 120 s) and drain wait (default 60 s), in ms
   'sources.refresh_publish_diverged', // persistence/worktree-refresh.ts (#7686): refresh publishes a diverged checkout's local commits merged with the upstream before fast-forwarding; unset = on when Git durability is on

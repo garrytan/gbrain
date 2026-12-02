@@ -52,7 +52,8 @@ import { clientRequestUuid } from '../persistence/preconditions.ts';
 import { digest } from '../persistence/digest.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
-import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
+import { ownerMemberId } from '../access/owner.ts';
+import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
@@ -257,7 +258,7 @@ export async function runTranscriptsIngest(
   // Read with the first session that renders. A dry run reads nothing from the brain: it plans every session as a
   // new one-page session at the default ceiling.
   let pageCeiling: number | undefined;
-  let ownerStamp: SpeakerOwnerStamp | null | undefined;
+  let ownerMember: string | null | undefined;
 
   const total = opts.paths.length;
   let done = 0;
@@ -356,9 +357,9 @@ export async function runTranscriptsIngest(
           const stored = opts.dryRun
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
-          if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
+          if (ownerMember === undefined) ownerMember = opts.dryRun ? null : await ownerMemberId(engine);
           const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
-            ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) });
+            ...(stored.unmarked ? {} : { owner: { member: ownerMember } }) });
           if (stored.existingSlug) adoptExistingBaseSlug(rendered, stored.existingSlug);
           outcome.baseSlug = rendered.baseSlug;
           outcome.parts = rendered.parts.length;

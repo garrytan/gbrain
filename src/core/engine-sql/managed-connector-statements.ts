@@ -1,0 +1,106 @@
+import type { BrainEngine } from '../engine.ts';
+
+/**
+ * The managed connector sync's statements (row 74): the reads and writes a GitHub connector sync sends while it starts and
+ * loads (connector-sync.ts `beginConnectorSync` / `load`, connector-state.ts, git-door.ts `sourceCanonicalGit`). They join
+ * `SYNC_STATEMENTS` (managed-sync-store.ts), so callers send them with `syncRows` and the Rust member `runSyncStatement`
+ * answers them by name (rust/crates/gbrain-store/src/persistence/managed_connector_store.rs).
+ *
+ * Each text is the text its caller sent before it moved here, byte for byte: PGLite and Postgres run it unchanged, and the
+ * connector's per-call memo (connector-sync.ts `CALL_STABLE_READS`, #9990) is built from these texts.
+ */
+
+/** The connector's own lease check: the cycle lock is still this run's (token and acquire epoch) and has not expired. */
+const CONNECTOR_LEASE_SQL = `SELECT id FROM gbrain_cycle_locks
+      WHERE id=$1 AND acquisition_token=$2::uuid AND extract(epoch from acquired_at)::text=$3
+        AND ttl_expires_at>now() FOR SHARE`;
+
+export const CONNECTOR_SYNC_STATEMENTS = {
+  // The connector state row (connector-state.ts readManagedConnectorState): the `checkpoint_keys` text under its own name, so
+  // connector-state.ts (in the schema-migration import closure, v181) sends it without importing the whole statement table.
+  connector_state_row: { kind: 'read', sql: 'SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2' },
+  // The connector source row (connector-sync.ts beginConnectorSync and validate).
+  connector_source_row: { kind: 'read', sql: 'SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1' },
+  // The connector lease (connector-sync.ts assertLease).
+  connector_lease: { kind: 'read', sql: CONNECTOR_LEASE_SQL },
+  // Whether the source has any page purge tombstone (connector-sync.ts load).
+  source_has_page_purges: { kind: 'read', sql: 'SELECT 1 FROM page_purges WHERE source_id=$1 LIMIT 1' },
+  // The managed-connector checkpoint rows of the run's keys, with their update time in epoch seconds (connector-sync.ts load).
+  connector_checkpoints: { kind: 'read', sql: `SELECT fingerprint,completed_keys,extract(epoch from updated_at)::float8 AS at
+      FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=ANY($1::text[])` },
+  // The retry approvals this writer recorded for the run's keys (connector-sync.ts load).
+  connector_retry_pointers: { kind: 'read', sql: `SELECT completed_keys FROM op_checkpoints
+      WHERE op='managed-connector-retry' AND completed_keys->0->>'checkpointKey'=ANY($1::text[])
+      AND completed_keys->0->>'principalId'=$2 AND completed_keys->0->>'principalKind'=$3` },
+  // A pending ledger entry's request, by request id within the source incarnation (connector-sync.ts resolvePendingSet).
+  request_by_request_source: { kind: 'read', sql: 'SELECT * FROM persistence_requests WHERE request_id=$1::uuid AND source_id=$2 AND source_incarnation=$3::uuid' },
+  // The connector state upsert, written only while the run's lease is held when one is given (connector-state.ts).
+  connector_state_put: { kind: 'write', sql: `WITH lease AS (SELECT id FROM gbrain_cycle_locks
+      WHERE id=$4 AND acquisition_token=$5::uuid AND extract(epoch from acquired_at)::text=$6 AND ttl_expires_at>now() FOR SHARE)
+    INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+    SELECT $1,$2,$3::text::jsonb WHERE $4::text IS NULL OR EXISTS (SELECT 1 FROM lease)
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now() RETURNING op` },
+  // Slice 2: the sweep and its admissions (connector-sync.ts).
+  // The oldest request that must drain before a retry approval: open or retained work of the source or its worktree, or a
+  // request whose effect on them still holds a recovery record (retryBlocker).
+  connector_retry_blocker: { kind: 'read', sql: `SELECT r.* FROM persistence_requests r
+      WHERE ((r.source_id=$1 OR r.worktree_id=$2::uuid) AND (r.state IN ('queued','deferred','running','recovering') OR r.recovery IS NOT NULL))
+        OR EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.recovery IS NOT NULL
+          AND (e.source_id=$1 OR e.worktree_id=$2::uuid)) ORDER BY r.sequence LIMIT 1` },
+  // The oldest publication on the worktree that still holds a recovery record, other than the run's own running rows
+  // (retainedPublication).
+  retained_publication: { kind: 'read', sql: `SELECT * FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL
+      AND NOT (id=ANY($2::uuid[]) AND state='running') ORDER BY sequence LIMIT 1` },
+  // The run's outstanding receipts, by row id (refreshPending).
+  requests_by_ids: { kind: 'read', sql: 'SELECT * FROM persistence_requests WHERE id=ANY($1::uuid[])' },
+  // Whether a withdrawal mirror on the worktree may still rewrite the page's file (awaitPageMirror, #5984).
+  withdrawal_mirror_pending: { kind: 'read', sql: `SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND kind='withdrawal-mirror'
+      AND state IN ('queued','running') AND (NOT (data ? 'targets') OR data->'targets' @> jsonb_build_array(jsonb_build_object('slug',$2::text))) LIMIT 1` },
+  // The held items whose receipts ended without committing and hold no recovery record (releasableHeldEntries).
+  releasable_held_requests: { kind: 'read', sql: `SELECT request_id::text AS request_id FROM persistence_requests
+      WHERE request_id=ANY($1::uuid[]) AND source_id=$2 AND state IN ('failed','conflict','cancelled') AND recovery IS NULL` },
+  // Slice 3: the connector publication's checks and checkpoint save (connector-sync.ts prepareConnectorMutation).
+  // The managed-connector cursor, held for the checkpoint save.
+  connector_checkpoint_locked: { kind: 'read', sql: "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE" },
+  // The page receipts a checkpoint save depends on that committed in the source incarnation.
+  committed_receipts: { kind: 'read', sql: "SELECT id FROM persistence_requests WHERE id=ANY($1::uuid[]) AND source_id=$2 AND source_incarnation=$3::uuid AND state='committed'" },
+  // Slice 4: the connector item holds (src/core/connectors/item-holds-store.ts).
+  // The host that owns the source's worktree (evaluateHoldCarry).
+  source_owner_host: { kind: 'read', sql: `SELECT w.owner_host_id::text AS owner FROM persistence_source_bindings b
+    JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 LIMIT 1` },
+  // Adds keys to the source's hold retry request (requestHoldRetry).
+  hold_retry_request: { kind: 'write', sql: `INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,'keys',$4::text::jsonb,'requested_at',now())))
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,
+      'keys',(SELECT COALESCE(jsonb_agg(DISTINCT k),'[]'::jsonb) FROM (
+        SELECT jsonb_array_elements_text(COALESCE(op_checkpoints.completed_keys->0->'keys','[]'::jsonb)) AS k
+        UNION SELECT jsonb_array_elements_text($4::text::jsonb)) keys),
+      'requested_at',now())),updated_at=now()` },
+  // Removes the keys a run attempted from the retry request, then drops a request with no keys left (clearHoldRetryKeys).
+  hold_retry_clear: { kind: 'write', sql: `UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,keys}',
+      (SELECT COALESCE(jsonb_agg(k),'[]'::jsonb) FROM jsonb_array_elements_text(completed_keys->0->'keys') k WHERE NOT (k = ANY($3::text[])))),
+      updated_at=now() WHERE op=$1 AND fingerprint=$2` },
+  hold_retry_drop_empty: { kind: 'write', sql: `DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND jsonb_array_length(completed_keys->0->'keys')=0` },
+  // A held item's failed receipt with no recovery record (writeHeldRetryPointer).
+  held_failed_receipt: { kind: 'read', sql: `SELECT request_id::text AS request_id,source_id,principal_id,principal_kind,intent
+      FROM persistence_requests WHERE request_id=$1::uuid AND source_id=$2 AND state IN ('failed','conflict') AND recovery IS NULL` },
+  // Slice 5: the connector retry approval (connector-sync.ts). The bound worktree row is held shared while the failed
+  // write is re-approved; worktree_lock is the exclusive form.
+  worktree_shared: { kind: 'read', sql: 'SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE' },
+  // Whether the source is strict (canonical: git); the shared form holds the row inside a publication (git-door.ts).
+  source_canonical_git: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1` },
+  source_canonical_git_shared: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1 FOR SHARE` },
+} as const;
+
+export type ConnectorStatementName = keyof typeof CONNECTOR_SYNC_STATEMENTS;
+export type ConnectorExec = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'kind' | 'runSyncStatement'>>;
+
+/**
+ * `syncRows` (managed-sync-store.ts) for a connector statement, kept here so a module in the schema-migration import closure
+ * (connector-state.ts) reaches it without the whole statement table: a Rust brain answers it by name, every other engine and
+ * every `executeRaw`-only view runs its text.
+ */
+export function connectorRows<R = Record<string, unknown>>(exec: ConnectorExec, name: ConnectorStatementName, params: readonly unknown[]): Promise<R[]> {
+  return exec.kind === 'rust' && typeof exec.runSyncStatement === 'function'
+    ? exec.runSyncStatement<R>(name, params) : exec.executeRaw<R>(CONNECTOR_SYNC_STATEMENTS[name].sql, [...params]);
+}

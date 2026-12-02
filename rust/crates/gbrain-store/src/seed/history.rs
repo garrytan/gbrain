@@ -8,7 +8,6 @@ use super::{
     Losses, Outcome, Relation, raise_counter, require_page, require_source,
 };
 use crate::code_edges::{EdgeRecord, Table, seed_edge};
-use crate::dream::jsonb;
 use crate::error::{Result, StoreError};
 use crate::facts::loops::{COUNTER as NEXT_OPEN_LOOP_ID, LoopRecord, seed_open_loop};
 use crate::facts::reconcile::{ReconcileRecord, put_reconcile, read_reconcile};
@@ -19,6 +18,7 @@ use crate::kv::KvWrite;
 use crate::pages::{NEXT_VERSION_ID, PageText, VersionRecord, seed_version};
 use crate::raw_files::{FileRecord, NEXT_FILE_ID, RawRecord, seed_file, seed_raw_data};
 use crate::takes::{fk_failed, seed_evidence};
+use crate::trust::allow_rules::{AllowRuleRecord, COUNTER as NEXT_ALLOW_RULE_ID, seed_rule};
 use crate::trust::proposals::{ProposalRecord, seed_proposal};
 use crate::wanted_links::{ID_COUNTER as NEXT_WANTED_LINK_ID, WantedRecord, seed_wanted};
 use crate::write_receipt::VersionReceipt;
@@ -34,6 +34,7 @@ pub(super) const RELATIONS: &[(&str, &Relation)] = &[
     ("open_loops", &OPEN_LOOPS),
     ("synthesis_evidence", &SYNTHESIS_EVIDENCE),
     ("trust_proposals", &TRUST_PROPOSALS),
+    ("trust_allow_rules", &TRUST_ALLOW_RULES),
     ("wanted_links", &WANTED_LINKS),
     ("page_facts_reconcile", &PAGE_FACTS_RECONCILE),
     ("fact_relink_attempts", &FACT_RELINK_ATTEMPTS),
@@ -117,7 +118,7 @@ fn import_version(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Resul
         title: row.text_or("title", ""),
         page_type: row.text_or("type", ""),
         tags,
-        frontmatter: row.object("frontmatter")?,
+        frontmatter: row.exact_object("frontmatter")?,
         source_path: row.text("source_path"),
         content_hash: row.text("content_hash"),
         knowledge_revision: row.text_or("knowledge_revision", ""),
@@ -187,7 +188,9 @@ fn import_file(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcom
         mime_type: row.text("mime_type"),
         size_bytes: row.i64("size_bytes")?,
         content_hash: row.req("content_hash")?,
-        metadata: crate::jsonb::order(row.json("metadata")?.unwrap_or_else(|| json!({}))),
+        metadata: row
+            .exact_json("metadata")?
+            .unwrap_or_else(|| json!({}).into()),
         created_at_us: row.req_ts("created_at")?,
     };
     if !seed_file(tx, &record)? {
@@ -219,7 +222,7 @@ fn import_raw_data(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Ou
         id: None,
         page_id,
         source: row.req("source")?,
-        data: crate::jsonb::order(need(row.json("data")?, "raw_data.data")?),
+        data: need(row.exact_json("data")?, "raw_data.data")?,
         fetched_at_us: row.req_ts("fetched_at")?,
     };
     Ok(if seed_raw_data(tx, &record)? {
@@ -313,7 +316,9 @@ fn import_edge(tx: &mut dyn KvWrite, row: &Row, table: Table) -> Result<Outcome>
         from_symbol_qualified: row.req("from_symbol_qualified")?,
         to_symbol_qualified: row.req("to_symbol_qualified")?,
         edge_type: row.req("edge_type")?,
-        edge_metadata: jsonb(&row.json("edge_metadata")?.unwrap_or_else(|| json!({}))),
+        edge_metadata: row
+            .exact_json("edge_metadata")?
+            .unwrap_or_else(|| json!({}).into()),
         source_id,
         created_at_us: row.req_ts("created_at")?,
     };
@@ -365,7 +370,9 @@ fn import_open_loop(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<O
         counterparty_source_id: row.text("counterparty_source_id"),
         counterparty_email: row.text("counterparty_email"),
         summary: row.req("summary")?,
-        evidence: crate::jsonb::order(row.json("evidence")?.unwrap_or_else(|| json!([]))),
+        evidence: row
+            .exact_json("evidence")?
+            .unwrap_or_else(|| json!([]).into()),
         thread_id: row.text("thread_id"),
         page_slug: row.text("page_slug"),
         due_at_us: row.ts("due_at")?,
@@ -461,8 +468,12 @@ fn import_proposal(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Ou
         target_id: need(row.i64("target_id")?, "trust_proposals.target_id")?,
         related_table: row.text("related_table"),
         related_id: row.i64("related_id")?,
-        before_state: row.json("before_state")?.unwrap_or_else(|| json!({})),
-        after_state: row.json("after_state")?.unwrap_or_else(|| json!({})),
+        before_state: row
+            .exact_json("before_state")?
+            .unwrap_or_else(|| json!({}).into()),
+        after_state: row
+            .exact_json("after_state")?
+            .unwrap_or_else(|| json!({}).into()),
         proposer: row.req("proposer")?,
         status: row.text_or("status", "pending"),
         decided_at_us: row.ts("decided_at")?,
@@ -475,6 +486,45 @@ fn import_proposal(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Ou
         return Ok(Outcome::Skipped);
     }
     raise_counter(tx, "trust_proposals", id)?;
+    Ok(Outcome::Imported)
+}
+
+// ---- trust_allow_rules ---------------------------------------------------------------------
+
+/// Every column is kept: a removed rule keeps `removed_at` and `removed_by`, its receipt.
+static TRUST_ALLOW_RULES: Relation = Relation {
+    key: &["id"],
+    columns: &[
+        ("id", Kept),
+        ("source_id", Kept),
+        ("uri_prefix", Kept),
+        ("reason_family", Kept),
+        ("created_by", Kept),
+        ("created_at", Kept),
+        ("removed_at", Kept),
+        ("removed_by", Kept),
+        ("reason", Kept),
+    ],
+    import: import_allow_rule,
+};
+
+fn import_allow_rule(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
+    let id = row.req_id("id")?;
+    let record = AllowRuleRecord {
+        id,
+        source_id: row.req("source_id")?,
+        uri_prefix: row.text("uri_prefix"),
+        reason_family: row.text("reason_family"),
+        created_by: row.req("created_by")?,
+        created_at_us: row.req_ts("created_at")?,
+        removed_at_us: row.ts("removed_at")?,
+        removed_by: row.text("removed_by"),
+        reason: row.text("reason"),
+    };
+    if !seed_rule(tx, &record)? {
+        return Ok(Outcome::Skipped);
+    }
+    raise_counter(tx, NEXT_ALLOW_RULE_ID, id)?;
     Ok(Outcome::Imported)
 }
 
@@ -682,7 +732,7 @@ fn import_generation_item(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Re
             row.req_id("generation_id")?,
             &row.req("item_key")?,
             &row.req("action")?,
-            row.json("preimage")?,
+            row.exact_json("preimage")?,
         )? {
             Outcome::Imported
         } else {

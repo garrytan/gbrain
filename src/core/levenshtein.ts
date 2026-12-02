@@ -63,7 +63,6 @@ export function suggestNearest(
   let best: string | null = null;
   let bestDist = maxDistance + 1;
   for (const c of candidates) {
-    if (Math.abs(input.length - c.length) > maxDistance) continue;
     const d = editDistance(input, c);
     if (d < bestDist || (d === bestDist && best !== null && c < best)) {
       best = c;

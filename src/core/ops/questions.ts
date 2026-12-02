@@ -33,7 +33,7 @@ const questions_pin: Operation = {
   idempotent: true,
   scope: 'write',
   outputRedaction: EXEMPT,
-  annotations: { title: 'questions_pin', destructiveHint: true, idempotentHint: true },
+  annotations: { title: 'questions_pin', idempotentHint: true },
   handler: async (ctx, p) => (await import('../questions/service.ts')).pinQuestion(ctx, p),
 };
 
@@ -80,7 +80,7 @@ const questions_refresh: Operation = {
   idempotent: false,
   scope: 'write',
   outputRedaction: EXEMPT,
-  annotations: { title: 'questions_refresh', destructiveHint: true },
+  annotations: { title: 'questions_refresh' },
   handler: async (ctx, p) => (await import('../questions/service.ts')).refreshQuestion(ctx, p),
 };
 
@@ -93,7 +93,7 @@ const questions_unpin: Operation = {
   idempotent: true,
   scope: 'write',
   outputRedaction: EXEMPT,
-  annotations: { title: 'questions_unpin', destructiveHint: true, idempotentHint: true },
+  annotations: { title: 'questions_unpin', idempotentHint: true },
   handler: async (ctx, p) => (await import('../questions/service.ts')).unpinQuestion(ctx, p),
 };
 

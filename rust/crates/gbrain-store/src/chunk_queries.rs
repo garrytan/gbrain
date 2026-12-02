@@ -8,7 +8,8 @@
 //! listChunklessPagesWithContent, findCodeDefinitions, listSymbolTypesForName,
 //! findCodeRefChunks, countOversizedEmbedSkips, countOrphanChunks, countCodeChunkPages,
 //! codeChunksExist, currentCodeChunksExist, listQualifiedSymbolNames, listWithdrawalChunks,
-//! deleteChunksForPages, deleteChunksExcept, listContextualModeCandidates, resolveFrozenHits.
+//! deleteChunksForPages, deleteChunksExcept, listContextualModeCandidates, resolveFrozenHits,
+//! listSymbolLanguages, listSupportedChunkIds, listSymbolChunkIds, listWalkChunkRows and readReindexSpendInputs (`walk_reads`).
 //!
 //! Every member reads records other families own (pages, chunks, sources) through their
 //! `pub(crate)` readers; the two deletes remove chunk rows through the chunks family's
@@ -30,8 +31,6 @@ use crate::chunks::{
 };
 use crate::error::Result;
 use crate::facts::{OwnerOnlySources, PrivacyPolicy, page_hidden, page_hidden_with};
-use crate::generations::needs_rederive::page_marked;
-use crate::keyword::served;
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, all_pages, find_in_scope, read_page_by_id};
 use crate::sources::read_source;
@@ -41,11 +40,17 @@ use std::collections::{BTreeMap, HashMap};
 
 mod segment_regions;
 mod site_reads;
+mod walk_reads;
+mod window_reads;
 pub use segment_regions::SegmentHit;
-pub(crate) use site_reads::Policy as PageReadPolicy;
 pub use site_reads::{
     ChunkReadScope, CodeChunksExistInput, CodeSymbolInput, DeleteChunksExceptInput, FrozenHit,
     FrozenHitsInput, QualifiedNamesInput, UnsealedPagesInput, WithdrawalChunksInput, WithdrawalKey,
+};
+pub(crate) use site_reads::{Policy as PageReadPolicy, served};
+pub use walk_reads::{
+    ReindexSpendInput, SupportedChunkIdsInput, SymbolChunkIdsInput, SymbolLanguagesInput,
+    WalkChunkRowsInput,
 };
 
 /// `listChunklessPagesWithContent`'s default batch size.
@@ -220,10 +225,7 @@ impl Store {
             let Some(page) = find_in_scope(&*read, slug, &Some(source), &None, true)? else {
                 continue;
             };
-            if !served(&page)
-                || (options.require_safe_chunks && !safe_chunks(&page))
-                || page_marked(&*read, page.id)?
-            {
+            if !served(&page) || (options.require_safe_chunks && !safe_chunks(&page)) {
                 continue;
             }
             if let Some(policy) = &options.exclude_private
@@ -328,7 +330,6 @@ impl Store {
                 .is_some_and(|s| !s.contains(&page.source_id.as_str()))
                 || page.deleted_at_us.is_some()
                 || !served(&page)
-                || page_marked(&*read, page.id)?
                 || source_archived(&*read, &mut archived, &page.source_id)?
                 || page.frontmatter.contains_key(QUARANTINE_KEY)
             {

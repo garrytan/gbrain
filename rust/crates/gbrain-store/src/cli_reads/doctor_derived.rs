@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::pg_text::fm_text;
 use crate::Store;
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
 use crate::env::iso;
@@ -77,7 +76,7 @@ pub(super) fn in_scope(sources: Option<&[String]>, source_id: &str) -> bool {
 pub(super) fn rebuildable(page: &PageRecord) -> bool {
     page.page_kind == "markdown"
         || (page.page_kind == "code"
-            && (fm_text(&page.frontmatter, "file").is_some() || page.source_path.is_some()))
+            && (page.frontmatter.field_text("file").is_some() || page.source_path.is_some()))
 }
 
 /// The page ids that own at least one timeline row no event page owns (`event_page_id IS NULL`).
@@ -140,7 +139,9 @@ impl Store {
             let own = if page.page_type == "code" && page.page_kind == "code" {
                 Some(true)
             } else if page.page_type == "extract_receipt" && page.slug.starts_with("extracts/") {
-                fm_text(&page.frontmatter, "dream_generated").map(|v| v == "true")
+                page.frontmatter
+                    .field_text("dream_generated")
+                    .map(|v| v == "true")
             } else {
                 Some(false)
             };
@@ -196,14 +197,14 @@ impl Store {
     /// `listRestorableAtomRetirements(sourceIds)`: per source, the restorable re-extraction
     /// retirements (the rule of `atomRetirementsSql`, shared with the purge hold) with their
     /// count, distinct origins, oldest and newest `retired_at` text and the day the hold ends.
-    /// Mirrors `atomRetirementsSql` including ledger-recorded retirements and same-hash live replacements.
+    /// The store keeps no generation ledger, so no retirement is ledger-covered.
     pub fn list_restorable_atom_retirements(&self, source_ids: &[String]) -> Result<Vec<Value>> {
         let read = self.read()?;
         let pages: Vec<PageRecord> = all_pages(&*read)?
             .into_iter()
             .filter(|p| source_ids.contains(&p.source_id))
             .collect();
-        let restorable = restorable_atoms(&*read, &pages)?;
+        let restorable = restorable_atoms(&pages);
         let mut per_source: BTreeMap<&str, Vec<&PageRecord>> = BTreeMap::new();
         for page in pages.iter().filter(|p| restorable.contains(&p.id)) {
             per_source
@@ -212,7 +213,7 @@ impl Store {
                 .push(page);
         }
         let nonempty = |page: &PageRecord, key: &str| {
-            fm_text(&page.frontmatter, key).filter(|v| !v.is_empty())
+            page.frontmatter.field_text(key).filter(|v| !v.is_empty())
         };
         Ok(per_source
             .into_iter()
@@ -229,7 +230,7 @@ impl Store {
                     .collect();
                 let stamps: Vec<String> = atoms
                     .iter()
-                    .filter_map(|a| fm_text(&a.frontmatter, "retired_at"))
+                    .filter_map(|a| a.frontmatter.field_text("retired_at"))
                     .collect();
                 let oldest_deleted = atoms
                     .iter()

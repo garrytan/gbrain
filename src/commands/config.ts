@@ -6,12 +6,12 @@ import {
   getEmbeddingColumnRegistry,
   validateColumnKey,
   validateColumnConfig,
-  quoteIdentifier,
   EmbeddingColumnNotRegisteredError,
   EmbeddingColumnConfigError,
 } from '../core/search/embedding-column.ts';
 
 import { redactPgUrl } from '../core/url-redact.ts';
+import { rethrowCapabilityMissing } from '../core/rust-engine/errors.ts';
 import { isDefaultSurfaceKey } from '../core/mcp-registration.ts';
 import { PUBLISH_GATE_KEYS } from '../mcp/publish-gates.ts';
 import { isConsentConfigKey, setConsentPreapproval, unsetConsentPreapproval } from '../core/consent-preapproval.ts';
@@ -77,8 +77,9 @@ const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   'persistence.write_wait_ms',
   // Engine graduation opt-out: the pre-connect migrate router reads it engine-free.
   'migrate.graduation', 'doctor.default_budget_ms', // #6803: the CLI doctor reads it pre-connect (commands/doctor/default-budget.ts)
+  'brain_first.policy_line', // L1: setup and upgrade read it engine-free; writes go through config/reserved-keys.ts (owner-confirmed)
   'minions.terminal_hook', // #7242: a command the worker runs; local file plane only, never the shared DB plane (minions/terminal-hook.ts)
-  'mcp_surface', 'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: serve / setup read them engine-free
+  'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: gbrain setup reads them engine-free (registrationProfile)
   // GST-3849: the Google token socket reads them engine-free; the broker's own uid owns this file (core/google-socket/config.ts)
   'google.mint_socket', 'google.broker_act', 'google.broker_allow_root_gateway', 'google.socket_peers', 'google.broker_joint_probe',
 ]);
@@ -124,14 +125,11 @@ async function unsetFilePlaneKey(key: string): Promise<boolean> {
   const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
   const cfg = loadConfigFileOnly();
   const dot = key.indexOf('.');
-  if (dot < 0) { if (key === 'mcp_surface' && !(await hostBrainSelected())) (await import('./config/mcp-surface.ts')).refuseMountedMcpSurfaceUnset(); if (!cfg || !(key in cfg)) return false; delete (cfg as unknown as Record<string, unknown>)[key]; saveConfig(cfg); return true; }
-  const top = key.slice(0, dot);
+  const top = key.slice(0, dot) as 'push' | 'hooks' | 'backup' | 'mcp' | 'self_upgrade' | 'persistence' | 'migrate' | 'doctor' | 'minions' | 'google';
   const leaf = key.slice(dot + 1);
-  const root = cfg as unknown as Record<string, Record<string, unknown> | undefined> | null;
-  const branch = root?.[top];
-  if (!cfg || !branch || typeof branch !== 'object' || Array.isArray(branch) || !(leaf in branch)) return false;
+  const branch = cfg?.[top] as Record<string, unknown> | undefined;
+  if (!cfg || !branch || !(leaf in branch)) return false;
   delete branch[leaf];
-  if (top === 'brain_first' && !Object.keys(branch).length) delete root![top];
   saveConfig(cfg);
   return true;
 }
@@ -153,6 +151,8 @@ const MEMORY_DUAL_PLANE_KEYS: ReadonlySet<string> = new Set(
  * audience must be readable by the ENGINE-FREE bootstrap-harness lane so a
  * shared-declared brain never gets the enable-nudge advisory. */
 const BRAIN_AUDIENCE_KEY = 'brain.audience';
+
+
 /** `embedding_disabled` is dual-plane too: the DB row is authoritative (a
  * mounted brain has no other plane) and the host's file mirror keeps the
  * engine-free readers in step. Runtime gates treat `true` on EITHER plane as
@@ -433,7 +433,6 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   }
   if (key.startsWith('loops.')) (await import('./config/loops-values.ts')).refuseInvalidLoopsConfigValue(key, value);
   if (key === 'google.gmail.redact_credentials') { const err = (await import('../core/google/gmail-redact.ts')).gmailRedactValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
-  if (key === 'google_contacts.identity_links') { const err = (await import('../core/google/contact-identity.ts')).googleContactsIdentityLinksValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'dream.claim_conflicts.mode') { const err = (await import('../core/facts/claim-conflicts.ts')).claimConflictsModeRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key.startsWith('recall.')) { const err = (await import('../core/facts/recall-config.ts')).recallConfigValueRefusal(key, value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'sync.slug_conflicts.auto_remove') { const err = (await import('../core/repair/slug-autoheal.ts')).slugAutoRemoveValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
@@ -458,6 +457,9 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
     await printEffectiveModeLines(engine, key.split('.')[2]);
   } catch { /* the value already persisted */ }
 }
+
+const AUTO_CHRONICLE_UNSET_NOTE = '\nauto_chronicle now uses its default, which is ON: eligible new or changed meeting, conversation and calendar pages each get one paid extraction call.' +
+  '\nTo turn automatic extraction off, run: gbrain config set auto_chronicle false';
 
 /** #5876: refuse unknown chronicle.* leaves (unless forced) and out-of-range values; nothing is written. */
 async function refuseInvalidChronicleValue(key: string, value: string, force: boolean): Promise<void> {
@@ -540,7 +542,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
           // egresses), and advertising the non-interactive bypass here
           // hands a prompt-injected agent the exact string that flips the
           // gate. Operators find --yes in the docs.
-          console.error((await import('../core/interaction.ts')).isHumanStderr() ? 'Run `gbrain config set integrations.memorable.enabled true` in an interactive terminal and answer the prompt.' : '[AGENT] Relay this to your operator: run `gbrain config set integrations.memorable.enabled true` in a terminal and answer the prompt. If the user has no terminal on this machine, this can\'t be enabled from this session.');
+          console.error('[AGENT] Relay this to your operator: run `gbrain config set integrations.memorable.enabled true` in a terminal and answer the prompt. If the user has no terminal on this machine, this can\'t be enabled from this session.');
           process.exit(1);
         }
         const { promptYesNo } = await import('../core/confirm-prompt.ts');
@@ -608,7 +610,6 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
   } else if (key.startsWith('google.')) {
     try { console.log((await import('../core/google-socket/config.ts')).setGoogleSocketConfigKey(cfg, key, value, saveConfig)); }
     catch (e) { console.error(`[config] ${(e as Error).message}. Nothing was written.`); process.exit(1); }
-  } else if (key === 'mcp_surface') { (await import('./config/mcp-surface.ts')).setMcpSurfaceConfig(cfg, value, saveConfig, await hostBrainSelected());
   } else if (key === 'doctor.default_budget_ms') { (await import('./doctor/default-budget.ts')).setDoctorDefaultBudget(cfg, value, saveConfig);
   } else if (key === 'migrate.graduation') {
     const on = isConfigTruthy(value);
@@ -626,8 +627,8 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
     saveConfig(cfg);
     console.log(`Set ${key} = ${n} (file plane: ~/.gbrain/config.json)`);
   } else if (isDefaultSurfaceKey(key)) {
-    if (value !== 'core' && value !== 'starter' && value !== 'full') {
-      console.error(`[config] ${key} must be core (serve --surface core), starter (serve --surface starter --advertise verbs) or full (serve --surface full); nothing was written`);
+    if (value !== 'full' && value !== 'starter') {
+      console.error(`[config] ${key} must be full (serve --surface full) or starter (serve --surface starter --advertise verbs); nothing was written`);
       process.exit(1);
     }
     cfg.mcp = { ...(cfg.mcp ?? {}), [key.slice('mcp.'.length)]: value };
@@ -823,7 +824,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
       const deleted = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys);
       console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
-      for (const k of keys) { console.log(`  - ${k}`); const note = (await import('./config/unset-default.ts')).defaultOnUnsetNote(k); if (note) console.log(note); }
+      for (const k of keys) console.log(`  - ${k}`);
       for (const k of fileSwept) {
         if (!keys.includes(k)) console.log(`  - ${k} (file mirror)`);
       }
@@ -889,7 +890,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
       return;
     }
-    if (isFilePlaneDottedKey(key) || key === 'brain_first.policy_line') {
+    if (isFilePlaneDottedKey(key)) {
       const fileHad = await unsetFilePlaneKey(key);
       const dbDeleted = await dropStaleDbRow(engine, key);
       if (fileHad || dbDeleted > 0) {
@@ -940,7 +941,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     }
     const n = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, [key], { single: true });
     if (n > 0) {
-      console.log(`Unset ${key}${(await import('./config/unset-default.ts')).defaultOnUnsetNote(key)}`);
+      console.log(`Unset ${key}${key === 'auto_chronicle' ? AUTO_CHRONICLE_UNSET_NOTE : ''}`);
       if (key === 'facts.default_visibility') await restampVisibilityPosture(null);
     } else {
       console.error(`Config key not found: ${key}`);
@@ -1459,16 +1460,10 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         // coverage < 90% unless `--coverage-override` or `--yes` is
         // present.
         try {
-          const covRows = await engine.executeRaw<{ pct: number; total: number }>(
-            `SELECT (
-               COUNT(*) FILTER (WHERE ${quoteIdentifier(value)} IS NOT NULL)::float
-               / NULLIF(COUNT(*), 0) * 100
-             )::float AS pct,
-             COUNT(*)::int AS total
-             FROM content_chunks`,
-          );
-          const pct = covRows[0]?.pct ?? 0;
-          const total = covRows[0]?.total ?? 0;
+          // The typed coverage read (engine-sql/embedding-catalog.ts), so a Rust brain answers it.
+          const coverage = await engine.countChunkColumnCoverage(value);
+          const pct = coverage.pct ?? 0;
+          const total = coverage.total;
           if (total > 0 && pct < 90 && !coverageOverride) {
             console.error(
               `[config] Column "${value}" is ${pct.toFixed(1)}% populated (${total} total chunks).`,
@@ -1489,7 +1484,8 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
           // is otherwise valid (e.g. the column was JUST added, no chunks
           // yet, NULLIF guard returns NULL → pct=0 BUT total=0 short-
           // circuits above). If the SQL itself errors (column ALTER race,
-          // permission), warn but proceed.
+          // permission), warn but proceed. An engine that cannot read it refuses.
+          rethrowCapabilityMissing(err);
           console.error(
             `[config] WARN: coverage probe failed (${(err as Error).message}); proceeding.`,
           );

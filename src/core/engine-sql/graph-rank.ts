@@ -47,7 +47,6 @@ import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { MAX_RETIREMENT_HOPS, retiredPageSql } from '../entities/resolve.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { staleForExtractionSql } from './pages.ts';
 import { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION } from '../mentions/versions.ts';
 
@@ -92,10 +91,9 @@ const FOLD_REASON_SQL = "CASE WHEN btrim(COALESCE(rp.frontmatter->>'superseded_b
 /** The pages (alias vp) a counted edge, chain hop, fold target or link origin may touch, evaluated once per page. */
 function readablePageSql(opts: Pick<RankEntitiesStatementOpts, 'sourceIds' | 'remote'>): SqlFragment {
   const scope = opts.sourceIds ? sqlFragment` AND vp.source_id = ANY(${opts.sourceIds}::text[])` : sqlFragment``;
-  const live = sqlFragment`vp.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'vp'))}${scope}`;
-  if (!opts.remote) return live;
+  if (!opts.remote) return sqlFragment`vp.deleted_at IS NULL${scope}`;
   const privacy = opts.remote.excludePrivate ? trustedSql(` AND ${privatePagesFilterForCaller('vp')}`) : sqlFragment``;
-  return sqlFragment`${live} AND ${trustedSql(quarantineFilterFragment('vp'))}${privacy}
+  return sqlFragment`vp.deleted_at IS NULL${scope} AND ${trustedSql(quarantineFilterFragment('vp'))}${privacy}
       AND EXISTS (SELECT 1 FROM sources rank_source WHERE rank_source.id = vp.source_id AND NOT rank_source.archived)`;
 }
 
@@ -105,7 +103,10 @@ function readablePageSql(opts: Pick<RankEntitiesStatementOpts, 'sourceIds' | 're
  * link extraction, and (with mentionTypes) a mention pass? Pages the caller
  * cannot read never move the state.
  */
-export function rankCoverageStatement(opts: { sourceId: string; excludePrivate: boolean; versionTs: string; mentionTypes?: string[] }): { text: string; params: unknown[] } {
+/** `rankCoverageStatement` options: one source, the caller's privacy, the link-extractor watermark and, when mentions count, the alias-derived page types. */
+export interface RankCoverageStatementOpts { sourceId: string; excludePrivate: boolean; versionTs: string; mentionTypes?: string[] }
+
+export function rankCoverageStatement(opts: RankCoverageStatementOpts): { text: string; params: unknown[] } {
   const readable = readablePageSql({ sourceIds: [opts.sourceId], remote: { excludePrivate: opts.excludePrivate } });
   const mentionDue = opts.mentionTypes
     ? sqlFragment`EXISTS (SELECT 1 FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
@@ -124,7 +125,7 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
   const linkType = opts.linkType !== undefined ? sqlFragment` AND l.link_type = ${opts.linkType}` : sqlFragment``;
   const origin = opts.remote
     ? sqlFragment` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM readable og WHERE og.id = l.origin_page_id))`
-    : sqlFragment` AND NOT EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND NOT ${trustedSql(rederiveHiddenSql('pages', 'og'))})`;
+    : sqlFragment``;
   const key = trustedSql(RANK_KEYS[opts.direction]);
   return renderFragment(sqlFragment`
     WITH RECURSIVE readable AS MATERIALIZED (

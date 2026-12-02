@@ -16,14 +16,15 @@ as each statement did.
 | `brain.countDefaultSourceFiles()` | `{live, file_backed}`: the live pages of the `default` source and those that record a source path | the `COUNT(*)` and `COUNT(*) FILTER (WHERE source_path IS NOT NULL)` over `default` |
 
 The engine members are `readDoctorSources(variant, scope)`, `listGuestSourceRows`, `listCheckoutRoots`,
-`listPendingRoster`, `listOwnedContentRows` and `countDefaultSourceFiles`.
+`listPendingRoster`, `listOwnedContentRows`, `countDefaultSourceFiles` and `listAdoptedSkillPackSourceIds`.
 
 ## How each variant of `readDoctorSources` is answered
 
 `roots_live_ordered`, `roots_live_fallback`, `live_path_ids` (scoped by `sourceIds`), `relative_paths`, `pathless_live`,
 `paths_scoped` (archived ones included), `strict_git`, `google_connectors`, `guest_marked_ids`, `first_two_ids`, `all_ids`,
 `ids_with_live_pages`, `local_path_state`, `storage_shelf`, `brain_writer_by_id`, `brain_writer_live`, `live_incarnations`,
-`connector_keys`, `freshness`, `shared_skills_view`, `detached` and `claim_candidates` are served: the same filter and the
+`connector_keys`, `freshness`, `shared_skills_view`, `detached`, `claim_candidates` and `drift_roster` (archived ones included,
+scoped by `sourceIds`; an empty list reads none) are served: the same filter and the
 same columns as the statement, over the store's rows. The `config` column is the source's config object; a connector kind
 is one of `google`, `github`, `meetings`, `slack`, `imessage`.
 
@@ -54,5 +55,9 @@ A source's `last_sync_at` is served as a `Date`.
 - `listOwnedContentRows`: empty. A gbrain-owned content source needs a persistence brain, a worktree binding and a shared-skills
   receipt, none of which the store has, so no source qualifies.
 - `countDefaultSourceFiles`: the store scans the `default` source's page records; a page is file-backed when it records a source path.
+- `listAdoptedSkillPackSourceIds`: the sources other than `default`, archived ones included, whose shared skill pack has at
+  least one head that is not deleted. It reads `listDoctorSources`, then `readSharedSkillPack` and `listSharedSkillHeadKeys`
+  for each source; this mirrors the `EXISTS` join of `shared_skill_packs` and `shared_skill_heads` on the source's
+  incarnation. The doctor `sync_freshness` check uses it to exempt read-only pack sources.
 
 The shared `scan_live_pages` of `cli_reads/sources.rs` supplies the live-page ids behind the two page-reading methods.

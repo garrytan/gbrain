@@ -5,7 +5,6 @@
  * PGLite runs the same statements. Every read was unscoped on master
  * (EO4 inventory), so reads take `LegacyUnscopedRead`.
  */
-import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { clampSearchLimit } from '../engine.ts';
 import type {
@@ -36,10 +35,10 @@ export async function batchLoadEmotionalInputs(exec: LegacyUnscopedRead, slugs?:
               FROM tags GROUP BY page_id
           ),
           page_takes AS (
-            SELECT t.page_id, json_agg(json_build_object(
-                     'holder', t.holder, 'weight', t.weight, 'kind', t.kind, 'active', t.active
+            SELECT page_id, json_agg(json_build_object(
+                     'holder', holder, 'weight', weight, 'kind', kind, 'active', active
                    )) AS takes
-              FROM takes t WHERE t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} GROUP BY t.page_id
+              FROM takes WHERE active = TRUE GROUP BY page_id
           )
           SELECT p.slug, p.source_id,
                  COALESCE(pt.tags, ARRAY[]::text[]) AS tags,
@@ -55,10 +54,10 @@ export async function batchLoadEmotionalInputs(exec: LegacyUnscopedRead, slugs?:
               FROM tags GROUP BY page_id
           ),
           page_takes AS (
-            SELECT t.page_id, json_agg(json_build_object(
-                     'holder', t.holder, 'weight', t.weight, 'kind', t.kind, 'active', t.active
+            SELECT page_id, json_agg(json_build_object(
+                     'holder', holder, 'weight', weight, 'kind', kind, 'active', active
                    )) AS takes
-              FROM takes t WHERE t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} GROUP BY t.page_id
+              FROM takes WHERE active = TRUE GROUP BY page_id
           )
           SELECT p.slug, p.source_id,
                  COALESCE(pt.tags, ARRAY[]::text[]) AS tags,
@@ -147,11 +146,8 @@ export async function getRecentSalience(exec: LegacyUnscopedRead, opts: Salience
         fallback: { halflifeDays: 1, coefficient: 1.0 },
       });
     const restricted = opts.takesHoldersAllowList !== undefined;
-    const hasMarkedTake = pageHasMarkedTakeSql('p');
-    const emotionalSql = restricted ? '0' : `CASE WHEN ${hasMarkedTake} THEN 0 ELSE p.emotional_weight END`;
-    const touchedSql = restricted
-      ? 'p.updated_at'
-      : `CASE WHEN ${hasMarkedTake} THEN p.updated_at ELSE GREATEST(p.updated_at, COALESCE(p.salience_touched_at, p.updated_at)) END`;
+    const emotionalSql = restricted ? '0' : 'p.emotional_weight';
+    const touchedSql = restricted ? 'p.updated_at' : 'GREATEST(p.updated_at, COALESCE(p.salience_touched_at, p.updated_at))';
     const holderCondition = restricted ? sqlFragment`AND t.holder = ANY(${opts.takesHoldersAllowList!}::text[])` : sqlFragment``;
     // Scope is already bound above; use the shared live/privacy predicate
     // before ranking and LIMIT, including for holder-unrestricted callers.
@@ -166,13 +162,13 @@ export async function getRecentSalience(exec: LegacyUnscopedRead, opts: Salience
                + ${trustedSql(recencySql)}
                AS score
         FROM pages p
-        LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} ${holderCondition}
+        LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE ${holderCondition}
        WHERE ${trustedSql(touchedSql)} >= ${boundaryIso}::timestamptz
          ${prefixCondition}
          ${excludeBriefings}
          ${sourceCondition} ${readCondition}
        GROUP BY p.id
-       ORDER BY score DESC, p.source_id ASC, p.slug ASC
+       ORDER BY score DESC, p.source_id COLLATE "C" ASC, p.slug COLLATE "C" ASC
        LIMIT ${limit}
     `)).rows;
     return rows.map((r: Record<string, unknown>) => ({
@@ -242,7 +238,7 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
              AND ${trustedSql(rankingLinkSql('l'))}
         ), 0)::int AS inbound_count
       FROM pages p
-      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
+      WHERE p.deleted_at IS NULL
         AND p.type = ANY(${opts.types}::text[])
         AND ${bodyLen} < ${threshold}
         ${sourceCondition}
@@ -285,7 +281,7 @@ async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
     const nowIso = new Date(now).toISOString();
     const cutoffIso = new Date(now - windowSeconds * 1000).toISOString();
     const ownerPage = o.ownerSlug && o.ownerSourceId
-      ? sqlFragment`SELECT op.id FROM pages op WHERE op.slug = ${o.ownerSlug} AND op.source_id = ${o.ownerSourceId} AND op.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'op'))}`
+      ? sqlFragment`SELECT op.id FROM pages op WHERE op.slug = ${o.ownerSlug} AND op.source_id = ${o.ownerSourceId} AND op.deleted_at IS NULL`
       : sqlFragment`SELECT NULL::int AS id WHERE FALSE`;
     const ranking = trustedSql(rankingLinkSql('l'));
     const rows = (await exec.run(sqlFragment`
@@ -293,7 +289,7 @@ async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
         SELECT p.id, p.slug, p.source_id, p.title, p.type,
                ${o.bodyLen} AS body_len
           FROM pages p
-         WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
+         WHERE p.deleted_at IS NULL
            AND p.type = ANY(${o.types}::text[])
            AND ${o.bodyLen} < ${o.threshold}
            ${o.sourceCondition}
@@ -310,7 +306,7 @@ async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
         SELECT r.id,
                LEAST(1, GREATEST(0, 1 - EXTRACT(EPOCH FROM (${nowIso}::timestamptz - COALESCE(r.effective_date, r.updated_at)))::float8 / ${windowSeconds}::float8)) AS w
           FROM pages r
-         WHERE r.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'r'))}
+         WHERE r.deleted_at IS NULL
            AND r.type = ANY(${[...OWNER_CONTACT_EVIDENCE_TYPES]}::text[])
            AND COALESCE(r.effective_date, r.updated_at) >= ${cutoffIso}::timestamptz
       ),
@@ -443,7 +439,7 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
     const tagToday = (await exec.run(sqlFragment`
       SELECT t.tag AS cohort_value,
              COUNT(DISTINCT p.id)::int AS count,
-             array_agg(DISTINCT p.slug) AS slugs
+             array_agg(DISTINCT p.slug COLLATE "C" ORDER BY p.slug COLLATE "C") AS slugs
         FROM tags t JOIN pages p ON p.id = t.page_id
        WHERE p.updated_at >= ${sinceIso}::timestamptz
          AND p.updated_at <  ${sinceEnd.toISOString()}::timestamptz
@@ -453,7 +449,7 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
     const typeToday = (await exec.run(sqlFragment`
       SELECT p.type AS cohort_value,
              COUNT(DISTINCT p.id)::int AS count,
-             array_agg(DISTINCT p.slug) AS slugs
+             array_agg(DISTINCT p.slug COLLATE "C" ORDER BY p.slug COLLATE "C") AS slugs
         FROM pages p
        WHERE p.updated_at >= ${sinceIso}::timestamptz
          AND p.updated_at <  ${sinceEnd.toISOString()}::timestamptz

@@ -83,7 +83,7 @@ describe('a remote search reads the config table once', () => {
       expect(r.isError).toBeFalsy();
       expect((JSON.parse(r.content[0].text!) as unknown[]).length).toBeGreaterThan(0);
     });
-    expect(reads.filter(sql => sql === "SELECT key, value FROM config WHERE key NOT LIKE 'transcripts.archive.ledger.%'")).toHaveLength(1);
+    expect(reads.filter(sql => sql === 'SELECT key, value FROM config')).toHaveLength(1);
     expect(reads.filter(sql => sql.startsWith('SELECT value FROM config WHERE key'))).toEqual([]);
   });
 
@@ -101,7 +101,7 @@ describe('a remote search reads the config table once', () => {
       expect((JSON.parse(rpc.result.content[0].text) as unknown[]).length).toBeGreaterThan(0);
     });
     // Token verification runs before the route and may read config on its own; the route reads the table once.
-    expect(reads.filter(sql => sql === "SELECT key, value FROM config WHERE key NOT LIKE 'transcripts.archive.ledger.%'")).toHaveLength(1);
+    expect(reads.filter(sql => sql === 'SELECT key, value FROM config')).toHaveLength(1);
     expect(reads.filter(sql => sql.startsWith('SELECT value FROM config WHERE key'))).toEqual([]);
   });
 });
@@ -117,6 +117,8 @@ describe('the snapshot is scoped to its request', () => {
       // A write by another path inside the request is not seen until the request ends.
       await engine.executeRaw(`UPDATE config SET value = 'two' WHERE key = 'test.request_snapshot'`);
       expect(await engine.getConfig('test.request_snapshot')).toBe('one');
+      // readStoredConfigValue (the sync.admission read) never answers from the request snapshot: it reads the stored row.
+      expect(await engine.readStoredConfigValue('test.request_snapshot')).toBe('two');
       await engine.unsetConfig('test.request_snapshot');
       expect(await engine.getConfig('test.request_snapshot')).toBeNull();
     });

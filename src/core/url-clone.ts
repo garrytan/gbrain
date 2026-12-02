@@ -21,9 +21,10 @@ import { gbrainPath } from './config.ts';
 import { execFileSync } from './spawn.ts';
 import { gitChildEnv } from './git-env.ts';
 import type { Action } from './agent-output.ts';
-import { directiveBlock } from './agent-markers.ts';
+import { agentBlock } from './agent-markers.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import type { SqlEngine } from './persistence/model.ts';
+import type { BrainEngine } from './engine.ts';
 
 /** Default clone dir for a remote-URL source: $GBRAIN_HOME/clones/<id>/ */
 export function defaultCloneDir(id: string): string {
@@ -68,8 +69,11 @@ export function isOwnedClone(src: {
 export interface CloneSourceRow { local_path: string | null; config: unknown }
 
 /** An unmanaged brain's owned clone: gbrain writes nothing into its checkout. */
+/** The typed source-row read of the url-clone checks; callers hand in narrower SqlEngine views, as for readSourceState. */
+const cloneRow = (engine: SqlEngine, sourceId: string) => (engine as unknown as Pick<BrainEngine, 'readSourceCloneRow'>).readSourceCloneRow(sourceId);
+
 export async function urlCloneReadOnly(engine: SqlEngine, sourceId: string, row?: CloneSourceRow): Promise<boolean> {
-  const source = row ?? (await engine.executeRaw<CloneSourceRow>('SELECT local_path, config FROM sources WHERE id = $1', [sourceId]))[0];
+  const source = row ?? await cloneRow(engine, sourceId);
   if (!source || !isOwnedClone({ id: sourceId, ...source })) return false;
   return !await managedPersistenceEnabled(engine);
 }
@@ -100,7 +104,7 @@ export function trackedChanges(root: string): string[] {
  * unmanaged brain's owned clone, or a checkout git cannot read.
  */
 export async function urlClonePullBlock(engine: SqlEngine, sourceId: string): Promise<UrlClonePullBlock | null> {
-  const [row] = await engine.executeRaw<CloneSourceRow>('SELECT local_path, config FROM sources WHERE id = $1', [sourceId]);
+  const row = await cloneRow(engine, sourceId);
   if (!row?.local_path || !await urlCloneReadOnly(engine, sourceId, row)) return null;
   let paths: string[];
   try { paths = trackedChanges(row.local_path); } catch { return null; }
@@ -137,9 +141,9 @@ export function urlClonePullBlockSummary(block: UrlClonePullBlock): string {
 }
 
 /** The stderr lines sync prints for a pull an owned clone's local changes blocked. */
-export function formatUrlClonePullBlock(block: UrlClonePullBlock, opts: { human?: boolean } = {}): string {
+export function formatUrlClonePullBlock(block: UrlClonePullBlock): string {
   const preview = block.fix.argv!.join(' ');
-  return `[gbrain] ${block.code}: ${block.message}\n` + directiveBlock({
+  return `[gbrain] ${block.code}: ${block.message}\n` + agentBlock({
     ask: block.fix.user_message,
     why: block.fix.why,
     risk: 'Each restored file is backed up under ~/.gbrain/backups/url-clone-fences/ first; a file with any other local edit is listed and left untouched.',
@@ -149,5 +153,5 @@ export function formatUrlClonePullBlock(block: UrlClonePullBlock, opts: { human?
     if_yes: `Run ${preview}, then the apply command it prints (--apply --expect <hash> --yes), then gbrain sync --source ${block.source_id}.`,
     if_no: 'Every sync of this source keeps stopping at the pull; its pages stay at the last pulled commit.',
     verify: block.fix.verify!.argv!.join(' '),
-  }, { human: opts.human });
+  });
 }

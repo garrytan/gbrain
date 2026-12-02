@@ -17,7 +17,6 @@ import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
-import { OP_DESTRUCTIVE } from './ops/destructive.ts';
 import { ownerWriteAgentMarker } from './interaction.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
@@ -161,6 +160,21 @@ function withPrivacyHoldReplies(op: Operation, handler: Operation['handler']): O
   };
 }
 
+/**
+ * A second process on a Rust brain (a client of its owner) cannot open a transaction, so the trusted local CLI's
+ * journaled writes that owner-ipc/whole-op.ts OWNER_FORWARDED_OPERATIONS names are sent whole to the owner, which runs
+ * this same finalized handler. The owner's result is returned as is; anything not sent (another write, a dry run,
+ * another caller, not an owner client) runs here, where a transaction refuses.
+ */
+function withOwnerForwarding(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (op.mutating !== true) return handler;
+  return async (ctx, params) => {
+    if ((ctx.engine?.kind as string) !== 'rust' || ctx.remote !== false || isRemoteCaller()) return handler(ctx, params);
+    const forwarded = await (await import('./rust-engine/owner-ipc/whole-op.ts')).forwardLocalOwnerWrite(ctx, op.name, params);
+    return forwarded ? forwarded.result : handler(ctx, params);
+  };
+}
+
 export function finalizeOperation(op: Operation): void {
   if (finalized.has(op)) return;
   finalized.add(op);
@@ -168,10 +182,6 @@ export function finalizeOperation(op: Operation): void {
     op.area = OP_AREAS[op.name];
   }
   op.effect ??= op.mutating === true ? 'brain' : 'read';
-  if (op.destructive === undefined) {
-    if (op.mutating === false) op.destructive = false;
-    else if (op.mutating === true && Object.prototype.hasOwnProperty.call(OP_DESTRUCTIVE, op.name)) op.destructive = OP_DESTRUCTIVE[op.name];
-  }
   const policy = POLICY_EFFECTS[op.name];
   if (policy) {
     op.policyVerb = policy.verb;
@@ -183,8 +193,10 @@ export function finalizeOperation(op: Operation): void {
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op, withPolicyGuard(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })));
+  // The agent policy guard is outermost of those, so an agent's call is checked in the process that carries the agent marker
+  // before a Rust brain's client sends a journaled write to the owner next, whose finalized handler does the rest.
+  const handler = withNormalizedSlugParams(op, withPolicyGuard(op, withOwnerForwarding(op,
+    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }))));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }

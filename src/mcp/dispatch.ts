@@ -322,7 +322,7 @@ export interface DispatchOpts {
    * per-request EFFECTIVE surface (D2 ceiling resolution, recomputed per
    * request — amendment 20).
    */
-  surface?: 'verbs' | 'core' | 'starter' | 'full';
+  surface?: 'verbs' | 'starter' | 'full';
   /**
    * WP4 (D2): the SERVER surface ceiling for this transport (force-clamped),
    * threaded into `OperationContext.surfaceCeiling` for the request_tools
@@ -330,7 +330,7 @@ export interface DispatchOpts {
    * branch rejects widening past it. Unset (local CLI / direct dispatch) is
    * treated as 'full'.
    */
-  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'starter' | 'full';
   /** The stdio session surface (OperationContext.stdioSurface); its allow-set is the one `allowedOps` mirrors. */
   stdioSurface?: OperationContext['stdioSurface'];
   /** GST-363: OperationContext.stdioMember, from the stdio server's own argv (serve --stdio-member); no other transport sets it. */
@@ -353,8 +353,8 @@ export interface DispatchOpts {
   writeWaitMs?: number;
   /** PR B: the owner socket answers a write deferred behind a refresh as the write_pending error, so its CLI exits 10 and polls. */
   pendingAsError?: boolean;
-  /** Shape-only X-Gbrain-Client hints (thinClient, legacyBridgeCatalog); never authority. */
-  thinClient?: boolean; legacyBridgeCatalog?: boolean;
+  /** Large pages: the caller sent X-Gbrain-Client (OperationContext.thinClient). Shape only, never authority. */
+  thinClient?: boolean;
   /** C1: search/query row shape chosen by the transport (OperationContext.resultRows); unset = lean for remote callers. */
   resultRows?: OperationContext['resultRows'];
 }
@@ -985,7 +985,7 @@ export function buildOperationContext(
     ...(opts.admissionOrigin ? { admissionOrigin: opts.admissionOrigin } : {}),
     ...(opts.agentLabel ? { agentLabel: opts.agentLabel } : {}),
     ...(opts.resultRows ? { resultRows: opts.resultRows } : {}),
-    ...(opts.thinClient ? { thinClient: true } : {}), ...(opts.legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
+    ...(opts.thinClient ? { thinClient: true } : {}),
     ...(opts.mcpCaller ? { mcpCaller: opts.mcpCaller } : {}),
     isCallable: (opName: string, args?: Record<string, unknown>) => (render ??= dispatchRenderContext(opts)).isCallable(opName, args),
     toolAccess: { connection: () => toolConnection(opts), ...(opts.isListed ? { isListed: opts.isListed } : {}), ...(opts.servedToClient ? { servedToClient: opts.servedToClient } : {}) },

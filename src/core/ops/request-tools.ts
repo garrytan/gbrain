@@ -26,8 +26,9 @@ import { OperationError, opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
 
 /** stdio and legacy bearer tokens have no per-client surface row: the server's own start flag decides. */
-const NO_CLIENT_SURFACE = 'no per-client surface on this transport; the server surface is set on the host with `gbrain serve --surface <verbs|core|starter|full>`';
+const NO_CLIENT_SURFACE = 'no per-client surface on this transport; the server surface is set on the host with `gbrain serve --surface <verbs|starter|full>`';
 import { opAllowedForBoundClient } from './context.ts';
+import { requireOauthClientColumns } from '../engine-sql/oauth-clients.ts';
 
 // --- WP4 (T9): request_tools — discovery + pull-based per-client unlock ---
 
@@ -56,80 +57,6 @@ function firstSentenceOf(description: string): string {
   return s.length > 160 ? `${s.slice(0, 157)}...` : s;
 }
 
-type CatalogDetail = 'summary' | 'full';
-interface SummaryCatalogGroup { area: string; one_line: string; tools: string[] }
-interface FullCatalogGroup { area: string; one_line: string; tools: Array<{ name: string; one_line: string }> }
-
-/** Concise, neutral one-line summaries per catalog area (never embed hidden op names). */
-const AREA_SUMMARIES: Readonly<Record<string, string>> = {
-  'action-ledger': 'Outside action log, summary totals, and entries.',
-  admin: 'Brain stats, health, doctor, usage, and maintenance.',
-  advisor: 'Ranked read-only upkeep recommendations for the brain.',
-  'agent-policy': 'Agent action policy checks, rules, and spend holds.',
-  chronicle: 'Dated events, daily timeline views, and backfill.',
-  code: 'Code symbol definitions, references, call graphs, and impact.',
-  correct: 'Record a user correction as a standing rule and fact fix.',
-  discovery: 'Tool catalog discovery and surface expansion.',
-  entities: 'Extraction review and identity links.',
-  facts: 'Permanent fact removal and purge operations.',
-  files: 'Local file listing, upload, registration, and verification.',
-  household: 'Household tasks, due items, and at-risk tracking.',
-  identity: 'Brain identity and caller access info.',
-  ingest: 'Ingestion activity logging and log reads.',
-  insights: 'Salience, anomalies, trajectories, experts, and takeaways.',
-  jobs: 'Background jobs, agent runs, and event watches.',
-  links: 'Wikilinks, backlinks, graph traversal, and orphans.',
-  loops: 'Open loops waiting on follow-up, close, or mute.',
-  memory: 'Fact extraction, memory confirmation, and proposals.',
-  'memory-settings': 'Memory writeback and per-conversation save settings.',
-  'memory-verbs': 'Core memory verbs for reading, saving, and context packs.',
-  onboarding: 'Onboarding status and initial job proposals.',
-  ontology: 'Ontology dimensions, proposals, and conflicts.',
-  other: 'Connectors, source inspection, and storage registration.',
-  pages: 'Pages, edits, batch writes, uploads, versions, and receipts.',
-  questions: 'Pinned questions, refresh, and status tracking.',
-  schema: 'Schema packs, linting, type graphs, and mutations.',
-  search: 'Keyword and hybrid retrieval, evidence, and tuning.',
-  secrets: 'Reveal stored secret values.',
-  skills: 'Skill catalog, assets, revisions, policies, and sync.',
-  sources: 'Registered brain sources and path resolution.',
-  storage: 'Archived object storage lookup, listing, and reads.',
-  sync: 'Synchronize brain sources with the database.',
-  tags: 'Page tag listing and updates.',
-  takes: 'Editorial opinions, reasoning, scorecards, and calibration.',
-  timeline: 'Timelines, dated entries, and conflict checks.',
-};
-
-function areaOneLine(area: string, areaOps: Operation[]): string {
-  if (Object.hasOwn(AREA_SUMMARIES, area)) return AREA_SUMMARIES[area];
-  const fallback = firstSentenceOf(areaOps[0]?.description ?? area);
-  return fallback.length > 120 ? `${fallback.slice(0, 117)}...` : fallback;
-}
-
-function buildCatalog(ops: Operation[], full: boolean): SummaryCatalogGroup[] | FullCatalogGroup[] {
-  const groups = new Map<string, Operation[]>();
-  for (const op of ops) {
-    // Area names are non-contractual grouping labels (amendment 22).
-    const area = op.area ?? 'other';
-    const bucket = groups.get(area) ?? [];
-    bucket.push(op);
-    groups.set(area, bucket);
-  }
-  const sorted = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
-  if (full) {
-    return sorted.map(([area, areaOps]) => ({
-      area,
-      one_line: areaOneLine(area, areaOps),
-      tools: areaOps.map(op => ({ name: op.name, one_line: firstSentenceOf(op.description) })),
-    }));
-  }
-  return sorted.map(([area, areaOps]) => ({
-    area,
-    one_line: areaOneLine(area, areaOps),
-    tools: areaOps.map(op => op.name),
-  }));
-}
-
 /**
  * The set of ops VISIBLE to this caller (never leak hidden names — C8/
  * amendment 11 class): bounded by the server ceiling (ops above it can
@@ -148,7 +75,7 @@ function buildCatalog(ops: Operation[], full: boolean): SummaryCatalogGroup[] | 
  */
 async function visibleOpsForCaller(
   ctx: OperationContext,
-  ceiling: 'verbs' | 'core' | 'starter' | 'full',
+  ceiling: 'verbs' | 'starter' | 'full',
 ): Promise<Operation[]> {
   // The assembled op list lives in ../operations.ts, which spreads THIS
   // module's array — so it must never be imported statically here. Loaded
@@ -223,7 +150,7 @@ function midTurnReloadNote(ctx: OperationContext): string | undefined {
 const STATELESS_CLIENT_NOTE = (surface: string) =>
   `A client that opens a new session for every call, or never re-reads tools/list, gets these tools only when gbrain is registered with them: --surface ${surface} --advertise ${surface} (a narrower --advertise or mcp.advertised_surface still hides them from tools/list).`;
 
-async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'core' | 'starter' | 'full'): Promise<Record<string, unknown>> {
+async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'starter' | 'full'): Promise<Record<string, unknown>> {
   const session = ctx.stdioSurface!;
   const { clampSurface, sessionWidenAllowed, surfaceWiderThan } = await import('../../mcp/surface.ts');
   session.widenAllowed = await sessionWidenAllowed(ctx.engine, ctx.config);
@@ -263,7 +190,7 @@ const request_tools: Operation = {
   name: 'request_tools',
   idempotent: false,
   outputRedaction: 'no_stored_text',
-  description: 'Tools: {} lists catalog; {tools} gets schemas; {surface} widens.',
+  description: 'More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).',
   area: 'discovery',
   // FOV-4: callable by read OR agent scope — discovery for every token class.
   agentCallable: true,
@@ -271,21 +198,12 @@ const request_tools: Operation = {
     tools: {
       type: 'array',
       items: { type: 'string' },
-      description: 'Tool names.',
+      description: 'Tool names to fetch.',
     },
     surface: {
       type: 'string',
       enum: ['verbs', 'starter', 'full'],
-      description: 'New surface.',
-    },
-    area: {
-      type: 'string',
-      description: 'Area.',
-    },
-    detail: {
-      type: 'string',
-      enum: ['summary', 'full'],
-      description: 'Level.',
+      description: 'stdio: this session only.',
     },
   },
   scope: 'read',
@@ -296,12 +214,6 @@ const request_tools: Operation = {
   mutating: true,
   handler: async (ctx, p) => {
     const { surfaceWiderThan, isMcpSurface, clampSurface } = await import('../../mcp/surface.ts');
-    const rawDetail = p.detail as string | undefined;
-    if (rawDetail !== undefined && rawDetail !== 'summary' && rawDetail !== 'full') {
-      throw invalidParam(ctx, 'request_tools', 'detail', 'detail must be one of: summary, full (got an unrecognized value)', { choices: ['summary', 'full'] });
-    }
-    const detailMode = rawDetail as CatalogDetail | undefined;
-
     // Unset ceiling (local CLI / direct dispatch) = 'full' — trusted-local
     // callers were never surface-bounded.
     const ceiling = ctx.surfaceCeiling ?? 'full';
@@ -312,15 +224,13 @@ const request_tools: Operation = {
       const surfaceChange = await request_tools.handler(ctx, { surface: p.surface }) as Record<string, unknown>;
       const changed = !surfaceChange.dry_run && (surfaceChange.persisted === true || surfaceChange.scope === 'session') && isMcpSurface(surfaceChange.surface as string);
       const described = changed ? { ...ctx, surface: surfaceChange.surface as OperationContext['surface'] } : ctx;
-      const nextParams: Record<string, unknown> = { tools: p.tools };
-      if (detailMode !== undefined) nextParams.detail = detailMode;
-      return { ...(await request_tools.handler(described, nextParams) as Record<string, unknown>), surface_change: surfaceChange };
+      return { ...(await request_tools.handler(described, { tools: p.tools }) as Record<string, unknown>), surface_change: surfaceChange };
     }
 
     // ── persist branch ({surface}) ──────────────────────────────────────
     if (p.surface !== undefined) {
       const requested = p.surface as string;
-      if (requested !== 'verbs' && requested !== 'starter' && requested !== 'full') {
+      if (!isMcpSurface(requested)) {
         // Backstop for direct handler calls — MCP dispatch already rejects
         // via the enum in validateParams (invalid_params naming the valid set).
         throw invalidParam(ctx, 'request_tools', 'surface', 'surface must be one of: verbs, starter, full (got an unrecognized value)', { choices: ['verbs', 'starter', 'full'] });
@@ -341,12 +251,10 @@ const request_tools: Operation = {
         e.detail = `ceiling=${ceiling}`; // amendment 4 key=value denial grammar; ENG-11 assign-after
         throw e;
       }
-      let rows: Record<string, unknown>[];
+      let client: Record<string, unknown> | null;
       try {
-        rows = await ctx.engine.executeRaw(
-          `SELECT surface, surface_set_by FROM oauth_clients WHERE client_id = $1`,
-          [clientId],
-        );
+        const found = await ctx.engine.readOauthClient(clientId);
+        client = found && requireOauthClientColumns(found as unknown as Record<string, unknown>, ['surface', 'surface_set_by']);
       } catch (err) {
         if (isUndefinedColumnError(err, 'surface') || isUndefinedColumnError(err, 'surface_set_by')) {
           // D5: a capability-negotiation op never returns internal_error for
@@ -355,11 +263,11 @@ const request_tools: Operation = {
         }
         throw err;
       }
-      if (rows.length === 0) {
+      if (!client) {
         // Legacy bearer tokens carry a clientId that is not an oauth_clients row.
         return { persisted: false, reason: NO_CLIENT_SURFACE };
       }
-      const current = rows[0] as { surface?: string | null; surface_set_by?: string | null };
+      const current = client as { surface?: string | null; surface_set_by?: string | null };
       const operatorLocked = () => {
         const e = opError(
           'permission_denied',
@@ -387,13 +295,8 @@ const request_tools: Operation = {
       }
       // Atomic re-check: a concurrent operator pin between the SELECT and
       // this UPDATE must still win.
-      const updated = await ctx.engine.executeRaw(
-        `UPDATE oauth_clients SET surface = $1, surface_set_by = 'self'
-         WHERE client_id = $2 AND (surface_set_by IS DISTINCT FROM 'operator')
-         RETURNING client_id`,
-        [requested, clientId],
-      );
-      if (updated.length === 0) {
+      const updated = await ctx.engine.patchOauthClient(clientId, { surface: requested, surface_set_by: 'self' }, { unless_surface_set_by: 'operator' });
+      if (!updated) {
         // Concurrent operator pin won the race: the denial must not consume
         // the client's persist budget (the limiter meters actual writes).
         requestToolsPersistLimiter.refund(clientId);
@@ -416,12 +319,22 @@ const request_tools: Operation = {
     const catalogCeiling = session && session.widenAllowed && !session.readOnly ? clampSurface('full') : ceiling;
     const visible = await visibleOpsForCaller(ctx, catalogCeiling);
 
-    const catalog = (full = detailMode === 'full' || (detailMode === undefined && ctx.legacyBridgeCatalog === true)) => buildCatalog(visible, full);
+    const catalog = () => {
+      const groups = new Map<string, Array<{ name: string; one_line: string }>>();
+      for (const op of visible) {
+        // Area names are non-contractual grouping labels (amendment 22).
+        const area = op.area ?? 'other';
+        const bucket = groups.get(area) ?? [];
+        bucket.push({ name: op.name, one_line: firstSentenceOf(op.description) });
+        groups.set(area, bucket);
+      }
+      return [...groups.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([area, tools]) => ({ area, tools }));
+    };
     const catalogNote = session
-      ? (session.widenAllowed
-        ? 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).'
-        : 'Call request_tools {tools: ["name", ...]} for full schemas, or {area: "name"} or {detail: "full"} for per-tool summaries.')
-      : 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to persist a wider tool surface for your OAuth client (within the server ceiling), then re-issue tools/list.';
+      ? 'Call request_tools {tools: ["name", ...]} for full schemas, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).'
+      : 'Call request_tools {tools: ["name", ...]} for full schemas, or {surface: "starter"|"full"} to persist a wider tool surface for your OAuth client (within the server ceiling), then re-issue tools/list.';
 
     // ── descriptor branch (D5: read-only) ───────────────────────────────
     if (p.tools !== undefined) {
@@ -491,24 +404,7 @@ const request_tools: Operation = {
       return { tools: buildToolDefs(picked, { strictParams }) };
     }
 
-    // ── single-area drill-down ({area}) ─────────────────────────────────
-    if (p.area !== undefined) {
-      const requestedArea = typeof p.area === 'string' ? p.area.trim().toLowerCase() : '';
-      const areaOps = requestedArea ? visible.filter(op => (op.area ?? 'other') === requestedArea) : [];
-      if (areaOps.length > 0) {
-        return { catalog: buildCatalog(areaOps, detailMode !== 'summary'), total_tools: areaOps.length, note: catalogNote };
-      }
-      const visibleAreas = [...new Set(visible.map(op => op.area ?? 'other'))].sort();
-      const nearest = requestedArea ? suggestNearest(requestedArea, visibleAreas) : null;
-      return {
-        ...(nearest ? { did_you_mean: [nearest] } : {}),
-        catalog: catalog(),
-        total_tools: visible.length,
-        note: `${requestedArea ? 'No callable tools in that area. ' : ''}${nearest ? 'The closest available area is in did_you_mean; the' : 'The'} catalog lists every tool you can call. ${catalogNote}`,
-      };
-    }
-
-    // ── catalog branch (no args or {detail}) ────────────────────────────
+    // ── catalog branch (no args) ────────────────────────────────────────
     return { catalog: catalog(), total_tools: visible.length, note: catalogNote };
   },
 };

@@ -40,7 +40,6 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { importFromContent } from '../import-file.ts';
@@ -52,8 +51,8 @@ import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import { ARCHIVE_ENABLED_KEY, resolveArchiveEnabled } from './archive-default.ts';
 import { listGroups, listMembers } from '../access/members.ts';
-import { ownerView } from '../access/owner.ts';
-import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
+import { ownerMemberId, ownerView } from '../access/owner.ts';
+import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { holdPageEmbedding } from '../page-embedding-budget.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { ParsedSession, TranscriptFormat } from './types.ts';
@@ -79,7 +78,7 @@ export const DEFAULT_ARCHIVE_SOURCE = 'conversations';
 export const DEFAULT_BACKFILL_DAYS_PER_RUN = 30;
 export const DEFAULT_RUN_WINDOW_DAYS = 2;
 export const DEFAULT_QUIET_MINUTES = 180;
-const LEDGER_PREFIX = BULK_CONFIG_EXCLUDED_PREFIX;
+const LEDGER_PREFIX = 'transcripts.archive.ledger.';
 const PIN_PREFIX = 'transcripts.archive.pinned_timezone.';
 const LEGACY_PREFIX = 'transcripts.archive.legacy.';
 /** The audience (personal or shared) the archive last ran under, per configured source. */
@@ -278,7 +277,7 @@ export async function configuredSource(engine: BrainEngine, sourceId?: string): 
 async function effectiveSource(engine: BrainEngine, sourceId?: string): Promise<{ sourceId: string; privacy: Privacy }> {
   const configured = await configuredSource(engine, sourceId);
   const privacy = await resolvePrivacy(engine);
-  const [existing] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id = $1', [configured]);
+  const existing = await engine.getSource(configured);
   return { sourceId: privacy.shared && existing?.local_path ? configured + '-owner' : configured, privacy };
 }
 
@@ -298,9 +297,15 @@ function ledgerKey(sourceId: string, harness: string, hash: string, day: string)
   return LEDGER_PREFIX + sourceId + '.' + harness + '.' + hash + '.' + day;
 }
 
+/**
+ * The ledger rows of `sourceId`, ordered by key. Typed reads (a literal prefix listing, then the keyed values), so every
+ * engine serves it; the prefix matches literally, where the old LIKE would have read `_` in an id as a wildcard
+ * (SOURCE_ID_RE admits no `_` or `%`, so a valid id reads the same rows).
+ */
 export async function readArchiveLedger(engine: BrainEngine, sourceId: string): Promise<ArchiveLedgerEntry[]> {
   const prefix = LEDGER_PREFIX + sourceId + '.';
-  const rows = await engine.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config WHERE key LIKE $1 ORDER BY key', [prefix + '%']);
+  const keys = await engine.listConfigKeys(prefix);
+  const rows = keys.length > 0 ? await engine.getConfigValues(keys) : [];
   const out: ArchiveLedgerEntry[] = [];
   for (const row of rows) {
     const [harness, hash, day] = row.key.slice(prefix.length).split('.');
@@ -326,8 +331,7 @@ async function legacyCovered(engine: BrainEngine, configured: string): Promise<S
   const out = new Set<string>();
   for (const id of [configured, configured + '-owner']) {
     const prefix = LEGACY_PREFIX + id + '.';
-    const rows = await engine.executeRaw<{ key: string }>('SELECT key FROM config WHERE key LIKE $1', [prefix + '%']);
-    for (const r of rows) out.add(r.key.slice(prefix.length));
+    for (const key of await engine.listConfigKeys(prefix)) out.add(key.slice(prefix.length));
   }
   return out;
 }
@@ -422,6 +426,16 @@ export async function reconcileArchiveAudience(engine: BrainEngine, sourceId?: s
 }
 
 /**
+ * The archive audience config keys whose value is 'personal', by key. Typed config reads (listConfigKeys, then
+ * getConfigValues), so every engine answers, a Rust brain included: gbrain access member add reads this first.
+ */
+async function personalAudienceKeys(engine: BrainEngine): Promise<Array<{ key: string }>> {
+  const keys = await engine.listConfigKeys(AUDIENCE_PREFIX);
+  if (!keys.length) return [];
+  return (await engine.getConfigValues(keys)).filter(r => r.value === 'personal').map(r => ({ key: r.key }));
+}
+
+/**
  * reconcileAudience for a caller that does not hold the source's run lock (an archive run on the <source>-owner twin,
  * or one that found the archive off): the audience is recorded only under that lock. While another run holds it, that
  * run may have started on the personal brain and still be writing pages with no readers, so the rules apply and the
@@ -447,7 +461,7 @@ async function reconcileWithoutRunLock(engine: BrainEngine, sourceId: string, pr
  * but the audience stays recorded personal and the next run re-scopes again (archive_rescope_pending).
  */
 export async function rescopeArchiveOnShared(engine: BrainEngine): Promise<Array<{ source_id: string; skipped: ArchiveRescopeSkip | null }>> {
-  const rows = await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE $1 AND value = 'personal' ORDER BY key", [AUDIENCE_PREFIX + '%']);
+  const rows = await personalAudienceKeys(engine);
   if (!rows.length) return [];
   const privacy = await resolvePrivacy(engine);
   if (!privacy.shared) return [];
@@ -477,7 +491,7 @@ export async function rescopeArchiveOnShared(engine: BrainEngine): Promise<Array
  * caller makes no change.
  */
 export async function rescopeArchiveBeforeJoin(engine: BrainEngine, memberId: string): Promise<void> {
-  const rows = await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE $1 AND value = 'personal' ORDER BY key", [AUDIENCE_PREFIX + '%']);
+  const rows = await personalAudienceKeys(engine);
   if (!rows.length) return;
   let privacy = await resolvePrivacy(engine);
   if (!privacy.shared) {
@@ -810,7 +824,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
 
   const redact = opts.redact ?? ((s: ParsedSession) => redactSession(s, { patterns }));
   const pageCeiling = dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
-  const ownerStamp = dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, sourceId);
+  const ownerMember = dryRun ? null : await ownerMemberId(engine);
   const quietMs = positiveInt(await engine.getConfig(ARCHIVE_QUIET_MINUTES_KEY), DEFAULT_QUIET_MINUTES) * 60_000;
   const groups = new Map<string, boolean>();
   const pending: ArchiveDayOutcome[] = [];
@@ -882,7 +896,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (!complete && !quiet ? 'open' : 'release');
       const dayInput = {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
-        redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined,
+        redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: { member: ownerMember } as SpeakerOwnerStamp | undefined,
       };
       let rendered = renderArchiveDay(dayInput);
       let contentHash = sha256(rendered.parts.map(p => p.content).join('\u0000'));
@@ -893,8 +907,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       });
       const before = prior(outcome.day);
       // GST-3216: a day archived before speaker_owner existed gets the marker only on a write it needs anyway; adding
-      // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
-      // stored Google and iMessage connector pages, not archived transcript days).
+      // it alone would rewrite every archived day of a session that is read again. `gbrain identity backfill` adds it.
       if (before?.hash && before.hash !== contentHash && rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY])) {
         const plain = renderArchiveDay({ ...dayInput, owner: undefined });
         const plainHash = sha256(plain.parts.map(p => p.content).join('\u0000'));

@@ -20,11 +20,11 @@
  * intent. `light` (the 60 s receipt snapshot) skips the whole-table reclaim
  * read and the table size.
  */
-import type { SqlEngine } from './model.ts';
+import type { BrainEngine } from '../engine.ts';
 import { DEFAULT_JOURNAL_LIMITS, type JournalLimits } from './model.ts';
 import { DEFAULT_RECEIPT_RETENTION_DAYS, journalLimitKey, parseJournalConfigValue, readJournalLimits, RECEIPT_RETENTION_KEY, recommendedLimit, recordForecastRates } from './limits.ts';
 import { BACKGROUND_PAUSE_KEY, backgroundPauseShare } from './admission-origin.ts';
-import { COMPACTED_RECEIPT_BYTES_SQL } from './receipt-bytes.ts';
+import { CAPACITY_WINDOW_DAYS } from '../engine-sql/persistence-housekeeping.ts';
 
 export const CAPACITY_WARN_DAYS_KEY = 'persistence.capacity.warn_days';
 export const CAPACITY_FAIL_DAYS_KEY = 'persistence.capacity.fail_days';
@@ -38,30 +38,6 @@ const SPIKE_FACTOR = 3;
 
 export type { CapacityResource } from './limits.ts';
 import type { CapacityResource } from './limits.ts';
-/**
- * #6696 (A3): days until a cumulative managed-write cap refuses admission,
- * from a full 7-day aggregate of `persistence_requests` (and lifecycle
- * receipts) on the principal index, per scope (`brain`, each principal) and
- * resource (`lifetime_ids`, `terminal_bytes`).
- *
- * Receipt bytes are reported gross (what the window's receipts reserve now)
- * and net (what they keep once compacted). The counter grows by the gross
- * rate until the oldest uncompacted receipt passes the retention window, and
- * by the net rate after that, so `days_to_exhaustion` for terminal bytes uses
- * net and `basis` says so. Rates are the larger of the window mean and the
- * last 24 hours.
- *
- * The window is read without a `created_at` index (PR A adds no migration):
- * per principal, one statement walks the existing principal index newest
- * first until `created_at` leaves the window and buckets the walked range by
- * day; the brain row sums the principals. Receipts admitted
- * before reservations counted their intent can hold more than they reserve;
- * `basis` notes them (`:legacy_under_reserved`) until compaction drops the
- * intent. `light` (the 60 s receipt snapshot) skips the whole-table reclaim
- * read and the table size.
- */
-import type { BrainEngine } from '../engine.ts';
-import { CAPACITY_WINDOW_DAYS } from '../engine-sql/persistence-housekeeping.ts';
 import { readConfigMap } from '../config-values.ts';
 export interface CapacityForecastRow {
   scope: string; resource: CapacityResource; used: number; limit: number; pct: number; config_key: string;
@@ -100,11 +76,6 @@ function daysSetting(raw: string | undefined, fallback: number): number {
   return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
-async function readDays(engine: SqlEngine, key: string, fallback: number): Promise<number> {
-  const [row] = await engine.executeRaw<{ value: string }>('SELECT value FROM config WHERE key=$1', [key]);
-  return daysSetting(row?.value, fallback);
-}
-
 export interface CapacityConfig { warnDays: number; failDays: number; retentionDays: number; pauseShare: number }
 
 /**
@@ -125,44 +96,10 @@ export async function readCapacityConfig(engine: Pick<BrainEngine, 'getConfigVal
     retentionDays, pauseShare: backgroundPauseShare(value.get(BACKGROUND_PAUSE_KEY)) };
 }
 
-/** Rows one step of the principal-index walk reads. */
-const WALK_STEP = 1000;
-
-/**
- * One principal's window, bucketed by UTC day, in one statement: the walk
- * reads the principal index (`principal_kind, principal_id, sequence DESC`)
- * newest first, WALK_STEP rows a step, and stops at the first step that
- * reaches a row older than the window; the buckets read only the walked range.
- */
-async function principalDays(engine: SqlEngine, key: string, net: string): Promise<Day[]> {
-  const [, kind, ...rest] = key.split(':');
-  const id = rest.join(':');
-  if (!kind || !id) return [];
-  const rows = await engine.executeRaw<Record<string, string>>(`WITH RECURSIVE walk(lo,oldest,n) AS (
-      SELECT min(sequence),min(created_at),count(*) FROM (SELECT sequence,created_at FROM persistence_requests
-        WHERE principal_kind=$1 AND principal_id=$2 ORDER BY sequence DESC LIMIT $4) s
-      UNION ALL
-      SELECT c.lo,c.oldest,c.n FROM walk w CROSS JOIN LATERAL (SELECT min(sequence) AS lo,min(created_at) AS oldest,count(*) AS n FROM (SELECT sequence,created_at
-        FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND sequence<w.lo ORDER BY sequence DESC LIMIT $4) s) c
-      WHERE w.n=$4 AND w.oldest>now()-($3::double precision*interval '1 day') AND c.n>0),
-    w AS (SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND sequence>=(SELECT min(lo) FROM walk)
-      AND created_at>now()-($3::double precision*interval '1 day')),
-    e AS (SELECT request_id,SUM(octet_length(data::text)+octet_length(kind)+1024) AS bytes FROM persistence_effects WHERE request_id IN (SELECT id FROM w) GROUP BY request_id)
-    SELECT to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
-      count(*)::text AS ids,COALESCE(SUM(w.terminal_reservation),0)::text AS gross,COALESCE(SUM(${net}),0)::text AS net,
-      count(*) FILTER (WHERE w.created_at>now()-interval '1 day')::text AS recent_ids,
-      COALESCE(SUM(w.terminal_reservation) FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_gross,
-      COALESCE(SUM(${net}) FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_net
-    FROM w LEFT JOIN e ON e.request_id=w.id GROUP BY 1`, [kind, id, WINDOW_DAYS, WALK_STEP]);
-  return rows.map(row => toDay({ ...row, scope: key }));
-}
-
-const NET_SQL = COMPACTED_RECEIPT_BYTES_SQL;
-
 /** The configured days-to-exhaustion thresholds every capacity finding uses. */
-export async function readCapacityThresholds(engine: SqlEngine): Promise<{ warnDays: number; failDays: number }> {
-  const [warnDays, failDays] = await Promise.all([readDays(engine, CAPACITY_WARN_DAYS_KEY, DEFAULT_CAPACITY_WARN_DAYS), readDays(engine, CAPACITY_FAIL_DAYS_KEY, DEFAULT_CAPACITY_FAIL_DAYS)]);
-  return { warnDays, failDays };
+export async function readCapacityThresholds(engine: Pick<BrainEngine, 'getConfigValues'>): Promise<{ warnDays: number; failDays: number }> {
+  const value = await readConfigMap(engine, [CAPACITY_WARN_DAYS_KEY, CAPACITY_FAIL_DAYS_KEY]);
+  return { warnDays: daysSetting(value.get(CAPACITY_WARN_DAYS_KEY), DEFAULT_CAPACITY_WARN_DAYS), failDays: daysSetting(value.get(CAPACITY_FAIL_DAYS_KEY), DEFAULT_CAPACITY_FAIL_DAYS) };
 }
 
 export async function readCapacityForecast(engine: Pick<BrainEngine, 'readJournalLimitRows' | 'readCapacityForecastInputs' | 'getConfigValues'> & { kind?: string },

@@ -9,10 +9,8 @@
  * claim counts for neither: two people are never merged.
  *
  * The owner's entity is the one live person page whose frontmatter email or emails names an owner identifier, matched
- * exactly (never by name). A connector rebuilds its own copy of the owner's card in its source (a Google or Apple
- * contact), so when several pages match and exactly one of them lives outside a connector source, that one is the
- * owner page (#10816). Otherwise the entity is the member's own page (memory/members/<member>), or memory/owner on a
- * brain with no owner member. Every matching page is listed in `pages` as the owner too, so no one has to pick a page.
+ * exactly (never by name); otherwise the member's own page (memory/members/<member>), or memory/owner on a brain with no
+ * owner member. Several matching pages are a conflict and fall back the same way.
  *
  * Trusted local callers only: identifiers are personal data and no MCP operation reads this.
  */
@@ -20,9 +18,9 @@ import type { BrainEngine } from '../engine.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { listMembers } from '../access/members.ts';
 import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts';
-import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
+import type { ExactIdentityRow } from '../engine-sql/exact-identity.ts';
+import { sortSourcesById } from '../source-rows.ts';
 import { resolvePersonTypes } from '../schema-pack/entity-types.ts';
-import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 
 export { RESERVED_OWNER_SLUG };
 
@@ -30,20 +28,15 @@ export type OwnerIdentifierKind = 'member_email' | 'google_account' | 'member_li
 export interface OwnerIdentifier { kind: OwnerIdentifierKind; value: string; source_id?: string; system?: string }
 export type OwnerEntityBasis = 'identifier_page' | 'member_page' | 'reserved_page';
 export interface OwnerEntity { slug: string; source_id: string | null; basis: OwnerEntityBasis }
-export type OwnerIdentityConflict = { kind: 'identifier_shared'; value: string; members: string[] };
+export type OwnerIdentityConflict =
+  | { kind: 'identifier_shared'; value: string; members: string[] }
+  | { kind: 'several_pages'; pages: Array<{ slug: string; source_id: string }> };
 export interface SkippedSource { source_id: string; reason: 'bound_to_other_member' | 'unbound_on_shared_brain' }
 export interface OwnerIdentity {
   /** The member this identity is for: the requested member, else access.owner_member, else null (the local owner). */
   member: string | null;
   identifiers: OwnerIdentifier[];
   entity: OwnerEntity;
-  /**
-   * Every live person page that carries an owner identifier (a network or cohort directory entry, a contact card).
-   * Each counts as the owner. With exactly one, or exactly one outside a connector source, it is the owner page;
-   * otherwise the owner page is the fallback (the member page, else memory/owner), so nobody has to pick one, and none
-   * of them is merged or edited.
-   */
-  pages: Array<{ slug: string; source_id: string }>;
   conflicts: OwnerIdentityConflict[];
   skipped_sources: SkippedSource[];
   /** Set when the schema pack's person types could not be loaded, so no person page was searched and the entity is the fallback. */
@@ -82,12 +75,7 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
   };
   for (const m of people) { const e = spelled(m.email); if (e) claim(e, m.id); }
 
-  const sources = await engine.executeRaw<{ id: string; account: string | null; members: string[] | null }>(
-    `SELECT s.id, s.config->>'g_account' AS account,
-            (SELECT array_agg(b.member_id ORDER BY b.member_id) FROM access_member_sources b WHERE b.source_id = s.id) AS members
-       FROM sources s
-      WHERE s.archived IS NOT TRUE AND s.config->>'kind' = 'google'
-      ORDER BY s.id`);
+  const sources = await engine.listGoogleSourceMembers();
   const skipped: SkippedSource[] = [];
   const googleOf = new Map<string, string[]>();
   for (const s of sources) {
@@ -116,8 +104,7 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     for (const source_id of ids) identifiers.push({ kind: 'google_account', value: account, source_id });
   }
   if (member) {
-    const links = await engine.executeRaw<{ system: string; external_id: string }>(
-      'SELECT system, external_id FROM access_member_links WHERE member_id = $1 ORDER BY system, external_id', [member]);
+    const links = await engine.listOwnerMemberLinks(member);
     for (const l of links) identifiers.push({ kind: 'member_link', system: l.system, value: l.external_id });
   }
 
@@ -126,25 +113,20 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     : { slug: RESERVED_OWNER_SLUG, source_id: null, basis: 'reserved_page' };
   const emails = [...new Set(identifiers.filter(i => i.kind !== 'member_link').map(i => i.value))].sort();
   let entity = fallback;
-  let pages: Array<{ slug: string; source_id: string }> = [];
   let degraded: OwnerIdentity['degraded'];
   if (emails.length) {
-    const liveSources = await engine.executeRaw<{ id: string; kind: string | null }>(
-      "SELECT id, config->>'kind' AS kind FROM sources WHERE archived IS NOT TRUE ORDER BY id");
-    const sourceIds = liveSources.map(r => r.id);
-    const connectorSources = new Set(liveSources.filter(r => isConnectorSourceKind(r.kind)).map(r => r.id));
+    const sourceIds = sortSourcesById(await engine.listAllSources()).map(r => r.id);
     const resolved = await resolvePersonTypes(engine, sourceIds);
     if (resolved.status === 'pack_unavailable') degraded = 'person_types_unavailable';
-    const { text, params } = exactIdentityStatement({
+    const wanted = new Set(emails);
+    const pages = (await engine.listExactIdentityCandidates({
       probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set(emails.flatMap(e => [...(spellings.get(e) ?? [e])]))].sort() },
       sourceIds, types: resolved.filter, emailsOnly: true, limit: CANDIDATE_CAP,
-    });
-    const wanted = new Set(emails);
-    pages = (await engine.executeRaw<ExactIdentityRow>(text, params))
+    }))
       .filter(r => frontmatterEmails(r).some(e => wanted.has(e)))
       .map(r => ({ slug: r.slug, source_id: r.source_id }));
-    const own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));
-    if (own.length === 1) entity = { ...own[0]!, basis: 'identifier_page' };
+    if (pages.length === 1) entity = { ...pages[0]!, basis: 'identifier_page' };
+    else if (pages.length > 1) conflicts.push({ kind: 'several_pages', pages });
   }
-  return { member, identifiers, entity, pages, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
+  return { member, identifiers, entity, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
 }

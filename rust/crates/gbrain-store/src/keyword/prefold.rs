@@ -499,3 +499,6 @@ fn read_pending(w: &dyn KvWrite, st: &mut State) -> Result<Vec<Doc>> {
     st.cache = cache;
     Ok(docs)
 }
+
+#[cfg(test)]
+mod tests;

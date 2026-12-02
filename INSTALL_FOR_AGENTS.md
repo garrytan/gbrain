@@ -707,7 +707,7 @@ unit, cron entry, connector or dream schedule, and self-upgrade stays `notify`
 a brain without one. Turn each on only when the user asks:
 
 - **Keys and embeddings:** the key (Step 2), then
-  `gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024`.
+  `gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024`.
 - **Autopilot** (Postgres): `gbrain autopilot --install --repo <path>`; PGLite uses `gbrain serve`.
 - **Dream schedule:** cron `0 2 * * * <wrapper> dream` ([wrapper](docs/guides/cron-schedule.md#calling-gbrain-unattended)).
 - **Connectors:** `gbrain connectors auth <provider>` ([guide](docs/guides/chat-connectors.md)).
@@ -750,9 +750,10 @@ timeout of at least 10 s. The wrapper and its rules:
   (v0.60.426.0). Size the host for (concurrency + 1) × the cap
   ([deployment](docs/guides/minions-deployment.md#per-job-process-isolation---job-isolation-process)).
 
-- **Live sync** (every 15 min): register once (`gbrain sources add <id> --path ~/brain`),
-  then run `gbrain sync --source <id> && gbrain embed --stale` (or `gbrain sync --watch`).
-  Safe keyless: `gbrain embed --stale` exits 0 with a stderr note when embeddings are off.
+- **Live sync** (every 15 min): `gbrain sync --repo ~/brain && gbrain embed --stale`
+  — or `gbrain sync --watch` for a continuous loop. Safe on keyless brains:
+  a bare `gbrain embed --stale` exits 0 with a stderr note when embeddings
+  are disabled, so the chain doesn't break.
 - **Health gate** (daily): `gbrain autopilot --status` — exit 0 fresh (or
   nothing installed), 1 needs attention (stale heartbeat, never ran, or
   paused), 2 the daemon took itself out of rotation. Filesystem-only, so it

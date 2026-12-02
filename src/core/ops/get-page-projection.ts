@@ -9,9 +9,7 @@ import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { loadPageTrust } from '../eligibility/stamp.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
-import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
 /**
  * #6259: how a get_page reader sees a page the content-quality gate hid as junk.
@@ -89,17 +87,6 @@ export function unverifiedOriginNotice(ctx: Pick<OperationContext, 'remote' | 'e
  */
 export function neutralizesBody(ctx: Pick<OperationContext, 'remote' | 'thinClient'>, page: Pick<Page, 'type'>): boolean {
   return ctx.remote !== false && ctx.thinClient !== true && isQuotedPageType(page.type);
-}
-
-/**
- * GST-4961: quotesBody and neutralizesBody for one read of get_page or fetch, except that a `meeting` page verified as the
- * operator's own notes (search/operator-meetings.ts: stored trust, source, frontmatter and body, read here) is neither
- * quoted nor summarized for its type. A page that fails any gate, or whose check fails, reads as before.
- */
-export async function resolvePageQuoteFlags(ctx: Pick<OperationContext, 'engine' | 'remote' | 'thinClient'>, page: Page, trust: TrustFields | undefined): Promise<{ quote: boolean; neutralize: boolean }> {
-  const quote = quotesBody(ctx, page, trust);
-  if (!quote || page.type !== 'meeting' || !await isOperatorAuthoredMeetingPage(ctx.engine, page, trust)) return { quote, neutralize: neutralizesBody(ctx, page) };
-  return { quote: false, neutralize: false };
 }
 
 /** Wraps quarantined text for an untrusted reader as external data (eligibility/labels.ts). */
@@ -226,9 +213,7 @@ export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'a
   const trust = (await loadPageTrust(ctx.engine, [{ page_id: page.id, slug: '' }]).catch(() => null))?.byId.get(page.id)
     ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
   if (eligibility.floor && !admitsTrust(trust.trust_tier, eligibility.floor)) return null;
-  const [hidden] = await ctx.engine.executeRaw<{ n: number }>(
-    `SELECT count(*)::int AS n FROM pages p WHERE p.id = $1 AND NOT ${rederiveHiddenSql('pages', 'p')}`, [page.id]);
-  if (Number(hidden?.n) > 0) return null;
+  if (await ctx.engine.pageAwaitsRederive(Number(page.id))) return null;
   return { trust, eligibility };
 }
 

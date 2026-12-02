@@ -44,8 +44,7 @@ import { ALLOWED_TYPE_ALIASES } from '../facts/conversation-types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import type { SearchResult } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
-import { admitsTrust, OWNER_TIER_FLOOR, storedTrustTier, TRUST_TIER_RANK, trustRankSql } from '../trust/tier.ts';
-import { EMPTY_OPERATOR_MEETINGS, isOperatorMeetingRow, loadOperatorMeetings, type OperatorMeetingSet } from './operator-meetings.ts';
+import { admitsTrust, OWNER_TIER_FLOOR, storedTrustTier } from '../trust/tier.ts';
 
 /**
  * Page types whose text is someone else's words: every concrete type the
@@ -77,20 +76,12 @@ const MAX_CANDIDATES = 64;
 const SCAN_WORK_PER_CHAR = 8;
 const SCAN_WORK_FLOOR = 65536;
 
-type Row = Pick<SearchResult, 'slug' | 'type' | 'chunk_text' | 'result_type' | 'quoted' | 'fact_id' | 'fact_row' | 'trust_tier'> & { title?: string; page_id?: number | null; source_id?: string | null };
-export { loadOperatorMeetings, type OperatorMeetingSet } from './operator-meetings.ts';
-/** The engine reads that verify an operator-authored meeting (operator-meetings.ts). */
-type MeetingReads = Pick<BrainEngine, 'readPageTrustRows' | 'readPageSnapshotsBatch' | 'readSourceRow'>;
+type Row = Pick<SearchResult, 'slug' | 'type' | 'chunk_text' | 'result_type' | 'quoted' | 'fact_id' | 'fact_row' | 'trust_tier'> & { title?: string };
 type Span = { start: number; end: number };
-/** An evidence delivery whose token counts follow the fence (fenceTranscriptRows). */
-type QuoteRecount = { count: (text: string) => number; delivery: { tokens_delivered: number; budget_used: number; date_header?: true } };
 type Delivered = { tokens: number; match_spans: Span[] };
 interface Edit { start: number; end: number; text: string }
 
-/**
- * The page holds third-party text, by its stored type alone. GST-4961: a `meeting` page stays in this set; the reads leave
- * unquoted only the ones operator-meetings.ts verifies as the operator's own notes (`operatorMeeting`, `operatorMeetings`).
- */
+/** The page holds third-party text, by its stored type alone. */
 export function isQuotedPageType(type: string | null | undefined): boolean {
   return typeof type === 'string' && QUOTED_PAGE_TYPES.has(type);
 }
@@ -104,28 +95,21 @@ export function quotesTier(tier: unknown): boolean {
   return !admitsTrust(storedTrustTier(tier), OWNER_TIER_FLOOR);
 }
 
-/** GST-687: stored text an untrusted reader gets quoted: a third-party page type (GST-4961: not a verified operator-authored meeting), or a trust tier below the owner's. */
-export function quotesStored(type: string | null | undefined, tier: unknown, operatorMeeting = false): boolean {
-  return (isQuotedPageType(type) && !(operatorMeeting && type === 'meeting')) || quotesTier(tier);
+/** GST-687: stored text an untrusted reader gets quoted: a third-party page type, or a trust tier below the owner's. */
+export function quotesStored(type: string | null | undefined, tier: unknown): boolean {
+  return isQuotedPageType(type) || quotesTier(tier);
 }
 
 /** GST-687: a page's stored text as an untrusted reader gets it: tool-call blocks summarized on a third-party page, then fenced as a quote of `slug`. */
-export function quotePageText(text: string, slug: string, type: string | null | undefined, operatorMeeting = false): string {
-  return text ? fenceTranscriptText(isQuotedPageType(type) && !(operatorMeeting && type === 'meeting') ? neutralizeToolCalls(text) : text, slug) : text;
+export function quotePageText(text: string, slug: string, type: string | null | undefined): string {
+  return text ? fenceTranscriptText(isQuotedPageType(type) ? neutralizeToolCalls(text) : text, slug) : text;
 }
 
-/** Each page id's stored type (one read), for reads whose rows name only their page_id. */
+/** Each page id's stored type (one read), for reads whose rows name only their page_id (get_timeline, get_chunks). */
 export async function pageTypesById(engine: Pick<BrainEngine, 'listPageRefsByIds'>, ids: readonly number[]): Promise<ReadonlyMap<number, string | null>> {
   if (!ids.length) return new Map();
   const rows = await engine.listPageRefsByIds(ids);
   return new Map(rows.map(r => [r.id, r.type]));
-}
-
-/** pageTypesById plus the operator-authored meetings among the pages (GST-4961), for reads whose rows name only their page_id (get_timeline, get_chunks). */
-export async function pageQuoteInfoById(engine: Pick<BrainEngine, 'listPageRefsByIds'> & MeetingReads, ids: readonly number[]): Promise<{ types: ReadonlyMap<number, string | null>; operatorMeetings: OperatorMeetingSet }> {
-  if (!ids.length) return { types: new Map(), operatorMeetings: EMPTY_OPERATOR_MEETINGS };
-  const rows = await engine.listPageRefsByIds(ids);
-  return { types: new Map(rows.map(r => [r.id, r.type])), operatorMeetings: await loadOperatorMeetings(engine, rows.map(r => ({ type: r.type, page_id: r.id, source_id: r.source_id, slug: r.slug }))) };
 }
 
 /** The fact was saved by the conversation-facts extractor from such a page, by its stored `facts.source`. */
@@ -137,57 +121,33 @@ export function isQuotedFactSource(source: string | null | undefined): boolean {
  * The page the facts backstop names in `source_session` for each provenance it writes: `sync:<slug>` for a synced
  * page (commands/sync/finalize.ts) and `put_page:<slug>` for a written one (persistence/effect-facts.ts).
  */
-const BACKSTOP_SESSION_PREFIXES: ReadonlyArray<readonly [source: string, prefix: string]> = [['sync:import', 'sync:'], ['mcp:put_page', 'put_page:']];
+const BACKSTOP_SESSION_PREFIXES: readonly [readonly [source: string, prefix: string], readonly [source: string, prefix: string]] = [['sync:import', 'sync:'], ['mcp:put_page', 'put_page:']];
 
 /**
  * Of `ids`, the facts taken from a page whose type holds third-party text, in the fact's own source: the page that
  * holds the fact (`source_markdown_slug`), a page recorded as its derivation input (`derivation_inputs`, which the
  * facts backstop and extract_facts already write), or the page a backstop fact's `source_session` names (facts saved
  * before those edges, or rebuilt from git without them). Read time only; a session naming a chat page can only add a fence.
- * GST-4961: a fact whose every such page is a verified operator-authored meeting (operator-meetings.ts) is not among them;
- * one other quoted page, an engine without the reads that verify a meeting, or a failed verification keeps it.
  */
-export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'executeRaw'> & Partial<MeetingReads>, ids: readonly number[]): Promise<ReadonlySet<number>> {
+export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'listFactsFromQuotedPages'>, ids: readonly number[]): Promise<ReadonlySet<number>> {
   if (!ids.length) return new Set();
-  const [[syncSource, syncPrefix], [putSource, putPrefix]] = BACKSTOP_SESSION_PREFIXES;
-  const changedSql = `(COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true)))`;
-  const rows = await engine.executeRaw<{ id: number | string; page_id: number | string | null; source_id: string | null; slug: string | null; type: string | null; changed: boolean }>(
-    `SELECT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
-       SELECT p.id AS page_id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
-       UNION ALL
-       SELECT p.id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
-       UNION ALL
-       SELECT p.id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
-         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
-         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
-     ) m WHERE f.id = ANY($1::bigint[])`,
-    [[...new Set(ids.map(Number))], [...QUOTED_PAGE_TYPES], syncSource, syncPrefix, putSource, putPrefix]);
-  const quoted = new Set(rows.map(r => Number(r.id)));
-  const meetings = rows.filter(r => r.type === 'meeting' && r.changed === false && r.page_id !== null && r.page_id !== undefined);
-  if (!meetings.length || !engine.readPageTrustRows || !engine.readPageSnapshotsBatch || !engine.readSourceRow) return quoted;
-  const verified = await loadOperatorMeetings(engine as MeetingReads, meetings.map(r => ({ type: r.type, page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug })));
-  return new Set(rows.filter(r => r.type !== 'meeting' || r.changed !== false || r.page_id === null || r.page_id === undefined || !verified.ids.has(Number(r.page_id))).map(r => Number(r.id)));
+  const [sync, put] = BACKSTOP_SESSION_PREFIXES;
+  return new Set(await engine.listFactsFromQuotedPages({ ids, pageTypes: [...QUOTED_PAGE_TYPES], backstop: [sync!, put!] }));
 }
 
-/**
- * What a third-party row's marker names (its slug, or `fact <id>` for a fact row); null otherwise. Only these rows get tool calls
- * summarized. GST-4961: a `meeting` row of a verified operator-authored meeting (`operatorMeetings`) whose own text still reads
- * as the operator's (operator-meetings.ts `isOperatorMeetingRow`) is not one.
- */
-function thirdPartyLabel(row: Row, operatorMeetings?: OperatorMeetingSet): string | null {
+/** What a third-party row's marker names (its slug, or `fact <id>` for a fact row); null otherwise. Only these rows get tool calls summarized. */
+function thirdPartyLabel(row: Row): string | null {
   if (typeof row.chunk_text !== 'string' || row.chunk_text.length === 0) return null;
   if (row.result_type === 'fact') return isQuotedFactSource(row.fact_row?.source) || row.fact_row?.from_quoted_page ? `fact ${row.fact_id}` : null;
-  return isQuotedPageType(row.type) && !isOperatorMeetingRow(operatorMeetings, row) ? row.slug : null;
+  return isQuotedPageType(row.type) ? row.slug : null;
 }
 
 /**
  * What a quoted row's marker names (its slug, or `fact <id>` for a fact row); null for a row returned as it is. With
  * `untrusted` (a remote reader), a row below the owner's tier (`quotesTier`, from its stamped trust_tier) is quoted too.
- * `operatorMeetings` as in thirdPartyLabel.
  */
-export function quoteLabel(row: Row, untrusted = false, operatorMeetings?: OperatorMeetingSet): string | null {
-  const label = thirdPartyLabel(row, operatorMeetings);
+export function quoteLabel(row: Row, untrusted = false): string | null {
+  const label = thirdPartyLabel(row);
   if (label !== null || !untrusted || typeof row.chunk_text !== 'string' || row.chunk_text.length === 0 || !quotesTier(row.trust_tier)) return label;
   return row.result_type === 'fact' ? `fact ${row.fact_id}` : row.slug;
 }
@@ -536,12 +496,8 @@ export function relabelGuestQuote(text: string, slug: string, guest: string): st
 }
 
 /** Of `ids`, the facts whose stored tier is at or above the owner's (OWNER_TIER_FLOOR); an id with no row is not among them. */
-async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[]): Promise<ReadonlySet<number>> {
-  if (!ids.length) return new Set();
-  const rows = await engine.executeRaw<{ id: number | string }>(
-    `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${trustRankSql('trust_tier')} >= $2`,
-    [[...new Set(ids.map(Number))], TRUST_TIER_RANK[OWNER_TIER_FLOOR]]);
-  return new Set(rows.map(r => Number(r.id)));
+async function ownerTierFacts(engine: Pick<BrainEngine, 'listOwnerTierFacts'>, ids: readonly number[]): Promise<ReadonlySet<number>> {
+  return ids.length ? new Set(await engine.listOwnerTierFacts({ ids, floor: OWNER_TIER_FLOOR })) : new Set();
 }
 
 /**
@@ -551,7 +507,7 @@ async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'>, ids: read
  * live-ingested fact, read from the database, not from the caller's row); any other comes back as it is.
  */
 export async function quoteFacts<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[] }>(
-  engine: Pick<BrainEngine, 'executeRaw'>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
+  engine: Pick<BrainEngine, 'listFactsFromQuotedPages' | 'listOwnerTierFacts'>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
   const [fromPages, owners] = await Promise.all([factsFromQuotedPages(engine, facts.flatMap(f => f.collapsed_ids ?? [f.id])),
     untrusted ? ownerTierFacts(engine, facts.map(f => f.id)) : null]);
   return facts.map(f => isQuotedFactSource(f.source) || (f.collapsed_ids ?? [f.id]).some(id => fromPages.has(Number(id))) || (owners !== null && !owners.has(Number(f.id)))
@@ -649,10 +605,10 @@ function closingLine(text: string, start: number, fence: string, work: { left: n
   return null;
 }
 
-/** Step 1, before any snippet cap: transcript rows get their tool-call blocks summarized and their delivered match_spans remapped (copies; other rows are returned as they are). `header` as in fenceTranscriptText; `operatorMeetings` as in thirdPartyLabel. */
-export function neutralizeTranscriptRows<T extends Row>(rows: T[], header = false, operatorMeetings?: OperatorMeetingSet): T[] {
+/** Step 1, before any snippet cap: transcript rows get their tool-call blocks summarized and their delivered match_spans remapped (copies; other rows are returned as they are). `header` as in fenceTranscriptText. */
+export function neutralizeTranscriptRows<T extends Row>(rows: T[], header = false): T[] {
   return rows.map(r => {
-    if (thirdPartyLabel(r, operatorMeetings) === null) return r;
+    if (thirdPartyLabel(r) === null) return r;
     const { text, map } = neutralizeWithMap(r.chunk_text, rowHeader(r, header));
     const d = (r as { delivered?: Delivered }).delivered;
     if (!d?.match_spans?.length || text === r.chunk_text) return { ...r, chunk_text: text } as T;
@@ -661,9 +617,9 @@ export function neutralizeTranscriptRows<T extends Row>(rows: T[], header = fals
   });
 }
 
-/** The text as step 2 delivers it for this row: what a token budget counts (evidence-delivery.ts `capEvidenceToBudget`). `untrusted` and `operatorMeetings` as in quoteLabel. */
-export function deliveredQuoteText(row: Row, text: string, header = false, untrusted = false, operatorMeetings?: OperatorMeetingSet): string {
-  const label = quoteLabel({ ...row, chunk_text: text }, untrusted, operatorMeetings);
+/** The text as step 2 delivers it for this row: what a token budget counts (evidence-delivery.ts `capEvidenceToBudget`). `untrusted` as in quoteLabel. */
+export function deliveredQuoteText(row: Row, text: string, header = false, untrusted = false): string {
+  const label = quoteLabel({ ...row, chunk_text: text }, untrusted);
   return label === null ? text : fenceTranscriptText(text, label, rowHeader(row, header));
 }
 
@@ -671,8 +627,8 @@ export function deliveredQuoteText(row: Row, text: string, header = false, untru
  * #8384: a row's title as step 2 delivers it to an untrusted reader: fenced with its quoted text (what capEvidenceToBudget
  * counts), and fenced alone when the row carries no text (an evidence-omitted keyword row) but would be quoted with some.
  */
-export function deliveredQuoteTitle(row: Row, title: string, untrusted: boolean, operatorMeetings?: OperatorMeetingSet): string {
-  const label = untrusted && title ? quoteLabel({ ...row, chunk_text: row.chunk_text || title }, true, operatorMeetings) : null;
+export function deliveredQuoteTitle(row: Row, title: string, untrusted: boolean): string {
+  const label = untrusted && title ? quoteLabel({ ...row, chunk_text: row.chunk_text || title }, true) : null;
   return label === null ? title : fenceTranscriptText(title, label);
 }
 
@@ -683,13 +639,12 @@ export function deliveredQuoteTitle(row: Row, title: string, untrusted: boolean,
  * fenced text's count and the delivery's tokens_delivered and budget_used move
  * by the difference. `untrusted` (a remote reader) also quotes rows below the owner's tier (quoteLabel), and a quoted row's
  * page title with it (#8384, deliveredQuoteTitle), as get_page quotes a quoted page's title; budget_used moves by its fence too.
- * `operatorMeetings` as in quoteLabel: the same set step 1 and the budget read.
  */
-export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRecount, untrusted = false, operatorMeetings?: OperatorMeetingSet): T[] {
+export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: { count: (text: string) => number; delivery: { tokens_delivered: number; budget_used: number; date_header?: true } }, untrusted = false): T[] {
   const header = recount?.delivery.date_header === true;
   return rows.map(r => {
-    const label = quoteLabel(r, untrusted, operatorMeetings);
-    const title = untrusted && r.title ? { title: deliveredQuoteTitle(r, r.title, true, operatorMeetings) } : {};
+    const label = quoteLabel(r, untrusted);
+    const title = untrusted && r.title ? { title: deliveredQuoteTitle(r, r.title, true) } : {};
     if (recount && title.title) recount.delivery.budget_used += recount.count(title.title) - recount.count(r.title!);
     if (label === null) return title.title !== undefined && title.title !== r.title ? { ...r, ...title, quoted: 'transcript' } as T : r;
     const head = rowHeader(r, header);
@@ -703,16 +658,6 @@ export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRec
     const match_spans = (d.match_spans ?? []).map(s => (s.start < headLen ? s : { ...s, start: s.start + prefix, end: s.end + prefix }));
     return { ...r, chunk_text, ...title, quoted: 'transcript', delivered: { ...d, tokens, match_spans } } as T;
   });
-}
-
-/**
- * Steps 1 and 2 back to back, for a read with no cap between them (recall): the rows' operator-authored meetings are
- * loaded here (GST-4961) unless the caller already holds them.
- */
-export async function quoteSearchRows<T extends Row>(engine: MeetingReads, rows: T[],
-  opts: { header?: boolean; recount?: QuoteRecount; untrusted?: boolean; operatorMeetings?: OperatorMeetingSet } = {}): Promise<T[]> {
-  const operatorMeetings = opts.operatorMeetings ?? await loadOperatorMeetings(engine, rows);
-  return fenceTranscriptRows(neutralizeTranscriptRows(rows, opts.header === true, operatorMeetings), opts.recount, opts.untrusted === true, operatorMeetings);
 }
 
 /** The human CLI preview of a row: a quoted transcript row shows a marker and the start of its fenced text. */

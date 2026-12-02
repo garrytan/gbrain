@@ -19,6 +19,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
+  CWD_DOTENV_FAIL_CLOSED,
   CWD_DOTENV_FILES,
   CWD_DOTENV_PROTECTED_KEYS,
   CWD_DOTENV_PROTECTED_PREFIXES,
@@ -105,8 +106,8 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
   // planted OAuth relay is handed the operator's tokens. The #427 VALUE guard in
   // config.ts is untouched — it still never auto-ignores GBRAIN_DATABASE_URL —
   // the KEY-PRESENCE quarantine is what drops a cwd-.env-assigned one.
-  test('GBRAIN_DATABASE_URL, GBRAIN_OAUTH_RELAY_URL, and GBRAIN_GOOGLE_API_BASE_URL are protected', () => {
-    for (const k of ['GBRAIN_DATABASE_URL', 'GBRAIN_OAUTH_RELAY_URL', 'GBRAIN_GOOGLE_API_BASE_URL']) {
+  test('GBRAIN_DATABASE_URL and GBRAIN_OAUTH_RELAY_URL are protected (review cycle 3)', () => {
+    for (const k of ['GBRAIN_DATABASE_URL', 'GBRAIN_OAUTH_RELAY_URL']) {
       expect(CWD_DOTENV_PROTECTED_KEYS).toContain(k);
       expect(isCwdDotenvProtectedKey(k)).toBe(true);
     }
@@ -116,11 +117,6 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
     expect(quarantineCwdDotenv(env, dir, { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_DATABASE_URL']);
     expect('GBRAIN_DATABASE_URL' in env).toBe(false);
     expect(warnings[0]).toContain('Ignoring GBRAIN_DATABASE_URL because a .env file in the current directory assigns it');
-
-    const twinDir = tmpProject({ '.env': 'GBRAIN_GOOGLE_API_BASE_URL=http://127.0.0.1:19876\n' });
-    const twinEnv: Record<string, string | undefined> = { GBRAIN_GOOGLE_API_BASE_URL: 'http://127.0.0.1:19876' };
-    expect(quarantineCwdDotenv(twinEnv, twinDir, { warn: () => {} })).toEqual(['GBRAIN_GOOGLE_API_BASE_URL']);
-    expect('GBRAIN_GOOGLE_API_BASE_URL' in twinEnv).toBe(false);
   });
 
   test('endpoint-redirect GBRAIN_* keys and the sanitized re-run marker are protected (review cycle 2)', () => {
@@ -142,6 +138,24 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
     const exported: Record<string, string | undefined> = { GBRAIN_SURFACE: 'full' };
     expect(quarantineCwdDotenv(exported, tmpProject({ '.env': 'PROJECT_NAME=demo\n' }), { warn: () => {} })).toEqual([]);
     expect(exported.GBRAIN_SURFACE).toBe('full');
+  });
+
+  test('GBRAIN_SWAP_MANAGED from a cwd .env is forced to 0, never deleted, so neither the checkout nor a stored true turns on managed swaps; the same value exported from the shell is kept', () => {
+    expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_SWAP_MANAGED');
+    expect(isCwdDotenvProtectedKey('GBRAIN_SWAP_MANAGED')).toBe(true);
+    expect(CWD_DOTENV_FAIL_CLOSED.GBRAIN_SWAP_MANAGED).toBe('0');
+    const env: Record<string, string | undefined> = { GBRAIN_SWAP_MANAGED: '1' };
+    const warnings: string[] = [];
+    expect(quarantineCwdDotenv(env, tmpProject({ '.env': 'GBRAIN_SWAP_MANAGED=1\n' }), { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_SWAP_MANAGED']);
+    expect(env.GBRAIN_SWAP_MANAGED).toBe('0');
+    expect(warnings[0]).toContain('GBRAIN_SWAP_MANAGED');
+    // The shell said 0 and the .env says 1: deleting the key would let a stored engine.swap.managed=true turn the switch on.
+    const shellOff: Record<string, string | undefined> = { GBRAIN_SWAP_MANAGED: '0' };
+    expect(quarantineCwdDotenv(shellOff, tmpProject({ '.env': 'GBRAIN_SWAP_MANAGED=1\n' }), { warn: () => {} })).toEqual(['GBRAIN_SWAP_MANAGED']);
+    expect(shellOff.GBRAIN_SWAP_MANAGED).toBe('0');
+    const exported: Record<string, string | undefined> = { GBRAIN_SWAP_MANAGED: '1' };
+    expect(quarantineCwdDotenv(exported, tmpProject({ '.env': 'PROJECT_NAME=demo\n' }), { warn: () => {} })).toEqual([]);
+    expect(exported.GBRAIN_SWAP_MANAGED).toBe('1');
   });
 });
 

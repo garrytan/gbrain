@@ -3,7 +3,8 @@
  * which derives its own (slot-history.ts slotWindows). No writes.
  */
 import type { BrainEngine } from '../engine.ts';
-import { deriveSlotEnds, isSlotDimension, SLOT_DIMENSIONS } from '../facts/slots.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { deriveSlotEnds, SLOT_DIMENSIONS } from '../facts/slots.ts';
 import { readSlotRows, type FactPoolScope } from './fact-relevance.ts';
 
 /**
@@ -23,7 +24,7 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
   const unknownDimKeys = new Set<string>();
   for (const r of rows) {
     if (!r.entity_slug) continue;
-    if (r.dimension !== undefined && !isSlotDimension(r.dimension)) continue;
+    if (r.dimension !== undefined && !SLOT_DIMENSIONS.has(r.dimension ?? '')) continue;
     const k = key(r.source_id, r.entity_slug);
     keyed.set(k, { source_id: r.source_id, entity_slug: r.entity_slug });
     if (r.dimension === undefined) unknownDimKeys.add(k);
@@ -61,8 +62,7 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
     return dims.map(dimension => ({ ...entity, dimension }));
   });
   if (!slots.length) return rows;
-  const includeScoped = unknownDimKeys.size > 0 || entityUnknownDim.size > 0;
-  const slotRows = await readSlotRows(engine, scope, slots, { includeScoped }).catch(() => []);
+  const slotRows = await readSlotRows(engine, scope, slots).catch(e => { rethrowCapabilityRefusal(e); return []; });
   const ends = deriveSlotEnds(slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })));
   if (!ends.size) return rows;
   const now = Date.now();

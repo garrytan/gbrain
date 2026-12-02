@@ -22,7 +22,6 @@ use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
 use crate::chunks::{read_chunks, read_segment_view};
 use crate::error::{INVALID_ARGUMENT, Result, STORE_CORRUPT, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
-use crate::generations::page_marked;
 use crate::kv::KvRead;
 use crate::links::out_links;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
@@ -558,7 +557,6 @@ impl Store {
                         .any(|p| crate::search::slug_matches_hard_exclude(&page.slug, p.as_str()));
                 if in_scope
                     && sources.live(&page.source_id)?
-                    && !page_marked(&*read, page.id)?
                     && match &input.exclude_private {
                         Some(policy) => !page_hidden(&*read, &page, policy)?,
                         None => true,
@@ -632,7 +630,7 @@ impl Store {
         let read = self.read()?;
         let mut found = None;
         pages_after(&*read, after, &mut |page| {
-            if page.deleted_at_us.is_none() && !page_marked(&*read, page.id)? {
+            if page.deleted_at_us.is_none() {
                 found = Some(LivePageRef {
                     id: page.id,
                     slug: page.slug,
@@ -703,7 +701,6 @@ impl Store {
                 });
             if !hit
                 || page.deleted_at_us.is_some()
-                || page_marked(&*read, page.id)?
                 || sources.archived(&page.source_id)? != Some(false)
                 || !input.types.admits(&page)
                 || (input.remote.is_some() && has_key(&page, "quarantine"))
@@ -764,7 +761,6 @@ impl Store {
                     .source_ids
                     .as_ref()
                     .is_none_or(|ids| ids.contains(&page.source_id))
-                && !page_marked(&*read, page.id)?
                 && (input.remote.is_none()
                     || (!has_key(&page, "quarantine") && sources.live(&page.source_id)?))
                 && match policy {
@@ -827,12 +823,6 @@ impl Store {
                         .is_some_and(|t| *t != link.link_type)
                     || (input.remote.is_some()
                         && link.origin_page_id.is_some_and(|o| !pages.contains_key(&o)))
-                {
-                    continue;
-                }
-                if let Some(origin) = link.origin_page_id
-                    && input.remote.is_none()
-                    && page_marked(&*read, origin)?
                 {
                     continue;
                 }
@@ -934,7 +924,6 @@ impl Store {
                     .as_ref()
                     .is_some_and(|ids| !ids.contains(&page.source_id))
                 || !sources.live(&page.source_id)?
-                || page_marked(&*read, page.id)?
             {
                 continue;
             }
@@ -946,7 +935,7 @@ impl Store {
             .skip(offset)
             .take(limit)
             .map(|page| ExtractionPendingRow {
-                extracted_from: fm_text(&page.frontmatter, "source"),
+                extracted_from: page.frontmatter.field_text("source"),
                 created_at: timestamptz_text(page.created_at_us),
                 slug: page.slug,
                 title: page.title,

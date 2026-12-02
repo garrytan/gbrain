@@ -28,10 +28,10 @@ import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/tok
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
 import { redactRetrievalOutput } from './output-redaction.ts';
 import { buildSnippetMarker } from './snippet-cap.ts';
-import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
+import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, neutralizeTranscriptRows } from './transcript-quote.ts';
 import { stampPageTrust } from '../eligibility/stamp.ts';
-import { pageReadFilter } from './read-policy-sql.ts';
-import { chunkGenerationFilter, chunkManifestReads, safeChunksFilter, requiresSafeChunks, servedTextProjectionFilter } from './safe-chunks.ts';
+import { requiresSafeChunks } from './safe-chunks.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { safeSplitIndex } from '../text-safe.ts';
 import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
@@ -410,16 +410,14 @@ export async function selectLongPages(engine: BrainEngine, plan: EvidencePlan | 
   const { unit, minChars } = plan.longPage;
   let sizes: Map<number, { chars: number; bytes: number }>;
   try {
-    const params: unknown[] = [ids];
-    const filter = pageReadFilter('p', scope, params, true);
-    const tl = scope.detail === 'low' ? null : `CASE WHEN COALESCE(p.timeline, '') !~ '\\S' THEN 0 ELSE ${TIMELINE_SEPARATOR.length} + `;
-    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number }>(
-      `SELECT p.id, char_length(COALESCE(p.compiled_truth, ''))${tl ? ` + ${tl}char_length(p.timeline) END` : ''} AS chars,
-              octet_length(COALESCE(p.compiled_truth, '')) + ${tl ? `${tl}octet_length(p.timeline) END` : `octet_length(COALESCE(p.timeline, ''))`} AS bytes FROM pages p
-        WHERE p.id = ANY($1::int[]) AND ${filter} AND ${servedTextProjectionFilter('p')}${requiresSafeChunks(scope) ? ` AND ${safeChunksFilter('p')}` : ''}`,
-      params), LONG_PAGE_DEADLINE_MS);
+    const { detail, sourceId, sourceIds, excludePrivate, requireSafeChunks, minTrust, suppressFlagged } = scope;
+    // The size read takes the page read scope only; detail picks whether the timeline counts.
+    const rows = await withTimeout(engine.readLongPageSizes(ids, { sourceId, sourceIds, excludePrivate, requireSafeChunks, minTrust, suppressFlagged },
+      { includeTimeline: detail !== 'low' }), LONG_PAGE_DEADLINE_MS);
     sizes = new Map(rows.map(r => [Number(r.id), { chars: Number(r.chars), bytes: Number(r.bytes) }]));
   } catch (e) {
+    // A Rust brain's refusal is not a failed preflight: it surfaces instead of turning long pages off.
+    rethrowCapabilityRefusal(e);
     return { plan: base, ...(base ? { longPages: { unit, minChars, pages: new Set(), kept: new Map(), deadlineAt, fallbacks: [e instanceof EvidenceTimeout ? 'long_page_deadline' : 'long_page_preflight_failed'] } } : {}) };
   }
   const pages = new Set<number>();
@@ -1483,9 +1481,9 @@ function redactDelivered(results: DeliveredSearchResult[], tokenizer: 'cl100k' |
  * carries `auto_packing`; everything else is returned as is. With `quote`
  * (search/query and assemble_evidence) a conversation row counts inside its
  * quote fence (#7600), and with `untrusted` (a remote reader) so does a row below the owner's tier (GST-687), its title included (#8384);
- * deliverEvidence's own cap (recall) counts the text as returned. `operatorMeetings` (GST-4961): the meeting rows the fence leaves unquoted.
+ * deliverEvidence's own cap (recall) counts the text as returned.
  */
-export function capEvidenceToBudget<T extends SearchResult & { delivered?: DeliveredEvidence }>(results: T[], delivery: DeliveryMeta, quote = false, untrusted = false, operatorMeetings?: OperatorMeetingSet): T[] {
+export function capEvidenceToBudget<T extends SearchResult & { delivered?: DeliveredEvidence }>(results: T[], delivery: DeliveryMeta, quote = false, untrusted = false): T[] {
   if (!delivery.auto_packing) return results;
   const tokenizer = delivery.tokenizer;
   const count = (text: string | undefined) => countEvidenceTokens(text ?? '', tokenizer);
@@ -1494,7 +1492,7 @@ export function capEvidenceToBudget<T extends SearchResult & { delivered?: Deliv
   let lost = 0;
   const out: T[] = [];
   for (const r of results) {
-    const asDelivered = (text: string) => (quote ? deliveredQuoteText(r, text, delivery.date_header === true, untrusted, operatorMeetings) : text), asTitle = (title: string) => (quote ? deliveredQuoteTitle(r, title, untrusted, operatorMeetings) : title);
+    const asDelivered = (text: string) => (quote ? deliveredQuoteText(r, text, delivery.date_header === true, untrusted) : text), asTitle = (title: string) => (quote ? deliveredQuoteTitle(r, title, untrusted) : title);
     const titleTok = count(asTitle(r.title ?? ''));
     const textTok = count(asDelivered(r.chunk_text));
     if (titleTok + textTok <= remaining) {
@@ -1658,25 +1656,14 @@ export async function resolveFrozenHits(
   scope: PageReadScope,
 ): Promise<{ rows: SearchResult[]; unresolved: number[] }> {
   if (hits.length === 0) return { rows: [], unresolved: [] };
-  const params: unknown[] = [
-    hits.map(h => String(h.source_id)),
-    hits.map(h => String(h.slug)),
-    hits.map(h => (Number.isInteger(h.chunk_id) ? h.chunk_id : -1)),
-    hits.map((_, i) => i),
-  ];
-  const filter = pageReadFilter('p', scope, params, true);
-  const safe = requiresSafeChunks(scope) ? `AND ${safeChunksFilter('p')}` : '';
-  const rows = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT h.ord, p.id AS page_id, p.slug, p.source_id, p.title, p.type,
-            p.effective_date, p.effective_date_source,
-            cc.id AS chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source
-       FROM unnest($1::text[], $2::text[], $3::int[], $4::int[]) AS h(source_id, slug, chunk_id, ord)
-       JOIN pages p ON p.source_id = h.source_id AND p.slug = h.slug
-       LEFT JOIN content_chunks cc ON cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc', await chunkManifestReads(engine))}
-            AND CASE WHEN h.chunk_id > 0 THEN cc.id = h.chunk_id ELSE cc.chunk_index = 0 END
-      WHERE ${filter} AND ${servedTextProjectionFilter('p')} ${safe}`,
-    params,
-  );
+  // A delivery scope carries its `detail` level too; the page read policy is the rest.
+  const { detail: _detail, ...policy } = scope as PageReadScope & { detail?: unknown };
+  const rows: Array<Record<string, unknown>> = (await engine.resolveFrozenHits(hits.map((h, i) => ({
+    source_id: String(h.source_id),
+    slug: String(h.slug),
+    chunk_id: Number.isInteger(h.chunk_id) ? h.chunk_id : -1,
+    ord: i,
+  })), policy)) as unknown as Array<Record<string, unknown>>;
   const byOrd = new Map<number, Record<string, unknown>>();
   for (const r of rows) byOrd.set(Number(r.ord), r);
   const out: SearchResult[] = [];
@@ -1736,16 +1723,16 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
     op: 'assemble_evidence',
     autoPacking: input.auto_packing,
   });
-  const { rows, unresolved } = await resolveFrozenHits(engine, input.hits, scope), own = await loadOperatorMeetings(engine, rows); // GST-4961
+  const { rows, unresolved } = await resolveFrozenHits(engine, input.hits, scope);
   // GST-687: a remote reader's rows carry their page trust before the fence and the budget read it (quoteLabel's tier arm).
   const trusted = <R extends SearchResult>(results: R[]) => (remote ? stampPageTrust(engine, results, input.caller?.minTrust, undefined, worldOnlyFacts(remote)) : Promise.resolve(results));
   if (!plan) {
-    const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(rows), false, own), {});
-    return { results: fenceTranscriptRows(out.results, undefined, remote, own), delivery: null, unresolved };
+    const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(rows)), {});
+    return { results: fenceTranscriptRows(out.results, undefined, remote), delivery: null, unresolved };
   }
   const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}) });
-  const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results), d.delivery.date_header === true, own), d.delivery);
-  return { results: fenceTranscriptRows(capEvidenceToBudget(out.results, out.meta, true, remote, own), { count: text => countEvidenceTokens(text, out.meta.tokenizer), delivery: out.meta }, remote, own), delivery: out.meta, unresolved };
+  const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results), d.delivery.date_header === true), d.delivery);
+  return { results: fenceTranscriptRows(capEvidenceToBudget(out.results, out.meta, true, remote), { count: text => countEvidenceTokens(text, out.meta.tokenizer), delivery: out.meta }, remote), delivery: out.meta, unresolved };
 }
 
 /** SHA-256 over the delivered evidence (see docs/evidence-delivery.md). */

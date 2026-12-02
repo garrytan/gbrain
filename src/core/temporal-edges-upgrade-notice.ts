@@ -4,12 +4,11 @@
 // that cannot both hold (paid chat calls; applied automatically for models
 // certified in held-out runs, proposals for every other model). Printed by `gbrain post-upgrade` once.
 import type { BrainEngine } from './engine.ts';
-import { directiveBlock } from './agent-markers.ts';
-import { isHumanStdout } from './interaction.ts';
+import { agentBlock } from './agent-markers.ts';
 
 export const TEMPORAL_EDGES_NOTICE_SHOWN_KEY = 'graph.temporal_notice_shown';
 
-export async function temporalEdgesUpgradeNotice(engine: BrainEngine, opts: { human?: boolean } = {}): Promise<string[] | null> {
+export async function temporalEdgesUpgradeNotice(engine: BrainEngine): Promise<string[] | null> {
   const shown = await engine.getConfig(TEMPORAL_EDGES_NOTICE_SHOWN_KEY);
   if (shown != null && shown.trim() !== '') return null;
   let model: string | null = null;
@@ -31,7 +30,7 @@ export async function temporalEdgesUpgradeNotice(engine: BrainEngine, opts: { hu
     '[gbrain] traverse_graph, the relational search arm) return what is true today;',
     '[gbrain] former relationships stay queryable with status "all", as_of or during.',
     '═══════════════════════════════════════════════════════════════',
-    ...directiveBlock({
+    ...agentBlock({
       ask: 'Keep live-by-default graph reads and the nightly relationship check?',
       why: 'Pages are re-read without any model call to date relationships from timeline lines ("left Acme", "joined Widget"), ' +
         '"Ended works_at [[companies/x]]" lines and past-tense prose, so "who works at X" stops listing former employees. ' +
@@ -49,7 +48,6 @@ export async function temporalEdgesUpgradeNotice(engine: BrainEngine, opts: { hu
     }, {
       showUser: 'GBrain now tracks when relationships started and ended, so it stops treating old jobs as current. A nightly check can also ' +
         'suggest which of two conflicting relationships ended, using your chat model (a small paid call per changed person or company). Keep both on?',
-      human: opts.human,
     }).trimEnd().split('\n'),
     '',
   ];
@@ -58,7 +56,7 @@ export async function temporalEdgesUpgradeNotice(engine: BrainEngine, opts: { hu
 /** Prints the notice once and stamps it. Best-effort: never blocks the upgrade. */
 export async function printTemporalEdgesUpgradeNotice(engine: BrainEngine, log: (line: string) => void = console.log): Promise<boolean> {
   try {
-    const lines = await temporalEdgesUpgradeNotice(engine, { human: isHumanStdout() });
+    const lines = await temporalEdgesUpgradeNotice(engine);
     if (!lines) return false;
     for (const line of lines) log(line);
     await engine.setConfig(TEMPORAL_EDGES_NOTICE_SHOWN_KEY, new Date().toISOString());

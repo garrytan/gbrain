@@ -1115,17 +1115,7 @@
       "identity": {
         "hasSwitchCase": true,
         "phase": "post-connect",
-        "preConnectRules": [
-          {
-            "condition": "command === 'identity' && await (await import('../commands/identity.ts')).maybeDelegateOwnerCard(loadConfig(), args)",
-            "connectsEngine": false,
-            "refusesThinClient": false,
-            "routesThinClient": false,
-            "terminates": true,
-            "thinClientCheck": false,
-            "unconditionalFor": []
-          }
-        ],
+        "preConnectRules": [],
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },

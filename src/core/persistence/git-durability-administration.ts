@@ -19,7 +19,6 @@ import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'no
 import { join, relative } from 'node:path';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
-import { belongsToGitCheckout } from './root-registry.ts';
 import { durableSsrfFlags, GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS } from '../git-remote.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { NON_FAST_FORWARD } from './effect-git.ts';
@@ -36,6 +35,7 @@ import { refusalEnvelope, retryParkedEffects } from './effect-retry.ts';
 import { GIT_PUSH_CODES } from './git-push-holds.ts';
 import { patchManagedDurabilityBlock } from '../brain-repo-durability.ts';
 import { findResolverFile } from '../resolver-filenames.ts';
+import { managesWorktrees, requireRawSql } from '../rust-engine/errors.ts';
 
 export const GIT_DURABILITY_PARAMS = ['source_id', 'enable', 'disable', 'pat_file', 'dry_run', 'admin_intent', 'expected_state'] as const;
 
@@ -78,13 +78,12 @@ async function git(root: string, args: string[], auth = false): Promise<{ code: 
  * The checkout must be a Git checkout on a born branch before durability can
  * be enabled: a detached HEAD would push the wrong ref, and an unborn branch
  * (a fresh `init --git` root with no commit yet, #6332) has nothing to push
- * and is named as such, not as a detached HEAD. GST-4933: `worktreeRoot` (the bound worktree root; `root` itself unless
- * `root` is a source folder inside it) must hold the `.git`: a folder a checkout only encloses is not that checkout.
+ * and is named as such, not as a detached HEAD.
  */
-export async function inspectDurabilityCheckout(root: string, worktreeRoot = root): Promise<{ branch: string; remote: string | null; merge: string | null }> {
+export async function inspectDurabilityCheckout(root: string): Promise<{ branch: string; remote: string | null; merge: string | null }> {
   const checkout = classifyGitCheckout(root);
-  if (checkout !== 'git' || !belongsToGitCheckout(worktreeRoot)) {
-    throw opError('git_checkout_required', `${root} is not ${checkout === 'git' ? 'the root of' : 'inside'} a Git checkout, so its Git effects have nothing to commit to.`,
+  if (checkout !== 'git') {
+    throw opError('git_checkout_required', `${root} is not inside a Git checkout, so its Git effects have nothing to commit to.`,
       'Initialize the canonical root as a Git repository (git init, a first commit, and a remote) on the brain host, then rerun; a database-only source needs no Git durability.');
   }
   const symbolic = await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
@@ -176,23 +175,15 @@ export async function wireDurabilityCredential(root: string, remote: string | nu
   return { status: 'fixed', detail: `wired a repo-scoped credential for ${host} (store 0600; replaces an earlier token for that host)` };
 }
 
-/** A failed Git effect held on one of $2's codes: a parked target with it, or (#7378) a push that failed without parking. */
-const HELD_ON_CODES = `e.error_code=ANY($2::text[]) OR e.error_code='targets_parked'
-  AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(e.data->'parked','[]'::jsonb)) p WHERE p->>'error_code'=ANY($2::text[]))`;
-
 /**
  * #7378: unsettled Git effects of the source held on these codes but bound to another (former) worktree. A retry of the
  * current worktree never reaches them (the binding guard refuses their stale binding), so an empty retry is not their
  * resolution: they are named with the settle preview that can account for them.
  */
 async function formerWorktreeHolds(engine: BrainEngine, sourceId: string, worktreeId: string, codes: readonly string[]) {
-  const [row] = await engine.executeRaw<{ effects: number; code: string | null; worktree_ids: string[]; requests: string[] }>(`SELECT count(*)::int AS effects,
-      min(CASE WHEN e.error_code=ANY($2::text[]) THEN e.error_code ELSE (SELECT min(p->>'error_code') FROM jsonb_array_elements(e.data->'parked') p
-        WHERE p->>'error_code'=ANY($2::text[])) END) AS code,
-      array_agg(DISTINCT e.worktree_id::text) AS worktree_ids, (array_agg(DISTINCT r.request_id::text))[1:5] AS requests
-    FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE e.source_id=$1 AND e.worktree_id IS DISTINCT FROM $3::uuid AND e.kind='git' AND e.state='failed'
-      AND NOT (e.data ? 'settled') AND (${HELD_ON_CODES})`, [sourceId, [...codes], worktreeId]);
-  if (!row?.effects || !row.code) return {};
+  // The aggregate comes from the Git durability store (engine-sql/git-durability.ts), so a Rust brain answers it from its effect records.
+  const row = await (await engine.gitDurabilityStore()).formerWorktreeHolds(sourceId, worktreeId, codes);
+  if (!row.effects || !row.code || !row.worktree_ids || !row.requests) return {};
   const command = ['gbrain', 'sources', 'writer', 'settle-effects', sourceId, '--parked-code', row.code, '--dry-run'];
   return { former_worktree: { effects: Number(row.effects), command, worktree_ids: row.worktree_ids, requests: row.requests,
     why: `${row.effects} held Git effect(s) of source ${sourceId} (requests ${row.requests.join(', ')}) belong to former canonical worktree ${row.worktree_ids.join(', ')}, not the current ${worktreeId}: retry cannot run them (their binding changed) and this preview does not resolve them, so its counts do not include them. Preview settling them on proof: ${command.join(' ')}` } };
@@ -226,11 +217,7 @@ function hiddenTargetRefusal(row: { request_id: string; slug: string }): Omit<Pa
  * a host or binding problem (`owner_unavailable`) still stops the whole run.
  */
 export async function retryParkedPushes(engine: BrainEngine, worktreeId: string, dryRun: boolean, codes: readonly string[] = GIT_PUSH_CODES): Promise<ParkedPushRetry> {
-  const rows = await engine.executeRaw<{ source_id: string; id: string; request_id: string; slug: string }>(`
-    SELECT DISTINCT e.source_id,r.id::text AS id,r.request_id::text AS request_id,r.slug FROM persistence_effects e
-      JOIN persistence_requests r ON r.id=e.request_id
-     WHERE e.worktree_id=$1::uuid AND e.kind='git' AND e.state='failed' AND e.recovery IS NULL AND NOT (e.data ? 'settled') AND (${HELD_ON_CODES})
-     ORDER BY e.source_id,request_id,id`, [worktreeId, [...codes]]);
+  const rows = await (await engine.gitDurabilityStore()).parkedPushRequests(worktreeId, codes);
   let queued = 0, unchanged = 0;
   const refused: ParkedPushRefusal[] = [];
   for (const row of rows) {
@@ -312,6 +299,9 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
     report.tracking_remote = checkout.remote;
   }
   if (token && checkout) {
+    // The parked-push retry below runs on the typed Git durability store, which a user's Rust brain (no raw SQL, no managed
+    // worktrees) does not serve: refuse before the credential store and the repo's git config change, so "nothing ran" holds.
+    if (!managesWorktrees(engine)) requireRawSql(engine, 'writer git-durability --pat-file (its parked-push retry)');
     report.credential = await wireDurabilityCredential(root, checkout.remote, token, input.dryRun);
     // Only after the credential write succeeded: one more attempt per parked push of this worktree.
     const parked = await retryParkedPushes(engine, binding.worktree_id, input.dryRun);
@@ -352,10 +342,10 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
         verify: { argv: ['gbrain', 'sources', 'writer', 'status', input.sourceId, '--json'] } } };
   }
   const queued = await engine.transaction(async tx => {
-    await tx.executeRaw("SELECT set_config('lock_timeout','2000ms',true),set_config('synchronous_commit','on',true)");
+    const store = await tx.gitDurabilityStore();
+    await store.bound();
     await assertWriterAdminState(tx, expectedState);
-    const [updated] = await tx.executeRaw<{ git_durability: GitDurabilitySetting }>(`UPDATE persistence_host_bindings SET git_durability=$3
-      WHERE worktree_id=$1::uuid AND host_id=$2::uuid RETURNING git_durability`, [binding.worktree_id, binding.owner_host_id, target]);
+    const updated = await store.setHostBindingDurability(binding.worktree_id, binding.owner_host_id!, target);
     if (!updated) throw opError('source_changed', 'The host binding disappeared while the setting was being recorded.',
       `Source ${input.sourceId}'s host binding was removed by another topology change, so nothing was recorded. Inspect writer status before trying again.`, { fix: statusFix(input.sourceId) });
     return target === 'enabled' ? await requeueGitDurabilityCatchUp(tx, binding, plan.map(effect => effect.id)) : [];

@@ -72,6 +72,7 @@ pub use repair_reads::{
 pub use site_reads::{
     DeleteTimelineRowsInput, SegmentedTimelineInput, TimelineOrphanInput, TimelineRowDeletion,
 };
+pub(crate) use twin_move::{move_twin_timeline, twin_timeline_reference};
 
 const MICROS_PER_DAY: i64 = 86_400_000_000;
 /// Second byte of an event index key.
@@ -455,14 +456,7 @@ fn joined_entries(
         let Some(depth) = page(entry.page_id)?.filter(|p| p.deleted_at_us.is_none()) else {
             continue;
         };
-        if !in_scope(scope, &depth)
-            || crate::generations::timeline_hidden_by_rederive(
-                read,
-                entry.id,
-                entry.page_id,
-                entry.event_page_id,
-            )?
-        {
+        if !in_scope(scope, &depth) {
             continue;
         }
         if let Some(policy) = policy

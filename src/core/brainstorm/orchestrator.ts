@@ -78,8 +78,8 @@ import { ensureWellFormed } from '../text-safe.ts';
 
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { withBudgetTracker } from '../ai/gateway.ts';
-import { isHumanStderr, isInteractive } from '../interaction.ts';
-import { directiveBlock } from '../agent-markers.ts';
+import { isInteractive } from '../interaction.ts';
+import { agentBlock } from '../agent-markers.ts';
 import {
   computeRunId,
   loadCheckpoint,
@@ -352,13 +352,12 @@ export async function previewCostAndWait(opts: {
   if (opts.skip) return { aborted: false, estimate };
   if (!interactive) {
     // A4 "no silent flip": unattended runs keep proceeding, under the hard cap, and say so.
-    const human = opts.interactive === undefined && isHumanStderr();
-    opts.stderrWrite(directiveBlock({
+    opts.stderrWrite(agentBlock({
       why: `${opts.profile.label} runs unattended: about ${fmtUsd(estimate)} of model spend${opts.capUsd !== undefined ? `, hard-capped at ${fmtUsd(opts.capUsd)} (--max-usd)` : ''}.`,
       consent: 'paid',
       next: 'run',
-      if_no: human ? 'Lower the spend cap with --max-usd <usd>.' : 'Tell the user the spend is happening; lower it with --max-usd <usd>.',
-    }, { human }));
+      if_no: 'Tell the user the spend is happening; lower it with --max-usd <usd>.',
+    }));
     return { aborted: false, estimate };
   }
   opts.stderrWrite(`[${opts.profile.label}] Press Ctrl-C within 10s to abort, or wait to proceed...\n`);
@@ -394,27 +393,18 @@ export async function loadCalibrationContext(
   engine: BrainEngine,
   opts: { holder: string; holders?: string[]; sourceId?: string }
 ): Promise<{ active_bias_tags: string[]; pattern_statements: string[] } | null> {
-  const useList = Boolean(opts.holders && opts.holders.length > 1);
-  const holderClause = useList ? 'holder = ANY($1::text[])' : 'holder = $1';
-  const params: unknown[] = [useList ? opts.holders : opts.holder];
-  const sourceClause = opts.sourceId ? 'AND source_id = $2' : '';
-  if (opts.sourceId) params.push(opts.sourceId);
-  let rows: Array<{ active_bias_tags: string[]; pattern_statements: string[] }>;
+  let row: { active_bias_tags: string[]; pattern_statements: string[] } | null;
   try {
-    rows = await engine.executeRaw(
-      `SELECT active_bias_tags, pattern_statements
-         FROM calibration_profiles
-         WHERE ${holderClause} ${sourceClause}
-         ORDER BY generated_at DESC
-         LIMIT 1`,
-      params
-    ) as Array<{ active_bias_tags: string[]; pattern_statements: string[] }>;
+    row = await engine.getLatestCalibrationProfile({
+      holder: opts.holder,
+      ...(opts.holders && opts.holders.length > 1 ? { holders: opts.holders } : {}),
+      sourceId: opts.sourceId || undefined,
+    });
   } catch {
     // Pre-v0.36.1 brains: calibration_profiles table doesn't exist.
     return null;
   }
-  if (rows.length === 0) return null;
-  const row = rows[0];
+  if (!row) return null;
   const tags = Array.isArray(row.active_bias_tags) ? row.active_bias_tags : [];
   const patterns = Array.isArray(row.pattern_statements) ? row.pattern_statements : [];
   if (tags.length === 0) return null; // codex #8 cold-start gate

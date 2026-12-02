@@ -352,12 +352,7 @@ such a chunk (a segmented page of one of its sources) needs `SELECT` on it;
 without it those reads fail with `permission_denied` (42501). A role that sees
 no such chunk, as every role does while no page is segmented
 (`pages.segmented_storage` is off by default), reads as before without the
-grant (`test/e2e/segmented-switch-off-rls.test.ts`). Search and page reads also
-check `needs_rederive` so cross-source derived pages marked after a purge stay
-hidden; a restricted read role needs `SELECT` and `needs_rederive_scope_filter`
-on `needs_rederive` (without `SELECT`, those reads fail closed with
-`permission_denied` (42501); with `SELECT` and no permissive policy under RLS,
-they also fail closed and return no rows). Grant it together with
+grant (`test/e2e/segmented-switch-off-rls.test.ts`). Grant it together with
 these policies, never with an open one, or the role reads every source's segment
 text. A scoped role then sees exactly the segment rows of its sources:
 
@@ -382,12 +377,6 @@ CREATE POLICY page_body_staging_texts_scope_filter ON page_body_staging_texts
 CREATE POLICY sources_scope_filter ON sources
   USING (current_setting('app.scopes', true) = '*'
          OR id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
--- Search and page reads check needs_rederive to hide cross-source purged pages;
--- a scoped role sees marks for its own sources (and source-less marks).
-CREATE POLICY needs_rederive_scope_filter ON needs_rederive
-  USING (current_setting('app.scopes', true) = '*'
-         OR source_id IS NULL
-         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
 -- No source_id of their own: visible exactly when their staging or page is
 -- (the pages policy filters the subquery). content_chunks holds every page's
 -- chunk text, segmented or not.
@@ -418,7 +407,7 @@ CREATE POLICY page_segment_derivation_purge_pages_scope_filter ON page_segment_d
 -- A read role that searches and reads pages. The other tables it reads
 -- (config, timeline_entries, facts, ...) need policies of their own.
 GRANT SELECT ON pages, content_chunks, page_body_manifest, page_segment_texts,
-  page_view_digests, sources, needs_rederive TO <reader-role>;
+  page_view_digests, sources TO <reader-role>;
 
 -- If the runtime role OWNS these tables, as for pages:
 ALTER TABLE page_segment_texts FORCE ROW LEVEL SECURITY;
@@ -432,7 +421,6 @@ ALTER TABLE page_derivation_spend FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purges FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purge_pages FORCE ROW LEVEL SECURITY;
 ALTER TABLE content_chunks FORCE ROW LEVEL SECURITY;
-ALTER TABLE needs_rederive FORCE ROW LEVEL SECURITY;
 ```
 <!-- gbrain:segmented-rls-recipe:end -->
 
@@ -1766,18 +1754,37 @@ or relative `database_path` refuses `config_error` before the addon loads. Findi
 addon, and refusing a missing or mismatched one, belong to the loader (below), not the shell.
 
 - **Capabilities.** The engine reports a capability only when it serves every `BrainEngine` member of that
-  capability (`src/core/rust-engine/store-capabilities.ts`). Today that is `schema`, `sources`, `config`, `page_versions`, `tags`, `embeddings`, `keyword_search`, `vector_search`,
-  `graph`, `facts`, `files`, `salience`, `raw_data`, `eval_capture`, `ingest_log`, `dream_verdicts`, `contradictions` and
-  `ontology`. `links`, `timeline`, `takes` and `code_edges` are not reported: each still has a member that refuses
-  (listed under "What a Rust brain serves now").
+  capability (`src/core/rust-engine/store-capabilities.ts`). Today that is `schema`, `transactions`, `access_control`, `sources`, `health`, `config`, `page_body`, `tags`,
+  `embeddings`, `keyword_search`, `vector_search`, `timeline`, `graph`, `code_edges`, `salience`, `raw_data`, `telemetry`,
+  `ingest_log`, `dream_verdicts`, `ontology`, `entity_identities` and `belief_ledger`.
   Each member it does not serve refuses `engine_capability_missing` with the capability as `reason` (`raw_sql`,
   `pages`, `search`, ...), the member in `detail`, and `written=nothing`, before any work.
   `src/core/rust-engine/members.ts` maps every member to its capability; the type fails when a new `BrainEngine`
   member is not classified. What each capability still lacks is under "What a Rust brain serves now".
 - **One owner process per brain.** `connect()` takes the kernel lock `<database_path>.gbrain-owner.lock`; its
   holder opens the store and serves it on `<database_path>/.gbrain-owner.sock` (`ownerRole` `'owner'`). Any other
-  process is a `'client'` that forwards each call; transactions refuse there. Limits and errors:
-  `docs/designs/RUST_ENGINE.md` ("Process model").
+  process is a `'client'` that forwards each call; transactions refuse there, so three journaled writes of the CLI
+  (`put_page`, `add_tag` and `remove_tag`: `gbrain put`, `tag` and `untag`) go whole to the owner instead, whether
+  the owner is `gbrain jobs work` or `gbrain serve`. The owner checks the caller's own CLI writer grant before it runs
+  the write, then runs it as that writer, so the journal names the caller; an owner from an older build is refused
+  `engine_capability_missing` reason `owner_operations`. The owner runs it with its own settings, so a write sent
+  over the owner socket runs only when the settings that write reads equal the caller's (under a ready `gbrain serve`
+  a CLI write goes over the serve's persistence socket instead, which carries no setting hashes): the target source's
+  schema pack, the content checks, the effective chunk cap, the fence cap and parse limits and the content classifier
+  (the module loaded, by real path and content). Any difference refuses `engine_capability_missing` reason
+  `owner_settings`, naming each setting, and nothing is written; give both processes the same config, or stop the
+  owner. A setting the write does not read (another provider key, a DB-only setting) never refuses it. A forwarded
+  write whose answer is lost names its request id and the receipt read (`gbrain write-request -- <id>`); a rerun with
+  that id never writes twice. remember from a second process refuses while a jobs worker owns a Rust brain; run it in
+  the owner or with serve (reason `transactions`, nothing saved). The other journaled writes (`forget`, `put_pages`,
+  `append_page`, `edit_page`, `capture`, `delete_page` and purges, `restore_page`, `revert_version`, timeline and
+  takes writes, skill writes, `extract_facts`) from a second process refuse while a jobs worker owns a Rust brain
+  (reason `transactions`, nothing written); run them in the owner or with serve. Link writes from a second process
+  refuse while a jobs worker owns a Rust brain (reason `owner_link_writes`, nothing sent); run them in the owner or
+  with serve. Known gaps: `docs/designs/RUST_ENGINE.md`. A dry run is not sent to the owner socket: under a ready
+  `gbrain serve` it goes over the serve's persistence socket as any CLI operation does, and otherwise it runs in the
+  client. Limits and
+  errors: `docs/designs/RUST_ENGINE.md` ("Process model").
 - **SQL-only paths.** Code that only works through SQL (migrations, engine migration and graduation,
   embed backfill, page-body staging) takes the kind as `EngineKind`, narrows it with `sqlEngineKind` or
   `isRustEngineKind` (`src/core/sql-engine-kind.ts`), and refuses a Rust brain with `engine_capability_missing` reason `raw_sql` instead of treating it as Postgres. Cycle locks
@@ -1839,15 +1846,13 @@ that is not connected refuses `engine_closed`. These members run on the store (`
 - Versions, chunks and timeline: `createVersion`, `getVersions`, `revertToVersion`, `upsertChunks`, `sealChunks`,
   `setChunkerVersion`, `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
   `deleteChunks`, `addTimelineEntry`, `addTimelineEntriesBatch`, `getTimeline`, `getTimelineForDate`, `getSince`,
-  `getOnThisDay`, `getLastSeen` and `upsertEventProjection`. `page_versions` is reported. `timeline` is not, because
-  `removeTimelineRows`, `updateTimelineDetails`, `readRowTrustRows`, `listStoredTimelineRowsOrdered` and
-  `deleteTimelineRows` still refuse. `chunks` stays unreported, because `deleteChunksExcept`, `writeTextProjectionSeal`, `moveChunkIndexes` and
-  `getChunkReuseRows` still refuse. Reads: `rust/docs/store/chunk_queries.md` and `timeline_queries.md`.
+  `getOnThisDay`, `getLastSeen` and `upsertEventProjection`. `timeline` is reported. `page_versions` stays unreported
+  because `readDreamPreRunRevision` still refuses, and `chunks` because `listLiveChunksByIds` does. Reads: `rust/docs/store/chunk_queries.md` and `timeline_queries.md`.
 - Links and graph: `addLink`, `addLinksBatch`, `removeLink`, `getLinks`, `getBacklinks`, `traverseGraph`,
   `traversePaths`, `traversePathsDetailed`, and the link reads in `rust/docs/store/link_queries.md` (`getBacklinkCounts`,
   `getAdjacencyBoosts`, `relationalFanout`, `findOrphanPages`, `supersedingPageSlugs`, `pagesLinkingTo`, ...). Every
-  member of `graph` is served, so `graph` is reported. `links` is not: `lockRegisteredSourceIds`, `replaceWantedLinkRows`,
-  `readLinkContextMatches`, `readLinkContextOriginPages` and `listAmendmentsNotApplied` still refuse.
+  member of `graph` is served, so `graph` is reported; `links` is not, because members such as `listLinkContexts`,
+  `recordEdgeProposal` and `readEdgeProposal` still refuse.
 - Vectors and embeddings: `searchVector` and `searchTakesVector` (an exact scan over the stored vectors, scored as
   pgvector scores them), the embedding state members (`getEmbeddingsByChunkIds`, `cosinesByChunkIds`, `listStaleChunks`,
   `setPageEmbeddingSignature`, `updateTakeEmbeddings`, ...) and `upsertChunks` and `sealChunks` with the vector a chunk
@@ -1863,13 +1868,13 @@ that is not connected refuses `engine_closed`. These members run on the store (`
   (`facts`; `rust/docs/store/facts.md`). A caller policy these members cannot honour
   refuses `engine_capability_missing`. Contracts: `rust/docs/store/facts.md`, `ontology.md`, `eval_capture.md`.
 - Takes, salience, stats and the ingest log, alias and slug members, and the extraction and page-listing reads:
-  `rust/docs/store/takes.md`, `salience.md`, `stats.md`, `aliases.md`, `extraction.md` and `page_ops.md`. The `salience` and `ingest_log`
-  capabilities are reported; `takes` is not, because `matchTakeRows`, `deleteTakeRows`, `listLiveTakesByIds` and
-  `findTakeId` still refuse.
+  `rust/docs/store/takes.md`, `salience.md`, `stats.md`, `aliases.md`, `extraction.md` and `page_ops.md`. The `salience`
+  and `ingest_log` capabilities are reported; `takes` is not, because the take consolidation reads still refuse.
 - Facts and ontology claims, page operations, raw data and files, eval capture, dream verdicts, contradiction runs and
   the code call graph: `rust/docs/store/facts.md`, `ontology.md`, `page_ops.md`, `raw_files.md`, `eval_capture.md`,
-  `dream.md`, `contradictions.md` and `code_edges.md`. The `facts`, `raw_data`, `files`, `eval_capture`,
-  `dream_verdicts` and `contradictions` capabilities are reported; `code_edges` and `pages` are not (`page_ops.md` says why for `pages`).
+  `dream.md`, `contradictions.md` and `code_edges.md`. The `raw_data`, `dream_verdicts`, `code_edges`
+  and `ontology` capabilities are reported; `facts`, `files`, `eval_capture`, `contradictions` and `pages` are not,
+  because some of their typed members still refuse (`page_ops.md` says why for `pages`).
 - Keyword and title search: `searchKeyword`, `searchKeywordChunks`, `countKeywordPages`, `searchKeywordPages`,
   `searchTitles` and `findByTitleFuzzy`. They rank with a port of PostgreSQL's `ts_rank`, `ts_rank_cd` and
   `websearch_to_tsquery` (english), so their answers match PGLite's (`rust/docs/store/keyword.md`). Every member of
@@ -1881,6 +1886,10 @@ that is not connected refuses `engine_closed`. These members run on the store (`
   `page_body` capability stays unreported.
   A whole-body `putPage` over a segmented page refuses, as on PGLite (`rust/docs/store/page_body.md`), and so does a
   plain (unsealed) `upsertChunks`, `invalid_state` before it writes.
+- Vector search: `searchVector` and `searchTakesVector` (an exact scan over the stored vectors, scored as pgvector
+  scores them) and `cosinesByChunkIds` (the same score, read from only the pages that hold the asked chunk ids, found
+  by key; `rust/docs/store/vectors.md`, `rust/docs/store/keyed-index.md`, `rust/docs/store/embeddings.md`). The `vector_search`
+  capability is reported, so hybrid search reads its vector arm. The store has one vector column, PGLite's `embedding`.
 
 A served member never drops what it cannot keep. An option or input the store has no home for, or cannot answer the
 way PGLite does, refuses `engine_capability_missing` and writes nothing. These are refused today:
@@ -1890,12 +1899,8 @@ way PGLite does, refuses `engine_capability_missing` and writes nothing. These a
   active column refuses, `rust/docs/store/embeddings.md`);
 - a `putPage` with a `source_path` into a source in source-root slug mode whose directory is below its repository root
   (only the files on disk can say whether another page already holds that file, and the store cannot read them);
-- `listPages` with `listColumnsOnly`;
-- `resolveSlugs` when the store's answer is empty (`src/core/rust-engine/store-members/pages.ts:81`). The store answers
-  the live page with exactly that slug, else up to five fuzzy matches (trigram title similarity or a slug containing the
-  text); the member passes a non-empty answer through;
 - a `getChunks` or `getChunkPage` over more than one distinct `sourceIds` entry;
-- a vector search with `where`, a date bound, `minTrust` or `suppressFlagged` (`rust/docs/store/vectors.md`);
+- a vector search with a date bound in a shape other than an ISO date (`rust/docs/store/vectors.md`);
 - an input of a raw-data, page-operation, salience, facts, ontology, chronicle or code-edge read the store cannot
   reproduce, including a privacy policy wider than the store's (each `rust/docs/store/*.md` page lists them);
 - a keyword or title search with a CJK query, a text search configuration other than `english`, a truthy
@@ -1975,6 +1980,16 @@ runs on PGLite alone without the flag.
 - `belief_ledger` is a subsystem, not a `BrainEngine` member: `src/core/belief/` appends and reads belief events through
   `executeRaw`. The Rust engine never reports `raw_sql` (design D18), so the ledger refuses until its reads and appends
   have typed members. Nothing in the Rust engine writes belief events today.
+
+### Topology recovery on the Rust engine
+
+A managed clone (`sources add --url`, `sources reclone`) and the recovery of an interrupted source lifecycle change run
+on the typed topology store (`engine-sql/topology-store.ts`) once the engine holds managed worktrees
+(`managed_persistence`). A user's Rust brain still withholds that capability, and has no raw SQL, so it refuses these
+steps by name (`member=managed_source_clone` or `member=source_topology_recovery`, `written=nothing`) before any
+principal, lock, row, directory or git clone is touched. Doctor `topology_recovery_stopped` and `sources writer status
+--json` (`topology_recoveries`) name the stop; finish the change from a pglite or postgres engine. A test Rust engine with
+the hold lifted serves the steps (test/engine-parity/managed-recovery-on-rust.test.ts).
 
 ## Rust engine shadow mode
 
@@ -2062,8 +2077,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
 - **Doctor.** `rust_engine_addon` checks the installed addon when shadow mode is on and is not applicable otherwise.
 - **Writer observations (swap eligibility).** While shadow mode is on, each process that writes to the brain through
   gbrain notes itself in `engine_writer_observations`: its host id, the name its database connections carry, its
-  command kind and gbrain version, the write protocol it speaks (`write_protocol`: 2 in this build; an older build's row
-  has none), and when it first and last wrote. The note runs after the write committed, in its
+  command kind and gbrain version, the write protocol it speaks (`write_protocol`: 3 in this build, where 2 keeps the write-sample record and 3 also
+  counts the warm transaction's writes for criterion 5; an older build's row has none), and when it first and last wrote. The note runs after the write committed, in its
   own short transaction, at most every 10 minutes per process; a rolled-back transaction leaves none. A brain without
   a shadow keeps the table empty.
 - **Writer hooks (Postgres brains).** `start --yes` adds one statement-level trigger, `gbrain_writer_note`, to every
@@ -2352,15 +2367,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
   displace (with every relation that points at the displaced row: its dependents, and copied rows the primary sets to NULL when it goes,
-  such as a page's `files`). A write that invalidates the whole owner-only marks table without naming a mark (a page, fact, take or
-  timeline delete, a source update: their triggers mark rows the arguments do not name) closes the table in the store while the
-  primary's guard is on (its held flag, or an owner-only source the follower login reads; a login that cannot read the
-  sources counts as guarded): the follower stores one closure mark, so a non-owner read in the function form shows no page,
-  fact, take or timeline entry, including one stored after the closure. It stays closed until a walk of the marks that started
-  after the closure was stored reads every interval and then removes the closure; every interval before the end keeps it, so a
-  walk that stops part way, or one that resumes another walk, leaves it closed, and a closure stored again during a walk
-  outlasts that walk. A pass whose login reads only some marks deletes nothing and leaves it closed. The closure adds no lag
-  sample and is not counted as a repaired row. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
+  such as a page's `files`). **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
   only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
   seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
   `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next
@@ -2639,28 +2646,12 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   first open). The open waits up to about 2 s for the lock; the first open that stays busy makes the child go quiet, so the parent's
   watchdog restarts it with its backoff. A takeover refused as busy, `store_absent` or `seed_changed` fails that call, creates nothing,
   and the next call asks again. A child refused for any of these reasons names no evidence epoch, so it never publishes or replaces
-  the manifest of the seed's owner. An open that outlasts the child's open deadline is unknown, not new: nothing was verified about the store,
-  so the child is refused the same way (no evidence epoch from `seed.json`; only a confirmed seed mismatch or `stop --delete` starts a new
-  one) and goes quiet so its watchdog restarts it. A child with no engine (the addon did not load, or the open was refused, failed or timed out) is
+  the manifest of the seed's owner. A child with no engine (the addon did not load, or the open was refused, failed or timed out) is
   never the owner of the store: it does not rewrite `follower.json`, take a seal or truncate the invalidation lines. A child started
   while the first seed is still running (no `seed.json` or no `store/`, and no reseed in progress) keeps heartbeating and asks the
   admission again on its heartbeat, at most once per beat; when the finished seed is there it opens the store, opens the evidence
   epoch of that seed and starts its follower. A store still locked on that try (the seed writes `seed.json` before it closes its own
-  handle on the store) is asked again on a later beat the same way. `seed.json` is not the whole identity: the store holds its own seed
-  record, and every open (the first and a takeover) asks the open store for it (`storedSeedId`, through the engine's `verifyStore` hook,
-  under the same lock). A store with no seed record (an empty `store/` beside a `seed.json`, as a partial restore leaves) is refused with
-  `store_unseeded`, and the store of another seed with `store_seed_mismatch`; either way the store is closed, the child names no evidence
-  epoch, and it stays up with no engine and answers `unavailable` (`open_failed:store_unseeded` or `open_failed:store_seed_mismatch`
-  in the ledger), so nothing is compared against a store that is not the seed's. A store the child cannot read (`rust_store_unreadable`) is refused the same way. A child refused for one of these three goes quiet once `seed.json` names another seed than the one it started under, so its watchdog restarts it and the new child opens the store the reseed made. The seed check comes before the format move: a writable
-  open moves a seeded store from its native format to 19, so the engine first asks which seed the store holds through a read of the seed record that
-  writes nothing and does not upgrade the store (`storedSeedIdAt`). A refused store stays byte for byte as it was, at its native format, where the build that seeded it still reads it; an
-  accepted one is then opened the usual way, which makes the move, and is asked once more under the same lock. Only when the read-only
-  open cannot run (an addon built before it, a record file a crash left open) does the engine ask through a writable open that keeps the
-  number (`keepSeedFormat`): the refused store then keeps its format when it is at the native one, though its record file may be rewritten; one at an older native format is upgraded and moved to 19 in one transaction. It does not ask again: run
-  `gbrain engine shadow reseed` to replace the store. A child that finds another process already owning the store (it would be that owner's client) has no store of
-  its own to ask, so it never compares through that owner: the open is refused with `owner_unverified` before any read goes out. That
-  refusal is transient. The child names no evidence epoch, answers `unavailable` (`open_failed:owner_unverified`), and asks again on each
-  heartbeat; once the owner has gone, its own open takes the store and checks it as above. A store that cannot be asked (an addon built before `storedSeedId`, or a call that fails) is refused with `store_unverified` the same way (`open_failed:store_unverified`, no evidence epoch), since nothing shows the store is the right one; so no failure of the identity check leaves a child comparing or naming an epoch. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  handle on the store) is asked again on a later beat the same way. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
   sides still stops the run (`retire_blocked`). A `seed-progress.json` or `seed-incomplete.json` the finished seed left beside it (a crash

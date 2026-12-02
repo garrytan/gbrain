@@ -159,6 +159,15 @@ pub struct PrivacyPolicy {
     /// the policy's own `owner_read`.
     #[serde(default)]
     pub provenance_lineage: Option<bool>,
+    /// GBRA-231 (shared agents): an audience of several identities, one entry per member (`CallerAccess.audienceIdentities`,
+    /// each already validated or emptied by the TypeScript member). A page passes the page policy only when its readers meet
+    /// EVERY entry (`accessAllowedForAllSql`: one `readersAllowedSql` conjunct per identity), with the folder rules in
+    /// `satisfied_rule_ids` and the same origin and owner-only tests, so an audience never reads what any one of its members may
+    /// not. An empty entry meets no readers, as the SQL's empty identity does. Judged by the page policy ([`page_hidden`]) and
+    /// so by the entity and holding pages of a fact; the provenance page is judged by the empty identity, whatever the audience
+    /// ([`provenance_judge`]), as `privateProvenanceFilterUnderPolicy` does for it. Empty: no audience, the single `identity` decides.
+    #[serde(default)]
+    pub audience: Vec<Vec<String>>,
 }
 
 /// The terms of [`PrivacyPolicy::labelled_only`]: every principal a labelled-only writer may be named by, and the folder
@@ -350,7 +359,7 @@ pub(crate) fn hidden_by_private_provenance_with(
 
 /// `NAME_KEY_PAGE_DIRS` (src/core/entities/basename-dirs.ts): the directories whose page at
 /// `<dir>/<key>` covers a bare name key's facts for privacy.
-const NAME_KEY_PAGE_DIRS: [&str; 13] = [
+const NAME_KEY_PAGE_DIRS: [&str; 8] = [
     "people",
     "companies",
     "hosts",
@@ -359,11 +368,6 @@ const NAME_KEY_PAGE_DIRS: [&str; 13] = [
     "funds",
     "orgs",
     "organizations",
-    "deals",
-    "teams",
-    "products",
-    "services",
-    "vendors",
 ];
 
 /// Whether the row's provenance page (`source_markdown_slug`) fails the page policy: the
@@ -479,7 +483,7 @@ fn page_hidden_parts(
     owner_only: &OwnerOnlySources,
     labelled: Option<&LabelledOnly>,
 ) -> Result<bool> {
-    let allowed = member_access_allows(read, page, &policy.identity, policy, false, owner_only)?
+    let allowed = caller_access_allows(read, page, policy, owner_only)?
         && (!policy.entity_privacy
             || private_source_open(page, policy)
             || privacy_allows(read, page, policy.honor_aliases)?)
@@ -488,6 +492,42 @@ fn page_hidden_parts(
             None => true,
         };
     Ok(!allowed)
+}
+
+/// The member-access part of the caller's own page policy (`callerAccessSql`): for one caller, `accessAllowedSql` by the policy's
+/// identity; for an audience ([`PrivacyPolicy::audience`]), `accessAllowedForAllSql`: the readers test once per audience entry,
+/// every one of which must pass, with the caller record's satisfied rules (the intersection of every entry's, as the SQL reads
+/// them), the origin and owner-only tests as for one identity. A non-empty `identity` beside an audience is ANDed in as well, so a
+/// policy that names both is never wider than either.
+fn caller_access_allows(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    policy: &PrivacyPolicy,
+    owner_only: &OwnerOnlySources,
+) -> Result<bool> {
+    if policy.audience.is_empty() {
+        return member_access_allows(read, page, &policy.identity, policy, false, owner_only);
+    }
+    if !policy.identity.is_empty()
+        && !member_access_allows(read, page, &policy.identity, policy, false, owner_only)?
+    {
+        return Ok(false);
+    }
+    for identity in &policy.audience {
+        if !member_access_allows_satisfying(
+            read,
+            page,
+            identity,
+            &policy.satisfied_rule_ids,
+            policy,
+            false,
+            owner_only,
+            policy.owner_read,
+        )? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `holdingSlugSql`: `memory/unattributed`, or a slug ending in `/memory/unattributed`.
@@ -535,6 +575,23 @@ fn member_access_allows_by(
     } else {
         &[]
     };
+    member_access_allows_satisfying(
+        read, page, identity, satisfied, policy, derived, owner_only, owner_read,
+    )
+}
+
+/// [`member_access_allows_by`] with the satisfied folder rules named by the caller.
+#[allow(clippy::too_many_arguments)]
+fn member_access_allows_satisfying(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    identity: &[String],
+    satisfied: &[String],
+    policy: &PrivacyPolicy,
+    derived: bool,
+    owner_only: &OwnerOnlySources,
+    owner_read: bool,
+) -> Result<bool> {
     let folders = FolderAccess {
         satisfied,
         coverage: &policy.folder_coverage,
@@ -1230,13 +1287,18 @@ fn origin_restricted_by(
     let fm = &page.frontmatter;
     let source = page.source_id.as_str();
     let restricted = if page.page_type == "atom" {
-        origin_where(read, source, text(fm, "source_slug").as_deref(), closes)?
+        origin_where(
+            read,
+            source,
+            fm.field_text("source_slug").as_deref(),
+            closes,
+        )?
     } else if page.page_type == "question"
         || (page.page_type == "concept" && text(fm, "synthesized_by").is_some())
     {
         let mut any = false;
         for input in concept_inputs(read, page)? {
-            let origin = text(&input.frontmatter, "source_slug");
+            let origin = input.frontmatter.field_text("source_slug");
             if closes(&input)? || origin_where(read, &input.source_id, origin.as_deref(), closes)? {
                 any = true;
                 break;
@@ -1379,7 +1441,8 @@ fn derived_origin_private(
 /// `slug_rename_history` moved it to (`atomMovedOriginPrivateSql`, #8920).
 fn atom_origin_private(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
     let source = page.source_id.as_str();
-    let Some(slug) = text(&page.frontmatter, "source_slug") else {
+    // The kept digits, as `frontmatter ->> 'source_slug'` reads them (the doctor's lookup).
+    let Some(slug) = page.frontmatter.field_text("source_slug") else {
         return Ok(false);
     };
     let mut slugs = vec![slug.clone()];
@@ -1526,7 +1589,7 @@ mod tests {
         let plain = |page_type: &str, frontmatter: Value| {
             let mut page = base.clone();
             page.page_type = page_type.into();
-            page.frontmatter = frontmatter.as_object().unwrap().clone();
+            page.frontmatter = frontmatter.as_object().unwrap().clone().into();
             plain_page(&page)
         };
         assert!(plain("note", json!({})));
@@ -2391,5 +2454,232 @@ mod tests {
         // The form before the lineage flag judged the owner's own origin with no identity: it hid it.
         assert!(hidden("notes/owner-origin", false));
         assert!(!hidden("notes/open", false));
+    }
+
+    /// A page with `frontmatter` stored at `slug` (the audience tests need pages that name readers).
+    fn put_fm(store: &Store, slug: &str, frontmatter: Value) {
+        let input: PageInput = serde_json::from_value(json!({
+            "type": "note", "title": slug, "compiled_truth": "body", "timeline": "", "frontmatter": frontmatter,
+        }))
+        .unwrap();
+        store
+            .put_page(slug, &input, &PutPageOptions::default())
+            .unwrap();
+    }
+
+    const ALICE: &str = "member:alice-example";
+    const BOB: &str = "member:bob-example";
+
+    fn audience_policy(members: &[&[&str]]) -> PrivacyPolicy {
+        PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            owner_only: OwnerOnlyForm::Fn,
+            audience: members
+                .iter()
+                .map(|m| m.iter().map(|id| id.to_string()).collect())
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn single_policy(identity: &[&str]) -> PrivacyPolicy {
+        PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            owner_only: OwnerOnlyForm::Fn,
+            identity: identity.iter().map(|id| id.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// GBRA-231: an audience reads a page only when the page's readers meet every member of it
+    /// (`accessAllowedForAllSql`), and never a page that any one member may not read.
+    #[test]
+    fn an_audience_reads_a_page_only_when_every_member_may() {
+        let store = store();
+        let pages = [
+            ("notes/open", json!({})),
+            ("notes/both", json!({ "readable_by": [ALICE, BOB] })),
+            ("notes/alice-only", json!({ "readable_by": [ALICE] })),
+            ("notes/bob-only", json!({ "readable_by": [BOB] })),
+            (
+                "notes/other-only",
+                json!({ "readable_by": ["member:carol-example"] }),
+            ),
+            ("notes/private", json!({ "visibility": "private" })),
+            ("notes/nobody", json!({ "readable_by": [] })),
+        ];
+        for (slug, frontmatter) in &pages {
+            put_fm(&store, slug, frontmatter.clone());
+        }
+        let read = store.read().unwrap();
+        let hidden = |slug: &str, policy: &PrivacyPolicy| {
+            let page = read_page(&*read, "default", slug).unwrap().unwrap();
+            page_hidden(&*read, &page, policy).unwrap()
+        };
+        let audience = audience_policy(&[&[ALICE], &[BOB]]);
+        let alice = single_policy(&[ALICE]);
+        let bob = single_policy(&[BOB]);
+        assert!(!hidden("notes/open", &audience));
+        assert!(!hidden("notes/both", &audience));
+        for slug in [
+            "notes/alice-only",
+            "notes/bob-only",
+            "notes/other-only",
+            "notes/private",
+            "notes/nobody",
+        ] {
+            assert!(
+                hidden(slug, &audience),
+                "{slug} must stay hidden from the audience"
+            );
+        }
+        // Each member alone reads its own page, the audience reads neither.
+        assert!(!hidden("notes/alice-only", &alice) && hidden("notes/alice-only", &audience));
+        assert!(!hidden("notes/bob-only", &bob) && hidden("notes/bob-only", &audience));
+        // The no-leak property: a page that any one member may not read is never read by the audience.
+        for (slug, _) in &pages {
+            let by_any_member_hidden = hidden(slug, &alice) || hidden(slug, &bob);
+            if by_any_member_hidden {
+                assert!(hidden(slug, &audience), "{slug} leaked to the audience");
+            }
+        }
+        // An entry that is empty (an invalid identity, or a guest) meets no readers: only an unrestricted page passes.
+        let guest = audience_policy(&[&[ALICE], &[]]);
+        assert!(!hidden("notes/open", &guest));
+        for slug in ["notes/both", "notes/alice-only", "notes/bob-only"] {
+            assert!(hidden(slug, &guest), "{slug} must stay hidden from a guest");
+        }
+        // No audience: the single identity decides, as before.
+        assert!(!hidden("notes/both", &alice) && !hidden("notes/alice-only", &alice));
+        // An identity beside an audience is ANDed in: the policy is never wider than either.
+        let both = PrivacyPolicy {
+            identity: vec![ALICE.to_string()],
+            ..audience_policy(&[&[ALICE], &[BOB]])
+        };
+        assert!(!hidden("notes/both", &both) && hidden("notes/bob-only", &both));
+        // The short form (`open`) hides every page that names readers, whatever the identities.
+        let open = PrivacyPolicy {
+            open: true,
+            ..audience_policy(&[&[ALICE], &[BOB]])
+        };
+        assert!(!hidden("notes/open", &open) && hidden("notes/both", &open));
+    }
+
+    /// The folder rules an audience satisfies are the policy's `satisfiedRuleIds`, for every entry.
+    #[test]
+    fn an_audience_reads_a_page_under_a_folder_rule_only_when_it_satisfies_it() {
+        let store = store();
+        put_fm(&store, "private/diary", json!({}));
+        store.put_access_policy_state("default").unwrap();
+        store
+            .put_access_rule(rule("private", "private/", true))
+            .unwrap();
+        let read = store.read().unwrap();
+        let page = read_page(&*read, "default", "private/diary")
+            .unwrap()
+            .unwrap();
+        let hidden = |satisfied: &[&str]| {
+            let policy = PrivacyPolicy {
+                satisfied_rule_ids: satisfied.iter().map(|id| id.to_string()).collect(),
+                ..audience_policy(&[&[ALICE], &[BOB]])
+            };
+            page_hidden(&*read, &page, &policy).unwrap()
+        };
+        assert!(hidden(&[]));
+        assert!(!hidden(&["default:private"]));
+    }
+
+    /// The fact gate for an audience: its entity page is judged by the audience (every member must read it), its provenance page by
+    /// the empty identity, as `privateProvenanceFilterUnderPolicy` does, and a labelled-only audience with no member reads no fact.
+    #[test]
+    fn an_audience_reads_a_fact_only_when_every_member_may_read_its_pages() {
+        let store = store();
+        put_fm(
+            &store,
+            "people/shared-example",
+            json!({ "readable_by": [ALICE, BOB] }),
+        );
+        put_fm(
+            &store,
+            "people/alice-example",
+            json!({ "readable_by": [ALICE] }),
+        );
+        put_fm(&store, "people/open-example", json!({}));
+        put_fm(&store, "notes/open", json!({}));
+        put_fm(
+            &store,
+            "notes/named",
+            json!({ "readable_by": [ALICE, BOB] }),
+        );
+        let fact = |entity: &str, source: &str| FactRecord {
+            source_id: "default".into(),
+            entity_slug: Some(entity.into()),
+            source_markdown_slug: Some(source.into()),
+            visibility: "world".into(),
+            ..Default::default()
+        };
+        let read = store.read().unwrap();
+        let hidden = |row: &FactRecord, policy: &PrivacyPolicy| {
+            hidden_by_private_provenance(&*read, row, policy).unwrap()
+        };
+        let audience = audience_policy(&[&[ALICE], &[BOB]]);
+        let alice = single_policy(&[ALICE]);
+        // An entity page both members may read, and one only one of them may read.
+        assert!(!hidden(
+            &fact("people/shared-example", "notes/open"),
+            &audience
+        ));
+        assert!(!hidden(
+            &fact("people/open-example", "notes/open"),
+            &audience
+        ));
+        assert!(hidden(
+            &fact("people/alice-example", "notes/open"),
+            &audience
+        ));
+        assert!(!hidden(&fact("people/alice-example", "notes/open"), &alice));
+        // A provenance page that names readers is judged by the empty identity: hidden from the audience, as from a member
+        // that is not on its own member page.
+        assert!(hidden(
+            &fact("people/open-example", "notes/named"),
+            &audience
+        ));
+        assert!(hidden(&fact("people/open-example", "notes/named"), &alice));
+        // A labelled-only audience has no member whose own page a fact may sit on: no fact passes.
+        let labelled = PrivacyPolicy {
+            labelled_only: Some(Box::new(LabelledOnly {
+                identity: vec![ALICE.into(), BOB.into()],
+                ..Default::default()
+            })),
+            ..audience_policy(&[&[ALICE], &[BOB]])
+        };
+        for row in [
+            fact("people/open-example", "notes/open"),
+            fact("people/shared-example", "notes/named"),
+        ] {
+            assert!(hidden(&row, &labelled));
+        }
+    }
+
+    /// The `audience` setting reads in camelCase, like the rest of the policy, and a misspelling is refused.
+    #[test]
+    fn the_audience_setting_reads_as_sent_and_a_misspelling_is_refused() {
+        let policy: PrivacyPolicy = serde_json::from_value(json!({
+            "honorAliases": true, "entityPrivacy": true, "audience": [[ALICE], [BOB, "group:team-a"]],
+        }))
+        .unwrap();
+        assert_eq!(policy.audience.len(), 2);
+        assert!(policy.identity.is_empty());
+        let none: PrivacyPolicy =
+            serde_json::from_value(json!({ "honorAliases": true, "entityPrivacy": true })).unwrap();
+        assert!(none.audience.is_empty());
+        assert!(
+            serde_json::from_value::<PrivacyPolicy>(json!({
+                "honorAliases": true, "entityPrivacy": true, "audiences": [[ALICE]],
+            }))
+            .is_err()
+        );
     }
 }

@@ -51,14 +51,19 @@
 pub mod captured;
 mod collapse;
 pub mod contest;
+pub mod conversation;
+pub mod conversation_reads;
 pub mod cycle;
+pub mod cycle_fence;
 pub mod doctor;
+pub mod doctor_pages;
 mod embedding;
 /// Postgres `md5(text)`, for the timeline retraction check's version digests.
 pub(crate) use embedding::md5_hex;
 pub mod extractor_classify;
 mod fence;
 mod fence_overlay;
+mod fence_projection;
 pub mod forget;
 pub mod generations;
 mod held_cells;
@@ -69,14 +74,25 @@ pub(crate) mod key_split;
 pub mod label_repair;
 pub mod loops;
 pub mod ontology_repair;
+pub mod open_facts_scans;
+pub(crate) mod page_purge_journal;
+pub(crate) mod page_purge_reads;
+pub(crate) mod page_purge_sweep;
 pub mod page_purges;
 pub(crate) use page_purges::{remove_purge, seed_purge};
+pub mod phantom;
 pub(crate) mod privacy;
+pub mod private_label_scans;
 pub mod provenance;
 pub mod purge;
+mod purge_claim_probe;
+pub mod purge_journal;
 pub mod purge_ledger;
 pub mod purge_plan;
 pub(crate) mod purge_probe;
+pub mod purge_receipt;
+pub mod purge_store_probe;
+pub mod purge_tx;
 pub mod purge_writes;
 pub mod quote;
 pub mod quoted;
@@ -86,6 +102,7 @@ pub mod relink;
 pub mod relink_writes;
 pub mod remember_reads;
 pub mod repair;
+pub mod repair_applies;
 pub mod repair_home;
 pub mod repair_previews;
 pub mod rest_sites;
@@ -96,6 +113,8 @@ pub mod text_repair;
 pub mod trust;
 pub mod trust_owner;
 pub mod trust_reads;
+mod unwithdrawn_restore;
+pub mod visibility_scans;
 mod widen;
 pub mod withdrawal_discovery;
 pub mod withdrawal_fence;
@@ -115,8 +134,8 @@ pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
     concept_inputs, declared_slugs, edition_hidden, hidden_by_provenance_page, live_labelled,
-    owner_reads_page, page_hidden, page_hidden_with, privacy_allows, stamped_rules,
-    successor_withholds_reason,
+    names_no_readers_or_rules, owner_reads_page, page_hidden, page_hidden_with, privacy_allows,
+    stamped_rules, successor_withholds_reason,
 };
 use privacy::{hidden_by_private_provenance, hidden_by_private_provenance_with};
 pub use widen::VisibilityWidening;
@@ -1458,6 +1477,8 @@ fn new_record(
     if input.confidence_null {
         return Err(not_null("confidence"));
     }
+    // A value that narrows to zero is out of range for a `real`, as `float4in` refuses it.
+    crate::takes::real(confidence, op)?;
     let mut row = FactRecord {
         source_id: source_id.to_string(),
         entity_slug: input.entity_slug.clone(),
@@ -1655,7 +1676,10 @@ pub(crate) fn hidden_by_policy(
     }
 }
 
-pub(crate) use crate::generations::fact_hidden_by_rederive as hidden_by_rederive;
+/// `rederiveHiddenSql('facts')`: a purge marked the row in `needs_rederive`.
+pub(crate) fn hidden_by_rederive(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
+    crate::generations::needs_rederive::is_marked(read, "facts", row.id)
+}
 
 /// `quarantinedProjectionHiddenSql('facts')`: the row's live page carries a `quarantine` key.
 pub(crate) fn hidden_by_quarantine(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
@@ -1712,8 +1736,8 @@ impl FactQuery {
         }
         Ok(!hidden_by_deleted_page(read, row)?
             && !hidden_by_policy(read, row, &self.exclude_private, owner_only)?
-            && !hidden_by_rederive(read, row)?
-            && !(self.eligible && hidden_by_quarantine(read, row)?)
+            && !(self.eligible
+                && (hidden_by_quarantine(read, row)? || hidden_by_rederive(read, row)?))
             && trust.admits(read, "facts", row.id, row.tier())?)
     }
 
@@ -2032,8 +2056,8 @@ impl Store {
                 || !visibility_admits(&*read, &q.visibility, &q.widen, &row)?
                 || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 || hidden_by_deleted_page(&*read, &row)?
-                || hidden_by_rederive(&*read, &row)?
-                || (q.eligible && hidden_by_quarantine(&*read, &row)?)
+                || (q.eligible
+                    && (hidden_by_quarantine(&*read, &row)? || hidden_by_rederive(&*read, &row)?))
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;
@@ -2319,7 +2343,6 @@ impl Store {
                     && row.active(now)
                     && (!q.world_only || row.visibility == "world")
                     && !hidden_by_deleted_page(&*read, &row)?
-                    && !hidden_by_rederive(&*read, &row)?
                     && !hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 {
                     rows.push(row);
@@ -2694,6 +2717,9 @@ fn link_supersessions(
     }
     Ok(warnings)
 }
+
+#[cfg(test)]
+mod owner_only_once_tests;
 
 #[cfg(test)]
 mod tests {

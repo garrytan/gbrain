@@ -82,12 +82,12 @@ export async function exactPersonMatches(engine: BrainEngine, sourceId: string, 
   const phoneKeys = [...new Set(phones.map(p => canonicalPhone(p, countryCode)).filter((p): p is string => !!p))];
   if (!emailKeys.length && !phoneKeys.length) return { pages: [], truncated: false, titles: new Map(), matched: new Map(), keys: new Map() };
   const sourceIds = (await engine.executeRaw<{ id: string }>(
-    `SELECT id FROM sources WHERE archived IS NOT TRUE AND id <> $1 AND COALESCE(config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL}) ORDER BY id`, [sourceId])).map(r => r.id);
+    `SELECT id FROM sources WHERE archived IS NOT TRUE AND id <> $1 AND COALESCE(config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL}) ORDER BY id COLLATE "C"`, [sourceId])).map(r => r.id);
   if (!sourceIds.length) return { pages: [], truncated: false, titles: new Map(), matched: new Map(), keys: new Map() };
   const { text, params } = exactIdentityStatement({
     probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set([...emails.map(e => e.trim()), ...emailKeys])],
       phones: [...new Set(phoneKeys.flatMap(p => phoneProbeDigits(p, countryCode)))] },
-    sourceIds, types: { types: ['person'], per_source: [] }, includeMarked: true, limit: CANDIDATE_CAP + 1,
+    sourceIds, types: { types: ['person'], per_source: [] }, limit: CANDIDATE_CAP + 1,
   });
   const rows = await engine.executeRaw<ExactIdentityRow>(text, params);
   const matched = new Map<string, MatchedKey[]>();
@@ -250,22 +250,12 @@ export async function readIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'
   return Array.isArray(value) ? value as IdentityReview[] : [];
 }
 
-const CONFIG_ON_PREDICATE = "NOT EXISTS (SELECT 1 FROM config WHERE key=$3::text AND COALESCE(lower(btrim(value, E' \t\r\n')), '') NOT IN ('on','true','1'))";
-
-export async function writeIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, reviews: IdentityReview[], onlyWhenConfigOn?: string): Promise<void> {
+export async function writeIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, reviews: IdentityReview[]): Promise<void> {
   if (!reviews.length) {
-    const sql = onlyWhenConfigOn
-      ? `DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND ${CONFIG_ON_PREDICATE}`
-      : 'DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2';
-    await engine.executeRaw(sql, onlyWhenConfigOn ? [APPLE_CONTACTS_REVIEW_OP, sourceId, onlyWhenConfigOn] : [APPLE_CONTACTS_REVIEW_OP, sourceId]);
+    await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_REVIEW_OP, sourceId]);
     return;
   }
-  const payload = JSON.stringify([...reviews].sort((a, b) => a.slug.localeCompare(b.slug)));
-  const sql = onlyWhenConfigOn
-    ? `INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-      SELECT $1::text,$2::text,$4::text::jsonb WHERE ${CONFIG_ON_PREDICATE}
-      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`
-    : `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
-      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`;
-  await engine.executeRaw(sql, onlyWhenConfigOn ? [APPLE_CONTACTS_REVIEW_OP, sourceId, onlyWhenConfigOn, payload] : [APPLE_CONTACTS_REVIEW_OP, sourceId, payload]);
+  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [APPLE_CONTACTS_REVIEW_OP, sourceId, JSON.stringify([...reviews].sort((a, b) => a.slug.localeCompare(b.slug)))]);
 }

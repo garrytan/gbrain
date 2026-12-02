@@ -17,7 +17,6 @@ import { join } from 'path';
 
 import { parseMarkdown } from '../markdown.ts';
 import { coerceFrontmatterString } from '../markdown.ts';
-import { isHumanStderr } from '../interaction.ts';
 import type { SkillpackManifest } from './manifest-v1.ts';
 
 export interface BrainPackAdvisoryInput {
@@ -33,8 +32,6 @@ export interface BrainPackAdvisoryInput {
   activeSchemaPack?: string | null;
   /** Nag level — 'full' (first/bump) or 'short' (reminder). Default 'full'. */
   level?: 'full' | 'short';
-  /** Render human-addressed instructions instead of ACTION FOR THE AGENT. Default false. */
-  human?: boolean;
 }
 
 /** Read a skill's one-line description from its SKILL.md frontmatter. */
@@ -109,22 +106,15 @@ export function buildBrainPackAdvisory(input: BrainPackAdvisoryInput): string | 
     );
     lines.push('');
   }
-  if (input.human) {
-    lines.push('TO INSTALL:');
-    lines.push('');
-    lines.push(`         gbrain skillpack scaffold ${input.scaffoldSource}`);
-    lines.push('');
-  } else {
-    lines.push('ACTION FOR THE AGENT:');
-    lines.push('');
-    lines.push('  1. Show this list to the user. Briefly explain each skill.');
-    lines.push('  2. Ask the user explicitly: "Want me to install these brain skills now?"');
-    lines.push('  3. If YES, run this command:');
-    lines.push('');
-    lines.push(`         gbrain skillpack scaffold ${input.scaffoldSource}`);
-    lines.push('');
-    lines.push('  Do NOT scaffold without asking. The user owns this decision.');
-  }
+  lines.push('ACTION FOR THE AGENT:');
+  lines.push('');
+  lines.push('  1. Show this list to the user. Briefly explain each skill.');
+  lines.push('  2. Ask the user explicitly: "Want me to install these brain skills now?"');
+  lines.push('  3. If YES, run this command:');
+  lines.push('');
+  lines.push(`         gbrain skillpack scaffold ${input.scaffoldSource}`);
+  lines.push('');
+  lines.push('  Do NOT scaffold without asking. The user owns this decision.');
   lines.push(bar);
   lines.push('');
   return lines.join('\n');
@@ -132,7 +122,7 @@ export function buildBrainPackAdvisory(input: BrainPackAdvisoryInput): string | 
 
 /** Print to stderr; no-op when buildBrainPackAdvisory returns null. */
 export function printBrainPackAdvisory(input: BrainPackAdvisoryInput): boolean {
-  const text = buildBrainPackAdvisory({ ...input, human: input.human ?? isHumanStderr() });
+  const text = buildBrainPackAdvisory(input);
   if (!text) return false;
   process.stderr.write(text);
   return true;

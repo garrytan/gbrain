@@ -24,11 +24,28 @@
  * (`gbrain.write_open_facts`, trust/fence-guard.ts) to the fence guard's two fact reads; same statements, same order.
  * The typed engine methods of the import path rewrite three statement texts one-for-one: the config read
  * (getConfigValues, `key = ANY($1::text[])`), the write-settings set_config (applyTransactionSettings, one unnest)
- * and the managed-rows coverage read (parameters renumbered); same statements, same order. The publication authorization's
- * locking local writer read (persistence/authority.ts) is the typed readLocalWriterRow, whose statement is the one the
- * identity check already sent (credential_hash added, columns reordered); same row, same FOR SHARE, same order. Both entries
- * were re-captured with CAPTURE_FOLD_NOOP=1 and differ only in that statement. GST-4037 rewrites put_page's provenance
- * update one-for-one so a managed rewrite keeps the stored `ingested_at` (a CASE on a sixth parameter); same statement, same order.
+ * and the managed-rows coverage read (parameters renumbered); same statements, same order. The embedding-column registry
+ * read (search/embedding-column.ts) moves to getConfigValues the same way. The page write guards
+ * (engine-sql/write-guards.ts) rewrite three more: the origin check's source read is getSource's statement, and the
+ * origin bind and the import seal are composed fragments, so their placeholders are numbered in order.
+ * The write-misc engine reads (engine-sql/write-misc.ts `readSourceState`) rewrite the source reads of authorization and
+ * the mirror check one-for-one into one source-state statement; same statements, same order.
+ * The write journal's typed reads (persistence/authority.ts) rewrite the publication authorization's two locking reads
+ * one-for-one: the source membership read is readSourceMembership's statement (incarnation and archived only) and the
+ * local writer read is readLocalWriterRow's; same statements, same order.
+ * The cli-members line's byte-order pass (on that line before the main join da99c637a7; the fixture was not re-pinned
+ * there) adds `COLLATE "C"` to four statement texts one-for-one: the page snapshot read (the source tie-break, the tag
+ * aggregate and the withdrawal and purge aggregates), the source-path collision read (`ORDER BY slug`) and the config
+ * read (`ORDER BY key`); same statements, same order. The PGLite entries were re-captured; the Postgres entries carry the
+ * same insertions by hand and have not been re-captured on Postgres.
+ * The managed sync checkpoint moved from sync-prepare.ts's raw UPDATE to the typed advanceSyncCheckpoint member
+ * (engine-sql/sources.ts; rust-engine/sync-checkpoint-callers): the pass stamp's one statement changes text (the member's
+ * parameter order and spacing), same statement, same place; that one entry was re-captured on PGLite and on Postgres.
+ * GST-4037 (stampPageIngest's keepIngestedAt) keeps the stored `ingested_at` of a managed rewrite: the typed member's one statement gains a
+ * CASE on a sixth parameter; same statement, same order.
+ * The fence projection's facts reads (engine-sql/trust-fence.ts: the retire-candidate preimage read and guardFenceRows)
+ * bind the incoming fence once (`v.incoming`, now `$1`) and lock `FOR UPDATE OF f`; same statements, same order. Those
+ * two entries were re-captured on PGLite and on Postgres and differ only in those statements.
  * CAPTURE_FOLD_NOOP=1 rewrites the fixture for the engine under test (only ever from the pre-hook commit).
  */
 import { describe, expect, test } from 'bun:test';

@@ -108,15 +108,10 @@ function managedImportPathChecks(sourcePath: string): void {
     throw opError('invalid_params', 'The import path must be a well-formed source-relative path.',
       `${JSON.stringify(sourcePath)} is absolute, climbs out with "..", or has a malformed segment, so it was not imported. Rename the file or import it from inside the source root.`);
   }
-  const reserved = reservedSkillPathRefusal(sourcePath);
-  if (reserved) throw reserved;
-}
-
-/** The `skill_bundle_required` refusal for a reserved skill path, or null. Managed import applies it to the slug path and to the canonical target path. */
-export function reservedSkillPathRefusal(path: string): OperationError | null {
-  if (!isReservedSkillBundlePath(path)) return null;
-  return opError('skill_bundle_required', 'Import cannot publish skill paths. Use the shared skill publisher.',
-    `${path} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
+  if (isReservedSkillBundlePath(sourcePath)) {
+    throw opError('skill_bundle_required', 'Import cannot publish skill paths. Use the shared skill publisher.',
+      `${sourcePath} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
+  }
 }
 
 export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string } {
@@ -177,10 +172,7 @@ export async function assertImportPaths(engine: BrainEngine, sourceId: string, r
   if (!isWriteTargetContained(target, root)) throw opError('source_changed', 'The import target escapes its canonical source root.',
     `The file would land outside source ${sourceId}'s canonical root (a symlinked directory or a path with ".."), so nothing was imported. Import it from a real path inside the source.`,
     { fix: ownerStatusFix(sourceId) });
-  const sources = await engine.executeRaw<{ id: string; local_path: string | null; worktree_path: string | null; relative_path: string | null }>(
-    `SELECT s.id,s.local_path,h.local_path AS worktree_path,b.relative_path FROM sources s
-      LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
-      LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid WHERE NOT s.archived`, [hostIdFor(engine)]);
+  const sources = await (await engine.groupPublishStore()).importRoots(hostIdFor(engine));
   for (const source of sources) {
     if (source.id === sourceId) continue;
     const roots = [source.local_path, source.worktree_path && source.relative_path !== null ? join(source.worktree_path, source.relative_path) : null];

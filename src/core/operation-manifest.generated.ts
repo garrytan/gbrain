@@ -60,7 +60,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "ttl": {
         "type": "string",
-        "description": "\"30d\", \"12h\", ISO; omit=never."
+        "description": "\"30d\", \"12h\", ISO; omit = never."
       },
       "valid_from": {
         "type": "string",
@@ -89,7 +89,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "share": {
         "type": "boolean",
-        "description": "Members private, owner shared; true shares to source. Not for facts about a person."
+        "description": "Members save privately, owner shared; true: all source readers recall it. Not for facts about a person."
       },
       "visibility": {
         "type": "string",
@@ -136,7 +136,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "verb": true,
     "annotations": {
       "title": "remember (memory write)",
-      "destructiveHint": true,
       "idempotentHint": true
     },
     "cliHints": {
@@ -146,8 +145,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "memory-verbs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "entity",
@@ -196,8 +194,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "memory-verbs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "synthesize",
@@ -233,8 +230,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "memory-verbs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "forget",
@@ -270,8 +266,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "idempotentHint": true
     },
     "area": "memory-verbs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_page",
@@ -458,14 +453,13 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "put_page",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3: put_pages.",
+    "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3 pages: put_pages.",
     "params": {
       "source_id": {
         "type": "string",
@@ -559,8 +553,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "stdin": "content"
     },
     "area": "pages",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "delete_page",
@@ -608,7 +601,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "pages",
     "effect": "brain",
-    "destructive": true,
     "policyVerb": "delete"
   },
   {
@@ -687,8 +679,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "list"
     },
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "restore_page",
@@ -731,8 +722,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "pages",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "purge_deleted_pages",
@@ -771,14 +761,13 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "pages",
     "effect": "brain",
-    "destructive": true,
     "policyVerb": "delete"
   },
   {
     "name": "capture",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts.",
+    "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + content hash, so recapturing is idempotent. put_page controls slug or type; remember is for facts about entities.",
     "params": {
       "source_id": {
         "type": "string",
@@ -880,8 +869,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "capture",
       "hidden": true
     },
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "fetch",
@@ -923,8 +911,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "find_pages",
@@ -966,8 +953,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "edit_page",
@@ -1041,8 +1027,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "pages",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "append_page",
@@ -1102,8 +1087,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "pages",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "put_pages",
@@ -1171,8 +1155,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "put-pages"
     },
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "begin_page_upload",
@@ -1222,8 +1205,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "pages",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "upload_page_part",
@@ -1255,8 +1237,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "pages",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "get_page_upload",
@@ -1273,8 +1254,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "scope": "write",
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "commit_page_upload",
@@ -1318,8 +1298,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "pages",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "abort_page_upload",
@@ -1336,8 +1315,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "pages",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_write_request",
@@ -1365,8 +1343,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "request_id"
       ]
     },
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "list_write_requests",
@@ -1395,8 +1372,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "write-requests"
     },
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "list_write_conflicts",
@@ -1425,8 +1401,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "write-conflicts"
     },
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "cancel_write_request",
@@ -1437,7 +1412,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "request_id": {
         "type": "string",
         "required": true,
-        "description": "Sent or receipt id."
+        "description": "The id you sent, or the receipt's."
       }
     },
     "scope": "write",
@@ -1449,8 +1424,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "request_id"
       ]
     },
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "search",
@@ -1591,8 +1565,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "query",
@@ -1808,8 +1781,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "assemble_evidence",
@@ -1876,8 +1848,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "search_stats",
@@ -1894,8 +1865,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "search_modes",
@@ -1906,8 +1876,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "read",
     "mutating": false,
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "search_tune",
@@ -1918,8 +1887,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "admin",
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "cache_stats",
@@ -1930,8 +1898,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "admin",
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "search_exact",
@@ -2001,8 +1968,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "rate_answer",
@@ -2038,8 +2004,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "rating"
       ]
     },
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "search_by_image",
@@ -2086,8 +2051,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "search-by-image"
     },
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "add_tag",
@@ -2130,8 +2094,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "tags",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "remove_tag",
@@ -2174,8 +2137,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "tags",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_tags",
@@ -2198,8 +2160,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "tags",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "add_link",
@@ -2255,8 +2216,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "links",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "remove_link",
@@ -2300,8 +2260,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "links",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_links",
@@ -2371,8 +2330,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "links",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_backlinks",
@@ -2441,8 +2399,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "links",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "list_link_sources",
@@ -2456,8 +2413,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "link-sources"
     },
     "area": "links",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "traverse_graph",
@@ -2523,8 +2479,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "links",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "wanted_pages",
@@ -2557,14 +2512,13 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "wanted"
     },
     "area": "links",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "add_timeline_entry",
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Append a dated timeline entry (replays no-op; Timeline section needs no call). To change or remove, edit its bullet via edit_page with expected_revision.",
+    "description": "Append a dated entry to a page timeline. Replays change nothing; the Timeline section needs no call. To change or remove one, edit its bullet via edit_page with expected_revision.",
     "params": {
       "request_id": {
         "type": "string",
@@ -2615,8 +2569,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "timeline",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "get_timeline",
@@ -2683,8 +2636,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "timeline",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "find_conflicts",
@@ -2721,8 +2673,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "timeline",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "entity_timeline",
@@ -2767,8 +2718,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "timeline",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_stats",
@@ -2795,8 +2745,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "stats"
     },
     "area": "admin",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_health",
@@ -2810,8 +2759,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "health"
     },
     "area": "admin",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "run_doctor",
@@ -2839,8 +2787,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "localOnly": false,
     "area": "admin",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_brain_health",
@@ -2851,8 +2798,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "read",
     "area": "admin",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_versions",
@@ -2902,8 +2848,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "revert_version",
@@ -2953,8 +2898,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "pages",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_brain_identity",
@@ -2965,8 +2909,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "read",
     "area": "identity",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "quarantine_list",
@@ -2993,8 +2936,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "area": "admin",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_write_attribution",
@@ -3037,8 +2979,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "admin",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "confirm_memory",
@@ -3056,8 +2997,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "area": "memory",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "promote_guest_note",
@@ -3095,8 +3035,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "pages",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "list_skills",
@@ -3143,8 +3082,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "positional": []
     },
     "area": "skills",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_skill",
@@ -3204,8 +3142,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "skills",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "list_brain_skillpack",
@@ -3223,8 +3160,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "positional": []
     },
     "area": "skills",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "advisor",
@@ -3240,8 +3176,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "advisor",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_status_snapshot",
@@ -3253,8 +3188,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "localOnly": false,
     "area": "admin",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_skill_asset",
@@ -3311,8 +3245,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "put_skill",
@@ -3388,8 +3321,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "delete_skill",
@@ -3423,11 +3355,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "request_id": {
         "type": "string",
         "required": true,
-        "description": "Idempotency UUID; reuse only to retry."
+        "description": "Durable idempotency UUID; reuse only with identical intent."
       },
       "expected_revision": {
         "type": "string",
-        "description": "Current revision UUID."
+        "description": "Current revision UUID; JSON null for creation."
       }
     },
     "cliHints": {
@@ -3435,8 +3367,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "positional": []
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "set_skill_policy",
@@ -3469,8 +3400,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_skill_policy",
@@ -3494,8 +3424,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_skill_retention",
@@ -3522,8 +3451,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "prune_skill_revisions",
@@ -3550,8 +3478,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "retain_skill_revision",
@@ -3602,8 +3529,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "import_skill_proposal",
@@ -3686,8 +3612,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "join_brain",
@@ -3716,8 +3641,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "sync_brain_skills",
@@ -3752,8 +3676,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "leave_brain",
@@ -3778,12 +3701,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "enrollment_epoch": {
         "type": "number",
         "required": true,
-        "description": "Current enrollment epoch (must match active install)."
+        "description": "Current enrollment epoch; a previous installation cannot leave its replacement."
       }
     },
     "area": "skills",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "sync_brain",
@@ -3824,8 +3746,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "sync",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "put_raw_data",
@@ -3852,8 +3773,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "pages",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_raw_data",
@@ -3876,8 +3796,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "read",
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "resolve_slugs",
@@ -3898,8 +3817,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "read",
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_chunks",
@@ -3940,8 +3858,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "read",
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "whois",
@@ -3976,8 +3893,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "known_names",
@@ -4016,8 +3932,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "known-names"
     },
     "area": "pages",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "log_ingest",
@@ -4052,8 +3967,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "ingest",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "get_ingest_log",
@@ -4069,8 +3983,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "read",
     "area": "ingest",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_usage",
@@ -4086,8 +3999,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "area": "admin",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "file_list",
@@ -4104,8 +4016,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "localOnly": true,
     "area": "files",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "file_upload",
@@ -4127,8 +4038,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "localOnly": true,
     "area": "files",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "file_url",
@@ -4145,8 +4055,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "localOnly": true,
     "area": "files",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "file_register",
@@ -4191,8 +4100,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "files",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "file_verify",
@@ -4220,8 +4128,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "files",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "storage_find",
@@ -4270,8 +4177,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "storage",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "storage_get",
@@ -4294,8 +4200,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "storage",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "storage_list",
@@ -4344,8 +4249,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "storage-list"
     },
     "area": "storage",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "storage_register",
@@ -4375,8 +4279,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "storage-register",
       "stdin": "card"
     },
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "storage_update",
@@ -4426,8 +4329,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "id"
       ]
     },
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "reveal_secret",
@@ -4450,8 +4352,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "reveal-secret",
       "hidden": true
     },
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "check_claims",
@@ -4475,8 +4376,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "search",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "correct",
@@ -4484,7 +4384,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "writeInference": "none",
     "outputRedaction": "no_stored_text",
-    "description": "Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.",
+    "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
     "params": {
       "rule": {
         "type": "string",
@@ -4578,12 +4478,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "correct",
-      "destructiveHint": true,
       "idempotentHint": true
     },
     "area": "correct",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "policy_check",
@@ -4650,8 +4548,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "agent-policy",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "agent_policy",
@@ -4672,8 +4569,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "agent-policy",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "policy_snapshot",
@@ -4694,8 +4590,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "agent-policy",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "capabilities",
@@ -4719,12 +4614,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "discovery",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "log_action",
-    "description": "Record an outside action (send, spend, cancel...). Amounts need evidence (page slug) or estimated: true. action_id settles a policy_reserve hold. Retry with same request_id.",
+    "description": "After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.",
     "params": {
       "verb": {
         "type": "string",
@@ -4788,7 +4682,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "currency": {
         "type": "string",
-        "description": "ISO code for spent/saved."
+        "description": "Three-letter code for spent or saved."
       },
       "spent": {
         "type": "number",
@@ -4809,11 +4703,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "estimated": {
         "type": "boolean",
-        "description": "Amount is estimated."
+        "description": "The amount is an estimate."
       },
       "minutes_saved": {
         "type": "number",
-        "description": "Minutes saved (estimate until confirmed)."
+        "description": "Minutes saved; an estimate until the user confirms it."
       },
       "evidence": {
         "type": "array",
@@ -4867,11 +4761,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "action_id": {
         "type": "string",
-        "description": "Logged or reserved action_id."
+        "description": "An action you logged or reserved, to move on."
       },
       "request_id": {
         "type": "string",
-        "description": "UUID; reuse only to replay."
+        "description": "A UUID; reuse it only to replay the same call."
       },
       "owner_only": {
         "type": "boolean",
@@ -4891,12 +4785,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "annotations": {
-      "title": "log_action (action ledger)",
-      "destructiveHint": true
+      "title": "log_action (action ledger)"
     },
     "area": "action-ledger",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "ledger",
@@ -4947,8 +4839,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "action-ledger",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_action",
@@ -4979,8 +4870,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "action-ledger",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "ledger_entries",
@@ -5055,8 +4945,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "action-ledger",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "policy_reserve",
@@ -5150,12 +5039,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "annotations": {
-      "title": "policy_reserve (budget hold)",
-      "destructiveHint": false
+      "title": "policy_reserve (budget hold)"
     },
     "area": "agent-policy",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "submit_job",
@@ -5202,8 +5089,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "admin",
     "area": "jobs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_job",
@@ -5223,8 +5109,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "agentCallable": true,
     "area": "jobs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "wait_job",
@@ -5248,8 +5133,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "agentCallable": true,
     "area": "jobs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "list_jobs",
@@ -5295,8 +5179,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "agentCallable": true,
     "area": "jobs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "cancel_job",
@@ -5304,11 +5187,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Cancel a waiting, active or delayed job you may manage (admin).",
+    "description": "Cancel a waiting, active or delayed job you may manage. Needs admin scope.",
     "params": {
       "id": {
         "type": "number",
-        "description": "ID.",
+        "description": "Job id.",
         "required": true
       }
     },
@@ -5316,8 +5199,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "agentCallable": true,
     "area": "jobs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "retry_job",
@@ -5336,8 +5218,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "admin",
     "area": "jobs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_job_progress",
@@ -5357,8 +5238,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "agentCallable": true,
     "area": "jobs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "pause_job",
@@ -5377,8 +5257,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "admin",
     "area": "jobs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "resume_job",
@@ -5397,8 +5276,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "admin",
     "area": "jobs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "replay_job",
@@ -5422,8 +5300,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "mutating": true,
     "area": "jobs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "send_job_message",
@@ -5452,8 +5329,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "mutating": true,
     "area": "jobs",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "submit_agent",
@@ -5461,7 +5337,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.",
+    "description": "Submit an agent job (agent scope; tools and budget bound to your client). Poll get_agent_job.",
     "params": {
       "prompt": {
         "type": "string",
@@ -5475,7 +5351,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "allowed_tools": {
         "type": "array",
-        "description": "Subset of bound tools.",
+        "description": "Subset of your bound tools.",
         "items": {
           "type": "string"
         }
@@ -5502,8 +5378,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "agent",
     "area": "jobs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_agent_job",
@@ -5520,8 +5395,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "agent",
     "area": "jobs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_job_stats",
@@ -5543,8 +5417,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "area": "jobs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "watch_job",
@@ -5581,8 +5454,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "jobs",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "watch_write_request",
@@ -5619,8 +5491,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "jobs",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "watch_cron",
@@ -5656,8 +5527,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "jobs",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "accept_wakeshift_terms",
@@ -5682,8 +5552,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "jobs",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "list_watches",
@@ -5701,8 +5570,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "jobs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "unwatch",
@@ -5738,8 +5606,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "jobs",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "find_orphans",
@@ -5784,8 +5651,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "links",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "rank_entities",
@@ -5834,8 +5700,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "rank-entities"
     },
     "area": "links",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_calibration_profile",
@@ -5851,8 +5716,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "takes_list",
@@ -5912,8 +5776,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "takes-list"
     },
     "area": "takes",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "takes_search",
@@ -5953,8 +5816,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "takes",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "think",
@@ -6010,8 +5872,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "takes",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "takes_scorecard",
@@ -6055,8 +5916,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "takes-scorecard"
     },
     "area": "takes",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "takes_calibration",
@@ -6079,8 +5939,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "takes-calibration"
     },
     "area": "takes",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "takes_add",
@@ -6151,8 +6010,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "mutating": true,
     "area": "takes",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "takes_update",
@@ -6207,8 +6065,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "mutating": true,
     "area": "takes",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "takes_resolve",
@@ -6279,8 +6136,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "mutating": true,
     "area": "takes",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "takes_supersede",
@@ -6356,8 +6212,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "mutating": true,
     "area": "takes",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "takes_remove",
@@ -6398,8 +6253,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "localOnly": true,
     "area": "takes",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "takes_rebuild",
@@ -6423,8 +6277,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "localOnly": true,
     "area": "takes",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "whoami",
@@ -6438,8 +6291,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "whoami"
     },
     "area": "identity",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "sources_add",
@@ -6480,8 +6332,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "sources",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "sources_list",
@@ -6501,8 +6352,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "sources",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "sources_remove",
@@ -6535,8 +6385,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "sources",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "sources_status",
@@ -6557,8 +6406,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "sources",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "sources_inspect",
@@ -6605,8 +6453,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "sources_inspect",
       "hidden": true
     },
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "sources_resolve_path",
@@ -6635,14 +6482,13 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "sources",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "request_tools",
     "idempotent": false,
     "outputRedaction": "no_stored_text",
-    "description": "Tools: {} lists catalog; {tools} gets schemas; {surface} widens.",
+    "description": "More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).",
     "area": "discovery",
     "agentCallable": true,
     "params": {
@@ -6651,7 +6497,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Tool names."
+        "description": "Tool names to fetch."
       },
       "surface": {
         "type": "string",
@@ -6660,25 +6506,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "starter",
           "full"
         ],
-        "description": "New surface."
-      },
-      "area": {
-        "type": "string",
-        "description": "Area."
-      },
-      "detail": {
-        "type": "string",
-        "enum": [
-          "summary",
-          "full"
-        ],
-        "description": "Level."
+        "description": "stdio: this session only."
       }
     },
     "scope": "read",
     "mutating": true,
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_recent_salience",
@@ -6716,8 +6549,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "find_anomalies",
@@ -6747,8 +6579,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "get_recent_transcripts",
@@ -6784,8 +6615,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "connectors_status",
@@ -6812,8 +6642,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "connectors_status",
       "hidden": true
     },
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "connector_sync",
@@ -6854,8 +6683,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "connector_sync",
       "hidden": true
     },
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "chronicle_day",
@@ -6890,8 +6718,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "chronicle",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "chronicle_on_this_day",
@@ -6914,8 +6741,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "on-this-day"
     },
     "area": "chronicle",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "chronicle_since",
@@ -6946,8 +6772,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "chronicle",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "chronicle_last_seen",
@@ -6974,8 +6799,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "chronicle",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "ontology_get",
@@ -7010,8 +6834,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "ontology",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "ontology_propose",
@@ -7070,8 +6893,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "ontology",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "ontology_dimensions",
@@ -7085,8 +6907,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "ontology-dimensions"
     },
     "area": "ontology",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "ontology_conflicts",
@@ -7105,8 +6926,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "ontology-contradictions"
     },
     "area": "ontology",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "volunteer_chronicle",
@@ -7133,8 +6953,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "orient"
     },
     "area": "chronicle",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "chronicle_backfill",
@@ -7178,8 +6997,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "chronicle-backfill"
     },
     "area": "chronicle",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "volunteer_context",
@@ -7247,8 +7065,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "stdin": "window"
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "extract_entities",
@@ -7278,8 +7095,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "extract-entities"
     },
     "area": "entities",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "extraction_pending",
@@ -7327,8 +7143,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "extraction-pending"
     },
     "area": "entities",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "extraction_review",
@@ -7374,8 +7189,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "entities",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "entity_identity_link",
@@ -7417,8 +7231,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "entities",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "entity_identity_unlink",
@@ -7452,8 +7265,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "entities",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "entity_identity_list",
@@ -7476,8 +7288,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "entity-identity-list"
     },
     "area": "entities",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "extract_facts",
@@ -7525,8 +7336,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "memory",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "recall",
@@ -7660,8 +7470,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "memory-verbs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "context_pack",
@@ -7785,8 +7594,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "memory-verbs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "delta",
@@ -7861,8 +7669,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "memory-verbs",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "forget_fact",
@@ -7888,8 +7695,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "memory",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "purge_fact",
@@ -7965,8 +7771,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "purge-fact",
       "hidden": true
     },
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "list_page_purges",
@@ -7998,8 +7803,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "list-page-purges",
       "hidden": true
     },
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "unpurge_page",
@@ -8032,8 +7836,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "unpurge-page",
       "hidden": true
     },
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "memory_recall",
@@ -8087,8 +7890,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "memory",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "memory_write",
@@ -8151,12 +7953,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "annotations": {
       "title": "memory_write (QM memory write)",
-      "destructiveHint": false,
       "idempotentHint": true
     },
     "area": "memory",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "memory_propose",
@@ -8233,12 +8033,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "annotations": {
       "title": "memory_propose (QM proposed write)",
-      "destructiveHint": false,
       "idempotentHint": true
     },
     "area": "memory",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "get_memory_settings",
@@ -8252,8 +8050,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "memory-settings"
     },
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "set_memory_writeback",
@@ -8281,15 +8078,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "memory-settings",
     "publishGateKey": "mcp.publish_memory_settings",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "memory_conversation_mode",
     "mutating": true,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Returns this conversation's memory rule when user says \"save everything\" (all) or \"stop saving\" (off). Stores nothing.",
+    "description": "Use when the user says \"save everything from here\" (all) or \"stop saving\" (off): returns this conversation's memory rule. Stores nothing.",
     "params": {
       "mode": {
         "type": "string",
@@ -8300,13 +8096,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "salient",
           "all"
         ],
-        "description": "all | salient | off (explicit only) | brain (brain default)."
+        "description": "all | salient | off (explicit saves only) | brain (this brain's mode)."
       }
     },
     "scope": "write",
     "area": "memory-settings",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "find_contradictions",
@@ -8351,8 +8146,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "find-contradictions"
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "find_experts",
@@ -8390,8 +8184,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "find_trajectory",
@@ -8435,8 +8228,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "find-trajectory"
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "code_callers",
@@ -8469,8 +8261,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "code",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "code_callees",
@@ -8503,8 +8294,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "code",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "code_def",
@@ -8533,8 +8323,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "code",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "code_refs",
@@ -8563,8 +8352,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "code",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "code_blast",
@@ -8601,8 +8389,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "code",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "code_flow",
@@ -8639,8 +8426,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "code",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "code_traversal_cache_clear",
@@ -8665,8 +8451,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "admin",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "migrate_embeddings",
@@ -8721,8 +8506,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "admin",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "get_active_schema_pack",
@@ -8733,8 +8517,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "read",
     "area": "schema",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "list_schema_packs",
@@ -8745,8 +8528,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "read",
     "area": "schema",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "schema_stats",
@@ -8757,8 +8539,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "read",
     "area": "schema",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "schema_lint",
@@ -8774,8 +8555,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "read",
     "area": "schema",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "schema_graph",
@@ -8786,8 +8566,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "read",
     "area": "schema",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "schema_explain_type",
@@ -8804,8 +8583,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "read",
     "area": "schema",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "schema_review_orphans",
@@ -8821,8 +8599,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "read",
     "area": "schema",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "schema_apply_mutations",
@@ -8851,8 +8628,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "mutating": true,
     "area": "schema",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "reload_schema_pack",
@@ -8868,8 +8644,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "mutating": false,
     "area": "schema",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "run_onboard",
@@ -8893,8 +8668,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "admin",
     "area": "admin",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "run_skillopt",
@@ -8986,8 +8760,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "localOnly": false,
     "area": "admin",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "open_loops",
@@ -9060,8 +8833,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "loops",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "loops_close",
@@ -9095,8 +8867,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "loops",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "loops_mute",
@@ -9126,8 +8897,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "loops",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "loops_unmute",
@@ -9157,8 +8927,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "loops",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "household_due",
@@ -9227,8 +8996,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "household",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "household_add",
@@ -9385,8 +9153,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "area": "household",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "household_mark",
@@ -9447,8 +9214,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "area": "household",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "household_replace",
@@ -9492,8 +9258,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "household",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "at_risk",
@@ -9571,8 +9336,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "at-risk"
     },
     "area": "household",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "questions_pin",
@@ -9626,12 +9390,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "questions_pin",
-      "destructiveHint": true,
       "idempotentHint": true
     },
     "area": "questions",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "questions_list",
@@ -9657,8 +9419,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "questions",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "questions_status",
@@ -9685,8 +9446,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "readOnlyHint": true
     },
     "area": "questions",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "questions_refresh",
@@ -9714,12 +9474,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "exempt": "owner-private pinned-question receipts: every questions_* op refuses callers that cannot read private pages"
     },
     "annotations": {
-      "title": "questions_refresh",
-      "destructiveHint": true
+      "title": "questions_refresh"
     },
     "area": "questions",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "questions_unpin",
@@ -9740,12 +9498,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "questions_unpin",
-      "destructiveHint": true,
       "idempotentHint": true
     },
     "area": "questions",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "mute_notice",
@@ -9766,8 +9522,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "area": "admin",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "learned",
@@ -9797,8 +9552,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "learned"
     },
     "area": "insights",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "learned_keep",
@@ -9815,7 +9569,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "annotations": {
-      "destructiveHint": false,
       "idempotentHint": true
     },
     "cliHints": {
@@ -9825,8 +9578,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "insights",
-    "effect": "brain",
-    "destructive": false
+    "effect": "brain"
   },
   {
     "name": "learned_undo",
@@ -9857,8 +9609,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ]
     },
     "area": "insights",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "onboarding_status",
@@ -9876,8 +9627,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "onboarding",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "onboarding_off",
@@ -9888,7 +9638,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "write",
     "annotations": {
-      "destructiveHint": true,
       "idempotentHint": true
     },
     "cliHints": {
@@ -9896,8 +9645,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "onboarding",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   },
   {
     "name": "propose_jobs",
@@ -9920,8 +9668,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "onboarding",
-    "effect": "read",
-    "destructive": false
+    "effect": "read"
   },
   {
     "name": "propose_decide",
@@ -9964,7 +9711,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "annotations": {
-      "destructiveHint": true,
       "idempotentHint": true
     },
     "cliHints": {
@@ -9972,7 +9718,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "area": "onboarding",
-    "effect": "brain",
-    "destructive": true
+    "effect": "brain"
   }
 ];

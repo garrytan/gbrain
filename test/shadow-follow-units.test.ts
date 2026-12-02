@@ -40,7 +40,7 @@ const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, droppe
 function fakeStore(over: Partial<FollowStore> = {}): FollowStore {
   return {
     replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-    relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+    relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
     seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never, ...over,
   };
 }
@@ -80,17 +80,6 @@ describe('follow child', () => {
     expect(file).toMatchObject({ epoch_id: 'seed-1', seed_id: 'seed-1', applied_rows: 1, last_seq: 1, watermark: { valid: true, through: new Date(10_500).toISOString() } });
     expect(file.lag.epoch[lagBucket(1000)]).toBe(1);
     expect(lines[1]).toMatchObject({ t: 'resp', id: 2, ok: true });
-  });
-
-  test('a maintenance apply (`sample: false`, the marks closure) is stored but adds no lag sample', async () => {
-    const dir = tmp();
-    writeSeedRecord(dir, SEED);
-    const { child } = childOn(dir, {}, true, () => 10_000);
-    child.handle(rpc(1, 'watermark', { valid: true, since: 10_500 }));
-    child.handle(apply(9_999, { relation: 'owner_only_marks', sample: false }));
-    await child.close();
-    const file = readFollowerFile(dir)!;
-    expect({ applied: file.applied_rows, samples: file.lag.epoch.reduce((a, b) => a + (b ?? 0), 0) }).toEqual({ applied: 1, samples: 0 });
   });
 
   test('two writes that commit out of call order: the watermark never claims the one still queued, and never moves back', async () => {
@@ -286,7 +275,7 @@ describe('follow child', () => {
 
   test('a displaced page makes every relation that hangs off a page dirty, not only tags', () => {
     expect(displacedClosure('pages')).toEqual(['pages', 'tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data',
-      'wanted_links', 'takes', 'synthesis_evidence', 'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions',
+      'wanted_links', 'takes', 'synthesis_evidence', 'page_facts_reconcile', 'chronicle_page_state', 'entity_identities', 'link_relationships', 'link_transitions',
       'files', 'code_edges_chunk', 'code_edges_symbol']);
     expect(displacedClosure('links')).toEqual(['links']);
   });
@@ -1042,7 +1031,8 @@ describe('status --json', () => {
       coverage_watermark: { valid: false, through: null, invalidated_reason: 'not_started' },
     });
     expect(json.reconcile.state).toBe('never_run');
-    expect(json.write_comparisons).toEqual({ state: 'capability_missing', sample_rate: 0.05, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
+    expect(json.write_comparisons).toEqual({ state: 'capability_missing', sample_rate: 0.05, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0,
+      qualifying_writes: { by_day: {}, first_seen: null, in_transaction_by_day: {}, unmarked_by_day: {}, earlier_by_day: {}, earliest_seen: null } });
     expect(json.fingerprints).toEqual({ checked_rows: 0, mismatches: 0, relation_level_fact_writes: 0, probe: {
       state: 'not_run', checked_at: null, server_version: null, collation: null, mismatches: 0, ctype: null, locale_provider: null, locale: null,
       differing_code_points: [], differing_code_points_total: 0, corpus_mismatches: 0, corpus_mismatch_rows: [], facts_with_differing_code_points: 0,
@@ -1075,7 +1065,7 @@ describe('shadowReadiness (the S5a reading rules)', () => {
     epoch_id: 'e', epoch_started_at: 't',
     follower: { state: 'following', action: null, lag_ms: 0, lag_ms_p99_24h: 4, lag_ms_p99_epoch: 4, queue_depth: 0, applied_rows: 1, coverage_watermark: { valid: true, through: 't', invalidated_reason: null } },
     reconcile: { state: 'ok', last_pass: null, consecutive_clean_full_passes: 1, last_clean_full_pass_at: 't', next_full_pass_due: null },
-    write_comparisons: { state: 'capability_missing', sample_rate: 1, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 },
+    write_comparisons: { state: 'capability_missing', sample_rate: 1, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, qualifying_writes: { by_day: {}, first_seen: null } },
     fingerprints: { checked_rows: 1, mismatches: 0, probe: { ...NOT_RUN_PROBE, state: 'pass', checked_at: 't', server_version: '17', collation: 'C' } },
     seed: { seed_id: 'e', finished_at: 't', unseeded_gap_rows_total: 0 }, allocators: { verified: true, checked_at: 't' },
     primary_refreshes: { nonterminal_rows: 0, checked_at: 't' },
@@ -1378,7 +1368,7 @@ describe('relation-level writes in the readiness evidence', () => {
     child.handle(rpc(++id, 'watermark', { valid: true, since: t + 200 })); // a full pass repairs every displaced relation
     await child.close();
     expect(lines.filter((l) => l.t === 'dirty')).toHaveLength(displacedClosure('pages').length); // every relation is still rechecked
-    expect(displacedClosure('pages')).toHaveLength(17);
+    expect(displacedClosure('pages')).toHaveLength(18);
     const epoch = readFollowerFile(dir)!.lag.epoch;
     expect(lagP99(epoch)).toBe(2 ** lagBucket(90_000)); // the tail still decides p99, so criterion 1 still fails
     expect(epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(192); // 190 writes, the apply, and one sample for the displacement

@@ -18,7 +18,6 @@
 /** Modules whose static import closure defines the fresh PGLite schema. */
 export const SNAPSHOT_SCHEMA_ROOTS: readonly string[] = [
   'pglite-schema.ts',
-  'pglite-fresh-schema.ts',
   'schema-migrations/registry.generated.ts',
   'migrate.ts',
   'engine-sql/bootstrap.ts',

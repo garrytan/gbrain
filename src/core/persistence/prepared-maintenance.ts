@@ -432,16 +432,7 @@ interface EvidencePage { slug: string; revision: string; id: number; }
 
 /** Whole fact rows as comparable snapshots; `lock` takes FOR UPDATE inside a transaction. */
 export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false): Promise<FactSnapshot[]> {
-  const rows = await engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
-      'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
-      'fact',f.fact,'kind',f.kind,'visibility',f.visibility,'notability',f.notability,'context',f.context,
-      'valid_from',f.valid_from,'valid_until',f.valid_until,'expired_at',f.expired_at,'superseded_by',f.superseded_by,
-      'consolidated_at',f.consolidated_at,'consolidated_into',f.consolidated_into,
-      'source',f.source,'source_session',f.source_session,'confidence',f.confidence,
-      'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
-      'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
-    ) AS value FROM facts f
-    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[]) ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, [sourceId, ids]);
+  const rows = await engine.readFactSnapshots(sourceId, ids, lock);
   return rows.map(row => ({ ...row, id: Number(row.id) }));
 }
 
@@ -735,9 +726,6 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   if (row.intent?.kind === 'managed_maintenance_conversation_label_retire') return (await import('../repair/conversation-labels.ts')).prepareConversationLabelRetirement(engine, row);
   if (row.intent?.kind === 'managed_maintenance_people_move') return (await import('../people/moves.ts')).preparePeopleMove(engine, row);
   if (row.intent?.kind === 'managed_maintenance_conversation_relink') return (await import('../facts/conversation-relink.ts')).prepareConversationRelink(engine, row);
-  if (row.intent?.kind === 'managed_maintenance_identity_backfill') return (await import('../identity/speaker-backfill.ts')).prepareIdentityBackfill(engine, row);
-  if (row.intent?.kind === 'managed_maintenance_owner_relink') return (await import('../facts/owner-relink.ts')).prepareOwnerRelink(engine, row);
-  if (row.intent?.kind === 'managed_maintenance_owner_move') return (await import('../facts/owner-relink.ts')).prepareOwnerMove(engine, row);
   if (row.intent?.kind === 'managed_maintenance_conversation_facts') return (await import('../facts/conversation-publication.ts')).prepareConversationFactsPublication(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_fence_facts') return (await import('../cycle/extract-facts.ts')).prepareFenceFactsReconcile(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_deleted_page_facts_expire') return (await import('../cycle/extract-facts.ts')).prepareDeletedPageFactsExpiry(engine, row);

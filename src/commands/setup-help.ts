@@ -6,7 +6,6 @@ Usage: gbrain setup claude-code [flags]
        gbrain setup openclaw|opencode|cursor [flags]   (after the harness's own
          MCP registration: writes the brain-first rule and per-turn hook; without it
          agents in a new session seldom call gbrain)
-       gbrain setup verify [--json] [--source <id>]   (verify brain, round-trip, surface, wiring and hook)
 
 Resolves the brain, source, transport, launcher and registration owner first and
 prints them; refuses before writing anything when another owner holds the target.
@@ -18,15 +17,15 @@ and the hook trust entries in $CODEX_HOME/config.toml, the hooks in hooks.json.
 Flags:
   --dry-run            Print the target and every step; write nothing.
   --json               One JSON document on stdout (target, decisions, steps, states).
-  --surface S          MCP tool surface: verbs, core, starter or full, listed in full; pins the
+  --surface S          MCP tool surface: verbs, starter or full, listed in full; pins the
                        entry (default: GBRAIN_SURFACE, then the surface already registered,
                        then the harness default. Claude Code and Hermes: starter with only the
                        memory verbs and request_tools listed (serve --surface starter
-                       --advertise verbs). Codex: core (25 memory tools, <5K tokens), because
-                       Codex does not reload its tool list; a Codex entry that follows the
-                       default moves with it on a re-run, a pinned one stays. config
-                       mcp.default_surface_<harness> core|starter|full turns a harness's default).
-  --advertise A        With --surface: list only A's tools (verbs, core, starter or full, no wider
+                       --advertise verbs). Codex: full, because Codex does not reload its tool
+                       list; a Codex entry that follows the default moves with it on a re-run,
+                       a pinned one stays. config mcp.default_surface_<harness> full|starter
+                       turns a harness's default).
+  --advertise A        With --surface: list only A's tools (verbs, starter or full, no wider
                        than the surface). --surface starter --advertise verbs pins the
                        starter registration exactly (claude-code, codex).
   --scope user|project Wiring scope: every Claude Code session (user, default) or only
@@ -87,11 +86,6 @@ Flags:
                        existing block is removed and the opt-out is remembered.
                        GBRAIN_AGENT_INSTRUCTIONS=0 does the same.
   --instructions       Opt back in after an earlier --no-instructions.
-  --no-owner-card      Leave out the owner card: your name, aliases, emails and owner
-                       page, which setup writes beside the brain-first block in
-                       user-scope instruction files (never project files, never for
-                       a hosted brain, never phone numbers). An existing card is
-                       removed and the opt-out is remembered; --owner-card opts back in.
   --instructions-only  Manage only the brain-first block (on OpenClaw and Hermes, with
                        its per-turn hook): no brain, MCP or other hook changes.
                        Works for a hosted connection too, and for any harness below.

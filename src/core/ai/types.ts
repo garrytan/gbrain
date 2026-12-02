@@ -191,7 +191,6 @@ export type MultimodalInput =
  */
 export interface EmbedMultimodalOpts {
   inputType?: 'document' | 'query';
-  abortSignal?: AbortSignal;
 }
 
 /**

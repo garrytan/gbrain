@@ -89,8 +89,7 @@ if (import.meta.main) {
   const flag = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
   const json = args.includes('--json');
   const seeds = (flag('--seeds') ?? '42').split(',').map(Number);
-  const { TIER_DEFAULTS } = await import('../../src/core/model-config.ts');
-  const readerModel = flag('--reader-model') ?? TIER_DEFAULTS.reasoning;
+  const readerModel = flag('--reader-model') ?? 'anthropic:claude-sonnet-5-5';
   const embeddingModel = flag('--embeddings');
   const entities = Number(flag('--entities') ?? 6);
   const workloads = seeds.map(seed => generateAppendedWorkload(seed, entities));

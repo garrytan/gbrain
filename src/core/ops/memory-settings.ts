@@ -205,9 +205,9 @@ const memory_conversation_mode: Operation = {
   mutating: true,
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Returns this conversation\'s memory rule when user says "save everything" (all) or "stop saving" (off). Stores nothing.',
+  description: 'Use when the user says "save everything from here" (all) or "stop saving" (off): returns this conversation\'s memory rule. Stores nothing.',
   params: {
-    mode: { type: 'string', required: true, enum: [...CONVERSATION_MODES], description: 'all | salient | off (explicit only) | brain (brain default).' },
+    mode: { type: 'string', required: true, enum: [...CONVERSATION_MODES], description: 'all | salient | off (explicit saves only) | brain (this brain\'s mode).' },
   },
   scope: 'write',
   area: 'memory-settings',

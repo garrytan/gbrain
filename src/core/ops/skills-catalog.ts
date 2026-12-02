@@ -10,6 +10,7 @@ import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
 import { sourceScopeOpts } from './context.ts';
+import { sortSourcesById, sourceRecordsRawConfig } from '../source-rows.ts';
 import {
   LIST_SKILLS_DESCRIPTION,
   GET_SKILL_DESCRIPTION,
@@ -172,8 +173,7 @@ const delete_skill: Operation = {
   name: 'delete_skill', description: 'CAS-delete a canonical shared skill and revoke future managed activation. Previously downloaded bytes are not recalled.',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  scope: 'write', requiredScopes: ['skill_editor'], mutating: true,
-  params: { ...sharedSkillMutationParams, request_id: { ...sharedSkillMutationParams.request_id, description: 'Idempotency UUID; reuse only to retry.' }, expected_revision: { ...sharedSkillMutationParams.expected_revision, description: 'Current revision UUID.' } },
+  scope: 'write', requiredScopes: ['skill_editor'], mutating: true, params: sharedSkillMutationParams,
   cliHints: { name: 'delete-skill', positional: [] },
   handler: async (ctx, p) => (await import('../shared-skills/catalog.ts')).submitSharedSkillMutation(ctx, 'delete_skill', p),
 };
@@ -356,33 +356,21 @@ const get_status_snapshot: Operation = {
     // Pull sources first (handles brains with zero declared sources too).
     let sources: Array<{ id: string; name: string; local_path: string | null; config: Record<string, unknown> }> = [];
     try {
-      const rows = await ctx.engine.executeRaw<{
-        id: string;
-        name: string;
-        local_path: string | null;
-        config: Record<string, unknown> | null;
-      }>(
-        `SELECT id, name, local_path, config FROM sources WHERE COALESCE(archived, FALSE) = FALSE ORDER BY id`,
-      );
+      const rows = sortSourcesById(await sourceRecordsRawConfig(ctx.engine));
       sources = rows.map((r) => ({
         id: r.id,
-        name: r.name,
+        name: r.name as string,
         local_path: r.local_path,
-        config: r.config ?? {},
+        config: (r.config ?? {}) as Record<string, unknown>,
       }));
     } catch {
       // Pre-v0.26.5 brains may lack the `archived` column; degrade to all rows.
-      const rows = await ctx.engine.executeRaw<{
-        id: string;
-        name: string;
-        local_path: string | null;
-        config: Record<string, unknown> | null;
-      }>(`SELECT id, name, local_path, config FROM sources ORDER BY id`);
+      const rows = sortSourcesById(await sourceRecordsRawConfig(ctx.engine, { includeArchived: true }));
       sources = rows.map((r) => ({
         id: r.id,
-        name: r.name,
+        name: r.name as string,
         local_path: r.local_path,
-        config: r.config ?? {},
+        config: (r.config ?? {}) as Record<string, unknown>,
       }));
     }
     // Remote callers see only the sources their grant reads (the sources_list / get_health ladder); the trusted local CLI keeps every source.

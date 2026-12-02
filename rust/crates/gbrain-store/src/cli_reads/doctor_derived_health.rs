@@ -54,12 +54,14 @@ fn nested_text(frontmatter: &Map<String, Value>, outer: &str, key: &str) -> Opti
 
 /// `frontmatter ->> 'captured_via' LIKE 'life-chronicle:%'`.
 fn life_chronicle(page: &PageRecord) -> bool {
-    fm_text(&page.frontmatter, "captured_via").is_some_and(|v| v.starts_with("life-chronicle:"))
+    page.frontmatter
+        .field_text("captured_via")
+        .is_some_and(|v| v.starts_with("life-chronicle:"))
 }
 
 /// `type = 'concept' AND frontmatter ->> 'synthesized_by' IS NOT NULL`.
 fn synthesized_concept(page: &PageRecord) -> bool {
-    page.page_type == "concept" && fm_text(&page.frontmatter, "synthesized_by").is_some()
+    page.page_type == "concept" && page.frontmatter.field_text("synthesized_by").is_some()
 }
 
 /// Whether `page` is live and exists (soft-deleted pages stay in `pages`).
@@ -191,7 +193,7 @@ fn moved_to_private(read: &dyn KvRead, source: &str, slug: Option<&str>) -> Resu
     };
     for new in renamed_to(read, source, slug)? {
         if let Some(page) = read_page(read, source, &new)?
-            && fm_text(&page.frontmatter, "visibility").as_deref() == Some("private")
+            && page.frontmatter.field_text("visibility").as_deref() == Some("private")
         {
             return Ok(true);
         }
@@ -203,7 +205,7 @@ fn moved_to_private(read: &dyn KvRead, source: &str, slug: Option<&str>) -> Resu
 /// is private.
 fn looser_atom(read: &dyn KvRead, atom: &PageRecord) -> Result<bool> {
     let source = atom.source_id.as_str();
-    let origin = fm_text(&atom.frontmatter, "source_slug");
+    let origin = atom.frontmatter.field_text("source_slug");
     let visible_origin = match origin.as_deref() {
         None => false,
         Some(slug) => {
@@ -228,10 +230,14 @@ fn looser_concept(read: &dyn KvRead, concept: &PageRecord) -> Result<bool> {
             continue;
         };
         let source = input.source_id.as_str();
-        if fm_text(&input.frontmatter, "visibility").is_none_or(|v| v == "private") {
+        if input
+            .frontmatter
+            .field_text("visibility")
+            .is_none_or(|v| v == "private")
+        {
             return Ok(true);
         }
-        let origin = fm_text(&input.frontmatter, "source_slug");
+        let origin = input.frontmatter.field_text("source_slug");
         if let Some(slug) = origin.as_deref() {
             let mut slugs = vec![slug.to_string()];
             if let Some(alias) = read_slug_alias(read, source, slug)?
@@ -241,7 +247,7 @@ fn looser_concept(read: &dyn KvRead, concept: &PageRecord) -> Result<bool> {
             }
             for at in slugs {
                 if let Some(page) = read_page(read, source, &at)?
-                    && fm_text(&page.frontmatter, "visibility").as_deref() == Some("private")
+                    && page.frontmatter.field_text("visibility").as_deref() == Some("private")
                 {
                     return Ok(true);
                 }
@@ -406,7 +412,7 @@ impl Store {
                     "timeline": v.timeline.as_deref(),
                     "title": v.title,
                     "type": v.page_type,
-                    "frontmatter": crate::jsonb::order_map(v.frontmatter),
+                    "frontmatter": crate::jsonb::order_map(v.frontmatter.into_inner()),
                     "tags": v.tags,
                 })
             })
@@ -599,7 +605,7 @@ impl Store {
             if page.deleted_at_us.is_some() || !in_scope(scope, &page.source_id) {
                 continue;
             }
-            let visibility = fm_text(&page.frontmatter, "visibility");
+            let visibility = page.frontmatter.field_text("visibility");
             let derived_event = page.page_type == "event" && life_chronicle(&page);
             let concept = synthesized_concept(&page);
             if page.page_type != "atom" && !concept && !derived_event {

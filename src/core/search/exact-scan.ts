@@ -34,7 +34,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { privatePagesFilterForCaller } from './private-visibility.ts';
-import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { pageEligibleSql } from '../eligibility/sql.ts';
 import { buildHardExcludeClause } from './sql-ranking.ts';
 import { escapeLikePattern } from './sql-ranking.ts';
 import { isStatementTimeoutError } from '../retry-matcher.ts';
@@ -100,7 +100,7 @@ export function phrasePattern(phrase: string): { regex: string; longest: string 
   return { regex, longest };
 }
 
-interface BatchRow {
+export interface ExactBatchRow {
   page_id: number;
   slug: string | null;
   source_id: string | null;
@@ -128,7 +128,6 @@ export function buildExactBatchStatement(opts: ExactScanOpts, after: number, bat
   const pageFilters: string[] = [
     'p.id > ' + afterP + '::int',
     'p.deleted_at IS NULL',
-    rederiveHiddenSql('pages', 'p'),
     'NOT s.archived',
     quarantineFilterFragment('p'),
     "NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')",
@@ -173,7 +172,7 @@ SELECT p.id AS page_id, p.slug, p.source_id, p.title, p.type, pp.matching_chunks
 }
 
 /** Runs the scan from `afterPageId` until the scope ends, the limit fills or the deadline passes. */
-export async function runExactScan(engine: Pick<BrainEngine, 'executeRaw'>, opts: ExactScanOpts): Promise<ExactScanResult> {
+export async function runExactScan(engine: Pick<BrainEngine, 'scanExactBatch' | 'nextLivePageAfter'>, opts: ExactScanOpts): Promise<ExactScanResult> {
   const matches: ExactMatch[] = [];
   const gaps: Array<{ page_id: number; slug: string; source_id: string; reason: ExactGapReason }> = [];
   let after = opts.afterPageId ?? 0;
@@ -184,23 +183,21 @@ export async function runExactScan(engine: Pick<BrainEngine, 'executeRaw'>, opts
   while (!done) {
     const remaining = opts.deadlineMs - Date.now();
     if (remaining <= 0) { reason = 'deadline'; break; }
-    const stmt = buildExactBatchStatement(opts, after, batch);
-    if (!stmt) { done = true; break; }
-    let rows: BatchRow[];
+    let rows: ExactBatchRow[] | null;
     try {
-      rows = await engine.executeRaw<BatchRow>(stmt.sql, stmt.params, { timeoutMs: Math.max(1000, remaining), jitOff: true });
+      rows = await engine.scanExactBatch(opts, after, batch, Math.max(1000, remaining));
     } catch (e) {
       if (!isStatementTimeoutError(e)) throw e;
       if (Date.now() >= opts.deadlineMs) { reason = 'deadline'; break; }
       if (batch > 1) { batch = Math.max(1, Math.floor(batch / 2)); continue; }
-      const [next] = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(
-        `SELECT id, slug, source_id FROM pages WHERE id > $1::int AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} ORDER BY id LIMIT 1`, [after]);
+      const next = await engine.nextLivePageAfter(after);
       if (!next) { done = true; break; }
       gaps.push({ page_id: Number(next.id), slug: next.slug, source_id: next.source_id, reason: 'scan_timeout' });
       after = Number(next.id);
       pagesScanned++;
       continue;
     }
+    if (!rows) { done = true; break; }
     if (rows.length === 0) { done = true; break; }
     for (const row of rows) {
       const id = Number(row.page_id);

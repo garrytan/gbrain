@@ -6,11 +6,14 @@
  *
  * Every statement here ran on master from the caller named on its function. They keep master's predicates and run on
  * master's raw path (`exec.executeRaw`) unscoped, as before. A statement with a value is built with `sqlFragment`, so
- * each value is a bound parameter. The order of every read is master's: where master left it to the plan, it still is.
+ * each value is a bound parameter. Two reads gain an `ORDER BY` where master left the order to the plan:
+ * `sampleEffectiveDateSources` (newest page first, the sample's own order) and `storedTimelineRowsByPageIds` (page id,
+ * then row id). Their callers count or group the rows, so no caller reads a different answer. A caller that swallowed a
+ * database error still does; a refused capability is never swallowed (engine-capability-refusal.ts).
  */
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { sqlFragment } from './fragment.ts';
 import { rows } from './search-reads.ts';
 
 /** Doctor's effective-date sample: the newest 1000 pages by id, soft-deleted pages included (master's window). */
@@ -61,12 +64,12 @@ export async function sampleEffectiveDates(exec: LegacyUnscopedRead): Promise<Ef
 
 /**
  * Pages of the newest 1000 whose effective date fell back (`effective_date_source = 'fallback'`) while their
- * frontmatter has an `event_date`, `date` or `published` key (doctor re-parses each in JS).
+ * frontmatter has an `event_date`, `date` or `published` key, newest first (doctor re-parses each in JS).
  */
 export async function sampleEffectiveDateSources(exec: LegacyUnscopedRead): Promise<EffectiveDateFallbackRow[]> {
   return exec.executeRaw<EffectiveDateFallbackRow>(
     `WITH sample AS (
-       SELECT slug, frontmatter, effective_date_source, created_at, updated_at
+       SELECT id, slug, frontmatter, effective_date_source, created_at, updated_at
          FROM pages
         ORDER BY id DESC
         LIMIT 1000
@@ -74,7 +77,8 @@ export async function sampleEffectiveDateSources(exec: LegacyUnscopedRead): Prom
      SELECT slug, frontmatter, created_at, updated_at
        FROM sample
       WHERE effective_date_source = 'fallback'
-        AND (frontmatter ? 'event_date' OR frontmatter ? 'date' OR frontmatter ? 'published')`,
+        AND (frontmatter ? 'event_date' OR frontmatter ? 'date' OR frontmatter ? 'published')
+      ORDER BY id DESC`,
   );
 }
 
@@ -101,36 +105,35 @@ export function deleteTimelineRows(exec: SqlExecutor, pageId: number, deletions:
           AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`, [pageId, json]);
 }
 
-/** The non-event timeline rows of `pageIds`, in the database's own order (`gbrain repair timeline`, one read per batch). */
+/** The non-event timeline rows of `pageIds`, by page id then row id (`gbrain repair timeline`, one read per batch). */
 export async function storedTimelineRowsByPageIds(exec: LegacyUnscopedRead, pageIds: readonly number[]): Promise<PageTimelineRow[]> {
   if (!pageIds.length) return [];
-  return exec.executeRaw<PageTimelineRow>(`SELECT t.page_id, t.id, to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail
-    FROM timeline_entries t WHERE t.page_id = ANY($1::bigint[]) AND t.event_page_id IS NULL`, [[...pageIds]]);
+  return rows<PageTimelineRow>(exec, sqlFragment`SELECT t.page_id, t.id, to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail
+    FROM timeline_entries t WHERE t.page_id = ANY(${[...pageIds]}::bigint[]) AND t.event_page_id IS NULL
+    ORDER BY t.page_id, t.id`);
 }
 
 /**
  * Live segmented pages of `sourceIds` carrying non-event timeline rows: the page and row counts and, when there is one,
- * the first `limit` pages by id (`gbrain repair timeline`'s residual). `limit` is the integer literal the caller's
- * statement spelled (`LIMIT 10`), so the text sent is the caller's text.
+ * the first `limit` pages by id (`gbrain repair timeline`'s residual).
  */
 export async function countSegmentedTimelinePages(exec: LegacyUnscopedRead, sourceIds: readonly string[], limit: number): Promise<SegmentedTimelinePages> {
-  if (!Number.isFinite(limit) || !Number.isSafeInteger(limit) || limit < 0) throw new Error(`countSegmentedTimelinePages: limit must be a non-negative integer, got ${limit}`);
-  const [counts] = await exec.executeRaw<{ pages: number; rows: number }>(`SELECT count(DISTINCT p.id)::int AS pages, count(*)::int AS rows
+  const [counts] = await rows<{ pages: number; rows: number }>(exec, sqlFragment`SELECT count(DISTINCT p.id)::int AS pages, count(*)::int AS rows
     FROM timeline_entries t JOIN pages p ON p.id=t.page_id
-    WHERE p.source_id=ANY($1::text[]) AND p.deleted_at IS NULL AND p.body_storage='segmented' AND t.event_page_id IS NULL`, [[...sourceIds]]);
+    WHERE p.source_id=ANY(${[...sourceIds]}::text[]) AND p.deleted_at IS NULL AND p.body_storage='segmented' AND t.event_page_id IS NULL`);
   if (!counts?.pages) return { pages: 0, rows: 0, sample: [] };
   const sample = await rows<{ source_id: string; slug: string }>(exec, sqlFragment`SELECT p.source_id, p.slug FROM pages p
     WHERE p.source_id=ANY(${[...sourceIds]}::text[]) AND p.deleted_at IS NULL AND p.body_storage='segmented'
       AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id=p.id AND t.event_page_id IS NULL)
-    ORDER BY p.id LIMIT ${trustedSql(`${limit}`)}`);
+    ORDER BY p.id LIMIT ${limit}`);
   return { pages: Number(counts.pages), rows: Number(counts.rows), sample };
 }
 
 /** Non-event timeline rows on live pages of `sourceIds` whose summary or source carries HTML comment markup (#6184). */
 export async function countTimelineCommentMarkupRows(exec: LegacyUnscopedRead, sourceIds: readonly string[]): Promise<number> {
-  const [row] = await exec.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM timeline_entries t JOIN pages p ON p.id=t.page_id
-      WHERE p.source_id=ANY($1::text[]) AND p.deleted_at IS NULL AND t.event_page_id IS NULL
-        AND (t.summary LIKE '%<!--%' OR t.summary LIKE '%-->%' OR t.source LIKE '%<!--%' OR t.source LIKE '%-->%')`, [[...sourceIds]]);
+  const [row] = await rows<{ n: number }>(exec, sqlFragment`SELECT count(*)::int AS n FROM timeline_entries t JOIN pages p ON p.id=t.page_id
+      WHERE p.source_id=ANY(${[...sourceIds]}::text[]) AND p.deleted_at IS NULL AND t.event_page_id IS NULL
+        AND (t.summary LIKE '%<!--%' OR t.summary LIKE '%-->%' OR t.source LIKE '%<!--%' OR t.source LIKE '%-->%')`);
   return Number(row?.n ?? 0);
 }
 

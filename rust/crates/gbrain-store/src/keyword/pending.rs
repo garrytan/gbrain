@@ -465,3 +465,6 @@ impl Overlay {
 pub(crate) fn pending_count(read: &dyn KvRead) -> Result<i64> {
     read_i64(read, &keys::keyword_pending_count())
 }
+
+#[cfg(test)]
+mod tests;

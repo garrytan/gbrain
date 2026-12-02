@@ -103,8 +103,8 @@ pub(crate) struct RawRecord {
     pub id: Option<u64>,
     pub page_id: u64,
     pub source: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub data: Value,
+    /// Keys in jsonb order once read; Postgres's digits when f64 changed them (`jsonb_exact`).
+    pub data: crate::jsonb_exact::Exact<Value>,
     pub fetched_at_us: i64,
 }
 
@@ -130,8 +130,7 @@ pub(crate) struct FileRecord {
     #[serde(default)]
     pub size_bytes: Option<i64>,
     pub content_hash: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub metadata: Value,
+    pub metadata: crate::jsonb_exact::Exact<Value>,
     pub created_at_us: i64,
 }
 
@@ -343,7 +342,7 @@ fn raw_row_at(
 
 /// The data of the `ordinal`th raw_data row of page `page_id`, or `None` when the page has fewer rows.
 pub(crate) fn raw_row_data(read: &dyn KvRead, page_id: u64, ordinal: u64) -> Result<Option<Value>> {
-    Ok(raw_row_at(read, page_id, ordinal)?.map(|(_, row)| row.data))
+    Ok(raw_row_at(read, page_id, ordinal)?.map(|(_, row)| row.data.into_inner()))
 }
 
 /// `UPDATE raw_data SET data = $data WHERE id = ordinal` for page `page_id`: replaces the row's data and keeps its
@@ -357,7 +356,7 @@ pub(crate) fn set_raw_row_data(
     let Some((key, mut row)) = raw_row_at(&*tx, page_id, ordinal)? else {
         return Ok(());
     };
-    row.data = data;
+    row.data = data.into();
     put_json(tx, &key, &row)
 }
 
@@ -596,7 +595,7 @@ impl Store {
                     id: Some(id),
                     page_id: page.id,
                     source: source.to_string(),
-                    data: data.clone(),
+                    data: data.clone().into(),
                     fetched_at_us: now,
                 };
                 put_json(tx, &key, &record)?;
@@ -608,8 +607,7 @@ impl Store {
     /// `getRawData(slug, source?, { sourceId?, sourceIds?, includeDeleted?, excludePrivate? })`: the
     /// raw data of every page by that slug in scope (`sourceIds` when not empty, else `sourceId`
     /// when not empty, else every source), only `source` when one is given (not empty). Pages that
-    /// are soft deleted or marked in `needs_rederive` are skipped unless `includeDeleted` (a copy reads them), and pages
-    /// the page policy hides always. Rows come in SQL's
+    /// are soft deleted are skipped unless `includeDeleted`, and pages the page policy hides always. Rows come in SQL's
     /// order: page source, then raw-data source, both byte-wise (`COLLATE "C"`). `sourceIds` is a set: a repeated id
     /// returns its rows once.
     pub fn get_raw_data(
@@ -634,10 +632,7 @@ impl Store {
             let Some(page) = read_page(&*read, &id, slug)? else {
                 continue;
             };
-            if !scope.include_deleted
-                && (page.deleted_at_us.is_some()
-                    || crate::generations::needs_rederive::page_marked(&*read, page.id)?)
-            {
+            if page.deleted_at_us.is_some() && !scope.include_deleted {
                 continue;
             }
             if let Some(policy) = &scope.exclude_private
@@ -747,7 +742,7 @@ impl Store {
                     file.mime_type = spec.mime_type.clone();
                     file.size_bytes = size_bytes;
                     file.content_hash = content_hash.clone();
-                    file.metadata = metadata.clone();
+                    file.metadata = metadata.clone().into();
                     put_file(tx, &file)?;
                     Ok(UpsertFileResult {
                         id: file.id,
@@ -774,7 +769,7 @@ impl Store {
                         mime_type: spec.mime_type.clone(),
                         size_bytes,
                         content_hash: content_hash.clone(),
-                        metadata: metadata.clone(),
+                        metadata: metadata.clone().into(),
                         created_at_us: self.env.now_micros(),
                     };
                     if let Some(page) = new_page {

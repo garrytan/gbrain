@@ -188,6 +188,17 @@ pub(super) static SPECS: &[(&str, Follow)] = &[
         follow(&["source_id", "content_hash"], remove_purge),
     ),
     ("oauth_clients", follow(&["client_id"], remove_client)),
+    ("guest_sources", follow(&["source_id"], remove_guest_source)),
+    ("guest_marks", follow(&["page_id"], remove_guest_mark)),
+    // The link tuple is in the identity, with no `unique` key: a brain that skipped the unique index (it held
+    // duplicates) holds several rows of one tuple, and the remover keeps the promotion while one of them lives.
+    (
+        "guest_promotions",
+        follow(
+            &["id", "guest_page_id", "target_source_id", "target_slug"],
+            remove_guest_promotion,
+        ),
+    ),
 ];
 
 /// `version` is the store's own schema version; the store's migrations own it.
@@ -348,6 +359,42 @@ fn remove_withdrawal(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<boo
 
 fn remove_purge(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
     crate::facts::remove_purge(tx, need!(id, "source_id"), need!(id, "content_hash"))
+}
+
+fn remove_guest_source(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
+    crate::guest_sources::remove_row(tx, need!(id, "source_id"))
+}
+
+fn remove_guest_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
+    crate::guest_marks::remove_mark(tx, need!(id, "page_id", u64))
+}
+
+/// The store keeps one promotion per `(guest page, target)`, so a row the primary deleted takes it away only when no
+/// other stored row holds the same tuple; else the promotion stays and names the smallest such row. An entry written
+/// before the identity carried the tuple has no tuple to look up, and removes the promotion by `id`.
+fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
+    let promotion = need!(id, "id", u64);
+    let (Some(page), Some(source), Some(slug)) = (
+        number::<u64>(id, "guest_page_id"),
+        text(id, "target_source_id"),
+        text(id, "target_slug"),
+    ) else {
+        return crate::guest_promotions::remove_promotion(tx, promotion);
+    };
+    let mut survivor: Option<u64> = None;
+    super::for_each_entry(&*tx, "guest_promotions", &mut |_, entry| {
+        let other = &entry.identity;
+        if let Some(n) = number::<u64>(other, "id")
+            && n != promotion
+            && number::<u64>(other, "guest_page_id") == Some(page)
+            && text(other, "target_source_id") == Some(source)
+            && text(other, "target_slug") == Some(slug)
+        {
+            survivor = Some(survivor.map_or(n, |s| s.min(n)));
+        }
+        true
+    })?;
+    crate::guest_promotions::remove_promotion_at(tx, promotion, page, source, slug, survivor)
 }
 
 fn remove_client(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {

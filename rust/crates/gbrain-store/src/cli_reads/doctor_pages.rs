@@ -99,8 +99,8 @@ fn is_pg_cntrl(c: char) -> bool {
 
 /// The repository's `UNVERIFIED` extraction stub: `provenance` is `auto-extracted` and `status` is `unverified`.
 fn unverified_extraction(page: &PageRecord) -> bool {
-    fm_text(&page.frontmatter, "provenance").as_deref() == Some("auto-extracted")
-        && fm_text(&page.frontmatter, "status").as_deref() == Some("unverified")
+    page.frontmatter.field_text("provenance").as_deref() == Some("auto-extracted")
+        && page.frontmatter.field_text("status").as_deref() == Some("unverified")
 }
 
 /// The `rawProvenanceCheck` predicate (every term of its `where`).
@@ -164,7 +164,7 @@ impl Store {
 
     /// `listScraperJunkCandidates(limit)`: live pages, most recently updated first (`limit` of them; `None` is every
     /// page, in id order), with the title, the first 2048 characters of the body (NULL for a segmented page), the first
-    /// 1024 of the timeline and the frontmatter.
+    /// 1024 of the timeline, the frontmatter and whether the page is segmented.
     pub fn list_scraper_junk_candidates(&self, limit: Option<i64>) -> Result<Vec<Value>> {
         let read = self.read()?;
         let mut pages = live_pages(&*read)?;
@@ -190,7 +190,8 @@ impl Store {
                     "title": p.title,
                     "body_head": p.compiled_truth.as_deref().map(|t| left(t, 2048)),
                     "tl_head": timeline_head(&p, 1024),
-                    "frontmatter": jsonb_value(&Value::Object(p.frontmatter.clone())),
+                    "frontmatter": jsonb_value(&Value::Object((*p.frontmatter).clone())),
+                    "segmented": crate::chunks::segmented(&p),
                 })
             })
             .collect())

@@ -273,10 +273,10 @@ describe('MCP registration argv builders [G1, CX-P1.4]', () => {
     ]);
   });
 
-  test('registerCodexMcp: --env shape, no scope flag; serve pinned to --surface core (registrationProfile codex)', () => {
+  test('registerCodexMcp: --env shape, no scope flag; serve pinned to --surface full (registrationProfile codex, I1)', () => {
     const cmds = registerCodexMcp({ gbrainBin: BIN, sourceId: 'workspace', gbrainHome: '/ws' });
     expect(cmds).toEqual([
-      ['codex', 'mcp', 'add', 'gbrain', '--env', 'GBRAIN_SOURCE=workspace', '--env', 'GBRAIN_HOME=/ws', '--', BIN, 'serve', '--surface', 'core'],
+      ['codex', 'mcp', 'add', 'gbrain', '--env', 'GBRAIN_SOURCE=workspace', '--env', 'GBRAIN_HOME=/ws', '--', BIN, 'serve', '--surface', 'full'],
     ]);
   });
 

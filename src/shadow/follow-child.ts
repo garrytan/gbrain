@@ -39,7 +39,9 @@ import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
 // `brain` answers the seal's settings check (`configHeld`); a store without it refuses that check, never the follow.
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'> & Partial<Pick<RustStore, 'brain'>>;
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>
+  // The engine swap's store fence (docs/guides/engine-swap.md#write-fence); a store without it refuses the call.
+  & Partial<Pick<RustStore, 'swapFence' | 'brain'>>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -59,7 +61,7 @@ const FOREIGN_LEASE_MS = 1_000;
  */
 const DISPLACED_DEPENDENTS: Readonly<Record<string, readonly string[]>> = {
   pages: ['tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data', 'wanted_links', 'takes', 'synthesis_evidence',
-    'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions'],
+    'page_facts_reconcile', 'chronicle_page_state', 'entity_identities', 'link_relationships', 'link_transitions'],
   content_chunks: ['code_edges_chunk', 'code_edges_symbol'],
   takes: ['synthesis_evidence'],
   derived_generations: ['derived_generation_items'],
@@ -175,8 +177,6 @@ interface ApplyEvent {
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
   /** The primary's owner-only held flag was set when the serving process read these rows. */
   held?: boolean;
-  /** `false`: maintenance the follower sent on its own (`follower.ts` `closeMarks`), not a followed write, so it adds no lag sample. */
-  sample?: false;
 }
 export type FollowEvent = ApplyEvent
   | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
@@ -727,7 +727,7 @@ export class FollowChild {
       file.last_seq = e.seq;
       if (result.displaced > 0) this.relationDisplaced(e.relation);
       const at = this.now();
-      if (e.sample !== false) this.sampleLag(at, at - e.committed_at);
+      this.sampleLag(at, at - e.committed_at);
       done(); // off the queue before the watermark moves: what is still queued bounds it
       this.advanceThrough(e.committed_at);
     } catch (error) {
@@ -812,6 +812,12 @@ export class FollowChild {
         if (!file.allocators.verified) this.recorded();
         return checks;
       }
+      case 'allocatorAdvance': {
+        // The engine swap (S5b) raises each counter to at least the primary's high-water mark before it compares.
+        const checks = await store.allocatorAdvance(id, a.primaryFloor as Record<string, string | null>);
+        file.allocators = { verified: checks.every((c) => c.ok), checked_at: new Date(this.now()).toISOString() };
+        return checks;
+      }
       case 'probe': {
         const rust = await store.factFingerprints([...PROBE_CORPUS]);
         const { sql, ...meta } = a as { sql: FingerprintPair[] } & Partial<ProbeMeta>;
@@ -823,6 +829,10 @@ export class FollowChild {
       }
       // The same for a reset: the earlier passing probe is off the disk before reconcile moves on.
       case 'probeReset': file.probe = NOT_RUN_PROBE; this.recorded(); return file.probe;
+      // The engine swap's store fence (rust/docs/store/swap-fence.md): installed before the authority switch, accepted after the route probe passes.
+      case 'swapFence':
+        if (!store.swapFence) throw new Error('this Rust store has no swap fence');
+        return store.swapFence(a.op as 'install' | 'accept' | 'read', a.runId as string | undefined);
       // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
       case 'factCheck': {
         const texts = a.texts as string[];

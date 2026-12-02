@@ -38,8 +38,7 @@ export type SeedStore = PieceTarget & { close(): Promise<void> };
 export interface SeedCommandDeps {
   openPrimary: () => Promise<BrainEngine>;
   loadAddon: () => Promise<RustEngineAddonLoad>;
-  /** Opens the Rust store at `storePath`; the seed itself passes `keepSeedFormat` (see `OpenRustStoreOptions`). */
-  openStore: (addon: object, storePath: string, options?: { keepSeedFormat?: boolean }) => Promise<SeedStore>;
+  openStore: (addon: object, storePath: string) => Promise<SeedStore>;
   out: (line: string) => void;
   err: (line: string) => void;
   now: () => Date;
@@ -381,9 +380,7 @@ class SeedRun {
     }
     let store: SeedStore;
     try {
-      // A partial store of the build that started the seed stays at its format number until this seed has checked that
-      // it may resume it and writes its first row; a build that refuses the resume leaves a store that build still opens.
-      store = await this.deps.openStore(load.addon, this.storePath, { keepSeedFormat: true });
+      store = await this.deps.openStore(load.addon, this.storePath);
     } catch (e) {
       if ((e as { code?: unknown }).code === 'rust_store_locked') {
         this.err('engine shadow: stop shadow mode first (gbrain engine shadow stop, then wait 30 seconds): another process holds the Rust store. Nothing was written.');

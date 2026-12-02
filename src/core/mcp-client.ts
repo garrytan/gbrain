@@ -313,24 +313,15 @@ async function getAccessToken(config: GBrainConfig, force = false, signal?: Abor
  * The SDK replaces requestInit.signal with its own transport signal. Compose
  * them in fetch so cancellation covers HTTP bodies as well as SDK requests.
  */
-async function buildClient(
-  mcpUrl: string,
-  accessToken: string,
-  signal?: AbortSignal,
-  clientName: string = GBRAIN_THIN_CLIENT_NAME,
-  clientCapabilities?: readonly string[],
-): Promise<Client> {
+async function buildClient(mcpUrl: string, accessToken: string, signal?: AbortSignal, clientName: string = GBRAIN_THIN_CLIENT_NAME): Promise<Client> {
   const { Client, StreamableHTTPClientTransport } = await loadHttpClientSdk();
-  const clientHeader = clientCapabilities?.length
-    ? `${clientName}/${VERSION}+${clientCapabilities.join('+')}`
-    : `${clientName}/${VERSION}`;
   const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
     requestInit: {
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         // Hosts serve full search/query rows to gbrain's own CLI (renderers,
         // --explain). A row-shape hint only, never an authority claim.
-        [GBRAIN_CLIENT_HEADER]: clientHeader,
+        [GBRAIN_CLIENT_HEADER]: `${clientName}/${VERSION}`,
       },
     },
     fetch: (input, init) => fetch(input, {
@@ -560,7 +551,7 @@ export interface RemoteToolDefs {
 }
 
 /** Which client the host sees: the thin client's own name by default (its header asks for full rows). */
-export interface RemoteClientOptions extends CallRemoteToolOptions { clientName?: string; clientCapabilities?: readonly string[] }
+export interface RemoteClientOptions extends CallRemoteToolOptions { clientName?: string }
 
 /**
  * #6696 B2: the tools a remote serve lists for this client's token (tools/list
@@ -578,7 +569,7 @@ export async function listRemoteToolDefs(config: GBrainConfig, opts: RemoteClien
   const remote = requireRemoteMcp(config);
   const { signal, cleanup } = buildAbortController(opts);
   const list = async (token: string): Promise<RemoteToolDefs> => {
-    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName, opts.clientCapabilities);
+    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName);
     try {
       const { tools } = await client.listTools(undefined, buildMcpRequestOptions(opts, signal));
       const instructions = client.getInstructions();
@@ -638,7 +629,7 @@ export async function forwardRemoteToolCall(
   let submitted = false;
   const { signal, cleanup } = buildAbortController(opts);
   const send = async (token: string): Promise<CallToolResult> => {
-    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName, opts.clientCapabilities);
+    const client = await buildClient(remote.mcp_url, token, signal, opts.clientName);
     try {
       const refused = opts.admit?.(client.getServerVersion());
       if (refused) return refused;

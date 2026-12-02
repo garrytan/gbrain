@@ -4,7 +4,6 @@
 //! SQL engines' 22021/22P05 retry path never runs here.
 
 use crate::Store;
-use crate::cli_reads::pg_text::fm_text;
 use crate::error::Result;
 use crate::pages::read_page_by_id;
 use serde::Serialize;
@@ -24,7 +23,7 @@ impl Store {
         Ok(read_page_by_id(&*read, page_id)?
             .filter(|page| page.deleted_at_us.is_none())
             .map(|page| PageIdentityRow {
-                fm_id: fm_text(&page.frontmatter, "id"),
+                fm_id: page.frontmatter.field_text("id"),
                 title: Some(page.title),
             }))
     }

@@ -309,8 +309,8 @@ async function emitNoWorkerNotice(ctx: OperationContext, queueName: string): Pro
     const { queueWorkerAlive, noWorkerNotice, runWaitingJobsFix } = await import('../minions/no-worker.ts');
     const alive = queueWorkerAlive(queueName);
     if (alive !== false) return;
-    const [row] = await ctx.engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM minion_jobs WHERE queue = $1 AND status = 'waiting'", [queueName]);
-    const waiting = Number(row?.n ?? 0);
+    const counts = await ctx.engine.countJobsByStatus({ queue: queueName, statuses: ['waiting'] });
+    const waiting = counts.reduce((total, row) => total + Number(row.count), 0);
     if (waiting === 0) return;
     let fix = runWaitingJobsFix(ctx.engine.kind, queueName);
     if (ctx.config) {
@@ -387,11 +387,11 @@ const submit_agent: Operation = {
   name: 'submit_agent',
   idempotent: false,
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
-  description: 'Submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.',
+  description: 'Submit an agent job (agent scope; tools and budget bound to your client). Poll get_agent_job.',
   params: {
     prompt: { type: 'string', description: 'Task prompt.', required: true },
     model: { type: 'string', description: 'provider:model (default: subagent tier).', fullSurfaceOnly: true },
-    allowed_tools: { type: 'array', description: 'Subset of bound tools.', items: { type: 'string' } },
+    allowed_tools: { type: 'array', description: 'Subset of your bound tools.', items: { type: 'string' } },
     allowed_slug_prefixes: { type: 'array', description: 'Subset of your write prefixes.', items: { type: 'string' }, fullSurfaceOnly: true },
     max_turns: { type: 'number', description: 'Default 20, max 100.', fullSurfaceOnly: true },
     queue: { type: 'string', description: 'Default "default".', fullSurfaceOnly: true },
@@ -772,9 +772,9 @@ const cancel_job: Operation = {
   name: 'cancel_job',
   idempotent: false,
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
-  description: 'Cancel a waiting, active or delayed job you may manage (admin).',
+  description: 'Cancel a waiting, active or delayed job you may manage. Needs admin scope.',
   params: {
-    id: { type: 'number', description: 'ID.', required: true },
+    id: { type: 'number', description: 'Job id.', required: true },
   },
   mutating: true,
   scope: 'admin',

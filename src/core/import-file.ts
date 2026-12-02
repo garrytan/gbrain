@@ -30,7 +30,7 @@ import { sanitizeRemoteBody } from './remote-body.ts';
 import { continueDeferredProjection, DEFERRED_CHUNK_REPLACEMENT, installPageEmbeddings, installPageProjection, preparePageProjection, projectionBelowSafeFence, queuePageProjection,
   readProjectionSnapshot, resealSafeChunks, sealPageTextProjection, stampEmbeddingInputs, type ProjectionSnapshot } from './page-state/projections.ts';
 import { sanitizeText } from './batch-rows.ts';
-import { hasProtectedBody, OCR_REQUIRED_ERROR, provenanceDistrusted, safeChunksFilter } from './search/safe-chunks.ts';
+import { hasProtectedBody, OCR_REQUIRED_ERROR, provenanceDistrusted } from './search/safe-chunks.ts';
 import { planEmbeddingReuse } from './embed-reuse.ts';
 import { reuseStoredChunkVectors, type KeptChunkRow } from './import-chunk-reuse.ts';
 import { applyMoveWaves, planImportChunkWrites } from './page-state/chunk-moves.ts';
@@ -74,6 +74,7 @@ import type { PageBodyPolicy } from './page-body/limits.ts';
 import { assertOriginUnclaimed, isOriginClaimRefusal } from './persistence/origin-guard.ts';
 import { fileBodyMatchesStored, readStoredBody } from './facts/file-body-guard.ts';
 import { currentEngineScope, needsEngineScope, runInEngineScope, withEngineScope } from './engine-scope.ts';
+import { forwardWholeOperation } from './rust-engine/owner-ipc/whole-op.ts';
 
 /**
  * The parsed page metadata returned by importFromContent. Callers (specifically
@@ -329,9 +330,8 @@ export async function importFromContent(
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
   } & ImportFenceOptions = {},
 ): Promise<ImportResult> {
-  // Normalize BEFORE any tx write: putPage lowercases via validateSlug but
-  // upsertChunks used to query by the caller's raw slug, so a mixed-case slug
-  // created the page row then failed the chunk upsert with "Page not found",
+  // Normalize BEFORE any tx write: putPage lowercases via validateSlug but upsertChunks used to query by the
+  // caller's raw slug, so a mixed-case slug created the page row then failed the chunk upsert with "Page not found",
   // rolling back the whole import (#430).
   const rawSlug = slug;
   slug = validateSlug(slug);
@@ -344,13 +344,14 @@ export async function importFromContent(
   // silently fabricated a duplicate at (default, slug) — causing later
   // bare-slug subqueries (getTags, deleteChunks, etc.) to crash with 21000.
   const sourceId = opts.sourceId;
-  // Reject oversized payloads before any parsing, chunking, or embedding happens.
+  // Reject oversized or refused payloads (executable frontmatter) before any engine access, chunking or embedding; a client of a Rust brain's owner screens here too.
   // Uses Buffer.byteLength to count UTF-8 bytes the same way disk size would,
   // so the network path behaves identically to the file path.
   const screen = screenImportContent({ content, path: slug + '.md', ...(opts.activePack ? { activePack: opts.activePack } : {}), ...(opts.fenceScreen === undefined ? { fences: opts.fences ?? 'lenient' } : {}), ...(opts.holdNoncanonicalPrivate ? { holdNoncanonicalPrivate: true } : {}) });
   if (screen.status === 'refused') {
     return { slug, status: screen.refusal.code === 'file_too_large' ? 'skipped' : 'error', chunks: 0, error: screen.refusal.message, refusal: screen.refusal, skip_reason: screen.refusal.code };
   }
+  const viaOwner = forwardWholeOperation<ImportResult>(engine, 'importFromContent', [slug, content, opts]); if (viaOwner) return viaOwner;
   const parsed = (screen as { parsed: ParsedMarkdown }).parsed;
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct content import', { sourceId: sourceId ?? 'default' });
   const importScreened = async (): Promise<ImportResult> => {
@@ -662,26 +663,38 @@ export async function importFromContent(
     const reuseStoredVectors = (exec: BrainEngine, into: ChunkInput[], keepUnembedded = false) => reuseStoredChunkVectors(exec, into, { ...reuseCtx, prepared: !!opts.prepare, keepUnembedded });
     const reused = reusable && !noEmbed && !opts.prepare ? await reuseStoredVectors(engine, chunks) : new Map<number, number | null>();
 
-    let embeddingPartialNotice: string | undefined;
+    let embeddingPartial: EmbeddingZeroNormError | undefined;
     const embedChunks = async () => {
       const pending = chunks.map((_, i) => i).filter(i => !reused.has(i));
       if (noEmbed || pending.length === 0) return;
-      const prefix = modeRequiresWrapper(effectiveCRMode) && !modeRequiresSynopsis(effectiveCRMode) ? buildContextualPrefix(parsed.title, null) : null;
+      const prefix =
+        modeRequiresWrapper(effectiveCRMode) && !modeRequiresSynopsis(effectiveCRMode)
+          ? buildContextualPrefix(parsed.title, null)
+          : null;
       const wrappedTexts = pending.map(i => prefix ? wrapChunkForEmbedding(chunks[i].chunk_text, prefix, chunks[i].chunk_source) : chunks[i].chunk_text);
-      const { vectors: embeddings, refused, partial } = await embedBatchKeepingUsable(wrappedTexts);
-      if (refused) embeddingPartialNotice = `${refused.message} ${refused.suggestionFor(slug, sourceId)}`;
-      else if (partial) embeddingPartialNotice = `${partial.error.message}; kept ${partial.completed}/${chunks.length} paid chunk embedding(s), remaining queued for \`gbrain embed --stale\`.`;
+      // #4616: store the usable vectors; refused chunks stay NULL for embed --stale.
+      const { vectors: embeddings, refused } = await embedBatchKeepingUsable(wrappedTexts);
+      embeddingPartial = refused;
       pending.forEach((i, j) => {
         if (!embeddings[j]) return;
         chunks[i].embedding = embeddings[j]!;
+        // token_count tracks the wrapped string length so cost reporting
+        // reflects what we actually sent to the embedder.
         chunks[i].token_count = Math.ceil(wrappedTexts[j].length / 4);
       });
     };
+    // An embedding outage never blocks the text write: the page and its chunks
+    // commit with NULL vectors and no embedding signature, and the stale sweep
+    // (`gbrain embed --stale`, sync's embed pass, the cycle) embeds them once
+    // the provider recovers.
     let embeddingDeferred = largePage && !noEmbed && (chunks.length > 0 || (segmented !== null && !pageQuarantined));
     if (!opts.onPostCommitEmbedding && !largePage) {
       try {
         await embedChunks();
-        if (embeddingPartialNotice) { embeddingDeferred = true; process.stderr.write(`[import] ${slug}: ${embeddingPartialNotice}\n`); }
+        if (embeddingPartial) {
+          embeddingDeferred = true;
+          process.stderr.write(`[import] ${slug}: ${embeddingPartial.message} ${embeddingPartial.suggestionFor(slug, sourceId)}\n`);
+        }
       } catch (err) {
         embeddingDeferred = true;
         chunks.forEach((c, i) => { if (!reused.has(i)) { c.embedding = undefined; c.token_count = undefined; } });
@@ -889,8 +902,7 @@ export async function importFromContent(
           if (!persistedProjection) return { status: 'superseded' };
           const signature = currentEmbeddingSignature();
           await embedChunks();
-          const installed = await installPageEmbeddings(engine, persistedProjection, chunks, embeddingPartialNotice ? undefined : signature ?? undefined);
-          if (embeddingPartialNotice) return { status: 'failed', error: embeddingPartialNotice };
+          const installed = await installPageEmbeddings(engine, persistedProjection, chunks, embeddingPartial ? undefined : signature ?? undefined);
           return { status: installed.complete ? 'embedded' : 'superseded' };
         } catch {
           return { status: 'failed', error: 'Page content was saved, but embedding failed. Check the embedding provider and database on the brain host, then run gbrain embed --stale --source <source-id>.' };
@@ -1008,6 +1020,7 @@ export async function importFromFile(
     content_author?: string | null;
   } = {},
 ): Promise<ImportResult> {
+  const viaOwner = forwardWholeOperation<ImportResult>(engine, 'importFromFile', [filePath, relativePath, opts]); if (viaOwner) return viaOwner;
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
   // Defense-in-depth: reject symlinks before reading content.
   const lstat = lstatSync(filePath);
@@ -1844,6 +1857,7 @@ export async function importImageFile(
   relativePath: string,
   opts: ImportImageOptions = {},
 ): Promise<ImportResult> {
+  const viaOwner = forwardWholeOperation<ImportResult>(engine, 'importImageFile', [filePath, relativePath, opts]); if (viaOwner) return viaOwner;
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importImageFile(engine, filePath, relativePath, opts));
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct file import', { sourceId: opts.sourceId ?? 'default' });
   if (!opts.noEmbed && await embeddingSendBlocked(engine)) opts = { ...opts, noEmbed: true };
@@ -1894,10 +1908,8 @@ export async function importImageFile(
     // OCR text this run would build (--no-embed, OCR budget skip, provider
     // error). Legacy rows without `ocr_status` count as OCR'd when they hold
     // OCR text.
-    const sealed = await engine.executeRaw<{ has_visual: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL) AS has_visual
-         FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${safeChunksFilter('p')}`,
-      [sourceOpts.sourceId, imageSlug]);
+    const seal = await engine.readImageSealProbe(sourceOpts.sourceId, imageSlug);
+    const sealed = seal ? [seal] : [];
     const ocrWanted = !opts.noEmbed && process.env.GBRAIN_EMBEDDING_IMAGE_OCR === 'true';
     const ocrDone = (existing.frontmatter as Record<string, unknown>)?.ocr_status === 'done' || existing.compiled_truth.trim() !== '';
     const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual) && (!ocrWanted || ocrDone);

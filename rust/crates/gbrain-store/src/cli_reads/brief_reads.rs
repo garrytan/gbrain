@@ -3,7 +3,8 @@
 //!
 //! The page reads filter on live pages, apply the page policy when one is given and apply the
 //! page eligibility (`pageEligibleSql`) as [`TrustPolicy`]. The projection reads (facts, timeline
-//! entries) apply `projectionEligibleSql`, including purge marks on a row or its page.
+//! entries) apply `projectionEligibleSql`: rows of a soft-deleted or quarantined page are hidden;
+//! the store writes no `needs_rederive` rows, so that clause hides nothing here.
 //!
 //! Known differences from the SQL, each outside what the brief sends:
 //! - `start` compares by bytes; PostgreSQL compares in the database collation, which under a
@@ -12,14 +13,12 @@
 //!   zone. `since` must be the ISO form `Date#toISOString` gives.
 use crate::Store;
 use crate::aliases::alias_rows;
-use crate::cli_reads::entities::arrow_text;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::{
     OwnerOnlyCache, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine,
-    page_hidden, read_fact,
+    hidden_by_rederive, page_hidden, read_fact,
 };
-use crate::generations::{fact_hidden_by_rederive, page_marked, timeline_hidden_by_rederive};
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::{PageRecord, VersionRecord, all_pages, read_page, read_page_by_id};
@@ -111,9 +110,6 @@ fn page_admitted(
     policy: Option<&PrivacyPolicy>,
     trust: &TrustPolicy,
 ) -> Result<bool> {
-    if page_marked(read, p.id)? {
-        return Ok(false);
-    }
     if let Some(policy) = policy
         && page_hidden(read, p, policy)?
     {
@@ -155,13 +151,13 @@ impl Store {
             {
                 continue;
             }
-            let start = p.frontmatter.get("start").and_then(arrow_text);
+            let start = p.frontmatter.field_text("start");
             let Some(at) = start.as_deref() else { continue };
             if at < start_from || at > start_to || !page_admitted(&*read, &p, policy, &trust)? {
                 continue;
             }
             out.push(BriefMeetingPageRow {
-                account: p.frontmatter.get("account").and_then(arrow_text),
+                account: p.frontmatter.field_text("account"),
                 attendees: p
                     .frontmatter
                     .get("attendees")
@@ -228,7 +224,7 @@ impl Store {
                 || hidden_by_policy(&*read, &row, &policy, &mut owner_only)?
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_quarantine(&*read, &row)?
-                || fact_hidden_by_rederive(&*read, &row)?
+                || hidden_by_rederive(&*read, &row)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;
@@ -312,10 +308,7 @@ impl Store {
         }
         let mut best: Option<TimelineRecord> = None;
         for row in rows {
-            if row.created_at_us < since_us
-                || row.date < since_date
-                || timeline_hidden_by_rederive(&*read, row.id, row.page_id, row.event_page_id)?
-            {
+            if row.created_at_us < since_us || row.date < since_date {
                 continue;
             }
             if let Some(policy) = policy
@@ -354,9 +347,6 @@ impl Store {
     ) -> Result<Vec<BriefPageVersionRow>> {
         let since_us = since_micros(since)?;
         let read = self.read()?;
-        if page_marked(&*read, page_id)? {
-            return Ok(Vec::new());
-        }
         let mut rows = Vec::new();
         let mut failure = None;
         scan_prefix(

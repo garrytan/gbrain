@@ -10,8 +10,9 @@
  *  - A savepoint ends only after the calls made on its own clone have settled, so a write still pending when the
  *    nested transaction's callback ends is rolled back or kept with it, never written into its parent afterwards.
  *
- * Reads and the transaction-control members (`OWN_ORDER`) do not wait: they write nothing a savepoint could lose. A
- * nested `transaction` call is not counted here; the savepoint counts it (`_nestedPending`).
+ * Reads and the transaction-control members (`OWN_ORDER`) do not wait: they write nothing a savepoint could lose, or,
+ * for the derived-link writes, they write only inside their own savepoint, which keeps the order above. A nested
+ * `transaction` call is not counted here; the savepoint counts it (`_nestedPending`).
  */
 import { isReadMember } from './member-access.ts';
 
@@ -32,9 +33,14 @@ interface Clone {
   _nestedPending: { count: number };
 }
 
-/** Members that keep their own order on a clone: nested transactions, page-key locks and transaction settings. */
+/**
+ * Members that keep their own order on a clone: nested transactions, page-key locks, transaction settings, and the
+ * derived-link writes that run their body in a nested transaction (store-members/link-queries.ts `atomically`). The
+ * savepoint those writes open orders them; counted as a running write here, each would wait for itself.
+ */
 const OWN_ORDER: ReadonlySet<string> = new Set([
   'transaction', 'transactionDirect', 'lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings',
+  'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLinksByPagesAndSource',
 ]);
 
 export function newCloneCalls(): CloneCalls {

@@ -7,7 +7,7 @@ import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
 import { isPhysicalRootDirectoryChangedMessage, relocatedRootTransferFix } from './physical-root-record.ts';
 import { LANE_BUSY, PersistenceConsumer, type PersistenceConsumerLike, type PrepareMutation } from './consumer.ts';
-import { WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
+import { ownerSocketRole, WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
 import { RESIDENT_CONSUMER_KINDS, startConsumerHeartbeat, type ConsumerHeartbeat } from './consumer-heartbeat.ts';
 import { enginePoolStats } from '../postgres-engine/pool-stats.ts';
 import { claimOwnerKind, isOneShotCommand } from './claim-phase.ts';
@@ -29,6 +29,7 @@ import { writeSwitchOn } from './switches.ts';
 import { pendingWriteHint } from './health.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { receiptDeliveredHint } from './connector-errors.ts';
+import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PgAccessReason } from '../pg-access-classify.ts';
 import { contentRefusalFromReceipt } from '../import-screen.ts';
 import { fenceIssuesFromDetail, fenceLocationFromDetail } from '../fence-repair/refusal.ts';
@@ -150,7 +151,8 @@ export function startPersistenceConsumer(engine: BrainEngine, config: GBrainConf
   const oneShot = isOneShotCommand() && kind !== 'serve' && !RESIDENT_CONSUMER_KINDS.includes(kind) ? { waiting: () => (settledWaiters.get(engine)?.size ?? 0) > 0 } : undefined;
   const full = () => new PersistenceConsumer(engine, config, preparePersistedMutation,
     { drainNotice: kind === 'serve', oneShot, onSettled: row => { recordSettlement(engine); rememberSettled(engine, row.id); for (const listener of settledWaiters.get(engine)?.get(row.id) ?? []) listener(row); } });
-  const service: Service = kind !== 'serve' && RESIDENT_CONSUMER_KINDS.includes(kind) && engine.kind === 'postgres'
+  // A Rust engine follows its owner role (consumer-election.ts): only the process that owns the store consumes.
+  const service: Service = (kind !== 'serve' && RESIDENT_CONSUMER_KINDS.includes(kind) && engine.kind === 'postgres') || ownerSocketRole(engine) !== undefined
     ? { consumer: new WaiterOnlyConsumer(engine, config, full, { kind, hostId: hostIdFor(engine), pool: () => enginePoolStats(engine),
       // GST-4230: the operator's autopilot pause holds the daemon and its workers, so neither takes over the owner's writes.
       ...(kind === 'autopilot' || kind === 'jobs' ? { held: autopilotPauseReason } : {}) }), stopping: false }
@@ -188,14 +190,6 @@ export async function stopPersistenceConsumer(engine: BrainEngine): Promise<void
 export function waiterOnlyOwner(engine: BrainEngine): ElectedOwner | null {
   const consumer = services.get(engine)?.consumer;
   return consumer instanceof WaiterOnlyConsumer && consumer.mode === 'waiter_only' ? consumer.electedOwner() : null;
-}
-/** Pause background effects and upkeep on a non-resident consumer during post-import maintenance. */
-export async function withNonResidentEffectsPaused<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
-  const service = services.get(engine);
-  const kind = claimOwnerKind();
-  if (!service || service.stopping || !(service.consumer instanceof PersistenceConsumer)
-    || kind === 'serve' || RESIDENT_CONSUMER_KINDS.includes(kind)) return fn();
-  return service.consumer.withBackgroundEffectsPaused(fn);
 }
 /** Reset fixtures and drained lifecycle owners may discard a stopped service. */
 export async function disposePersistenceConsumer(engine: BrainEngine): Promise<void> {
@@ -308,6 +302,8 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
       const read = await readProgress(engine, id, deadline - performance.now());
       if ('cancelled' in read) continue;
       if ('error' in read) {
+        // An engine that does not serve the progress read refuses by name; polling it again cannot succeed.
+        rethrowCapabilityRefusal(read.error);
         failure = { error: read.error, attempts: (failure?.attempts ?? 0) + 1 };
         const { classifyPgAccessError } = await import('../pg-access-classify.ts');
         if (FATAL_READ_REASONS.includes(classifyPgAccessError(read.error).reason)) break;
@@ -323,8 +319,7 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
     // request when nothing holds it back) and the request this consumer is still executing. A write that cannot move
     // (another owner's lock, a consumer that defers to another process) is left queued under its request id.
     if (opts.signal?.aborted && !service.stopping && !handed) {
-      const settleUntil = Math.min(deadline, performance.now() + 1_000);
-      const left = () => settleUntil - performance.now();
+      const left = () => deadline - performance.now();
       await Promise.race([consumer.tick().catch(() => undefined), new Promise<void>(resolve => setTimeout(resolve, Math.max(0, left())))]);
       while (!handed && consumer.holds(id) && left() > 0) {
         await new Promise<void>(resolve => {
@@ -341,7 +336,7 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
   if (handed) row = handed;
   // A stopped wait then reads the receipt once, so a write that committed meanwhile is banked rather than reported pending.
   if (!isTerminal(row) && opts.signal?.aborted && !service.stopping) {
-    const latest = await getWriteRequestProgress(engine, id).catch(() => null);
+    const latest = await getWriteRequestProgress(engine, id).catch(nullUnlessCapabilityRefusal);
     if (latest) row = { ...row, ...latest };
     if (isTerminal(row)) return { kind: 'terminal', row: await getWriteRequestById(engine, id).catch(() => null) ?? row };
   }
@@ -384,8 +379,8 @@ async function readProgress(engine: BrainEngine, id: string, remaining: number):
   })]).finally(() => { if (timer) clearTimeout(timer); });
 }
 /** Compatibility form of `awaitWrite`: the latest row, terminal or still pending. */
-export async function waitForWrite(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, waitMs = 5000, signal?: AbortSignal): Promise<WriteRequest> {
-  return (await awaitWrite(engine, row, config, { waitMs, ...(signal ? { signal } : {}) })).row;
+export async function waitForWrite(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, waitMs = 5000): Promise<WriteRequest> {
+  return (await awaitWrite(engine, row, config, { waitMs })).row;
 }
 /**
  * #6007: wait for several admitted writes against one deadline. Every row waits at once, so each one's consumer handoff is registered
@@ -481,6 +476,12 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   // extraction's locked check, may hold one): it gets the plain refusal, as factWithdrawnRefusal answers it.
   const withdrawn = isTerminal(row) && row.authority?.remote === false ? withdrawnFromDetail(row.error_detail) : undefined;
   if (withdrawn) error.withdrawn = withdrawn;
+  // An engine's typed capability refusal: the waiter's error names the member and capability the way the refusal did
+  // (rust-engine/errors.ts), so a caller classifies it as that refusal. The message already names both.
+  const refusal = reason === 'engine_capability_missing' ? row.error_detail as { origin?: unknown; member?: unknown; capability?: unknown } | null | undefined : null;
+  if (isTerminal(row) && refusal?.origin === 'engine_capability' && typeof refusal.member === 'string' && typeof refusal.capability === 'string') {
+    Object.assign(error, { reason: refusal.capability, detail: `member=${refusal.member} capability=${refusal.capability} outcome=none written=nothing` });
+  }
   if (reason === 'page_identity_changed' && isMissingPageMessage(row.error_message)) error.canonical = 'page_not_found';
   error.receiptFields = { operation: row.operation, source_id: row.source_id, slug: row.slug || null, principal_kind: row.principal_kind, principal_id: row.principal_id };
   error.writeRequest = receipt as WriteReceipt;
