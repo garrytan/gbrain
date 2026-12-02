@@ -36,8 +36,9 @@
  * thinking-model output headroom, because reasoning bills against the cap and
  * a judge-sized cap could come back empty:
  *   - Gemini 2.5 Pro: `thinkingBudget: 128` (never `thinkingLevel`)
- *   - Gemini 3.x: the lowest `thinkingLevel` the model accepts (`minimal` is
- *     a 400 on 3.7/3.8 Flash and 3.x Pro, so those get `low`; never a budget)
+ *   - Gemini 3.x and 4: the lowest `thinkingLevel` the model accepts (`minimal` is
+ *     a 400 on 3.7/3.8 Flash, 3.x Pro, and Gemini 4 hydrogen/carbon/argon/neon,
+ *     so those get `low`; never a budget)
  *   - OpenAI gpt-5/-mini/-nano (`minimal`) and the o-series (`low`)
  *   - other Gemini 3+ and OpenAI gpt-5/o-series reasoning ids: no option
  *     (an unsupported level or effort is a 400), headroom only.
@@ -99,7 +100,7 @@ function anthropicControl(model: string): ThinkingOffControl {
   return { set: { namespace: 'anthropic', options: { thinking: { type: CLAUDE_55_THINKING[family] }, effort: 'low' } }, disables: true };
 }
 
-const GEMINI_ID_RE = /^gemini-(\d+(?:\.\d+)?)-(flash-lite|flash|pro)(?:-|$)/;
+const GEMINI_ID_RE = /^gemini-(\d+(?:\.\d+)?)-(flash-lite|flash|pro|hydrogen|carbon|argon|neon)(?:-|$)/;
 const GEMINI_NON_CHAT_RE = /-(?:image|tts|audio|live|transcribe|computer-use)(?:-|$)/;
 const GEMINI_THINKING_LEVEL_FLOOR: Readonly<Record<string, 'minimal' | 'low'>> = {
   '3-flash': 'minimal',
@@ -111,6 +112,10 @@ const GEMINI_THINKING_LEVEL_FLOOR: Readonly<Record<string, 'minimal' | 'low'>> =
   '3.5-flash-lite': 'minimal',
   '3-pro': 'low',
   '3.1-pro': 'low',
+  '4-hydrogen': 'low',
+  '4-carbon': 'low',
+  '4-argon': 'low',
+  '4-neon': 'low',
 };
 
 function googleControl(model: string): ThinkingOffControl | undefined {
