@@ -246,12 +246,15 @@ describe('skill-resolver lane: deadline, measured outside the process', () => {
     });
   }
 
-  test('500 skills or fewer (or an unknown count) keep the 50 ms warm deadline; more get 100 ms', () => {
+  test('200 skills or fewer (or an unknown count) keep the 50 ms warm deadline; more get 100 ms', () => {
     expect(LANE_DEADLINE_MS).toBe(WARM_DEADLINE_MS);
+    expect(LARGE_CATALOG_SKILLS).toBe(200);
+    expect(warmDeadlineMs(200)).toBe(50);
+    expect(warmDeadlineMs(201)).toBe(100);
     expect([0, 3, LARGE_CATALOG_SKILLS, LARGE_CATALOG_SKILLS + 1, 2000].map(warmDeadlineMs)).toEqual([50, 50, 50, 100, 100]);
   });
 
-  test('catalogs of more than 500 skills in all (by their receipts) give the turn 100 ms; a wedged worker still ends there with no output and no dedupe commit', async () => {
+  test('catalogs of more than 200 skills in all (by their receipts) give the turn 100 ms; a wedged worker still ends there with no output and no dedupe commit', async () => {
     const b = box();
     seedSkills(claudeSkills(b));
     await setup(b, 'claude-code');

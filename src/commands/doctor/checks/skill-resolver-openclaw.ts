@@ -8,7 +8,7 @@
  * deadline-miss rate and how often a suggested skill was then read, split
  * by session class, by whether OpenClaw sent a memory audience and by the
  * skill's OpenClaw source, plus the p50, p95 and p99 turn durations against
- * each agent's deadline (50 ms, 100 ms on a catalog over 500 skills). Turn
+ * each agent's deadline (50 ms, 100 ms on a catalog over 200 skills). Turn
  * lines from plugin code 10 on say whether the sender was a verified owner
  * sender (owner_sender, never an id); doctor counts them, the group turns
  * from one, and every owner-only skill (by the catalog's audience and the
