@@ -333,7 +333,7 @@ async function runIteration(ctx: RunContext, file: string, profile: Profile, ind
   };
 }
 
-const relativeToRoot = (p: string) => p.startsWith(ROOT) ? p.slice(ROOT.length + 1) : p;
+const relativeToRoot = (p: string) => p.startsWith(ROOT + '/') ? p.slice(ROOT.length + 1) : p;
 function killTree(pid: number) { try { process.kill(-pid, 'SIGTERM'); } catch { /* gone */ } setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }, 5000).unref(); }
 
 function executedIdentities(dir: string): string[] {
@@ -400,24 +400,29 @@ function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), '
   const required = requiredVars(text);
   const claims = (job: string) => {
     const lines = job.split('\n').filter(l => !l.trim().startsWith('#'));
-    if (!conditionMayRun(stepCondition(lines.slice(1), 4), false)) return false;
+    const jobKeys = lines.slice(1);
+    if (!conditionMayRun(stepValue(jobKeys, 4, 'if'), false) || !failureCounts(stepValue(jobKeys, 4, 'continue-on-error'))) return false;
     const stepsAt = lines.findIndex(l => l.trim() === 'steps:');
     if (stepsAt < 0) return false;
     const steps = workflowSteps(lines.slice(stepsAt + 1));
-    const step = steps.find(s => s.lines.some(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file)));
-    if (!step || !conditionMayRun(step.condition, true)) return false;
-    const runLine = step.lines.find(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file))!;
-    const lane = runLine.slice(runLine.indexOf('scripts/run-with-receipt.sh') + 'scripts/run-with-receipt.sh'.length).trim().split(/\s+/)[0];
-    const scope = [...lines.slice(0, stepsAt), ...step.lines];
-    const setsAll = required.every(v => scope.some(l => l.trim().startsWith(v + ':') && /^['"]?1['"]?$/.test(l.trim().slice(v.length + 1).trim())));
-    const checks = (s: WorkflowStep) => conditionMayRun(s.condition, true) && s.lines.some(l => l.includes('scripts/require-executed-tests.ts') && l.trim().split(/\s+/).includes(lane!));
-    return !!lane && setsAll && steps.some(checks);
+    const runs = (s: WorkflowStep) => conditionMayRun(s.condition, true) && failureCounts(s.continueOnError);
+    const runLineOf = (s: WorkflowStep) => s.lines.find(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file));
+    // Every step that runs the file through a receipt counts on its own: a switched-off one does not hide a later one that runs.
+    return steps.some(step => {
+      const runLine = runLineOf(step);
+      if (!runLine || !runs(step)) return false;
+      const lane = runLine.slice(runLine.indexOf('scripts/run-with-receipt.sh') + 'scripts/run-with-receipt.sh'.length).trim().split(/\s+/)[0];
+      const scope = [...lines.slice(0, stepsAt), ...step.lines];
+      const setsAll = required.every(v => scope.some(l => l.trim().startsWith(v + ':') && /^['"]?1['"]?$/.test(l.trim().slice(v.length + 1).trim())));
+      const checks = (s: WorkflowStep) => runs(s) && s.lines.some(l => l.includes('scripts/require-executed-tests.ts') && l.trim().split(/\s+/).includes(lane!));
+      return !!lane && setsAll && steps.some(checks);
+    });
   };
   const requiring = required.length ? readdirSync(join(ROOT, '.github/workflows')).find(w => workflowJobs(readFileSync(join(ROOT, '.github/workflows', w), 'utf8').split('\n')).some(claims)) : undefined;
   return requiring ? `every test skipped here: its owning job in .github/workflows/${requiring} supplies the prerequisite, runs it through run-with-receipt.sh with ${required.join(', ')} set, and fails that lane on zero executed tests; not stressed` : null;
 }
 
-interface WorkflowStep { lines: string[]; condition: string | null }
+interface WorkflowStep { lines: string[]; condition: string | null; continueOnError: string | null }
 const indentOf = (line: string) => line.length - line.trimStart().length;
 
 /** The steps of a job's `steps:` list, split only at the first step item's indent (a nested `- ` in a run block or a `with:` list
@@ -432,22 +437,26 @@ function workflowSteps(lines: string[]): WorkflowStep[] {
     if (indentOf(l) === at && /^\s*- /.test(l)) steps.push([]);
     steps.at(-1)?.push(l);
   }
-  return steps.map(s => ({ lines: s, condition: stepCondition([s[0]!.replace(/^(\s*)- /, '$1  '), ...s.slice(1)], at + 2) }));
+  return steps.map(s => {
+    const keys = [s[0]!.replace(/^(\s*)- /, '$1  '), ...s.slice(1)];
+    return { lines: s, condition: stepValue(keys, at + 2, 'if'), continueOnError: stepValue(keys, at + 2, 'continue-on-error') };
+  });
 }
 
-/** The `if:` value among `lines` written at exactly `indent` (a job's or a step's own keys), or null when there is none. The key
+/** The value of `key` among `lines` written at exactly `indent` (a job's or a step's own keys), or null when there is none. The key
  *  and its more-indented continuation lines are decoded as YAML, so a trailing comment or a block scalar (`if: |`) reads as the
- *  value GitHub sees. A value that does not decode reads as `false`: it proves nothing. */
-function stepCondition(lines: string[], indent: number): string | null {
-  const at = lines.findIndex(l => indentOf(l) === indent && /^\s*if:/.test(l));
+ *  value GitHub sees. A value that does not decode reads as UNDECODABLE, which no check accepts: it proves nothing. */
+function stepValue(lines: string[], indent: number, key: 'if' | 'continue-on-error'): string | null {
+  const at = lines.findIndex(l => indentOf(l) === indent && l.trimStart().startsWith(`${key}:`));
   if (at < 0) return null;
   const end = lines.findIndex((l, i) => i > at && l.trim() !== '' && indentOf(l) <= indent);
   const fragment = lines.slice(at, end < 0 ? undefined : end).map(l => l.slice(Math.min(indent, indentOf(l)))).join('\n');
   try {
-    const value = (load(fragment) as { if?: unknown } | null)?.if;
-    return value === undefined || value === null ? 'false' : String(value).trim();
-  } catch { return 'false'; }
+    const value = (load(fragment) as Record<string, unknown> | null)?.[key];
+    return value === undefined || value === null ? UNDECODABLE : String(value).trim();
+  } catch { return UNDECODABLE; }
 }
+const UNDECODABLE = '\u0000undecodable';
 
 /** Whether a step or job with this `if:` runs on a normal pull_request or push. A step counts only when its condition is absent
  *  or always true (`always()`, `success()`, `!cancelled()`, `true`): any other condition can turn the receipt step or its
@@ -455,14 +464,24 @@ function stepCondition(lines: string[], indent: number): string | null {
  *  constant false (a job gated to nightly runs still runs the lane). */
 function conditionMayRun(condition: string | null, strict: boolean): boolean {
   if (condition === null) return true;
-  let c = condition.replace(/^(['"])(.*)\1$/, '$2').trim();
-  const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(c);
-  if (wrapped) c = wrapped[1]!.trim();
-  c = c.replace(/^\((.*)\)$/, '$1').trim();
+  if (condition === UNDECODABLE) return false;
+  const c = bareExpression(condition);
   if (/^(always\(\)|success\(\)|!\s*cancelled\(\)|true)$/.test(c)) return true;
-  if (/^(false|0|''|"")$/.test(c)) return false;
+  if (constantFalse(c)) return false;
   return !strict;
 }
+
+/** An `if:` or `continue-on-error:` value without its quotes, `${{ }}` wrapper and outer parentheses. */
+function bareExpression(value: string): string {
+  let c = value.replace(/^(['"])(.*)\1$/, '$2').trim();
+  const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(c);
+  if (wrapped) c = wrapped[1]!.trim();
+  return c.replace(/^\((.*)\)$/, '$1').trim();
+}
+const constantFalse = (bare: string) => /^(false|0|''|"")$/.test(bare);
+
+/** Whether a failure of the step or job still fails the run: `continue-on-error` is absent or constant false. */
+const failureCounts = (value: string | null) => value === null || (value !== UNDECODABLE && constantFalse(bareExpression(value)));
 
 /** A workflow's jobs (each top-level key under `jobs:`, env included), so the pooler requirement must be on the job that runs the file. */
 const workflowJobs = (lines: string[]) => lines.reduce<string[][]>((jobs, line) => { if (/^ {2}[\w-]+:/.test(line)) jobs.push([]); jobs.at(-1)?.push(line); return jobs; }, [[]]).map(job => job.join('\n'));

@@ -89,10 +89,16 @@ file to `$GBRAIN_TEST_SKIP_MARKER_DIR/prerequisite-skips.txt`; Bun's JUnit
 report gives no skip reason), and the file's owning job sets its
 `GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh` and
 fails that lane on zero executed tests (the Rust addon that job builds, say):
-that file is not stressed. A job whose `if:` is always false does not count,
-nor does a receipt step or lane check with any `if:` other than an always-true
-one (`always()`, `success()`, `!cancelled()`, `true`). No other skip rule
-excuses an arm that never connected. Each
+that file is not stressed. The record excuses the whole file, so only a file
+whose every test needs that prerequisite writes it. A job whose `if:` is always
+false does not count, nor does a receipt step or lane check with any `if:`
+other than an always-true one (`always()`, `success()`, `!cancelled()`,
+`true`), nor a job or step whose `continue-on-error` is not constant false.
+Each `if:` and `continue-on-error` is read as YAML, so a trailing comment or a
+block scalar does not change it. Every receipt step for the file counts on its
+own. No other skip rule excuses an arm that never connected. `run-e2e.sh`
+sends its first file's database no query of its own, so that count stays
+honest for E2E files. Each
 iteration has a 15-minute wall cap (`GBRAIN_STRESS_ITERATION_TIMEOUT_MS`).
 Seeds: iteration `n` exports `GBRAIN_TEST_SEED=<base>+n-1`; the base is
 `--seed` or a hash of the commit and file, and `--randomize` passes it to

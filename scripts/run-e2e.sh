@@ -422,8 +422,11 @@ for f in "${files[@]}"; do
   # the next file's TRUNCATE CASCADE → cross-file fixture-state pollution
   # (people/sarah-chen disappears mid-test, etc.). The terminate call is
   # idempotent + fast (~50ms); on the first iteration there's nothing to
-  # terminate so it's effectively free.
-  if [ -n "${DATABASE_URL:-}" ]; then
+  # terminate so it's effectively free. The first file skips it: no earlier
+  # file left a pool, and the query would itself be a transaction on the
+  # database, so a file that never connects would look connected to a
+  # caller that counts the database's transactions (scripts/stress/run.ts).
+  if [ -n "${DATABASE_URL:-}" ] && [ "$file_idx" -gt 1 ]; then
     psql "$DATABASE_URL" -At -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid != pg_backend_pid() AND datname = current_database()" >/dev/null 2>&1 || true
   fi
   # Hard outer timeout (default 180s per file; GBRAIN_E2E_FILE_TIMEOUT or

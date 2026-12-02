@@ -13,7 +13,9 @@ import { join } from 'node:path';
 /** The file the runner reads, one `<GBRAIN_TEST_REQUIRE_* name>\t<absolute test file>` line per skip. */
 export const PREREQUISITE_SKIP_FILE = 'prerequisite-skips.txt';
 
-/** Records that `testFile` (pass `import.meta.path`) skips because the prerequisite `requireVar` guards is missing. */
+/** Records that `testFile` (pass `import.meta.path`) skips because the prerequisite `requireVar` guards is missing. The record
+ *  excuses the whole file, so call it only where that prerequisite gates every test: a file with tests that need only the
+ *  database must not, since those tests either run or rightly fail the never-connected check. */
 export function notePrerequisiteSkip(requireVar: string, testFile: string): void {
   const dir = process.env.GBRAIN_TEST_SKIP_MARKER_DIR;
   if (!dir) return;
