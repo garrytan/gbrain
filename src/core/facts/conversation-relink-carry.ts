@@ -11,10 +11,12 @@
  * each inserted row with no entity whose claim matches one of them inherits
  * its entity and note. The relink holds, and the page never carries two active
  * copies of the claim. A row `gbrain people promote` linked (#9906) is carried the
- * same way and keeps its promote note.
+ * same way and keeps its promote note. A row the GST-3216 owner guard left speaker-unknown inherits nothing: the guard
+ * found no proof of its subject, and an earlier link must not restore one.
  */
 import type { BrainEngine } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
+import { SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 
 /** The context note `gbrain people promote` puts on each row it links, followed by the candidate id (#9906). */
 export const PROMOTE_NOTE = 'entity promoted from candidate';
@@ -40,7 +42,7 @@ export async function inheritRelinkedEntities<T extends { fact: string; entity_s
   const byClaim = new Map<string, { entity_slug: string; context: string; carried: boolean }>();
   for (const p of prior) if (!byClaim.has(p.fact)) byClaim.set(p.fact, p);
   return rows.map(row => {
-    const p = row.entity_slug ? undefined : byClaim.get(row.fact);
+    const p = row.entity_slug || row.context?.includes(SPEAKER_UNKNOWN_NOTE) ? undefined : byClaim.get(row.fact);
     if (!p?.carried) return row;
     const note = PROMOTED.exec(p.context)?.[0] ?? `entity relinked from ${NOTE.exec(p.context)?.[1] ?? 'mention'}`;
     return { ...row, entity_slug: p.entity_slug, context: appendContextNote(row.context ?? null, note) };
