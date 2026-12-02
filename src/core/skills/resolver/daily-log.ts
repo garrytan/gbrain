@@ -71,7 +71,9 @@ function readTailBytes(path: string, maxBytes: number): Buffer | null {
       off += n;
     }
     return off === len ? buf : buf.subarray(0, off);
-  } catch { return null; }
+  } catch { // silent-read-ok: missing or unreadable daily log file means no turns logged on that UTC day
+    return null;
+  }
   finally { if (fd >= 0) try { closeSync(fd); } catch { /* ignore */ } }
 }
 
