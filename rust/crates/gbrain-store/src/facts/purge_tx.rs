@@ -210,7 +210,8 @@ impl Store {
                 let Some(reason) = version.change_reason.as_deref() else {
                     continue;
                 };
-                let lowered = reason.to_lowercase();
+                // PostgreSQL's `lower()` maps each character on its own (`XΣ` lowers to `xσ`, not `xς`).
+                let lowered = crate::cli_reads::pg_text::pg_lower(reason);
                 if !lowered.contains(a.needle.as_str())
                     && !lowered.contains(a.reason_needle.as_str())
                 {
