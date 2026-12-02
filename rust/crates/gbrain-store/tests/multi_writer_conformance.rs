@@ -301,9 +301,10 @@ fn c03_two_claimers_of_one_write_never_both_claim() {
     assert_eq!(won.iter().flatten().count(), 1, "{won:?}");
     let renewing: Vec<usize> = (0..8)
         .filter(|&i| {
+            let token = format!("c0000000-0000-4000-8000-{i:012}");
             let stamp = ClaimStamp {
                 id: id.clone(),
-                token: format!("c0000000-0000-4000-8000-{i:012}"),
+                token,
                 lease_ms: 1000.0,
                 phase_json: None,
             };
@@ -325,9 +326,10 @@ fn c03_two_claimers_of_one_write_never_both_claim_multi_writer() {
         let row = s
             .select_claimable_write(&ClaimableSpec::default())
             .unwrap()?;
+        let token = format!("c0000000-0000-4000-8000-{i:012}");
         let stamp = ClaimStamp {
             id: row["id"].as_str().unwrap().into(),
-            token: format!("c0000000-0000-4000-8000-{i:012}"),
+            token,
             lease_ms: 60_000.0,
             phase_json: None,
         };
@@ -789,10 +791,11 @@ fn c13_transactions_on_different_keys_do_not_wait_multi_writer() {
 fn c14_concurrent_publishers_one_winner_multi_writer() {
     let dir = TempDir::new("c14");
     let store = Arc::new(open_concurrent(&dir));
+    let owner = "input:c14";
     let key = GenerationKey {
         source_id: "default".into(),
         kind: "managed_walk".into(),
-        owner_key: "input:c14".into(),
+        owner_key: owner.into(),
     };
     let first = publish(&store, &key, None, 1.0, 0).unwrap();
     let (s, k) = (store.clone(), key.clone());

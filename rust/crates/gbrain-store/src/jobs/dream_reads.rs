@@ -75,11 +75,12 @@ impl Store {
                         || r.queue.starts_with(INLINE_QUEUE))
             })
             .map(|r| {
+                let idem = &r.idempotency_key;
                 json!({
                     "id": r.id,
                     "queue": r.queue,
                     "status": r.status,
-                    "idempotency_key": r.idempotency_key,
+                    "idempotency_key": idem,
                     "source_id": job_source(&r.data),
                 })
             })
