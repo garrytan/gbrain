@@ -203,6 +203,12 @@ test('managed import refuses cross-source input, symlink targets, skills, malfor
     symlinkSync(other.root, join(f.root, 'escape'));
     await expect(importManagedFile(engine, file, 'escape/note.md', opts)).rejects.toThrow('escapes');
     await expect(importManagedFile(engine, file, 'skills/unsafe.md', opts)).rejects.toThrow('skill');
+    mkdirSync(join(f.root, 'skills'), { recursive: true });
+    const slugRootSkill = join(f.root, 'skills', 'via-slug-root.md');
+    writeFileSync(slugRootSkill, '# Reserved canonical target\n');
+    await expect(importManagedFile(engine, slugRootSkill, 'via-slug-root.md', { ...opts, slugRoot: join(f.root, 'skills') }))
+      .rejects.toMatchObject({ code: 'skill_bundle_required' });
+    expect(await engine.getPage('via-slug-root', { sourceId: f.sourceId })).toBeNull();
     // #5988: `title: invalid: yaml` now imports by quoting; a mis-indented list cannot be read.
     writeFileSync(file, '---\ntags:\n  - a\n - b\n---\nBody\n');
     await expect(importManagedFile(engine, file, 'note.md', opts)).rejects.toThrow('Invalid YAML');

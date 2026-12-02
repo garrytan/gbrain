@@ -1,4 +1,4 @@
-**Real Git repositories with tracked symlinks, nested skill directories, and multi-thousand-chunk embedding backfills now onboard cleanly without spurious failures.**
+**Real Git repositories with tracked symlinks, nested skill directories, and multi-thousand-chunk embedding backfills now add, import, and embed cleanly without spurious failures.**
 
 <!-- behavior-change: real_repo_onboarding_fixes -->
 
