@@ -11,7 +11,7 @@ import type { RustEngine } from '../../rust-engine.ts';
 import { validateSlug } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
-import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { PAGE_ROWS_CALLER, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
 const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted', 'excludePrivate', 'resolveAlias', 'requireUnambiguous',
@@ -92,6 +92,7 @@ async function currentRevision(brain: StoreBrain, slug: string, sourceId: string
 export const putPage = async function putPage(this: RustEngine, brain: StoreBrain, slug: string, page: PageInput, opts?: PageWriteOptions): Promise<Page> {
   const options = takeOptions('putPage', opts, ['sourceId', 'allowEmptyOverwrite', 'expectedRevision', 'force', 'contextualRetrieval'], ['inline']);
   const sourceId = options.sourceId as string | undefined;
+  await refuseLegacySpelling(brain, 'putPage', slug, sourceId);
   // The store refuses a second live page of the source that records `source_path`, comparing paths as written. A source-root
   // source below its repository root also has the legacy repository-root spelling of each path, which only the files on disk
   // can settle (sameSyncOrigin). While managed mode is held (this engine does not report managed_persistence) such a source's
@@ -122,14 +123,22 @@ async function legacyOriginScope(brain: StoreBrain, sourceId: string): Promise<S
 }
 
 export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], void> = async (brain, slug, opts) => {
-  await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, takeOptions('deletePage', opts, ['sourceId'])));
+  const scope = takeOptions('deletePage', opts, ['sourceId']);
+  await refuseLegacySpelling(brain, 'deletePage', slug, scope.sourceId as string | undefined);
+  await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, scope));
 };
 
-export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = (brain, slug, opts) =>
-  storeCall({ member: 'softDeletePage', slug }, () => brain.softDeletePage(slug, takeOptions('softDeletePage', opts, ['sourceId'])));
+export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = async (brain, slug, opts) => {
+  const scope = takeOptions('softDeletePage', opts, ['sourceId']);
+  await refuseLegacySpelling(brain, 'softDeletePage', slug, scope.sourceId as string | undefined);
+  return storeCall({ member: 'softDeletePage', slug }, () => brain.softDeletePage(slug, scope));
+};
 
-export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string }], boolean> = (brain, slug, opts) =>
-  storeCall({ member: 'restorePage', slug }, () => brain.restorePage(slug, takeOptions('restorePage', opts, ['sourceId'])));
+export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string }], boolean> = async (brain, slug, opts) => {
+  const scope = takeOptions('restorePage', opts, ['sourceId']);
+  await refuseLegacySpelling(brain, 'restorePage', slug, scope.sourceId as string | undefined);
+  return storeCall({ member: 'restorePage', slug }, () => brain.restorePage(slug, scope));
+};
 
 const LIST_FILTERS = ['type', 'tag', 'limit', 'offset', 'updated_after', 'updatedAfterKeyset', 'slugAfter', 'slugPrefix',
   'excludeSlugPrefixes', 'includeDeleted', 'sort', 'sourceId', 'sourceIds', 'excludePrivate', 'listColumnsOnly', 'omitBodies'] as const;
