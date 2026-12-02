@@ -42,7 +42,7 @@ export interface SegmentedEmbedOpts {
   signature?: string | null;
   approvedCapUsd?: number;
   /** Runs inside the install transaction after the page guard (ownership, effect claim); throwing installs nothing. */
-  beforeInstall?: (tx: BrainEngine, ctx?: { budgetStopped: boolean }) => Promise<void>;
+  beforeInstall?: (tx: BrainEngine) => Promise<void>;
   /** Runs before each wait for the page's embedding lease (page-embedding-lease.ts); an effect renews its claim there. */
   whileWaiting?: () => Promise<void>;
 }
@@ -146,7 +146,7 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
   return {
     pending: rows.length,
     installed: await installSegmentedVectors(engine, page, target, updates,
-      async tx => { await lease.assertHeld(tx); await opts.beforeInstall?.(tx, { budgetStopped }); }),
+      async tx => { await lease.assertHeld(tx); await opts.beforeInstall?.(tx); }),
     ...(budgetStopError ? { budgetStopped: true as const, budgetError: budgetStopError } : {}),
   };
 }

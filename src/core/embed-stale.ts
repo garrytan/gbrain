@@ -318,11 +318,11 @@ function mergeEmbeddingsForPage(
 }
 
 async function embedSegmentedStaleRows(engine: BrainEngine, stale: readonly StaleChunkRow[], result: { embedded: number; pagesProcessed: number; failures?: number },
-  opts: Omit<SegmentedEmbedOpts, 'beforeInstall'> & { stamp?: ProvenanceStamp; pacer: DbPacer; assertOwned?: (tx?: BrainEngine) => Promise<void>; cancelled: () => boolean; callerCancelled: () => boolean; onBudgetExhausted?: (err: BudgetExhausted) => void }): Promise<boolean> {
+  opts: Omit<SegmentedEmbedOpts, 'beforeInstall'> & { stamp?: ProvenanceStamp; pacer: DbPacer; assertOwned?: (tx?: BrainEngine) => Promise<void>; callerCancelled: () => boolean; onBudgetExhausted?: (err: BudgetExhausted) => void }): Promise<boolean> {
   const page = await observed(opts.pacer, () => readSegmentedEmbedPage(engine, { id: stale[0]!.page_id }));
   if (!page) return false;
   const done = await embedSegmentedRows(engine, page, stale, { ...opts,
-    beforeInstall: async (tx, ctx) => { await opts.assertOwned?.(tx); if (ctx?.budgetStopped ? opts.callerCancelled() : opts.cancelled()) throw new AbortError(); } });
+    beforeInstall: async tx => { await opts.assertOwned?.(tx); if (opts.callerCancelled()) throw new AbortError(); } });
   const installed = done?.installed;
   if (opts.stamp && installed && !done?.budgetStopped) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, opts.stamp);
   result.embedded += installed ?? 0;
@@ -609,7 +609,7 @@ export async function embedStaleForSource(
       const slug = stale[0].slug;
       try {
         await opts.assertOwned?.();
-        if (stopped() || await embedSegmentedStaleRows(engine, stale, result, { embedFn, signal, signature, stamp, pacer, assertOwned: opts.assertOwned, cancelled, callerCancelled, onBudgetExhausted: err => { budgetRefusal ??= err; } })) return;
+        if (stopped() || await embedSegmentedStaleRows(engine, stale, result, { embedFn, signal, signature, stamp, pacer, assertOwned: opts.assertOwned, callerCancelled, onBudgetExhausted: err => { budgetRefusal ??= err; } })) return;
         await using lease = await acquirePageEmbeddingLease(engine, stale[0].page_id, { signal, deadline: opts.deadline });
         if (lease.busy) return;
         // SUP-3874: split legacy oversized chunk_text before embedding.
@@ -643,11 +643,12 @@ export async function embedStaleForSource(
         const metered = await meterPageBatch(engine, pageRow, existing.filter(c => !c.embedded_at), { signature });
         if (!metered) return;
         if (metered.grant) stale = metered.chunks.map(c => ({ ...(selected.get(c.chunk_index) ?? { source_id: keySourceId, slug, page_id: pageRow.id }), ...c }));
-        await opts.assertOwned?.();
-        if (stopped()) return;
+        let ready = false;
+        try { await opts.assertOwned?.(); ready = !stopped(); } finally { if (!ready) await metered.grant?.settle({ ok: false }).catch(() => {}); }
+        if (!ready) return;
         const { embeddings, budgetError } = await embedGrantWithPartial(metered.grant, stale.length, () =>
           embedFn(wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: signal }));
-        const installAborted = () => budgetError !== null ? callerCancelled() : cancelled();
+        const installAborted = callerCancelled;
         if (installAborted()) return;
         const dimensions = signature ? splitEmbeddingSignature(signature).dims
           : prepared.embeddingColumn.name === 'embedding' ? (await readContentChunksEmbeddingDim(engine)).dims : prepared.embeddingColumn.dimensions;

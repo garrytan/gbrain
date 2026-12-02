@@ -1258,7 +1258,7 @@ async function embedPage(
     return;
   }
   result.embedded += install.installed;
-  if (failed > 0 && !(firstError instanceof BudgetExhausted && signal?.aborted)) {
+  if (failed > 0 && !isCostCapAbort(signal) && !(firstError instanceof BudgetExhausted && signal?.aborted)) {
     recordFailure(result, failed, slug, firstError);
     serr(`  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${toEmbed.length - failed}`);
     await healAndReportOverLength(engine, slug, page.source_id, firstError, toEmbed.map(c => c.chunk_text), serr);
@@ -1454,7 +1454,7 @@ async function embedAll(
         return;
       }
       result.embedded += install.installed;
-      if (failed > 0 && !(firstError instanceof BudgetExhausted && signal?.aborted)) {
+      if (failed > 0 && !isCostCapAbort(signal) && !(firstError instanceof BudgetExhausted && signal?.aborted)) {
         recordFailure(result, failed, page.slug, firstError);
         serr(`\n  ${page.slug}: ${failed} chunk(s) failed to embed; embedded the other ${toEmbed.length - failed}`);
         await healAndReportOverLength(engine, page.slug, pageSourceId, firstError, toEmbed.map(c => c.chunk_text), serr);
@@ -2160,7 +2160,7 @@ async function embedAllStale(
           }));
           if (!install.complete && install.installed === 0) return;
           result.embedded += install.installed;
-          if (failed > 0 && !(firstError instanceof BudgetExhausted && effectiveSignal.aborted)) {
+          if (failed > 0 && !isCostCapAbort(effectiveSignal) && !(firstError instanceof BudgetExhausted && effectiveSignal.aborted)) {
             recordFailure(result, failed, slug, firstError);
             serr(`\n  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${stale.length - failed}`);
             await healAndReportOverLength(engine, slug, keySourceId, firstError, stale.map(c => c.chunk_text), serr);

@@ -109,7 +109,8 @@ export function operatorConfigCoreSymlinks(repoDir = '/'): boolean | null {
     return { ok: run.status === 1, value: null };
   };
   const globalRes = parse('--global');
-  const value = globalRes.value !== null ? globalRes.value : globalRes.ok ? parse('--system').value : null;
+  const noSystem = /^(?:true|yes|on|-?[1-9]\d*)$/i.test(((env as Record<string, string | undefined>).GIT_CONFIG_NOSYSTEM ?? '').trim());
+  const value = globalRes.value !== null ? globalRes.value : (globalRes.ok && !noSystem) ? parse('--system').value : null;
   operatorSymlinksConfig = { key, at: Date.now(), value };
   return value;
 }

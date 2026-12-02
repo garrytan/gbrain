@@ -531,7 +531,8 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
       );
       const fullLedgerSpent = Number(ledgerAfter?.spent_usd ?? 0);
       expect(fullLedgerSpent).toBeGreaterThan(firstLedgerSpent);
-      expect(firstLedgerSpent).toBeLessThan(fullLedgerSpent);
+      // Proportional settlement proof: first partial run booked roughly its completed fraction, well below the full page grant.
+      expect(firstLedgerSpent).toBeLessThan(fullLedgerSpent * 0.85);
       expect(Number(ledgerAfter?.reserved_usd ?? 0)).toBe(0);
 
       // Finding 2 (cost-cap abort vs caller abort) + Finding 4 (inline importFromContent partial budget stop):
@@ -553,6 +554,22 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
       expect(inlineChunks.some(c => !c.has_vec)).toBe(true);
       expect(inlinePageRow!.embedding_signature).toBeNull();
 
+      // Post-commit import callback must also report failed (never embedded) and leave embedding_signature NULL on partial budget stop.
+      let postCommitFn: (() => Promise<{ status: string; error?: string }>) | undefined;
+      const postImport = await importFromContent(lite, 'docs/post-commit-partial.md', inlineBody, {
+        sourceId: 'default',
+        onPostCommitEmbedding: cb => { postCommitFn = cb; },
+      });
+      expect(postCommitFn).toBeDefined();
+      const postCap = embedCostCap(0.0005, 'user')!;
+      const postOutcome = await postCap.metered(() => postCommitFn!());
+      expect(postOutcome.status).toBe('failed');
+      const [postRow] = await lite.executeRaw<{ embedding_signature: string | null }>(
+        'SELECT embedding_signature FROM pages WHERE source_id = $1 AND slug = $2',
+        ['default', postImport.slug],
+      );
+      expect(postRow!.embedding_signature).toBeNull();
+
       // Finding 3 (CLI per-chunk fan-out preserves paid prefix when a later chunk hits cost cap):
       await lite.executeRaw('UPDATE content_chunks SET embedding = NULL, embedded_at = NULL WHERE page_id = $1', [inlinePageRow!.id]);
       let batchRejectOnce = true;
@@ -571,6 +588,7 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
       expect(fanoutRes.embedded).toBeLessThan(inlineChunks.length);
 
       // Finding 2: embedCostCap signal installs paid partial vectors, while a real caller abort cancels install.
+      await lite.executeRaw('DELETE FROM pages WHERE source_id = $1 AND slug = $2', ['default', postImport.slug]);
       await lite.executeRaw('UPDATE content_chunks SET embedding = NULL, embedded_at = NULL WHERE page_id = $1', [inlinePageRow!.id]);
       const callerAc = new AbortController();
       __setEmbedTransportForTests(async ({ values }) => {
@@ -732,6 +750,12 @@ describe('Blocker 3 & 4 regressions: external skills dir + symlink prefix + glob
         __resetOperatorGitConfigForTests();
         expect(worktreeManifest(repo, { withFiles: true }).files!['notes/link.md']).toBe(expected);
         expect(worktreeManifest(otherRepo, { withFiles: true }).files!['notes/link.md']).toBe(plainHash);
+      });
+
+      // GIT_CONFIG_NOSYSTEM=1 suppresses system core.symlinks=false just like ordinary git config.
+      withEnv({ GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: globalCfg, GIT_CONFIG_NOSYSTEM: '1' }, () => {
+        __resetOperatorGitConfigForTests();
+        expect(worktreeManifest(repo, { withFiles: true }).files!['notes/link.md']).toBe(plainHash);
       });
 
       // Local core.symlinks=true explicitly overrides global false -> stub is hashed as an untagged regular file.
