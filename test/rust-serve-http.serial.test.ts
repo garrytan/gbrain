@@ -30,7 +30,8 @@ import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts'
 
 /**
  * Read a child's stderr until `pattern` matches, the stream ends, `alive()` turns false, or the time limit passes.
- * Polls every 500 ms so the time limit holds while the child is quiet.
+ * Polls every 500 ms so the time limit holds while the child is quiet. A read the timer beat stays pending and is
+ * awaited again: a new read would let the next chunk go to the abandoned one and drop the banner.
  */
 async function readUntil(
   reader: ReadableStreamDefaultReader<Uint8Array>, pattern: RegExp, limitMs: number, alive: () => boolean = () => true,
@@ -38,11 +39,17 @@ async function readUntil(
   let out = '';
   const decoder = new TextDecoder();
   const deadline = Date.now() + limitMs;
+  let pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']> | undefined;
   while (Date.now() < deadline && !pattern.test(out) && alive()) {
-    const next = await Promise.race([reader.read(), Bun.sleep(500).then(() => null)]);
-    if (next && !next.done) out += decoder.decode(next.value);
-    if (next?.done) break;
+    pending ??= reader.read();
+    const next = await Promise.race([pending, Bun.sleep(500).then(() => null)]);
+    if (next === null) continue;
+    pending = undefined;
+    if (next.done) break;
+    out += decoder.decode(next.value, { stream: true });
   }
+  // A read still pending at the time limit rejects when the caller kills the child; ignore it.
+  pending?.catch(() => {});
   return out;
 }
 
