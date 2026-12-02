@@ -56,6 +56,8 @@ export interface ManagedAtomSession {
   incarnation: string;
   authority: WriteAuthority;
   binding: WorktreeBinding | null;
+  /** Physical worktree binding observed at session preflight (may be non-null when `binding` is null for database-only modes). */
+  observedBinding?: WorktreeBinding | null;
   config: GBrainConfig;
   /** #5854: the publish wait of the job this session runs in (a drain attempt shares one across its batches). */
   wait: MaintenanceWriteWait;
@@ -172,7 +174,7 @@ export async function managedAtomSession(engine: BrainEngine, sourceId: string, 
   else if (connectorDatabase) authority.databaseOnlyReason = 'connector_database';
   else if (!binding) authority.databaseOnlyReason = 'no_repo_configured';
   else if (foreign) authority.databaseOnlyReason = 'foreign_checkout';
-  const session: ManagedAtomSession = { sourceId, incarnation: source.incarnation, authority, binding: writeThrough && !foreign ? binding : null, config: { engine: engine.kind } as GBrainConfig, wait };
+  const session: ManagedAtomSession = { sourceId, incarnation: source.incarnation, authority, binding: writeThrough && !foreign ? binding : null, observedBinding: binding, config: { engine: engine.kind } as GBrainConfig, wait };
   if (retry) {
     if (!retry.retryId || retry.retryId.length > 128) throw opError('invalid_params', 'A bounded explicit atom retry identity is required.',
       `Submit the atom retry for request ${retry.requestId} as an extract-atoms-drain job; the job supplies its own bounded retry identity. Nothing was started.`,
@@ -996,10 +998,12 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
     // Acquire the generation writer's locks (sorted page_write_guards + pages FOR UPDATE, then generationKeyLock) before validating.
     await lockGeneration(tx, atomGenerationAdapter, genKey, candidateSlugs);
     const [state] = await tx.executeRaw<{
+      canonical_git: boolean;
       last_k: Record<string, unknown> | string | null;
       atoms: Array<{ slug: string; source_slug: string | null; visibility: string | null; date: string | null; source_hash: string | null }> | string;
       gen: { input_pin: string | null; activation_id: string | null; pending_items: number | string; active_items: string[] } | string | null;
     }>(`SELECT
+        COALESCE(s.config->>'canonical', '') = 'git' AS canonical_git,
         (SELECT ac.completed_keys->0 FROM op_checkpoints ac
           WHERE ac.op='managed-atoms'
             AND ac.completed_keys->0->>'sourceId'=p.source_id
@@ -1035,11 +1039,19 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
     [session.sourceId, origin.locator, origin.pageId, session.incarnation, origin.contentHash, origin.revision, ownerKey]);
     if (!state?.last_k) return false;
     if (!(await managedPersistenceEnabled(tx))) return false;
+    const liveWriteThrough = !/^(false|0|off|no)$/i.test(await tx.getConfig('sync.write_through') ?? 'true');
+    if (liveWriteThrough !== (session.authority.databaseOnlyReason !== 'disabled_by_config')) return false;
+    if (session.authority.databaseOnlyReason === 'foreign_checkout' && state.canonical_git) return false;
+    const expectedBinding = session.observedBinding !== undefined ? session.observedBinding : session.binding;
     const liveBinding = await getWorktreeBinding(tx, session.sourceId, hostIdFor(engine));
-    if ((liveBinding?.worktree_id ?? null) !== (session.binding?.worktree_id ?? null)
-      || (liveBinding && session.binding && (liveBinding.state !== session.binding.state
-        || liveBinding.owner_host_id !== session.binding.owner_host_id
-        || liveBinding.topology_generation !== session.binding.topology_generation))) {
+    if ((liveBinding?.worktree_id ?? null) !== (expectedBinding?.worktree_id ?? null)
+      || (liveBinding && expectedBinding && (liveBinding.state !== expectedBinding.state
+        || liveBinding.owner_host_id !== expectedBinding.owner_host_id
+        || liveBinding.owner_epoch !== expectedBinding.owner_epoch
+        || liveBinding.topology_generation !== expectedBinding.topology_generation
+        || liveBinding.git_durability !== expectedBinding.git_durability
+        || liveBinding.local_path !== expectedBinding.local_path
+        || liveBinding.relative_path !== expectedBinding.relative_path))) {
       return false;
     }
     if ((await withdrawnQuoteAtoms(tx, session.sourceId, pinnedItem, promptContent, true)).length) return false;

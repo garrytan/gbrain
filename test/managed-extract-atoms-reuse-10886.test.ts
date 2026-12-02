@@ -862,4 +862,53 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
       }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
     }
   }, 180_000);
+
+  test('claimed source in database-only mode (sync.write_through=false) reuses unchanged input with 0 model calls and refuses stale reuse when write_through flips on', async () => {
+    for (const backend of testBackends()) {
+      await managedBrain(async ({ engine, root }) => {
+        await engine.setConfig('sync.write_through', 'false');
+        await putPage(engine, 'default', WORLD_PAGE_BODY, { visibility: 'world', date: '2026-01-15' });
+
+        // 1. Initial DB-only extraction on a physically claimed worktree with write_through disabled.
+        const first = copyingChat();
+        expect((await run(engine, 'default', first.chat)).status, backend).toBe('ok');
+        expect(first.prompts.length, backend).toBe(1);
+
+        // 2. Takes-only edit while still claimed + write_through=false must reuse with 0 model calls.
+        await putPage(engine, 'default', withExtraTake(WORLD_PAGE_BODY, 2), { visibility: 'world', date: '2026-01-15' });
+        const second = copyingChat();
+        expect((await run(engine, 'default', second.chat)).status, backend).toBe('ok');
+        expect(second.prompts.length, backend).toBe(0);
+        expect(await countExtractAtomsBacklog(engine, 'default'), backend).toBe(0);
+
+        // 3. Post-preflight flip of sync.write_through=true must refuse reuse on the stale DB-only session.
+        await putPage(engine, 'default', withExtraTake(withExtraTake(WORLD_PAGE_BODY, 2), 3), { visibility: 'world', date: '2026-01-15' });
+        const staleSession = (await managedAtomSession(engine, 'default'))!;
+        expect(staleSession.binding, backend).toBeNull();
+        expect(staleSession.authority.databaseOnlyReason, backend).toBe('disabled_by_config');
+        const pageRow = (await engine.getPage(SLUG, { sourceId: 'default' }))!;
+        const input = extractAtomsInput({ kind: 'page', slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! }, 50_000);
+        const origin = (await readAtomOrigin(engine, staleSession, { kind: 'page', slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! }))!;
+        origin.inputSha256 = input.inputSha256;
+
+        await engine.setConfig('sync.write_through', 'true');
+        const reused = await reuseManagedAtomCompletion(
+          engine, staleSession, origin,
+          { slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! },
+          input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256s: input.legacyInputSha256s },
+        );
+        expect(reused, backend).toBe(false);
+
+        // 4. Fresh drain with write_through=true extracts once and materializes atom files on disk.
+        const third = copyingChat();
+        expect((await run(engine, 'default', third.chat)).status, backend).toBe('ok');
+        expect(third.prompts.length, backend).toBe(1);
+        const atoms = await liveAtoms(engine, 'default');
+        expect(atoms.length, backend).toBeGreaterThan(0);
+        for (const atom of atoms) {
+          expect(existsSync(join(root, `${atom.slug}.md`)), `${backend}: ${atom.slug}.md`).toBe(true);
+        }
+      }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
+    }
+  }, 180_000);
 });
