@@ -191,6 +191,8 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
     expect(slotHistoryDimension('Who runs operations at Acme Example now?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who ran into outages at Acme Example in 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who ran out of runway at Acme Example in 2024?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Who has run the tests for Beacon Example over time?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Who ran the marathon at Beacon Example before 2020?', AS_OF)).toBeNull();
     expect(slotHistoryDimension("How long did Acme Example's benchmark run in 2024?", AS_OF)).toBeNull();
     expect(slotHistoryDimension('How has Acme Example run operations over time?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('What supplies did Acme Example buy in 2024?', AS_OF)).toBeNull();
@@ -207,13 +209,15 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example started the operations lead role at Acme Example.',
       "Scratch Austin — Acme Example's headquarters is in Denver.",
       'Actually, scratch FreightCo; Acme Example uses ShipFast.',
+      'We tried FreightCo; scratch that, Acme Example uses ShipFast.',
       'Alice Example does not live in Austin. In fact, she lives in Denver.',
-      'In fact, Bob Example is the ops lead at Acme Example.',
       'Acme Example is not headquartered in Austin, but in Zurich.',
-      'Not Austin, but Zurich.',
+      'Alice Example is not the CEO, but the CTO.',
+      'The CEO is not Bob Example, but Alice Example.',
       'Acme Example chose ShipFast instead of FreightCo.',
       'Acme Example adopted ShipFast rather than FreightCo.',
       'Alice Example is now based in Lisbon rather than Berlin.',
+      'Alice Example is now the CTO at Acme Example.',
       "Correction: Acme Example's headquarters is in Zurich.",
       "Acme Example's headquarters was corrected to Zurich.",
     ];
@@ -226,7 +230,17 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example works at Beta Example as a software engineer.',
       'Alice Example holds the operations lead role at Acme Example.',
       'Acme Example built its scheduler from scratch in Denver.',
+      'Alice Example built the parser from  scratch.',
       'Alice Example keeps notes on a scratch pad in Austin.',
+      'Alice Example also works at Scratch Labs.',
+      'The school uses Scratch to teach kids.',
+      'In fact, Alice Example has always lived in Denver.',
+      'Actually, Alice Example has always lived in Denver.',
+      'Not sure, but Alice Example lives in Berlin.',
+      'Alice Example does not travel much, but in Berlin she leads the platform team.',
+      'The plan is not final, but the team expects approval soon.',
+      'Alice Example started the job search in March.',
+      'Acme Example is now hiring engineers.',
       'Alice Example has a job at Beta Example.',
       'Alice Example is not interested in relocating to Denver.',
       'Alice Example gave the correct answer during the review.',
@@ -1173,6 +1187,58 @@ for (const backend of testBackends()) {
       const globalOpsText = globalOpsHistory!.rows.map(r => r.fact).join('\n');
       expect(globalOpsText).toContain('Hector Example');
       expect(globalOpsText).not.toContain('Carol Example');
+
+      // Coordinated verb-phrased scopes ("operations and finance") and prepositions ("ops after the merger")
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'companies/compound-scope-example', 'Priya Example led finance at Compound Scope Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-09-01T00:00:00Z'::timestamptz, 'lead:finance', 'Priya Example', $2, 'active'), " +
+        "($1, 'companies/compound-scope-example', 'Compound Scope Example used ShipFast as its logistics vendor.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2022-05-01T00:00:00Z'::timestamptz, 'vendor:logistics', 'ShipFast', $3, 'active')",
+        [sourceId, valueHash('Priya Example'), valueHash('ShipFast')],
+      );
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'companies/compound-scope-example', 'Compound Scope Example supplied RetailCo with sensors in 2023.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-01T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+
+      const opsAndFin = await readSlotHistory(engine, 'Who has led operations and finance at Compound Scope Example over time?', scope, readScope, '2026-12-01');
+      expect(opsAndFin).not.toBeNull();
+      const opsAndFinText = opsAndFin!.rows.map(r => r.fact).join('\n');
+      expect(opsAndFinText).toContain('Hector Example');
+      expect(opsAndFinText).toContain('Priya Example');
+      expect(opsAndFinText).not.toContain('Carol Example');
+
+      const opsAfterMerger = await readSlotHistory(engine, 'Who ran ops after the merger at Compound Scope Example over the years?', scope, readScope, '2026-12-01');
+      expect(opsAfterMerger).not.toBeNull();
+      const opsAfterText = opsAfterMerger!.rows.map(r => r.fact).join('\n');
+      expect(opsAfterText).toContain('Hector Example');
+      expect(opsAfterText).not.toContain('Carol Example');
+
+      // Reverse supply direction ("Who has <Entity> supplied over time?") asks for customers, NOT vendors
+      const suppliedCustomers = await readSlotHistory(engine, 'Who has Compound Scope Example supplied over time?', scope, readScope, '2026-12-01');
+      expect(suppliedCustomers).not.toBeNull();
+      const suppliedCustText = suppliedCustomers!.rows.map(r => r.fact).join('\n');
+      expect(suppliedCustText).toContain('RetailCo');
+      expect(suppliedCustText).not.toContain('ShipFast');
+
+      // Passive supply ("Was <Entity> supplied in 2022?") still maps to vendor
+      const passiveSupplied = await readSlotHistory(engine, 'Who was Compound Scope Example supplied by in 2022?', scope, readScope, '2026-12-01');
+      expect(passiveSupplied).not.toBeNull();
+      expect(passiveSupplied!.rows.map(r => r.fact).join('\n')).toContain('ShipFast');
+      const passiveNoBy = await readSlotHistory(engine, 'How was Compound Scope Example supplied in 2022?', scope, readScope, '2026-12-01');
+      expect(passiveNoBy).not.toBeNull();
+      expect(passiveNoBy!.rows.map(r => r.fact).join('\n')).toContain('ShipFast');
+
+      // Prototype-key slug directory ("constructor/...") never throws during entityKindWordsFor lookup
+      await putPage(engine, sourceId, 'constructor/proto-safe-example', page('project', 'Proto Safe Example', 'Custom directory project.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'constructor/proto-safe-example', 'Proto Safe Example was in Draft status.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-01-01T00:00:00Z'::timestamptz, 'status', 'Draft', $2, 'active')",
+        [sourceId, valueHash('Draft')],
+      );
+      const protoHistory = await readSlotHistory(engine, "What has Proto Safe Example's status been over time?", scope, readScope, '2026-12-01');
+      expect(protoHistory).not.toBeNull();
+      expect(protoHistory!.rows).toHaveLength(1);
     }, 60_000);
   });
 }

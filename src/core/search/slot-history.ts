@@ -80,7 +80,7 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
   ['pricing', /\b(pric(?:e|es|ing)|fees?|rates?)\b/i, null],
   ['valuation', /\b(valuations?|market caps?)\b/i, /\b(valuations|market caps)\b/i],
   ['budget', /\b(budgets?|spending limits?|spend caps?|spending caps?)\b/i, null],
-  ['lead', /\b(lead(?!\s+time\b)|(?<!\b(?:sales|inbound|outbound|qualified|marketing|warm|cold|pipeline|generated|converted|prospect|customer|new|monthly|weekly|daily)\s)leads(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|heads? of [\p{L}]+|who (?:(?:has|have|had) (?:(?:ever|previously|formerly) )?(?:been )?|(?:was|were) (?:(?:previously|formerly) )?)?(?:led|leading|headed|heading|overseen|oversaw|overseeing|(?:run|runs|ran|running)(?!\s+(?:into|out\s+of|away|across|against|around)\b))|(?:run|runs|ran|running) (?:the )?(?:operations|ops|engineering|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales) (?:at|for|of)|(?:led|headed|overseen) by|in charge of|dris?)\b/iu, null],
+  ['lead', /\b(lead(?!\s+time\b)|(?<!\b(?:sales|inbound|outbound|qualified|marketing|warm|cold|pipeline|generated|converted|prospect|customer|new|monthly|weekly|daily)\s)leads(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|heads? of [\p{L}]+|who (?:(?:has|have|had) (?:(?:ever|previously|formerly) )?(?:been )?|(?:was|were) (?:(?:previously|formerly) )?)?(?:led|leading|headed|heading|overseen|oversaw|overseeing|(?:run|runs|ran|running)(?=\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform|it|them)\b|\s+(?:over|since|before|after|during|from|between|historically|previously|formerly|throughout|in\s+\d{4})\b|\s*[?!.;,]|$))|(?:run|runs|ran|running) (?:the )?(?:operations|ops|engineering|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales) (?:at|for|of)|(?:led|headed|overseen) by|in charge of|dris?)\b/iu, null],
   ['vendor', /\b(vendors?|suppliers?|providers?|contractors?|supplied|supplying|to supply|(?<!(?:\b(?:the|what|which|their|its|our|his|her|some|any|more|extra|new|spare|raw|these|those|office|medical|cleaning|school|art|craft|pet|building|emergency|lab|kitchen|shipping|packing|safety)|['’]s)\s)supplies)\b/i, null],
   ['owner', /\b(owners?|points? of contact)\b/i, null],
   ['policy', /\b(polic(?:y|ies)|rules?|refund windows?|return windows?|slas?|quotas?|thresholds?)\b/i, null],
@@ -373,10 +373,13 @@ const SCOPE_STOPWORDS = new Set([
   'days', 'quarter', 'quarters', 'time', 'period', 'long', 'while', 'decade', 'decades', 'company', 'org',
   'organization', 'team', 'project', 'entity', 'work', 'working', 'run', 'runs', 'ran', 'running',
   'during', 'across', 'under', 'over', 'into', 'through', 'throughout', 'within', 'without', 'between', 'among',
-  'around', 'about',
+  'around', 'about', 'after', 'before', 'since', 'until', 'till', 'alongside', 'following', 'versus', 'vs', 'via',
+  'per', 'beyond', 'behind', 'beside', 'besides', 'near', 'above', 'below', 'outside', 'inside', 'despite',
+  'toward', 'towards', 'against', 'off', 'out', 'up', 'down',
 ]);
 
 const KNOWN_SCOPE_CANONICALS = new Set(Object.values(SLOT_SCOPE_ALIASES));
+const hasScopeAlias = (key: string): boolean => Object.hasOwn(SLOT_SCOPE_ALIASES, key);
 
 const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
   lead: new Set([
@@ -390,22 +393,25 @@ const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
   ]),
 };
 
+const SCOPE_PHRASE_ATOM = String.raw`(?!(?:and|or)\b)[\p{L}\p{N}-]+(?:\s+(?!(?:and|or)\b)[\p{L}\p{N}-]+)?`;
+const SCOPE_PHRASE_LIST = String.raw`${SCOPE_PHRASE_ATOM}(?:\s+(?:and|or|&)\s+${SCOPE_PHRASE_ATOM})*`;
+
 const KNOWN_VERB_SCOPE_RE: Readonly<Record<string, RegExp>> = {
-  lead: /\b(?:run|runs|ran|running|oversee|oversees|oversaw|overseen|overseeing|led|leading|headed|heading)\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
-  vendor: /\b(?:supply|supplies|supplied|supplying)\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
+  lead: new RegExp(String.raw`\b(?:run|runs|ran|running|oversee|oversees|oversaw|overseen|overseeing|led|leading|headed|heading)\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+  vendor: new RegExp(String.raw`\b(?:supply|supplies|supplied|supplying)\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
 };
 
 const SERVICE_PROVIDER_CUE_RE = /\bservice\s+(providers?)\b/gi;
 
 const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
   lead: [
-    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(leads?|leaders?)\b/giu,
-    /\bheads?\s+of\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
-    /\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:its\s+|their\s+|our\s+|the\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
+    new RegExp(String.raw`\b(${SCOPE_PHRASE_LIST})\s+(leads?|leaders?)\b`, 'giu'),
+    new RegExp(String.raw`\bheads?\s+of\s+(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+    new RegExp(String.raw`\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:its\s+|their\s+|our\s+|the\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
   ],
   vendor: [
-    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(vendors?|suppliers?|providers?|contractors?)\b/giu,
-    /\b(?:vendors?|suppliers?|providers?|contractors?)\b[^?!.;]{0,60}\b(?:for|of)\s+(?:its\s+|their\s+|our\s+|the\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
+    new RegExp(String.raw`\b(${SCOPE_PHRASE_LIST})\s+(vendors?|suppliers?|providers?|contractors?)\b`, 'giu'),
+    new RegExp(String.raw`\b(?:vendors?|suppliers?|providers?|contractors?)\b[^?!.;]{0,60}\b(?:for|of)\s+(?:its\s+|their\s+|our\s+|the\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
   ],
 };
 
@@ -427,7 +433,7 @@ function extractQueryScopes(
     const isServiceProviderCue = base === 'vendor' && /^providers?$/i.test(cue) && words[words.length - 1] === 'service';
     if (isServiceProviderCue && words.length === 1) return;
     const fullKey = words.join('_');
-    if (words.length > 1 && fullKey in SLOT_SCOPE_ALIASES) {
+    if (words.length > 1 && hasScopeAlias(fullKey)) {
       target.add(SLOT_SCOPE_ALIASES[fullKey]!);
       return;
     }
@@ -440,8 +446,8 @@ function extractQueryScopes(
     if (words.length > 1) {
       const head = words[0]!;
       const last = words[words.length - 1]!;
-      const headKnown = head in SLOT_SCOPE_ALIASES || KNOWN_SCOPE_CANONICALS.has(head);
-      const tailKnown = last in SLOT_SCOPE_ALIASES || KNOWN_SCOPE_CANONICALS.has(last);
+      const headKnown = hasScopeAlias(head) || KNOWN_SCOPE_CANONICALS.has(head);
+      const tailKnown = hasScopeAlias(last) || KNOWN_SCOPE_CANONICALS.has(last);
       if (tailKnown && !headKnown) {
         const tail = normalizeSlotScope(last, base);
         if (tail) target.add(tail);
@@ -465,15 +471,15 @@ function extractQueryScopes(
         const words = (part.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w, true));
         if (!words.length) continue;
         const fullKey = words.join('_');
-        if (fullKey in SLOT_SCOPE_ALIASES) {
+        if (hasScopeAlias(fullKey)) {
           explicit.add(SLOT_SCOPE_ALIASES[fullKey]!);
         } else if (KNOWN_SCOPE_CANONICALS.has(fullKey)) {
           explicit.add(fullKey);
         } else if (words.length > 1) {
           const head = words[0]!;
           const last = words[words.length - 1]!;
-          const headKnown = head in SLOT_SCOPE_ALIASES || KNOWN_SCOPE_CANONICALS.has(head);
-          const tailKnown = last in SLOT_SCOPE_ALIASES || KNOWN_SCOPE_CANONICALS.has(last);
+          const headKnown = hasScopeAlias(head) || KNOWN_SCOPE_CANONICALS.has(head);
+          const tailKnown = hasScopeAlias(last) || KNOWN_SCOPE_CANONICALS.has(last);
           if (tailKnown) {
             const joined = normalizeSlotScope(fullKey, base);
             if (joined) explicit.add(joined);
@@ -493,7 +499,7 @@ function extractQueryScopes(
   for (let i = 0; i < allWords.length; i++) {
     if (i + 1 < allWords.length) {
       const pairKey = `${allWords[i]}_${allWords[i + 1]}`;
-      if (pairKey in SLOT_SCOPE_ALIASES) {
+      if (hasScopeAlias(pairKey)) {
         topic.add(SLOT_SCOPE_ALIASES[pairKey]!);
         i++;
         continue;
@@ -806,32 +812,41 @@ export interface SlotHistory {
  */
 const WORD_SPAN_RE = /[\p{L}\p{N}]+/gu;
 
-const ENTITY_KIND_WORDS: Readonly<Record<string, readonly string[]>> = {
-  people: ['person'], person: ['person'],
-  companies: ['company'], company: ['company'],
-  orgs: ['org', 'organization'], org: ['org', 'organization'], organization: ['org', 'organization'],
-  projects: ['project'], project: ['project'],
-  teams: ['team'], team: ['team'],
-};
+const ENTITY_KIND_WORDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['people', ['person']], ['person', ['person']],
+  ['companies', ['company']], ['company', ['company']],
+  ['orgs', ['org', 'organization']], ['org', ['org', 'organization']], ['organization', ['org', 'organization']],
+  ['projects', ['project']], ['project', ['project']],
+  ['teams', ['team']], ['team', ['team']],
+]);
 const ENTITY_KIND_DET_STOP = new Set(['which', 'what', 'every', 'each', 'any', 'all']);
+const VENDOR_NOUN_CUE = /\b(?:vendors?|suppliers?|providers?|contractors?)\b/i;
+const PASSIVE_AUX_BEFORE_RE = /\b(?:is|are|was|were|been)\s+(?:(?:ever|previously|formerly|still|also)\s+)?$/i;
+const PASSIVE_SUPPLIED_AFTER_RE = /^\s+(?:(?:ever|previously|formerly|also|still)\s+)?supplied\b/i;
+const ACTIVE_SUPPLY_AFTER_RE = /^\s+(?:(?:has|have|had)\s+(?:(?:ever|previously|formerly|also|still)\s+)?(?:supplied|been\s+supplying)|(?:is|are|was|were)\s+(?:(?:previously|formerly|also|still)\s+)?supplying|(?:did|does|do)\s+(?:(?:ever|previously|formerly|also|still)\s+)?supply|been\s+supplying|(?:(?:ever|previously|formerly|also|still)\s+)?(?:supplied(?!\s+by\b)|supplies|supplying|supply))\b/i;
 
 function entityKindWordsFor(slug: string, pageType?: string | null): Set<string> {
   const out = new Set<string>();
   const slash = slug.indexOf('/');
   if (slash > 0) {
-    for (const w of ENTITY_KIND_WORDS[slug.slice(0, slash).toLowerCase()] ?? []) out.add(w);
+    for (const w of ENTITY_KIND_WORDS.get(slug.slice(0, slash).toLowerCase()) ?? []) out.add(w);
   }
   if (pageType) {
-    for (const w of ENTITY_KIND_WORDS[pageType.toLowerCase()] ?? []) out.add(w);
+    for (const w of ENTITY_KIND_WORDS.get(pageType.toLowerCase()) ?? []) out.add(w);
   }
   return out;
 }
 
-function stripEntityName(query: string, slug: string, pageTitle: string | null, pageType?: string | null): string {
+function stripEntityName(
+  query: string,
+  slug: string,
+  pageTitle: string | null,
+  pageType?: string | null,
+): { attrQuery: string; entityIsSupplySubject: boolean } {
   const candidates = [pageTitle, slug.split('/').pop()?.replace(/-/g, ' ')]
     .map(s => (s ? (s.toLowerCase().match(WORD_SPAN_RE) ?? []) : []))
     .filter(words => words.length > 0);
-  if (!candidates.length) return query;
+  if (!candidates.length) return { attrQuery: query, entityIsSupplySubject: false };
   const kindWords = entityKindWordsFor(slug, pageType);
   const spans = [...query.matchAll(WORD_SPAN_RE)].map(m => ({
     word: m[0]!.toLowerCase(),
@@ -868,18 +883,25 @@ function stripEntityName(query: string, slug: string, pageTitle: string | null, 
       mask.push([spans[startIdx]!.start, spans[endIdx]!.end]);
     }
   }
-  if (!mask.length) return query;
+  if (!mask.length) return { attrQuery: query, entityIsSupplySubject: false };
   mask.sort((a, b) => a[0] - b[0]);
+  let entityIsSupplySubject = false;
   let out = '';
   let cursor = 0;
   for (const [s, e] of mask) {
+    const before = query.slice(0, s);
+    const after = query.slice(e);
+    const supplyMatch = ACTIVE_SUPPLY_AFTER_RE.exec(after);
+    if (supplyMatch && !(PASSIVE_SUPPLIED_AFTER_RE.test(after) && PASSIVE_AUX_BEFORE_RE.test(before))) {
+      entityIsSupplySubject = true;
+    }
     if (s > cursor) out += query.slice(cursor, s);
     if (e > cursor) {
       out += ' ';
       cursor = e;
     }
   }
-  return out + query.slice(cursor);
+  return { attrQuery: out + query.slice(cursor), entityIsSupplySubject };
 }
 
 export async function readSlotHistory(
@@ -897,8 +919,11 @@ export async function readSlotHistory(
   const named = page ? { source_id: page.source_id, entity_slug: page.slug } : await matchUnbackedKey(engine, query, scope);
   if (!named) return null;
 
-  const attrQuery = stripEntityName(query, named.entity_slug, page?.title ?? null, page?.type ?? null);
-  const allDims = matchedHistoryDimensions(attrQuery, asOf);
+  const { attrQuery, entityIsSupplySubject } = stripEntityName(query, named.entity_slug, page?.title ?? null, page?.type ?? null);
+  let allDims = matchedHistoryDimensions(attrQuery, asOf);
+  if (entityIsSupplySubject && !VENDOR_NOUN_CUE.test(attrQuery)) {
+    allDims = allDims.filter(d => d !== 'vendor');
+  }
   const slotDims = allDims.filter(d => SLOT_DIMENSIONS.has(d));
   const isGeneral = allDims.length === 0 && isTemporalHistoryQuery(attrQuery, asOf);
   if (!allDims.length && !isGeneral) return null;
