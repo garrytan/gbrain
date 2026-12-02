@@ -6557,11 +6557,11 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   `store_unseeded`, and the store of another seed with `store_seed_mismatch`; either way the store is closed, the child names no evidence
   epoch, and it stays up with no engine and answers `unavailable` (`open_failed:store_unseeded` or `open_failed:store_seed_mismatch`
   in the ledger), so nothing is compared against a store that is not the seed's. The seed check comes before the format move: a writable
-  open moves a seeded store from format 7 to 19, so the engine first asks which seed the store holds through a read-only open that
-  writes nothing (`storedSeedIdAt`). A refused store stays byte for byte as it was, at format 7, where an older build still reads it; an
+  open moves a seeded store from its native format to 19, so the engine first asks which seed the store holds through a read of the seed record that
+  writes nothing and does not upgrade the store (`storedSeedIdAt`). A refused store stays byte for byte as it was, at its native format, where the build that seeded it still reads it; an
   accepted one is then opened the usual way, which makes the move, and is asked once more under the same lock. Only when the read-only
   open cannot run (an addon built before it, a record file a crash left open) does the engine ask through a writable open that keeps the
-  number (`keepSeedFormat`): the refused store then keeps its format, though its record file may be rewritten. It does not ask again: run
+  number (`keepSeedFormat`): the refused store then keeps its format when it is at the native one, though its record file may be rewritten; one at an older native format is upgraded and moved to 19 in one transaction. It does not ask again: run
   `gbrain engine shadow reseed` to replace the store. A child that finds another process already owning the store (it would be that owner's client) has no store of
   its own to ask, so it never compares through that owner: the open is refused with `owner_unverified` before any read goes out. That
   refusal is transient. The child names no evidence epoch, answers `unavailable` (`open_failed:owner_unverified`), and asks again on each
