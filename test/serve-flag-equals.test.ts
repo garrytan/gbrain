@@ -58,14 +58,14 @@ describe('serve --flag=value', () => {
   }, 60_000);
 
   test('--http --token-ttl=59 refuses through the handler range check', () => {
-    const r = cli(['serve', '--http', '--port', '0', '--token-ttl=59']);
+    const r = cli(['serve', '--http', '--bind', '256.256.256.256', '--token-ttl=59']);
     expect(r.status).not.toBe(0);
     expect(r.status).not.toBeNull();
     expect(r.stderr).toContain('--token-ttl must be an integer number of seconds');
   });
 
   test('--http --access=read-only refuses with the per-token fix', () => {
-    const r = cli(['serve', '--http', '--port', '0', '--access=read-only']);
+    const r = cli(['serve', '--http', '--bind', '256.256.256.256', '--access=read-only']);
     expect(r.status).not.toBe(0);
     expect(r.status).not.toBeNull();
     expect(r.stderr).toContain('gbrain auth rescope-token <name> --operations');
@@ -133,7 +133,7 @@ describe('serve --flag=value', () => {
   });
 
   test('serve -- --access=read-only still narrows to read-only', async () => {
-    const r = cli(['serve', '--http', '--port', '0', '--', '--access=read-only']);
+    const r = cli(['serve', '--http', '--bind', '256.256.256.256', '--', '--access=read-only']);
     expect(r.status).not.toBe(0);
     expect(r.status).not.toBeNull();
     expect(r.stderr).toContain('gbrain auth rescope-token <name> --operations');
