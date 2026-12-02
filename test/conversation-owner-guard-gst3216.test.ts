@@ -27,7 +27,7 @@ import { testBackends } from './helpers/test-backends.ts';
 setDefaultTimeout(60_000);
 
 const OWNER = RESERVED_OWNER_SLUG;
-let SESSION = '';
+let sessionSlug = '';
 const MEETING = 'meetings/2026-08-03-offsite-planning';
 /** A Claude Code session as the transcripts importer renders it; `owned` gives it the owner basis, so it carries a marker. */
 const session = (owned: boolean, member: string | null = null) => {
@@ -35,7 +35,7 @@ const session = (owned: boolean, member: string | null = null) => {
     messages: [{ role: 'user', text: 'I moved to Lisbon last month.', timestamp: '2026-01-02T10:00:00.000Z' },
       { role: 'assistant', text: 'Noted. Your sister said you are training for a marathon.', timestamp: '2026-01-02T10:00:05.000Z' }] },
     redactionCount: 0, imperativesFlagged: 0 }, { sourcePath: '', owner: { member } }).parts[0]!;
-  SESSION = part.slug;
+  sessionSlug = part.slug;
   expect(!!part.frontmatter.speaker_owner).toBe(owned);
   return part.content;
 };
@@ -112,7 +112,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation facts 
     await importFromContent(engine, OWNER, ['---', 'type: person', 'title: Owner', '---', '', 'The brain\'s owner.', ''].join('\n'), { noEmbed: true, sourceId: 'default' });
   });
 
-  const transcript = (content: string) => importFromContent(engine, SESSION, content,
+  const transcript = (content: string) => importFromContent(engine, sessionSlug, content,
     { noEmbed: true, sourceId: 'default', ingested_via: 'cli:transcripts-ingest', source_kind: 'transcript:claude-code' });
   const remotePut = (slug: string, content: string) => operations.find(o => o.name === 'put_page')!.handler({
     engine, config: { engine: backend, embedding_disabled: true } as OperationContext['config'], logger: { info() {}, warn() {}, error() {} },
@@ -134,7 +134,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation facts 
 
   test('a marked transcript: the owner\'s claim and a claim about the owner both land on the owner', async () => {
     await transcript(session(true));
-    const rows = await extract(SESSION, [{ fact: 'The owner moved to Lisbon', entity_slug: OWNER, attributed_to: 'user' },
+    const rows = await extract(sessionSlug, [{ fact: 'The owner moved to Lisbon', entity_slug: OWNER, attributed_to: 'user' },
       { fact: 'The owner is training for a marathon', entity_slug: OWNER, attributed_to: 'assistant' }]);
     expect(subjects(rows)).toEqual([[OWNER, false], [OWNER, false]]);
     expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: OWNER, names: ['Owner'] }]);
@@ -144,7 +144,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation facts 
     await addMember(engine, 'alice-example');
     await setOwner(engine, 'alice-example');
     await transcript(session(true, 'alice-example'));
-    const rows = await extract(SESSION, [{ fact: 'The owner moved to Lisbon', entity_slug: 'memory/members/alice-example', attributed_to: 'user' },
+    const rows = await extract(sessionSlug, [{ fact: 'The owner moved to Lisbon', entity_slug: 'memory/members/alice-example', attributed_to: 'user' },
       { fact: 'The owner moved to Lisbon, again', entity_slug: OWNER, attributed_to: 'user' }]);
     expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: 'memory/members/alice-example' }]);
     expect(subjects(rows)).toEqual([['memory/members/alice-example', false], [OWNER, false]]);
@@ -157,7 +157,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation facts 
     for (const slug of listed) await importFromContent(engine, slug, ['---', 'type: person', 'title: Alice Example', 'email: alice@example.com', '---', '', 'A directory entry.', ''].join('\n'), { noEmbed: true, sourceId: 'default' });
     const before = await engine.executeRaw<{ slug: string; content_hash: string }>('SELECT slug, content_hash FROM pages WHERE slug = ANY($1::text[]) ORDER BY slug', [listed]);
     await transcript(session(true, 'alice-example'));
-    const marked = await extract(SESSION, [{ fact: 'The owner moved to Lisbon', entity_slug: 'network/alice-example', attributed_to: 'user' },
+    const marked = await extract(sessionSlug, [{ fact: 'The owner moved to Lisbon', entity_slug: 'network/alice-example', attributed_to: 'user' },
       { fact: 'The owner is training for a marathon', entity_slug: 'cohorts/2026/alice-example', attributed_to: 'assistant' }]);
     expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: 'memory/members/alice-example', names: ['alice@example.com'] }]);
     expect(subjects(marked)).toEqual([['memory/members/alice-example', false], ['memory/members/alice-example', false]]);
@@ -172,17 +172,17 @@ for (const backend of testBackends()) describe(`[${backend}] conversation facts 
     await setOwner(engine, 'alice-example');
     await importFromContent(engine, 'memory/members/alice-example', ['---', 'type: person', 'title: Alice Example', 'aliases: [Ally, "A. Example", User, ally]', '---', '', 'The owner.', ''].join('\n'), { noEmbed: true, sourceId: 'default' });
     await transcript(session(true, 'alice-example'));
-    const rows = await extract(SESSION, [{ fact: 'Ally is training for a marathon', entity_slug: 'memory/members/alice-example', attributed_to: 'assistant' }]);
+    const rows = await extract(sessionSlug, [{ fact: 'Ally is training for a marathon', entity_slug: 'memory/members/alice-example', attributed_to: 'assistant' }]);
     expect(inputs.map(i => i.owner)).toEqual([{ label: 'User', entity: 'memory/members/alice-example', names: ['Alice Example', 'Ally', 'A. Example', 'alice@example.com'] }]);
     expect(subjects(rows)).toEqual([['memory/members/alice-example', false]]);
   });
 
   test('the same transcript with no marker, or a marker a remote caller wrote: speaker unknown', async () => {
-    for (const write of [() => transcript(session(false)), () => remotePut(SESSION, session(true))]) {
+    for (const write of [() => transcript(session(false)), () => remotePut(sessionSlug, session(true))]) {
       await engine.executeRaw('DELETE FROM facts');
       await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'conversations/%'");
       await write();
-      const rows = await extract(SESSION, [{ fact: 'The owner moved to Lisbon', entity_slug: OWNER, attributed_to: 'user' },
+      const rows = await extract(sessionSlug, [{ fact: 'The owner moved to Lisbon', entity_slug: OWNER, attributed_to: 'user' },
         { fact: 'The owner is training for a marathon', entity_slug: OWNER, attributed_to: 'assistant' }]);
       expect(subjects(rows)).toEqual([[null, true], [null, true]]);
       expect(inputs.map(i => i.owner)).toEqual([undefined]);
