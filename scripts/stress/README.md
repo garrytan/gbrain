@@ -90,13 +90,14 @@ report gives no skip reason), and the file's owning job sets its
 `GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh` and
 fails that lane on zero executed tests (the Rust addon that job builds, say):
 that file is not stressed. The record excuses the whole file, so only a file
-whose every test needs that prerequisite writes it. A job whose `if:` is always
-false does not count, nor does a receipt step or lane check with any `if:`
-other than an always-true one (`always()`, `success()`, `!cancelled()`,
-`true`), nor a job or step whose `continue-on-error` is not constant false.
-Each `if:` and `continue-on-error` is read as YAML, so a trailing comment or a
-block scalar does not change it. Every receipt step for the file counts on its
-own. No other skip rule excuses an arm that never connected. A gated unit arm
+whose every test needs that prerequisite writes it. A job whose `if:` never
+holds on a passing run (`false`, `!always()`, `cancelled()`, `failure()`) does
+not count, nor does a receipt step or lane check with any `if:` other than an
+always-true one (`always()`, `success()`, `!cancelled()`, `true`), nor a job or
+step whose `continue-on-error` is not constant false. The lane check must come
+after the receipt step. The workflow is read as YAML, so a trailing comment, a
+quoted key or a block scalar does not change it. Every receipt step for the file
+counts on its own. No other skip rule excuses an arm that never connected. A gated unit arm
 that ran tests but never connected also fails. An E2E arm that ran tests
 passes without a connection, because some E2E files never need the database.
 The runner sets `GBRAIN_E2E_FRESH_DATABASE=1`, so `run-e2e.sh` sends the new

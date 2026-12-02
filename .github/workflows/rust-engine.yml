@@ -405,6 +405,8 @@ jobs:
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
           if-no-files-found: error
           retention-days: 1
+          # A re-run of this job replaces the first attempt's copy instead of failing on the existing name.
+          overwrite: true
 
   # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
   # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
