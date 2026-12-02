@@ -860,6 +860,164 @@ const RACE_MS = 500;
     }
   }, 120_000);
 
+  // Fails on the old code: the closure mark sorts before every row mark, so the first interval of a marks walk deleted it as an
+  // extra row, and a walk stopped after that interval (the login lost the marks, or a later interval failed) left the rows the
+  // later intervals carry open in the copy. The closure stays until a walk that read every interval after it was stored ends;
+  // a whole-table batch published during a walk closes the table again, and that walk does not reopen it.
+  withAddon('an interrupted or overtaken walk of the marks keeps the closure', async () => {
+    const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-walk-'));
+    dirs.push(dir);
+    await admin.executeRaw(`DELETE FROM owner_only_marks`);
+    await admin.executeRaw(`COMMENT ON TABLE owner_only_marks IS NULL`);
+    await admin.putPage('people/walk-example', { type: 'person', title: 'Walk Example', compiled_truth: 'Walk example page.', timeline: '' });
+    const a = await admin.insertFact({ fact: 'First marked example fact', entity_slug: 'people/walk-example', source: 'mcp:remember' }, { source_id: 'default' });
+    const b = await admin.insertFact({ fact: 'Second marked example fact', entity_slug: 'people/walk-example', source: 'mcp:remember' }, { source_id: 'default' });
+    await admin.insertFact({ fact: 'Open example fact', entity_slug: 'people/walk-example', source: 'mcp:remember' }, { source_id: 'default' });
+    const r = await openFollowRig(admin, addon, dir, 'postgres');
+    const reads = openReadSource(reader, { pauseMs: 0 });
+    const passReads = openReadSource(reader, { pauseMs: 0 });
+    const asReader = new ShadowFollower({ reads, rpc: r.rpc, send: (line) => { r.child.handle(JSON.parse(line)); return true; } });
+    const brain = (r.store as unknown as RustStore).brain;
+    const shown = async () => (await brain.listFactsByEntity({
+      sourceId: 'default', entitySlug: 'people/walk-example', activeOnly: false, limit: 10,
+      excludePrivate: { honorAliases: true, entityPrivacy: true, ownerOnly: 'fn' },
+    })).map((f: { fact: string }) => f.fact).sort();
+    const watermark = () => buildFollowStatus(dir, { enabled: true, sample_rate: 0.1 } as unknown as ShadowState).follower.coverage_watermark;
+    /** The child's rpc, with `after` run once, right after the first marks interval is rewritten. */
+    const afterFirstMarks = (after: () => Promise<void>) => {
+      let done = false;
+      return async <T,>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        const value = await r.rpc<T>(method, args);
+        if (!done && method === 'replaceInterval' && args?.relation === 'owner_only_marks') { done = true; await after(); }
+        return value;
+      };
+    };
+    try {
+      expect((await r.reconciler.run('full')).error).toBeUndefined();
+      // The primary holds and marks both facts, and a write publishes the whole table: the copy closes.
+      await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('facts', $1), ('facts', $2)`, [String(a.id), String(b.id)]);
+      await admin.executeRaw(`SELECT gbrain_owner_only_hold()`);
+      asReader.publish({ seq: 1, committed_at: Date.now(), items: [{ kind: 'relation', relation: 'owner_only_marks', reason: 'relation_level' }] });
+      await asReader.settle();
+      await r.rpc('state');
+      expect(await shown()).toEqual([]);
+      // A walk one mark per interval, whose login loses the marks after the first interval: it stops, and the copy stays closed.
+      const stopped = await new Reconciler({ dir, reads: passReads, intervalRows: 1, follower: r.follower,
+        rpc: afterFirstMarks(async () => { await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (false)`); }) }).run('dirty', ['owner_only_marks']);
+      r.child.tick();
+      expect({ error: stopped.error, shown: await shown(), watermark: watermark() }).toMatchObject({ error: expect.any(String), shown: [], watermark: { valid: false } });
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+      // A walk overtaken by a new whole-table batch after its first interval: it ends, and the newer closure keeps the copy closed.
+      const overtaken = await new Reconciler({ dir, reads: passReads, intervalRows: 1, follower: r.follower,
+        rpc: afterFirstMarks(async () => {
+          asReader.publish({ seq: 2, committed_at: Date.now(), items: [{ kind: 'relation', relation: 'owner_only_marks', reason: 'relation_level' }] });
+          await asReader.settle();
+          await r.rpc('state');
+        }) }).run('dirty', ['owner_only_marks']);
+      r.child.tick();
+      expect({ error: overtaken.error, shown: await shown() }).toEqual({ error: undefined, shown: [] });
+      // A complete walk started after the last closure reopens only what the primary does not mark.
+      const pass = await r.reconciler.run('full');
+      r.child.tick();
+      expect({ error: pass.error, shown: await shown(), watermark: watermark() }).toMatchObject({ error: undefined, shown: ['Open example fact'], watermark: { valid: true } });
+    } finally {
+      await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
+      await admin.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = 'facts'`);
+      await admin.executeRaw(`COMMENT ON TABLE owner_only_marks IS NULL`);
+      await admin.executeRaw(`DELETE FROM facts WHERE entity_slug = 'people/walk-example'`);
+      await admin.executeRaw(`DELETE FROM pages WHERE slug = 'people/walk-example'`);
+      await passReads.close();
+      await reads.close();
+      await r.close();
+    }
+  }, 120_000);
+
+  // Fails on the old code: the guard read the sources (an owner-only source this login reads) in the same statement as the held
+  // flag, so a login without SELECT on the sources was refused (42501), the follower sent no closure, and a whole-table batch left
+  // a fact the primary now marks open in the copy. The flag and the marks table are read from the catalog first; a held primary
+  // closes at once, and a primary that is not held but whose sources this login cannot read is treated as guarded.
+  withAddon.each([
+    ['held', true],
+    ['not held', false],
+  ] as const)('a %s primary closes the marks for a login that cannot read the sources', async (_name, held) => {
+    const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-nosources-'));
+    dirs.push(dir);
+    await admin.executeRaw(`DELETE FROM owner_only_marks`);
+    await admin.executeRaw(`COMMENT ON TABLE owner_only_marks IS NULL`);
+    await admin.putPage('people/nosources-example', { type: 'person', title: 'No Sources Example', compiled_truth: 'No sources example page.', timeline: '' });
+    const { id } = await admin.insertFact({ fact: 'Marked example fact', entity_slug: 'people/nosources-example', source: 'mcp:remember' }, { source_id: 'default' });
+    const r = await openFollowRig(admin, addon, dir, 'postgres');
+    const reads = openReadSource(reader, { pauseMs: 0 });
+    const asReader = new ShadowFollower({ reads, rpc: r.rpc, send: (line) => { r.child.handle(JSON.parse(line)); return true; } });
+    const brain = (r.store as unknown as RustStore).brain;
+    const shown = async () => (await brain.listFactsByEntity({
+      sourceId: 'default', entitySlug: 'people/nosources-example', activeOnly: false, limit: 10,
+      excludePrivate: { honorAliases: true, entityPrivacy: true, ownerOnly: 'fn' },
+    })).map((f: { fact: string }) => f.fact).sort();
+    try {
+      expect((await r.reconciler.run('full')).error).toBeUndefined();
+      expect(await shown()).toEqual(['Marked example fact']);
+      await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('facts', $1)`, [String(id)]);
+      if (held) await admin.executeRaw(`SELECT gbrain_owner_only_hold()`);
+      await admin.executeRaw(`REVOKE SELECT ON sources FROM ${READER}`);
+      asReader.publish({ seq: 1, committed_at: Date.now(), items: [{ kind: 'relation', relation: 'owner_only_marks', reason: 'relation_level' }] });
+      await asReader.settle();
+      await r.rpc('state');
+      expect(await shown()).toEqual([]);
+    } finally {
+      await admin.executeRaw(`GRANT SELECT ON sources TO ${READER}`);
+      await admin.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = 'facts'`);
+      await admin.executeRaw(`COMMENT ON TABLE owner_only_marks IS NULL`);
+      await admin.executeRaw(`DELETE FROM facts WHERE entity_slug = 'people/nosources-example'`);
+      await admin.executeRaw(`DELETE FROM pages WHERE slug = 'people/nosources-example'`);
+      await reads.close();
+      await r.close();
+    }
+  }, 120_000);
+
+  // Fails on the old code: the pass that removed the closure counted it as an extra row it repaired, so a routine write on a held
+  // brain (any whole-table batch) booked a repair, and a missed follower write, against the writer-coverage readiness check.
+  withAddon('removing the closure is not counted as a repaired row', async () => {
+    const addon: RustAddon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-shadow-marks-count-'));
+    dirs.push(dir);
+    await admin.executeRaw(`DELETE FROM owner_only_marks`);
+    await admin.executeRaw(`COMMENT ON TABLE owner_only_marks IS NULL`);
+    await admin.putPage('people/count-example', { type: 'person', title: 'Count Example', compiled_truth: 'Count example page.', timeline: '' });
+    const { id } = await admin.insertFact({ fact: 'Marked example fact', entity_slug: 'people/count-example', source: 'mcp:remember' }, { source_id: 'default' });
+    await admin.insertFact({ fact: 'Open example fact', entity_slug: 'people/count-example', source: 'mcp:remember' }, { source_id: 'default' });
+    await admin.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('facts', $1)`, [String(id)]);
+    await admin.executeRaw(`SELECT gbrain_owner_only_hold()`);
+    const r = await openFollowRig(admin, addon, dir, 'postgres');
+    const reads = openReadSource(reader, { pauseMs: 0 });
+    const asReader = new ShadowFollower({ reads, rpc: r.rpc, send: (line) => { r.child.handle(JSON.parse(line)); return true; } });
+    const brain = (r.store as unknown as RustStore).brain;
+    const shown = async () => (await brain.listFactsByEntity({
+      sourceId: 'default', entitySlug: 'people/count-example', activeOnly: false, limit: 10,
+      excludePrivate: { honorAliases: true, entityPrivacy: true, ownerOnly: 'fn' },
+    })).map((f: { fact: string }) => f.fact).sort();
+    try {
+      expect((await r.reconciler.run('full')).error).toBeUndefined();
+      expect(await shown()).toEqual(['Open example fact']);
+      asReader.publish({ seq: 1, committed_at: Date.now(), items: [{ kind: 'relation', relation: 'owner_only_marks', reason: 'relation_level' }] });
+      await asReader.settle();
+      await r.rpc('state');
+      expect(await shown()).toEqual([]);
+      const pass = await r.reconciler.run('full');
+      expect({ error: pass.error, shown: await shown(), repaired: pass.repaired_by_relation.owner_only_marks ?? 0, misses: pass.follower_misses })
+        .toEqual({ error: undefined, shown: ['Open example fact'], repaired: 0, misses: 0 });
+    } finally {
+      await admin.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = 'facts'`);
+      await admin.executeRaw(`COMMENT ON TABLE owner_only_marks IS NULL`);
+      await admin.executeRaw(`DELETE FROM facts WHERE entity_slug = 'people/count-example'`);
+      await admin.executeRaw(`DELETE FROM pages WHERE slug = 'people/count-example'`);
+      await reads.close();
+      await r.close();
+    }
+  }, 120_000);
+
   // Fails on the old code: a relation the login's reads are limited on was skipped before the held flag was copied, so with the
   // sources and the marks both limited, nothing carried the hold into the copy (the flag is a catalog comment no row shows) and
   // the copy kept showing what the primary holds back. A positive hold is copied whether or not the rows are readable.

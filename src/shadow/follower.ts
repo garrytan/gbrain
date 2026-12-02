@@ -51,6 +51,15 @@ function hiddenMark(read: DigestPlan, key: string[]): ReadRow {
   return { key, values };
 }
 
+/**
+ * The closure mark (`* shadow_closure`, rust `owner_only_marks::CLOSURE`) as a marks row of `read`, or null when the marks key
+ * is not the two columns it needs. The follower stores it (`closeMarks`); a reconcile walk of the marks keeps it until the
+ * walk ends (reconcile.ts `clearClosure`).
+ */
+export function closureMarkRow(read: DigestPlan): ReadRow | null {
+  return read.key.length === 2 ? hiddenMark(read, ['*', CLOSURE_MARK]) : null;
+}
+
 let lastGeneration = 0;
 const origin = performance.timeOrigin;
 /** A strictly increasing microsecond clock for this process (a safe integer until the year 2255). */
@@ -542,22 +551,30 @@ export class ShadowFollower implements InvalidationSink {
    * closure mark, the global mark `* shadow_closure` the primary never writes: the store then hides every page, fact, take and
    * timeline entry, including a row stored after the mark (rust `owner_only_marks::CLOSURE`). The mark carries the primary's
    * held flag, so the child holds before it stores it. The relation is already dirty, so a pass that reads every mark removes
-   * the closure with the rest of the copy's extra marks and the rows open again; a pass whose reads are limited deletes nothing,
-   * so the table stays closed. A primary whose guard is off, or that has no marks table, protects nothing by marks, so nothing
+   * the closure once the whole walk ends, and the rows open again (reconcile.ts `clearClosure`: an interval of the walk keeps
+   * it, and a walk that stops, that continues another process's walk, or that started before a newer closure leaves it); a
+   * pass whose reads are limited deletes nothing, so the table stays closed. The guard reads the held flag first, from the
+   * catalog: a held primary closes whatever this login may read, and a login that cannot read the sources closes too. A primary whose guard is off, or that has no marks table, protects nothing by marks, so nothing
    * is closed for it and the marks table is never read. The mark is maintenance, not a followed write: it adds no lag sample,
    * and it never carries the batch's last line (the depth the drain sends after the batch releases its time).
    */
   private async closeMarks(batch: InvalidationBatch, plan: Map<string, SeedRelationPlan>): Promise<void> {
     const rp = plan.get('owner_only_marks');
     if (!rp) return;
-    const closing = await this.o.reads.read(async (tx, query) => {
+    const readGuard = () => this.o.reads.read(async (tx, query) => {
       const guard = await primaryOwnerOnlyGuard(query);
       return guard.guarded && guard.marks ? { held: guard.held, read: await this.readPlan(rp, tx) } : null;
     }, { lock: relationTables(rp.relation) });
+    // A SELECT on the sources revoked between the guard's privilege check and its read of them fails that read (42501): the
+    // read runs once more, and its check then finds the sources unreadable and closes.
+    const closing = await readGuard().catch((error: unknown) => {
+      if ((error as { code?: unknown } | null)?.code === '42501') return readGuard();
+      throw error;
+    });
     if (!closing) return;
     const { held, read } = closing;
-    if (sortKeyUnsupported(read.key) || read.key.length !== 2) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
-    const row = hiddenMark(read, ['*', CLOSURE_MARK]);
+    const row = sortKeyUnsupported(read.key) ? null : closureMarkRow(read);
+    if (!row) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
     this.sendRows(batch, rp, read, nextGeneration(), new Map([[JSON.stringify(row.key), row]]), new Map(), held, false, false);
   }
 

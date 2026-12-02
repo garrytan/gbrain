@@ -2342,10 +2342,13 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   displace (with every relation that points at the displaced row: its dependents, and copied rows the primary sets to NULL when it goes,
   such as a page's `files`). A write that invalidates the whole owner-only marks table without naming a mark (a page, fact, take or
   timeline delete, a source update: their triggers mark rows the arguments do not name) closes the table in the store while the
-  primary's guard is on (its held flag, or an owner-only source the follower login reads): the follower stores one closure
-  mark, so a non-owner read in the function form shows no page, fact, take or timeline entry, including one stored after the
-  closure, and it stays closed until a reconcile pass reads every mark and removes the closure. A pass whose login reads only
-  some marks deletes nothing and leaves it closed. The closure adds no lag sample. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
+  primary's guard is on (its held flag, or an owner-only source the follower login reads; a login that cannot read the
+  sources counts as guarded): the follower stores one closure mark, so a non-owner read in the function form shows no page,
+  fact, take or timeline entry, including one stored after the closure. It stays closed until a walk of the marks that started
+  after the closure was stored reads every interval and then removes the closure; every interval before the end keeps it, so a
+  walk that stops part way, or one that resumes another walk, leaves it closed, and a closure stored again during a walk
+  outlasts that walk. A pass whose login reads only some marks deletes nothing and leaves it closed. The closure adds no lag
+  sample and is not counted as a repaired row. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
   only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
   seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
   `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next

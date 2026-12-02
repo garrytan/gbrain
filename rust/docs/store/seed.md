@@ -57,12 +57,15 @@ while the check reads the policy in the snapshot. A reconcile pass that cannot r
 coverage watermark invalid (`owner_only_marks_unreadable`) until a pass, or the resumed pass, reads them in full. A follow batch that
 invalidates the whole marks table (a page, fact, take or timeline delete or a source update: the trigger marks rows the
 arguments do not name), or names marks by a selector that is not a whole mark, closes the table while the primary's guard
-is on (its held flag, or an owner-only source the follower login reads): the follower stores one closure mark, the global
+is on (its held flag, or an owner-only source the follower login reads; the flag and the marks table are read from the
+catalog first, and a login that cannot read the sources counts as guarded): the follower stores one closure mark, the global
 mark `* shadow_closure` the primary never writes, carrying the primary's held flag. While it is stored the guard is on and a
 non-owner read in the function form shows no page, fact, take or timeline entry, including one stored after the closure; a
-delete writes no permanent mark for it. The closure adds no lag sample. The table stays closed until a pass reads every mark
-and removes the closure with the copy's other extra marks; a pass whose login reads only some marks deletes nothing and
-leaves it closed. A primary whose guard is off, or that has no marks table, protects nothing by marks, so nothing is closed
+delete writes no permanent mark for it. The closure adds no lag sample and is not counted as a repaired row. The table
+stays closed until a walk of the marks that started after the closure was stored reads every interval: each interval
+rewrites the closure with its rows, and only the end of that walk removes it, at the generation it was last kept at, so a
+closure stored again during the walk (a newer whole-table batch) stays. A walk that stops part way, or resumes another walk,
+leaves it closed; a pass whose login reads only some marks deletes nothing and leaves it closed. A primary whose guard is off, or that has no marks table, protects nothing by marks, so nothing is closed
 for it and the marks are not read. The rows the seed imports do not hold the store: a batch
 that finds the store not held removes the held record its rows wrote, so a restored owner-only source, or a mark, that
 the primary never flagged does not hold the store. A source row holds nothing in the store, because the row does not say

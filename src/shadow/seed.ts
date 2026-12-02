@@ -155,9 +155,13 @@ const PROJECTION_JOB_COLUMNS = [
 /** The owner-only held flag (migration v322): a comment on `owner_only_marks`. False on a primary with no such table. */
 const OWNER_ONLY_HELD_EXPR = "EXISTS (SELECT 1 FROM pg_catalog.pg_description d WHERE d.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objsubid = 0 AND d.description = $1)";
 const OWNER_ONLY_HELD_SQL = `SELECT ${OWNER_ONLY_HELD_EXPR}::text AS held`;
-/** The held flag, an owner-only source the login reads (`ANY_OWNER_ONLY_SQL`), and whether the marks table exists. */
-const OWNER_ONLY_GUARD_SQL = `SELECT ${OWNER_ONLY_HELD_EXPR}::text AS held, (${ANY_OWNER_ONLY_SQL})::text AS source,
-  (pg_catalog.to_regclass('public.owner_only_marks') IS NOT NULL)::text AS marks`;
+/**
+ * The held flag, whether the marks table exists, and whether this login may select the sources, all from the catalog: no
+ * table is read, so a revoked privilege cannot fail it. `ANY_OWNER_ONLY_SQL` runs on its own, only when it is needed.
+ */
+const OWNER_ONLY_GUARD_SQL = `SELECT ${OWNER_ONLY_HELD_EXPR}::text AS held,
+  (pg_catalog.to_regclass('public.owner_only_marks') IS NOT NULL)::text AS marks,
+  coalesce(pg_catalog.has_table_privilege(pg_catalog.to_regclass('sources'), 'SELECT'), false)::text AS sources`;
 
 /**
  * Whether the primary's owner-only held flag is set. No row shows it, so neither a follow apply nor a relation digest
@@ -170,12 +174,18 @@ export async function primaryOwnerOnlyHeld(query: SeedQuery): Promise<boolean> {
 /**
  * What the primary's owner-only guard reads (`gbrain_owner_only_lineage()`): `held`, its held flag; `guarded`, the flag or an
  * owner-only source this login reads, so a copy that loses the flag's comment still sees the guard on; `marks`, whether it
- * has an `owner_only_marks` table at all (a primary without one protects nothing by marks).
+ * has an `owner_only_marks` table at all (a primary without one protects nothing by marks). The flag is read first, from the
+ * catalog: a held primary is guarded whatever this login may read, and the sources are read only when the flag is off. A
+ * login that may not select the sources cannot tell whether one is owner-only, so the guard counts as on.
  */
 export async function primaryOwnerOnlyGuard(query: SeedQuery): Promise<{ held: boolean; guarded: boolean; marks: boolean }> {
   const row = (await query(OWNER_ONLY_GUARD_SQL, [OWNER_ONLY_HELD]))[0];
   const held = row?.held === 'true';
-  return { held, guarded: held || row?.source === 'true', marks: row?.marks === 'true' };
+  const marks = row?.marks === 'true';
+  if (held || !marks) return { held, guarded: held, marks };
+  if (row?.sources !== 'true') return { held, guarded: true, marks };
+  const source = (await query(`SELECT (${ANY_OWNER_ONLY_SQL})::text AS source`))[0]?.source === 'true';
+  return { held, guarded: source, marks };
 }
 
 /**
