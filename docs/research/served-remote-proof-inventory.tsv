@@ -75,7 +75,7 @@ getTimeline	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/remote-a
 getTimelineForDate	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-timeline.test.ts:88	traced:env+config	proven	content/timeline	timeline-queries	-	-	-
 getUnverifiedExtractionPageIds	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/fence-row-trust.test.ts:111	traced:env+config	proven	pages/pages	page-ops	-	-	reached through a production caller; the case does not declare it
 getVersions	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-segmented.test.ts:56	traced:env+config	proven	content/page_versions	versions	-	-	reached through a production caller; the case does not declare it
-getWorktreeBinding	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	pages/persistence_journal	write-misc	-	-	-
+getWorktreeBinding	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	pages/persistence_journal	write-misc	-	-	-
 hasGuestSource	TYPED	none	test/engine-parity/credential-grant-writes.test.ts:93	traced:env+config	proven	pages/sources	cli-reads-import	-	-	reached through a production caller; the case does not declare it
 hasNonOwnerAccessHolder	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-access-control.test.ts:33	traced:env+config	proven	access/access_control	access	-	-	-
 hasNotifierCoverage	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/query-filters.test.ts:98	traced:env+config	proven	persistence/persistence_journal	notifier	-	-	reached through a production caller; the case does not declare it
@@ -165,7 +165,7 @@ probeTargetRows	TYPED	none	test/engine-parity/served-remote-g1-exact-scan.test.t
 projectionRebuildProgress	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-health.test.ts:131	traced:env+config	proven	content/health	link-temporal	-	-	-
 rankEntities	TYPED	none	test/engine-parity/served-arg-reads-relaxed.test.ts:28	traced:env+config	proven	content/graph	cli-reads-ops	-	-	reached through a production caller; the case does not declare it
 readAccessMembers	TYPED	a1-arg-guards	test/engine-parity/served-remote-g1-household-members.test.ts:30	traced:env+config	proven	access/access_control	access-members	-	-	-
-readAccessTokenWriteGrant	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	env: 1 remote call(s) refused (permission_denied); config: 1 remote call(s) refused (permission_denied)
+readAccessTokenWriteGrant	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	env: 1 remote call(s) refused (permission_denied); config: 1 remote call(s) refused (permission_denied)
 readAdmissionSource	TYPED	a1-arg-guards	test/engine-parity/served-remote-sources.test.ts:58	traced:env+config	proven	pages/sources	write-misc	-	-	-
 readAdmittedPageDateFields	TYPED	none	test/engine-parity/served-remote-g1-facts-recall.test.ts:119	traced:env+config	proven	pages/pages	page-ops	-	-	-
 readAdmittedPageRefs	TYPED	none	test/engine-parity/served-remote-search-reads.test.ts:98	traced:env+config	proven	pages/pages	page-ops	-	-	-
@@ -196,19 +196,19 @@ readHeldCoverageRows	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity
 readHeldHitRows	TYPED	a1-arg-guards	test/engine-parity/served-remote-search-reads.test.ts:181	traced:env+config	proven	persistence/persistence_journal	sync-hold-store	-	-	-
 readHeldPageRows	TYPED	none	test/engine-parity/credential-grant-writes.test.ts:93	traced:env+config	proven	persistence/persistence_journal	sync-hold-store	-	-	reached through a production caller; the case does not declare it
 readIdentitySiblingCandidates	TYPED	none	test/engine-parity/remote-access-matrix.test.ts:276	traced:env+config	proven	pages/pages	cli-entities	-	-	reached through a production caller; the case does not declare it
-readJournalLimitRows	TYPED	none	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
-readLedgerSource	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
+readJournalLimitRows	TYPED	none	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
+readLedgerSource	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
 readLinkContextMatches	TYPED	none	test/engine-parity/remote-access-matrix.test.ts:276	traced:env+config	proven	content/links	link-queries	-	-	reached through a production caller; the case does not declare it
 readLinkContextOriginPages	TYPED	none	test/engine-parity/remote-access-matrix.test.ts:276	traced:env+config	proven	content/links	link-queries	-	-	reached through a production caller; the case does not declare it
 readLiveSlugs	TYPED	a1-arg-guards	test/engine-parity/served-remote-search-reads.test.ts:144	traced:env+config	proven	pages/pages	cli-entities	-	-	-
 readLocalWriterRow	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/write-request-reads.test.ts:74	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
 readLongPageSizes	TYPED	none	test/engine-parity/served-remote-search-reads.test.ts:54	traced:env+config	proven	content/links	link-queries	-	-	-
-readManagedModeRows	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
+readManagedModeRows	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
 readManifest	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-page-body.test.ts:62	traced:env+config	proven	content/page_body	page-body	-	-	-
 readMemoryProposal	TYPED	none	test/engine-parity/write-request-reads.test.ts:74	traced:env+config	proven	persistence/persistence_journal	write-misc	-	-	-
 readMentionIndexStatus	TYPED	none	test/engine-parity/served-arg-reads-entity.test.ts:50	traced:env+config	proven	pages/pages	cli-entities	-	-	reached through a production caller; the case does not declare it
 readNotifierStatusRows	TYPED	none	test/engine-parity/served-remote-search-reads.test.ts:54	traced:env+config	proven	persistence/persistence_journal	notifier	-	-	-
-readOAuthClientWriteGrant	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
+readOAuthClientWriteGrant	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
 readOldestVersionAttribution	TYPED	none	test/engine-parity/served-remote-context-reads.test.ts:53	traced:env+config	proven	pages/page_versions	write-attribution	-	-	reached through a production caller; the case does not declare it
 readOwnerOnlySourceConfig	TYPED	a1-arg-guards	test/engine-parity/served-remote-sources.test.ts:58	traced:env+config	proven	pages/sources	cli-sources	-	-	env: 2 remote call(s) refused (permission_denied); config: 2 remote call(s) refused (permission_denied); difference case "served-remote-sources: a remote caller reads source details, strictness, local paths, admission and owner-only config as the in-process read does", owner L3 2026-12-01: functional loss, on purpose (L3, 2026-12-01): source config is host configuration; the only product caller (access/owner-only.ts sourceIsOwnerOnly) reads only isOwnerOnlySourceConfig, so product output is identical. The server answers only the owner-only mark of a granted source config (src/core/rust-engine/served/remote-arg-scope.ts:562 mapAnswer ownerOnlyMark, :375-376), so the owner-bound caller whose grant holds every case source gets {config:{}} for alpha where in process it gets the whole config. The test checks that, cuts both sides to the mark and compares the rest byte for byte. TODOS: L3 (lane b9ff9833)
 readPageAliasRows	TYPED	a1-arg-guards	test/engine-parity/served-remote-search-reads.test.ts:54	traced:env+config	proven	pages/pages	alias-fanout-reads	-	-	-
@@ -250,7 +250,7 @@ readSegmentTexts	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/ser
 readSegmentedPageHead	TYPED	none	test/engine-parity/served-remote-segmented.test.ts:56	traced:env+config	proven	pages/pages	cli-reads-export	-	-	-
 readSegmentedVersionBodyBytes	TYPED	none	test/engine-parity/served-remote-segmented.test.ts:56	traced:env+config	proven	pages/pages	cli-reads-export	-	-	-
 readSiblingGroupRows	TYPED	none	test/engine-parity/served-remote-resolve.test.ts:30	traced:env+config	proven	pages/pages	cli-entities	-	-	-
-readSourceMembership	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
+readSourceMembership	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
 readSourceRow	TYPED	none	test/engine-parity/query-filters.test.ts:98	traced:env+config	proven	pages/sources	cli-sources	-	-	-
 readSourcesNotReadable	TYPED	a1-arg-guards	test/engine-parity/served-remote-sources.test.ts:124	traced:env+config	proven	pages/sources	cli-sources	-	-	-
 readStoredSlugSpellings	TYPED	none	test/engine-parity/remote-access-matrix.test.ts:233	traced:env+config	proven	pages/pages	sources	-	-	reached through a production caller; the case does not declare it
@@ -261,9 +261,9 @@ readVisibleVariantPages	TYPED	none	test/engine-parity/served-arg-reads-relaxed.t
 readVolunteerUsage	TYPED	none	test/engine-parity/served-remote-entity-context.test.ts:48	traced:env+config	proven	jobs/telemetry	volunteer-events	-	-	-
 readWriteAttributionNames	TYPED	a1-arg-guards	test/engine-parity/served-remote-context-reads.test.ts:53	traced:env+config	proven	pages/persistence_journal	write-attribution	-	-	reached through a production caller; the case does not declare it
 readWriteRequest	TYPED	none	test/engine-parity/write-request-reads.test.ts:74	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
-readWriteRequestsByRequestIds	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
+readWriteRequestsByRequestIds	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	persistence/persistence_journal	persistence	-	-	-
 readWriteVisibilityProbe	TYPED	none	test/engine-parity/served-remote-pages-policy.test.ts:79	traced:env+config	proven	pages/pages	page-visibility	-	-	env: 1 remote call(s) refused (permission_denied); config: 1 remote call(s) refused (permission_denied)
-readWriterSlugFence	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:82	traced:env+config	proven	persistence/persistence_journal	page-visibility	-	-	-
+readWriterSlugFence	TYPED	a1-arg-guards	test/engine-parity/served-remote-persistence-journal.test.ts:84	traced:env+config	proven	persistence/persistence_journal	page-visibility	-	-	-
 relationalChainHop	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-remote-resolve.test.ts:51	traced:env+config	proven	content/graph	link-queries	-	-	reached through a production caller; the case does not declare it
 relationalFanout	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/served-arg-reads-search.test.ts:58	traced:env+config	proven	content/graph	link-queries	-	-	reached through a production caller; the case does not declare it
 resolveAliases	HAND	a1-hand-reads:a1 row; a1-arg-guards	test/engine-parity/fence-row-trust.test.ts:111	traced:env+config	proven	pages/pages	aliases	-	-	reached through a production caller; the case does not declare it
