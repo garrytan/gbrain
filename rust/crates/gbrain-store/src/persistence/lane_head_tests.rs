@@ -523,3 +523,29 @@ fn a_transient_interruption_is_charged_to_the_claim_that_holds_it_and_schedules_
         "$2::uuid"
     );
 }
+
+#[test]
+fn a_deferred_write_is_stamped_running_only_once_it_is_released() {
+    let s = setup();
+    let id = foreground(&s, 1);
+    // Held for its import: the source has not moved off the commit the write waits on.
+    edit(&s, &id, |r| {
+        r.state = "deferred".into();
+        r.extra.insert("deferred_import_from".into(), json!(""));
+    });
+    let refused = s.stamp_lane_head_claim(&stamp(&id)).unwrap_err();
+    assert!(
+        refused.message.contains("writer_upgrade_required"),
+        "{refused:?}"
+    );
+    let row = s.read_write_request_by_id(&id).unwrap().unwrap();
+    assert_eq!(row["state"], "deferred");
+    assert_eq!(row["execution_token"], Value::Null);
+    // The import it waited on moved: the write is released and takes the claim.
+    edit(&s, &id, |r| {
+        r.extra.insert("deferred_import_from".into(), json!("old"));
+    });
+    let claimed = s.stamp_lane_head_claim(&stamp(&id)).unwrap().unwrap();
+    assert_eq!(claimed["state"], "running");
+    assert_eq!(claimed["execution_token"], TOKEN);
+}

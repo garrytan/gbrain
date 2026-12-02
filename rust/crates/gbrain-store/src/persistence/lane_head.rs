@@ -62,6 +62,12 @@ fn claim_request(
     let Some(mut record) = request_by_id(&*tx, &stamp.id)? else {
         return Ok(None);
     };
+    // gbrain_guard_deferred_request: a deferred row moves to running only once it is released, whoever claims it.
+    if record.state == "deferred"
+        && !super::worktree_admission::released_deferred_in(&*tx, &record)?
+    {
+        return Err(super::violation(super::DEFERRED_CLAIM_REFUSED));
+    }
     let now = env.now_micros();
     if queued_only
         && !(record.state == "queued"
