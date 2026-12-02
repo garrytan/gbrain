@@ -1,5 +1,10 @@
 # TODOS
 
+## Served remote read follow-ups (filed 2026-12-01, lane L3b)
+
+- [ ] **P2 — listVersionReasonWriters: add a version-to-page member (SQL + Rust parity).** **What:** a remote caller gets no writer for a replaced page version (src/core/rust-engine/served/remote-arg-scope.ts:612), on purpose, because no member maps a version id to its page or source. Named difference in docs/research/served-remote-proof-overrides.tsv; test/engine-parity/served-remote-page-versions.test.ts pins it. **Fix:** add the version-to-page member with SQL and Rust parity, answer the writers of the versions the caller may read, then drop the difference row. On the Dec 9 hardening list. **Owner:** L3. **Effort:** S.
+- [ ] **P2 — readOwnerOnlySourceConfig: no fix planned.** **What:** a remote caller reads only the owner-only mark of a source config (src/core/rust-engine/served/remote-arg-scope.ts:562), on purpose: source config is host configuration, and the only product caller (access/owner-only.ts sourceIsOwnerOnly) reads only isOwnerOnlySourceConfig, so product output is identical. The difference row in docs/research/served-remote-proof-overrides.tsv stays as the proof; test/engine-parity/served-remote-sources.test.ts pins it. **Owner:** L3.
+
 ## Agent output control-character follow-ups (filed 2026-11-28)
 
 - [ ] **P3 — c0-c1-legacy-error-text (owner: lane LM): C0 and C1 control characters in legacy error message and suggestion text.** **What:** `bidiInert` (src/core/agent-output.ts) escapes only bidi controls in an error envelope's `message`, `suggestion` and `why`, while `inertText` escapes the full C0, DEL, C1 and bidi set (`CONTROL_RE`). So a raw C0, DEL or C1 character in an `OperationError` message, suggestion or why reaches the CLI's `Error [code]:`, `Fix:` and `Why:` lines unescaped. Filed from lane LM slices 6-8. **Next:** audit the producers of those fields; then either widen `bidiInert` to the `CONTROL_RE` set for those fields (with a fail-first test that sends a C0, a DEL and a C1 character through each line) or sanitize at each producer. **Effort:** S. **Priority:** P3.
