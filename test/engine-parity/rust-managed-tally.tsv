@@ -203,7 +203,7 @@ test/engine-parity/hard-delete-holds.test.ts	3	0
 test/engine-parity/harness-consumer-stop.test.ts	2	0
 test/engine-parity/held-fact-folder-rule.test.ts	1	0
 test/engine-parity/held-fence-cells.test.ts	5	0
-test/engine-parity/hidden-exact-identity.test.ts	9	1
+test/engine-parity/hidden-exact-identity.test.ts	10	0
 test/engine-parity/hidden-refusals-2.test.ts	12	0
 test/engine-parity/hidden-refusals.test.ts	5	0
 test/engine-parity/holding-page-purges.test.ts	3	0
@@ -234,7 +234,7 @@ test/engine-parity/keyword-visibility.test.ts	7	0
 test/engine-parity/known-names.test.ts	0	1
 test/engine-parity/label-guard-tiers.test.ts	2	0
 test/engine-parity/labelled-access-allowed.test.ts	2	0
-test/engine-parity/labelled-only-floor-stops.test.ts	0	2
+test/engine-parity/labelled-only-floor-stops.test.ts	2	0
 test/engine-parity/labelled-only-floors.test.ts	8	0
 test/engine-parity/labelled-only-for.test.ts	1	0
 test/engine-parity/labelled-only-policy.test.ts	29	0
