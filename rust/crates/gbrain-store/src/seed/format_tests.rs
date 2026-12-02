@@ -575,13 +575,13 @@ fn a_seed_call_in_a_transaction_publishes_the_seeded_number_when_the_transaction
     bound
         .import_relation("seed-1", "config", vec![config_row("k", "v")])
         .unwrap();
+    assert_eq!(store.info().format_version, 7, "nothing is committed yet");
+    bound.commit_transaction().unwrap();
     assert_eq!(
         store.info().format_version,
-        7,
-        "nothing is committed yet"
+        19,
+        "the handle follows the commit"
     );
-    bound.commit_transaction().unwrap();
-    assert_eq!(store.info().format_version, 19, "the handle follows the commit");
     assert_eq!(
         crate::format::read(&dir).unwrap().unwrap().format_version,
         19,
@@ -629,7 +629,10 @@ fn a_snapshot_taken_while_format_lags_the_records_carries_the_pinned_number() {
         .unwrap();
     assert_eq!(manifest.engine_format_version, 19);
     assert_eq!(
-        crate::format::read(&target).unwrap().unwrap().format_version,
+        crate::format::read(&target)
+            .unwrap()
+            .unwrap()
+            .format_version,
         19,
         "the copy's FORMAT follows its records"
     );
