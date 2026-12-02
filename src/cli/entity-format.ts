@@ -15,7 +15,16 @@ export function markEntityMiss(opName: string, r: any, retrieval?: { degraded?: 
   if (opName === 'entity' && r && r.found === false && !r.text_mentions?.total) markNoResults('entity');
 }
 
+function formatEntityBatch(r: any): string {
+  const lines = r.results.map((x: any) => x.found
+    ? `${x.name} → ${x.slug}${x.type ? ` [${x.type}]` : ''}`
+    : `${x.name} → not found${x.ambiguous ? ' (ambiguous)' : ''}${x.suggestions?.length ? `; did you mean: ${x.suggestions.map((s: any) => s.slug).join(', ')}` : ''}`);
+  lines.push(`found: ${r.found} | missing: ${r.missing}`);
+  return lines.join('\n') + '\n';
+}
+
 export function formatEntityResult(r: any): string {
+  if (Array.isArray(r.results)) return formatEntityBatch(r);
   if (!r.found) {
     const tm = r.text_mentions;
     const lines = tm?.total
