@@ -34,7 +34,7 @@ a hosted brain is already connected (`setup_hosted_connection`: setup never
 creates a second, local brain), or another owner holds the target
 (`setup_owner_conflict`: a live PGLite server it did not register, an entry it
 did not write (a plain `<gbrain> serve` entry of this install, as
-`claude mcp add gbrain -- <gbrain> serve` writes, is adopted instead and kept on `--remove`), another install's receipt, or the `bootstrap harness` lane;
+`claude mcp add gbrain -- <gbrain> serve` writes, is adopted instead and kept on `--remove`; on Codex, valid `[mcp_servers.<name>.env]` user env overrides and `[mcp_servers.<name>.tools.*]` tool-policy subtables are preserved verbatim instead of conflicting), another install's receipt, or the `bootstrap harness` lane;
 for Codex also the bootstrap Codex hook lane on an event setup would wire).
 Each code's fix is in [setup refusals](repair.md#setup-refusals).
 
