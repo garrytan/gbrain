@@ -78,7 +78,7 @@ const isAckUnit = (u: string): boolean => ACKS.has(u) || ELONGATED_ACK_RE.test(u
 export function isAcknowledgement(message: string): boolean {
   const raw = message.normalize('NFKC').toLowerCase().trim();
   if (!raw || raw.length > ACK_MAX_CHARS) return false;
-  if (/^[/\$@]/.test(raw) || /(?:^|[^\p{L}\p{N}_])[$@][\p{L}\p{N}_-]/u.test(raw) || /[?？]/.test(raw)) return false;
+  if (/^[/\$@]/.test(raw) || /(?:^|[^\p{L}\p{N}_])[$@][\p{L}\p{N}_-]/u.test(raw) || /(?:^|[^\p{L}\p{N}_])[_-][\p{L}\p{N}]|[\p{L}\p{N}][-_:][\p{L}\p{N}]/u.test(raw) || /[?？]/.test(raw)) return false;
   const words = raw
     .replace(/(?<=[\p{L}\p{N}])['’](?=[\p{L}\p{N}])/gu, '')
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')

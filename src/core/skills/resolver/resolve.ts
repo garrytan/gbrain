@@ -142,8 +142,8 @@ export interface ResolveOptions {
   hidden?: readonly string[];
   namesOnly?: boolean;
   explainTarget?: string;
-  /** Let the turn call the model picker when skills.resolver.router is on. Only the command line and the Claude Code and Codex hook lanes pass it. */
-  router?: boolean;
+  /** Let the turn call the model picker. Pass true for global skills.resolver.router (CLI and Claude Code/Codex hook lanes) or 'openclaw' for the separate skills.resolver.per_harness.openclaw.router opt-in (OpenClaw plugin worker only). */
+  router?: boolean | 'openclaw';
   /** Word matching only, whatever the settings say: no skill vectors (so the message never goes to the embedding provider), no model picker and no rebuild stamp. gbrain propose passes it (d14). */
   offline?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -442,7 +442,8 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
   const check = opts.deadlineMs === undefined ? () => {} : () => {
     if (performance.now() - t0 > opts.deadlineMs!) throw new ResolverError('skill_resolve_timeout', `The resolver ran past its ${opts.deadlineMs} ms deadline; nothing was committed.`, { suggestion: 'The turn proceeds without a block; check the index size with gbrain skills index status.' });
   };
-  const settings = source.settings(home, opts.env, input.harness);
+  const routerScope = opts.router === 'openclaw' ? 'openclaw' : undefined;
+  const settings = source.settings(home, opts.env, routerScope);
   const budget = opts.sessionTokenBudget === undefined ? settings.sessionTokenBudget : validateSessionTokenBudget(opts.sessionTokenBudget, 'sessionTokenBudget');
   const names = opts.catalogs?.length ? [...new Set(opts.catalogs.map(assertCatalogName))] : defaultCatalogs(home);
   const loaded: Loaded[] = [];

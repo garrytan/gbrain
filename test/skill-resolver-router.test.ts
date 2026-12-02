@@ -101,6 +101,8 @@ describe('parsePickerReply', () => {
     expect(parsePickerReply('no skill', known)).toEqual({ needed: false, ids: [] });
     expect(parsePickerReply('No skills needed.', known)).toEqual({ needed: false, ids: [] });
     expect(parsePickerReply('Example: {"needed": false, "skills": []} -> Answer: {"needed": true, "skills": ["a"]}', known)).toEqual({ needed: true, ids: ['a'] });
+    expect(parsePickerReply('Example:\n```json\n{"needed": false, "skills": []}\n```\nAnswer: {"needed": true, "skills": ["a"]}', known)).toEqual({ needed: true, ids: ['a'] });
+    expect(parsePickerReply('Draft: {"needed": true, "skills": ["a"]}\n```json\n{"needed": false, "skills": []}\n```', known)).toEqual({ needed: false, ids: [] });
   });
 });
 
@@ -229,6 +231,26 @@ describe('the picker in a turn', () => {
     expect(routerSettings({ router: true }, 'openclaw').on).toBe(false);
     expect(routerSettings({ per_harness: { openclaw: { router: true } } }, 'openclaw').on).toBe(true);
     expect(routerSettings({ per_harness: { openclaw: { router: true } } }, 'claude-code').on).toBe(false);
+  });
+
+  test('OpenClaw router opt-in is selected by caller scope (router: "openclaw"), never by turn payload harness', async () => {
+    const ocOnly = await home({ per_harness: { openclaw: { router: true } } });
+    reply('{"needed": true, "skills": ["gbrain:people"]}');
+    const cliCall = (await resolveSkills({ message: 'who is alex', harness: 'openclaw' }, { home: ocOnly, catalogs: ['c'], router: true })).output;
+    expect(calls.length).toBe(0);
+    expect(cliCall.router).toBeUndefined();
+    const ocCall = (await resolveSkills({ message: 'who is alex', harness: 'openclaw' }, { home: ocOnly, catalogs: ['c'], router: 'openclaw' })).output;
+    expect(calls.length).toBe(1);
+    expect(ocCall.router?.answered_by).toBe('picker');
+
+    const globalOnly = await home({ router: true });
+    reply('{"needed": true, "skills": ["gbrain:people"]}');
+    const cliGlobal = (await resolveSkills({ message: 'who is alex', harness: 'openclaw' }, { home: globalOnly, catalogs: ['c'], router: true })).output;
+    expect(calls.length).toBe(1);
+    expect(cliGlobal.router?.answered_by).toBe('picker');
+    const ocBlocked = (await resolveSkills({ message: 'who is alex', harness: 'openclaw' }, { home: globalOnly, catalogs: ['c'], router: 'openclaw' })).output;
+    expect(calls.length).toBe(1);
+    expect(ocBlocked.router).toBeUndefined();
   });
 
   test('above 500 skills, a message sharing no word with any skill makes no call', async () => {

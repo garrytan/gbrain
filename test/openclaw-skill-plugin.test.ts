@@ -2824,15 +2824,36 @@ process.exit(0);
       expect(compatOut[0]?.appendContext).toContain('email-triage');
       expect(seen.at(-1)?.bearer).toBe('Bearer k-compat');
 
-      // 5. Outdated plugin loader (< 15) keeps lexical deadline_ms in doctor even when OpenClaw router is enabled in config.
+      // 5. Outdated plugin loader (< 15) and pre-restart gateway still logging v14 both keep lexical deadline_ms in doctor.
       const loaderFile = join(pluginDir(b), 'index.js');
       const savedLoader = readFileSync(loaderFile, 'utf8');
       writeFileSync(loaderFile, savedLoader.replace('const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";', 'const PLUGIN_VERSION = "14";')); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=14 simulates pre-router plugin install
       const docOld = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: { ...b.env, ...apiEnv } });
       expect(JSON.parse(docOld.stdout).checks[0].details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
       writeFileSync(loaderFile, savedLoader);
+      const logDir = join(gbrainHome(b), 'skill-index', 'logs');
+      const todayFile = join(logDir, 'openclaw-' + new Date().toISOString().slice(0, 10) + '.jsonl');
+      const savedLog = readFileSync(todayFile, 'utf8');
+      writeFileSync(todayFile, savedLog + JSON.stringify({ at: new Date().toISOString(), plugin: OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1, agent: 'main', outcome: 'no_match', ms: 2 }) + '\n');
+      const docPreRestart = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: { ...b.env, ...apiEnv } });
+      expect(JSON.parse(docPreRestart.stdout).checks[0].details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
+      writeFileSync(todayFile, savedLog);
 
-      // 6. Flipping per_harness.openclaw.router back to false disables picker immediately on the next turn (even if global router stays true).
+      // 6. Oversized (>1 MiB) config.json is rejected before reading on the gateway event loop, keeping turns lexical.
+      writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
+        skills: { resolver: { router_model: 'anthropic:claude-haiku-5-5', per_harness: { openclaw: { router: true } } } },
+        pad: 'x'.repeat(1_100_000),
+      }));
+      const callsBeforeBigCfg = seen.length;
+      const bigCfgLogs = logLines(b).length;
+      const bigCfgOut = await driveAsync([
+        ['turn', { text: 'zzqx oversized config check', session: 'agent:main:s-bigcfg' }],
+      ], { ...apiEnv, DRIVE_LOG_LINES: String(bigCfgLogs + 1) });
+      expect(bigCfgOut[0]?.appendContext).toBeUndefined();
+      expect(seen.length).toBe(callsBeforeBigCfg);
+      expect(logLines(b).at(-1)?.router).toBeUndefined();
+
+      // 7. Flipping per_harness.openclaw.router back to false disables picker immediately on the next turn (even if global router stays true).
       writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
         skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5', per_harness: { openclaw: { router: false } } } },
       }));

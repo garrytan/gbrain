@@ -283,18 +283,25 @@ describe('turn rules', () => {
       'good morning', 'gm', 'do it', 'go ahead', 'proceed',
       '/review', '/ok', '/done', '$deploy', '$ok', '@deploy', '@nice',
       'ok, $ack', 'ok,$ack', 'thanks @done', 'yes ($nice)',
+      'copy-that', 'got-it', 'ok, copy-that', 'acme:ok', 'my_bad',
       'done?', 'ok?', 'good?', 'thanks, now deploy it', 'ok, ship it', 'yes please review this', 'hi, check my email',
     ]) {
       expect(isAcknowledgement(real), `expected non-ack: ${real}`).toBe(false);
     }
   });
 
-  test('inline $ or @ skill selector beside an acknowledgement word still resolves the named skill', async () => {
+  test('inline $ or @ and bare hyphenated skill selectors beside or matching ack words still resolve', async () => {
     const h = tmp();
-    await jsonCatalog(h, 'c', [{ id: 'ack', name: 'ack', description: 'Acknowledge an alert in the incident tracker' }]);
+    await jsonCatalog(h, 'c', [
+      { id: 'ack', name: 'ack', description: 'Acknowledge an alert in the incident tracker' },
+      { id: 'acme:copy-that', name: 'copy-that', description: 'Copy selected clipboard snippets' },
+    ]);
     const out = (await resolveSkills({ message: 'ok, $ack', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
     expect(out.no_skill).toBe(false);
     expect(out.suggestions.map(s => s.id)).toEqual(['ack']);
+    const hyphenOut = (await resolveSkills({ message: 'copy-that', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
+    expect(hyphenOut.no_skill).toBe(false);
+    expect(hyphenOut.suggestions.map(s => s.id)).toEqual(['acme:copy-that']);
   });
 
   test('with the gate off (top_gate 0), a weak match is still suggested: the ranker itself has no score threshold', async () => {

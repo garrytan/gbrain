@@ -200,7 +200,7 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
   const guardRuns = openclawGuardRuns(loader, recent.running_version);
   const optin = readSendGuardOptin(home);
   const rs = routerSettings(readResolverSection(home), 'openclaw');
-  const routerLive = rs.on && loader !== null && loader >= OPENCLAW_ROUTER_PLUGIN_VERSION;
+  const routerLive = rs.on && loader !== null && loader >= OPENCLAW_ROUTER_PLUGIN_VERSION && (recent.running_version === null || recent.running_version >= OPENCLAW_ROUTER_PLUGIN_VERSION);
   const routerExtra = routerLive ? routerTimeoutMs('openclaw', rs) + OPENCLAW_ROUTER_MARGIN_MS : 0;
   for (const [id, a] of Object.entries(state?.agents ?? {})) {
     const s = existsSync(join(home, 'skill-index', a.catalog, 'receipt.json')) ? await catalogStatus(a.catalog, { home }) : null;
