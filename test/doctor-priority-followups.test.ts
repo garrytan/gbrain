@@ -17,6 +17,7 @@ import { runScopedRemoteDoctor } from '../src/core/doctor-remote-tier.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { CLASSIFY_ROWS, privacyLabelIgnoredCheck } from '../src/commands/doctor/checks/privacy-label-ignored.ts';
 import { derivedVisibilityCheck } from '../src/commands/doctor/checks/derived-visibility.ts';
+import { privacyClass } from '../src/core/persistence/git-declared.ts';
 import {
   ignoredPrivacyLabelRunNotice,
   NOTICE_READ_TIMEOUT_MS,
@@ -529,13 +530,29 @@ describe('6 & 8. doctor + put_page + sync/import alignment on readable_by, folde
     expect(doctor.message).toContain('recognized alias values still stay out of git on canonical-git sources');
   });
 
-  test('double-encoded JSON string in sources.config still registers as canonical: git in scopeRepoMode', async () => {
+  test('double-encoded JSON string in sources.config matches writer getSourceStrictness (non-canonical repo, never suppresses git warnings)', async () => {
     await engine.executeRaw(`UPDATE sources SET config = to_jsonb('{"canonical":"git"}'::text) WHERE id = 'default'`);
-    await seedPage('notes/personal-plan', { access: 'personal' });
+    expect(await engine.getSourceStrictness('default')).toBe(false);
+    await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+    await seedPage('notes/personal-plan', { access: 'private' });
     const doctor = await privacyLabelIgnoredCheck(engine);
     expect(doctor.status).toBe('warn');
     expect(doctor.details?.git).toBe(true);
-    expect(doctor.details?.canonical_git).toBe(true);
+    expect(doctor.details?.canonical_git).toBe(false);
+    expect(doctor.message).toContain('does not keep them out of git');
+
+    // Restricted page with both recognized alias and unrecognized label still warns on put_page because writer strictness is false.
+    const notices: unknown[] = [];
+    await withIgnoredPrivacyLabelNotice(
+      { engine, emitNotice: (n) => notices.push(n) },
+      'default',
+      {
+        slug: 'notes/encoded-mixed',
+        content: '---\naccess: private\nconfidentiality: personal\nreadable_by:\n  - member:alice-example\n---\nBody',
+      },
+      { status: 'pending' },
+    );
+    expect(notices).toHaveLength(1);
   });
 
   test('mixed git-backed + repo-less brain: restricted pages on a repo-less source stay ok (no false git warning)', async () => {
@@ -720,5 +737,208 @@ describe('9. top_issues rows carry priority', () => {
       },
     ]);
     expect(hygieneReport.top_issues?.find((i) => i.name === 'doctor_last_known')?.priority).toBe('hygiene');
+  });
+});
+
+describe('Pass 3 surgical follow-ups (SQL 3-valued NULL, overflow-before-ok, bounded window, page-level alias, pending folder prefix)', () => {
+  test('1. ordinary git checkout with default {} config (no canonical key) is NOT dropped from restricted git scan, and nested canonical:git in string config is not canonical-git', async () => {
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, config) VALUES ('git-default-cfg', 'git-default-cfg', '/tmp/ordinary-repo', '{}'::jsonb)`,
+    );
+    await seedPage(
+      'notes/default-cfg-restricted',
+      { access: 'personal', readable_by: ['member:alice-example'] },
+      { sourceId: 'git-default-cfg' },
+    );
+    const check = await privacyLabelIgnoredCheck(engine, ['git-default-cfg']);
+    expect(check.status).toBe('warn');
+    expect(check.details?.git).toBe(true);
+    expect(check.details?.canonical_git).toBe(false);
+    expect(check.details?.restricted_git_pages).toBe(1);
+    expect(check.message).toContain('access: "personal"');
+
+    // Double-encoded string config whose "canonical":"git" is nested (not top-level) stays non-canonical.
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, config) VALUES ('git-nested-str', 'git-nested-str', '/tmp/nested-repo', $1::jsonb)`,
+      [JSON.stringify(JSON.stringify({ nested: { canonical: 'git' } }))],
+    );
+    await seedPage(
+      'notes/nested-str-restricted',
+      { access: 'personal', readable_by: ['member:alice-example'] },
+      { sourceId: 'git-nested-str' },
+    );
+    const nestedCheck = await privacyLabelIgnoredCheck(engine, ['git-nested-str']);
+    expect(nestedCheck.status).toBe('warn');
+    expect(nestedCheck.details?.git).toBe(true);
+    expect(nestedCheck.details?.canonical_git).toBe(false);
+  });
+
+  test('2. unrestricted clean + restricted git arm timeout returns bounded unknown (not false ok)', async () => {
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, config) VALUES ('git-timeout', 'git-timeout', '/tmp/timeout-repo', '{}'::jsonb)`,
+    );
+    const proxy = Object.create(engine) as BrainEngine;
+    proxy.executeRaw = async <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]> => {
+      if (sql.includes("readable_by") && !sql.includes("NOT (p.frontmatter ? 'readable_by')")) {
+        throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      }
+      return (engine as BrainEngine).executeRaw<R>(sql, params, opts);
+    };
+    const check = await privacyLabelIgnoredCheck(proxy, ['git-timeout']);
+    expect(check.status).toBe('warn');
+    expect([check.details?.health, check.details?.reason, check.details?.bound, check.details?.exact]).toEqual(['unknown', 'bound', 'deadline', false]);
+    expect(check.details?.count).toBe('lower_bound');
+    expect(check.details?.truncated).toBe(true);
+    expect(check.message).not.toContain('0 page(s) carry');
+  });
+
+  test('3. keyset candidate scan bounds EXAMINED rows per batch (not matched rows) so non-matching pages stop at deadline in PGLite', async () => {
+    for (let i = 0; i < 15; i++) {
+      await seedPage(`notes/team-${i}`, { access: 'team-only' });
+    }
+    let candidateQueries = 0;
+    const proxy = Object.create(engine) as BrainEngine;
+    proxy.executeRaw = async <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]> => {
+      if (sql.includes('~*')) candidateQueries++;
+      return (engine as BrainEngine).executeRaw<R>(sql, params, opts);
+    };
+    const check = await privacyLabelIgnoredCheck(proxy, undefined, {
+      scanCap: 2,
+      candidateBatchRows: 3,
+      statementMs: 10_000,
+    });
+    expect(check.status).toBe('ok');
+    // 15 rows examined in windows of 3 takes >=5 bounded batches (old match-limited query did 1 full-table scan).
+    expect(candidateQueries).toBeGreaterThanOrEqual(5);
+
+    // Scoped scan filters by source inside the window so unrelated sources don't consume candidate batches.
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('scoped-small', 'scoped-small', '{}'::jsonb)`);
+    for (let i = 0; i < 3; i++) {
+      await seedPage(`notes/scoped-${i}`, { access: 'team-only' }, { sourceId: 'scoped-small' });
+    }
+    let scopedQueries = 0;
+    const scopedProxy = Object.create(engine) as BrainEngine;
+    scopedProxy.executeRaw = async <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]> => {
+      if (sql.includes('~*')) scopedQueries++;
+      return (engine as BrainEngine).executeRaw<R>(sql, params, opts);
+    };
+    const scopedRes = await privacyLabelIgnoredCheck(scopedProxy, ['scoped-small'], { scanCap: 1, candidateBatchRows: 3, statementMs: 10_000 });
+    expect(scopedRes.status).toBe('ok');
+    expect(scopedQueries).toBeLessThanOrEqual(2);
+
+    // Proving wall-clock deadline actually interrupts mid-scan across non-matching batches:
+    const realNow = Date.now;
+    let fakeNow = 1_000_000;
+    let deadlineBatches = 0;
+    const deadlineProxy = Object.create(engine) as BrainEngine;
+    deadlineProxy.executeRaw = async <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]> => {
+      if (sql.includes('~*')) {
+        deadlineBatches++;
+        if (deadlineBatches >= 2) fakeNow += 60_000;
+      }
+      return (engine as BrainEngine).executeRaw<R>(sql, params, opts);
+    };
+    Date.now = () => fakeNow;
+    try {
+      const stopped = await privacyLabelIgnoredCheck(deadlineProxy, undefined, {
+        scanCap: 2,
+        candidateBatchRows: 3,
+        statementMs: 1_000,
+      });
+      expect(stopped.status).toBe('warn');
+      expect([stopped.details?.health, stopped.details?.reason, stopped.details?.bound]).toEqual(['unknown', 'bound', 'deadline']);
+      expect(deadlineBatches).toBe(2);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('4. canonical:git with honor_aliases=false evaluates git eligibility per page (not per label) in put_page', async () => {
+    await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+    await engine.executeRaw(
+      `UPDATE sources SET local_path = '/tmp/canon-repo', config = '{"canonical":"git"}'::jsonb WHERE id = 'default'`,
+    );
+
+    // Restricted page carrying BOTH recognized alias (access: private) AND unrecognized label (confidentiality: personal):
+    // strictPageClass keeps the whole page database-only, so put_page must emit NO git-exposure notice.
+    const restrictedNotices: unknown[] = [];
+    await withIgnoredPrivacyLabelNotice(
+      { engine, emitNotice: (n) => restrictedNotices.push(n) },
+      'default',
+      {
+        slug: 'notes/mixed-restricted',
+        content: '---\naccess: private\nconfidentiality: personal\nreadable_by:\n  - member:alice-example\n---\nBody',
+      },
+      { status: 'pending' },
+    );
+    expect(restrictedNotices).toHaveLength(0);
+
+    // Unrestricted page carrying the same pair: remote readers CAN read it (aliases off),
+    // so emit the remote-read notice WITHOUT falsely claiming it can be pushed to git.
+    const openNotices: Array<{ why: string; user_message: string; fix?: { why?: string } }> = [];
+    await withIgnoredPrivacyLabelNotice(
+      { engine, emitNotice: (n) => openNotices.push(n as { why: string; user_message: string; fix?: { why?: string } }) },
+      'default',
+      {
+        slug: 'notes/mixed-open',
+        content: '---\naccess: private\nconfidentiality: personal\n---\nBody',
+      },
+      { status: 'pending' },
+    );
+    expect(openNotices).toHaveLength(1);
+    expect(openNotices[0]!.user_message).not.toContain('pushed to git');
+    expect(openNotices[0]!.why).not.toContain('can be committed and pushed to the brain\'s git remote');
+    expect(openNotices[0]!.why).toContain('keeps recognized alias values out of git');
+  });
+
+  test('5. pending folder prefix (folder_rule_ids NULL) matches put_page and remote reads in doctor and bulk read', async () => {
+    await engine.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING`);
+    await engine.executeRaw(
+      `INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ('default', 'pending-sec/', 'pending', 1)`,
+    );
+    await seedPage('pending-sec/plan', { access: 'personal' });
+
+    // Repo-less brain: pending prefix hides page from remote readers and there is no git checkout -> clean ok + excluded from bulk read.
+    const repolessDoctor = await privacyLabelIgnoredCheck(engine);
+    expect(repolessDoctor.status).toBe('ok');
+    const bulkRows = await engine.readIgnoredPrivacyLabelPages('default', { slugs: ['pending-sec/plan'] });
+    expect(bulkRows).toHaveLength(0);
+
+    // Git-backed brain: same pending prefix page is restricted for remote readers -> git-only warning (restricted_git_pages: 1).
+    await engine.executeRaw(
+      `UPDATE sources SET local_path = '/tmp/git-pending', config = '{}'::jsonb WHERE id = 'default'`,
+    );
+    const gitDoctor = await privacyLabelIgnoredCheck(engine);
+    expect(gitDoctor.status).toBe('warn');
+    expect(gitDoctor.details?.restricted_git_pages).toBe(1);
+    expect(gitDoctor.message).toContain('readable_by or a folder rule limits remote callers');
+  });
+
+  test('6. put_page preserves advisory privacy notice with cautious wording when isFolderRestricted times out', async () => {
+    const notices: Array<{ user_message: string }> = [];
+    const proxy = Object.create(engine) as BrainEngine;
+    proxy.isFolderRestricted = async () => {
+      throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    };
+    await withIgnoredPrivacyLabelNotice(
+      { engine: proxy, emitNotice: (n) => notices.push(n as { user_message: string }) },
+      'default',
+      { slug: 'notes/folder-timeout', content: '---\naccess: personal\n---\nBody' },
+      { status: 'pending' },
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.user_message).toContain('may be readable over MCP (unless a folder rule limits it)');
+  });
+
+  test('7. privacyClass propagates getConfig read error fail-closed instead of using a stale cached alias opt-out', async () => {
+    await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+    await readHonorAliases(engine);
+    const proxy = Object.create(engine) as BrainEngine;
+    proxy.getConfig = async () => {
+      throw new Error('db_config_unavailable');
+    };
+    await expect(
+      privacyClass(proxy, 'default', { slug: 'notes/fail-closed', type: 'note', frontmatter: { access: 'private' } }),
+    ).rejects.toThrow('db_config_unavailable');
   });
 });

@@ -57,7 +57,9 @@ for (const kind of testBackends()) {
           `SELECT (m.ordinality - 1)::int AS i, (${privacyLabelKeySql('p')} AND ${ignoredPrivacyLabelSql('p', { honorAliases })}) AS hit
             FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS m(v, ordinality)
             CROSS JOIN LATERAL (
-              SELECT m.v->>'type' AS type,
+              SELECT 'default'::text AS source_id,
+                     ('notes/m-' || m.ordinality)::text AS slug,
+                     m.v->>'type' AS type,
                      m.v->'frontmatter' AS frontmatter,
                      CASE WHEN (m.v->>'folder_restricted')::boolean IS TRUE THEN ARRAY['default:rule-a']::text[] ELSE NULL::text[] END AS folder_rule_ids
             ) p ORDER BY 1`, [JSON.stringify(MATRIX)]);

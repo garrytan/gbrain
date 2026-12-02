@@ -24,6 +24,7 @@ import { agentFix } from '../check-fix.ts';
 import {
   displayLabelValue,
   ignoredPrivacyLabelSql,
+  isCanonicalGitConfig,
   isRecognizedPrivacyAlias,
   PLAINLY_PRIVATE_SQL_CANDIDATE_RE,
   plainlyPrivate,
@@ -47,7 +48,7 @@ const MESSAGE_VALUES = 10;
 const WHERE_VALUE_CHARS = 256;
 
 interface LabelRow { key: string; raw: string; is_string: boolean; pages: number; scanned: number; groups: number }
-interface CandidateBatchRow { id: number; key: string; raw: string; is_string: boolean }
+interface CandidateBatchRow { last_id: string | null; scanned: number; key: string | null; raw: string | null; is_string: boolean | null }
 interface ScopeRepoMode {
   hasRepo: boolean;
   canonicalGit: boolean;
@@ -66,12 +67,6 @@ interface ParsedLabel {
   restricted_git_only?: boolean;
   listable?: string;
 }
-
-const CANONICAL_GIT_SQL = `(CASE
-  WHEN jsonb_typeof(config) = 'object' THEN config->>'canonical' = 'git'
-  WHEN jsonb_typeof(config) = 'string' THEN (config #>> '{}') ~ '"canonical"[[:space:]]*:[[:space:]]*"git"'
-  ELSE false
-END)`;
 
 async function runScanQuery<R>(
   engine: BrainEngine,
@@ -139,23 +134,36 @@ async function scanCandidatesBounded(
     honorAliases: opts.honorAliases,
     restrictedOnly: opts.restrictedOnly,
   })}`;
-  const sql = `WITH batch AS (
-      SELECT p.id, p.frontmatter FROM pages p
-      WHERE p.deleted_at IS NULL ${scopeWhere}
-        AND ${predicate}
-        AND (${keyCandidatePred})
-        AND p.id > $${idParamIdx}
+  // Bound each batch by an id-ordered window of EXAMINED rows first (not matched rows) so a large PGLite brain
+  // with zero private stems still yields between batches and respects the wall-clock deadline.
+  const sql = `WITH win AS MATERIALIZED (
+      SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter, p.folder_rule_ids, p.deleted_at
+      FROM pages p
+      WHERE p.id > $${idParamIdx}::bigint ${scopeWhere}
       ORDER BY p.id ASC
       LIMIT ${opts.batchRows}
+    ),
+    meta AS (
+      SELECT MAX(id)::text AS last_id, COUNT(*)::int AS scanned FROM win
+    ),
+    matched AS (
+      SELECT p.id, p.frontmatter
+      FROM win p
+      WHERE p.deleted_at IS NULL
+        AND ${predicate}
+        AND (${keyCandidatePred})
     )
-    SELECT p.id::int AS id, l.key, l.raw, l.is_string
-    FROM batch p CROSS JOIN LATERAL (VALUES ${opts.values}) AS l(key, raw, is_string)
-    WHERE NULLIF(${edgeTrimSql('l.raw')}, '') IS NOT NULL
-      AND l.raw ~* $${reParamIdx}
-    ORDER BY p.id ASC`;
+    SELECT m.last_id, m.scanned, hit.key, hit.raw, hit.is_string
+    FROM meta m
+    LEFT JOIN (
+      SELECT l.key, l.raw, l.is_string
+      FROM matched p CROSS JOIN LATERAL (VALUES ${opts.values}) AS l(key, raw, is_string)
+      WHERE NULLIF(${edgeTrimSql('l.raw')}, '') IS NOT NULL
+        AND l.raw ~* $${reParamIdx}
+    ) hit ON true`;
 
   const counts = new Map<string, { key: string; raw: string; is_string: boolean; pages: number }>();
-  let lastId = 0;
+  let lastId = '0';
   try {
     while (true) {
       const remaining = opts.deadlineAt - Date.now();
@@ -170,25 +178,24 @@ async function scanCandidatesBounded(
         [...baseParams, PLAINLY_PRIVATE_SQL_CANDIDATE_RE, lastId],
         Math.max(1, remaining),
       );
-      if (!rows.length) break;
-      const seenPageIds = new Set<number>();
-      let maxId = lastId;
+      const scanned = Number(rows[0]?.scanned ?? 0);
+      const nextId = rows[0]?.last_id ?? null;
+      if (!scanned || nextId === null) break;
       for (const r of rows) {
-        if (r.id > maxId) maxId = r.id;
-        seenPageIds.add(r.id);
+        if (r.key === null || r.raw === null || r.is_string === null) continue;
         const id = `${r.key}\u0000${r.raw}\u0000${r.is_string ? '1' : '0'}`;
         const hit = counts.get(id);
         if (hit) hit.pages++;
         else counts.set(id, { key: r.key, raw: r.raw, is_string: r.is_string, pages: 1 });
       }
-      lastId = maxId;
+      lastId = nextId;
       if (counts.size > opts.classifyRows) {
         const parsed = [...counts.values()].map(opts.toLabel);
         const warned = parsed.filter(l => l.plainly_private);
         if (warned.length) return { warned, overflow: null, candidateGroups: counts.size };
         return { warned: [], overflow: 'classify_cap', candidateGroups: counts.size };
       }
-      if (seenPageIds.size < opts.batchRows) break;
+      if (scanned < opts.batchRows) break;
     }
   } catch (err) {
     rethrowCapabilityRefusal(err);
@@ -234,24 +241,34 @@ function mergeLabels(lists: ParsedLabel[][]): ParsedLabel[] {
 async function scopeRepoMode(engine: BrainEngine, sourceIds: string[] | undefined, timeoutMs: number): Promise<ScopeRepoMode> {
   try {
     const boundMs = Math.max(REPO_CHECK_FLOOR_MS, timeoutMs);
-    const [row] = await engine.executeRaw<{
-      canonical_ids: string[] | null;
-      non_canonical_ids: string[] | null;
-      has_default: boolean;
-      default_is_canonical: boolean;
-    }>(
-      `SELECT
-         COALESCE(array_agg(id) FILTER (WHERE ${CANONICAL_GIT_SQL}), ARRAY[]::text[]) AS canonical_ids,
-         COALESCE(array_agg(id) FILTER (WHERE COALESCE(local_path, '') <> '' AND NOT ${CANONICAL_GIT_SQL}), ARRAY[]::text[]) AS non_canonical_ids,
-         COALESCE(bool_or(id = 'default'), false) AS has_default,
-         COALESCE(bool_or(id = 'default' AND ${CANONICAL_GIT_SQL}), false) AS default_is_canonical
-       FROM sources${sourceIds ? ' WHERE id = ANY($1::text[])' : ''}`,
+    // Match getSourceStrictness / WORKTREE_BINDING_SQL exactly: only a top-level JSON object's canonical='git' is
+    // enforced as canonical-git by the writer. Double-encoded string configs fail safe as non-canonical repo.
+    const rows = await engine.executeRaw<{ id: string; local_path: string | null; canonical_git: boolean; config: unknown }>(
+      `SELECT id, local_path, (COALESCE(config->>'canonical', '') = 'git') AS canonical_git, config FROM sources${sourceIds ? ' WHERE id = ANY($1::text[])' : ''}`,
       sourceIds ? [sourceIds] : [],
       { timeoutMs: boundMs },
     );
-    const canonicalSourceIds = Array.isArray(row?.canonical_ids) ? [...row.canonical_ids] : [];
-    const nonCanonicalSourceIds = Array.isArray(row?.non_canonical_ids) ? [...row.non_canonical_ids] : [];
-    if (row?.has_default && !row?.default_is_canonical && !nonCanonicalSourceIds.includes('default')) {
+    const canonicalSourceIds: string[] = [];
+    const nonCanonicalSourceIds: string[] = [];
+    let hasDefault = false;
+    let defaultIsCanonical = false;
+    for (const row of rows) {
+      const canonical = row.canonical_git === true;
+      let encodedGit = false;
+      if (!canonical && typeof row.config === 'string') {
+        try { encodedGit = isCanonicalGitConfig(JSON.parse(row.config)); } catch { encodedGit = false; }
+      }
+      if (row.id === 'default') {
+        hasDefault = true;
+        defaultIsCanonical = canonical;
+      }
+      if (canonical) {
+        canonicalSourceIds.push(row.id);
+      } else if ((row.local_path ?? '') !== '' || encodedGit) {
+        nonCanonicalSourceIds.push(row.id);
+      }
+    }
+    if (hasDefault && !defaultIsCanonical && !nonCanonicalSourceIds.includes('default')) {
       const repoPath = await engine.getConfig('sync.repo_path', { timeoutMs: boundMs });
       if ((repoPath ?? '') !== '') nonCanonicalSourceIds.push('default');
     }
@@ -421,6 +438,18 @@ export async function privacyLabelIgnoredCheck(
       ...(restrictedScanned > 0 ? { restricted_git_pages: restrictedScanned } : {}),
     };
     if (!allLabels.length) {
+      if (candidateOverflow) {
+        const overflowMsg = candidateOverflow === 'classify_cap'
+          ? `Only the ${classifyRows} most frequent of ${candidateGroups} candidate values matching private terms were classified, so whether any labelled page reads as private is unknown.`
+          : `The privacy-label scan reached its ${budgetMs} ms budget before finishing all labelled pages, so whether any remaining page relies on an ignored privacy label is unknown.`;
+        return {
+          name,
+          status: 'warn',
+          fix_unavailable_reason: 'operator_judgement',
+          details: { ...details, count: 'lower_bound', truncated: true, git: repo.hasRepo, canonical_git: repo.canonicalGit, ...boundUnknownDetails(candidateOverflow) },
+          message: overflowMsg,
+        };
+      }
       return { name, status: 'ok', details, message: 'No page relies on an access or confidentiality value gbrain does not recognize.' };
     }
     Object.assign(details, { git: repo.hasRepo, canonical_git: repo.canonicalGit });
@@ -465,7 +494,7 @@ export async function privacyLabelIgnoredCheck(
         name,
         status: 'warn',
         fix_unavailable_reason: 'operator_judgement',
-        details: { ...details, ...boundUnknownDetails(candidateOverflow) },
+        details: { ...details, count: 'lower_bound', truncated: true, ...boundUnknownDetails(candidateOverflow) },
         message: `${message} ${overflowMsg}`,
       };
     }
