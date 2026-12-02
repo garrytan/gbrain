@@ -264,11 +264,20 @@ async function issue(): Promise<void> {
 }
 
 async function flushStream(stream: NodeJS.WriteStream): Promise<void> {
-  if (!stream.writable || stream.writableFinished || stream.writableLength === 0) return;
+  if (!stream.writable || stream.writableEnded || stream.writableFinished) return;
   await new Promise<void>(resolve => {
-    const timer = setTimeout(resolve, 2_000);
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stream.off('error', done);
+      resolve();
+    };
+    const timer = setTimeout(done, 2_000);
     timer.unref?.();
-    stream.once('drain', () => { clearTimeout(timer); resolve(); });
+    stream.once('error', done);
+    try { stream.end(done); } catch { done(); }
   });
 }
 

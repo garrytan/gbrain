@@ -14,7 +14,7 @@ import { load as loadYaml } from 'js-yaml';
 import { resolveFromVersions, stableWindow, type Release, type StableRecordTag } from '../../scripts/upgrade-matrix/versions.ts';
 import { failingFrom, parseRedFrom, renderRedFrom } from '../../scripts/upgrade-matrix/marker.ts';
 import { createCertificates, parseFixturePath, startGithubFixture } from '../../scripts/upgrade-matrix/github-fixture.ts';
-import { CELL_RELEASE_CHANNEL_ENV, compareInstalledTree, killHomeProcesses, upgradeRefs } from '../../scripts/upgrade-matrix/cell.ts';
+import { CELL_RELEASE_CHANNEL_ENV, compareInstalledTree, killHomeProcesses, snapshotHomeProcesses, upgradeRefs } from '../../scripts/upgrade-matrix/cell.ts';
 import { linuxStatIsDead } from '../../src/core/bounded-child-exec.ts';
 import { diffCatalog, diffContent, takeSnapshot, type Query } from '../../scripts/upgrade-matrix/snapshot.ts';
 import { CHECKS, doctorVerdict, judgeCell, loadKnownExceptions, summarize, validateKnownExceptions, type CellSummary } from '../../scripts/upgrade-matrix/verdict.ts';
@@ -454,7 +454,7 @@ describe('upgrade-matrix teardown leaves no hanging handles or orphan processes'
     try {
       const proc = Bun.spawn(
         ['sh', '-c', `(unset GBRAIN_HOME; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'; wait`],
-        { env: { ...process.env, GBRAIN_HOME: home }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+        { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', GBRAIN_HOME: home }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
       );
       parentPid = proc.pid;
       for (const until = Date.now() + 5_000; !readFileSyncSafe(pidFile) && Date.now() < until;) await Bun.sleep(10);
@@ -462,7 +462,8 @@ describe('upgrade-matrix teardown leaves no hanging handles or orphan processes'
       expect(grandchildPid).toBeGreaterThan(0);
       for (const until = Date.now() + 5_000; readFileSyncSafe(`/proc/${grandchildPid}/comm`) !== 'sleep' && Date.now() < until;) await Bun.sleep(10);
       expect(readFileSyncSafe(`/proc/${grandchildPid}/comm`)).toBe('sleep');
-      expect(readFileSync(`/proc/${grandchildPid}/environ`, 'utf8').split('\0')).not.toContain('GBRAIN_HOME=' + home);
+      const hasHome = readFileSync(`/proc/${grandchildPid}/environ`, 'utf8').split('\0').includes('GBRAIN_HOME=' + home);
+      expect(hasHome).toBe(false);
 
       const killed = await killHomeProcesses(home);
       expect(killed).toContain(parentPid);
@@ -476,6 +477,57 @@ describe('upgrade-matrix teardown leaves no hanging handles or orphan processes'
       expect(alive(grandchildPid)).toBe(false);
     } finally {
       if (grandchildPid > 0) try { process.kill(grandchildPid, 'SIGKILL'); } catch { /* gone */ }
+      if (parentPid > 0) try { process.kill(parentPid, 'SIGKILL'); } catch { /* gone */ }
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('killHomeProcesses reaps a reparented descendant captured by snapshotHomeProcesses without touching mismatched startTicks', async () => {
+    if (process.platform !== 'linux') return;
+    const home = mkdtempSync(join(tmpdir(), 'um-reparent-'));
+    const pidFile = join(home, 'orphan.pid');
+    let parentPid = 0;
+    let orphanPid = 0;
+    let bystanderPid = 0;
+    try {
+      const proc = Bun.spawn(
+        ['sh', '-c', `(unset GBRAIN_HOME; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'; wait`],
+        { env: { PATH: process.env.PATH ?? '/usr/bin:/bin', GBRAIN_HOME: home }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+      );
+      parentPid = proc.pid;
+      const bystander = Bun.spawn(['sleep', '30'], { env: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+      bystanderPid = bystander.pid;
+
+      for (const until = Date.now() + 5_000; !readFileSyncSafe(pidFile) && Date.now() < until;) await Bun.sleep(10);
+      orphanPid = Number(readFileSyncSafe(pidFile));
+      expect(orphanPid).toBeGreaterThan(0);
+      for (const until = Date.now() + 5_000; readFileSyncSafe(`/proc/${orphanPid}/comm`) !== 'sleep' && Date.now() < until;) await Bun.sleep(10);
+      const hasHome = readFileSync(`/proc/${orphanPid}/environ`, 'utf8').split('\0').includes('GBRAIN_HOME=' + home);
+      expect(hasHome).toBe(false);
+
+      const snapshot = snapshotHomeProcesses(home);
+      expect(snapshot.map(p => p.pid)).toContain(orphanPid);
+
+      // Kill parent first so orphan is reparented and no longer reachable via GBRAIN_HOME or parent chain.
+      proc.kill('SIGKILL');
+      await proc.exited;
+      const alive = (pid: number) => {
+        try { process.kill(pid, 0); } catch { return false; }
+        try { return !linuxStatIsDead(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+      };
+      expect(alive(orphanPid)).toBe(true);
+
+      const killed = await killHomeProcesses(home, 2_000, [
+        ...snapshot,
+        { pid: bystanderPid, startTicks: '0-wrong-start-ticks' },
+      ]);
+      expect(killed).toContain(orphanPid);
+      expect(killed).not.toContain(bystanderPid);
+      expect(alive(orphanPid)).toBe(false);
+      expect(alive(bystanderPid)).toBe(true);
+    } finally {
+      if (orphanPid > 0) try { process.kill(orphanPid, 'SIGKILL'); } catch { /* gone */ }
+      if (bystanderPid > 0) try { process.kill(bystanderPid, 'SIGKILL'); } catch { /* gone */ }
       if (parentPid > 0) try { process.kill(parentPid, 'SIGKILL'); } catch { /* gone */ }
       rmSync(home, { recursive: true, force: true });
     }

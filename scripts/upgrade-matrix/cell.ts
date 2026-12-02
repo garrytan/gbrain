@@ -157,10 +157,27 @@ export async function runCell(spec: CellSpec): Promise<Record<string, unknown>> 
       return null;
     }
   };
-  const stopServe = async () => { if (processes.serve) { await processes.serve.close(); processes.serve = null; } };
+  const trackedProcesses = new Map<string, ProcessIdentity>();
+  const trackHomeProcesses = () => {
+    try {
+      for (const proc of snapshotHomeProcesses(home)) trackedProcesses.set(proc.pid + ':' + proc.startTicks, proc);
+    } catch { /* non-Linux or /proc unreadable */ }
+  };
+  const stopServe = async () => {
+    if (processes.serve) {
+      trackHomeProcesses();
+      await processes.serve.close();
+      processes.serve = null;
+    }
+  };
   const stopAll = async () => {
+    trackHomeProcesses();
     await stopServe();
-    if (processes.supervisor) { await gbrain('supervisor-stop', ['jobs', 'supervisor', 'stop'], { timeoutMs: 60_000 }); processes.supervisor = false; }
+    if (processes.supervisor) {
+      trackHomeProcesses();
+      await gbrain('supervisor-stop', ['jobs', 'supervisor', 'stop'], { timeoutMs: 60_000 });
+      processes.supervisor = false;
+    }
   };
 
   try {
@@ -208,6 +225,7 @@ export async function runCell(spec: CellSpec): Promise<Record<string, unknown>> 
       if (failures.length) throw new SetupError();
     }
     const oldServe = processes.serve!;
+    trackHomeProcesses();
 
     // ── 2. the old release's own updater, seeing only the candidate ───────
     fx.setRefs(upgradeRefs(spec.from, spec.candidate));
@@ -238,13 +256,13 @@ export async function runCell(spec: CellSpec): Promise<Record<string, unknown>> 
     // ── 4. one build: nothing from before the upgrade still runs ──────────
     if (oldServe.alive) {
       receipt.restart_fix_needed = true;
+      trackHomeProcesses();
       const fix = await gbrain('restart-only', ['upgrade', '--restart-only', '--stop-mcp'], { timeoutMs: 900_000 });
       if (fix.code !== 0) fail('one_build', 'gbrain upgrade --restart-only --stop-mcp exited ' + fix.code);
       await waitForExit(oldServe.proc.exited, 20_000);
       if (oldServe.alive) fail('one_build', 'the serve started on ' + spec.from.version + ' is still running after the upgrade and restart');
     }
-    await oldServe.close();
-    processes.serve = null;
+    await stopServe();
     const newServeVersion = await startServe('new');
     if (newServeVersion !== spec.candidate.version) fail('serve', 'the restarted serve reports ' + newServeVersion + ', expected ' + spec.candidate.version);
     else {
@@ -328,8 +346,9 @@ export async function runCell(spec: CellSpec): Promise<Record<string, unknown>> 
   } catch (e) {
     if (!(e instanceof SetupError)) fail('setup', 'harness error: ' + (e instanceof Error ? e.stack ?? e.message : String(e)));
   } finally {
+    trackHomeProcesses();
     await stopAll().catch(() => {});
-    await killHomeProcesses(home).catch(() => {});
+    await killHomeProcesses(home, 2_000, [...trackedProcesses.values()]).catch(() => {});
     try { fx.stop(); } catch { /* best effort */ }
     try { mock?.stop(); } catch { /* best effort */ }
     if (databaseUrl && spec.postgresUrl) await adminSql(spec.postgresUrl, 'DROP DATABASE IF EXISTS ' + dbName + ' WITH (FORCE)').catch(() => {});
@@ -390,11 +409,64 @@ export function compareInstalledTree(repo: string, sha: string, installed: strin
   return { checked: paths.length, mismatches, missing };
 }
 
+export interface ProcessIdentity {
+  pid: number;
+  startTicks: string;
+}
+
+interface ProcTree {
+  children: Map<number, number[]>;
+  parents: Map<number, number>;
+  startTicks: Map<number, string>;
+}
+
+function linuxStatInfo(stat: string): { ppid: number; startTicks: string } | null {
+  if (linuxStatIsDead(stat)) return null;
+  const close = stat.lastIndexOf(')');
+  if (close < 0) return null;
+  const fields = stat.slice(close + 2).split(' ');
+  const ppid = Number(fields[1]);
+  const startTicks = fields[19];
+  if (!Number.isInteger(ppid) || !startTicks) return null;
+  return { ppid, startTicks };
+}
+
+function readProcTree(): ProcTree {
+  const children = new Map<number, number[]>();
+  const parents = new Map<number, number>();
+  const startTicks = new Map<number, string>();
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    try {
+      const info = linuxStatInfo(readFileSync('/proc/' + pid + '/stat', 'utf8'));
+      if (!info) continue;
+      parents.set(pid, info.ppid);
+      startTicks.set(pid, info.startTicks);
+      if (info.ppid) {
+        const list = children.get(info.ppid);
+        if (list) list.push(pid); else children.set(info.ppid, [pid]);
+      }
+    } catch { /* gone */ }
+  }
+  return { children, parents, startTicks };
+}
+
+function selfAndAncestors(parents: Map<number, number>): Set<number> {
+  const protectedPids = new Set<number>([process.pid]);
+  let cur = process.pid;
+  for (let depth = 0; depth < 64; depth++) {
+    const parent = parents.get(cur);
+    if (!parent || parent <= 1 || protectedPids.has(parent)) break;
+    protectedPids.add(parent);
+    cur = parent;
+  }
+  return protectedPids;
+}
+
 function gbrainPids(home: string): number[] {
-  let entries: string[];
-  try { entries = readdirSync('/proc'); } catch { return []; }
   const out: number[] = [];
-  for (const entry of entries) {
+  for (const entry of readdirSync('/proc')) {
     if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
     try {
       const stat = readFileSync('/proc/' + entry + '/stat', 'utf8');
@@ -406,46 +478,48 @@ function gbrainPids(home: string): number[] {
   return out;
 }
 
-function liveDescendantsOf(roots: number[]): number[] {
+function liveDescendantsOf(roots: number[], tree: ProcTree): ProcessIdentity[] {
   if (roots.length === 0) return [];
-  let entries: string[];
-  try { entries = readdirSync('/proc'); } catch { return []; }
-  const children = new Map<number, number[]>();
-  for (const entry of entries) {
-    if (!/^\d+$/.test(entry)) continue;
-    const pid = Number(entry);
-    try {
-      const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
-      if (linuxStatIsDead(stat)) continue;
-      const close = stat.lastIndexOf(')');
-      if (close < 0) continue;
-      const ppid = Number(stat.slice(close + 2).split(' ')[1]);
-      if (ppid) {
-        const list = children.get(ppid);
-        if (list) list.push(pid); else children.set(ppid, [pid]);
-      }
-    } catch { /* gone */ }
+  const protectedPids = selfAndAncestors(tree.parents);
+  const found = new Set<number>();
+  const queue: number[] = [];
+  for (const pid of roots) {
+    if (protectedPids.has(pid) || found.has(pid) || !tree.startTicks.has(pid)) continue;
+    found.add(pid);
+    queue.push(pid);
   }
-  const found = new Set<number>(roots);
-  const queue = [...roots];
   while (queue.length) {
-    for (const child of children.get(queue.shift()!) ?? []) {
-      if (child !== process.pid && !found.has(child)) { found.add(child); queue.push(child); }
+    for (const child of tree.children.get(queue.shift()!) ?? []) {
+      if (!protectedPids.has(child) && !found.has(child) && tree.startTicks.has(child)) {
+        found.add(child);
+        queue.push(child);
+      }
     }
   }
-  return [...found];
+  return [...found].map(pid => ({ pid, startTicks: tree.startTicks.get(pid)! }));
 }
 
-/** Terminate every live process carrying GBRAIN_HOME=<home> and its descendants, waiting briefly for kernel teardown. */
-export async function killHomeProcesses(home: string, timeoutMs = 2_000): Promise<number[]> {
+/** Snapshot live processes carrying GBRAIN_HOME=<home> and their descendants with kernel start times. */
+export function snapshotHomeProcesses(home: string): ProcessIdentity[] {
+  const tree = readProcTree();
+  return liveDescendantsOf(gbrainPids(home), tree);
+}
+
+/** Terminate every live process carrying GBRAIN_HOME=<home>, surviving pre-stop snapshots matching startTicks, and their descendants. */
+export async function killHomeProcesses(home: string, timeoutMs = 2_000, priorTargets: readonly ProcessIdentity[] = []): Promise<number[]> {
   const deadline = Date.now() + timeoutMs;
   const killed = new Set<number>();
   for (;;) {
-    const pids = liveDescendantsOf(gbrainPids(home));
-    if (pids.length === 0) return [...killed];
-    for (const pid of pids) {
-      killed.add(pid);
-      try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+    const tree = readProcTree();
+    const roots = gbrainPids(home);
+    for (const target of priorTargets) {
+      if (tree.startTicks.get(target.pid) === target.startTicks) roots.push(target.pid);
+    }
+    const targets = liveDescendantsOf(roots, tree);
+    if (targets.length === 0) return [...killed];
+    for (const target of targets) {
+      killed.add(target.pid);
+      try { process.kill(target.pid, 'SIGKILL'); } catch { /* gone */ }
     }
     if (Date.now() >= deadline) return [...killed];
     await new Promise<void>(r => { const t = setTimeout(r, 25); t.unref?.(); });
