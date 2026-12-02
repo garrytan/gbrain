@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 mod archive;
+#[cfg(test)]
+mod owner_only_hold_tests;
 pub use archive::{
     ArchivedSource, ArchivedSourceListRow, ExpiredArchivedSource, SourceDeleteImpact,
 };

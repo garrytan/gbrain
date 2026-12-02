@@ -308,6 +308,10 @@ pub(crate) fn delete_source_incarnation_in(
     if !record.incarnation.eq_ignore_ascii_case(incarnation) {
         return Ok(false);
     }
+    // The SQL source-delete trigger holds for an owner-only source even when it has no row to mark.
+    if crate::owner_only::owner_only_config(&record.config) {
+        crate::owner_only_marks::hold(tx)?;
+    }
     for page in source_pages(&*tx, id)? {
         crate::pages::remove_page(tx, &page)?;
     }
