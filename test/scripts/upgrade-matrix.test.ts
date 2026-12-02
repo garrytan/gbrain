@@ -460,6 +460,8 @@ describe('upgrade-matrix teardown leaves no hanging handles or orphan processes'
       for (const until = Date.now() + 5_000; !readFileSyncSafe(pidFile) && Date.now() < until;) await Bun.sleep(10);
       grandchildPid = Number(readFileSyncSafe(pidFile));
       expect(grandchildPid).toBeGreaterThan(0);
+      for (const until = Date.now() + 5_000; readFileSyncSafe(`/proc/${grandchildPid}/comm`) !== 'sleep' && Date.now() < until;) await Bun.sleep(10);
+      expect(readFileSyncSafe(`/proc/${grandchildPid}/comm`)).toBe('sleep');
       expect(readFileSync(`/proc/${grandchildPid}/environ`, 'utf8').split('\0')).not.toContain('GBRAIN_HOME=' + home);
 
       const killed = await killHomeProcesses(home);
