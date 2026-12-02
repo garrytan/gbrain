@@ -130,6 +130,9 @@ struct State {
     /// absent). A rollback that must write sequences forward puts these back in the same base
     /// write, so it never releases the writer before the sequences are saved.
     undo: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// The transaction in the brain's record of writes in flight (`write_watch.rs`); released once the transaction has
+    /// committed or rolled back. Declared last, so a transaction dropped without an end releases it after its rollback.
+    in_flight: Option<crate::write_watch::WatchGuard>,
 }
 
 /// An open transaction. Shared by the bound [`Store`] and every reader it hands out.
@@ -569,6 +572,8 @@ impl Store {
             ));
         }
         let base = self.kv.begin_write_exclusive()?;
+        // Noted before the transaction's clock starts, so the start it holds back is never later than the clock's.
+        let in_flight = Some(self.writes.begin(self.env.now_micros()));
         let tx = Arc::new(Transaction {
             state: Mutex::new(State {
                 base: Some(base),
@@ -578,6 +583,7 @@ impl Store {
                 counters: BTreeMap::new(),
                 allocated: BTreeMap::new(),
                 undo: BTreeMap::new(),
+                in_flight,
             }),
             exclusive: Mutex::new(()),
             kv: self.kv.clone(),
@@ -681,9 +687,13 @@ impl Store {
         state.undo.clear();
         if tx.opened_read_only {
             drop(base);
+            state.in_flight = None;
             return tx.kv.version();
         }
-        base.commit()
+        let committed = base.commit();
+        // The pages the transaction wrote are visible now (or it failed and wrote none).
+        state.in_flight = None;
+        committed
     }
 
     /// Rolls the transaction back. Counters it advanced are written forward before the writer is
@@ -696,6 +706,7 @@ impl Store {
             let mut state = lock(&tx.state);
             let open = state.base.is_some();
             let result = state.roll_back();
+            state.in_flight = None;
             if open {
                 self.vectors.clear();
             }

@@ -79,6 +79,7 @@ pub mod code_edges;
 pub mod content_setup;
 pub mod contradictions;
 pub mod cycle_window;
+mod write_watch;
 #[cfg(test)]
 mod derivation_walks;
 pub mod dream;
@@ -281,6 +282,8 @@ pub struct Store {
     /// Whether the records have one writer (no concurrent-writer statistics), read once at open:
     /// such a store's writes pre-fold, others fold (`keyword/prefold.rs`).
     pub(crate) one_writer: bool,
+    /// The writes in flight, by start time (`write_watch.rs`): what holds the cycle's listing instant back.
+    pub(crate) writes: Arc<write_watch::WriteWatch>,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -569,6 +572,7 @@ impl Store {
             dir: None,
             prefold: Arc::new(keyword::PrefoldHint::default()),
             one_writer,
+            writes: Arc::new(write_watch::WriteWatch::default()),
         };
         if index.needs_build && store.runs_builder {
             store.start_keyword_index_builder();
@@ -593,6 +597,7 @@ impl Store {
             dir: self.dir.clone(),
             prefold: Arc::new(keyword::PrefoldHint::default()),
             one_writer: self.one_writer,
+            writes: Arc::clone(&self.writes),
         }
     }
 
@@ -674,6 +679,7 @@ impl Store {
             // the last step left it (`keyword/prefold.rs`).
             prefold: Arc::clone(&self.prefold),
             one_writer: self.one_writer,
+            writes: Arc::clone(&self.writes),
         }
     }
 
@@ -807,6 +813,8 @@ impl Store {
             }
             return out;
         }
+        // Until this write commits or fails, a page it writes may not be visible to a reader, and carries the time it began.
+        let _in_flight = self.writes.begin(self.env.now_micros());
         let one_writer = self.one_writer;
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;
