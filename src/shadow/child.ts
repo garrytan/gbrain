@@ -417,6 +417,14 @@ function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedge
   return held.slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS);
 }
 
+/** The `fail` callback of appendHoldingPrivateDirty: writes one `ledger_append_failed` fault (criterion 9 counts it). */
+function ledgerAppendFault(shadowDir: string, now: () => number, curEpoch: () => string | null): (day: string, count: number, error: unknown) => void {
+  return (day, count, error) => {
+    const code = (error as { code?: unknown } | null)?.code;
+    try { appendFault(shadowDir, { ts: new Date(now()).toISOString(), kind: 'ledger_append_failed', detail: `day=${day} rows=${count}${typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? ` code=${code}` : ''}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk: the rows are lost either way */ }
+  };
+}
+
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
 export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): Promise<number> {
   const now = deps.now ?? Date.now;
@@ -475,11 +483,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const flush = (force: boolean): void => {
     if (!force && rows.length < 50 && now() - lastFlush < 2_000) return;
     lastFlush = now();
-    const reported = new Set(held);
-    held = appendHoldingPrivateDirty(shadowDir, [...held.splice(0), ...rows.splice(0)], reported, (day, count, error) => {
-      const code = (error as { code?: unknown } | null)?.code;
-      try { appendFault(shadowDir, { ts: new Date(now()).toISOString(), kind: 'ledger_append_failed', detail: `day=${day} rows=${count}${typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? ` code=${code}` : ''}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk: the rows are lost either way */ }
-    });
+    held = appendHoldingPrivateDirty(shadowDir, [...held, ...rows.splice(0)], new Set(held), ledgerAppendFault(shadowDir, now, curEpoch)); // `held` rows already reported once
     try {
       summary.updated_at = new Date(now()).toISOString();
       writeSummaryFile(shadowDir, summary);
