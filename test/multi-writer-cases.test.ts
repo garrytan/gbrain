@@ -81,6 +81,21 @@ function rustTests(): Map<string, { ignored: boolean }> {
   return tests;
 }
 
+/** The `#[ignore = "<reason>"]` reason of each ignored cNN test of the Rust suite. */
+function rustIgnoreReasons(): Map<string, string> {
+  const lines = read('rust', 'crates', 'gbrain-store', 'tests', 'multi_writer_conformance.rs').split('\n');
+  const reasons = new Map<string, string>();
+  lines.forEach((line, i) => {
+    const m = /^fn (c\d\d_\w+)\(\)/.exec(line);
+    if (!m) return;
+    for (const l of lines.slice(Math.max(0, i - 3), i)) {
+      const r = /^#\[ignore = "(.*)"\]$/.exec(l);
+      if (r) reasons.set(m[1]!, r[1]!);
+    }
+  });
+  return reasons;
+}
+
 describe('multi-writer support matrix', () => {
   test('has one row per case id, once each, in order', () => {
     expect(MW_CASES.map(c => c.id)).toEqual([...MW_CASE_IDS]);
@@ -390,5 +405,24 @@ describe('multi-writer support matrix', () => {
     // `c19_child_writer` is not a case: it is the child process C19 re-runs and kills (ignored with reason c19_child).
     const helpers = new Set(['c19_child_writer']);
     expect([...tests.keys()].filter(name => !named.has(name) && !helpers.has(name)), 'a Rust test is not in the matrix').toEqual([]);
+  });
+
+  test('a pending store twin with an owner names the same owner, wait and due date in the matrix and in its ignore reason', () => {
+    const reasons = rustIgnoreReasons();
+    for (const row of MW_CASES) {
+      const waits = row.storeTests.waits ?? {};
+      for (const [name, wait] of Object.entries(waits)) {
+        expect(row.storeTests.pending, `${row.id}: ${name} has a wait but is not pending`).toContain(name);
+        expect(OWNERS.has(wait.owner), `${row.id}: ${name} owner ${wait.owner}`).toBe(true);
+        expect(wait.waitsOn.length, `${row.id}: ${name} says what it waits on`).toBeGreaterThan(0);
+        expect(wait.due, `${row.id}: ${name} due date`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(reasons.get(name), `${row.id}: ${name} ignore reason`)
+          .toBe(`multi_writer: owner ${wait.owner}; waits on ${wait.waitsOn}; due ${wait.due}`);
+      }
+      // A reason that names an owner always has its matrix entry, so the date cannot live in one place only.
+      for (const name of row.storeTests.pending) {
+        if (reasons.get(name)?.startsWith('multi_writer: ')) expect(Object.keys(waits), `${row.id}: ${name} has no matrix wait`).toContain(name);
+      }
+    }
   });
 });
