@@ -1348,7 +1348,9 @@ fn a_qualification_replaces_three_columns_and_stamps_the_time() {
     assert_eq!(one["qualification"], "{\"pass\":true}");
     assert_eq!(one["policy_fingerprint"], "fp-1");
     assert_eq!(one["qualified_at"], json!(iso(stamp)));
-    // A second call replaces all three, null included, and restamps.
+    // A second call replaces all three, null included, and restamps. Its stamp is the clock as the call begins:
+    // a write reads the clock for its own bookkeeping too, so the stamp is not a fixed step after the first.
+    let restamp = clock.0.load(Ordering::SeqCst);
     store
         .store_decide_qualification(1.0, &qualification(Value::Null, None, Some("fp-2")))
         .unwrap();
@@ -1356,7 +1358,7 @@ fn a_qualification_replaces_three_columns_and_stamps_the_time() {
     assert_eq!(two["action_precision_lb"], Value::Null);
     assert_eq!(two["qualification"], Value::Null);
     assert_eq!(two["policy_fingerprint"], "fp-2");
-    assert_eq!(two["qualified_at"], json!(iso(stamp + 1)));
+    assert_eq!(two["qualified_at"], json!(iso(restamp)));
     // The other row, and an id with no row, are untouched and not an error.
     store
         .store_decide_qualification(99.0, &qualification(json!(1), Some("q"), Some("p")))
@@ -1385,11 +1387,12 @@ fn retiring_stamps_and_clears_retired_at_and_says_whether_the_row_exists() {
     // Every other column is kept.
     assert_eq!(retired["qualification"], "q");
     assert_eq!(retired["threshold"], json!(0.8));
-    // Retiring again restamps; bringing it back clears the stamp.
+    // Retiring again restamps (with the clock as the call begins); bringing it back clears the stamp.
+    let restamp = clock.0.load(Ordering::SeqCst);
     assert!(store.set_decide_calibration_retired(1.0, true).unwrap());
     assert_eq!(
         store.get_decide_calibration(1.0).unwrap()["retired_at"],
-        json!(iso(stamp + 1))
+        json!(iso(restamp))
     );
     assert!(store.set_decide_calibration_retired(1.0, false).unwrap());
     assert_eq!(
