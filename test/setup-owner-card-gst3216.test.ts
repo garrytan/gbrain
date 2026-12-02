@@ -18,7 +18,7 @@ import { gitRepoOf, ownerCardStep, readOwnerCard } from '../src/commands/setup-o
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { PERSISTENCE_ADMIN_EXTENSIONS } from '../src/core/persistence/admin-contract.ts';
 import { inspectLockHolder } from '../src/core/pglite-lock.ts';
-import { symlinkSync } from 'node:fs';
+import { realpathSync, symlinkSync } from 'node:fs';
 import { _resetCliOptionsForTest, getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
 import { BRAIN_FIRST_BEGIN, BRAIN_FIRST_END, type BrainFirstOutcome, type BrainFirstTarget } from '../src/core/setup/brain-first.ts';
 import { OWNER_CARD_BEGIN, OWNER_CARD_END, ownerCardFrom, renderOwnerCard, type OwnerCard } from '../src/core/setup/owner-card.ts';
@@ -234,6 +234,35 @@ describe('ownerCardStep', () => {
       writeFileSync(real, read(real) + OWNER_CARD_BEGIN + '\nold\n' + OWNER_CARD_END + '\n');
       expect(ownerCardStep(f.outcome('accepted', 'keep'), f.target, access, { dryRun: false }, reader()).owner_card?.action).toBe('remove');
       expect(cards(read(real))).toBe(0);
+    });
+  });
+
+  test('a Claude Code local-scope or project .mcp.json entry that points at a hosted server also gets no card', async () => {
+    for (const where of ['local', 'project'] as const) {
+      const f = fixture();
+      const proj = join(f.home, 'proj');
+      mkdirSync(proj);
+      const url = { type: 'http', url: 'https://brain.example.test/mcp' };
+      if (where === 'local') writeFileSync(join(f.home, '.claude.json'), JSON.stringify({ projects: { [realpathSync(proj)]: { mcpServers: { gbrain: url } } } }));
+      else writeFileSync(join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { gbrain: url } }));
+      const cwd = process.cwd();
+      process.chdir(proj);
+      try {
+        await withEnv({ GBRAIN_HOME: f.home, HOME: f.home, CLAUDE_CONFIG_DIR: undefined }, async () => {
+          ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+          expect(cards(read(f.path))).toBe(0);
+        });
+      } finally { process.chdir(cwd); }
+    }
+  });
+
+  test('a work tree named by GIT_WORK_TREE (a bare dotfiles repo) counts as a repository; a damaged card there is reported, not called absent', async () => {
+    const f = fixture();
+    await withEnv({ GBRAIN_HOME: f.home, GIT_WORK_TREE: f.home }, async () => {
+      expect(gitRepoOf(f.path)).toBe(realpathSync(f.home));
+      writeFileSync(f.path, read(f.path) + OWNER_CARD_BEGIN + '\nhalf a card\n');
+      const o = ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+      expect(describeOwnerCardOutcome(o.owner_card!, false)).toContain('owner card left alone');
     });
   });
 

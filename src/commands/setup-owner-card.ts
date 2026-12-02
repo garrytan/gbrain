@@ -4,7 +4,7 @@
  * (what it says, how it renders) is core/setup/owner-card.ts.
  */
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { claudeUserMcpConfigPath, codexConfigPath } from '../core/bootstrap/host-specs.ts';
 import { inspectCodexTomlTable } from '../core/bootstrap/codex-toml.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
@@ -96,14 +96,22 @@ export function readOwnerCard(bin: string | null): { card: OwnerCard | null; sev
   } catch { return { error: 'gbrain identity --card printed no card' }; }
 }
 
-/** The URL of the harness's MCP entry when it is a hosted or HTTP connection (Claude Code user scope, Codex), else null. */
+type McpHolder = { mcpServers?: Record<string, unknown> } | undefined;
+const readHolder = (path: string): Record<string, unknown> | undefined => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> : undefined);
+
+/**
+ * The URL of the harness's MCP entry when it is a hosted or HTTP connection, else null: Codex's user table, and every
+ * Claude Code scope a session here can load (user, local `projects[<cwd>]`, the project's `.mcp.json`).
+ */
 export function harnessMcpUrl(harness: string, server: string | null): string | null {
   if (!server) return null;
   try {
-    const entry = harness === 'claude-code'
-      ? ((JSON.parse(readFileSync(claudeUserMcpConfigPath(), 'utf8')) as { mcpServers?: Record<string, unknown> }).mcpServers?.[server])
-      : harness === 'codex' ? inspectCodexTomlTable(codexConfigPath(), ['mcp_servers', server]).value : undefined;
-    const url = (entry as Record<string, unknown> | undefined)?.url;
+    const cwd = realpathSync(process.cwd());
+    const user = harness === 'claude-code' ? readHolder(claudeUserMcpConfigPath()) : undefined;
+    const entries = harness === 'claude-code'
+      ? [(user as McpHolder)?.mcpServers?.[server], ((user?.projects as Record<string, McpHolder> | undefined)?.[cwd])?.mcpServers?.[server], (readHolder(join(cwd, '.mcp.json')) as McpHolder)?.mcpServers?.[server]]
+      : harness === 'codex' ? [inspectCodexTomlTable(codexConfigPath(), ['mcp_servers', server]).value] : [];
+    const url = entries.map((e) => (e as Record<string, unknown> | undefined)?.url).find((u) => typeof u === 'string');
     return typeof url === 'string' ? url : null;
     // silent-read-ok: an unreadable or unparseable harness config names no hosted entry; setup's own MCP step reports it
   } catch {
@@ -116,6 +124,13 @@ export function gitRepoOf(path: string): string | null {
   let dir: string;
   // silent-read-ok: a path that cannot be resolved has no directory to write into, so the card step writes nothing there anyway
   try { dir = existsSync(path) ? dirname(realpathSync(path)) : realpathSync(dirname(path)); } catch { return null; }
+  const tree = process.env.GIT_WORK_TREE?.trim();
+  if (tree) {
+    let root = tree;
+    // silent-read-ok: a GIT_WORK_TREE that does not resolve is not a work tree this file can sit in
+    try { root = realpathSync(tree); } catch { root = ''; }
+    if (root && (dir === root || dir.startsWith(root + sep))) return root;
+  }
   for (;;) {
     if (existsSync(join(dir, '.git'))) return dir;
     const up = dirname(dir);
@@ -149,7 +164,7 @@ export function ownerCardStep(o: BrainFirstOutcome, target: BrainFirstTarget, ac
     const repo = gitRepoOf(o.path);
     if (repo) {
       const out = remove(`the file resolves into the git repository ${repo}`);
-      return out.owner_card?.action === 'remove' ? out
+      return out.owner_card?.action !== 'skip' || out.owner_card.detail.startsWith('owner card left alone') ? out
         : { ...o, owner_card: { action: 'skip', path: o.path, detail: `owner card left out: ${o.path} resolves into the git repository ${repo}, and the card never goes into a repository file` } };
     }
     const got = read();
