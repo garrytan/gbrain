@@ -173,6 +173,11 @@ impl Store {
                 },
                 Some(mut row) => {
                     row.cost_usd += cost;
+                    if row.cost_usd.is_infinite() {
+                        return Err(StoreError::invalid(format!(
+                            "{OP}: value out of range: overflow"
+                        )));
+                    }
                     row.halt_count = add(row.halt_count, d.halt_count)?;
                     row.eval_fail_count = add(row.eval_fail_count, d.eval_fail_count)?;
                     row.eval_pass_count = add(row.eval_pass_count, d.eval_pass_count)?;
