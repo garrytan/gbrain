@@ -82,7 +82,7 @@ fn claim_request(
     record.extra.insert("execution_token".into(), json!(token));
     record.extra.insert(
         "claim_expires_at".into(),
-        json!(iso(lease_end(now, stamp.lease_ms))),
+        json!(iso(lease_end(now, stamp.lease_ms)?)),
     );
     record
         .extra

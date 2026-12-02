@@ -24,7 +24,7 @@ use super::worktrees::{SourceBindingRecord, read_host_record, source_binding_key
 use super::write_claim_terms::worktree_of;
 use super::{
     WriteCompletion, all_requests, complete_write_row_in, distinct_keys, extra_i64, extra_is_null,
-    extra_time, read_counter, request_by_id, write_counter,
+    extra_time, lease_end, read_counter, request_by_id, write_counter,
 };
 use crate::env::{Env, iso};
 use crate::error::{Result, StoreError};
@@ -349,7 +349,7 @@ pub(crate) fn group_write_in(
                 record.extra.insert("execution_token".into(), json!(token));
                 record.extra.insert(
                     "claim_expires_at".into(),
-                    json!(iso(now + (lease_ms * 1000.0).round() as i64)),
+                    json!(iso(lease_end(now, *lease_ms)?)),
                 );
                 record.extra.insert(
                     "claim_phase".into(),
@@ -378,7 +378,7 @@ pub(crate) fn group_write_in(
                 r.updated_at_us = now;
                 r.extra.insert(
                     "claim_expires_at".into(),
-                    json!(iso(now + (lease_ms * 1000.0).round() as i64)),
+                    json!(iso(lease_end(now, *lease_ms)?)),
                 );
                 if let Some(stamp) = &m.stamp {
                     r.extra
