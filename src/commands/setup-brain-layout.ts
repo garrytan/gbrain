@@ -30,7 +30,7 @@
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import type { Decision, Notice } from '../core/agent-output.ts';
 import { gbrainPath } from '../core/config.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -236,10 +236,24 @@ export function candidateNoteFolders(home: string = homedir()): string[] {
   return [...new Set([...vaults, ...fixed])].filter(p => { try { return statSync(p).isDirectory(); } catch { return false; } });
 }
 
+function expandLayoutHome(raw: string, isWin: boolean, home: string, pathOps: typeof posix | typeof win32): string {
+  return raw.startsWith('~/') || (isWin && raw.startsWith('~\\')) ? pathOps.join(home, raw.slice(2)) : raw;
+}
+
+export interface ParseLayoutOptions {
+  platform?: NodeJS.Platform;
+  home?: string;
+  stat?: (path: string) => { isDirectory(): boolean };
+}
+
 /** --shape / --notes / --docs / --transcripts / --team validation; a string is the refusal (nothing written). */
-export function parseLayoutFlags(value: (flag: string) => string | undefined, has: (flag: string) => boolean, harness: string | undefined): { brain?: BrainShape; notes?: string | null; docs?: string | null; transcripts?: string | null; team?: boolean } | string {
+export function parseLayoutFlags(value: (flag: string) => string | undefined, has: (flag: string) => boolean, harness: string | undefined, opts: ParseLayoutOptions = {}): { brain?: BrainShape; notes?: string | null; docs?: string | null; transcripts?: string | null; team?: boolean } | string {
   const brain = value('--shape') as BrainShape | undefined;
   if (brain !== undefined && !['personal', 'company', 'both', 'household', 'none'].includes(brain)) return `unknown --shape '${brain}'; pass personal, company, both, household or none`;
+  const isWin = (opts.platform ?? process.platform) === 'win32';
+  const pathOps = isWin ? win32 : posix;
+  const home = opts.home ?? homedir();
+  const stat = opts.stat ?? statSync;
   const out: { brain?: BrainShape; notes?: string | null; docs?: string | null; transcripts?: string | null; team?: boolean } = brain ? { brain } : {};
   const folders = [['--notes', 'notes', hasPersonal, 'personal or both'], ['--docs', 'docs', hasCompany, 'company or both'], ['--transcripts', 'transcripts', hasCompany, 'company or both']] as const;
   for (const [flag, key, needs, shapes] of folders) {
@@ -247,11 +261,11 @@ export function parseLayoutFlags(value: (flag: string) => string | undefined, ha
     if (raw === undefined) continue;
     if (!needs(brain)) return `${flag} needs --shape ${shapes}`;
     if (raw === 'none') { out[key] = null; continue; }
-    const abs = raw.startsWith('~/') ? join(homedir(), raw.slice(2)) : raw;
-    if (!abs.startsWith('/')) return `${flag} needs an absolute path (or ~/...)`;
-    try { if (!statSync(abs).isDirectory()) return `${flag} ${raw} is not a folder`; } catch { return `${flag} ${raw} does not exist`; }
+    const abs = expandLayoutHome(raw, isWin, home, pathOps);
+    if (!pathOps.isAbsolute(abs)) return `${flag} needs an absolute path (or ~/...)`;
+    try { if (!stat(abs).isDirectory()) return `${flag} ${raw} is not a folder`; } catch { return `${flag} ${raw} does not exist`; }
     if (has('--remove')) return `${flag} and --remove do not go together`;
-    out[key] = resolve(abs);
+    out[key] = pathOps.resolve(abs);
   }
   if (has('--team') && has('--solo')) return '--team and --solo do not go together';
   if ((has('--team') || has('--solo')) && !hasCompany(brain)) return '--team and --solo need --shape company or both';
@@ -767,7 +781,9 @@ export async function askBrainShape(folders: string[] = candidateNoteFolders(), 
     const raw = (await line(`${prompt} (Enter ${hint ? 'for the one shown' : 'to skip'}, "none" to skip)${hint ? ` [${hint}]` : ''}: `)) ?? 'none';
     const picked = raw === 'none' ? null : raw || hint || null;
     if (!picked) return null;
-    const abs = resolve(picked.startsWith('~/') ? join(homedir(), picked.slice(2)) : picked);
+    const isWin = process.platform === 'win32';
+    const pathOps = isWin ? win32 : posix;
+    const abs = pathOps.resolve(expandLayoutHome(picked, isWin, homedir(), pathOps));
     try { if (statSync(abs).isDirectory()) return abs; } catch { /* below */ }
     process.stderr.write(`${picked} is not a folder; skipping that import (run gbrain import <dir> --no-embed later)\n`);
     return null;
