@@ -23,7 +23,6 @@ use crate::sources::{SourceRecord, read_source};
 use crate::trust::TrustTier;
 use serde_json::Value;
 
-use super::import::config_says_guest;
 
 const CLASSES: [&str; 6] = ["record", "approved", "curated", "doc", "chat", "external"];
 const CHAT_SOURCE_IDS: [&str; 2] = ["conversations", "conversations-owner"];
@@ -66,13 +65,14 @@ fn self_approval_blocked(page: &PageRecord) -> bool {
     }
 }
 
-/// The class of a row in `source_id`, on `page` (the page it came from, if any).
+/// The class of a row in `source_id`, on `page` (the page it came from, if any). `guest` is whether the source is a guest
+/// source: its config says so or it has a guest row (`guest_sources::source_is_guest`).
 pub(crate) fn precedence_of(
     source: Option<&SourceRecord>,
     source_id: &str,
     page: Option<&PageRecord>,
+    guest: bool,
 ) -> &'static str {
-    let guest = source.is_some_and(|s| config_says_guest(&s.config));
     let set = source.and_then(|s| config_text(&s.config, "precedence"));
     if guest {
         return "external";
@@ -104,7 +104,8 @@ pub(crate) fn precedence_of(
 /// The class of a page's own row: its source, and itself as the page.
 pub(crate) fn page_precedence(read: &dyn KvRead, page: &PageRecord) -> Result<&'static str> {
     let source = read_source(read, &page.source_id)?;
-    Ok(precedence_of(source.as_ref(), &page.source_id, Some(page)))
+    let guest = crate::guest_sources::source_is_guest(read, &page.source_id)?;
+    Ok(precedence_of(source.as_ref(), &page.source_id, Some(page), guest))
 }
 
 /// The class of a fact: its source, and the live page at its `source_markdown_slug` as the page.
@@ -118,5 +119,6 @@ pub(crate) fn fact_precedence(
         Some(slug) => read_page(read, source_id, slug)?.filter(|p| p.deleted_at_us.is_none()),
         None => None,
     };
-    Ok(precedence_of(source.as_ref(), source_id, page.as_ref()))
+    let guest = crate::guest_sources::source_is_guest(read, source_id)?;
+    Ok(precedence_of(source.as_ref(), source_id, page.as_ref(), guest))
 }
