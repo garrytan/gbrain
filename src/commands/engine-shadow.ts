@@ -63,7 +63,7 @@ export interface EngineShadowDeps {
   /** Test seam for `reconcile`: the supervisor options (argv, spawn) of the child that holds the Rust store. */
   reconcileSupervisor?: Partial<import('../shadow/supervisor.ts').ShadowSupervisorOptions>;
   /** Opens the Rust store `seed` writes; default openRustStore on the loaded addon at `<dir>/store`. */
-  openStore?: (addon: object, storePath: string) => Promise<SeedStore>;
+  openStore?: (addon: object, storePath: string, options?: { keepSeedFormat?: boolean }) => Promise<SeedStore>;
   /** Test seams of `seed`: the free space of a path, the Ctrl-C subscription, the exit, and the piece options. */
   seed?: Partial<Pick<import('./engine-shadow-seed.ts').SeedCommandDeps, 'freeBytes' | 'onSignal' | 'exit' | 'pieceOptions'>>;
   /** The environment `seed` reads GBRAIN_SHADOW_SEED_BUDGET_MINUTES from; default process.env. */
@@ -364,9 +364,9 @@ function seedDeps(deps: EngineShadowDeps, out: (l: string) => void, err: (l: str
       const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
       return loadRustEngineAddon();
     }),
-    openStore: deps.openStore ?? (async (addon, path) => {
+    openStore: deps.openStore ?? (async (addon, path, options) => {
       const { openRustStore } = await import('../core/rust-engine/store.ts');
-      return openRustStore(addon, path) as unknown as SeedStore;
+      return openRustStore(addon, path, options) as unknown as SeedStore;
     }),
     out, err, now, ...deps.seed,
   };

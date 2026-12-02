@@ -24,9 +24,10 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
-import { CHANGE_CUE, deriveSlotEnds, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS } from '../facts/slots.ts';
+import { CHANGE_CUE, deriveSlotEnds, isSlotDimension, normalizeSlotScope, SCOPED_SLOT_BASES, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS, SLOT_SCOPE_ALIASES, slotBaseDimension } from '../facts/slots.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
-import { BASENAME_DIRS, fallbackSlugify } from '../entities/resolve.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readSlotRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
@@ -66,8 +67,8 @@ const EVERY_STINT_CUE = new RegExp(
 const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = [
   ['role', /\b(roles?|titles?|jobs?|positions?)\b/i, /\b(roles|titles|jobs|positions)\b/i],
   ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for))\b/i, /\b(employers|companies)\b/i],
-  ['location', /\b(cit(?:y|ies)|locations?|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
-  ['team', /\b(teams|departments?|divisions?|squads?|(?:which|what|every|each|the|his|her|their|'s)\s+team)\b/i, null],
+  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
+  ['team', /\b(teams|departments?|divisions?|squads?|(?:which|what|every|each|the|his|her|their|'s)\s+team(?!\s+leads?\b))\b/i, null],
   ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to)\b/i, null],
   ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?)\b/i, /\b(compensations|salaries|wages|stipends|paychecks|pay bands)\b/i],
   ['education', /\b(education|schools?|universit(?:y|ies)|colleges?|degrees?|alma maters?)\b/i, null],
@@ -79,18 +80,20 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
   ['pricing', /\b(pric(?:e|es|ing)|fees?|rates?)\b/i, null],
   ['valuation', /\b(valuations?|market caps?)\b/i, /\b(valuations|market caps)\b/i],
   ['budget', /\b(budgets?|spending limits?|spend caps?)\b/i, null],
-  ['owner', /\b(owners?|points? of contact|dris?|project leads?|team leads?)\b/i, null],
+  ['lead', /\b(lead(?!\s+time\b)|(?<!\b(?:sales|inbound|outbound|qualified|marketing|warm|cold|pipeline|generated|converted|prospect|customer|new|monthly|weekly|daily)\s)leads(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|heads? of [\p{L}]+|who (?:has |had )?led|led by|in charge of|dris?)\b/iu, null],
+  ['vendor', /\b(vendors?|suppliers?|providers?|contractors?)\b/i, null],
+  ['owner', /\b(owners?|points? of contact)\b/i, null],
   ['policy', /\b(polic(?:y|ies)|rules?|refund windows?|return windows?|slas?|quotas?|thresholds?)\b/i, null],
   ['deadline', /\b(deadlines?|due dates?|target dates?|launch dates?|renewal dates?)\b/i, null],
-  ['address', /\b(address(?:es)?|headquarters|hq)\b/i, null],
-  ['project', /\b(projects|initiatives?|(?:which|what|every|each|'s)\s+project)\b/i, null],
+  ['address', /\b(address(?:es)?)\b/i, null],
+  ['project', /\b(projects|initiatives?|(?:which|what|every|each|'s)\s+project(?!\s+leads?\b))\b/i, null],
 ];
 
 /** Deterministic fact-text cues used to match unslotted dated facts when a query names a slot dimension. */
 const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
   ['role', /\b(roles?|titles?|jobs?|positions?|promoted|hired as|joined as|became|worked as|began as|started (?:out )?as|named|appointed|ceo|cto|cfo|coo|vp|director|manager|engineer|analyst|intern|lead|architect|head of|chief)\b/i],
   ['employer', /\b(employers?|compan(?:y|ies)|works? (?:at|for)|worked (?:at|for)|joined|left|quit|resigned|hired (?:by|at)|employed (?:by|at))\b/i],
-  ['location', /\b(cit(?:y|ies)|locations?|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved to|resides? in|headquartered in)\b/i],
+  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located in|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved to|resides? in)\b/i],
   ['team', /\b(teams?|departments?|divisions?|squads?|orgs?|unit)\b/i],
   ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to|managed by)\b/i],
   ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?|bonus(?:es)?|raises?|earns?|paid|comp)\b|\$\s*\d/i],
@@ -103,22 +106,25 @@ const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
   ['pricing', /\b(pric(?:e|es|ing)|fees?|rates?|charges?|costs?)\b|\$\s*\d/i],
   ['valuation', /\b(valuations?|valued at|market caps?|worth)\b/i],
   ['budget', /\b(budgets?|spending limits?|spend caps?|allocated|allocation)\b/i],
+  ['lead', /\b(leads?(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|led by|headed by|head of|in charge of|runs?|ran|oversees?|oversaw|dris?|took over|handed (?:off|over)|reassigned|appointed|named|succeeded)\b/iu],
+  ['vendor', /\b(vendors?|suppliers?|providers?|contractors?|outsourc(?:ed?|ing)|procure(?:d|ment)|contracted (?:with|to)|switched (?:to|from)|migrated (?:to|from)|transitioned|swapped|replaced|supplied by|provided by|hosts?|hosted (?:on|by)|runs? on)\b/i],
   ['owner', /\b(owners?|owned by|dris?|points? of contact|led by|took over|handed off|reassigned)\b/i],
   ['policy', /\b(polic(?:y|ies)|rules?|refunds?|returns?|windows?|slas?|quotas?|thresholds?|terms?)\b/i],
   ['deadline', /\b(deadlines?|due dates?|target dates?|launch dates?|renewal dates?|due (?:on|by)|slipped|pushed|extended|delayed|ship date)\b/i],
-  ['address', /\b(address(?:es)?|headquarters|hq|street|ave(?:nue)?|blvd|suite|office at)\b/i],
+  ['address', /\b(address(?:es)?|street|ave(?:nue)?|blvd|suite|office at)\b/i],
   ['project', /\b(projects?|initiatives?|programs?|working on|assigned to)\b/i],
 ]);
 
 /** Sub-attribute dimension aliases for multi-valued dimensions handled on the general dated-fact path. */
 const MULTI_VALUE_DIM_ALIASES: Readonly<Record<string, readonly string[]>> = {
   pricing: ['pricing', 'price', 'fee', 'rate'],
-  address: ['address', 'mailing_address', 'office_address', 'home_address', 'headquarters', 'hq'],
+  address: ['address', 'mailing_address', 'office_address', 'home_address'],
   education: ['education', 'school', 'university', 'college', 'degree', 'alma_mater'],
   advisor: ['advisor', 'adviser', 'mentor', 'coach'],
   board: ['board', 'board_seat', 'board_member', 'board_role'],
   relation: ['relation', 'relationship', 'spouse', 'partner'],
-  owner: ['owner', 'lead', 'dri', 'point_of_contact'],
+  lead: ['dri', 'owner', 'point_of_contact'],
+  owner: ['owner', 'dri', 'point_of_contact'],
   policy: ['policy', 'rule', 'sla', 'quota', 'threshold', 'refund_window', 'return_window'],
   deadline: ['deadline', 'due_date', 'target_date', 'launch_date', 'renewal_date'],
   project: ['project', 'initiative', 'program'],
@@ -357,6 +363,208 @@ function orderSlotStints(
   return [...interleaveByWindow(scoredHeads, windows.length), ...interleaveByWindow(scoredRestatements, windows.length)];
 }
 
+const SCOPE_STOPWORDS = new Set([
+  'the', 'a', 'an', 'of', 'at', 'in', 'on', 'to', 'for', 'by', 'with', 'from', 'as', 'is', 'are', 'was', 'were',
+  'be', 'been', 'being', 'has', 'have', 'had', 'do', 'does', 'did', 'who', 'what', 'which', 'where', 'when', 'how',
+  'that', 'this', 'these', 'those', 'its', 'their', 'his', 'her', 'our', 'my', 'your', 'them', 'him', 'it', 'us',
+  'and', 'or', 'but', 'not', 'no', 'any', 'all', 'some', 'each', 'every', 'only', 'still', 'also', 'now', 'then',
+  'there', 'here', 'current', 'currently', 'latest', 'recent', 'new', 'old', 'used', 'using', 'use', 'uses',
+  'primary', 'main', 'overall', 'general', 'default', 'year', 'years', 'month', 'months', 'week', 'weeks', 'day',
+  'days', 'quarter', 'quarters', 'time', 'period', 'long', 'while', 'decade', 'decades', 'company', 'org',
+  'organization', 'team', 'project', 'entity', 'work', 'working', 'run', 'running',
+]);
+
+const KNOWN_SCOPE_CANONICALS = new Set(Object.values(SLOT_SCOPE_ALIASES));
+
+const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  lead: new Set(['lead', 'leads', 'leader', 'leaders', 'led', 'head', 'heads', 'dri', 'dris', 'charge', 'owner', 'owners']),
+  vendor: new Set(['vendor', 'vendors', 'supplier', 'suppliers', 'provider', 'providers', 'contractor', 'contractors']),
+};
+
+const SERVICE_PROVIDER_CUE_RE = /\bservice\s+(providers?)\b/gi;
+
+const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
+  lead: [
+    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(leads?|leaders?)\b/giu,
+    /\bheads?\s+of\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
+    /\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:its\s+|their\s+|our\s+|the\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
+  ],
+  vendor: [
+    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(vendors?|suppliers?|providers?|contractors?)\b/giu,
+    /\b(?:vendors?|suppliers?|providers?|contractors?)\b[^?!.;]{0,60}\b(?:for|of)\s+(?:its\s+|their\s+|our\s+|the\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
+  ],
+};
+
+function extractQueryScopes(
+  attrQuery: string,
+  base: string,
+  skip: ReadonlySet<string>,
+): { explicit: Set<string>; topic: Set<string> } {
+  const cueWords = BASE_CUE_WORDS[base] ?? new Set<string>();
+  const normalizedText = attrQuery.replace(/_/g, ' ');
+  const isContentWord = (w: string, allowEntityOverlap = false) =>
+    w.length >= 2 && !SCOPE_STOPWORDS.has(w) && !HISTORY_FRAME_WORDS.has(w) && !DATE_OR_NUMBER_RE.test(w)
+    && !cueWords.has(w) && !/^q[1-4]$/.test(w)
+    && (allowEntityOverlap || (!skip.has(w) && !skip.has(stemToken(w))));
+
+  const addPhrase = (phrase: string, target: Set<string>, cue = '') => {
+    const words = (phrase.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w, true));
+    if (!words.length) return;
+    const isServiceProviderCue = base === 'vendor' && /^providers?$/i.test(cue) && words[words.length - 1] === 'service';
+    if (isServiceProviderCue && words.length === 1) return;
+    const fullKey = words.join('_');
+    if (words.length > 1 && fullKey in SLOT_SCOPE_ALIASES) {
+      target.add(SLOT_SCOPE_ALIASES[fullKey]!);
+      return;
+    }
+    const joined = normalizeSlotScope(fullKey, base);
+    if (joined) target.add(joined);
+    if (isServiceProviderCue && words.length > 1) {
+      const prefix = normalizeSlotScope(words.slice(0, -1).join('_'), base);
+      if (prefix) target.add(prefix);
+    }
+    if (words.length > 1) {
+      const head = words[0]!;
+      const last = words[words.length - 1]!;
+      const headKnown = head in SLOT_SCOPE_ALIASES || KNOWN_SCOPE_CANONICALS.has(head);
+      const tailKnown = last in SLOT_SCOPE_ALIASES || KNOWN_SCOPE_CANONICALS.has(last);
+      if (tailKnown && !headKnown) {
+        const tail = normalizeSlotScope(last, base);
+        if (tail) target.add(tail);
+      }
+    }
+  };
+
+  const explicit = new Set<string>();
+  for (const re of EXPLICIT_SCOPE_RE[base] ?? []) {
+    re.lastIndex = 0;
+    for (const m of normalizedText.matchAll(re)) {
+      const cue = m[2] ?? '';
+      for (const part of (m[1] ?? '').split(/\s+(?:and|or|&)\s+/i)) addPhrase(part, explicit, cue);
+    }
+  }
+
+  const topic = new Set<string>();
+  const fallbackText = base === 'vendor' ? normalizedText.replace(SERVICE_PROVIDER_CUE_RE, '$1') : normalizedText;
+  const allWords = (fallbackText.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w));
+  for (let i = 0; i < allWords.length; i++) {
+    if (i + 1 < allWords.length) {
+      const pairKey = `${allWords[i]}_${allWords[i + 1]}`;
+      if (pairKey in SLOT_SCOPE_ALIASES) {
+        topic.add(SLOT_SCOPE_ALIASES[pairKey]!);
+        i++;
+        continue;
+      }
+      const pair = normalizeSlotScope(pairKey, base);
+      if (pair) topic.add(pair);
+    }
+    const one = normalizeSlotScope(allWords[i]!, base);
+    if (one) topic.add(one);
+  }
+  return { explicit, topic };
+}
+
+function scopeMatchesSet(scope: string, wanted: ReadonlySet<string>): boolean {
+  if (wanted.has(scope)) return true;
+  const sStem = stemToken(scope);
+  for (const w of wanted) {
+    if (stemToken(w) === sStem) return true;
+  }
+  return false;
+}
+
+interface ScopeEvidenceMatcher {
+  singleStems: Set<string>;
+  phrases: string[][];
+}
+
+function buildScopeEvidenceMatcher(scopes: Iterable<string>): ScopeEvidenceMatcher {
+  const singleStems = new Set<string>();
+  const phraseKeys = new Set<string>();
+  const addForm = (form: string) => {
+    if (form.includes('_')) phraseKeys.add(form.toLowerCase());
+    else singleStems.add(stemToken(form));
+  };
+  for (const s of scopes) {
+    addForm(s);
+    for (const [alias, canon] of Object.entries(SLOT_SCOPE_ALIASES)) {
+      if (canon === s) addForm(alias);
+    }
+  }
+  const phrases = [...phraseKeys]
+    .map(p => p.split('_').filter(Boolean))
+    .filter(parts => parts.length > 0);
+  return { singleStems, phrases };
+}
+
+function factMatchesScopeEvidence(fact: string, stems: ReadonlySet<string>, matcher: ScopeEvidenceMatcher): boolean {
+  for (const s of matcher.singleStems) if (stems.has(s)) return true;
+  if (!matcher.phrases.length) return false;
+  const words = fact.toLowerCase().match(WORD_SPAN_RE) ?? [];
+  for (const phrase of matcher.phrases) {
+    for (let i = 0; i + phrase.length <= words.length; i++) {
+      let ok = true;
+      for (let j = 0; j < phrase.length; j++) {
+        const w = words[i + j]!;
+        const p = phrase[j]!;
+        if (w !== p && stemToken(w) !== stemToken(p)) { ok = false; break; }
+      }
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+
+function filterScopedSlotRows<T extends { dimension?: string | null; fact: string }>(
+  rows: readonly T[],
+  slotDims: readonly string[],
+  attrQuery: string,
+  keys: EntityKeys,
+  entityTitle: string | null,
+): { rows: T[]; narrowedScopes: Map<string, Set<string>> } {
+  const narrowedScopes = new Map<string, Set<string>>();
+  const scopedBases = slotDims.filter(d => SCOPED_SLOT_BASES.has(d));
+  if (!scopedBases.length) return { rows: [...rows], narrowedScopes };
+
+  const skip = entityTokens(keys, entityTitle);
+  const kept = new Set<T>();
+  const handled = new Set<string>(scopedBases);
+  for (const r of rows) {
+    const base = r.dimension ? slotBaseDimension(r.dimension) : '';
+    if (!handled.has(base)) kept.add(r);
+  }
+
+  for (const base of scopedBases) {
+    const family = rows.filter(r => r.dimension != null && slotBaseDimension(r.dimension) === base);
+    const { explicit, topic } = extractQueryScopes(attrQuery, base, skip);
+    const wanted = explicit.size > 0 ? explicit : topic;
+    const matchedScoped = family.filter(r => {
+      const dim = r.dimension ?? '';
+      const colon = dim.indexOf(':');
+      return colon > 0 && scopeMatchesSet(dim.slice(colon + 1), wanted);
+    });
+
+    if (matchedScoped.length > 0) {
+      const matchedSet = new Set(matchedScoped.map(r => r.dimension!.slice(r.dimension!.indexOf(':') + 1)));
+      narrowedScopes.set(base, matchedSet);
+      const matcher = buildScopeEvidenceMatcher([...matchedSet, ...wanted]);
+      for (const r of matchedScoped) kept.add(r);
+      for (const r of family) {
+        if (r.dimension === base && factMatchesScopeEvidence(r.fact, factStems(r.fact), matcher)) kept.add(r);
+      }
+    } else if (explicit.size > 0) {
+      narrowedScopes.set(base, explicit);
+      const matcher = buildScopeEvidenceMatcher(explicit);
+      for (const r of family) {
+        if (r.dimension === base && factMatchesScopeEvidence(r.fact, factStems(r.fact), matcher)) kept.add(r);
+      }
+    } else {
+      for (const r of family) kept.add(r);
+    }
+  }
+  return { rows: rows.filter(r => kept.has(r)), narrowedScopes };
+}
+
 function selectTemporalFacts(
   query: string,
   dims: readonly string[],
@@ -365,6 +573,7 @@ function selectTemporalFacts(
   datedRows: readonly FactCandidate[],
   hasSlotted: boolean,
   windows: readonly DayRange[] = [],
+  narrowedScopes?: ReadonlyMap<string, ReadonlySet<string>>,
 ): { tier1: RankedHistoryEntry[]; fallback: FactCandidate[] } {
   if (!datedRows.length) return { tier1: [], fallback: [] };
   const topics = extractTopicStems(query, keys, entityTitle);
@@ -382,21 +591,69 @@ function selectTemporalFacts(
     return { tier1: interleaveByWindow(entries, windows.length).slice(0, MAX_GENERAL_HISTORY_ROWS), fallback: [] };
   }
 
+  const narrowedMatchers = new Map<string, ScopeEvidenceMatcher>();
+  const narrowedCueStems = new Set<string>();
+  if (narrowedScopes?.size) {
+    for (const [base, scopes] of narrowedScopes) {
+      narrowedMatchers.set(base, buildScopeEvidenceMatcher(scopes));
+      for (const w of BASE_CUE_WORDS[base] ?? []) narrowedCueStems.add(stemToken(w));
+    }
+  }
+  const allDimsNarrowed = dims.length > 0 && !!narrowedScopes?.size && dims.every(d => narrowedScopes.has(d));
+  const unnarrowedExpanded = narrowedScopes?.size
+    ? new Set(expandAllowedDimensions(dims.filter(d => !narrowedScopes.has(d))))
+    : null;
+  const effectiveTopics = narrowedCueStems.size ? topics.filter(t => !narrowedCueStems.has(t)) : topics;
+
+  const eligibleRows = narrowedScopes?.size
+    ? datedRows.filter(row => {
+        if (!row.dimension) return true;
+        const base = slotBaseDimension(row.dimension);
+        let narrow = narrowedScopes.get(base);
+        let matcher = narrowedMatchers.get(base);
+        if (!narrow && !unnarrowedExpanded?.has(row.dimension)) {
+          for (const [nBase, aliases] of Object.entries(MULTI_VALUE_DIM_ALIASES)) {
+            if (narrowedScopes.has(nBase) && aliases.includes(row.dimension)) {
+              narrow = narrowedScopes.get(nBase);
+              matcher = narrowedMatchers.get(nBase);
+              break;
+            }
+          }
+        }
+        if (!narrow) return true;
+        if (row.dimension.includes(':')) {
+          return scopeMatchesSet(row.dimension.slice(row.dimension.indexOf(':') + 1), narrow);
+        }
+        return factMatchesScopeEvidence(row.fact, factStems(row.fact), matcher!);
+      })
+    : datedRows;
+  if (!eligibleRows.length) return { tier1: [], fallback: [] };
+
   const dimSet = new Set(expandAllowedDimensions(dims));
-  const dimFactRegexes = dims.map(d => DIMENSION_FACT_CUES.get(d)).filter((r): r is RegExp => !!r);
-  const scored = datedRows.map(row => {
+  const scored = eligibleRows.map(row => {
     const stems = factStems(row.fact);
-    const dimMatch = row.dimension != null && dimSet.has(row.dimension);
+    const rowBase = row.dimension != null ? slotBaseDimension(row.dimension) : null;
+    const dimMatch = row.dimension != null && (dimSet.has(row.dimension) || (rowBase != null && dimSet.has(rowBase)));
     const metricNorm = row.claim_metric ? stemToken(row.claim_metric) : '';
     const metricRaw = row.claim_metric?.toLowerCase() ?? '';
-    const claimMatch = !!metricRaw && topics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
-    const dimCueMatch = dimFactRegexes.some(re => re.test(row.fact));
+    const claimMatch = !!metricRaw && effectiveTopics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
+    const dimCueMatch = dims.some(d => {
+      const re = DIMENSION_FACT_CUES.get(d);
+      if (!re || !re.test(row.fact)) return false;
+      const matcher = narrowedMatchers.get(d);
+      return !matcher || factMatchesScopeEvidence(row.fact, stems, matcher);
+    });
     let topicHits = 0;
-    for (const t of topics) if (stems.has(t)) topicHits++;
-    const direct = dimMatch || claimMatch || dimCueMatch || topicHits > 0;
+    for (const t of effectiveTopics) if (stems.has(t)) topicHits++;
+    const scopeText = row.claim_metric ? `${row.fact} ${row.claim_metric.replace(/_/g, ' ')}` : row.fact;
+    const scopeStems = row.claim_metric ? factStems(scopeText) : stems;
+    const matchesAnyNarrowedScope = !allDimsNarrowed
+      || [...narrowedMatchers.values()].some(m => factMatchesScopeEvidence(scopeText, scopeStems, m));
+    const untaggedAllowed = !allDimsNarrowed || row.dimension != null || matchesAnyNarrowedScope;
+    const direct = dimMatch || dimCueMatch || ((claimMatch || topicHits > 0) && untaggedAllowed);
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
     const wm = temporalWindowMatch(row.valid_from, row.valid_until, windows);
-    return { row, direct, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
+    return { row, direct, untaggedAllowed, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
   });
 
   // Direct matches always stay ahead of co-group additions so sharing a metric/dimension never evicts matching evidence.
@@ -409,7 +666,7 @@ function selectTemporalFacts(
     if (s.row.claim_metric) matchedMetrics.add(s.row.claim_metric.toLowerCase());
     if (s.row.dimension) matchedDims.add(s.row.dimension);
   }
-  const coGroupRows = scored.filter(s => !s.direct && (
+  const coGroupRows = scored.filter(s => !s.direct && s.untaggedAllowed && (
     (s.row.claim_metric != null && matchedMetrics.has(s.row.claim_metric.toLowerCase()))
     || (s.row.dimension != null && matchedDims.has(s.row.dimension))
   ));
@@ -435,7 +692,7 @@ function selectTemporalFacts(
 
   const tier1Ids = new Set(tier1.map(r => r.row.id));
   const cap = tier1.length === 0 ? MAX_FALLBACK_EMPTY_ROWS : MAX_FALLBACK_SPARSE_ROWS;
-  const fallback = datedRows
+  const fallback = eligibleRows
     .filter(r => !tier1Ids.has(r.id))
     .map(row => {
       const m = temporalWindowMatch(row.valid_from, row.valid_until, windows);
@@ -480,7 +737,7 @@ export interface EntityKeys { source_id: string; canonical: string; slugs: strin
 export async function entityKeys(engine: BrainEngine, sourceId: string, slug: string, readScope: PageReadScope): Promise<EntityKeys> {
   const excludePrivate = readScope.excludePrivate ?? false;
   if (!slug.includes('/')) {
-    const params: unknown[] = [sourceId, BASENAME_DIRS.map(dir => dir + '/' + slug)];
+    const params: unknown[] = [sourceId, NAME_KEY_PAGE_DIRS.map(dir => dir + '/' + slug)];
     const filter = pageReadFilter('p', { ...readScope, sourceId: undefined, sourceIds: undefined }, params, true);
     const pages = await engine.executeRaw<{ slug: string }>('SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ' + filter + ' LIMIT 2', params);
     if (pages.length === 1) {
@@ -567,14 +824,16 @@ export async function readSlotHistory(
 
   if (slotDims.length > 0) {
     const slotTargets = keys.slugs.flatMap(entity_slug => slotDims.map(dimension => ({ source_id: keys.source_id, entity_slug, dimension })));
-    const [slotRows, datedRows] = await Promise.all([
-      readSlotRows(engine, scope, slotTargets),
+    const includeScoped = slotDims.some(d => SCOPED_SLOT_BASES.has(d));
+    const [rawSlotRows, datedRows] = await Promise.all([
+      readSlotRows(engine, scope, slotTargets, { includeScoped }),
       readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: expandAllowedDimensions(allDims), targetWindows }),
     ]);
+    const { rows: slotRows, narrowedScopes } = filterScopedSlotRows(rawSlotRows, slotDims, attrQuery, keys, page?.title ?? null);
     const slotted = orderSlotStints(slotRows, windows, keys.canonical);
-    const slottedIds = new Set(slotted.map(e => e.row.id));
-    const unslottedPool = datedRows.filter(r => !slottedIds.has(r.id));
-    const { tier1, fallback } = selectTemporalFacts(query, allDims, keys, page?.title ?? null, unslottedPool, slotted.length > 0, windows);
+    const evaluatedSlotIds = new Set(rawSlotRows.map(r => Number(r.id)));
+    const unslottedPool = datedRows.filter(r => !evaluatedSlotIds.has(Number(r.id)));
+    const { tier1, fallback } = selectTemporalFacts(query, allDims, keys, page?.title ?? null, unslottedPool, slotted.length > 0, windows, narrowedScopes);
     if (!windows.length) {
       return { keys, rows: [...slotted.map(e => e.row), ...tier1.map(e => e.row)], fallbackRows: fallback };
     }
@@ -599,7 +858,7 @@ export async function readSlotHistory(
  * keys (entityKeys; `known` skips the lookup for an entity already resolved), grouped as that one entity.
  */
 export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, readScope: PageReadScope, facts: readonly FactCandidate[], known: EntityKeys | null): Promise<Map<number, Date>> {
-  const slotted = facts.filter(f => f.entity_slug && f.dimension && f.value_hash && SLOT_DIMENSIONS.has(f.dimension));
+  const slotted = facts.filter(f => f.entity_slug && f.dimension && f.value_hash && isSlotDimension(f.dimension));
   if (!slotted.length) return new Map();
   const entities = [...new Map(slotted.map(f => [f.source_id + '\u0000' + f.entity_slug, f])).values()];
   const resolved = await Promise.all(entities.map(f => known && known.source_id === f.source_id && known.slugs.includes(f.entity_slug!)

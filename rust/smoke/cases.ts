@@ -65,11 +65,11 @@ export const cases: Case[] = [
       assert.equal(addon.engineAbi, 1);
       assert.match(addon.engineBuild, /^[0-9a-f]{64}$/);
       assert.equal(addon.catalogVersion, 0);
-      // Formats 1 to 9, then 12, 13 and 14, then the newest this build writes (never pinned as a literal); formats
-      // 10, 11 and 15 to 19 are allotted to other lanes and are not opened.
+      // Formats 1 to 9, then 12, 13 and 14, then the seeded-store number 19, then the newest this build writes (never
+      // pinned as a literal); formats 10, 11 and 15 to 18 are allotted to other lanes and are not opened.
       const newest = Math.max(...(addon.formatVersions as number[]));
-      assert.ok(newest > 14, `newest store format ${newest}`);
-      const own = [...Array.from({ length: 9 }, (_, i) => i + 1), 12, 13, 14, newest];
+      assert.ok(newest > 19, `newest store format ${newest}`);
+      const own = [...Array.from({ length: 9 }, (_, i) => i + 1), 12, 13, 14, 19, newest];
       assert.deepEqual(addon.formatVersions, own);
     },
   },

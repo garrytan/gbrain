@@ -40,7 +40,7 @@ import type { SeedEntry, SeedFollowResult, SeedIntervalDigest, SeedPlan, SeedRel
 import { hasFingerprintFunctions, probeOnPrimary, sqlFingerprints } from './fingerprints.ts';
 import { appendPass, NIGHTLY_MS, progressPath, readFollowerFile, readPasses, unrecordedStoppedPass, type PassRecord, type Watermark } from './follow-status.ts';
 import { intervalDigest, rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
-import { nextGeneration, type ShadowFollower } from './follower.ts';
+import { closureMarkRow, nextGeneration, type ShadowFollower } from './follower.ts';
 import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
@@ -49,6 +49,8 @@ import { readRelationGuarded, readRelationMax, relationReadsLimited, relationTab
 import { readEpochRaw } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
+/** One interval's repair: rows changed, missing or extra; rows displaced; a failed fact check; the closure mark it kept. */
+interface IntervalResult { repaired: number; displaced: number; fingerprintError?: string; closure?: { stored: number; at: number } }
 const ENTRY_PAGE = 5000;
 const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
@@ -847,13 +849,21 @@ export class Reconciler {
     let after: readonly string[] | null = from?.after ?? null;
     let displaced = from?.displaced ?? 0;
     let checkFailed = false;
+    // The closure mark (`* shadow_closure`) the follower stores when it cannot tell which rows the marks protect: every interval
+    // keeps it, and the walk removes it only at its end (`clearClosure`), once every interval was read after the closure was
+    // stored. `start` is the generation of this walk's first interval; a walk that continues another's (`from`) has none.
+    let start: number | null = null;
+    let first = true;
+    let closure: { stored: number; at: number } | null = null;
     for (;;) {
       // A write still on its way to the follower when the interval is read (or sent while it is repaired) is not a miss: the store had not been told yet.
       // The mark is taken before the first read, so it also covers a reread after a page_not_found refusal.
       const quiet = this.o.follower?.quietMark() ?? 0;
       const interval = await this.repairInterval(rp.relation, lo, after, read, size, marks);
       if (interval === null) return null; // the relation turned unreadable after the check above: the interval that saw it replaced nothing
-      const { rows, hi, result } = interval;
+      const { rows, hi, result, generation } = interval;
+      if (first) { start = from ? null : generation; first = false; }
+      if (result.closure) closure = result.closure;
       displaced += result.displaced;
       if (result.fingerprintError) {
         rec.error ??= result.fingerprintError; this.factCheckFailures++;
@@ -866,7 +876,10 @@ export class Reconciler {
         if (validAtStart && (this.o.follower?.quietSince(quiet) ?? true)) rec.follower_misses += result.repaired;
         onRepaired?.(); // saved before anything else is read: the interval's own checkpoint below does not come after the last one
       }
-      if (hi === null) return displaced;
+      if (hi === null) {
+        if (marks && closure && start !== null && !checkFailed && closure.stored < start) await this.clearClosure(read, closure.at);
+        return displaced;
+      }
       lo = hi;
       after = rows[rows.length - 1]!.key;
       // Past a failed fact check the resume point stays where it was, so a resumed pass reads that interval again.
@@ -882,7 +895,7 @@ export class Reconciler {
    * last refusal, go to the caller unchanged.
    * Returns null when the relation turned unreadable in the read (see `relation`).
    */
-  private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number, marks: boolean, attempt = 0): Promise<{ rows: KeysetRow[]; hi: string | null; result: { repaired: number; displaced: number; fingerprintError?: string } } | null> {
+  private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number, marks: boolean, attempt = 0): Promise<{ rows: KeysetRow[]; hi: string | null; generation: number; result: IntervalResult } | null> {
     const generation = nextGeneration();
     // A login whose SELECT was withdrawn after the pass's own check is refused by Postgres (42501) before the guard can answer:
     // that is a limited read, the same as a guard that says no.
@@ -902,21 +915,23 @@ export class Reconciler {
     if (rows === null) return null;
     // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
     const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
-    try { return { rows, hi, result: await this.interval(relation, lo, hi, read, rows, generation) }; } catch (error) {
+    try { return { rows, hi, generation, result: await this.interval(relation, lo, hi, read, rows, generation) }; } catch (error) {
       if ((error as { code?: string }).code !== 'page_not_found' || attempt >= REPLACE_RETRIES) throw error;
     }
     return this.repairInterval(relation, lo, after, read, size, marks, attempt + 1);
   }
 
   /** Repairs `[lo, hi)` when its digest differs; returns the rows changed, missing or extra, and the rows displaced. A clean interval is rewritten too, so its fence stops a follower read that started before this pass from overwriting what it verified. */
-  private async interval(relation: string, lo: string | null, hi: string | null, read: DigestPlan, rows: KeysetRow[], generation: number): Promise<{ repaired: number; displaced: number; fingerprintError?: string }> {
+  private async interval(relation: string, lo: string | null, hi: string | null, read: DigestPlan, rows: KeysetRow[], generation: number): Promise<IntervalResult> {
     const sorts = rows.map((r) => sortKey(read.key, r.key));
     const digests = rows.map((r) => rowDigest(r.values));
     const local = intervalDigest(sorts.map((sort, i) => ({ sort, digest: digests[i]! }))).toString('hex');
     const remote = await this.o.rpc<SeedIntervalDigest>('relationDigest', { relation, lo, hi }, 60_000);
+    // `kept`: the closure mark, when the store holds it in this interval; it is rewritten with the rows, never deleted here.
+    let kept: { sort: string; values: Record<string, string | null>; digest: string } | null = null;
     const replace = () => this.o.rpc<SeedFollowResult>('replaceInterval', {
-      relation, generation, lo, hi, rows: rows.map((r) => r.values),
-      digests: sorts.map((sort, i) => ({ sort: sort.toString('hex'), digest: digests[i]!.toString('hex') })),
+      relation, generation, lo, hi, rows: [...rows.map((r) => r.values), ...(kept ? [kept.values] : [])],
+      digests: [...sorts.map((sort, i) => ({ sort: sort.toString('hex'), digest: digests[i]!.toString('hex') })), ...(kept ? [{ sort: kept.sort, digest: kept.digest }] : [])],
     }, 120_000);
     if (remote.rows === rows.length && remote.digest === local) return { repaired: 0, displaced: (await replace()).displaced };
     const entries = new Map<string, SeedEntry>();
@@ -938,7 +953,14 @@ export class Reconciler {
         if (relation === 'facts') repairedFacts.push(rows[i]!.values.fact ?? '');
       }
     });
-    for (const e of entries.values()) if (!seen.has(e.sort) && e.generation <= generation) differing++;
+    const closureRow = relation === 'owner_only_marks' ? closureMarkRow(read) : null;
+    const closureSort = closureRow ? sortKey(read.key, closureRow.key).toString('hex') : null;
+    const storedClosure = closureSort !== null && !seen.has(closureSort) ? entries.get(closureSort) : undefined;
+    // A closure stored after this interval's read is newer than the call, so the store keeps it whether or not it is sent.
+    if (storedClosure && storedClosure.generation <= generation) {
+      kept = { sort: closureSort!, values: closureRow!.values, digest: rowDigest(closureRow!.values).toString('hex') };
+    }
+    for (const e of entries.values()) if (!seen.has(e.sort) && e.sort !== closureSort && e.generation <= generation) differing++;
     // Before the rewrite (the check reads only the texts, not the store's rows), and never thrown. A failed check leaves the
     // interval unrewritten, so its digest still differs and the next pass repairs and checks these rows again, after a
     // restart too; a rewrite first would make the next pass see equal digests and skip the check for good. The pass records
@@ -948,7 +970,20 @@ export class Reconciler {
         return { repaired: 0, displaced: 0, fingerprintError: `fact_fingerprint:${(error as { code?: string }).code ?? 'failed'}` };
       }
     }
-    return { repaired: differing, displaced: (await replace()).displaced };
+    const closure = storedClosure ? { stored: storedClosure.generation, at: Math.max(generation, storedClosure.generation) } : undefined;
+    return { repaired: differing, displaced: (await replace()).displaced, ...(closure ? { closure } : {}) };
+  }
+
+  /**
+   * Removes the closure mark at the end of a walk of the marks that read every interval after the closure was stored. The
+   * call carries the generation the walk last stored the closure at: a closure the follower stored again since (a newer
+   * whole-table batch) is newer than the call, so the store keeps it, and the table stays closed for the next walk.
+   */
+  private async clearClosure(read: DigestPlan, at: number): Promise<void> {
+    const row = closureMarkRow(read);
+    if (!row) return;
+    const lo = sortKey(read.key, row.key).toString('hex');
+    await this.o.rpc<SeedFollowResult>('replaceInterval', { relation: 'owner_only_marks', generation: at, lo, hi: `${lo}00`, rows: [], digests: [] }, 120_000);
   }
 
   /**

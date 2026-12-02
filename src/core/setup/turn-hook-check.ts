@@ -20,7 +20,7 @@ import { readCodexTomlTable } from '../bootstrap/codex-toml.ts';
 import { classifyHarnessHook, hookEntryHash } from '../bootstrap/hooks.ts';
 import { localSetupRecords } from './local-receipts.ts';
 import { CLAUDE_SETTINGS_FILE_RELPATH, GBRAIN_HOOK_MARKER_KEY, GBRAIN_SETUP_MARKER_VALUE, claudeManagedSettingsPaths, claudeUserSettingsPath, codexConfigPath, codexHooksPath } from '../bootstrap/host-specs.ts';
-import { hookLauncherInCommand, hookLauncherState, type HookLauncherState } from './hook-launcher.ts';
+import { gitBashPath, hookLauncherInCommand, hookLauncherState, type HookLauncherState } from './hook-launcher.ts';
 import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
 import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger } from './brain-first.ts';
@@ -213,15 +213,23 @@ type Run = (argv: string[], stdin?: string) => { ok: boolean; output: string };
  * runs from the home directory, so a relative harness path is resolved here,
  * against the directory setup read it from.
  */
-function hookEnv(): Record<string, string> {
-  return Object.fromEntries(Object.entries(process.env)
-    .filter((e): e is [string, string] => e[1] !== undefined && /^(HOME|PATH|USER|LANG|TMPDIR|XDG_CONFIG_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME|HERMES_HOME|OPENCLAW_HOME|OPENCLAW_STATE_DIR|OPENCLAW_CONFIG_PATH|OPENCLAW_PROFILE|GBRAIN_HOME|GBRAIN_AGENT_INSTRUCTIONS|GBRAIN_HOOKS)$/.test(e[0]))
-    .map(([k, v]) => [k, /^(HERMES_HOME|OPENCLAW_HOME|OPENCLAW_STATE_DIR|OPENCLAW_CONFIG_PATH)$/.test(k) && v.trim() && !v.trim().startsWith('~') ? resolve(v.trim()) : v]));
+export function hookEnv(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const allowed = platform === 'win32'
+    ? /^(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|USER|USERNAME|LANG|TMPDIR|XDG_CONFIG_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME|HERMES_HOME|OPENCLAW_HOME|OPENCLAW_STATE_DIR|OPENCLAW_CONFIG_PATH|OPENCLAW_PROFILE|GBRAIN_HOME|GBRAIN_AGENT_INSTRUCTIONS|GBRAIN_HOOKS)$/i
+    : /^(HOME|PATH|USER|LANG|TMPDIR|XDG_CONFIG_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME|HERMES_HOME|OPENCLAW_HOME|OPENCLAW_STATE_DIR|OPENCLAW_CONFIG_PATH|OPENCLAW_PROFILE|GBRAIN_HOME|GBRAIN_AGENT_INSTRUCTIONS|GBRAIN_HOOKS)$/;
+  return Object.fromEntries(Object.entries(env)
+    .filter((e): e is [string, string] => e[1] !== undefined && allowed.test(e[0]))
+    .map(([k, v]) => [k, /^(HERMES_HOME|OPENCLAW_HOME|OPENCLAW_STATE_DIR|OPENCLAW_CONFIG_PATH)$/i.test(k) && v.trim() && !v.trim().startsWith('~') ? resolve(v.trim()) : v]));
 }
 const defaultRun: Run = (argv, stdin) => {
   try {
     // From the home directory: a project's own gbrain hook would make the turn-rule lane yield there.
-    const r = bunSpawnSync(argv, { stdin: stdin === undefined ? 'ignore' : Buffer.from(stdin), stdout: 'pipe', stderr: 'pipe', env: hookEnv(), cwd: process.env.HOME || undefined, timeout: 60_000 });
+    const env = hookEnv();
+    const winProfile = process.platform === 'win32'
+      ? Object.entries(env).find(([k]) => k.toUpperCase() === 'USERPROFILE')?.[1]
+      : undefined;
+    const cwd = env.HOME || winProfile || undefined;
+    const r = bunSpawnSync(argv, { stdin: stdin === undefined ? 'ignore' : Buffer.from(stdin), stdout: 'pipe', stderr: 'pipe', env, cwd, timeout: 60_000 });
     return { ok: r.exitCode === 0, output: `${r.stdout.toString()}${r.stderr.toString()}` };
   } catch (e) { return { ok: false, output: (e as Error).message }; }
 };
@@ -235,7 +243,7 @@ export interface TurnHookVerdict { ok: boolean; state: TurnHookState; reason: st
  * its runtime inspect; Hermes runs `hermes hooks doctor`. A harness binary
  * that is not on PATH leaves the file-level answer standing.
  */
-export function verifyTurnHook(harness: string, opts: { projectDir?: string; run?: Run; which?: (bin: string) => string | null } = {}): TurnHookVerdict {
+export function verifyTurnHook(harness: string, opts: { projectDir?: string; run?: Run; which?: (bin: string) => string | null; platform?: NodeJS.Platform; bash?: () => string | null } = {}): TurnHookVerdict {
   const run = opts.run ?? defaultRun;
   const find = opts.which ?? which;
   const state = inspectTurnHook(harness, opts);
@@ -247,7 +255,11 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
   if ((harness === 'claude-code' || harness === 'codex') && state.command) {
     // A command from a project's settings file is the repo's, not the user's: never run it.
     if (harness === 'claude-code' && state.source !== claudeUserSettingsPath()) return { ok: true, state, reason: 'project_unverified', message: `${state.detail}; a hook outside the user settings file (project or managed) is not run here, so check it with ${state.native_inspect}` };
-    const r = run(['sh', '-c', state.command], JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '', session_id: 'gbrain-install-check' }));
+    const platform = opts.platform ?? process.platform;
+    if (platform === 'win32' && harness === 'codex') return fail('hook_failed', `Codex runs hook commands on Windows without a POSIX shell, so gbrain cannot verify a POSIX hook command there; check it with ${state.native_inspect}`);
+    const shell = platform === 'win32' ? (opts.bash ?? gitBashPath)() : 'sh';
+    if (!shell) return fail('hook_failed', 'on Windows the harness runs the hook through Git Bash, and no bash.exe was found; install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH to its bin\\bash.exe');
+    const r = run([shell, '-c', state.command], JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '', session_id: 'gbrain-install-check' }));
     if (!r.ok) return fail('hook_failed', `the UserPromptSubmit hook exited non-zero (${r.output.trim().split('\n').at(-1) || 'no output'})`);
     if (!r.output.includes('GBrain: before answering')) return fail('no_rule', 'the UserPromptSubmit hook ran but did not add the brain-first rule (is the brain-first block installed for this harness?)');
     return { ok: true, state, reason: 'ran', message: `${state.detail}; it ran and added the rule` };

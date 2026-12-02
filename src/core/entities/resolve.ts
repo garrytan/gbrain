@@ -188,13 +188,25 @@ export function isIdentityEntity(slug: string, type?: string | null): boolean {
   return !isHoldingSlug(slug) && ((type != null && IDENTITY_TYPES.has(type)) || IDENTITY_DIRS.some(dir => slug.startsWith(dir)));
 }
 
-const FACT_ENTITY_TYPES = new Set(['concept', 'project', 'deal']);
-const FACT_ENTITY_DIRS = ['hosts/', 'projects/', 'concepts/', 'deals/'];
+const FACT_ENTITY_TYPES = new Set(['concept', 'project', 'deal', 'team', 'product', 'service', 'org', 'yc', 'civic', 'entity', 'vendor', 'host']);
+const LEGACY_FACT_ENTITY_DIRS = ['hosts/', 'projects/', 'concepts/', 'deals/'];
+const TYPED_FACT_ENTITY_DIRS = ['teams/', 'products/', 'services/', 'vendors/'];
+const EXPLICIT_DOCUMENT_TYPES = new Set([
+  'meeting', 'conversation', 'transcript', 'email', 'slack', 'podcast', 'video', 'talk', 'media',
+  'writing', 'source', 'inbox', 'decision', 'event', 'daily', 'journal', 'memo', 'digest', 'summary',
+  'report', 'atom', 'question', 'session', 'thread', 'doc', 'document',
+]);
 
-/** Pages a fuzzy fact attribution may land on: entities, never meetings, notes or other documents. */
+/** Pages a fuzzy fact attribution may land on: entities, never meetings, nested notes or other documents. */
 export function isFactEntityPage(slug: string, type: string | null): boolean {
-  return !isHoldingSlug(slug) && (isIdentityEntity(slug, type) || (type != null && FACT_ENTITY_TYPES.has(type))
-    || FACT_ENTITY_DIRS.some(dir => slug.startsWith(dir)));
+  if (isHoldingSlug(slug)) return false;
+  if (type != null && EXPLICIT_DOCUMENT_TYPES.has(type)) return false;
+  if (type === 'note' && slug.indexOf('/') !== slug.lastIndexOf('/')) return false;
+  if (isIdentityEntity(slug, type)) return true;
+  if (type != null && FACT_ENTITY_TYPES.has(type)) return true;
+  if (LEGACY_FACT_ENTITY_DIRS.some(dir => slug.startsWith(dir))) return true;
+  return (type == null || type === '' || type === 'page' || type === 'note')
+    && TYPED_FACT_ENTITY_DIRS.some(dir => slug.startsWith(dir) && !slug.slice(dir.length).includes('/'));
 }
 
 function nameTokens(value: string): string {
