@@ -10,12 +10,12 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { quoteIdent, type DigestPlan } from '../core/persistence/graduation-digest.ts';
-import type { SeedEntry, SeedFollowKey, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
+import type { SeedFollowKey, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
 import { hasFingerprintFunctions, type FingerprintPair } from './fingerprints.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink, type SeatFill } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
-import { marksReadableExpr, marksUnreadableInSnapshot, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
+import { marksReadableExpr, marksUnreadableInSnapshot, primaryOwnerOnlyGuard, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
 import { relationReadsExpr, relationTables } from './seed-reads.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
@@ -36,12 +36,8 @@ const movesComparedRows = (item: Invalidation): boolean =>
   item.kind === 'invalid' ? !(item.reason.startsWith(UNMAPPED) && bookkeepingMember(item.reason.slice(UNMAPPED.length))) : COMPARED_RELATIONS.has(item.relation);
 const TYPED = new Set(['smallint', 'integer', 'bigint', 'uuid', 'text', 'character varying']);
 
-/** The tables whose rows an owner-only mark can protect in the store (`owner_only_marks.rs`): a mark of any other table is dropped. */
-const MARK_TABLES = ['pages', 'facts', 'takes', 'timeline_entries'] as const;
-const CLOSE_PAGE = 5000;
-
-/** The id a sort key (hex) carries, for a relation whose key is one bigint (`sortKey`); null for any other shape. */
-const integerKey = (sort: string): string | null => (/^[0-9a-f]{16}$/.test(sort) ? BigInt.asIntN(64, BigInt(`0x${sort}`) ^ (1n << 63n)).toString() : null);
+/** The global mark `closeMarks` stores: the store hides every row a mark could protect while it is there (rust `owner_only_marks::CLOSURE`). */
+const CLOSURE_MARK = 'shadow_closure';
 
 /** Whether every selector group names a whole mark (all of the key columns), so the marks it names can be stored as hidden rows. */
 const namesWholeMarks = (key: DigestPlan['key'], groups: Map<string, { columns: string[]; tuples: string[][] }>): boolean =>
@@ -503,7 +499,7 @@ export class ShadowFollower implements InvalidationSink {
    * Sends the rows `found` and the deletes of the keys `wanted` for one relation, in chunks; false when a chunk was lost (the
    * watermark is already invalid). `last`: no other row of `batch` is sent after these, so the final chunk carries that.
    */
-  private sendRows(batch: InvalidationBatch, rp: SeedRelationPlan, read: DigestPlan, generation: number, found: Map<string, ReadRow>, wanted: Map<string, string[]>, held: boolean, last: boolean): boolean {
+  private sendRows(batch: InvalidationBatch, rp: SeedRelationPlan, read: DigestPlan, generation: number, found: Map<string, ReadRow>, wanted: Map<string, string[]>, held: boolean, last: boolean, sample = true): boolean {
     const tuples = new Map<string, string[]>([...wanted].filter(([, k]) => k.length === read.key.length));
     for (const row of found.values()) tuples.set(JSON.stringify(row.key), row.key);
     const entries = [...tuples.values()].map((tuple) => ({ tuple, sort: sortKey(read.key, tuple).toString('hex'), row: found.get(JSON.stringify(tuple)) }))
@@ -520,6 +516,7 @@ export class ShadowFollower implements InvalidationSink {
         digests: withRows.map((e) => ({ sort: e.sort, digest: rowDigest(e.row!.values).toString('hex') })),
         ...(withRows.some((e) => e.row!.fp) ? { fp: withRows.map((e) => e.row!.fp ?? null) } : {}),
         ...(held ? { held: true } : {}),
+        ...(sample ? {} : { sample: false }),
         queued: this.backlog(),
         held_from: this.heldFrom(last && final),
       };
@@ -540,44 +537,28 @@ export class ShadowFollower implements InvalidationSink {
 
   /**
    * A batch invalidated the whole owner-only marks table, or named marks no selector spells out: the copy cannot tell which rows
-   * the primary protects now, and a login that reads only some marks (or none) cannot say either. While the primary is held the
-   * copy hides every row a mark could protect, the way it hides the rows of a mark it cannot read (`hiddenMarkRows`): each page,
-   * fact, take and timeline entry the store holds is stored as marked. The relation is already dirty, so a pass that reads every
-   * mark replaces these with the primary's own and the rows open again; a pass whose reads are limited deletes nothing, so the
-   * table stays closed. A primary that never held owner-only data protects nothing, so nothing is hidden for it. Its rows never
-   * carry the batch's last line: the depth the drain sends after the batch releases its time.
+   * the primary protects now, and a login that reads only some marks (or none) cannot say either. While the primary's guard is
+   * on (its held flag, or an owner-only source this login reads, so a lost flag comment does not open it) the copy stores one
+   * closure mark, the global mark `* shadow_closure` the primary never writes: the store then hides every page, fact, take and
+   * timeline entry, including a row stored after the mark (rust `owner_only_marks::CLOSURE`). The mark carries the primary's
+   * held flag, so the child holds before it stores it. The relation is already dirty, so a pass that reads every mark removes
+   * the closure with the rest of the copy's extra marks and the rows open again; a pass whose reads are limited deletes nothing,
+   * so the table stays closed. A primary whose guard is off, or that has no marks table, protects nothing by marks, so nothing
+   * is closed for it and the marks table is never read. The mark is maintenance, not a followed write: it adds no lag sample,
+   * and it never carries the batch's last line (the depth the drain sends after the batch releases its time).
    */
   private async closeMarks(batch: InvalidationBatch, plan: Map<string, SeedRelationPlan>): Promise<void> {
     const rp = plan.get('owner_only_marks');
     if (!rp) return;
-    const generation = nextGeneration();
-    let held = false;
-    let read!: DigestPlan;
-    await this.o.reads.read(async (tx, query) => {
-      held = await primaryOwnerOnlyHeld(query);
-      read = await this.readPlan(rp, tx);
+    const closing = await this.o.reads.read(async (tx, query) => {
+      const guard = await primaryOwnerOnlyGuard(query);
+      return guard.guarded && guard.marks ? { held: guard.held, read: await this.readPlan(rp, tx) } : null;
     }, { lock: relationTables(rp.relation) });
-    if (!held) return;
+    if (!closing) return;
+    const { held, read } = closing;
     if (sortKeyUnsupported(read.key) || read.key.length !== 2) { this.invalidate(`sort_key_unsupported:${rp.relation}`); return; }
-    await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000).catch(() => this.invalidate('owner_only_held_unrecorded', rp.relation, batch.committed_at));
-    for (const table of MARK_TABLES) {
-      const target = plan.get(table);
-      if (!target) continue;
-      if (target.key.length !== 1 || target.key[0] !== 'id') { this.invalidate(`owner_only_marks_close_failed:${table}`, rp.relation, batch.committed_at); return; }
-      for (let from: string | null = null; ;) {
-        const page: SeedEntry[] = await this.o.rpc<SeedEntry[]>('relationEntries', { relation: table, lo: from, hi: null, limit: CLOSE_PAGE }, 60_000);
-        const found = new Map<string, ReadRow>();
-        for (const entry of page) {
-          const id = integerKey(entry.sort);
-          if (id === null) { this.invalidate(`owner_only_marks_close_failed:${table}`, rp.relation, batch.committed_at); return; }
-          const row = hiddenMark(read, [table, id]);
-          found.set(JSON.stringify(row.key), row);
-        }
-        if (found.size && !this.sendRows(batch, rp, read, generation, found, new Map(), false, false)) return;
-        if (page.length < CLOSE_PAGE) break;
-        from = `${page.at(-1)!.sort}00`;
-      }
-    }
+    const row = hiddenMark(read, ['*', CLOSURE_MARK]);
+    this.sendRows(batch, rp, read, nextGeneration(), new Map([[JSON.stringify(row.key), row]]), new Map(), held, false, false);
   }
 
   /**

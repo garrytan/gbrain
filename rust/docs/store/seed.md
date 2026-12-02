@@ -53,11 +53,14 @@ cannot commit between the check and the read of the marks: row-level security is
 while the check reads the policy in the snapshot. A reconcile pass that cannot read the marks also leaves the follow
 coverage watermark invalid (`owner_only_marks_unreadable`) until a pass, or the resumed pass, reads them in full. A follow batch that
 invalidates the whole marks table (a page, fact, take or timeline delete or a source update: the trigger marks rows the
-arguments do not name), or names marks by a selector that is not a whole mark, closes the table while the primary is held:
-the follower stores a mark for every page, fact, take and timeline entry the store holds, so a non-owner read in the function
-form shows none of them. The table stays closed until a pass reads every mark and replaces these with the primary's own; a
-pass whose login reads only some marks deletes nothing and leaves it closed. A primary that is not held protects nothing, so
-nothing is closed for it. The rows the seed imports do not hold the store: a batch
+arguments do not name), or names marks by a selector that is not a whole mark, closes the table while the primary's guard
+is on (its held flag, or an owner-only source the follower login reads): the follower stores one closure mark, the global
+mark `* shadow_closure` the primary never writes, carrying the primary's held flag. While it is stored the guard is on and a
+non-owner read in the function form shows no page, fact, take or timeline entry, including one stored after the closure; a
+delete writes no permanent mark for it. The closure adds no lag sample. The table stays closed until a pass reads every mark
+and removes the closure with the copy's other extra marks; a pass whose login reads only some marks deletes nothing and
+leaves it closed. A primary whose guard is off, or that has no marks table, protects nothing by marks, so nothing is closed
+for it and the marks are not read. The rows the seed imports do not hold the store: a batch
 that finds the store not held removes the held record its rows wrote, so a restored owner-only source, or a mark, that
 the primary never flagged does not hold the store. A source row holds nothing in the store, because the row does not say
 whether the primary's sources trigger ran (a write that leaves `config` alone, such as a sync timestamp, does not run

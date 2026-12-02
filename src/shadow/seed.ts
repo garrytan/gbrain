@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OWNER_ONLY_HELD } from '../core/access/owner-only.ts';
+import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_HELD } from '../core/access/owner-only.ts';
 import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
@@ -153,7 +153,11 @@ const PROJECTION_JOB_COLUMNS = [
 ] as const;
 
 /** The owner-only held flag (migration v322): a comment on `owner_only_marks`. False on a primary with no such table. */
-const OWNER_ONLY_HELD_SQL = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_description d WHERE d.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objsubid = 0 AND d.description = $1)::text AS held";
+const OWNER_ONLY_HELD_EXPR = "EXISTS (SELECT 1 FROM pg_catalog.pg_description d WHERE d.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objsubid = 0 AND d.description = $1)";
+const OWNER_ONLY_HELD_SQL = `SELECT ${OWNER_ONLY_HELD_EXPR}::text AS held`;
+/** The held flag, an owner-only source the login reads (`ANY_OWNER_ONLY_SQL`), and whether the marks table exists. */
+const OWNER_ONLY_GUARD_SQL = `SELECT ${OWNER_ONLY_HELD_EXPR}::text AS held, (${ANY_OWNER_ONLY_SQL})::text AS source,
+  (pg_catalog.to_regclass('public.owner_only_marks') IS NOT NULL)::text AS marks`;
 
 /**
  * Whether the primary's owner-only held flag is set. No row shows it, so neither a follow apply nor a relation digest
@@ -161,6 +165,17 @@ const OWNER_ONLY_HELD_SQL = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_descript
  */
 export async function primaryOwnerOnlyHeld(query: SeedQuery): Promise<boolean> {
   return (await query(OWNER_ONLY_HELD_SQL, [OWNER_ONLY_HELD]))[0]?.held === 'true';
+}
+
+/**
+ * What the primary's owner-only guard reads (`gbrain_owner_only_lineage()`): `held`, its held flag; `guarded`, the flag or an
+ * owner-only source this login reads, so a copy that loses the flag's comment still sees the guard on; `marks`, whether it
+ * has an `owner_only_marks` table at all (a primary without one protects nothing by marks).
+ */
+export async function primaryOwnerOnlyGuard(query: SeedQuery): Promise<{ held: boolean; guarded: boolean; marks: boolean }> {
+  const row = (await query(OWNER_ONLY_GUARD_SQL, [OWNER_ONLY_HELD]))[0];
+  const held = row?.held === 'true';
+  return { held, guarded: held || row?.source === 'true', marks: row?.marks === 'true' };
 }
 
 /**

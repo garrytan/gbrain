@@ -41,9 +41,9 @@ fn mark_key(page_id: u64) -> Vec<u8> {
 /// mark of a fact, take or timeline entry do not count: SQL's open guard (`gbrain_owner_only_lineage()`) reads only an
 /// owner-only source and the held flag, and the seed copies the primary's flag, so a mark of a row alone turns nothing on.
 /// A seeded store whose mirror marker is not the current one (`mirror_gap`) counts as marked: the seed that wrote it
-/// dropped marks and the held record it cannot name.
+/// dropped marks and the held record it cannot name. So does a store holding the shadow closure mark ([`CLOSURE`]).
 pub(crate) fn any_marked(read: &dyn KvRead) -> Result<bool> {
-    if mirror_gap(read)?.is_some() || held(read)? {
+    if mirror_gap(read)?.is_some() || held(read)? || closure_open(read)? {
         return Ok(true);
     }
     let mut found = false;
@@ -115,6 +115,17 @@ pub(crate) fn mark_row_id(text: &str) -> Option<u64> {
 const HELD: &str = "owner_only_mark/held";
 const GLOBAL: &str = "owner_only_mark/global/";
 const ROW_SECURITY: &str = "row_security";
+
+/// The global mark the shadow follower stores (`follower.ts` `closeMarks`) when it cannot tell which rows the primary's
+/// marks protect: while it is stored the guard is on and the function form hides every page, fact, take and timeline
+/// entry, including a row stored after it. Reads only: delete marks ignore it. The primary never stores this name, so a
+/// reconcile pass that reads every mark removes it, and a pass whose reads are limited keeps it.
+pub(crate) const CLOSURE: &str = "shadow_closure";
+
+/// The shadow closure mark ([`CLOSURE`]) is stored.
+pub(crate) fn closure_open(read: &dyn KvRead) -> Result<bool> {
+    Ok(read.get(&global_key(CLOSURE))?.is_some())
+}
 
 /// The marker a seed writes (`seed.rs` `claim`) to say which owner-only marks it copied. Version 2 keeps global marks, the
 /// held record and the marks of facts, takes and timeline entries. A store seeded by older code holds `1` (global marks and
@@ -798,6 +809,49 @@ mod tests {
             assert!(!hidden("notes/open"), "{name}");
             store.write(|tx| remove_global_mark(tx, name)).unwrap();
             assert!(!hidden("concepts/open"), "{name}");
+        }
+    }
+
+    /// The shadow follower's closure mark (`* shadow_closure`) hides every page and every fact, take and timeline entry
+    /// under the function form, including a row stored after the mark and a row no mark names, and turns the guard on by
+    /// itself. It closes reads only: a delete while it is stored writes no permanent mark. Removing it opens the rows again.
+    #[test]
+    fn the_shadow_closure_hides_every_row_until_it_is_removed() {
+        let store = crate::test_support::store();
+        let fn_form = crate::owner_only::OwnerOnlyForm::Fn;
+        let hidden = |slug: &str| {
+            let read = store.read().unwrap();
+            let page = read_page(&*read, "default", slug).unwrap().unwrap();
+            OwnerOnlySources::read(&*read)
+                .unwrap()
+                .page_hidden(&*read, &page, fn_form)
+                .unwrap()
+        };
+        let row = |table: &str, id: u64| {
+            crate::owner_only::row_owner_only(&*store.read().unwrap(), fn_form, table, id).unwrap()
+        };
+        put(&store, "default", "notes/before", "note", json!({}));
+        store
+            .write(|tx| seed_global_mark(tx, "shadow_closure"))
+            .unwrap();
+        put(&store, "default", "notes/after", "note", json!({}));
+        assert!(hidden("notes/before") && hidden("notes/after"));
+        for table in ["facts", "takes", "timeline_entries"] {
+            assert!(row(table, 7), "{table}");
+        }
+        assert!(
+            OwnerOnlySources::read(&*store.read().unwrap())
+                .unwrap()
+                .guarded()
+        );
+        store.delete_page("notes/before", None).unwrap();
+        assert!(!has_page_mark(&store));
+        store
+            .write(|tx| remove_global_mark(tx, "shadow_closure"))
+            .unwrap();
+        assert!(!hidden("notes/after"));
+        for table in ["facts", "takes", "timeline_entries"] {
+            assert!(!row(table, 7), "{table}");
         }
     }
 

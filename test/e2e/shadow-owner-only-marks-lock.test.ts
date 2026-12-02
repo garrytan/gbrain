@@ -832,16 +832,23 @@ const RACE_MS = 500;
       await r.rpc('state');
       r.child.tick();
       expect({ held: (await brain.ownerOnlyMarkState()).held, shown: await shown(), watermark: watermark() }).toMatchObject({ held: true, shown: [], watermark: { valid: false } });
-      // A pass whose login reads no mark leaves it closed: it deletes nothing it cannot see, and the watermark stays invalid.
+      // A fact the copy stores after the close, while the marks stay unreadable, is hidden too: the closure covers rows
+      // the store did not hold when it closed, not only the rows it held then.
       await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (false)`);
+      const later = await admin.insertFact({ fact: 'Later example fact', entity_slug: 'people/whole-example', source: 'mcp:remember' }, { source_id: 'default' });
+      asReader.publish({ seq: 3, committed_at: Date.now(), items: [{ kind: 'rows', relation: 'facts', selector: { id: String(later.id) }, before_keys: null }] });
+      await asReader.settle();
+      await r.rpc('state');
+      expect(await shown()).toEqual([]);
+      // A pass whose login reads no mark leaves it closed: it deletes nothing it cannot see, and the watermark stays invalid.
       const limited = await new Reconciler({ dir, reads, rpc: r.rpc, follower: r.follower }).run('dirty', ['owner_only_marks']);
       r.child.tick();
       expect({ error: limited.error, shown: await shown(), watermark: watermark() }).toMatchObject({ error: 'owner_only_marks_unreadable', shown: [], watermark: { valid: false } });
-      // A pass that reads every mark reopens what the primary does not mark.
+      // A pass that reads every mark reopens what the primary does not mark, the later fact included.
       await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
       const pass = await r.reconciler.run('full');
       r.child.tick();
-      expect({ error: pass.error, shown: await shown(), watermark: watermark() }).toMatchObject({ error: undefined, shown: ['Open example fact'], watermark: { valid: true } });
+      expect({ error: pass.error, shown: await shown(), watermark: watermark() }).toMatchObject({ error: undefined, shown: ['Later example fact', 'Open example fact'], watermark: { valid: true } });
     } finally {
       await admin.executeRaw(`ALTER POLICY ${POLICY} ON owner_only_marks USING (true)`);
       await admin.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = 'facts'`);
