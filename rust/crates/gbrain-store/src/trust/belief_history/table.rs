@@ -296,7 +296,7 @@ mod tests {
         )
         .unwrap();
         assert!(!single.hidden);
-        assert!(single.value.get("from").is_some() && single.value.get("subjects").is_none());
+        assert!(single.value.contains_key("from") && !single.value.contains_key("subjects"));
     }
 
     #[test]
@@ -318,6 +318,7 @@ mod tests {
         );
     }
 
+    #[test]
     #[should_panic(expected = "listed twice")]
     fn a_kind_listed_twice_is_refused() {
         parse("fact fact.asserted | - | -\nfact fact.asserted | - | -");

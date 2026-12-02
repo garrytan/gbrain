@@ -364,7 +364,7 @@ mod tests {
             json!(["p", "L:not-a-uuid"]).to_string(),
             json!(["p", format!("S:{INC}")]).to_string(),
             json!(["p", format!("S:{INC}x")]).to_string(),
-            json!(["p", format!("S:short:notes/a")]).to_string(),
+            json!(["p", "S:short:notes/a"]).to_string(),
             json!(["p", null]).to_string(),
             json!(["l", l, l, "t", 5, null]).to_string(),
             json!(["lt", ["p", l], "k", "d", "p"]).to_string(),
