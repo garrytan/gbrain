@@ -1635,6 +1635,10 @@ const R_LIVE: &str = "01a1efa3-9ee6-701e-ada3-d202d5776740";
 
 /// Every stored entry but the store's own bookkeeping (counters, the manifest, digest entries).
 fn snapshot(s: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+    // Every write's pre-fold step moves some pending keyword records into the postings
+    // (`keyword/prefold.rs`), so the snapshot compares the folded index: the same answers, one
+    // layout.
+    s.write(|w| crate::keyword::fold_pending(w)).unwrap();
     let read = s.read().unwrap();
     let mut out = Vec::new();
     crate::kv::KvRead::scan(&*read, &[], &[0xFF; 64], false, &mut |k, v| {

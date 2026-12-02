@@ -7,7 +7,7 @@
 
 use crate::env::iso;
 use crate::error::StoreError;
-use crate::facts::{PrivacyPolicy, hidden_by_policy, read_fact};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy, hidden_by_policy, read_fact};
 use crate::journal::{RequestRecord, read_writer_record};
 use crate::kv::{KvRead, scan_prefix};
 use crate::owner_only::OwnerOnlyForm;
@@ -106,9 +106,9 @@ pub enum RowAttributionTarget {
 
 /// A take's or timeline entry's own owner-only test for a caller who is not the owner. The
 /// closed form hides every row while the brain holds an owner-only source or a mark. The
-/// function form reads the row's own mark (`owner_only_marks.rs`: the seed copies the marks of
-/// takes and timeline entries) while the guard is on; the store keeps no `derivation_inputs`.
-/// The row's page is tested apart, as in SQL. A target that names no form takes `closed`.
+/// function form reads the row's own lineage (`owner_only_marks.rs`; the seed copies the marks of takes and timeline
+/// entries) while the guard is on: marked, or derived (by its recorded inputs, `derivation_inputs.rs`) from an
+/// owner-only row. The row's page is tested apart, as in SQL. A target that names no form takes `closed`.
 fn row_owner_only_hidden(
     read: &dyn KvRead,
     form: OwnerOnlyForm,
@@ -264,7 +264,12 @@ impl Store {
                 if f.source_id != *source_id
                     || !slug_match
                     || (*world_only && f.visibility != "world")
-                    || hidden_by_policy(&*read, &f, exclude_private)?
+                    || hidden_by_policy(
+                        &*read,
+                        &f,
+                        exclude_private,
+                        &mut OwnerOnlyCache::default(),
+                    )?
                 {
                     return Ok(None);
                 }

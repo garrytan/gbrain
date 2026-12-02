@@ -405,3 +405,89 @@ fn a_withdrawal_after_the_preview_expires_the_restored_row_again() {
     let id = all[0]["id"].as_u64().unwrap();
     assert!(!row(&b, "people/gus", id).unwrap()["expired_at"].is_null());
 }
+
+/// An ontology row whose event date is unknown (`valid_from` NULL).
+fn undated(b: &Brain, over: Value) -> u64 {
+    let mut row = over;
+    row["valid_from"] = Value::Null;
+    insert(b, row)
+}
+
+#[test]
+fn undated_observations_do_not_collide_on_the_stint_key() {
+    // Postgres counts NULL `valid_from` values distinct in `idx_facts_ontology_stint_dedup`.
+    let b = brain("ontology-repair-undated-stint");
+    let first = undated(&b, json!({}));
+    let second = undated(&b, json!({}));
+    assert_ne!(first, second);
+    assert!(row(&b, "people/dan-old", first).is_some());
+    assert!(row(&b, "people/dan-old", second).is_some());
+}
+
+#[test]
+fn undated_rows_are_not_rekey_duplicates() {
+    // `listRekeyLosers` and `dropRekeyDuplicates` exclude `valid_from IS NULL` rows from the ranking.
+    let b = brain("ontology-repair-undated-rekey");
+    let at_target = undated(&b, json!({ "entity_slug": "people/dan" }));
+    let moving = undated(&b, json!({}));
+    let m = mv(
+        "entity_unfenced",
+        "param3",
+        "own",
+        Some("people/dan-old"),
+        Some("people/dan"),
+    );
+    assert!(losers(&b, &m).is_empty());
+    // The phantom redirect: an undated phantom row and an undated canonical row of the same observation both stay.
+    let b = brain("ontology-repair-undated-migrate");
+    let phantom = undated(
+        &b,
+        json!({ "entity_slug": "dana", "source_markdown_slug": "dana" }),
+    );
+    let canonical = undated(
+        &b,
+        json!({ "entity_slug": "people/dana", "source_markdown_slug": "people/dana" }),
+    );
+    assert_eq!(
+        b.migrate_facts_to_canonical("dana", "people/dana", "default")
+            .unwrap(),
+        1
+    );
+    assert!(
+        row(&b, "people/dana", phantom).is_some(),
+        "phantom row kept"
+    );
+    assert!(
+        row(&b, "people/dana", canonical).is_some(),
+        "canonical row kept"
+    );
+    let _ = (at_target, moving);
+}
+
+#[test]
+fn an_undated_row_is_not_a_restore_duplicate() {
+    // `DUPLICATE_F` compares `d.valid_from = f.valid_from`: NULL never equals NULL.
+    let b = brain("ontology-repair-undated-restore");
+    let own = json!({ "entity_slug": "people/fay", "source": "manual", "visibility": "world" });
+    let mix = |extra: Value| {
+        let mut o = own.clone();
+        for (k, v) in extra.as_object().unwrap() {
+            o[k] = v.clone();
+        }
+        o
+    };
+    undated(
+        &b,
+        mix(json!({ "source_markdown_slug": "people/fay", "row_num": 1 })),
+    );
+    undated(&b, mix(json!({ "source_markdown_slug": "manual" })));
+    let c = candidates(&b)
+        .into_iter()
+        .find(|c| c["row_num"] == json!(1))
+        .expect("the fenced undated row is listed");
+    assert_eq!(
+        restore(&b, &c, json!({})).len(),
+        1,
+        "undated rows never duplicate"
+    );
+}

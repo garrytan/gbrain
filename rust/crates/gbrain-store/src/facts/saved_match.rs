@@ -12,7 +12,7 @@
 //! - `excludePrivate`: the private-provenance policy (`facts/privacy.rs`);
 //! - `projectionEligibleSql('facts', { floor: minTrust })`: a soft-deleted page or a live
 //!   quarantined provenance page hides the row, and the trust floor reads the stamped tier. Its
-//!   `needs_rederive` clause hides nothing: the store keeps no re-derive queue (as `facts/trust.rs`).
+//!   `needs_rederive` clause hides a row a purge marked (`generations/needs_rederive.rs`).
 //!
 //! Each term is `plainto_tsquery('english', term)`, matched against
 //! `to_tsvector('english', fact || ' ' || replace(entity_slug, '-', ' '))`; a term with a CJK
@@ -28,14 +28,14 @@
 //! the caller sends (saved-facts-match.ts); the member refuses any other.
 
 use super::{
-    AUDIT_ROW_SOURCES, FactRecord, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy,
-    hidden_by_quarantine, like, pg_lower_char, ranked_time, source_rows,
+    AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, PrivacyPolicy, hidden_by_deleted_page,
+    hidden_by_policy, hidden_by_quarantine, like, pg_lower_char, ranked_time, source_rows,
 };
 use crate::Store;
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::env::iso;
 use crate::error::Result;
-use crate::keyword::{TsQuery, plainto_tsquery, to_tsvector, ts_matches};
+use crate::keyword::{FtsConfig, TsQuery, plainto_tsquery_in, to_tsvector_in, ts_matches};
 use crate::links::no_nul;
 use crate::trust::{TrustPolicy, TrustTier};
 use serde::Deserialize;
@@ -57,6 +57,9 @@ pub struct SavedFactsMatchQuery {
     pub world_only: bool,
     /// `minTrust`: `trustFloorSql` over the row's stored tier; null sets none.
     pub min_trust: Option<String>,
+    /// The text search configuration (`GBRAIN_FTS_LANGUAGE`): absent is `english`; `german` is
+    /// the other one ported, and any other name refuses.
+    pub fts_config: Option<String>,
 }
 
 /// Rows each pool keeps (`pool_rank <= 200`).
@@ -167,6 +170,7 @@ impl Store {
         texts.extend(q.terms.iter().map(|t| ("terms", t.as_str())));
         texts.extend(q.pats.iter().flatten().map(|p| ("pats", p.as_str())));
         no_nul(OP, &texts)?;
+        let config = FtsConfig::parse(q.fts_config.as_deref())?;
         // `unnest(terms, pats)` pads the shorter array with NULLs.
         let mut kept = Vec::new();
         for i in 0..q.terms.len().max(q.pats.len()) {
@@ -174,7 +178,7 @@ impl Store {
             match q.pats.get(i).cloned().flatten() {
                 Some(pat) => kept.push(Term::Pattern(i + 1, pat)),
                 None => {
-                    let query = plainto_tsquery(term)?;
+                    let query = plainto_tsquery_in(config, term)?;
                     if !query.items.is_empty() {
                         kept.push(Term::Query(i + 1, query));
                     }
@@ -191,14 +195,16 @@ impl Store {
         let read = self.read()?;
         let sources: BTreeSet<&str> = q.sources.iter().map(String::as_str).collect();
         let mut found: Vec<Candidate> = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
         for source in &sources {
             for row in source_rows(&*read, source)? {
                 if !row.active(now)
                     || AUDIT_ROW_SOURCES.contains(&row.source.as_str())
                     || (q.world_only && row.visibility != "world")
-                    || hidden_by_policy(&*read, &row, &q.exclude_private)?
+                    || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                     || hidden_by_deleted_page(&*read, &row)?
                     || hidden_by_quarantine(&*read, &row)?
+                    || super::hidden_by_rederive(&*read, &row)?
                     || !trust.admits(&*read, "facts", row.id, row.tier())?
                 {
                     continue;
@@ -208,7 +214,8 @@ impl Store {
                     .chars()
                     .map(pg_lower_char)
                     .collect();
-                let vector = to_tsvector(&format!("{} {}", row.fact, slug.replace('-', " ")))?;
+                let vector =
+                    to_tsvector_in(config, &format!("{} {}", row.fact, slug.replace('-', " ")))?;
                 let mut matched = Vec::new();
                 for term in &kept {
                     let (index, hit) = match term {
@@ -230,7 +237,7 @@ impl Store {
             b.matched
                 .len()
                 .cmp(&a.matched.len())
-                .then(b.row.valid_from_us.cmp(&a.row.valid_from_us))
+                .then(b.row.at_us().cmp(&a.row.at_us()))
                 .then(b.row.id.cmp(&a.row.id))
         };
         found.sort_by(order);
@@ -265,6 +272,7 @@ impl Store {
         let now = self.env.now_micros();
         let read = self.read()?;
         let mut found = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             if !row
                 .entity_slug
@@ -273,9 +281,10 @@ impl Store {
                 || !row.active(now)
                 || AUDIT_ROW_SOURCES.contains(&row.source.as_str())
                 || (q.world_only && row.visibility != "world")
-                || hidden_by_policy(&*read, &row, &q.exclude_private)?
+                || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_quarantine(&*read, &row)?
+                || super::hidden_by_rederive(&*read, &row)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;
@@ -296,21 +305,27 @@ impl Store {
 
     /// `matchHeadStems(heads, terms)`: one row per head in `heads` order, each with the 1-based
     /// indexes of the terms whose `plainto_tsquery` the head's `to_tsvector` matches, in `terms`
-    /// order. A term that stems to nothing (a stopword) matches no head. English only; the
-    /// TypeScript member refuses another language.
-    pub fn match_head_stems(&self, heads: &[String], terms: &[String]) -> Result<Vec<HeadStemRow>> {
+    /// order. A term that stems to nothing (a stopword) matches no head. `config` is the text
+    /// search configuration (absent: `english`).
+    pub fn match_head_stems(
+        &self,
+        heads: &[String],
+        terms: &[String],
+        config: Option<&str>,
+    ) -> Result<Vec<HeadStemRow>> {
         const OP: &str = "matchHeadStems";
+        let config = FtsConfig::parse(config)?;
         let mut texts: Vec<(&str, &str)> = heads.iter().map(|h| ("heads", h.as_str())).collect();
         texts.extend(terms.iter().map(|t| ("terms", t.as_str())));
         no_nul(OP, &texts)?;
         let queries = terms
             .iter()
-            .map(|t| plainto_tsquery(t))
+            .map(|t| plainto_tsquery_in(config, t))
             .collect::<Result<Vec<TsQuery>>>()?;
         heads
             .iter()
             .map(|h| {
-                let vector = to_tsvector(h)?;
+                let vector = to_tsvector_in(config, h)?;
                 let i = queries
                     .iter()
                     .enumerate()
@@ -337,7 +352,7 @@ fn newest_row_json(row: &FactRecord) -> Value {
         "fact": row.fact,
         "entity_slug": row.entity_slug,
         "kind": row.kind,
-        "valid_from": timestamptz_text(row.valid_from_us),
+        "valid_from": row.valid_from().map(timestamptz_text),
         "source": row.source,
         "source_id": row.source_id,
         "visibility": row.visibility,
@@ -355,9 +370,9 @@ fn row_json(c: &Candidate, need: usize, pool_rank: usize) -> Value {
         "fact": row.fact,
         "entity_slug": row.entity_slug,
         "kind": row.kind,
-        "valid_from": timestamptz_text(row.valid_from_us),
+        "valid_from": row.valid_from().map(timestamptz_text),
         "source": row.source,
-        "at": iso(row.valid_from_us),
+        "at": iso(row.at_us()),
         "dimension": row.dimension,
         "source_id": row.source_id,
         "visibility": row.visibility,

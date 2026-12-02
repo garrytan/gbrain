@@ -146,22 +146,31 @@ impl KvWrite for Spy {
 /// Every wrapper of the write handle chain forwards the four special primitives to the inner
 /// handle, with no read and no put of its own. This runs on the chain `Store::write` builds, so a
 /// wrapper added inside it later (`IndexingWriter(FlaggingWriter(inner))`) must forward them too.
+/// The one read is the chain's own engine swap fence check, which runs once before any wrapper.
 #[test]
 fn the_write_chain_forwards_the_special_primitives() {
     let mut spy = Spy::default();
-    write_chain(&mut spy, &mut |w: &mut dyn KvWrite| {
-        assert_eq!(w.allocate(b"Cseq", 3)?, 7);
-        w.raise_counter(b"Cseq", 9)?;
-        w.add_i64(b"Ccount", 2)?;
-        assert_eq!(w.counter_below(b"Ccount", 5)?, None);
-        Ok(())
-    })
+    write_chain(
+        &mut spy,
+        &crate::write_scope::WriteScope::default(),
+        super::Upkeep::Fold,
+        &mut |w: &mut dyn KvWrite| {
+            assert_eq!(w.allocate(b"Cseq", 3)?, 7);
+            w.raise_counter(b"Cseq", 9)?;
+            w.add_i64(b"Ccount", 2)?;
+            assert_eq!(w.counter_below(b"Ccount", 5)?, None);
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!(
         spy.calls,
         ["allocate", "raise_counter", "add_i64", "counter_below"]
     );
-    assert!(spy.reads.borrow().is_empty());
+    assert_eq!(
+        *spy.reads.borrow(),
+        vec![keys::meta(crate::swap_fence::SWAP_FENCE_RECORD)]
+    );
 }
 
 /// The four counter calls reach the inner handle's own method, not the trait default: a
@@ -171,7 +180,7 @@ fn the_write_chain_forwards_the_special_primitives() {
 #[test]
 fn counter_calls_pass_through_to_the_inner_handle() {
     let mut inner = Spy::default();
-    let mut writer = IndexingWriter::new(&mut inner);
+    let mut writer = IndexingWriter::new(&mut inner, super::Upkeep::Fold);
     assert_eq!(writer.allocate(b"Cseq", 3).unwrap(), 7);
     writer.raise_counter(b"Cseq", 9).unwrap();
     writer.add_i64(b"Ccount", 2).unwrap();
@@ -193,10 +202,15 @@ fn concurrent_counter_writes_through_the_chain_do_not_conflict() {
     let mut b = kv.begin_write().unwrap();
     let mut ids = Vec::new();
     for tx in [&mut a, &mut b] {
-        let id = write_chain(&mut **tx, &mut |w: &mut dyn KvWrite| {
-            w.add_i64(b"Ccount", 1)?;
-            w.allocate(b"Cseq", 1)
-        })
+        let id = write_chain(
+            &mut **tx,
+            &crate::write_scope::WriteScope::default(),
+            super::Upkeep::Fold,
+            &mut |w: &mut dyn KvWrite| {
+                w.add_i64(b"Ccount", 1)?;
+                w.allocate(b"Cseq", 1)
+            },
+        )
         .unwrap();
         ids.push(id);
     }
@@ -210,7 +224,7 @@ fn concurrent_counter_writes_through_the_chain_do_not_conflict() {
 #[test]
 fn an_index_that_is_off_tracks_nothing() {
     let mut spy = Spy::default();
-    let mut w = IndexingWriter::new(&mut spy);
+    let mut w = IndexingWriter::new(&mut spy, super::Upkeep::Fold);
     w.put(&keys::chunk(1, 0), &chunk_json(1, 0)).unwrap();
     w.put(&keys::page("default", "a"), br#"{"id":1}"#).unwrap();
     w.delete(&keys::page("default", "a")).unwrap();
@@ -228,7 +242,7 @@ fn the_wrapper_tracks_by_key_family() {
     spy.data.insert(keys::keyword_index_state(), b"on".to_vec());
     spy.data
         .insert(keys::page("default", "old"), br#"{"id":4}"#.to_vec());
-    let mut w = IndexingWriter::new(&mut spy);
+    let mut w = IndexingWriter::new(&mut spy, super::Upkeep::Fold);
     w.put(&keys::chunk(1, 2), &chunk_json(1, 2)).unwrap();
     w.delete(&keys::chunk(3, 0)).unwrap();
     w.put(&keys::meta("page_search_timeline/5"), b"{}").unwrap();

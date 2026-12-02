@@ -394,13 +394,18 @@ mod tests {
         //   the bound arm of `Store::write`); a rollback writes its counters forward on that same
         //   handle, so it opens no second one;
         // - this module's open-time scan, the keyword index
-        //   repair (`keyword/index_build.rs`, postings only);
+        //   repair (`keyword/index_build.rs`, postings only) and the open-time repair of the
+        //   derivation sweep records' source index (`page_body/purge_record.rs`, index keys only);
         // - `owner_only_marks::mark_native_at_open`, which writes only the native-store marker and
         //   the held record (meta keys, no page) when an existing store opens, and
         //   `owner_only_marks::check_mirror_at_open`, which writes only the owner-only mirror marker
         //   (a meta key, no page) when an existing seeded store opens;
         // - the keyword test modules (`index_build/tests.rs`, `index_writer/tests.rs`), which are
         //   whole files under `#[cfg(test)]`;
+        // - `keyed_index/tests.rs`, a whole file under `#[cfg(test)]` that writes what a format-8
+        //   build leaves (no keyed entries) before the brain opens again;
+        // - `facts/owner_only_once_tests.rs`, a whole file under `#[cfg(test)]` whose counting record
+        //   file passes `begin_write` on to the store it wraps (the store still wraps that handle);
         // - `seed/v0_60_766_tests.rs`, a whole file under `#[cfg(test)]` that writes an older
         //   addon's records into an empty record file before any store opens it;
         // - `test_support.rs`'s `FaultyKv`, which wraps a record store in tests to make a write
@@ -415,6 +420,7 @@ mod tests {
             ("lib.rs", 4),
             ("occ_kv.rs", 4),
             ("owner_only_marks.rs", 2),
+            ("page_body/purge_record.rs", 1),
             ("redb_kv.rs", 7),
             ("seed/v0_60_766_tests.rs", 1),
             ("test_support.rs", 4),
@@ -445,7 +451,8 @@ mod tests {
         assert_eq!(write.matches("write_chain(").count(), 2);
         let chain = &lib[lib.find("fn write_chain<T>").unwrap()..];
         let chain = &chain[..chain.find("\n}\n").unwrap()];
-        assert!(chain.contains("access_flag::FlaggingWriter(inner)"));
+        assert!(chain.contains("keyed_index::KeyedWriter::new(inner)"));
+        assert!(chain.contains("access_flag::FlaggingWriter(&mut keyed)"));
 
         // `bump_page_retrievals` writes with `Store::write`, never a raw handle.
         let ops = code("page_ops/retrievals.rs");

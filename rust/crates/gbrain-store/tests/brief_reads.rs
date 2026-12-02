@@ -236,6 +236,23 @@ fn world_facts_read_the_active_world_facts_among_the_ids_in_id_order() {
     );
 }
 
+#[test]
+fn world_facts_skip_rows_awaiting_rederive() {
+    let b = brain("brief-facts-rederive");
+    let kept = fact(&b, "kept fact", "world");
+    let hidden = fact(&b, "purged fact", "world");
+    b.mark_needs_rederive(&args(json!({
+        "table": "facts", "ids": [hidden.to_string()], "sourceId": "default",
+        "reason": "purged", "hiddenNow": [],
+    })))
+    .unwrap();
+    let rows = b
+        .read_brief_world_facts(&[kept, hidden], None, &open())
+        .unwrap();
+    let got: Vec<u64> = rows.iter().map(|r| r.id).collect();
+    assert_eq!(got, [kept]);
+}
+
 fn body_page(b: &Brain, slug: &str, body: &str, fm: Value) {
     put(
         b,

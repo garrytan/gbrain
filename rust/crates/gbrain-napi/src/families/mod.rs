@@ -60,6 +60,7 @@ mod shared_skill_members;
 mod shared_skill_publication;
 mod snapshot;
 mod sources;
+mod swap_fence;
 mod sync_run_reads;
 mod tags;
 mod timeline;
@@ -135,6 +136,7 @@ mod relations;
 mod remote_links;
 mod salience;
 mod schema_detect;
+mod secret_store;
 mod stats;
 mod sync_orphan_reads;
 mod takes;
@@ -153,3 +155,6 @@ mod withdrawal_pages;
 mod decide_proposals;
 mod source_cr_mode;
 mod synopsis_tier;
+// The page-list, slug-source, access and connector-status reads (rust/docs/store/list-reads.md).
+// The memory-trust evals' harness reads (rust/docs/store/eval-harness-reads.md).
+// The legacy_slug_spellings doctor check's page scan (rust/docs/store/slug-spelling-repair.md).

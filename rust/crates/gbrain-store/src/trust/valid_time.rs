@@ -21,7 +21,9 @@ use super::TrustTier;
 use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
-use crate::facts::{PrivacyPolicy, page_hidden, successor_withholds_reason, version_hidden};
+use crate::facts::{
+    PrivacyPolicy, edition_hidden, live_labelled, page_hidden, successor_withholds_reason,
+};
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
@@ -345,6 +347,8 @@ impl Store {
         else {
             return Ok(json!({ "row": null }));
         };
+        // The labelled-only conjunct of a version asks its live page once, however many versions it has.
+        let live_labelled = live_labelled(&*read, &page, &q.policy)?;
         let versions = page_versions(&*read, page.id)?;
 
         let mut rows: Vec<EditionRow> = versions
@@ -358,7 +362,12 @@ impl Store {
                 // (`replacedBecauseSql`). The last version's successor is the page, which the
                 // caller's own page check covers.
                 let successor_visible = versions.get(i + 1).is_none_or(|n| {
-                    !successor_withholds_reason(&n.page_type, &n.frontmatter, &q.policy)
+                    !successor_withholds_reason(
+                        &n.page_type,
+                        &n.frontmatter,
+                        &q.policy,
+                        live_labelled,
+                    )
                 });
                 // A pruned successor's visibility can no longer be checked: that reason is withheld.
                 let reason = v
@@ -378,7 +387,13 @@ impl Store {
                         &v.compiled_truth,
                         &v.timeline,
                     ),
-                    visible: !version_hidden(&page, &v.page_type, &v.frontmatter, &q.policy),
+                    visible: !edition_hidden(
+                        &page,
+                        &v.page_type,
+                        &v.frontmatter,
+                        &q.policy,
+                        live_labelled,
+                    ),
                     reason,
                     successor_pruned: v.successor_pruned,
 

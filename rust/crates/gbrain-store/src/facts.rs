@@ -5,7 +5,8 @@
 //! countUnconsolidatedFacts, findCandidateDuplicates, consolidateFact, findTrajectory,
 //! getFactsHealth, migrateFactsToCanonical, the `listUnattributedFacts` review-list read and
 //! the `pageCollapseFacts` search read (`facts/collapse.rs`) and the `moveKeptFactRows` fence
-//! row move (`facts/kept_rows.rs`). Other families read the rows
+//! row move (`facts/kept_rows.rs`), and the conversation publication and relink members
+//! (`facts/conversation.rs`, `facts/conversation_reads.rs`). Other families read the rows
 //! through `fact_exists`
 //! (eval capture) and write them through `write_fact` / `delete_fact` (ontology).
 //!
@@ -106,19 +107,21 @@ pub use crate::owner_only::OwnerOnlyForm;
 pub(crate) use crate::owner_only::OwnerOnlySources;
 pub(crate) use fence::jsonb_time;
 pub use fence::{FactRestore, FactSourcePrefix, FenceContext, FenceTarget};
-pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput};
+pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput, FenceRowKey};
 pub use held_cells::{HeldFenceCellKey, HeldFenceCellsInput, HeldFenceMember};
 pub use page_purges::PagePurgeUpsert;
 pub(crate) use page_purges::has_page_purges;
-pub use privacy::PrivacyPolicy;
-use privacy::hidden_by_private_provenance;
+pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
-    OwnerOnlyCache, access_readers, caller_version_hidden, concept_inputs,
-    hidden_by_provenance_page, page_hidden, page_hidden_with, privacy_allows, stamped_rules,
-    successor_withholds_reason, version_hidden,
+    OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
+    concept_inputs, declared_slugs, edition_hidden, hidden_by_provenance_page, live_labelled,
+    owner_reads_page, page_hidden, page_hidden_with, privacy_allows, stamped_rules,
+    successor_withholds_reason,
 };
+use privacy::{hidden_by_private_provenance, hidden_by_private_provenance_with};
 pub use widen::VisibilityWidening;
-use widen::{visibility_admits, world_admits};
+use widen::visibility_admits;
+pub(crate) use widen::world_admits;
 
 use crate::chunks::embedding_dimensions;
 use crate::config::read_config;
@@ -126,9 +129,10 @@ use crate::dream::int4;
 use crate::env::{iso, parse_iso};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
 use crate::keyword::{
-    or_of_lexemes, plainto_tsquery, to_tsvector, ts_matches, ts_rank_cd, with_query_stack,
+    FtsConfig, or_of_lexemes, plainto_tsquery_in, to_tsvector_in, ts_matches, ts_rank_cd,
+    with_query_stack,
 };
-use crate::kv::{KvRead, KvWrite, scan_prefix};
+use crate::kv::{KvRead, KvWrite, for_each_prefix_paged, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::{next_id, read_page};
 use crate::sources::read_source;
@@ -231,13 +235,33 @@ pub(crate) struct FactRecord {
     /// `write_origin`: the provenance JSON of the write that stamped the row (NULL: none).
     #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
     pub write_origin: Option<Value>,
+    /// `source_window`: the conversation window a derived row came from (NULL: none). Absent from
+    /// a record that never had one, so older records read and write byte for byte as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_window: Option<Value>,
     /// The write receipt (`write_*`, `last_*`). Absent in a record stored before it, and omitted
     /// while every column is null. [`write_fact`] stamps it.
     #[serde(skip_serializing_if = "WriteReceipt::is_empty")]
     pub receipt: WriteReceipt,
 }
 
+/// `valid_from` NULL (#10288): the event date is unknown. The row keeps its `valid_from_us` as a plain `i64` (the
+/// stored record does not change shape) and this value, which no real date reaches, means NULL. Read it through
+/// [`FactRecord::valid_from`] or [`FactRecord::at_us`], never as a date: it sorts before every real time, as a
+/// SQL NULL never does.
+pub(crate) const UNDATED_US: i64 = i64::MIN;
+
 impl FactRecord {
+    /// `valid_from`, or `None` when the event date is unknown.
+    pub(crate) fn valid_from(&self) -> Option<i64> {
+        (self.valid_from_us != UNDATED_US).then_some(self.valid_from_us)
+    }
+
+    /// `COALESCE(valid_from, created_at)`: the event date, or the save time when it is unknown.
+    pub(crate) fn at_us(&self) -> i64 {
+        self.valid_from().unwrap_or(self.created_at_us)
+    }
+
     /// The stored tier (`storedTrustTier`).
     pub(crate) fn tier(&self) -> TrustTier {
         TrustTier::stored(Some(&self.trust_tier))
@@ -378,7 +402,7 @@ impl FactRecord {
         out.insert("visibility".into(), json!(self.visibility));
         out.insert("notability".into(), json!(self.notability));
         out.insert("context".into(), json!(self.context));
-        out.insert("valid_from".into(), json!(iso(self.valid_from_us)));
+        out.insert("valid_from".into(), json!(self.valid_from().map(iso)));
         out.insert("valid_until".into(), json!(time(self.valid_until_us)));
         out.insert("expired_at".into(), json!(time(self.expired_at_us)));
         out.insert("superseded_by".into(), json!(self.superseded_by));
@@ -505,9 +529,12 @@ fn index_keys(r: &FactRecord) -> Vec<(Vec<u8>, Option<&'static str>)> {
         &r.value_hash,
         &r.source_markdown_slug,
     ) {
-        let mut key = text_key(STINT, &[&r.source_id, entity, dim, hash, slug]);
-        key.extend_from_slice(&time_bytes(r.valid_from_us));
-        out.push((key, Some(STINT_INDEX)));
+        // A NULL `valid_from` is distinct from every other in the unique index: an undated row holds no stint.
+        if r.valid_from().is_some() {
+            let mut key = text_key(STINT, &[&r.source_id, entity, dim, hash, slug]);
+            key.extend_from_slice(&time_bytes(r.valid_from_us));
+            out.push((key, Some(STINT_INDEX)));
+        }
     }
     out
 }
@@ -608,6 +635,9 @@ pub(crate) fn stint_holder(
     slug: &str,
     valid_from_us: i64,
 ) -> Result<Option<u64>> {
+    if valid_from_us == UNDATED_US {
+        return Ok(None);
+    }
     let mut key = text_key(STINT, &[source_id, entity, dimension, value_hash, slug]);
     key.extend_from_slice(&time_bytes(valid_from_us));
     Ok(read.get(&key)?.as_deref().and_then(keys::be8))
@@ -658,12 +688,28 @@ pub(crate) fn stamp_fact(
 /// with the trust context `trust` ([`stamp_fact`], a `BEFORE` row trigger, so a refusal comes
 /// before a unique-index refusal). A unique index another row holds refuses as Postgres does
 /// (`23505`); the caller's write then rolls back.
+///
+/// An insert (`old` is `None`), or an update that changes a column the trigger watches, runs the
+/// withdrawal guard ([`preserve_withdrawal`]) before the purge refusal: an active row a withdrawal
+/// of its claim reaches is saved expired at the earliest such withdrawal, `valid_until` clamped to
+/// it. Every insert writes through here: `insert_fact`, `insert_facts` and the ontology inserts.
 pub(crate) fn write_fact(
     tx: &mut dyn KvWrite,
     trust: &WriteTrust,
     old: Option<&FactRecord>,
     new: &FactRecord,
 ) -> Result<()> {
+    crate::guest_sources::guard_row(
+        &*tx,
+        crate::guest_sources::GuardTable::Facts,
+        Some(new.source_id.as_str()),
+        match old {
+            None => crate::guest_sources::GuardOp::Insert,
+            Some(old) => crate::guest_sources::GuardOp::Update {
+                content_changed: old.trust_content_changed(new),
+            },
+        },
+    )?;
     let mut stamped = stamp_fact(trust, old, new)?;
     preserve_withdrawal(tx, old, &mut stamped)?;
     let new = &stamped;
@@ -725,6 +771,19 @@ pub(crate) fn delete_fact(
     trust: &WriteTrust,
     row: &FactRecord,
 ) -> Result<()> {
+    // Before it goes: an owner-only fact marks what was derived from it (v322's trigger on `facts`).
+    crate::owner_only_marks::mark_row_before_delete(
+        tx,
+        "facts",
+        row.id,
+        Some(&row.source_id),
+        None,
+    )?;
+    delete_fact_unmarked(tx, trust, row)
+}
+
+/// [`delete_fact`] without the owner-only mark: the row, its index entries and the referrers' `superseded_by`.
+fn delete_fact_unmarked(tx: &mut dyn KvWrite, trust: &WriteTrust, row: &FactRecord) -> Result<()> {
     for (key, _) in index_keys(row) {
         tx.delete(&key)?;
     }
@@ -753,7 +812,8 @@ pub(crate) fn remove_fact(
         return Ok(false);
     };
     if clear_referrers {
-        delete_fact(tx, trust, &row)?;
+        // The shadow follow copies the primary's marks, so this delete writes none.
+        delete_fact_unmarked(tx, trust, &row)?;
     } else {
         for (key, _) in index_keys(&row) {
             tx.delete(&key)?;
@@ -801,6 +861,41 @@ pub(crate) fn count_unexpired(read: &dyn KvRead) -> Result<u64> {
 
 pub(crate) fn source_rows(read: &dyn KvRead, source_id: &str) -> Result<Vec<FactRecord>> {
     rows_under(read, &text_key(BY_SOURCE, &[source_id]))
+}
+
+/// Calls `f` with each fact of the source, in index order, until it returns false: the rows are read a page of ids at a time, so
+/// a stop leaves the later ones unread (the purge receipt's bounded probes stop at their cap).
+pub(crate) fn for_each_source_fact(
+    read: &dyn KvRead,
+    source_id: &str,
+    f: &mut dyn FnMut(&FactRecord) -> bool,
+) -> Result<()> {
+    for_each_prefix_paged(read, &text_key(BY_SOURCE, &[source_id]), 8, &mut |k, _| {
+        let id = k.get(k.len().saturating_sub(8)..).and_then(keys::be8);
+        match id.map(|id| read_fact(read, id)).transpose()?.flatten() {
+            Some(row) => Ok(f(&row)),
+            None => Ok(true),
+        }
+    })
+}
+
+/// Whether some fact of the source is keyed under an entity slug `pred` accepts (the `BY_ENTITY` index).
+pub(crate) fn any_entity_slug(
+    read: &dyn KvRead,
+    source_id: &str,
+    pred: &dyn Fn(&str) -> bool,
+) -> Result<bool> {
+    let prefix = text_key(BY_ENTITY, &[source_id]);
+    let mut found = false;
+    scan_prefix(read, &prefix, false, &mut |k, _| {
+        // `prefix entity_slug \0 id`: the id is the last 8 bytes.
+        let entity = k
+            .get(prefix.len()..k.len().saturating_sub(9))
+            .unwrap_or_default();
+        found = pred(&String::from_utf8_lossy(entity));
+        !found
+    })?;
+    Ok(found)
 }
 
 pub(crate) fn entity_rows(
@@ -1068,7 +1163,7 @@ fn js_number(n: f64) -> String {
 // Arguments.
 
 /// One `NewFact` (plus the fence columns `insertFacts` reads). Times are ISO text; the
-/// TypeScript member fills `valid_from` and computes `value_hash`.
+/// TypeScript member computes `value_hash`; a missing `valid_from` is unknown (NULL, #10288).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NewFactInput {
@@ -1178,13 +1273,15 @@ pub struct FactQuery {
     pub offset: f64,
     pub since: Option<String>,
     pub event_time: bool,
+    /// `includeUndated`: an event-time read keeps the facts whose `valid_from` is unknown, dated by `created_at` (#10288).
+    pub include_undated: bool,
     pub after: Option<KeysetAfter>,
     /// `excludePrivate`: the private-provenance policy (`facts/privacy.rs`).
     pub exclude_private: Option<PrivacyPolicy>,
     /// The caller passed a read eligibility (`eligibilityClause`, engine-sql/facts.ts):
     /// `projectionEligibleSql('facts')` replaces the deleted-page clause, so a row whose live
-    /// provenance page is quarantined is hidden too. The store keeps no `needs_rederive` queue,
-    /// so that clause hides nothing.
+    /// provenance page is quarantined is hidden too, and so is a row a purge marked in
+    /// `needs_rederive` (`generations/needs_rederive.rs`).
     pub eligible: bool,
     /// `eligibility.floor`: `trustFloorSql` over the fact's stored tier; null sets none.
     pub min_trust: Option<String>,
@@ -1204,7 +1301,8 @@ pub struct SupersessionQuery {
     /// `excludePrivate`: the private-provenance policy (`facts/privacy.rs`).
     pub exclude_private: Option<PrivacyPolicy>,
     /// The caller passed a read eligibility: `projectionEligibleSql('facts')` replaces the
-    /// deleted-page clause, so a row whose live provenance page is quarantined is hidden too.
+    /// deleted-page clause, so a row whose live provenance page is quarantined, or a row marked in
+    /// `needs_rederive`, is hidden too.
     pub eligible: bool,
     /// `eligibility.floor`: `trustFloorSql` over the fact's stored tier; null sets none.
     pub min_trust: Option<String>,
@@ -1246,6 +1344,9 @@ pub struct DuplicateQuery {
     pub embedding: Option<String>,
     /// The model of `embedding`: only rows stamped with it compare.
     pub embedding_model: Option<String>,
+    /// The text search configuration (`GBRAIN_FTS_LANGUAGE`): absent is `english`; `german` is
+    /// the other one ported, and any other name refuses.
+    pub fts_config: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1365,7 +1466,7 @@ fn new_record(
         visibility: input.visibility.clone().unwrap_or_else(|| "private".into()),
         notability: input.notability.clone().unwrap_or_else(|| "medium".into()),
         context: input.context.clone(),
-        valid_from_us: opt_time(op, "valid_from", &input.valid_from)?.unwrap_or(now),
+        valid_from_us: opt_time(op, "valid_from", &input.valid_from)?.unwrap_or(UNDATED_US),
         valid_until_us: opt_time(op, "valid_until", &input.valid_until)?,
         source,
         source_session: input.source_session.clone(),
@@ -1539,17 +1640,24 @@ pub(crate) fn hidden_by_deleted_page(read: &dyn KvRead, row: &FactRecord) -> Res
     Ok(false)
 }
 
-/// `privateProvenanceFilterUnderPolicy('facts')`, when the read passes `excludePrivate`. The owner-only sources are
-/// read from the same snapshot for each row (a short scan of the source records).
+/// `privateProvenanceFilterUnderPolicy('facts')`, when the read passes `excludePrivate`. `owner_only` holds the
+/// owner-only sources of the whole read: a read declares one cache for its snapshot and passes it for every row, so
+/// the source records are scanned once per read, not once per row.
 pub(crate) fn hidden_by_policy(
     read: &dyn KvRead,
     row: &FactRecord,
     policy: &Option<PrivacyPolicy>,
+    owner_only: &mut OwnerOnlyCache,
 ) -> Result<bool> {
     match policy {
-        Some(policy) => hidden_by_private_provenance(read, row, policy),
+        Some(policy) => hidden_by_private_provenance_with(read, row, policy, owner_only),
         None => Ok(false),
     }
+}
+
+/// `rederiveHiddenSql('facts')`: a purge marked the row in `needs_rederive`.
+pub(crate) fn hidden_by_rederive(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
+    crate::generations::needs_rederive::is_marked(read, "facts", row.id)
 }
 
 /// `quarantinedProjectionHiddenSql('facts')`: the row's live page carries a `quarantine` key.
@@ -1583,6 +1691,7 @@ impl FactQuery {
         row: &FactRecord,
         now: i64,
         trust: &TrustPolicy,
+        owner_only: &mut OwnerOnlyCache,
     ) -> Result<bool> {
         let eq = |want: &Option<String>, have: &Option<String>| want.is_none() || want == have;
         if !(eq(&self.entity_slug, &row.entity_slug)
@@ -1605,8 +1714,9 @@ impl FactQuery {
             return Ok(false);
         }
         Ok(!hidden_by_deleted_page(read, row)?
-            && !hidden_by_policy(read, row, &self.exclude_private)?
-            && !(self.eligible && hidden_by_quarantine(read, row)?)
+            && !hidden_by_policy(read, row, &self.exclude_private, owner_only)?
+            && !(self.eligible
+                && (hidden_by_quarantine(read, row)? || hidden_by_rederive(read, row)?))
             && trust.admits(read, "facts", row.id, row.tier())?)
     }
 
@@ -1642,9 +1752,9 @@ fn page_of(
 }
 
 /// A fact's newest-first ranking time: its `valid_from`, or its `created_at` when it is dated
-/// after `now` (`CASE WHEN valid_from > now() THEN created_at ELSE valid_from END`).
+/// after `now` or has no date (`CASE WHEN valid_from IS NULL OR valid_from > now() THEN created_at ELSE valid_from END`).
 pub(crate) fn ranked_time(r: &FactRecord, now: i64) -> i64 {
-    if r.valid_from_us > now {
+    if r.valid_from().is_none_or(|from| from > now) {
         r.created_at_us
     } else {
         r.valid_from_us
@@ -1669,8 +1779,12 @@ impl Store {
         let read = self.read()?;
         let now = self.env.now_micros();
         let mut rows = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
         for row in q.candidates(&*read)? {
-            if q.source_id == row.source_id && extra(&row) && q.admits(&*read, &row, now, &trust)? {
+            if q.source_id == row.source_id
+                && extra(&row)
+                && q.admits(&*read, &row, now, &trust, &mut owner_only)?
+            {
                 rows.push(row);
             }
         }
@@ -1861,14 +1975,19 @@ impl Store {
         let offset = count_arg(OP, "offset", q.offset)?;
         let since = time_arg(OP, "since", q.since.as_deref().unwrap_or(""))?;
         let event_time = q.event_time;
+        let include_undated = q.include_undated;
         let time = move |r: &FactRecord| {
             if event_time {
-                r.valid_from_us
+                r.at_us()
             } else {
                 r.created_at_us
             }
         };
-        self.list_facts(OP, q, time, true, offset, move |r| time(r) >= since, false)
+        // `AND valid_from IS NOT NULL` unless `includeUndated`, an event-time read only (#10288).
+        let admit = move |r: &FactRecord| {
+            (!event_time || include_undated || r.valid_from().is_some()) && time(r) >= since
+        };
+        self.list_facts(OP, q, time, true, offset, admit, false)
     }
 
     /// `listFactsKeyset`: rows after the `(created_at, id)` keyset, oldest first, each with
@@ -1898,8 +2017,8 @@ impl Store {
 
     /// `listSupersessions`: rows with a successor, by `COALESCE(expired_at, valid_until)` (NULL
     /// first) then id, both descending. With a read eligibility it also hides a row whose live
-    /// provenance page is quarantined and applies the trust floor and flag suppression; the store
-    /// keeps no `needs_rederive` queue, so that clause hides nothing.
+    /// provenance page is quarantined or that a purge marked in `needs_rederive`, and applies the
+    /// trust floor and flag suppression.
     pub fn list_supersessions(&self, q: &SupersessionQuery) -> Result<Vec<Value>> {
         const OP: &str = "listSupersessions";
         no_nul(OP, &[("sourceId", &q.source_id)])?;
@@ -1908,14 +2027,16 @@ impl Store {
         let trust = TrustPolicy::parse(q.min_trust.as_deref(), q.suppress_flagged)?;
         let read = self.read()?;
         let mut rows = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             let ended = row.expired_at_us.or(row.valid_until_us);
             if row.superseded_by.is_none()
                 || since.is_some_and(|s| ended.is_none_or(|e| e < s))
                 || !visibility_admits(&*read, &q.visibility, &q.widen, &row)?
-                || hidden_by_policy(&*read, &row, &q.exclude_private)?
+                || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 || hidden_by_deleted_page(&*read, &row)?
-                || (q.eligible && hidden_by_quarantine(&*read, &row)?)
+                || (q.eligible
+                    && (hidden_by_quarantine(&*read, &row)? || hidden_by_rederive(&*read, &row)?))
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;
@@ -1990,8 +2111,9 @@ impl Store {
             )?),
             _ => None,
         };
+        let config = FtsConfig::parse(q.fts_config.as_deref())?;
         let query = if q.keyword {
-            match or_of_lexemes(&plainto_tsquery(&q.fact_text)?) {
+            match or_of_lexemes(&plainto_tsquery_in(config, &q.fact_text)?) {
                 Some(query) => Some(query),
                 None => return Ok(Vec::new()),
             }
@@ -2048,7 +2170,7 @@ impl Store {
         let mut ranked = with_query_stack(query.items.len(), || -> Result<Vec<_>> {
             let mut ranked = Vec::new();
             for row in rows {
-                let vector = to_tsvector(&row.fact)?;
+                let vector = to_tsvector_in(config, &row.fact)?;
                 if ts_matches(&vector, &query) {
                     ranked.push((ts_rank_cd(&vector, &query), row));
                 }
@@ -2099,6 +2221,7 @@ impl Store {
         let brain_model = read_config(&*read, "embedding_model")?;
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
         for source in &q.source_ids {
             if source.contains('\0') || !seen.insert(source.clone()) {
                 continue;
@@ -2111,25 +2234,26 @@ impl Store {
                         .is_some_and(|m| row.claim_metric.as_ref() != Some(m))
                     || (kind == "metric" && row.claim_metric.is_none())
                     || (kind == "event" && row.event_type.is_none())
-                    || since.is_some_and(|s| row.valid_from_us < s)
-                    || until.is_some_and(|u| row.valid_from_us > u)
+                    || since.is_some_and(|s| row.at_us() < s)
+                    || until.is_some_and(|u| row.at_us() > u)
                     || hidden_by_deleted_page(&*read, &row)?
                     || hidden_by_quarantine(&*read, &row)?
-                    || hidden_by_policy(&*read, &row, &q.exclude_private)?
+                    || hidden_by_rederive(&*read, &row)?
+                    || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 {
                     continue;
                 }
                 rows.push(row);
             }
         }
-        let mut newest = page_of(rows, |r| r.valid_from_us, true, 0, limit);
+        let mut newest = page_of(rows, |r| r.at_us(), true, 0, limit);
         newest.reverse();
         Ok(newest
             .iter()
             .map(|r| {
                 json!({
                     "fact_id": r.id,
-                    "valid_from": iso(r.valid_from_us),
+                    "valid_from": iso(r.at_us()),
                     "valid_until": r.valid_until_us.map(iso),
                     "metric": r.claim_metric,
                     "value": r.claim_value,
@@ -2191,13 +2315,14 @@ impl Store {
         let read = self.read()?;
         let now = self.env.now_micros();
         let mut rows = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
         for source in sources {
             for row in source_rows(&*read, source)? {
                 if row.entity_slug.is_none()
                     && row.active(now)
                     && (!q.world_only || row.visibility == "world")
                     && !hidden_by_deleted_page(&*read, &row)?
-                    && !hidden_by_policy(&*read, &row, &q.exclude_private)?
+                    && !hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 {
                     rows.push(row);
                 }
@@ -2307,7 +2432,8 @@ fn drop_rekey_duplicates(
             sms?,
             r.dimension.clone()?,
             r.value_hash.clone()?,
-            r.valid_from_us,
+            // `dropRekeyDuplicates` ranks only rows with `valid_from IS NOT NULL`.
+            r.valid_from()?,
         ))
     };
     let moving_ids: HashSet<u64> = moving.iter().map(|r| r.id).collect();
@@ -2578,6 +2704,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn lower_and_the_space_class_match_pglite_on_every_code_point() {
+        use crate::fingerprint_fixture::{lower_mismatches, space_mismatches};
+        assert_eq!(lower_mismatches(pg_lower_char), Vec::<String>::new());
+        assert_eq!(space_mismatches(pg_space), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_day_text_is_utc_midnight_and_an_iso_time_is_kept() {
         let day = day_or_time("expireFactUntil", "until", "2026-06-01").unwrap();
         assert_eq!(Some(day), parse_iso("2026-06-01T00:00:00Z"));
@@ -2644,6 +2777,35 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// #10288: an undated row (`valid_from` NULL) reads as the save time wherever SQL says `COALESCE(valid_from, created_at)`.
+    #[test]
+    fn an_undated_fact_has_no_valid_from_and_reads_as_its_save_time() {
+        let undated = FactRecord {
+            valid_from_us: UNDATED_US,
+            created_at_us: 700,
+            ..row(1, "default", false)
+        };
+        assert_eq!(undated.valid_from(), None);
+        assert_eq!(undated.at_us(), 700);
+        assert_eq!(undated.to_json(false, false)["valid_from"], Value::Null);
+        // Ranked by when it was saved, never by the sentinel.
+        assert_eq!(ranked_time(&undated, 1_000), 700);
+        let dated = FactRecord {
+            valid_from_us: 400,
+            created_at_us: 700,
+            ..row(2, "default", false)
+        };
+        assert_eq!(dated.valid_from(), Some(400));
+        assert_eq!(dated.at_us(), 400);
+        assert_eq!(ranked_time(&dated, 1_000), 400);
+        // A date after now ranks by the save time, as before.
+        assert_eq!(ranked_time(&dated, 300), 700);
+        // The record shape is unchanged: the sentinel survives a store round trip.
+        let back: FactRecord =
+            serde_json::from_slice(&serde_json::to_vec(&undated).unwrap()).unwrap();
+        assert_eq!(back.valid_from(), None);
     }
 
     #[test]

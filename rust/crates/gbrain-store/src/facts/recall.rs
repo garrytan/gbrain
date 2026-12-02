@@ -1,5 +1,6 @@
-//! The six candidate-pool reads of a fact recall (`engine-sql/facts-recall.ts`): `readFactsEmbeddingColumn`,
-//! `listNearestFacts`, `listSlotRows`, `listPoolUnbackedKeys`, `listCallOffCueFacts` and `listPoolEntityPairs`.
+//! The candidate-pool reads of a fact recall (`engine-sql/facts-recall.ts`): `readFactsEmbeddingColumn`,
+//! `listNearestFacts`, `listSlotRows`, `listPoolUnbackedKeys`, `listCallOffCueFacts`, `listPoolEntityPairs` and
+//! `listPooledFactRows`.
 //!
 //! Every pool read admits a row exactly as `listFactsForRelevance` does (`facts/trust.rs`, `Pool::admits`): the source,
 //! the expiry clauses unless `includeExpired`, the audit sources, a quarantined provenance page, the visibility and
@@ -16,13 +17,21 @@
 //! - `listCallOffCueFacts`: for each `(source, entity)` pair, the newest 50 pool rows whose text holds a retraction or
 //!   call-off phrase (`\m(...)\M`, case-insensitive).
 //! - `listPoolEntityPairs`: the distinct `(source, entity)` pairs of the pool rows that have an entity.
+//! - `listPooledFactRows`: the whole rows of the given ids that the pool admits (recall's second read of its ranked ids,
+//!   #10225), in id order.
+//! - `readFactWrittenDates`: memory_recall's date column, the UTC day (`YYYY-MM-DD`) each named fact is valid from.
+//! - `readOwnMemberFactIds`: memory_recall's `own_page` flag, the named facts that sit on the caller's own member page.
 
 use super::embedding::{cosine_distance, parse_vector, to_halfvec};
+use super::forget::fact_number;
+use super::privacy::PrivacyPolicy;
 use super::saved_match::word_char;
 use super::trust::{Pool, PoolArgs, VectorArg, pool_row, similarity};
-use super::{FactRecord, count_arg, invalid, source_rows};
+use super::widen::VisibilityWidening;
+use super::{FactRecord, OwnerOnlyCache, count_arg, invalid, read_fact, source_rows};
 use crate::Store;
 use crate::chunks::embedding_dimensions;
+use crate::env::civil_from_days;
 use crate::error::Result;
 use crate::keyword::pg_lower;
 use crate::links::no_nul;
@@ -30,6 +39,25 @@ use crate::pages::read_page;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+/// `to_char(<instant> AT TIME ZONE 'UTC', 'YYYY-MM-DD')`: the UTC day of `us` (microseconds since the Unix epoch). The year
+/// is at least four digits (`YYYY`), and a year before 1 CE prints as the BC year (`0001` for 1 BC), as Postgres does.
+fn written_day(us: i64) -> String {
+    let (year, month, day) = civil_from_days(us.div_euclid(super::DAY_US));
+    let year = if year > 0 { year } else { 1 - year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The arguments of `readOwnMemberFactIds`: the source and ids asked, the caller's member, and the page policy its member page is
+/// judged by (`privatePagesFilterForCaller`), as the TypeScript member renders it for the caller.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OwnMemberArgs {
+    pub source_id: String,
+    pub ids: Vec<f64>,
+    pub member: String,
+    pub member_page_policy: PrivacyPolicy,
+}
 
 /// Cue facts read per entity at most (`CALL_OFF_DEPTH`).
 const CALL_OFF_DEPTH: usize = 50;
@@ -122,6 +150,14 @@ pub struct PairsArgs {
     pub pool: PoolArgs,
 }
 
+/// `listPooledFactRows`: the fact `ids` to read again under the pool.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct PooledRowsArgs {
+    pub pool: PoolArgs,
+    pub ids: Vec<f64>,
+}
+
 /// `text ~* '\m(<phrases>)\M'`: some phrase starts at a word start and ends at a word end.
 fn has_call_off_cue(text: &str) -> bool {
     let chars: Vec<char> = pg_lower(text).chars().collect();
@@ -154,9 +190,10 @@ fn admitted(store: &Store, op: &str, args: &PoolArgs) -> Result<Vec<FactRecord>>
     let read = store.read()?;
     let pool = Pool::new(op, args, store.env.now_micros())?;
     let mut out = Vec::new();
+    let mut owner_only = OwnerOnlyCache::default();
     for source in &pool.sources {
         for row in source_rows(&*read, source)? {
-            if pool.admits(&*read, &row)? {
+            if pool.admits(&*read, &row, &mut owner_only)? {
                 out.push(row);
             }
         }
@@ -245,7 +282,8 @@ impl Store {
                             if wanted.contains(&(f.source_id.as_str(), entity.as_str(), dimension.as_str())))
             })
             .collect();
-        rows.sort_by(|a, b| a.valid_from_us.cmp(&b.valid_from_us).then(a.id.cmp(&b.id)));
+        // `ORDER BY f.valid_from, f.id`: an unknown date sorts last.
+        rows.sort_by_key(|f| (f.valid_from().is_none(), f.valid_from_us, f.id));
         Ok(rows.iter().map(plain_row).collect())
     }
 
@@ -297,13 +335,16 @@ impl Store {
                     .as_deref()
                     .is_some_and(|e| wanted.contains(&(f.source_id.as_str(), e)))
                     && has_call_off_cue(&f.fact)
+                    && f.valid_from().is_some()
             })
             .collect();
-        // The window's order: each partition (source, entity), newest first.
+        // The window's order: each partition (source, entity), newest first by the ranking time (a fact dated
+        // after now ranks as of when it was saved); a fact with no event date is not a cue (#10288).
+        let now = self.env.now_micros();
         rows.sort_by(|a, b| {
             (&a.source_id, &a.entity_slug)
                 .cmp(&(&b.source_id, &b.entity_slug))
-                .then(b.valid_from_us.cmp(&a.valid_from_us))
+                .then(super::ranked_time(b, now).cmp(&super::ranked_time(a, now)))
                 .then(b.id.cmp(&a.id))
         });
         let mut kept = Vec::new();
@@ -332,5 +373,215 @@ impl Store {
             .into_iter()
             .map(|(source, entity)| json!({ "source_id": source, "entity_slug": entity }))
             .collect())
+    }
+
+    /// `listPooledFactRows`: the whole rows of `ids` that the pool admits now (a fact whose visibility, provenance or
+    /// trust narrowed since the pool read is left out), in id order, a repeated id once and an id below 1 naming no row.
+    pub fn list_pooled_fact_rows(&self, args: &PooledRowsArgs) -> Result<Vec<Value>> {
+        const OP: &str = "listPooledFactRows";
+        let mut ids = BTreeSet::new();
+        for id in &args.ids {
+            if let Some(id) = fact_number(OP, *id)? {
+                ids.insert(id);
+            }
+        }
+        let read = self.read()?;
+        let pool = Pool::new(OP, &args.pool, self.env.now_micros())?;
+        let mut out = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
+        for id in ids {
+            if let Some(row) = read_fact(&*read, id)?
+                && pool.admits(&*read, &row, &mut owner_only)?
+            {
+                out.push(row.to_json(false, false));
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Store {
+    /// `listFactSourcePages(ids)` (search/facts-arm.ts applyFactSourcePages): for each distinct id, the live page of the
+    /// fact's source whose slug is the fact's `source_markdown_slug`, when that slug is set and is not the fact's entity
+    /// (`IS DISTINCT FROM`), as `{ id, page_id, slug, title, type }`; facts of any source, in id order (the SQL sets no
+    /// order). A missing fact or page gives no row.
+    pub fn list_fact_source_pages(&self, ids: &[f64]) -> Result<Vec<Value>> {
+        let mut wanted = BTreeSet::new();
+        for id in ids {
+            if let Ok(id) = u64::try_from(super::bigint("listFactSourcePages", "ids", *id)?) {
+                wanted.insert(id);
+            }
+        }
+        let read = self.read()?;
+        let mut out = Vec::new();
+        for id in wanted {
+            let Some(fact) = super::read_fact(&*read, id)? else {
+                continue;
+            };
+            let Some(holding) = fact.source_markdown_slug.as_deref() else {
+                continue;
+            };
+            if fact.entity_slug.as_deref() == Some(holding) {
+                continue;
+            }
+            let Some(page) = read_page(&*read, &fact.source_id, holding)? else {
+                continue;
+            };
+            if page.deleted_at_us.is_some() {
+                continue;
+            }
+            out.push(json!({ "id": fact.id, "page_id": page.id, "slug": page.slug, "title": page.title, "type": page.page_type }));
+        }
+        Ok(out)
+    }
+
+    /// `readFactWrittenDates(ids)` (ops/qm-memory.ts, memory_recall's date column): for each distinct id that names a fact
+    /// (of any source and any state; the SQL has no other predicate), `{ id, d }` with `d` the day the fact is valid from,
+    /// in UTC, as `to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD')` writes it: a fact with no event
+    /// date (`valid_from` is nullable since migration v339) gets the day it was saved ([`FactRecord::at_us`]). A missing fact
+    /// gives no row; the rows come in id order (the SQL sets none, and the caller keys them by id).
+    pub fn read_fact_written_dates(&self, ids: &[f64]) -> Result<Vec<Value>> {
+        let mut wanted = BTreeSet::new();
+        for id in ids {
+            if let Ok(id) = u64::try_from(super::bigint("readFactWrittenDates", "ids", *id)?) {
+                wanted.insert(id);
+            }
+        }
+        let read = self.read()?;
+        let mut out = Vec::new();
+        for id in wanted {
+            if let Some(fact) = super::read_fact(&*read, id)? {
+                out.push(json!({ "id": fact.id, "d": written_day(fact.at_us()) }));
+            }
+        }
+        Ok(out)
+    }
+
+    /// `readOwnMemberFactIds(sourceId, ids)` (access/member-facts.ts `ownMemberFactIds`, memory_recall's `own_page`): of the
+    /// distinct `ids`, the facts of `source_id` that are private and sit on the caller's own member page, whose live page names
+    /// `member:<member>` as a reader and passes the page policy the caller sent (`memberFactAdmitSql`, the same admission the widened
+    /// fact lists apply: `VisibilityWidening::member_admits`). `{ id }` rows in id order; a missing or negative id gives none.
+    pub fn read_own_member_fact_ids(&self, a: &OwnMemberArgs) -> Result<Vec<Value>> {
+        let mut wanted = BTreeSet::new();
+        for id in &a.ids {
+            if let Ok(id) = u64::try_from(super::bigint("readOwnMemberFactIds", "ids", *id)?) {
+                wanted.insert(id);
+            }
+        }
+        let widening = VisibilityWidening {
+            member: Some(a.member.clone()),
+            member_page_policy: Some(a.member_page_policy.clone()),
+            private_fact_sources: Vec::new(),
+        };
+        let read = self.read()?;
+        let mut out = Vec::new();
+        for id in wanted {
+            let Some(fact) = super::read_fact(&*read, id)? else {
+                continue;
+            };
+            if fact.source_id == a.source_id
+                && fact.visibility == "private"
+                && widening.member_admits(&*read, &fact)?
+            {
+                out.push(json!({ "id": fact.id }));
+            }
+        }
+        Ok(out)
+    }
+
+    /// `listTypedClaimFactsAtPages(pageSlugs, entitySlugs)`: the facts whose `source_markdown_slug` is one of
+    /// `page_slugs`, whose entity is one of `entity_slugs` and whose `claim_metric` is set, of any source and any state
+    /// (the SQL has no other predicate), as `{ id, source_markdown_slug, source_id, entity_slug, claim_metric,
+    /// claim_period, valid_from }` with `valid_from` as ISO text. The rows come in source, entity and id order (the SQL
+    /// sets none).
+    pub fn list_typed_claim_facts_at_pages(
+        &self,
+        page_slugs: &[String],
+        entity_slugs: &[String],
+    ) -> Result<Vec<Value>> {
+        let pages: BTreeSet<&str> = page_slugs.iter().map(String::as_str).collect();
+        let entities: BTreeSet<&str> = entity_slugs.iter().map(String::as_str).collect();
+        let mut out = Vec::new();
+        if pages.is_empty() || entities.is_empty() {
+            return Ok(out);
+        }
+        let read = self.read()?;
+        for source in crate::sources::all_sources(&*read)? {
+            for entity in &entities {
+                for fact in super::entity_rows(&*read, &source.id, entity)? {
+                    let (Some(page), Some(metric)) = (
+                        fact.source_markdown_slug.as_deref(),
+                        fact.claim_metric.as_deref(),
+                    ) else {
+                        continue;
+                    };
+                    if !pages.contains(page) {
+                        continue;
+                    }
+                    out.push(json!({
+                        "id": fact.id,
+                        "source_markdown_slug": page,
+                        "source_id": fact.source_id,
+                        "entity_slug": entity,
+                        "claim_metric": metric,
+                        "claim_period": fact.claim_period,
+                        "valid_from": fact.valid_from().map(crate::env::iso),
+                    }));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `listFactHoldingRefs(ids)`: `{ id, source_id, slug, entity_slug }` for each of `ids` that names a fact, with
+    /// `slug` its `source_markdown_slug`; facts of any source and any state, in id order (the SQL sets no order). A
+    /// missing fact gives no row.
+    pub fn list_fact_holding_refs(&self, ids: &[f64]) -> Result<Vec<Value>> {
+        let mut wanted = BTreeSet::new();
+        for id in ids {
+            if let Ok(id) = u64::try_from(super::bigint("listFactHoldingRefs", "ids", *id)?) {
+                wanted.insert(id);
+            }
+        }
+        let read = self.read()?;
+        let mut out = Vec::new();
+        for id in wanted {
+            if let Some(fact) = super::read_fact(&*read, id)? {
+                out.push(json!({ "id": fact.id, "source_id": fact.source_id, "slug": fact.source_markdown_slug, "entity_slug": fact.entity_slug }));
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod written_day_tests {
+    use super::written_day;
+    use crate::env::days_from_civil;
+
+    fn day(y: i64, m: i64, d: i64, extra_us: i64) -> String {
+        written_day(days_from_civil(y, m, d) * super::super::DAY_US + extra_us)
+    }
+
+    /// The same statement run on PGLite and Postgres 16 gave these days (`make_timestamptz(y, m, d, 0, 0, 0, 'UTC')`;
+    /// a negative `y` is a BC year there, so astronomical year 0 is 1 BC and prints `0001`).
+    #[test]
+    fn prints_the_utc_day_as_to_char_does() {
+        assert_eq!(
+            day(2026, 12, 31, 23 * 3_600_000_000 + 30 * 60_000_000),
+            "2026-12-31"
+        );
+        assert_eq!(day(2026, 1, 1, 30 * 60_000_000), "2026-01-01");
+        assert_eq!(day(50, 3, 4, 0), "0050-03-04");
+        assert_eq!(day(1, 3, 4, 0), "0001-03-04");
+        assert_eq!(day(-4, 3, 4, 0), "0005-03-04");
+        assert_eq!(day(0, 3, 4, 0), "0001-03-04");
+        assert_eq!(day(10_000, 3, 4, 0), "10000-03-04");
+    }
+
+    #[test]
+    fn a_time_before_the_epoch_rounds_down_to_its_own_day() {
+        assert_eq!(written_day(-1), "1969-12-31");
+        assert_eq!(written_day(0), "1970-01-01");
     }
 }
