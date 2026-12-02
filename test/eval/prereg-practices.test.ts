@@ -47,6 +47,18 @@ describe('checkEntry passes', () => {
       e.judge_check = { model_judge: false, reason: 'exact-match scorer' };
     })).toEqual([]);
   });
+
+  test('an under-500 counted plan with a futility-only interim look (no early success stop)', () => {
+    expect(counted(e => {
+      e.paid_tier = 'under-500';
+      e.interim_look = {
+        at_units_fraction: 0.5,
+        bounds: 'futility-only',
+        alpha: 0.05,
+        futility_stop: 'stop only when exact 95% intervals already exclude both bars; no early success stop',
+      };
+    })).toEqual([]);
+  });
 });
 
 describe('checkEntry refuses', () => {
@@ -149,13 +161,37 @@ describe('checkEntry refuses', () => {
     expect(counted(e => { e.interim_look = { not_required: 'too expensive' }; })[0]).toContain('interim_look is required above $500 paid');
   });
 
-  test('an interim look that is not at half the units, not O\'Brien-Fleming, has no alpha or no futility stop', () => {
+  test('an interim look that is not at half the units, has unsupported bounds, has no alpha or no futility stop', () => {
     expect(counted(e => { e.interim_look = { at_units_fraction: 0.3, bounds: 'pocock' }; })).toEqual([
       'interim_look.at_units_fraction must be 0.5: one look at half the units (R113)',
-      'interim_look.bounds must be "obrien-fleming" (R113)',
+      'interim_look.bounds must be "obrien-fleming" for over-500 plans (R113)',
       "interim_look.alpha must be the plan's own alpha, above 0 and below 0.5 (R113)",
       'interim_look.futility_stop must state the futility rule (R113)',
     ]);
+  });
+
+  test('an over-500 plan with futility-only bounds is refused (R113)', () => {
+    expect(counted(e => {
+      e.paid_tier = 'over-500';
+      e.interim_look = {
+        at_units_fraction: 0.5,
+        bounds: 'futility-only',
+        alpha: 0.05,
+        futility_stop: 'stop only for futility',
+      };
+    })).toEqual(['interim_look.bounds must be "obrien-fleming" for over-500 plans (R113)']);
+  });
+
+  test('an under-500 plan with unsupported bounds such as pocock is refused', () => {
+    expect(counted(e => {
+      e.paid_tier = 'under-500';
+      e.interim_look = {
+        at_units_fraction: 0.5,
+        bounds: 'pocock',
+        alpha: 0.05,
+        futility_stop: 'stop for futility',
+      };
+    })).toEqual(['interim_look.bounds must be "obrien-fleming" or "futility-only" (R113)']);
   });
 
   test('an under-500 plan with no interim_look field at all', () => {

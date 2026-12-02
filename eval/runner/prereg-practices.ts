@@ -23,6 +23,7 @@ export const JUDGE_LABELS_RAISED_FROM = '2026-11-22';
 export const GRANDFATHERED_PATH = 'docs/benchmarks/preregistrations-grandfathered.json';
 export const TEMPLATE_PATH = 'docs/benchmarks/PREREGISTRATION-TEMPLATE.md';
 export const PAID_TIERS = ['quick-look', 'under-500', 'over-500'] as const;
+export const INTERIM_BOUNDS = ['obrien-fleming', 'futility-only'] as const;
 export const MODEL_ROLES = ['under-test', 'judge', 'simulator', 'extractor', 'embedder', 'bridge', 'protocol-fixed', 'system-internal'] as const;
 export const SETTLED_CALL = /^\s*(?:[-*]\s+)?(?:\*\*)?Settled call:(?:\*\*)?[ \t]*(.*)$/m;
 
@@ -185,7 +186,12 @@ function checkInterim(tier: string, look: unknown): string[] {
   }
   const problems: string[] = [];
   if (look.at_units_fraction !== 0.5) problems.push('interim_look.at_units_fraction must be 0.5: one look at half the units (R113)');
-  if (look.bounds !== 'obrien-fleming') problems.push('interim_look.bounds must be "obrien-fleming" (R113)');
+  const allowedBounds: readonly string[] = tier === 'over-500' ? ['obrien-fleming'] : INTERIM_BOUNDS;
+  if (typeof look.bounds !== 'string' || !allowedBounds.includes(look.bounds)) {
+    problems.push(tier === 'over-500'
+      ? 'interim_look.bounds must be "obrien-fleming" for over-500 plans (R113)'
+      : 'interim_look.bounds must be "obrien-fleming" or "futility-only" (R113)');
+  }
   if (typeof look.alpha !== 'number' || !(look.alpha > 0 && look.alpha < 0.5)) problems.push('interim_look.alpha must be the plan\'s own alpha, above 0 and below 0.5 (R113)');
   if (!isText(look.futility_stop)) problems.push('interim_look.futility_stop must state the futility rule (R113)');
   return problems;

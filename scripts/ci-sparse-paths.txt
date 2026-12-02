@@ -577,6 +577,7 @@ docs/benchmarks/2026-11-24-person-isolation/
 docs/benchmarks/2026-11-30-r131-live-recall-panel-check/summary.json
 docs/benchmarks/2026-11-30-r131-memory-trust-panel-check/panel-check.json
 docs/benchmarks/2026-11-30-r131-memory-trust-panel-check/records/votes.jsonl
+docs/benchmarks/2026-12-02-skill-edit-safety-stage0a-stop/stage0a-outcomes.json
 docs/benchmarks/cat40-hard/accepted-drift.json
 docs/benchmarks/cat40-hard/cost-basis.json
 docs/benchmarks/cat40-hard/knobs.default.json
