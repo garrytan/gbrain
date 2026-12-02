@@ -5,13 +5,14 @@ import type { BrainEngine } from '../engine.ts';
 import { fenceLockRow, syncLockId, tryAcquireDbLock } from '../db-lock.ts';
 import type { GBrainConfig } from '../config.ts';
 import { contentHash } from '../utils.ts';
-import { OperationError } from '../ops/contract.ts';
+import { opError, OperationError } from '../ops/contract.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import { sha256, stableJson } from '../persistence/digest.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { managedPersistenceEnabled, getWorktreeBinding } from '../persistence/ownership.ts';
 import { sourceSpeakerOwnerStamp, type SpeakerOwnerMarker } from './speaker-owner.ts';
 import { positive, proveStoredSpeakerOwner, spliceSpeakerOwnerFrontmatter, type ProofPage } from './speaker-backfill-proof.ts';
+import { ownerMemberId } from '../access/owner.ts';
 import { readRecordedOwnerEntities } from './owner-entity-record.ts';
 import { parseGoogleSourceConfig } from '../google/source-config.ts';
 import { readProjectionSnapshot, preparePageProjection, installPageProjection } from '../page-state/projections.ts';
@@ -49,7 +50,7 @@ interface BackfillOptions { sourceId: string; slugs?: string[]; limit?: number; 
 interface Source { id: string; kind: Kind; incarnation: string; account: string | null; local_path: string | null; config: Record<string, unknown> }
 interface Item {
   page_id: number; slug: string; revision: string; old_content_hash: string; new_content_hash: string; content_author: string; marker: SpeakerOwnerMarker;
-  file_mode: 'database' | 'managed' | 'google_file' | 'owned_folder'; expected_file_sha: string | null; post_file_sha: string | null;
+  file_mode: 'database' | 'managed' | 'google_git' | 'google_file' | 'owned_folder'; expected_file_sha: string | null; post_file_sha: string | null;
 }
 export interface IdentityBackfillPreview {
   source_id: string; source_kind: Kind; source_incarnation: string; member: string | null; bound_members: string[];
@@ -75,7 +76,10 @@ async function sourceFor(engine: BrainEngine, id: string, brainFlag?: string): P
 async function isMemberRebound(engine: BrainEngine, source: Source, member: string | null): Promise<boolean> {
   if (source.kind !== 'imessage') return false;
   const recorded = await readRecordedOwnerEntities(engine, source.id);
-  return recorded.some(entry => entry.member !== null && entry.member !== member);
+  if (!recorded.length) return false;
+  const brainOwner = member !== null ? await ownerMemberId(engine) : null;
+  return recorded.some(entry => (entry.member !== null && entry.member !== member)
+    || (entry.member === null && member !== null && member !== brainOwner));
 }
 const storedSelect = `SELECT p.id,p.slug,p.type,p.title,p.compiled_truth,p.timeline,p.frontmatter,p.source_path,p.body_storage,
   p.knowledge_revision AS revision,p.content_hash,p.content_author,p.content_author_hash,ARRAY(SELECT t.tag FROM tags t WHERE t.page_id=p.id) AS tags
@@ -112,11 +116,25 @@ async function fileLocation(engine: BrainEngine, source: Source, page: StoredPag
     return { mode: 'owned_folder' as const, root: dest.folder, path: join(dest.folder, rel), rel, owned, dest };
   }
   const dir = parseGoogleSourceConfig(source.config ?? {}, source.local_path ?? '').dir;
-  if (!dir || isPrivacyPrivatePage(page) || await isWriteThroughDisabled(engine) || isSourceDbOnlySlug(dir, page.slug, 'refuse')) return null;
+  if (!dir || await isWriteThroughDisabled(engine) || isSourceDbOnlySlug(dir, page.slug, 'refuse')) return null;
   const path = join(dir, rel);
   if (!isWriteTargetContained(path, dir)) throw drift(source.id, page.slug, brainFlag);
-  return { mode: 'google_file' as const, path, root: dir, rel };
+  const top = git(dir, ['rev-parse', '--show-toplevel']);
+  if (top.code !== 0) {
+    if (/not a git repository/i.test(top.stderr)) return { mode: 'google_file' as const, path, root: dir, rel };
+    throw opError('git_unavailable', `Could not inspect Git state for ${dir}: ${top.stderr.trim() || 'git rev-parse failed'}`,
+      'Fix the Git repository permissions or safe.directory configuration before retrying.');
+  }
+  const repo = top.stdout.trim();
+  const tracked = git(repo, ['ls-files', '--error-unmatch', '--', path]);
+  if (tracked.code === 0) return { mode: 'google_git' as const, path, root: dir, rel, repo };
+  if (tracked.code === 1) return { mode: 'google_file' as const, path, root: dir, rel };
+  throw opError('git_unavailable', `Could not check Git tracking state for ${path}: ${tracked.stderr.trim() || 'git ls-files failed'}`,
+    'Fix the Git repository state before retrying.');
 }
+
+const isDriftError = (error: unknown) => error instanceof OperationError
+  && (error.code === 'file_database_drift' || error.detail === 'file_database_drift' || error.detail === 'canonical_file_missing');
 
 async function fileEvidence(engine: BrainEngine, source: Source, page: StoredPage, marker: SpeakerOwnerMarker, brainFlag?: string): Promise<
   { ok: true; file_mode: Item['file_mode']; expected_file_sha: string | null; post_file_sha: string | null } | { ok: false }
@@ -131,7 +149,7 @@ async function fileEvidence(engine: BrainEngine, source: Source, page: StoredPag
     if (!content || !snapshot || snapshot.revision !== page.revision || !await fileMatchesSnapshot(engine, page.slug, bytes, snapshot, loc.rel)) return { ok: false };
     return { ok: true, file_mode: loc.mode, expected_file_sha: sha256(bytes), post_file_sha: sha256(content) };
   } catch (error) {
-    if (error instanceof OperationError && (error.code === 'file_database_drift' || error.detail === 'file_database_drift')) return { ok: false };
+    if (isDriftError(error)) return { ok: false };
     throw error;
   }
 }
@@ -184,7 +202,7 @@ export async function previewIdentityBackfill(engine: BrainEngine, opts: Backfil
 type Outcome = 'applied' | 'already_applied' | 'changed' | 'file_drift';
 type Manifest = Pick<IdentityBackfillPreview, 'source_id' | 'source_incarnation' | 'source_kind' | 'member'>;
 
-async function checkItem(engine: BrainEngine, manifest: Manifest, item: Item, brainFlag?: string) {
+async function checkItem(engine: BrainEngine, manifest: Manifest, item: Item, brainFlag?: string, verifyFile = true) {
   const source = await sourceFor(engine, manifest.source_id, brainFlag);
   if (source.incarnation !== manifest.source_incarnation || source.kind !== manifest.source_kind
       || (await sourceSpeakerOwnerStamp(engine, source.id))?.member !== manifest.member
@@ -197,11 +215,20 @@ async function checkItem(engine: BrainEngine, manifest: Manifest, item: Item, br
   const proof = proveStoredSpeakerOwner(page, source.kind, { member: manifest.member }, source.account);
   if (!('marker' in proof) || stableJson(proof.marker) !== stableJson(item.marker)
       || markedHash(page, proof.marker) !== item.new_content_hash) return 'changed' as const;
+  if (verifyFile) {
+    try {
+      const loc = await fileLocation(engine, source, page, brainFlag);
+      if ((loc?.mode ?? 'database') !== item.file_mode) return 'file_drift' as const;
+    } catch (error) {
+      if (isDriftError(error)) return 'file_drift' as const;
+      throw error;
+    }
+  }
   return { source, page };
 }
 
 async function applySpeakerOwnerPatchInTx(tx: BrainEngine, manifest: Manifest, item: Item, beforePatch?: (source: Source, page: StoredPage) => Promise<void>): Promise<Outcome> {
-  const checked = await checkItem(tx, manifest, item);
+  const checked = await checkItem(tx, manifest, item, undefined, false);
   if (typeof checked === 'string') return checked;
   const { source, page } = checked;
   const current = await readProjectionSnapshot(tx, item.slug, source.id, { allowUnsealed: true });
@@ -249,6 +276,7 @@ export async function prepareIdentityBackfill(engine: BrainEngine, row: WriteReq
       || item.page_id !== Number(row.page_id) || item.revision !== row.intent.expected_revision) throw new OperationError('revision_conflict', 'The admitted page does not match its approved revision.',
     `Preview the source again with gbrain identity backfill --source ${row.source_id} --json.`);
   const check = await checkItem(engine, m, item);
+  if (check === 'file_drift') throw drift(m.source_id, item.slug);
   if (typeof check === 'string') throw new OperationError('revision_conflict', 'The page or its owner changed before publication.',
     `Preview the source again with gbrain identity backfill --source ${row.source_id} --json.`);
   let file: PreparedMutation['file'];
@@ -326,20 +354,18 @@ async function writeUnmanagedFile(tx: BrainEngine, source: Source, page: StoredP
     if (dest.pushUrls.length) await retryCommit(applyArgv, () => commitAndPush({ repo: dest.root, pushOnly: true }), retryDelayMs);
     return;
   }
-  const top = git(loc.root, ['rev-parse','--show-toplevel']);
-  if (top.code !== 0) {
+  if (loc.mode === 'google_file') {
     const content = await replaceGoogleFile(tx, source, item, loc.path, brainFlag);
     if (readReviewedFile(loc.path, source.id, item.slug, brainFlag) !== content) throw drift(source.id, item.slug, brainFlag);
     return;
   }
-  const repo = top.stdout.trim();
   await retryCommit(applyArgv, async () => {
-    const lock = acquireCommitLock(repo);
+    const lock = acquireCommitLock(loc.repo);
     const prev = process.env[COMMIT_LOCK_ENV];
     process.env[COMMIT_LOCK_ENV] = lock.lockPath;
     try {
       const content = await replaceGoogleFile(tx, source, item, loc.path, brainFlag);
-      commitAndPush({ repo, paths: [loc.path], message });
+      commitAndPush({ repo: loc.repo, paths: [loc.path], message });
       if (readReviewedFile(loc.path, source.id, item.slug, brainFlag) !== content) throw drift(source.id, item.slug, brainFlag);
     } finally {
       if (prev === undefined) delete process.env[COMMIT_LOCK_ENV];

@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { git } from '../src/core/git/git-run.ts';
 import * as commitPushMod from '../src/core/git/commit-push.ts';
+import * as gitRunMod from '../src/core/git/git-run.ts';
 import { commitOwnedBatch, readOwnedState, writeOwnedState } from '../src/core/owned-folder/writer.ts';
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import { imessageChatKey, imessagePagePath } from '../src/core/imessage/render.ts';
@@ -184,7 +185,17 @@ for (const backend of testBackends()) describe(`[${backend}] identity backfill`,
     await recordOwnerEntityChoice(engine, sourceId, aliceId, aliceId.entity.slug);
     await engine.executeRaw('DELETE FROM access_member_sources WHERE source_id=$1', [sourceId]);
     await bindMemberSource(engine, 'bob-example', sourceId);
+    const bobId = await ownerIdentity(engine, { member: 'bob-example' });
+    // Even after Bob publishes an owner fact (which updates op_checkpoints), Alice's prior-member record must stay so backfill stays refused.
+    await recordOwnerEntityChoice(engine, sourceId, bobId, bobId.entity.slug);
     await expect(preview(engine, { sourceId })).rejects.toMatchObject({ code: 'shared_source_unowned' });
+    // Personal brain (member: null) later bound to a non-owner member must also refuse backfill.
+    const { setOwner } = await import('../src/core/access/owner.ts');
+    await setOwner(engine, 'alice-example');
+    await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES('imsg-personal','imsg-personal','{"kind":"imessage"}')`);
+    await recordOwnerEntityChoice(engine, 'imsg-personal', { ...aliceId, member: null, entity: { slug: 'memory/owner', basis: 'reserved_page', source_id: null } }, 'memory/owner');
+    await bindMemberSource(engine, 'bob-example', 'imsg-personal');
+    await expect(preview(engine, { sourceId: 'imsg-personal' })).rejects.toMatchObject({ code: 'shared_source_unowned' });
   });
 });
 
@@ -378,7 +389,7 @@ for (const backend of testBackends()) describe(`[${backend}] connector files dur
       gGit('commit', '-qm', 'Add canonical g_dir mail');
       const preview = await previewIdentityBackfill(engine, { sourceId, brainFlag: 'work' });
       expect(preview.eligible).toBe(1);
-      expect(preview.items[0]!.file_mode).toBe('google_file');
+      expect(preview.items[0]!.file_mode).toBe('google_git');
       expect(preview.apply_argv.slice(0, 3)).toEqual(['gbrain', '--brain', 'work']);
       let lockHeldDuringCommit = false;
       const realCommit = commitPushMod.commitAndPush;
@@ -392,6 +403,44 @@ for (const backend of testBackends()) describe(`[${backend}] connector files dur
       expect(lockHeldDuringCommit).toBe(true);
       expect(readFileSync(gPath, 'utf8')).toContain('speaker_owner: ');
       expect(existsSync(join(root, relPath))).toBe(false);
+
+      // Untracked Google file inside enclosing Git repo must NOT be staged or pushed via commitAndPush,
+      // and private unmanaged Google emails with write-through on still update their canonical file on disk.
+      const t2 = { threadId: 'gdir-untracked-private', account, messages: [msg(`Alice Example <${account}>`, ['SENT'])] };
+      const { relPath: rel2, markdown: md2raw } = renderThreadPage(t2)!;
+      const md2 = md2raw.replace(/^---\n/, '---\nprivacy: private\n');
+      const gPath2 = join(gDir, rel2);
+      const slug2 = slugifyPath(rel2);
+      mkdirSync(dirname(gPath2), { recursive: true });
+      writeFileSync(gPath2, md2);
+      await importFromContent(engine, slug2, md2, { sourceId, sourcePath: rel2, noEmbed: true, content_author: 'connector:google' });
+      const headBefore = gGit('rev-parse', 'HEAD');
+      const p2 = await previewIdentityBackfill(engine, { sourceId, slugs: [slug2] });
+      expect(p2.eligible).toBe(1);
+      expect(p2.items[0]!.file_mode).toBe('google_file');
+      let commitCalls = 0;
+      const spyUntracked = spyOn(commitPushMod, 'commitAndPush').mockImplementation((opts) => { commitCalls++; return realCommit(opts); });
+      try {
+        expect(await applyIdentityBackfill(engine, cfg, { sourceId, slugs: [slug2], expect: p2.preview_hash })).toMatchObject({ applied: 1 });
+      } finally { spyUntracked.mockRestore(); }
+      expect(commitCalls).toBe(0);
+      expect(gGit('rev-parse', 'HEAD')).toBe(headBefore);
+      expect(gGit('ls-files', '--', rel2)).toBe('');
+      expect(readFileSync(gPath2, 'utf8')).toContain('speaker_owner: ');
+
+      // Non-repo-absence git failure (e.g. dubious ownership) must fail closed as git_unavailable, never fall back to unlocked direct write.
+      const t3 = { threadId: 'gdir-git-err', account, messages: [msg(`Alice Example <${account}>`, ['SENT'])] };
+      const { relPath: rel3, markdown: md3 } = renderThreadPage(t3)!;
+      const gPath3 = join(gDir, rel3);
+      const slug3 = slugifyPath(rel3);
+      mkdirSync(dirname(gPath3), { recursive: true });
+      writeFileSync(gPath3, md3);
+      await importFromContent(engine, slug3, md3, { sourceId, sourcePath: rel3, noEmbed: true, content_author: 'connector:google' });
+      const gitErrSpy = spyOn(gitRunMod, 'git').mockImplementation(() => ({ code: 128, stdout: '', stderr: 'fatal: detected dubious ownership in repository' }));
+      try {
+        await expect(previewIdentityBackfill(engine, { sourceId, slugs: [slug3] })).rejects.toMatchObject({ code: 'git_unavailable' });
+      } finally { gitErrSpy.mockRestore(); }
+      expect(readFileSync(gPath3, 'utf8')).not.toContain('speaker_owner: ');
     } finally { rmSync(gDir, { recursive: true, force: true }); }
   }, 60_000);
 });
@@ -410,5 +459,33 @@ for (const backend of testBackends()) test(`[${backend}] a managed private iMess
   }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined, setup: async ({ engine }) => {
     await engine.executeRaw(`UPDATE sources SET config='{"kind":"imessage"}' WHERE id='default'`);
     await importFromContent(engine, slug, markdown, { sourceId, sourcePath: rel, noEmbed: true, content_author: 'connector:imessage' });
+  } });
+}, 120_000);
+
+for (const backend of testBackends()) test(`[${backend}] managed resume refuses database-only approval once write-through enables a canonical Google file`, async () => {
+  const sourceId = 'default';
+  const thread = { threadId: 'managed-drift-1', account, messages: [msg(`Alice Example <${account}>`, ['SENT'])] };
+  const { relPath, markdown: mailMd } = renderThreadPage(thread)!;
+  const gSlug = slugifyPath(relPath);
+  await managedBrain(async ({ engine, root, ctx }) => {
+    const { previewIdentityBackfill, applyIdentityBackfill } = await backfill();
+    const { _resetWriteThroughCacheForTest } = await import('../src/core/write-through.ts');
+    await engine.setConfig('sync.write_through', 'false');
+    _resetWriteThroughCacheForTest();
+    const preview = await previewIdentityBackfill(engine, { sourceId });
+    expect(preview.items).toMatchObject([{ slug: gSlug, file_mode: 'database' }]);
+    const { saveApprovedSet } = await import('../src/core/persistence/preview-approval.ts');
+    await saveApprovedSet(engine, { command: 'identity-backfill', hash: preview.preview_hash }, [preview]);
+    await engine.setConfig('sync.write_through', 'true');
+    _resetWriteThroughCacheForTest();
+    const gFile = join(root, relPath);
+    mkdirSync(dirname(gFile), { recursive: true });
+    writeFileSync(gFile, mailMd);
+    const applied = await applyIdentityBackfill(engine, ctx.config, { sourceId, expect: preview.preview_hash });
+    expect(applied).toMatchObject({ applied: 0, file_drift: 1 });
+    expect((await readSpeakerOwners(engine, [{ source_id: sourceId, slug: gSlug }]))[0]?.status).toBe('absent');
+  }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined, setup: async ({ engine }) => {
+    await engine.executeRaw('UPDATE sources SET config=$1::text::jsonb WHERE id=$2', [JSON.stringify({ kind: 'google', g_account: account }), sourceId]);
+    await importFromContent(engine, gSlug, mailMd, { sourceId, sourcePath: relPath, noEmbed: true, content_author: 'connector:google' });
   } });
 }, 120_000);

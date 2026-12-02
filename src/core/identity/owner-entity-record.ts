@@ -77,13 +77,11 @@ export async function recordOwnerEntityChoice(tx: BrainEngine, sourceId: string,
   const src = (await listSourceOwnerRecords(tx, sourceId))[0];
   if (!src) return;
   const basis = ownerEntityBasis(identity, sourceId, entitySlug);
-  const existing = src.entries;
-  const sameMember = existing.filter(entry => entry.member === identity.member);
+  const sameMember = src.entries.filter(entry => entry.member === identity.member);
   const current = sameMember.find(entry => entry.entity_slug === entitySlug);
   const others = sameMember.filter(entry => entry.entity_slug !== entitySlug);
   const activeOthers = others.length ? new Set(await activeDerivedOwnerEntities(tx, sourceId, others.map(entry => entry.entity_slug))) : new Set<string>();
-  const kept = others.filter(entry => activeOthers.has(entry.entity_slug));
-  if (current && current.basis === basis && kept.length === others.length && sameMember.length === existing.length) return;
+  if (current && current.basis === basis && activeOthers.size === others.length) return;
   const nextEntry: RecordedOwnerEntity = {
     source_id: src.source_id,
     source_incarnation: src.source_incarnation,
@@ -92,10 +90,24 @@ export async function recordOwnerEntityChoice(tx: BrainEngine, sourceId: string,
     basis,
     recorded_at: new Date().toISOString(),
   };
-  const next = [...kept, nextEntry];
   await tx.executeRaw(
     `INSERT INTO op_checkpoints(op, fingerprint, completed_keys) VALUES ($1, $2, $3::text::jsonb)
-     ON CONFLICT(op, fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()`,
-    [OWNER_ENTITY_RECORD_OP, sourceId, JSON.stringify(next)],
+     ON CONFLICT(op, fingerprint) DO UPDATE SET completed_keys = COALESCE(
+       (SELECT jsonb_agg(e) FROM jsonb_array_elements(
+         CASE WHEN jsonb_typeof(op_checkpoints.completed_keys) = 'array' THEN op_checkpoints.completed_keys ELSE '[]'::jsonb END
+       ) AS e
+       WHERE (e->>'source_id') = $2 AND (e->>'source_incarnation') = $4
+         AND (
+           (e->>'member') IS DISTINCT FROM $5::text
+           OR ((e->>'entity_slug') <> $6::text AND EXISTS (
+             SELECT 1 FROM facts f
+             WHERE f.source_id = $2 AND f.entity_slug = (e->>'entity_slug')
+               AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
+               AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source <> ALL($7::text[])
+           ))
+         )),
+       '[]'::jsonb
+     ) || $3::text::jsonb, updated_at = now()`,
+    [OWNER_ENTITY_RECORD_OP, sourceId, JSON.stringify([nextEntry]), src.source_incarnation, identity.member, entitySlug, [...AUDIT_ROW_SOURCES]],
   );
 }

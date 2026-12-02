@@ -105,16 +105,25 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
     (parsed.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined) });
   const label = read.marker!.label;
   const sameInstant = (a: string, b: string) => a === b || (Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b));
-  return { provesWindow: (context: string | null) => {
-    const head = (context ?? '').split(CONTEXT_NOTE_SEPARATOR, 1)[0]!;
+  const matchSegments = (head: string) => {
     const span = /^from (\S+) segment (\S+)\.\.(\S+)$/.exec(head);
-    if (span) {
-      if (span[1] !== page.slug) return false;
-      const matching = segments.filter(s => sameInstant(s.startIso, span[2]!) && sameInstant(s.endIso, span[3]!));
-      return matching.length > 0 && matching.every(s => s.messages.some(m => m.speaker === label));
-    }
-    return !/\bsegment\b/.test(head) && segments.length === 1 && segments[0]!.messages.some(m => m.speaker === label);
-  } } as const;
+    if (!span) return null;
+    if (span[1] !== page.slug) return [];
+    return segments.filter(s => sameInstant(s.startIso, span[2]!) && sameInstant(s.endIso, span[3]!));
+  };
+  return {
+    provesWindow: (context: string | null) => {
+      const head = (context ?? '').split(CONTEXT_NOTE_SEPARATOR, 1)[0]!;
+      const matching = matchSegments(head);
+      if (matching) return matching.length > 0 && matching.every(s => s.messages.some(m => m.speaker === label));
+      return !/\bsegment\b/.test(head) && segments.length === 1 && segments[0]!.messages.some(m => m.speaker === label);
+    },
+    hasWindow: (context: string | null) => {
+      const head = (context ?? '').split(CONTEXT_NOTE_SEPARATOR, 1)[0]!;
+      const matching = matchSegments(head);
+      return matching ? matching.length > 0 : !/\bsegment\b/.test(head);
+    },
+  } as const;
 }
 
 async function provenRows(db: BrainEngine, sourceId: string, rows: Candidate[], owner: ReturnType<typeof ownerOf>, skipped: SkipCounts) {
@@ -132,7 +141,9 @@ async function provenRows(db: BrainEngine, sourceId: string, rows: Candidate[], 
           isOwnerSubject(owner, (await inferConversationSubject(db, sourceId, row.visibility, row.fact)).slug)) {
         skip(skipped, 'inferred_owner_mention'); fallback.add(slug); continue;
       }
-      if (row.attributed_to !== 'assistant' && row.attributed_to !== 'other' && !proof.provesWindow(row.context)) { skip(skipped, 'window_unprovable'); continue; }
+      const windowOk = (row.attributed_to === 'assistant' || row.attributed_to === 'other')
+        ? proof.hasWindow(row.context) : proof.provesWindow(row.context);
+      if (!windowOk) { skip(skipped, 'window_unprovable'); continue; }
       if (await isFactWithdrawn(db, sourceId, row.visibility, row.fact, owner.entity)) { skip(skipped, 'withdrawn_or_purged'); continue; }
       eligible.push(row);
     }
@@ -201,14 +212,14 @@ async function previousEntities(db: BrainEngine, resolved: Awaited<ReturnType<ty
   return [...new Set([...owner.also, ...recorded])].filter(s => s !== owner.entity).sort();
 }
 
-async function safeMoves(db: BrainEngine, sourceId: string, target: string, rows: Candidate[], skipped: SkipCounts) {
+async function filterSafeMoves(db: BrainEngine, sourceId: string, target: string, rows: Candidate[], skipped: SkipCounts): Promise<Item[]> {
   const eligible: Candidate[] = [];
   for (const r of rows) {
     if (await isFactWithdrawn(db, sourceId, r.visibility, r.fact, target)) skip(skipped, 'withdrawn_or_purged');
     else eligible.push(r);
   }
   const ids = eligible.map(r => Number(r.id));
-  if (!ids.length) return [] as Item[];
+  if (!ids.length) return [];
   const crosses = await db.executeRaw<{ id: number }>(`WITH RECURSIVE crossing(id) AS (
     SELECT f.id FROM facts f WHERE f.id=ANY($1::bigint[]) AND (
       (f.superseded_by IS NOT NULL AND NOT(f.superseded_by=ANY($1::bigint[]))) OR
@@ -217,16 +228,19 @@ async function safeMoves(db: BrainEngine, sourceId: string, target: string, rows
       WHERE f.id=ANY($1::bigint[])) SELECT id FROM crossing`, [ids]);
   const bad = new Set(crosses.map(r => Number(r.id)));
   if (bad.size) skip(skipped, 'supersession_crosses', bad.size);
-  const good = eligible.filter(r => !bad.has(Number(r.id))).map(r => ({ ...asItem(r), after: moveEvidence(r, movedContext(r.context)) }));
+  return eligible.filter(r => !bad.has(Number(r.id))).map(r => ({ ...asItem(r), after: moveEvidence(r, movedContext(r.context)) }));
+}
+
+async function stampSlots(db: BrainEngine, sourceId: string, target: string, items: Item[]): Promise<void> {
+  if (!items.length) return;
   const slots = await db.executeRaw<{ id: number; slot: string }>(`SELECT f.id,
       md5(jsonb_agg(jsonb_build_array(t.id,t.entity_slug,t.source,t.expired_at IS NULL) ORDER BY t.id)::text) AS slot
     FROM facts f JOIN facts t ON t.source_id=f.source_id AND t.id<>f.id AND t.source_markdown_slug=f.source_markdown_slug
       AND t.dimension=f.dimension AND t.value_hash=f.value_hash AND t.valid_from=f.valid_from
     WHERE f.source_id=$1 AND f.id=ANY($2::bigint[]) AND (t.entity_slug=$3 OR t.id=ANY($2::bigint[])) GROUP BY f.id`,
-    [sourceId, good.map(r => r.id), target]);
+    [sourceId, items.map(r => r.id), target]);
   const collisions = new Map(slots.map(r => [Number(r.id), r.slot]));
-  for (const r of good) r.slot = collisions.get(r.id) ?? null;
-  return good;
+  for (const r of items) r.slot = collisions.get(r.id) ?? null;
 }
 
 function selectMoveBatch(items: Item[], limit: number, skipped: SkipCounts): { selected: Item[]; hasMore: boolean } {
@@ -262,24 +276,39 @@ async function previewMove(db: BrainEngine, opts: MoveOpts, resolved: Awaited<Re
     FROM facts f WHERE f.source_id=$1 AND f.entity_slug=ANY($3::text[]) AND ${ACTIVE} AND ((${DERIVED}) IS NOT TRUE OR f.source_markdown_slug IS NULL)`,
     [opts.sourceId, [...AUDIT_ROW_SOURCES], from]);
   const limit = checkedLimit(opts.limit, 200);
-  const candidates: Candidate[] = [];
-  let cursor = 0;
-  for (;;) {
-    const chunk = await db.executeRaw<Candidate>(`SELECT ${COLUMNS} FROM facts f WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE}
-      AND f.entity_slug=ANY($3::text[]) AND f.source_markdown_slug IS NOT NULL AND f.id > $4 ORDER BY f.id LIMIT 500`,
-      [opts.sourceId, [...AUDIT_ROW_SOURCES], from, cursor]);
-    if (!chunk.length) break;
-    candidates.push(...chunk);
-    cursor = Number(chunk[chunk.length - 1]!.id);
-    if (chunk.length < 500) break;
-  }
+  const chunkLimit = Math.min(250, Math.max(limit * 2, 50));
   const skipped: SkipCounts = {};
-  const allSafe = await safeMoves(db, opts.sourceId, target.to_entity, candidates, skipped);
-  const { selected: items, hasMore } = selectMoveBatch(allSafe, limit, skipped);
+  const safePool: Item[] = [];
+  const seen = new Set<number>();
+  let cursor = 0, sawAny = false, moreChunks = false;
+  for (;;) {
+    const chunk = await db.executeRaw<Candidate & { seed_max: number; seed_count: number }>(`WITH RECURSIVE seed AS (
+        SELECT f.id FROM facts f WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE}
+          AND f.entity_slug=ANY($3::text[]) AND f.source_markdown_slug IS NOT NULL AND f.id > $4 ORDER BY f.id LIMIT $5),
+      chain(id) AS (
+        SELECT id FROM seed
+        UNION
+        SELECT f.id FROM chain c JOIN facts cur ON cur.id=c.id JOIN facts f ON (f.id=cur.superseded_by OR f.superseded_by=cur.id)
+        WHERE f.source_id=$1 AND ${DERIVED} AND ${ACTIVE} AND f.entity_slug=ANY($3::text[]) AND f.source_markdown_slug IS NOT NULL)
+      SELECT ${COLUMNS}, (SELECT max(id) FROM seed) AS seed_max, (SELECT count(*)::int FROM seed) AS seed_count
+      FROM facts f JOIN (SELECT DISTINCT id FROM chain) c ON c.id=f.id ORDER BY f.id`,
+      [opts.sourceId, [...AUDIT_ROW_SOURCES], from, cursor, chunkLimit]);
+    if (!chunk.length) break;
+    sawAny = true;
+    const fresh = chunk.filter(r => !seen.has(Number(r.id)));
+    for (const r of fresh) seen.add(Number(r.id));
+    cursor = Number(chunk[0]!.seed_max);
+    if (fresh.length) safePool.push(...(await filterSafeMoves(db, opts.sourceId, target.to_entity, fresh, skipped)));
+    if (selectMoveBatch(safePool, limit, {}).hasMore) { moreChunks = true; break; }
+    if (Number(chunk[0]!.seed_count) < chunkLimit) break;
+  }
+  const batch = selectMoveBatch(safePool, limit, skipped);
+  const items = batch.selected;
+  for (const group of moveGroups(items)) await stampSlots(db, opts.sourceId, target.to_entity, group);
   const recorded = await readRecordedOwnerEntities(db, opts.sourceId);
-  const advanceEmpty = !candidates.length && recorded.some(r => r.member === target.member && from.includes(r.entity_slug));
+  const advanceEmpty = !sawAny && recorded.some(r => r.member === target.member && from.includes(r.entity_slug));
   return { kind: 'owner-move-entity-v1', brain_id: brainId, ...target, from_entities: from, from_filter: opts.from ?? null, limit, rows: items,
-    advance_empty_record: advanceEmpty, skipped, ...excluded!, slot_collisions: items.filter(i => i.slot !== null).length, has_more: hasMore };
+    advance_empty_record: advanceEmpty, skipped, ...excluded!, slot_collisions: items.filter(i => i.slot !== null).length, has_more: batch.hasMore || moreChunks };
 }
 type Manifest = Awaited<ReturnType<typeof previewMove>>;
 
@@ -347,7 +376,8 @@ async function applyBatch(db: BrainEngine, batch: Batch): Promise<number> {
     already = rows.filter(r => r.entity_slug === batch.to_entity && moveEvidence(r,r.context) === planned.get(Number(r.id))?.after).length;
     const allowed = await previousEntities(db, resolved);
     pending = pending.filter(r => r.entity_slug && from.includes(r.entity_slug) && allowed.includes(r.entity_slug));
-    const stillSafe = await safeMoves(db, sourceId, batch.to_entity, pending, {});
+    const stillSafe = await filterSafeMoves(db, sourceId, batch.to_entity, pending, {});
+    await stampSlots(db, sourceId, batch.to_entity, stillSafe);
     if (stillSafe.some(r => r.slot !== planned.get(r.id)?.slot)) return 0;
     const safeIds = new Set(stillSafe.map(r => r.id));
     pending = pending.filter(r => safeIds.has(Number(r.id)));
@@ -417,5 +447,9 @@ async function prepare(engine: BrainEngine, row: WriteRequest, move: boolean): P
   return { observedRevision: null, noop: true, additionalPageKeys: pages.map(slug => ({ sourceId: row.source_id, slug })), validate: authorize,
     apply: async tx => ({ status: 'completed', updated: await applyBatch(tx, batch) }) };
 }
-export const prepareOwnerRelink = (engine: BrainEngine, row: WriteRequest) => prepare(engine, row, false);
-export const prepareOwnerMove = (engine: BrainEngine, row: WriteRequest) => prepare(engine, row, true);
+export async function prepareOwnerRelink(engine: BrainEngine, row: WriteRequest): Promise<PreparedMutation> {
+  return prepare(engine, row, false);
+}
+export async function prepareOwnerMove(engine: BrainEngine, row: WriteRequest): Promise<PreparedMutation> {
+  return prepare(engine, row, true);
+}

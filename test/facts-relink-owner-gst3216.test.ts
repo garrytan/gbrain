@@ -379,8 +379,10 @@ for (const backend of testBackends()) describe(`[${backend}] preview and apply o
     await seedOutcome(page);
     await fact('I live by the sea.', 'user', `from ${page} segment 2026-01-02T10:01:00.000Z..2026-01-02T10:02:00.000Z — ${unknown}`);
     await fact('I grow apples.', 'user', `from ${page} segment 2026-01-02T10:00:00.000Z..2026-01-02T10:01:00.000Z — ${unknown}`);
+    // Assistant/other fact naming a removed/nonexistent segment must also be skipped as window_unprovable.
+    await fact('The owner used to sail.', 'assistant', `from ${page} segment 2026-01-02T08:00:00.000Z..2026-01-02T08:05:00.000Z — ${unknown}`);
     const preview = await runOwnerFactRelink(db, config, { ...opts, brainFlag: 'work' });
-    expect(preview).toMatchObject({ eligible: 1, skipped: { window_unprovable: 1 } });
+    expect(preview).toMatchObject({ eligible: 1, skipped: { window_unprovable: 2 } });
     expect(preview.apply_argv.slice(0, 3)).toEqual(['gbrain', '--brain', 'work']);
     const movePreview = await runOwnerMoveEntity(db, config, { ...opts, brainFlag: 'work' });
     expect(movePreview.apply_argv.slice(0, 3)).toEqual(['gbrain', '--brain', 'work']);
@@ -410,7 +412,7 @@ for (const backend of testBackends()) describe(`[${backend}] preview and apply o
     await db.putPage(pageA, { ...card, frontmatter: {} }, { sourceId });
     await db.putPage(pageB, { ...card, frontmatter: { email: 'alice@example.com' } }, { sourceId });
     await db.transaction(tx => publishConversationFacts(tx, sourceId, page, [{ fact: 'Fact on B.', source, entity_slug: pageB }], { scope: 'window' }));
-    expect((await readRecordedOwnerEntities(db, sourceId)).map(e => e.entity_slug)).toEqual([pageA, pageB]);
+    expect((await readRecordedOwnerEntities(db, sourceId)).filter(e => e.member === member).map(e => e.entity_slug)).toEqual([pageA, pageB]);
     await db.putPage(pageB, { ...card, frontmatter: {} }, { sourceId });
     await db.putPage(pageC, { ...card, frontmatter: { email: 'alice@example.com' } }, { sourceId });
 
@@ -428,11 +430,38 @@ for (const backend of testBackends()) describe(`[${backend}] preview and apply o
     expect(full.from_entities).toEqual(expect.arrayContaining([old, pageA, pageB]));
     expect(full.eligible).toBe(3);
     expect((await runOwnerMoveEntity(db, config, { ...opts, apply: true, expect: full.preview_hash })).moved).toBe(3);
-    expect((await readRecordedOwnerEntities(db, sourceId)).map(e => e.entity_slug)).toEqual([pageA, pageB]); // Purged claim row stayed active on pageA so record does not advance yet
+    expect((await readRecordedOwnerEntities(db, sourceId)).filter(e => e.member === member).map(e => e.entity_slug)).toEqual([pageA, pageB]); // Purged claim row stayed active on pageA so record does not advance yet
     await db.executeRaw("UPDATE facts SET expired_at=now() WHERE fact='Purged claim.'");
     const finish = await runOwnerMoveEntity(db, config, opts);
     expect(finish.advance_empty_record).toBe(true);
     await runOwnerMoveEntity(db, config, { ...opts, apply: true, expect: finish.preview_hash });
+    expect((await readRecordedOwnerEntities(db, sourceId)).filter(e => e.member === member).map(e => e.entity_slug)).toEqual([pageC]);
+  });
+
+  test('limit 1 makes progress when two former owner entities hold the same slot on one page', async () => {
+    const { runOwnerMoveEntity } = await import('../src/core/facts/owner-relink.ts');
+    await session(null, false, false, 'slot-limit-1');
+    await addMember(db, member, { email: 'alice@example.com' }); await setOwner(db, member);
+    const pageA = 'people/alice-slot-a';
+    const pageB = 'people/alice-slot-b';
+    const pageC = 'people/alice-slot-c';
+    const card = { title: 'Alice Example', type: 'person' as const, compiled_truth: 'notes', timeline: '' };
+    await db.putPage(pageA, { ...card, frontmatter: { email: 'alice@example.com' } }, { sourceId });
+    await db.transaction(tx => publishConversationFacts(tx, sourceId, page, [{ fact: 'I live in Austin.', source, entity_slug: pageA }], { scope: 'window' }));
+    await db.putPage(pageA, { ...card, frontmatter: {} }, { sourceId });
+    await db.putPage(pageB, { ...card, frontmatter: { email: 'alice@example.com' } }, { sourceId });
+    await db.transaction(tx => publishConversationFacts(tx, sourceId, page, [{ fact: 'I reside in Austin.', source, entity_slug: pageB }], { scope: 'window' }));
+    await db.putPage(pageB, { ...card, frontmatter: {} }, { sourceId });
+    await db.putPage(pageC, { ...card, frontmatter: { email: 'alice@example.com' } }, { sourceId });
+    await db.executeRaw("UPDATE facts SET dimension='location', value='Austin', value_hash='hash-austin', valid_from='2026-01-02T10:00:00Z' WHERE source_id=$1 AND entity_slug=ANY($2::text[])", [sourceId, [pageA, pageB]]);
+    const p1 = await runOwnerMoveEntity(db, config, { ...opts, limit: 1 });
+    expect(p1).toMatchObject({ eligible: 1, has_more: true });
+    const a1 = await runOwnerMoveEntity(db, config, { ...opts, limit: 1, apply: true, expect: p1.preview_hash });
+    expect(a1).toMatchObject({ moved: 1, changed: 0 });
+    const p2 = await runOwnerMoveEntity(db, config, { ...opts, limit: 1 });
+    expect(p2).toMatchObject({ eligible: 1, has_more: false });
+    const a2 = await runOwnerMoveEntity(db, config, { ...opts, limit: 1, apply: true, expect: p2.preview_hash });
+    expect(a2).toMatchObject({ moved: 1, changed: 0 });
     expect((await readRecordedOwnerEntities(db, sourceId)).map(e => e.entity_slug)).toEqual([pageC]);
   });
 });
