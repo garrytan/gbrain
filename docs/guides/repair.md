@@ -5775,23 +5775,29 @@ gbrain identity backfill --source <id> --apply --expect <preview_hash> --json
 
 What it checks and guarantees:
 
-- **Preview first, $0 spend:** running without `--apply` reads the source and
-  prints eligible counts, skip reasons, sample slugs, `estimated_spend_usd: 0`,
-  and a `preview_hash`. Applying requires `--apply --expect <preview_hash>` and
-  refuses `--dry-run` alongside `--apply`.
+- **Preview first, $0 spend:** running without `--apply` reads the source
+  (optionally narrowed with `--slugs <a,b>` and `--limit <n>`, default 200, max
+  1000) and prints eligible counts, skip reasons, sample slugs,
+  `estimated_spend_usd: 0`, and a `preview_hash`. Applying requires `--apply
+  --expect <preview_hash>` and refuses `--dry-run` alongside `--apply`.
 - **No paid re-extraction:** backfilling updates only `speaker_owner` in
   frontmatter, keeps verified connector authorship intact, preserves existing
   embeddings and Chronicle ledger entries, and never moves an extraction
   watermark.
 - **Canonical writes:** unmanaged Google files resolve under `config.g_dir`
-  and commit through `gbrain git commit-push` under the source commit lock
-  (iMessage uses the owned-folder writer); managed sources publish through the
-  coordinator and honor `writer_coordinator_required`.
+  (falling back to `source.local_path`); files tracked in Git commit through
+  `gbrain git commit-push` under the repository commit lock, while non-Git
+  directories and untracked files are written atomically in place (`0600`)
+  without staging (other Git inspection errors refuse with `git_unavailable`).
+  Unmanaged iMessage uses the owned-folder writer, and managed sources publish
+  through the coordinator and honor `writer_coordinator_required`.
 - **Recovery contract:** `commit_lock_busy` retries once before failing with
   `fix.argv` pointing to the same approved apply; `write_pending` exits 10
   with `fix.argv` naming `gbrain write-request -- <id>`; `shared_source_unowned`
-  and `preview_changed` carry read-only `fix.argv` recovery commands. Passing
-  `--brain <name>` pins that brain in `apply_argv` and `fix.argv`.
+  (including an iMessage incarnation that previously recorded owner facts for
+  another member) and `preview_changed` carry read-only `fix.argv` recovery
+  commands. Passing `--brain <name>` pins that brain in `apply_argv` and
+  `fix.argv`.
 - **Stored-page evidence limits:** backfill works only from what the stored
   connector page holds (connector authorship, matching Google account, `SENT`
   label, a single sent-arrow heading on legacy Gmail threads, explicit

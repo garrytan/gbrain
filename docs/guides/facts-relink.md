@@ -227,7 +227,8 @@ gbrain facts relink --owner --source <id> --json           # preview: counts and
 gbrain facts relink --owner --source <id> --apply --json   # apply only proven rows
 ```
 
-Only rows whose page carries a trusted `speaker_owner` marker, a fresh
+Pass `--slugs <a,b>` or `--limit <n>` (default 200, max 1000) to scope or batch
+the pass. Only rows whose page carries a trusted `speaker_owner` marker, a fresh
 revision-bound extraction audit, and an exact matching owner window link to the
 owner entity (no model call, $0), preserving each row's original trust tier and
 write origin. Rows whose owner subject came only from mention inference stay
@@ -245,7 +246,9 @@ gbrain facts relink --owner --move-entity --source <id> --json
 gbrain facts relink --owner --move-entity --source <id> --apply --expect <preview_hash> --json
 ```
 
-Moving requires `--apply --expect <preview_hash>` from the preview. Skipped
+Moving requires `--apply --expect <preview_hash>` from the preview; pass
+`--from <slug>` to narrow to one prior or alternate owner entity or `--limit <n>`
+(default 200, max 1000; `--slugs` is not supported with `--move-entity`). Skipped
 pages and rows never starve eligible batches under `--limit`, crossing
 supersession chains and withdrawn claims are skipped, and the recorded owner
 entity history advances only after all moved rows land cleanly. On a managed
@@ -284,3 +287,7 @@ command.
 entity, the share among facts created in the last 7 days, the facts the model
 already judged subjectless, and how many links write-time inference and relink
 made. It warns when more than a quarter of the last week's facts are unlinked.
+`gbrain doctor --only owner_identity` also checks read-only whether a source's
+current owner entity differs from a recorded prior or alternate owner entity
+holding active derived conversation facts and prints the
+`gbrain facts relink --owner --move-entity` preview command.
