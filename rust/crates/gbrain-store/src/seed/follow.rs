@@ -1141,6 +1141,22 @@ impl Store {
     /// `storedSeedId()`: the id of the seed that owns the store (the seed record every follow call checks), or `None`
     /// for a store no seed has written to. Read only. A child that opens the store beside a `seed.json` asks it to
     /// be sure the store is the one that file names.
+    /// The id of the seed that owns the brain directory `dir`, or `None` when no seed has written to it, read without
+    /// opening the store: `FORMAT` and the format record are checked as an open checks them, then the seed record is
+    /// read from a read-only record file. Nothing is written, and a store at an older native format is read as it is
+    /// (an open would upgrade it first). Errors: `format_unknown`, `store_io` for a record file that is missing or was
+    /// not closed cleanly, `store_locked` while a writable handle has it open.
+    pub fn stored_seed_id_at(dir: &std::path::Path) -> Result<Option<String>> {
+        crate::format::read(dir)?;
+        let kv = crate::redb_kv::RedbReadOnlyKv::open_path(&dir.join(crate::format::RECORDS_FILE))?;
+        let read = crate::kv::Kv::snapshot(&kv)?;
+        if let Some(stored) = get_json::<crate::StoredFormat>(&*read, &keys::meta("format"))? {
+            crate::format::check_version(stored.format_version)?;
+        }
+        Ok(get_json::<SeedManifest>(&*read, &keys::meta(MANIFEST))?
+            .map(|manifest| manifest.seed_id))
+    }
+
     pub fn stored_seed_id(&self) -> Result<Option<String>> {
         let read = self.read()?;
         Ok(get_json::<SeedManifest>(&*read, &keys::meta(MANIFEST))?

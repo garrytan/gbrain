@@ -70,7 +70,7 @@ mod connector_orphans;
 mod dream_reads;
 mod effect_scans;
 mod effect_worker;
-mod effects;
+pub(crate) mod effects;
 mod embedding_candidates;
 mod git_holds;
 mod housekeeping;
@@ -81,6 +81,15 @@ mod lease_order_tests;
 mod noop_settle;
 mod notifier;
 mod op_checkpoint;
+
+/// Whether an `op_checkpoints` parent row (`op`, `fingerprint`) exists. A part holding NUL names no row.
+pub(crate) fn op_checkpoint_exists(read: &dyn KvRead, op: &str, fingerprint: &str) -> Result<bool> {
+    match op_checkpoint::parent_key(op, fingerprint) {
+        Ok(key) => Ok(read.get(&key)?.is_some()),
+        Err(_) => Ok(false),
+    }
+}
+mod origin_holds;
 mod owner_scans;
 pub(crate) mod projection_queue;
 mod projection_rebuild;
@@ -88,6 +97,7 @@ mod publication;
 mod purge_effects;
 mod receipt_compaction;
 mod receipt_list;
+mod retention_purge;
 mod sync_orphan_reads;
 mod sync_pass_pages;
 mod sync_run_reads;
@@ -98,6 +108,12 @@ mod worktree_admission;
 mod worktree_claim_tests;
 mod worktree_rows;
 mod worktrees;
+pub(crate) use worktrees::{brain_managed_in, is_brain_mode_key};
+
+/// Whether the source holds a worktree binding at its current incarnation (the doctor's `bound`).
+pub(crate) fn is_source_claimed(read: &dyn KvRead, source_id: &str) -> Result<bool> {
+    worktrees::is_source_claimed_in(read, source_id)
+}
 mod write_claim_terms;
 mod writer_status;
 mod writer_versions;
@@ -119,6 +135,7 @@ mod trust_scan_cursor;
 pub(crate) use op_checkpoint::{
     delete_op_checkpoint_in, list_op_checkpoint_records_in, op_checkpoint_completed_keys,
 };
+pub use origin_holds::PurgeOrigin;
 #[cfg(test)]
 pub(crate) use projection_queue::{JobRecord, read_page_job};
 pub use projection_queue::{
@@ -136,6 +153,10 @@ pub use purge_effects::{
     GitEffectsCarryingArgs, PageGitEffectsArgs, PurgeEffectDataArgs, PurgeGitEffectRow,
 };
 pub use receipt_list::{IncarnationRequestFilter, WriteRequestListFilter};
+pub use retention_purge::{
+    ExpiredPage, ExpiringOrigin, ManagedPurgeCandidate, PurgeFailureRow, ReleasedPurgeOrigin,
+};
+pub(crate) use retention_purge::{identity_downgrade_open, origin_parked};
 pub use sync_pass_pages::{SyncImportPageQuery, SyncImportPageWindow};
 pub use sync_run_reads::SyncAdmissionEffectsQuery;
 pub use topology::TopologyChangeInsert;
@@ -665,7 +686,11 @@ pub(crate) fn read_counter(read: &dyn KvRead, key: &str) -> Result<Option<Counte
     get_json(read, &counter_key(key)?)
 }
 
-fn write_counter(tx: &mut dyn KvWrite, key: &str, counter: &CounterRecord) -> Result<()> {
+pub(crate) fn write_counter(
+    tx: &mut dyn KvWrite,
+    key: &str,
+    counter: &CounterRecord,
+) -> Result<()> {
     counter.check(key)?;
     put_json(tx, &counter_key(key)?, counter)
 }
@@ -948,8 +973,8 @@ pub(crate) fn guard_deferred_transition(old: &str, new: &str) -> Result<()> {
     Err(violation(DEFERRED_CLAIM_REFUSED))
 }
 
-/// `CLAIM_STAMP_SQL`: running, the token, the lease and the first phase. `passed_sync` is false:
-/// it asks for an earlier queued sync row on the same worktree, and every worktree here is null.
+/// `CLAIM_STAMP_SQL`: running, the token, the lease and the first phase. `passed_sync` asks for an
+/// earlier queued sync row on the same worktree (a request on no worktree has none).
 /// `seen_sequence` is the newest sequence for a sync row: requests are never deleted on this
 /// engine, so `max(sequence)` is the last sequence handed out.
 pub(crate) fn stamp_write_claim_in(
@@ -968,6 +993,17 @@ pub(crate) fn stamp_write_claim_in(
         return Err(violation(DEFERRED_CLAIM_REFUSED));
     }
     let now = env.now_micros();
+    // `EXISTS (SELECT 1 FROM persistence_requests earlier WHERE earlier.worktree_id=r.worktree_id AND earlier.sequence<r.sequence
+    //   AND earlier.state='queued' AND COALESCE(earlier.intent->>'kind','') LIKE 'managed_sync_%')`.
+    let passed_sync = match write_claim_terms::worktree_of(&record) {
+        Some(worktree) => all_requests(&*tx)?.iter().any(|earlier| {
+            write_claim_terms::worktree_of(earlier).as_deref() == Some(worktree.as_str())
+                && earlier.sequence < record.sequence
+                && earlier.state == "queued"
+                && sync_kind(&earlier.intent)
+        }),
+        None => false,
+    };
     record.state = "running".into();
     record.updated_at_us = now;
     record.blocked_reason = None;
@@ -981,7 +1017,7 @@ pub(crate) fn stamp_write_claim_in(
         .insert("claim_phase".into(), phase.unwrap_or(Value::Null));
     write_request(tx, &record)?;
     let mut row = record.to_row();
-    row["passed_sync"] = json!(false);
+    row["passed_sync"] = json!(passed_sync);
     row["seen_sequence"] = if sync_kind(&record.intent) {
         json!(max_sequence(&*tx)?.to_string())
     } else {
@@ -1652,12 +1688,23 @@ impl Store {
     /// `readWriteRequestsByRequestId(requestId)`: at most two request rows with this request id,
     /// from any principal, in key order. The trusted local CLI answers a receipt by request id
     /// alone only when exactly one row has it, so two rows is enough to know it is ambiguous.
-    pub fn list_write_requests_by_request_id(&self, request_id: &str) -> Result<Vec<Value>> {
+    pub fn read_write_requests_by_request_id(&self, request_id: &str) -> Result<Vec<Value>> {
         let request_id = uuid_param(request_id, "requestId")?;
         Ok(all_requests(&*self.read()?)?
             .into_iter()
             .filter(|r| r.request_id == request_id)
             .take(2)
+            .map(|r| r.to_row())
+            .collect())
+    }
+
+    /// `listWriteRequestsByRequestId(requestId)`: every request admitted under `requestId`, whichever
+    /// principal admitted it, in key order (the SQL names no order).
+    pub fn list_write_requests_by_request_id(&self, request_id: &str) -> Result<Vec<Value>> {
+        let request_id = uuid_param(request_id, "requestId")?;
+        Ok(all_requests(&*self.read()?)?
+            .into_iter()
+            .filter(|r| r.request_id == request_id)
             .map(|r| r.to_row())
             .collect())
     }

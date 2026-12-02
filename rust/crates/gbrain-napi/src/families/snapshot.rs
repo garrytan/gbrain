@@ -192,8 +192,8 @@ impl Pool {
     }
 
     /// `storedSeedIdAt(dir)`: resolves the id of the seed that owns the brain directory `dir`, or
-    /// `null` when no seed has written to it, through a read-only open that writes nothing (no
-    /// format move, no repair, no bookkeeping). The shadow admission asks this before it opens a
+    /// `null` when no seed has written to it, through a read-only read that writes nothing (no
+    /// format move, no upgrade, no repair, no bookkeeping), so a store at an older native format is read as it is. The shadow admission asks this before it opens a
     /// store writable, so a store it refuses stays byte for byte as it was.
     ///
     /// Rejects as a read-only open does: `store_io` for a record file that is missing or was not
@@ -205,8 +205,7 @@ impl Pool {
         dir: String,
     ) -> napi::Result<Object<'env>> {
         spawn(env, &self.pool, move || {
-            let store = Store::open_dir_read_only(&PathBuf::from(dir)).map_err(task_error)?;
-            let seed_id = store.stored_seed_id().map_err(task_error)?;
+            let seed_id = Store::stored_seed_id_at(&PathBuf::from(dir)).map_err(task_error)?;
             Ok(seed_id.map_or(Value::Null, Value::String))
         })
     }

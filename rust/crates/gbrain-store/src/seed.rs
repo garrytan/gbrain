@@ -344,6 +344,8 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
         // The keyword index state: a new store starts with the index on.
         keys::keyword_index_state(),
         crate::shared_skill_members::state_key(),
+        // The open-time repair of the derivation sweep records' source index leaves its done marker.
+        crate::page_body::purge_record::repair_done_key(),
         source_key(crate::sources::DEFAULT_SOURCE),
     ];
     // The config rows a new store's open writes: the schema version, the trust and write-gate marks (migrations v226 and
@@ -405,6 +407,14 @@ pub(super) fn set_seeded_format(tx: &mut dyn KvWrite) -> Result<()> {
     if stored.format_version == format::FORMAT_VERSION {
         stored.format_version = format::SEEDED_FORMAT_VERSION;
         put_json(tx, &key, &stored)?;
+    }
+    Ok(())
+}
+
+/// `set_seeded_format` when the store holds a seed record: the native upgrade calls it in its own transaction.
+pub(crate) fn set_seeded_format_if_seeded(tx: &mut dyn KvWrite) -> Result<()> {
+    if tx.get(&keys::meta(MANIFEST))?.is_some() {
+        set_seeded_format(tx)?;
     }
     Ok(())
 }

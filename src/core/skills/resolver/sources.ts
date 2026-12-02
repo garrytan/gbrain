@@ -35,7 +35,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Stats 
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { ResolverError } from './errors.ts';
 import { readBounded, readHeadRegular } from './fsutil.ts';
-import { boundBody, cleanText, parseReferenceDoc, parseSkillDoc, parseSkillJobs, REF_FILE_CAP_BYTES, restricted, SKILL_FILE_CAP_BYTES, type SkillJob } from './frontmatter.ts';
+import { boundBody, cleanText, parseReferenceDoc, parseSkillDoc, parseSkillJobs, REF_FILE_CAP_BYTES, restricted, SKILL_FILE_CAP_BYTES, type ReferenceDoc, type SkillJob } from './frontmatter.ts';
 import { parseRoutingTable } from './routing.ts';
 import { listingKey, skippedEntry } from './catalog-files.ts';
 export { fingerprintChanged } from './catalog-files.ts';
@@ -74,6 +74,8 @@ export interface SkillRecord {
   refDescription?: string;
   /** Bounded body excerpts extracted from <skillDir>/references/*.md. */
   refBody?: string;
+  /** Per-file bounded child reference docs extracted from <skillDir>/references/*.md for child-scoped scoring. */
+  refs?: ReferenceDoc[];
   path?: string;
   namespace?: string;
   /** Loads when a turn names it; never suggested by a match or the picker. */
@@ -191,7 +193,7 @@ function readSkillReferences(
   fp: DirFingerprint,
   fpDirsSeen: Set<string>,
   budget: { visited: number; refFiles: number },
-): Pick<SkillRecord, 'refTriggers' | 'refDescription' | 'refBody'> {
+): Pick<SkillRecord, 'refTriggers' | 'refDescription' | 'refBody' | 'refs'> {
   if (budget.refFiles >= MAX_TOTAL_REF_FILES) return {};
   let skillReal: string;
   try { skillReal = realpathSync(skillDir); } catch { return {}; }
@@ -249,6 +251,8 @@ function readSkillReferences(
   let descChars = 0;
   const bodies: string[] = [];
   let bodyBytes = 0;
+  const refs: ReferenceDoc[] = [];
+  const pending: Array<{ parsed: ReferenceDoc; childDesc: string; childBody: string }> = [];
   let refCount = 0;
   let subdirsQueued = 0;
 
@@ -312,28 +316,68 @@ function readSkillReferences(
       fp.files.push([real, head.size, head.mtimeMs]);
       const stemName = name.slice(0, -3);
       const parsed = parseReferenceDoc(text, stemName);
-      for (const t of parsed.triggers) {
-        if (triggers.length >= MAX_REF_TRIGGERS) break;
-        const c = cut(t, MAX_TRIGGER_CHARS);
-        const key = c.toLowerCase();
-        if (!seenTrig.has(key)) { seenTrig.add(key); triggers.push(c); }
-      }
+      let childDesc = '';
       if (parsed.description && descChars < MAX_REF_DESC_CHARS) {
         const chunk = cut(parsed.description, MAX_REF_DESC_CHARS - descChars);
-        if (chunk) { descs.push(chunk); descChars += chunk.length + 1; }
+        if (chunk) { descs.push(chunk); descChars += chunk.length + 1; childDesc = chunk; }
       }
+      let childBody = '';
       if (parsed.body && bodyBytes < MAX_REF_BODY_BYTES) {
         const rem = MAX_REF_BODY_BYTES - bodyBytes;
         const buf = Buffer.from(parsed.body, 'utf8');
         const chunk = buf.length <= rem ? parsed.body : buf.subarray(0, rem).toString('utf8').replace(/\uFFFD+$/, '');
-        if (chunk) { bodies.push(chunk); bodyBytes += Buffer.byteLength(chunk, 'utf8') + 1; }
+        if (chunk) { bodies.push(chunk); bodyBytes += Buffer.byteLength(chunk, 'utf8') + 1; childBody = chunk; }
       }
+      pending.push({ parsed, childDesc, childBody });
     }
+  }
+  const childTrigs: string[][] = pending.map(() => []);
+  const childSeen: Set<string>[] = pending.map(() => new Set());
+  let dupAssoc = 0;
+  const maxDupAssoc = MAX_REF_TRIGGERS * 3;
+  const admit = (idx: number, rawTrig: string) => {
+    const c = cut(rawTrig, MAX_TRIGGER_CHARS);
+    if (!c) return;
+    const key = c.toLowerCase();
+    if (childSeen[idx]!.has(key)) return;
+    if (!seenTrig.has(key)) {
+      if (seenTrig.size >= MAX_REF_TRIGGERS) return;
+      seenTrig.add(key);
+      triggers.push(c);
+      childSeen[idx]!.add(key);
+      childTrigs[idx]!.push(c);
+    } else if (dupAssoc < maxDupAssoc) {
+      dupAssoc++;
+      childSeen[idx]!.add(key);
+      childTrigs[idx]!.push(c);
+    }
+  };
+  let maxSec = 0;
+  for (let i = 0; i < pending.length; i++) {
+    const p = pending[i]!.parsed;
+    const nPrimary = p.primaryTriggerCount ?? p.triggers.length;
+    for (let j = 0; j < nPrimary; j++) admit(i, p.triggers[j]!);
+    const sec = p.triggers.length - nPrimary;
+    if (sec > maxSec) maxSec = sec;
+  }
+  for (let slot = 0; slot < maxSec; slot++) {
+    for (let i = 0; i < pending.length; i++) {
+      const p = pending[i]!.parsed;
+      const nPrimary = p.primaryTriggerCount ?? p.triggers.length;
+      const t = p.triggers[nPrimary + slot];
+      if (t !== undefined) admit(i, t);
+    }
+  }
+  for (let i = 0; i < pending.length; i++) {
+    const { childDesc, childBody } = pending[i]!;
+    const ct = childTrigs[i]!;
+    if (ct.length || childDesc || childBody) refs.push({ triggers: ct, description: childDesc, body: childBody });
   }
   return {
     ...(triggers.length ? { refTriggers: triggers } : {}),
     ...(descs.length ? { refDescription: descs.join(' . ') } : {}),
     ...(bodies.length ? { refBody: bodies.join('\n') } : {}),
+    ...(refs.length ? { refs } : {}),
   };
 }
 
@@ -544,6 +588,7 @@ export function mergeSkillFolders(json: SourceRead, folders: SourceRead): Source
       ...(s.refTriggers ?? f.refTriggers ? { refTriggers: s.refTriggers ?? f.refTriggers } : {}),
       ...(s.refDescription ?? f.refDescription ? { refDescription: s.refDescription ?? f.refDescription } : {}),
       ...(s.refBody ?? f.refBody ? { refBody: s.refBody ?? f.refBody } : {}),
+      ...(s.refs ?? f.refs ? { refs: s.refs ?? f.refs } : {}),
       ...(s.path ?? f.path ? { path: s.path ?? f.path } : {}),
       ...deprecation(s.deprecated ?? f.deprecated, s.replacedBy ?? f.replacedBy), ...(s.audience ?? f.audience ? { audience: s.audience ?? f.audience } : {}), ...(s.jobs ?? f.jobs ? { jobs: s.jobs ?? f.jobs } : {}) };
   });

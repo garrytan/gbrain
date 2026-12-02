@@ -62,22 +62,22 @@ fn cells(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// The rows of the native line: every row but the `seeded` one, in table order.
-fn native_rows() -> Vec<Row> {
-    rows()
-        .into_iter()
-        .filter(|row| row.status != "seeded")
-        .collect()
-}
-
 #[test]
 fn the_registry_numbers_every_format_once_in_order() {
     let rows = rows();
     assert!(!rows.is_empty(), "the registry table is empty");
-    for row in &rows {
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.format,
+            i as u32 + 1,
+            "format numbers must be unique and run 1, 2, 3, … with no gap"
+        );
         assert!(
-            row.status == "shipped" || row.status == "reserved" || row.status == "seeded",
-            "format {} has status {:?}; use shipped, reserved or seeded",
+            row.status == "shipped"
+                || row.status == "reserved"
+                || row.status == "allotted"
+                || row.status == "seeded",
+            "format {} has status {:?}; use shipped, reserved, allotted (a number the trunk holds for another branch) or seeded",
             row.format,
             row.status
         );
@@ -87,23 +87,10 @@ fn the_registry_numbers_every_format_once_in_order() {
             row.format
         );
     }
-    // The native line runs 1, 2, 3, … with no gap; the seeded number sits apart from it.
-    let native = native_rows();
-    for (i, row) in native.iter().enumerate() {
-        assert_eq!(
-            row.format,
-            i as u32 + 1,
-            "native format numbers must be unique and run 1, 2, 3, … with no gap (the seeded row is the one exception)"
-        );
-        assert!(
-            row.format < SEEDED_FORMAT_VERSION,
-            "native format {} has reached the seeded-store number {SEEDED_FORMAT_VERSION}; \
-             move the seeded number above the native line in format.rs and in the registry",
-            row.format
-        );
-    }
 }
 
+/// 19 is the seeded-store number: one `seeded` row, and the native line never takes it. A build of the native line
+/// that listed 19 would open a seeded store and read it without its row marks.
 #[test]
 fn the_seeded_number_has_exactly_one_row_of_its_own() {
     let rows = rows();
@@ -117,12 +104,17 @@ fn the_seeded_number_has_exactly_one_row_of_its_own() {
         [SEEDED_FORMAT_VERSION],
         "the registry needs exactly one seeded row, and it must be SEEDED_FORMAT_VERSION ({SEEDED_FORMAT_VERSION})"
     );
-    const {
-        assert!(
-            SEEDED_FORMAT_VERSION > FORMAT_VERSION,
-            "the seeded number must be above the native FORMAT_VERSION"
-        )
-    };
+    assert_eq!(SEEDED_FORMAT_VERSION, 19, "the seeded-store number is 19");
+    assert_ne!(
+        FORMAT_VERSION, SEEDED_FORMAT_VERSION,
+        "the native line must never take the seeded-store number"
+    );
+    assert!(
+        REGISTRY.contains(
+            "Seeded shadow stores only; never add 19 to a native `FORMAT_VERSIONS` list."
+        ),
+        "the seeded row must say that 19 never joins a native FORMAT_VERSIONS list"
+    );
 }
 
 #[test]
@@ -138,9 +130,12 @@ fn format_version_is_the_last_shipped_row() {
         Some(&FORMAT_VERSION),
         "FORMAT_VERSION is {FORMAT_VERSION}; add or mark its row shipped in rust/docs/store/format.md"
     );
-    // The formats a build opens are the shipped rows, then the seeded number.
-    let mut opened = shipped.clone();
-    opened.push(SEEDED_FORMAT_VERSION);
+    // The formats a build opens are the shipped rows and the seeded row, in order.
+    let opened: Vec<u32> = rows
+        .iter()
+        .filter(|row| row.status == "shipped" || row.status == "seeded")
+        .map(|row| row.format)
+        .collect();
     assert_eq!(
         opened, FORMAT_VERSIONS,
         "the shipped rows and the seeded row must be exactly FORMAT_VERSIONS"

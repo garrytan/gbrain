@@ -40,6 +40,7 @@ pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Resul
     crate::page_ops::remove_page_rows(tx, page)?;
     crate::entity_identities::remove_page_rows(tx, page)?;
     crate::mention_state::remove_page_rows(tx, page)?;
+    crate::secret_store::remove_page_rows(tx, page)?;
     Ok(())
 }
 
@@ -65,6 +66,8 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
     crate::raw_files::remove_source_rows(tx, source_id)?;
     crate::page_body::remove_source_rows(tx, source_id)?;
     crate::takes::remove_source_rows(tx, source_id)?;
+    crate::takes::proposals::remove_source_rows(tx, source_id)?;
+    crate::takes::nudges::remove_source_rows(tx, source_id)?;
     crate::extraction::remove_source_rows(tx, source_id)?;
     crate::trust::remove_source_rows(tx, source_id)?;
     crate::facts::loops::remove_source_rows(tx, source_id)?;
@@ -73,6 +76,10 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
     crate::generations::remove_source_rows(tx, source_id)?;
     crate::eval_capture::calibration_profiles::remove_source_rows(tx, source_id)?;
     crate::mention_state::remove_source_rows(tx, source_id)?;
+    crate::secret_store::remove_source_rows(tx, source_id)?;
+    crate::guest_sources::remove_source_rows(tx, source_id)?;
+    crate::retrieval_feedback::remove_source_rows(tx, source_id)?;
+    crate::volunteer_events::remove_source_rows(tx, source_id)?;
     Ok(())
 }
 
@@ -85,6 +92,7 @@ pub(crate) fn rename_slug_rows(
     new_slug: &str,
 ) -> Result<()> {
     crate::facts::rename_slug_rows(tx, trust, source_id, old_slug, new_slug)?;
+    crate::secret_store::rename_slug_rows(tx, source_id, old_slug, new_slug)?;
     Ok(())
 }
 
@@ -228,5 +236,285 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    // The registered hooks of the source delete, the page delete and the rename.
+
+    fn source(store: &crate::Store, id: &str) {
+        store
+            .upsert_source(&crate::sources::SourceInput {
+                id: id.into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn note(store: &crate::Store, source_id: &str, slug: &str) -> crate::pages::PageRecord {
+        let input = PageInput {
+            page_type: "note".into(),
+            title: slug.into(),
+            compiled_truth: "body".into(),
+            ..PageInput::default()
+        };
+        let options = PutPageOptions {
+            source_id: Some(source_id.into()),
+            ..PutPageOptions::default()
+        };
+        store.put_page(slug, &input, &options).unwrap();
+        crate::pages::read_page(&*store.read().unwrap(), source_id, slug)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn secret(
+        store: &crate::Store,
+        source_id: &str,
+        entry: &str,
+        mac: char,
+        page: Option<(&crate::pages::PageRecord, &str)>,
+    ) {
+        use crate::secret_store::{SecretEntryInsert, SecretOccurrenceInsert};
+        store
+            .insert_secret_entry(
+                &SecretEntryInsert {
+                    id: format!("ss_{entry}"),
+                    source_id: source_id.into(),
+                    rule: "token".into(),
+                    ciphertext: "c".into(),
+                    nonce: "n".into(),
+                    tag: "t".into(),
+                    key_id: "0123456789abcdef".into(),
+                    key_host: String::new(),
+                    value_mac: mac.to_string().repeat(64),
+                },
+                "any",
+            )
+            .unwrap();
+        store
+            .insert_secret_occurrence(&SecretOccurrenceInsert {
+                entry_id: format!("ss_{entry}"),
+                source_id: source_id.into(),
+                page_id: page.map(|(p, _)| p.id as i64),
+                slug: page.map(|(_, slug)| slug.into()),
+                field: "compiled_truth".into(),
+                origin: "capture".into(),
+                commit: None,
+                path: None,
+                line: None,
+                pre_field_sha256: None,
+                created_by: String::new(),
+            })
+            .unwrap();
+    }
+
+    fn secret_keys(store: &crate::Store) -> usize {
+        let mut n = 0;
+        crate::kv::scan_prefix(
+            &*store.read().unwrap(),
+            &[crate::keys::SECRET_STORE],
+            false,
+            &mut |_, _| {
+                n += 1;
+                true
+            },
+        )
+        .unwrap();
+        n
+    }
+
+    #[test]
+    fn a_source_delete_removes_the_sources_secret_entries_and_occurrences() {
+        let store = crate::test_support::store();
+        source(&store, "side");
+        let page = note(&store, "side", "a");
+        secret(&store, "side", "0123456789ab", 'a', Some((&page, "a")));
+        source(&store, "keep");
+        let kept = note(&store, "keep", "k");
+        secret(&store, "keep", "ba9876543210", 'b', Some((&kept, "k")));
+        let before = secret_keys(&store);
+
+        assert!(store.delete_source_record("side", false).unwrap());
+
+        assert_eq!(store.read_secret_entry("ss_0123456789ab").unwrap(), None);
+        assert!(
+            store
+                .list_secret_occurrences("ss_0123456789ab")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .find_secret_entry_by_mac("side", &"a".repeat(64))
+                .unwrap(),
+            None
+        );
+        assert!(store.secret_entry_exists("ss_ba9876543210").unwrap());
+        assert_eq!(
+            store
+                .list_secret_occurrences("ss_ba9876543210")
+                .unwrap()
+                .len(),
+            1
+        );
+        // Each source holds an entry, its MAC index, and an occurrence with its three indexes.
+        assert_eq!(secret_keys(&store), before / 2);
+    }
+
+    #[test]
+    fn a_page_delete_clears_the_page_id_of_its_secret_occurrences() {
+        let store = crate::test_support::store();
+        let page = note(&store, "default", "a");
+        secret(&store, "default", "0123456789ab", 'a', Some((&page, "a")));
+        store.delete_page("a", None).unwrap();
+
+        let places = store.list_secret_occurrences("ss_0123456789ab").unwrap();
+        assert_eq!(places.len(), 1);
+        assert!(places[0]["page_id"].is_null(), "{places:?}");
+        let mut by_page = 0;
+        let mut prefix = vec![crate::keys::SECRET_STORE, 0x06];
+        prefix.extend_from_slice(&page.id.to_be_bytes());
+        crate::kv::scan_prefix(&*store.read().unwrap(), &prefix, false, &mut |_, _| {
+            by_page += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(by_page, 0);
+    }
+
+    #[test]
+    fn a_page_rename_moves_the_slug_of_its_secret_occurrences() {
+        let store = crate::test_support::store();
+        let page = note(&store, "default", "a");
+        secret(&store, "default", "0123456789ab", 'a', Some((&page, "a")));
+        store.update_slug("a", "b", None).unwrap();
+
+        let places = store.list_secret_occurrences("ss_0123456789ab").unwrap();
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0]["slug"], "b");
+    }
+
+    #[test]
+    fn a_source_delete_removes_the_guest_row_so_a_new_source_of_the_id_is_no_guest() {
+        let store = crate::test_support::store();
+        source(&store, "guests");
+        store
+            .upsert_guest_source("guests", &["w".into()], "unknown")
+            .unwrap();
+        assert!(store.delete_source_record("guests", false).unwrap());
+        source(&store, "guests");
+        let read = store.read().unwrap();
+        assert!(
+            crate::guest_sources::read_guest_row(&*read, "guests")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!crate::guest_sources::source_is_guest(&*read, "guests").unwrap());
+    }
+
+    #[test]
+    fn a_source_delete_removes_its_feedback_volunteer_and_nudge_rows() {
+        use crate::retrieval_feedback::{
+            EventPageInput, RatingBatchInput, RatingTargetInput, RetrievalEventInput,
+        };
+        use crate::takes::nudges::TakeNudgeFilter;
+        use crate::volunteer_events::VolunteerEventInput;
+        let store = crate::test_support::store();
+        for id in ["side", "keep"] {
+            source(&store, id);
+            note(&store, id, "p");
+        }
+        let page = |source: &str| EventPageInput {
+            source_id: source.into(),
+            slug: "p".into(),
+            content_hash: None,
+            rank: 1,
+            cited: false,
+        };
+        store
+            .insert_retrieval_events(&[RetrievalEventInput {
+                id: "e1".into(),
+                client_id: "c".into(),
+                op: "query".into(),
+                pages: vec![page("side"), page("keep")],
+                links: vec![],
+            }])
+            .unwrap();
+        store
+            .apply_retrieval_ratings(&RatingBatchInput {
+                event_id: "e1".into(),
+                client_id: "c".into(),
+                signal: "explicit".into(),
+                alpha: 0.5,
+                targets: ["side", "keep"]
+                    .iter()
+                    .map(|s| RatingTargetInput {
+                        kind: "page".into(),
+                        source_id: (*s).into(),
+                        key: "p".into(),
+                        rating: 5,
+                        content_hash: None,
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        let volunteered = |source: &str| VolunteerEventInput {
+            source_id: source.into(),
+            slug: "p".into(),
+            confidence: 0.5,
+            match_arm: "arm".into(),
+            rationale: String::new(),
+            channel: "op".into(),
+            session_id: None,
+            turn: None,
+        };
+        store
+            .insert_volunteer_events(&[volunteered("side"), volunteered("keep")])
+            .unwrap();
+        let nudge = |source: &str| crate::takes::nudges::TakeNudgeInput {
+            source_id: source.into(),
+            take_id: Some(1),
+            proposal_id: None,
+            nudge_pattern: "p".into(),
+            channel: None,
+            wave_version: None,
+            fired_at: None,
+        };
+        store.insert_take_nudge(&nudge("side")).unwrap();
+        store.insert_take_nudge(&nudge("keep")).unwrap();
+
+        assert!(store.delete_source_record("side", false).unwrap());
+
+        let event = store.read_retrieval_event("e1").unwrap().unwrap();
+        let sources: Vec<&str> = event["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["source_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(sources, vec!["keep"], "event pages");
+        let status = store.read_feedback_status().unwrap();
+        assert_eq!(status["counts"]["ratings_explicit"], 1, "ratings: {status}");
+        assert_eq!(status["counts"]["weights_total"], 1, "weights: {status}");
+        assert_eq!(
+            store.count_volunteer_events_for_slug("side", "p").unwrap(),
+            0,
+            "volunteer rows"
+        );
+        assert_eq!(
+            store.count_volunteer_events_for_slug("keep", "p").unwrap(),
+            1
+        );
+        let filter = |source: &str| TakeNudgeFilter {
+            source_id: source.into(),
+            take_id: None,
+            proposal_id: None,
+            nudge_pattern: None,
+            wave_version: None,
+        };
+        assert!(
+            store.list_take_nudges(&filter("side")).unwrap().is_empty(),
+            "nudge rows"
+        );
+        assert_eq!(store.list_take_nudges(&filter("keep")).unwrap().len(), 1);
     }
 }

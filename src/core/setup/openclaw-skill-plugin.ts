@@ -40,7 +40,7 @@
  * ends `skill_resolver_plugin_not_installed` with the commands still to run.
  */
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
@@ -49,9 +49,9 @@ import { buildSkillIndex, catalogStatus } from '../skills/resolver/build.ts';
 import { ResolverError } from '../skills/resolver/errors.ts';
 import { logsDir, skillIndexRoot } from '../skills/resolver/paths.ts';
 import { readDirSources } from '../skills/resolver/sources.ts';
-import { openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, resolveOpenclawWorkspace } from './brain-first.ts';
+import { canonicalizePath, direntExists, openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, resolveOpenclawWorkspace } from './brain-first.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs, openclawSkillWorkerJs } from './openclaw-skill-plugin-code.ts';
-import { openclawPluginRegistered, runOpenclawCli } from './openclaw-turn-plugin.ts';
+import { openclawConfigHasLoadPath, openclawConfigHasPluginRecord, openclawPluginInstallRecordNeedsCanonicalize, openclawPluginLoadPathsCleanupArgv, openclawPluginRegistered, removeOpenclawPluginEntry, runOpenclawCli, runOpenclawInstallAndCanonicalize, runOpenclawUninstallAndPrune } from './openclaw-turn-plugin.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { catalogSkillPaths, pinnedBlockFor, type PinClass } from './skill-pins.ts';
 import { readResolverConfig } from './skill-resolver-config.ts';
@@ -141,7 +141,8 @@ export interface OpenclawSkillDeps {
   run?: Run;
 }
 
-export const openclawSkillPluginDir = (): string => join(openclawStateDir(), 'gbrain', OPENCLAW_SKILL_PLUGIN_ID);
+export const openclawSkillPluginLexicalDir = (): string => join(openclawStateDir(), 'gbrain', OPENCLAW_SKILL_PLUGIN_ID);
+export const openclawSkillPluginDir = (): string => canonicalizePath(openclawSkillPluginLexicalDir());
 export const openclawSkillStatePath = (home: string): string => join(home, OPENCLAW_SKILL_STATE_FILE);
 export const openclawSkillLibDir = (home: string): string => join(home, 'lib');
 
@@ -712,14 +713,35 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
   const dir = openclawSkillPluginDir();
   const files = pluginFiles(home, opts.gbrainBin, opts.gbrainHomeEnv);
   const filesDiffer = () => Object.entries(files).some(([name, text]) => { try { return readFileSync(join(dir, name), 'utf8') !== text; } catch { return true; } });
+  const canonicalizeNote = (needsPathCleanup: boolean, needsRelink: boolean): string => {
+    const why = needsPathCleanup && needsRelink
+      ? `plugins.load.paths and plugins.installs.${OPENCLAW_SKILL_PLUGIN_ID} reference ${OPENCLAW_SKILL_PLUGIN_ID} through a symlink alias`
+      : needsPathCleanup
+        ? `plugins.load.paths references ${OPENCLAW_SKILL_PLUGIN_ID} through a symlink alias`
+        : `plugins.installs.${OPENCLAW_SKILL_PLUGIN_ID} records a symlink alias as its source path`;
+    return `${why}; re-run gbrain setup openclaw on the OpenClaw host`;
+  };
   if (dryRun) {
     const changed = filesDiffer();
     const registered = openclawSkillPluginRegistered(dir);
+    const needsPathCleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir) !== null;
+    const needsRelink = openclawPluginInstallRecordNeedsCanonicalize(OPENCLAW_SKILL_PLUGIN_ID, dir);
+    const cleanupOnly = !changed && registered;
+    const needsWork = !cleanupOnly || needsPathCleanup || needsRelink;
+    const installCommands = installArgv(bin ?? 'openclaw', dir);
     out.steps.push({ step: 'library', action: 'write', detail: `the Node library at ${openclawSkillLibDir(home)}/<sha256>.mjs` });
     out.steps.push({ step: 'state', action: 'write', detail: openclawSkillStatePath(home) });
     if (!opts.refreshOnly) {
       out.steps.push({ step: 'plugin', action: changed ? 'write' : 'keep', detail: `${OPENCLAW_SKILL_PLUGIN_ID} at ${dir}` });
-      out.steps.push({ step: 'install', action: changed || !registered ? 'run' : 'skip', detail: changed || !registered ? installArgv(bin ?? 'openclaw', dir).map(shown).join('; ') : 'already installed, enabled and allowed in OpenClaw' });
+      if (!needsWork) {
+        out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw' });
+      } else if (cleanupOnly && !bin) {
+        out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; no openclaw on PATH to canonicalize registration' });
+        out.notes.push(canonicalizeNote(needsPathCleanup, needsRelink));
+      } else {
+        const suffix = needsPathCleanup ? '; then deduplicate plugins.load.paths' : '';
+        out.steps.push({ step: 'install', action: 'run', detail: `${installCommands.map(shown).join('; ')}${suffix}` });
+      }
     }
     ownerNotes(mergeLatestSettings(built, prior, prior, explicit, tune));
     return done(out);
@@ -766,15 +788,28 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     return fail({ code: 'skill_resolver_plugin_not_installed', message: `The plugin could not be written to ${dir} (${(e as Error).message}).`, recovery: 'partial: the library, catalogs and state were written; the plugin files were not, and no OpenClaw command ran.' });
   }
   out.steps.push({ step: 'plugin', action: changed ? 'write' : 'keep', detail: `${OPENCLAW_SKILL_PLUGIN_ID} at ${dir}` });
+  const needsPathCleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir) !== null;
+  const needsRelink = openclawPluginInstallRecordNeedsCanonicalize(OPENCLAW_SKILL_PLUGIN_ID, dir);
+  const cleanupOnly = !changed && registered;
+  const needsWork = !cleanupOnly || needsPathCleanup || needsRelink;
   const commands = installArgv(bin ?? 'openclaw', dir);
-  if (!changed && registered) out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; mode and pins are read from the state file, so nothing reloads' });
-  else {
-    if (!bin) return fail({ code: 'skill_resolver_plugin_not_installed', message: `The plugin was written to ${dir}, but there is no openclaw on PATH, so OpenClaw has not installed it.`, commands: commands.map(shown), argv: commands[0], recovery: `partial: files written, 0 of ${commands.length} commands ran; run them on the OpenClaw host, restart the gateway, then gbrain doctor --only skill_resolver` });
-    for (const [i, argv] of commands.entries()) {
-      const r = run(argv);
-      if (!r.ok) return fail({ code: 'skill_resolver_plugin_not_installed', message: `\`${shown(argv)}\` failed (${lastLine(r.output)}).`, commands: commands.slice(i).map(shown), argv: argv, recovery: `partial: files written, ${i} of ${commands.length} commands ran; run the rest, restart the gateway, then gbrain doctor --only skill_resolver` });
+  if (!needsWork) out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; mode and pins are read from the state file, so nothing reloads' });
+  else if (!bin && cleanupOnly) {
+    out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; no openclaw on PATH to canonicalize registration' });
+    out.notes.push(canonicalizeNote(needsPathCleanup, needsRelink));
+  } else {
+    if (!bin) {
+      if (needsPathCleanup) out.notes.push(canonicalizeNote(needsPathCleanup, needsRelink));
+      return fail({ code: 'skill_resolver_plugin_not_installed', message: `The plugin was written to ${dir}, but there is no openclaw on PATH, so OpenClaw has not installed it.`, commands: commands.map(shown), argv: commands[0], recovery: `partial: files written, 0 of ${commands.length} commands ran; run them on the OpenClaw host, restart the gateway, then gbrain doctor --only skill_resolver` });
     }
-    out.steps.push({ step: 'install', action: 'run', detail: `installed, enabled and allowed with the openclaw CLI; restart the gateway once to load new plugin code` });
+    const applied = runOpenclawInstallAndCanonicalize(bin, dir, commands, run);
+    if (!applied.ok) {
+      if (applied.stage === 'install' && applied.argv && applied.failedIndex !== undefined) {
+        return fail({ code: 'skill_resolver_plugin_not_installed', message: `\`${shown(applied.argv)}\` failed (${lastLine(applied.output)}).`, commands: commands.slice(applied.failedIndex).map(shown), argv: applied.argv, recovery: `partial: files written, ${applied.failedIndex} of ${commands.length} commands ran; run the rest, restart the gateway, then gbrain doctor --only skill_resolver` });
+      }
+      return fail({ code: 'skill_resolver_plugin_not_installed', message: `canonicalizing plugins.load.paths failed (${lastLine(applied.output)}).`, commands: ['gbrain setup openclaw'], argv: ['gbrain', 'setup', 'openclaw'], recovery: 'partial: plugin installed, but canonicalizing plugins.load.paths failed; re-run gbrain setup openclaw on the OpenClaw host, then gbrain doctor --only skill_resolver' });
+    }
+    out.steps.push({ step: 'install', action: 'run', detail: cleanupOnly ? 'canonicalized OpenClaw plugin registration with the openclaw CLI; restart the gateway once if it is running' : 'installed, enabled and allowed with the openclaw CLI; restart the gateway once to load new plugin code' });
     const inspect = run([bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json']);
     const loaded = inspect.ok && inspect.output.includes('before_prompt_build') && /"status"\s*:\s*"loaded"|"imported"\s*:\s*true/.test(inspect.output) && !/"status"\s*:\s*"(?:error|disabled)"/.test(inspect.output);
     if (!loaded) return fail({ code: 'skill_resolver_plugin_not_installed', message: `\`openclaw plugins inspect ${OPENCLAW_SKILL_PLUGIN_ID} --runtime --json\` does not show the plugin loaded with before_prompt_build (${lastLine(inspect.output)}).`, commands: [shown([bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json'])], argv: [bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json'], recovery: `partial: files written, ${commands.length} of ${commands.length} commands ran, but OpenClaw does not load the plugin; check the inspect output, then gbrain doctor --only skill_resolver` });
@@ -838,12 +873,14 @@ function renderOpenclawPins(home: string): string[] {
  * first and keeps the plugin, or waits and installs it again.
  */
 export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; dropGuard?: boolean; deps?: OpenclawSkillDeps }): OpenclawSkillResult | null {
-  const dir = openclawSkillPluginDir();
+  const lexicalDir = openclawSkillPluginLexicalDir();
+  const dir = canonicalizePath(lexicalDir);
   const prior = readOpenclawSkillState(opts.home);
-  if (!prior && !existsSync(dir)) return null;
+  const hasRegistration = openclawConfigHasPluginRecord(OPENCLAW_SKILL_PLUGIN_ID) || openclawConfigHasLoadPath(dir);
+  if (!prior && !direntExists(lexicalDir) && !hasRegistration) return null;
   const statePath = openclawSkillStatePath(opts.home);
-  if (opts.dryRun) return turnOpenclawSkillOff(opts, prior, dir);
-  return withOpenclawStateLock(statePath, () => turnOpenclawSkillOff(opts, readOpenclawSkillState(opts.home), dir))
+  if (opts.dryRun) return turnOpenclawSkillOff(opts, prior, lexicalDir);
+  return withOpenclawStateLock(statePath, () => turnOpenclawSkillOff(opts, readOpenclawSkillState(opts.home), lexicalDir))
     ?? { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_setup_incomplete', message: `Another gbrain setup openclaw run held ${statePath}.lock for more than 10 seconds, so the state was not changed.`, recovery: 'partial: nothing was written; run the same command again once the other run finishes' } };
 }
 
@@ -864,7 +901,8 @@ function sendGuardOffRefusal(opts: { home: string; agents: string[] | null; remo
   return { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}${opts.dropGuard ? ' (this command drops only the guards of the agents it names)' : ''}, so nothing was written.`, commands: [dropCmd], recovery: `nothing changed: drop every one of those guards with the plugin (${dropCmd}), or use --remove to take everything out` };
 }
 
-function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; dropGuard?: boolean; deps?: OpenclawSkillDeps }, state: OpenclawSkillState | null, dir: string): OpenclawSkillResult {
+function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; dropGuard?: boolean; deps?: OpenclawSkillDeps }, state: OpenclawSkillState | null, lexicalDir: string): OpenclawSkillResult {
+  const dir = canonicalizePath(lexicalDir);
   const out: OpenclawSkillResult = { mode: 'off', steps: [], agents: [], notes: [] };
   const agents = { ...(state?.agents ?? {}) };
   for (const id of opts.agents ?? Object.keys(agents)) {
@@ -879,22 +917,34 @@ function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dry
     out.steps.push({ step: 'state', action: 'write', detail: `${openclawSkillStatePath(opts.home)} (${(opts.agents ?? []).join(', ')} off; the plugin stays for the others)` });
     return out;
   }
-  if (existsSync(dir)) {
+  const hasEntry = direntExists(lexicalDir);
+  const hasRegistration = openclawConfigHasPluginRecord(OPENCLAW_SKILL_PLUGIN_ID) || openclawConfigHasLoadPath(dir);
+  if (hasEntry || hasRegistration) {
     const deps = opts.deps ?? {};
     const bin = deps.openclawBin !== undefined ? deps.openclawBin : which('openclaw');
+    const run = deps.run ?? runOpenclawCli;
     const uninstall = [bin ?? 'openclaw', 'plugins', 'uninstall', OPENCLAW_SKILL_PLUGIN_ID, '--force'];
-    if (opts.dryRun) out.steps.push({ step: 'install', action: 'remove', detail: `${shown(uninstall)}, then ${dir}` });
-    else {
-      const r = bin ? (deps.run ?? runOpenclawCli)(uninstall) : { ok: false, output: 'no openclaw on PATH' };
-      if (!r.ok) {
+    if (opts.dryRun) out.steps.push({ step: 'install', action: 'remove', detail: hasEntry ? `${shown(uninstall)}, then ${lexicalDir}` : shown(uninstall) });
+    else if (!bin) {
+      if (state) writeOff();
+      return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off (the plugin injects nothing now), but \`${shown(uninstall)}\` did not run (no openclaw on PATH), so ${lexicalDir} stays in place.`, commands: [shown(uninstall)], argv: uninstall, recovery: `partial: state set to off; run the command on the OpenClaw host, then delete ${lexicalDir}` } };
+    } else {
+      const uninstalled = runOpenclawUninstallAndPrune(bin, OPENCLAW_SKILL_PLUGIN_ID, dir, run);
+      if (!uninstalled.ok) {
         if (state) writeOff();
-        return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off (the plugin injects nothing now), but \`${shown(uninstall)}\` did not run (${lastLine(r.output)}), so ${dir} stays in place.`, commands: [shown(uninstall)], argv: uninstall, recovery: `partial: state set to off; run the command on the OpenClaw host, then delete ${dir}` } };
+        if (uninstalled.stage === 'uninstall') {
+          return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off (the plugin injects nothing now), but \`${shown(uninstall)}\` did not run (${lastLine(uninstalled.output)}), so ${lexicalDir} stays in place.`, commands: [shown(uninstall)], argv: uninstall, recovery: `partial: state set to off; run the command on the OpenClaw host, then delete ${lexicalDir}` } };
+        }
+        return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off, but ${openclawConfigPath()} still references ${dir} in plugins.load.paths (${lastLine(uninstalled.output)}), so ${lexicalDir} stays in place.`, commands: ['gbrain setup openclaw --skill-loading off'], argv: ['gbrain', 'setup', 'openclaw', '--skill-loading', 'off'], recovery: 'partial: state set to off; re-run gbrain setup openclaw --skill-loading off on the OpenClaw host' } };
       }
-      try {
-        rmSync(dir, { recursive: true, force: true });
-        if (readdirSync(dirname(dir)).length === 0) rmdirSync(dirname(dir));
-      } catch { /* uninstalled; a leftover directory is no longer loaded */ }
-      out.steps.push({ step: 'install', action: 'remove', detail: `${OPENCLAW_SKILL_PLUGIN_ID} uninstalled and ${dir} removed` });
+      if (hasEntry) {
+        try {
+          removeOpenclawPluginEntry(lexicalDir);
+        } catch { /* uninstalled; a leftover directory is no longer loaded */ }
+        out.steps.push({ step: 'install', action: 'remove', detail: `${OPENCLAW_SKILL_PLUGIN_ID} uninstalled and ${lexicalDir} removed` });
+      } else {
+        out.steps.push({ step: 'install', action: 'remove', detail: `${OPENCLAW_SKILL_PLUGIN_ID} uninstalled` });
+      }
     }
   }
   if (!opts.dryRun) removeSendGuardOptin(opts.home);

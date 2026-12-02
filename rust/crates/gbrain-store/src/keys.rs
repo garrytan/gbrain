@@ -100,6 +100,12 @@ pub const TELEMETRY_RETRIEVAL_WEIGHT: u8 = 0x08; // retrieval_weights
 pub const TELEMETRY_BUDGET_LEDGER: u8 = 0x09; // budget_ledger
 pub const TELEMETRY_BUDGET_RESERVATION: u8 = 0x0A; // budget_reservations
 pub const TELEMETRY_CHAT_USAGE: u8 = 0x0B; // chat_usage_log
+pub const TELEMETRY_VOLUNTEER_EVENT: u8 = 0x0C; // context_volunteer_events
+pub const TELEMETRY_VOLUNTEER_SEQUENCE: u8 = 0x0D; // the context_volunteer_events id sequence
+pub const TELEMETRY_CHRONICLE_ROW: u8 = 0x0E; // chronicle_page_state
+pub const TELEMETRY_CHRONICLE_RESERVATION: u8 = 0x0F; // chronicle_judge_reservations
+pub const TELEMETRY_CHRONICLE_SEQUENCE: u8 = 0x10; // the chronicle_judge_reservations id sequence
+pub const TELEMETRY_ACCESS_READ_LOG: u8 = 0x11; // access_read_log
 /// Family `jobs`, the `dream_synthesis_completions` archive (`jobs/synthesis_completions.rs`).
 pub const DREAM_SYNTHESIS_COMPLETION: u8 = b'f';
 /// Family `entity_identities` (`entity_identities.rs`).
@@ -109,11 +115,14 @@ pub const SESSION_STATE: u8 = b'y';
 /// Family `persistence_journal`, the `derived_generations` ledger (`generations.rs`).
 pub const DERIVED_GENERATION: u8 = b'h';
 /// Family access_members (access_members.rs): members 0x01, groups 0x02, group members 0x03, member links 0x04
-/// (access_member_links.rs).
+/// (access_member_links.rs), shared-skill members 0x05, batches 0x06, the token secret 0x0d
+/// (shared_skill_members.rs); rust/docs/store/access-members.md lists every sub-tag.
 pub const ACCESS_MEMBERS: u8 = b'x';
 /// Family `access_rules` (`access_rules.rs`): folder rules, pending prefixes, policy state and
 /// revisions. The byte after the tag names the table; the module owns the sub-tags.
 pub const ACCESS_RULES: u8 = b'z';
+/// Family `guest_sources` (`guest_sources.rs`): one record per guest source row. Every letter was taken, so the tag is a digit.
+pub const GUEST_SOURCE: u8 = b'0';
 /// Family `reason_tombstones` (`reason_tombstones.rs`): the purged `(commit, path)` pairs of
 /// `reason_purge_tombstones`, `1 source \0 commit \0 path`. Every letter is taken, so this family
 /// uses a digit; `y` is `SESSION_STATE`.
@@ -121,6 +130,56 @@ pub const REASON_TOMBSTONE: u8 = b'1';
 // Tag `2` is free. It held the `embedding_holds` family (a page's hold state and reason), dropped
 // at the main join: a page's embedding hold now lives only in its `page_embedding_budget` ledger
 // record (`page_embedding_budget.rs`). No store holds a record under it, so a new family may take it.
+/// Family `secret_store` (`secret_store.rs`): the `secret_store` entries and the `secret_store_occurrence` rows. The byte
+/// after the tag names the record (`ENTRY`, `BY_MAC`, `BY_ENTRY`, `OCCURRENCE`, `BY_SLUG`, `BY_PAGE` in that module).
+/// The digit `3`: every letter is taken or reserved across the lanes (`x` by `ACCESS_MEMBERS`, `y` by
+/// `SESSION_STATE`), and `1` is `REASON_TOMBSTONE`; `0` (released by the guest-source claim) and `2` are free.
+pub const SECRET_STORE: u8 = b'3';
+
+// The one-byte tag space is nearly full (docs/designs/RUST_ENGINE_INTERFACES.md, "Tag registry"). A digit `4`-`9`
+// is claimed only through an approved registry row; every later family takes a two-byte tag under `FAMILY_ESCAPE`.
+/// The family escape: `~ <family byte>` is a two-byte family tag (`family_tag`), and the family owns every byte
+/// after both. `~` (0x7E) sorts after every letter and digit, so the two-byte families sit after the one-byte tags,
+/// each in its own contiguous range. No one-byte family ever takes `~`.
+pub const FAMILY_ESCAPE: u8 = b'~';
+
+/// Family `keyed_index` (`keyed_index.rs`, store format 9), the two-byte tag `~k`: the keyed lookups, entries derived
+/// from page, chunk, link and link transition records. The byte after the tag names the lookup
+/// (`keyed_index::CHUNK_ID` and the rest; `rust/docs/store/keyed-index.md`).
+pub const KEYED_INDEX: [u8; 2] = family_tag(b'k');
+
+/// The two-byte tag of a family under `FAMILY_ESCAPE`. `family` is never `0x00` (the storage adapter's byte).
+pub const fn family_tag(family: u8) -> [u8; 2] {
+    assert!(family != 0, "a family byte is never 0x00");
+    [FAMILY_ESCAPE, family]
+}
+
+/// `family_tag`, then `parts` joined by `0x00`, as `text` does after a one-byte tag. With no parts it is the
+/// family's scan prefix.
+pub fn family_text(tag: [u8; 2], parts: &[&str]) -> Vec<u8> {
+    let mut key = tag.to_vec();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            key.push(0);
+        }
+        key.extend_from_slice(part.as_bytes());
+    }
+    key
+}
+
+/// Family `page_extraction_state` (`page_extraction_state.rs`): the extraction watermark and the partial-input receipt of a
+/// page, one record per page and pipeline, `~e <page id> <pipeline>`. A two-byte family tag: the one-byte tags are taken, and
+/// the first version of this family on a branch used tag `2`, which `rust-engine/main` keeps free; no store holds a record
+/// of the family under `2`.
+pub const PAGE_EXTRACTION_STATE: [u8; 2] = family_tag(b'e');
+
+/// Family `guest_marks` (`guest_marks.rs`): who a guest note was saved for, one record per guest page, `~g <page id>`. A
+/// two-byte family tag: the one-byte tags are taken.
+pub const GUEST_MARK: [u8; 2] = family_tag(b'g');
+
+/// Family `guest_promotions` (`guest_promotions.rs`): the owner kept a guest page as an owner page, one record per guest
+/// page and target, `~p <guest page id> <target source> 0x00 <target slug>`. A two-byte family tag.
+pub const GUEST_PROMOTION: [u8; 2] = family_tag(b'p');
 
 pub fn text(tag: u8, parts: &[&str]) -> Vec<u8> {
     let mut key = vec![tag];
@@ -151,6 +210,10 @@ pub const KW_TITLE_TRIGRAM: u8 = 0x03;
 pub const KW_BASENAME: u8 = 0x04;
 pub const KW_CHUNK_FORWARD: u8 = 0x05;
 pub const KW_PAGE_FORWARD: u8 = 0x06;
+pub const KW_CHUNK_PENDING: u8 = 0x07;
+pub const KW_PAGE_PENDING: u8 = 0x08;
+pub const KW_PENDING_COUNT: u8 = 0x09;
+pub const KW_PREFOLD_CURSOR: u8 = 0x0A;
 
 /// `R kind len(2) text`: the start of the postings of one lexeme or basename. The length prefix
 /// keeps one text's range apart from a longer text that starts with it.
@@ -207,6 +270,33 @@ pub fn page_forward(page_id: u64) -> Vec<u8> {
     key
 }
 
+/// `R 0x07 page_id chunk_index`: a chunk's postings written since the last fold (store format 13,
+/// `keyword/pending.rs`).
+pub fn chunk_pending(page_id: u64, index: u32) -> Vec<u8> {
+    let mut key = vec![TRIGRAM, KW_CHUNK_PENDING];
+    key.extend_from_slice(&page_id.to_be_bytes());
+    key.extend_from_slice(&index.to_be_bytes());
+    key
+}
+
+/// `R 0x08 page_id`: a page's postings written since the last fold.
+pub fn page_pending(page_id: u64) -> Vec<u8> {
+    let mut key = vec![TRIGRAM, KW_PAGE_PENDING];
+    key.extend_from_slice(&page_id.to_be_bytes());
+    key
+}
+
+/// `R 0x09`: how many pending records exist (8-byte little-endian i64).
+pub fn keyword_pending_count() -> Vec<u8> {
+    vec![TRIGRAM, KW_PENDING_COUNT]
+}
+
+/// `R 0x0A`: the posting key after which the next pre-fold step starts (store format 20,
+/// `keyword/prefold.rs`); absent when the walk starts at the first pending entry.
+pub fn keyword_prefold_cursor() -> Vec<u8> {
+    vec![TRIGRAM, KW_PREFOLD_CURSOR]
+}
+
 /// `P source \0 slug`
 pub fn page(source_id: &str, slug: &str) -> Vec<u8> {
     text(PAGE, &[source_id, slug])
@@ -231,7 +321,8 @@ pub fn chunk_prefix(page_id: u64) -> Vec<u8> {
     key
 }
 
-/// `T term \0 page_id chunk_index`
+/// `T term \0 page_id chunk_index`: a legacy word posting (none from store format 14;
+/// `legacy_postings.rs`).
 pub fn posting(term: &str, page_id: u64, index: u32) -> Vec<u8> {
     let mut key = posting_prefix(term);
     key.extend_from_slice(&page_id.to_be_bytes());
@@ -393,4 +484,59 @@ pub fn timeline_dedup_prefix(page_id: u64) -> Vec<u8> {
 /// `G page_id` -> the newest `created_at` (microseconds, big-endian i64) of the page's entries.
 pub fn timeline_latest(page_id: u64) -> Vec<u8> {
     id_key(TIMELINE_LATEST, &[page_id])
+}
+
+#[cfg(test)]
+mod family_tag_tests {
+    use super::*;
+    use crate::kv::{KvWrite, collect_prefix};
+
+    /// A two-byte family sorts after every one-byte tag, and a prefix scan of one family reads only its own keys.
+    #[test]
+    fn two_byte_family_tags_sort_after_one_byte_tags_and_scan_alone() {
+        let store = crate::test_support::store();
+        let fam_a = family_tag(b'a');
+        let fam_b = family_tag(b'b');
+        store
+            .write(|tx: &mut dyn KvWrite| {
+                tx.put(&family_text(fam_a, &["x", "1"]), b"a1")?;
+                tx.put(&family_text(fam_a, &["y"]), b"a2")?;
+                tx.put(&family_text(fam_b, &["x"]), b"b1")?;
+                tx.put(&text(b'z', &["x"]), b"z1")?;
+                tx.put(&text(b'2', &["x"]), b"d1")
+            })
+            .unwrap();
+        let read = store.read().unwrap();
+        let values = |prefix: &[u8]| -> Vec<Vec<u8>> {
+            collect_prefix(&*read, prefix, false, 100)
+                .unwrap()
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect()
+        };
+        assert_eq!(values(&fam_a), vec![b"a1".to_vec(), b"a2".to_vec()]);
+        assert_eq!(values(&fam_b), vec![b"b1".to_vec()]);
+        assert_eq!(
+            values(&[FAMILY_ESCAPE]),
+            vec![b"a1".to_vec(), b"a2".to_vec(), b"b1".to_vec()]
+        );
+        assert_eq!(
+            values(b"z"),
+            vec![b"z1".to_vec()],
+            "a one-byte family never reads a two-byte one"
+        );
+        // Every letter and digit sorts below the escape, so no one-byte tag interleaves with the two-byte ranges.
+        for tag in (b'0'..=b'9').chain(b'A'..=b'Z').chain(b'a'..=b'z') {
+            assert!(tag < FAMILY_ESCAPE);
+        }
+        assert_eq!(family_text(fam_a, &[]), fam_a.to_vec());
+    }
+
+    /// `0x00` is the storage adapter's byte, so no family takes it.
+    #[test]
+    #[should_panic(expected = "a family byte is never 0x00")]
+    fn family_tag_refuses_the_storage_adapter_byte() {
+        let zero = std::hint::black_box(0u8);
+        let _ = family_tag(zero);
+    }
 }

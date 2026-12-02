@@ -1,4 +1,4 @@
-//! The write trust context: the store's stand-in for the nine transaction-local settings PGLite's
+//! The write trust context: the store's stand-in for the ten transaction-local settings PGLite's
 //! trust triggers, write attribution triggers and fence reads read with `current_setting(name, true)`.
 //!
 //! | Setting | Read as |
@@ -12,6 +12,10 @@
 //! | `gbrain.write_request` | the request the write runs for ([`WriteAttribution::request_id`]) |
 //! | `gbrain.write_principal_kind` | the kind of the writing principal ([`WriteAttribution::principal_kind`]) |
 //! | `gbrain.write_principal_id` | the id of the writing principal ([`WriteAttribution::principal_id`]) |
+//!
+//! It also keeps the three managed writer scope settings (`gbrain.write_sources`,
+//! `gbrain.git_protocol`, `gbrain.topology_change`) and the drain lease fences the transaction
+//! passed, which every write run reads through `write_scope.rs`.
 //!
 //! The context holds the text each setting was last set to, as `set_config(name, value, true)`
 //! does; a setting never set reads as `None` (SQL NULL) and one set to `''` reads as `''`. The
@@ -31,14 +35,15 @@
 //! refused when it is set (`invalid_argument`), with the context unchanged: a tier or promotion
 //! name that is no tier (PGLite raises `22023` in the stamp trigger, and the fence read ranks it 0),
 //! a `write_origin` that is not JSON (PGLite raises at `::jsonb` in the trigger), and a setting
-//! name outside the nine (the engine routes no other name here). TypeScript sets none of these. A
-//! `write_request` that is not a UUID is kept as set, as `set_config` keeps it; the page, version,
-//! fact, take and timeline writes refuse it, as the attribution triggers raise at their `::uuid`
-//! cast ([`WriteAttribution::refuse_request_not_uuid`]).
+//! name outside the thirteen (the engine routes no other name here). A `write_sources` that is not
+//! JSON is kept as set, as `set_config` keeps it (`write_scope.rs`).
+//! TypeScript sets none of these. A `write_request` that is not a UUID is kept as set, as
+//! `set_config` keeps it; the page, version, fact, take and timeline writes refuse it, as the
+//! attribution triggers raise at their `::uuid` cast ([`WriteAttribution::refuse_request_not_uuid`]).
 //!
 //! Keys: none. The context is per open store, in memory, never written.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
@@ -47,6 +52,7 @@ use crate::Store;
 use crate::error::{Result, StoreError};
 use crate::facts::FenceContext;
 use crate::trust::{TrustTable, TrustTier, WriteTrust};
+use crate::write_scope::{self, WRITE_SCOPE_SETTINGS};
 
 /// `gbrain.write_trust_tier`.
 pub const WRITE_TRUST_TIER: &str = "gbrain.write_trust_tier";
@@ -66,9 +72,11 @@ pub const WRITE_REQUEST: &str = "gbrain.write_request";
 pub const WRITE_PRINCIPAL_KIND: &str = "gbrain.write_principal_kind";
 /// `gbrain.write_principal_id`.
 pub const WRITE_PRINCIPAL_ID: &str = "gbrain.write_principal_id";
+/// `gbrain.guest_note`: the write request a guest note's publication names (guests/admission.ts).
+pub const WRITE_GUEST_NOTE: &str = "gbrain.guest_note";
 
-/// The nine settings, in the order the module table lists them.
-pub const WRITE_TRUST_SETTINGS: [&str; 9] = [
+/// The ten settings, in the order the module table lists them.
+pub const WRITE_TRUST_SETTINGS: [&str; 10] = [
     WRITE_TRUST_TIER,
     WRITE_ORIGIN,
     WRITE_TRUST_PROMOTION,
@@ -78,6 +86,7 @@ pub const WRITE_TRUST_SETTINGS: [&str; 9] = [
     WRITE_REQUEST,
     WRITE_PRINCIPAL_KIND,
     WRITE_PRINCIPAL_ID,
+    WRITE_GUEST_NOTE,
 ];
 
 /// The actor of one write, as the attribution trigger reads it: each setting with `''` read as
@@ -110,25 +119,72 @@ impl WriteAttribution {
     }
 }
 
-/// The settings text of one open store (`Store::write_context`).
+/// The settings text of one open store (`Store::write_context`), and the drain lease fences its
+/// transaction passed (`write_scope.rs`).
 #[derive(Debug, Default)]
-pub(crate) struct WriteContextSlot(Mutex<HashMap<&'static str, String>>);
+pub(crate) struct WriteContextSlot {
+    settings: Mutex<HashMap<&'static str, String>>,
+    /// Each fence with the savepoint depth it was passed at (0: outside every savepoint).
+    fences: Mutex<BTreeMap<(String, String), u32>>,
+}
 
 impl WriteContextSlot {
     fn lock(&self) -> MutexGuard<'_, HashMap<&'static str, String>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.settings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn fences(&self) -> MutexGuard<'_, BTreeMap<(String, String), u32>> {
+        self.fences.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records a drain lease fence the transaction passed: the lock id, its token and the depth of
+    /// the innermost open savepoint. A fence already passed further out keeps its outer depth.
+    pub(crate) fn record_fence(&self, lock: &str, token: &str, depth: u32) {
+        let mut fences = self.fences();
+        let at = fences
+            .entry((lock.to_string(), token.to_ascii_lowercase()))
+            .or_insert(depth);
+        *at = (*at).min(depth);
+    }
+
+    /// Savepoint `depth` was released: its fences now belong to its parent.
+    pub(crate) fn release_fences(&self, depth: u32) {
+        for at in self.fences().values_mut() {
+            if *at >= depth {
+                *at = depth - 1;
+            }
+        }
+    }
+
+    /// Savepoint `depth` was rolled back: the fences passed inside it are gone, as Postgres drops
+    /// the `FOR KEY SHARE` row lock a rolled-back subtransaction took.
+    pub(crate) fn roll_back_fences(&self, depth: u32) {
+        self.fences().retain(|_, at| *at < depth);
+    }
+
+    /// What a write run reads when it starts: the scope settings and the recorded fences.
+    pub(crate) fn scope(&self, now: impl FnOnce() -> i64) -> write_scope::WriteScope {
+        let fences: Vec<_> = self.fences().keys().cloned().collect();
+        // The clock is read only when a fence must be read again: a run with none takes no tick.
+        let now = if fences.is_empty() { 0 } else { now() };
+        let slot = self.lock();
+        let text = |name: &str| slot.get(name).map(String::as_str);
+        write_scope::WriteScope::new(WRITE_SCOPE_SETTINGS.map(text), fences, now)
     }
 }
 
-/// The setting `name` is, or `invalid_argument` when it is none of the nine.
+/// The setting `name` is, or `invalid_argument` when it is none of the ten trust settings and the
+/// three scope settings.
 fn setting(name: &str) -> Result<&'static str> {
     WRITE_TRUST_SETTINGS
         .into_iter()
+        .chain(WRITE_SCOPE_SETTINGS)
         .find(|known| *known == name)
         .ok_or_else(|| {
             StoreError::invalid(format!(
-                "{name} is not a write trust setting (expected one of {})",
-                WRITE_TRUST_SETTINGS.join(", ")
+                "{name} is not a write trust setting (expected one of {}, {})",
+                WRITE_TRUST_SETTINGS.join(", "),
+                WRITE_SCOPE_SETTINGS.join(", ")
             ))
         })
 }
@@ -165,7 +221,7 @@ fn opened_ids(setting: Option<&str>) -> Vec<u64> {
 
 impl Store {
     /// `applyTransactionSettings(names, values)` for the write trust settings: sets each named
-    /// setting to the value at its index. All or nothing: a name outside the nine, a value the trust
+    /// setting to the value at its index. All or nothing: a name outside the thirteen, a value the trust
     /// rules refuse, or lists of different lengths is `invalid_argument` and changes nothing.
     pub fn apply_write_trust(&self, names: &[String], values: &[String]) -> Result<()> {
         if names.len() != values.len() {
@@ -189,7 +245,7 @@ impl Store {
     }
 
     /// `readTransactionSettings(names)` for the write trust settings: the text each named setting
-    /// was last set to, in `names` order; `None` where it was never set. A name outside the nine is
+    /// was last set to, in `names` order; `None` where it was never set. A name outside the thirteen is
     /// `invalid_argument`.
     pub fn read_write_trust(&self, names: &[String]) -> Result<Vec<Option<String>>> {
         let names = names
@@ -207,6 +263,7 @@ impl Store {
     /// setting reads as never set again.
     pub fn clear_write_trust(&self) {
         self.write_context.lock().clear();
+        self.write_context.fences().clear();
     }
 
     /// What the fence reads take from the context: the writer's declared tier and the opened ids.
@@ -237,6 +294,9 @@ impl Store {
             backfill: text(WRITE_TRUST_BACKFILL) == Some("on"),
             keep: TrustTable::keep_list(text(WRITE_TRUST_KEEP)),
             attribution: attribution(&text),
+            // `COALESCE(NULLIF(current_setting('gbrain.guest_note', true), '') = current_setting('gbrain.write_request', true), false)`.
+            guest_note_is_request: text(WRITE_GUEST_NOTE)
+                .is_some_and(|note| !note.is_empty() && text(WRITE_REQUEST) == Some(note)),
         })
     }
 }
@@ -415,6 +475,7 @@ mod tests {
                 "0B9C4F0E-1A2B-4C3D-8E4F-5A6B7C8D9E01",
                 "application",
                 "host:test",
+                "",
             ]),
         )
         .unwrap();
@@ -439,8 +500,26 @@ mod tests {
                     principal_kind: Some("application".into()),
                     principal_id: Some("host:test".into()),
                 },
+                guest_note_is_request: false,
             }
         );
+        // `gbrain.guest_note` names this write's request, as text (the trigger compares the two settings as set): the
+        // write publishes a guest note. The lower-case spelling of the same UUID is not the same text.
+        s.apply_write_trust(
+            &strings(&[WRITE_GUEST_NOTE]),
+            &strings(&["0b9c4f0e-1a2b-4c3d-8e4f-5a6b7c8d9e01"]),
+        )
+        .unwrap();
+        assert!(!s.write_trust().unwrap().guest_note_is_request);
+        s.apply_write_trust(
+            &strings(&[WRITE_GUEST_NOTE]),
+            &strings(&["0B9C4F0E-1A2B-4C3D-8E4F-5A6B7C8D9E01"]),
+        )
+        .unwrap();
+        assert!(s.write_trust().unwrap().guest_note_is_request);
+        s.apply_write_trust(&strings(&[WRITE_GUEST_NOTE]), &strings(&["another"]))
+            .unwrap();
+        assert!(!s.write_trust().unwrap().guest_note_is_request);
         assert_eq!(
             s.read_write_trust(&strings(&[WRITE_REQUEST])).unwrap(),
             vec![Some("0B9C4F0E-1A2B-4C3D-8E4F-5A6B7C8D9E01".to_string())]
@@ -510,7 +589,7 @@ mod tests {
             ),
             (vec![WRITE_OPEN_FACTS, WRITE_ORIGIN], vec!["1", "{not json"]),
             (
-                vec![WRITE_OPEN_FACTS, "gbrain.write_sources"],
+                vec![WRITE_OPEN_FACTS, "gbrain.persistence_protocol"],
                 vec!["1", "[]"],
             ),
             (vec![WRITE_OPEN_FACTS], vec![]),
@@ -526,7 +605,7 @@ mod tests {
             vec![Some("tool_observed".to_string()), None]
         );
         let err = s
-            .read_write_trust(&strings(&["gbrain.write_sources"]))
+            .read_write_trust(&strings(&["gbrain.persistence_protocol"]))
             .unwrap_err();
         assert_eq!(err.code, INVALID_ARGUMENT);
     }

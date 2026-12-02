@@ -23,7 +23,14 @@
  *    keeps it reachable, when a reservation rolls back a transaction its caller
  *    opened before it (an engine-level BEGIN), when a callback error leaves its
  *    own transaction open, when a failed cleanup ROLLBACK lets the next caller
- *    run inside the open writes, when a stale cached plan fails an autocommit
+ *    run inside the open writes (also a statement queued before the ROLLBACK
+ *    failed: it would commit the failed callback's rows, or be acknowledged
+ *    and then lost), when a callback inside its caller's engine-level BEGIN
+ *    can COMMIT or ROLLBACK that transaction (the caller's ROLLBACK then reports
+ *    success with the callback's write saved, or the caller's COMMIT reports
+ *    success with its own write undone; also a reservation inside
+ *    engine.transaction()), when a PGlite upgrade drops or renames
+ *    the private mutex the reservation relies on, when a stale cached plan fails an autocommit
  *    read instead of being prepared again, when two engines reserved in opposite
  *    orders wait for each other, when a query method saved before a reservation
  *    queues behind it, or when a checkpoint requested during a batch runs inside
@@ -32,8 +39,9 @@
  *    at a time, so it never interleaves a second caller into an open batch.
  * 4. No production seam: plain PGLiteEngine on a file-backed brain; the
  *    retention cases use PgliteStatementCache on a stub database, and the
- *    failed-cleanup case injects the ROLLBACK failure into the cache's private
- *    statement runner on a separate in-memory engine.
+ *    failed-cleanup cases inject the ROLLBACK failure into the cache's private
+ *    statement runner on a separate engine (in memory, or file-backed in a temp
+ *    directory when the test reopens it).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -41,7 +49,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PgliteCheckpointGuard } from '../src/core/pglite-engine/checkpoint-guard.ts';
-import { PgliteStatementCache } from '../src/core/pglite-statements.ts';
+import { PGLITE_PRIVATE_MEMBERS, PgliteStatementCache } from '../src/core/pglite-statements.ts';
 
 const dataDir = mkdtempSync(join(tmpdir(), 'gbrain-pglite-reserved-lane-'));
 let engine: PGLiteEngine;
@@ -49,6 +57,9 @@ let engine: PGLiteEngine;
 let other: PGLiteEngine;
 /** A third in-memory engine whose ROLLBACK is made to fail, so it is broken on purpose and used by one test only. */
 let lone: PGLiteEngine;
+/** A file-backed engine whose ROLLBACK is made to fail and that is reopened to read what was saved; used by one test only. */
+const queuedDir = mkdtempSync(join(tmpdir(), 'gbrain-pglite-reserved-queued-'));
+let queued: PGLiteEngine;
 
 beforeAll(async () => {
   engine = new PGLiteEngine();
@@ -58,11 +69,15 @@ beforeAll(async () => {
   await other.connect({});
   lone = new PGLiteEngine();
   await lone.connect({});
+  queued = new PGLiteEngine();
+  await queued.connect({ database_path: queuedDir });
 });
 
 afterAll(async () => {
   // Each cleanup runs even when setup stopped part way or an earlier cleanup failed.
   await lone?.disconnect().catch(() => {});
+  await queued?.disconnect().catch(() => {});
+  rmSync(queuedDir, { recursive: true, force: true });
   await other?.disconnect().catch(() => {});
   await engine?.disconnect().catch(() => {});
   rmSync(dataDir, { recursive: true, force: true });
@@ -72,6 +87,16 @@ const title = async (slug: string) =>
   (await engine.executeRaw<{ title: string }>('SELECT title FROM pages WHERE slug = $1', [slug]))[0]?.title;
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** Makes the engine's cleanup ROLLBACK fail, through the cache's private statement runner. */
+function failRollback(target: PGLiteEngine) {
+  const statements = (target as unknown as { _statements: { executeUnnamed(sql: string, params: unknown[]): Promise<unknown> } })._statements;
+  const original = statements.executeUnnamed.bind(statements);
+  statements.executeUnnamed = async (sql, params) => {
+    if (sql === 'ROLLBACK') throw new Error('injected ROLLBACK failure');
+    return original(sql, params);
+  };
+}
 
 /** Lets a concurrent caller run as far as it can (it settles, or it is still queued after the bound). */
 const settleOrWait = (work: Promise<unknown>) =>
@@ -290,6 +315,114 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     expect(await title('lane-other')).toBe('Independent');
   });
 
+  test("inside its caller's engine-level BEGIN, a callback's COMMIT is refused, so the caller's ROLLBACK still undoes the callback's write", async () => {
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS lane_caller_tx (id int)');
+    await engine.executeRaw('DELETE FROM lane_caller_tx');
+    let inner = '';
+    await engine.executeRaw('BEGIN');
+    try {
+      await engine.executeRaw('INSERT INTO lane_caller_tx VALUES (1)');
+      await engine.withReservedConnection(async conn => {
+        await conn.executeRaw('INSERT INTO lane_caller_tx VALUES (2)');
+        inner = await bounded(conn.executeRaw('COMMIT'));
+      });
+    } finally {
+      await engine.executeRaw('ROLLBACK');
+    }
+    expect(inner).toBe('pglite_reservation_caller_transaction');
+    expect(await engine.executeRaw('SELECT id FROM lane_caller_tx')).toEqual([]);
+  });
+
+  test("inside its caller's engine-level BEGIN, transaction control on conn is refused, and the caller's COMMIT keeps both writes", async () => {
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS lane_caller_tx (id int)');
+    await engine.executeRaw('DELETE FROM lane_caller_tx');
+    const refused: string[] = [];
+    const prepared: unknown[] = [];
+    await engine.executeRaw('BEGIN');
+    try {
+      await engine.executeRaw('INSERT INTO lane_caller_tx VALUES (1)');
+      await engine.withReservedConnection(async conn => {
+        await conn.executeRaw('INSERT INTO lane_caller_tx VALUES (2)');
+        // A name that only starts with a transaction keyword is not transaction control. PostgreSQL
+        // continues a name with any non-ASCII character, such as a combining accent or a currency sign,
+        // and matches keywords after folding ASCII letters only (a long s is not an s).
+        for (const name of ['transaction1', 'transaction\u0301', 'transaction\u20ac', 'tran\u017faction']) {
+          await conn.executeRaw(`PREPARE ${name} AS SELECT 1 AS n`);
+          prepared.push(await conn.executeRaw(`EXECUTE ${name}`));
+          await conn.executeRaw(`DEALLOCATE ${name}`);
+        }
+        // TRANSACTION is an unreserved keyword, so it is also a valid name when AS or a parameter list follows it.
+        await conn.executeRaw('PREPARE transaction AS SELECT 1 AS n');
+        prepared.push(await conn.executeRaw('EXECUTE transaction'));
+        await conn.executeRaw('DEALLOCATE transaction');
+        await conn.executeRaw('PREPARE /* x */ transaction /* y */ (int) AS SELECT $1::int AS n');
+        prepared.push(await conn.executeRaw('EXECUTE transaction (1)'));
+        await conn.executeRaw('DEALLOCATE transaction');
+        for (const sql of ['ROLLBACK', '  -- note\n/* c */ commit', '/* outer /* inner */ tail */ COMMIT', '; COMMIT', '-- note\rCOMMIT', 'END', 'ABORT', 'BEGIN',
+          'START /* x */ TRANSACTION', "PREPARE /* x */ TRANSACTION 'lane_p1'", 'PREPARE TRANSACTION $$lane_p2$$', 'SAVEPOINT s1', 'RELEASE SAVEPOINT s1', 'ROLLBACK TO SAVEPOINT s1']) {
+          refused.push(await bounded(conn.executeRaw(sql)));
+        }
+      });
+    } finally {
+      await engine.executeRaw('COMMIT');
+    }
+    expect(refused).toEqual(Array(14).fill('pglite_reservation_caller_transaction'));
+    expect(prepared).toEqual(Array(6).fill([{ n: 1 }]));
+    expect(await engine.executeRaw('SELECT id FROM lane_caller_tx ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+  });
+
+  test("inside engine.transaction(), a reservation's COMMIT on conn is refused, so the transaction's failure still rolls back both writes", async () => {
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS lane_caller_tx (id int)');
+    await engine.executeRaw('DELETE FROM lane_caller_tx');
+    let inner = '';
+    let nested = '';
+    const outcome = await bounded(engine.transaction(async tx => {
+      await tx.executeRaw('INSERT INTO lane_caller_tx VALUES (1)');
+      await tx.withReservedConnection(async conn => {
+        await conn.executeRaw('INSERT INTO lane_caller_tx VALUES (2)');
+        inner = await bounded(conn.executeRaw('COMMIT'));
+        nested = await bounded(conn.executeRaw('/* outer /* inner */ tail */ COMMIT'));
+      });
+      throw new Error('caller fails');
+    }));
+    expect({ inner, nested, outcome }).toEqual({ inner: 'pglite_reservation_caller_transaction', nested: 'pglite_reservation_caller_transaction', outcome: 'Error: caller fails' });
+    expect(await engine.executeRaw('SELECT id FROM lane_caller_tx')).toEqual([]);
+  });
+
+  test('outside a caller transaction, a callback still runs its own BEGIN and COMMIT on conn', async () => {
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS lane_caller_tx (id int)');
+    await engine.executeRaw('DELETE FROM lane_caller_tx');
+    await engine.withReservedConnection(async conn => {
+      await conn.executeRaw('BEGIN');
+      await conn.executeRaw('INSERT INTO lane_caller_tx VALUES (3)');
+      await conn.executeRaw('COMMIT');
+    });
+    expect(await engine.executeRaw('SELECT id FROM lane_caller_tx')).toEqual([{ id: 3 }]);
+  });
+
+  test('the installed PGlite still has the private mutex members a reservation relies on, and every query path takes that mutex', async () => {
+    const { PGlite } = await import('@electric-sql/pglite');
+    for (const member of PGLITE_PRIVATE_MEMBERS) expect(typeof (PGlite.prototype as unknown as Record<string, unknown>)[member]).toBe('function');
+    const db = await PGlite.create();
+    try {
+      const raw = db as unknown as { _runExclusiveTransaction<T>(fn: () => Promise<T>): Promise<T> };
+      const original = raw._runExclusiveTransaction;
+      const entered: string[] = [];
+      let path = '';
+      raw._runExclusiveTransaction = function <T>(this: unknown, fn: () => Promise<T>) { entered.push(path); return original.call(this, fn) as Promise<T>; };
+      path = 'query'; await db.query('SELECT 1');
+      path = 'exec'; await db.exec('SELECT 1');
+      path = 'sql'; await db.sql`SELECT 1`;
+      path = 'transaction'; await db.transaction(tx => tx.query('SELECT 1'));
+      expect([...new Set(entered)]).toEqual(['query', 'exec', 'sql', 'transaction']);
+      // A build without the mutex is refused when the cache attaches, not run without the guarantees.
+      const missing = { ...Object.fromEntries(PGLITE_PRIVATE_MEMBERS.map(member => [member, async () => {}])), _runExclusiveTransaction: undefined };
+      expect(() => new PgliteStatementCache(missing as never)).toThrow('_runExclusiveTransaction');
+    } finally {
+      await db.close();
+    }
+  });
+
   test("a reservation inside a transaction its caller opened with an engine-level BEGIN leaves that transaction alone, so the caller's COMMIT keeps its write", async () => {
     await engine.executeRaw('BEGIN');
     let outcome = '';
@@ -320,19 +453,23 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     expect(await read()).toEqual([{ a: 1, b: null, c: null }]);
   });
 
-  test('a batch COMMIT that fails is reported, not sent again, so a rolled-back batch never reads as saved', async () => {
+  test('a batch COMMIT that fails is reported, not sent again, so a rolled-back batch never reads as saved (also behind a comment)', async () => {
     await engine.executeRaw('CREATE TABLE lane_commit (id int)');
-    await engine.executeRaw(`CREATE FUNCTION lane_commit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = 99 THEN RAISE EXCEPTION 'cached plan must not change result type' USING ERRCODE = '0A000'; END IF; RETURN NEW; END $$`);
+    await engine.executeRaw(`CREATE FUNCTION lane_commit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id % 100 = 99 THEN RAISE EXCEPTION 'cached plan must not change result type' USING ERRCODE = '0A000'; END IF; RETURN NEW; END $$`);
     await engine.executeRaw('CREATE CONSTRAINT TRIGGER lane_commit_fail AFTER INSERT ON lane_commit DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION lane_commit_fail()');
-    const batch = (id: number) => engine.withReservedConnection(async conn => {
-      await conn.executeRaw('BEGIN');
-      await conn.executeRaw('INSERT INTO lane_commit VALUES ($1)', [id]);
-      await conn.executeRaw('COMMIT');
-    });
-    // COMMIT is cached after it is seen twice; the third batch's COMMIT fails at commit time and rolls the batch back.
-    await batch(1); await batch(2);
-    expect(await bounded(batch(99))).toBe('0A000');
-    expect(await engine.executeRaw('SELECT id FROM lane_commit ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+    const outcomes: string[] = [];
+    for (const [i, commit] of ['COMMIT', '/*note*/ COMMIT', '-- note\nEND'].entries()) {
+      const batch = (id: number) => engine.withReservedConnection(async conn => {
+        await conn.executeRaw('BEGIN');
+        await conn.executeRaw('INSERT INTO lane_commit VALUES ($1)', [id]);
+        await conn.executeRaw(commit);
+      });
+      // The commit text is cached after it is seen twice; the third batch's commit fails at commit time and rolls the batch back.
+      await batch(i * 100 + 1); await batch(i * 100 + 2);
+      outcomes.push(await bounded(batch(i * 100 + 99)));
+    }
+    expect(outcomes).toEqual(['0A000', '0A000', '0A000']);
+    expect((await engine.executeRaw<{ id: number }>('SELECT id FROM lane_commit ORDER BY id')).map(r => r.id)).toEqual([1, 2, 101, 102, 201, 202]);
   });
 
   test('control: a stale cached SELECT on conn with no transaction open is still prepared again', async () => {
@@ -347,12 +484,7 @@ describe('PGLite withReservedConnection holds the single connection for the whol
 
   test('a ROLLBACK that fails after a callback error is reported, and the engine refuses the next caller instead of running it inside the open writes', async () => {
     await lone.executeRaw('CREATE TABLE lane_cleanup (id int)');
-    const statements = (lone as unknown as { _statements: { executeUnnamed(sql: string, params: unknown[]): Promise<unknown> } })._statements;
-    const original = statements.executeUnnamed.bind(statements);
-    statements.executeUnnamed = async (sql, params) => {
-      if (sql === 'ROLLBACK') throw new Error('injected ROLLBACK failure');
-      return original(sql, params);
-    };
+    failRollback(lone);
     const error = await lone.withReservedConnection(async conn => {
       await conn.executeRaw('BEGIN');
       await conn.executeRaw('INSERT INTO lane_cleanup VALUES (1)');
@@ -366,6 +498,36 @@ describe('PGLite withReservedConnection holds the single connection for the whol
     expect(await bounded(lone.executeRaw('SELECT 1'))).toBe(broken);
     expect(await bounded(lone.transaction(tx => tx.executeRaw('SELECT 1')))).toBe(broken);
     expect(await bounded(lone.withReservedConnection(conn => conn.executeRaw('SELECT 1')))).toBe(broken);
+  });
+
+  test('statements queued while a callback holds the connection are refused when its cleanup ROLLBACK fails, so none commits or is acknowledged and lost', async () => {
+    await queued.executeRaw('CREATE TABLE lane_queued (id int)');
+    failRollback(queued);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const reservation = queued.withReservedConnection(async conn => {
+      await conn.executeRaw('BEGIN');
+      await conn.executeRaw('INSERT INTO lane_queued VALUES (1)');
+      entered.resolve();
+      await release.promise;
+      throw new Error('boom');
+    });
+    await entered.promise;
+    // Each is queued behind the held connection before its cleanup ROLLBACK fails.
+    const waiting = [
+      queued.executeRaw('COMMIT'),
+      queued.executeRaw('INSERT INTO lane_queued VALUES (2)'),
+      queued.db.exec('INSERT INTO lane_queued VALUES (3)'),
+      queued.transaction(tx => tx.executeRaw('INSERT INTO lane_queued VALUES (4)')),
+      queued.withReservedConnection(conn => conn.executeRaw('INSERT INTO lane_queued VALUES (5)')),
+    ].map(work => bounded(work));
+    release.resolve();
+    expect(await bounded(reservation)).toBe('pglite_reservation_cleanup_failed');
+    expect(await Promise.all(waiting)).toEqual(Array(5).fill('pglite_reservation_cleanup_failed'));
+    // Reconnecting clears the broken state; nothing the failed callback wrote, and nothing queued behind it, was saved.
+    await queued.disconnect();
+    await queued.connect({ database_path: queuedDir });
+    expect(await queued.executeRaw('SELECT id FROM lane_queued')).toEqual([]);
   });
 
   test('two engines reserved in opposite orders never wait for each other: nesting against creation order is refused', async () => {
@@ -410,8 +572,14 @@ describe('PGLite withReservedConnection holds the single connection for the whol
       await cache.reserve(async () => { timers.push(setInterval(() => {}, 60_000)); });
     };
     for (let i = 0; i < 10; i++) await reserveOnce();
-    Bun.gc(true);
-    const reachable = caches.filter(ref => ref.deref() !== undefined).length;
+    // Bun's collector scans the stack conservatively, so the newest caches can still look live on one pass:
+    // collect in up to five rounds. A cache the timers really keep reachable stays live in every round.
+    const live = () => caches.filter(ref => ref.deref() !== undefined).length;
+    for (let round = 0; round < 5 && (round === 0 || live() > 1); round++) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      Bun.gc(true);
+    }
+    const reachable = live();
     for (const timer of timers) clearInterval(timer);
     expect(reachable).toBeLessThanOrEqual(1);
   });

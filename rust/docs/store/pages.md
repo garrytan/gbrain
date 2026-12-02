@@ -4,13 +4,16 @@ Part of the store contract in [rust/README.md](../../README.md) ("The brain stor
 
 Pages are keyed `(source_id, slug)`; `sourceId` defaults to `default`, and a source that does not
 exist rejects `source_not_found`. Slugs go through PGLite's `validateSlug` (`invalid_slug`) and are
-lower-cased. A `Page` is PGLite's `Page` plus `page_kind`; every date (`created_at`, `updated_at`,
+stored lower-cased and composed to Unicode NFC. `readPageSnapshot` finds a page by the caller's lower-cased spelling
+first (a page stored before slugs were composed keeps its decomposed key, and a read by that spelling returns it even
+beside a composed twin), then by the normal spelling. A `Page` is PGLite's `Page` plus `page_kind`; every date (`created_at`, `updated_at`,
 `updated_at_iso`, `deleted_at`, `effective_date`, `ingested_at`) is an ISO string with microseconds
 (`2026-08-10T12:00:00.000123Z`) or `null`, and the TypeScript wrapper turns them into `Date`.
 A page's `knowledge_revision` is a UUID that changes when its type, kind, title, body, timeline,
 frontmatter, deletion or tags change. `text_projection_revision` is `null` until chunks are
-installed for that revision. `listPages` and `resolveSlugs` scan every page; there are no
-secondary indexes yet.
+installed for that revision. `resolveSlugs` scans every page, and so does `listPages` unless it sorts by
+`updated_at` with no type, tag or slug filter; the only secondary indexes are the keyed lookups
+([keyed-index.md](keyed-index.md)).
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
@@ -115,7 +118,7 @@ PGLite lets four `pages` columns hold NULL, and the page record holds NULL in th
   throws the raw Postgres error (code `23514`); the store uses `constraint_violation` with the same message.
 - A version snapshot copies the page's NULLs.
 - Format: records written before these fields were nullable hold strings and read unchanged; a record without
-  `chunker_version` reads it as NULL, and `chunker_version` is written only when set. This change took no format number; the store is at format 7
+  `chunker_version` reads it as NULL, and `chunker_version` is written only when set. This change took no format number; the store is at format 20
   now ([format.md](format.md)).
 
 ## Search timeline

@@ -213,6 +213,70 @@ fn source_entries(read: &dyn KvRead, source: &str) -> Result<Vec<(String, String
     Ok(out)
 }
 
+/// The gazetteer entries of `source` whose target is `slug`, every name and case flag (a page purge receipt's
+/// `slug_key` probe, `SELECT 1 FROM mention_gazetteer_entries WHERE source_id = $1 AND target_slug = $2`).
+pub(crate) fn count_for_target(read: &dyn KvRead, source: &str, slug: &str) -> Result<usize> {
+    if source.contains('\0') {
+        return Ok(0);
+    }
+    Ok(source_entries(read, source)?
+        .iter()
+        .filter(|(_, target, _)| target == slug)
+        .count())
+}
+
+/// `scrubPurgedNameStores` on `mention_gazetteer_entries` (src/core/persistence/purge-name-stores.ts): deletes the
+/// entries of `source` whose target is one of the purged `slugs`, every name and case flag, and returns how many went
+/// (`DELETE .. WHERE source_id = $1 AND target_slug = ANY($2) RETURNING 1`). Entries have no foreign key to pages, so a
+/// hard page delete calls this; a soft delete keeps them, because restore_page can bring the page back.
+pub(crate) fn scrub_purged_entries(
+    tx: &mut dyn KvWrite,
+    source: &str,
+    slugs: &[String],
+) -> Result<u64> {
+    if source.contains('\0') || slugs.is_empty() {
+        return Ok(0);
+    }
+    let mut removed = 0;
+    for (name, target, cs) in source_entries(&*tx, source)? {
+        if slugs.contains(&target) {
+            tx.delete(&entry_key(source, &name, &target, cs))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// The `mention_gazetteer_entries` rows a purge verification probes (facts/purge_probe.rs `table_rows`): every saved
+/// entry of every source, with its `source_id`, `name_norm` and `target_slug` as text.
+pub(crate) fn purge_probe_rows(
+    read: &dyn KvRead,
+) -> Result<Vec<crate::facts::purge_probe::ProbeRow>> {
+    use crate::facts::purge_probe::{ProbeCell, ProbeRow};
+    let mut sources = BTreeSet::new();
+    let p = prefix(&[ENTRY]);
+    scan_prefix(read, &p, false, &mut |k, _| {
+        if let Some(source) = k[p.len()..].split(|b| *b == 0).next() {
+            sources.insert(String::from_utf8_lossy(source).into_owned());
+        }
+        true
+    })?;
+    let mut out = Vec::new();
+    for source in sources {
+        for (name, target, _) in source_entries(read, &source)? {
+            out.push(ProbeRow {
+                cells: vec![
+                    ("source_id", ProbeCell::text(&source)),
+                    ("name_norm", ProbeCell::text(&name)),
+                    ("target_slug", ProbeCell::text(&target)),
+                ],
+                source_id: Some(source.clone()),
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// The page's `page_mention_state` row, for a hard page delete.
 pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Result<()> {
     tx.delete(&page_key(page.id))
@@ -253,6 +317,19 @@ fn out_links(read: &dyn KvRead, page_id: u64) -> Result<Vec<LinkRecord>> {
     crate::links::out_links(read, page_id)
 }
 
+/// How far before its count's own clock reading a status row saves `counted_at` (microseconds), the same 5
+/// seconds as `MENTION_COUNT_MARGIN_SECONDS` in `src/core/mentions/pass.ts`.
+///
+/// Coverage adds the due pages written at or after `counted_at` to the saved count. A page written between the
+/// count and the status write is always added (`counted_at` is never later than the count). The margin also
+/// reaches a page whose write transaction began before the count and committed after it.
+///
+/// Two limits, both bounded: (a) a due page written in the 5 seconds before the count that the saved count
+/// already holds is counted twice until the next scan of that page; (b) a page whose write transaction was open
+/// for more than 5 seconds across the count is not added by coverage, and the next pass's full count (no
+/// `updated_at` filter) finds it.
+pub const MENTION_COUNT_MARGIN_US: i64 = 5 * 1_000_000;
+
 /// `writeMentionIndexStatus(sourceId, patch)`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -260,6 +337,10 @@ pub struct MentionStatusPatch {
     pub state: String,
     #[serde(default)]
     pub pending: Option<i64>,
+    /// The ISO time (microseconds) of the clock reading taken with the `pending` count; the row saves it less
+    /// `MENTION_COUNT_MARGIN_US` as `counted_at`. Unset: the write's own time less the margin.
+    #[serde(default)]
+    pub counted_at: Option<String>,
     #[serde(default)]
     pub last_pass_at: Option<String>,
     #[serde(default)]
@@ -325,7 +406,8 @@ pub struct CandidatePageRow {
     pub slug: String,
     pub source_id: String,
     pub body_storage: String,
-    pub body: String,
+    /// Null when `patterns` were given and the page is neither segmented nor matches one (the batch still counts it).
+    pub body: Option<String>,
     pub mention_ignore: Value,
 }
 
@@ -446,8 +528,19 @@ impl Store {
                 )
             })?),
         };
+        let counted = match patch.counted_at.as_deref() {
+            None => None,
+            Some(t) => Some(crate::env::parse_iso(t).ok_or_else(|| {
+                StoreError::new(
+                    INVALID_ARGUMENT,
+                    format!("invalid input syntax for type timestamp with time zone: \"{t}\""),
+                )
+            })?),
+        };
         let now = crate::env::transaction_clock::transaction_now()
             .unwrap_or_else(|| self.env.now_micros());
+        // The count's own time (the write's time when the caller took none) less the margin.
+        let counted_at_us = counted.unwrap_or(now) - MENTION_COUNT_MARGIN_US;
         self.write(|tx| {
             require_source(
                 &*tx,
@@ -461,7 +554,7 @@ impl Store {
                     generation: bump,
                     state: patch.state.clone(),
                     pending: patch.pending.unwrap_or(0),
-                    counted_at_us: Some(now),
+                    counted_at_us: Some(counted_at_us),
                     last_pass_at_us: last_pass,
                     policy_fingerprint: patch.fingerprint.clone(),
                     error: patch.error.clone(),
@@ -474,7 +567,7 @@ impl Store {
                     counted_at_us: if patch.pending.is_none() {
                         old.counted_at_us
                     } else {
-                        Some(now)
+                        Some(counted_at_us)
                     },
                     last_pass_at_us: last_pass.or(old.last_pass_at_us),
                     policy_fingerprint: if patch.set_fingerprint {
@@ -777,9 +870,10 @@ impl Store {
         })
     }
 
-    /// `listMentionCandidatePages(sourceIds, after, limit, patterns)`: live pages of `sourceIds`
-    /// after id `after`, by id, up to `limit`; with `patterns`, only segmented pages and pages whose
-    /// lowered text is LIKE one of them.
+    /// `listMentionCandidatePages(sourceIds, after, limit, patterns)`: the next `limit` live pages of `sourceIds`
+    /// after id `after`, by id, whether they match or not (so one statement never reads a whole source looking
+    /// for a rare name); with `patterns`, a page that is neither segmented nor has lowered text LIKE one of them
+    /// comes back with a null body.
     pub fn list_mention_candidate_pages(
         &self,
         source_ids: &[String],
@@ -794,12 +888,11 @@ impl Store {
             .filter(|p| i64::try_from(p.id).is_ok_and(|id| id > after))
             .collect();
         pages.sort_by_key(|p| p.id);
+        pages.truncate(usize::try_from(limit.max(0)).unwrap_or(usize::MAX));
         let mut out = Vec::new();
         for p in pages {
-            if out.len() as i64 >= limit.max(0) {
-                break;
-            }
             let storage = body_storage(&*read, &p)?;
+            let mut shown = true;
             if let Some(patterns) = patterns
                 && storage != "segmented"
             {
@@ -807,19 +900,17 @@ impl Store {
                     "{} {} {}",
                     p.title, &*p.compiled_truth, &*p.timeline
                 ));
-                let mut hit = false;
+                shown = false;
                 for pattern in patterns {
                     if crate::facts::like(&lowered, pattern, false)? {
-                        hit = true;
+                        shown = true;
                         break;
                     }
                 }
-                if !hit {
-                    continue;
-                }
             }
             // `E'\\n\\n'` in the SQL: two newlines between the title, the body and the timeline.
-            let body = format!("{}\n\n{}\n\n{}", p.title, &*p.compiled_truth, &*p.timeline);
+            let body =
+                shown.then(|| format!("{}\n\n{}\n\n{}", p.title, &*p.compiled_truth, &*p.timeline));
             out.push(CandidatePageRow {
                 id: p.id,
                 slug: p.slug.clone(),
@@ -918,17 +1009,21 @@ impl Store {
     }
 
     /// `resetMentionRevisions(by)`: clear `mention_revision` of every state row of `source_ids`, or of
-    /// the rows of `page_ids`.
+    /// the rows of `page_ids`. With `after_page_id` the source rows are only those after that page
+    /// id (the tail a deadline-stopped scan did not read), plus the `page_ids` rows.
     pub fn reset_mention_revisions(
         &self,
         source_ids: Option<&[String]>,
         page_ids: Option<&[i64]>,
+        after_page_id: Option<i64>,
     ) -> Result<()> {
         let ids = page_ids.map(ids_of);
         self.write(|tx| {
             for (id, mut state) in all_page_states(&*tx)? {
-                let hit = source_ids.is_some_and(|s| s.contains(&state.source_id))
-                    || ids.as_ref().is_some_and(|i| i.contains(&id));
+                let hit = source_ids.is_some_and(|s| {
+                    s.contains(&state.source_id)
+                        && after_page_id.is_none_or(|after| after < 0 || id > after as u64)
+                }) || ids.as_ref().is_some_and(|i| i.contains(&id));
                 if hit {
                     state.mention_revision = None;
                     put_json(tx, &page_key(id), &state)?;

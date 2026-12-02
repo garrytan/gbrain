@@ -6,8 +6,9 @@
 //!
 //! Members: countOffGridTakeWeights, countTakes, planFactPurgeTakes, listTakeRowsForPage,
 //! readTakeRowTrust, readTakeTrustRef, countMcpResolvedTakes, listTakeSupersessionCandidates,
-//! listTakePointers, listTakeSupersedeReceipts, setTakeSupersededBy, listTopResolvedTakesForHolder,
-//! listAbandonedTakes.
+//! readLiveTakePage (grade_takes' managed resolve), revertWaveTakeResolutions (`gbrain calibration
+//! --undo-wave`), listTakePointers, listTakeSupersedeReceipts, setTakeSupersededBy,
+//! listTopResolvedTakesForHolder, listAbandonedTakes.
 //!
 //! `readTakeRowTrust` and `readTakeTrustRef` are the take trust reads of the take write gate, the
 //! accepted-takes and lost-fence-rows repairs and the trust explainers. The tier reads as the column
@@ -53,6 +54,30 @@ fn one_year_back(now_us: i64) -> i64 {
         d
     };
     days_from_civil(y - 1, m, d) * DAY_US + time
+}
+
+/// An active, unresolved, unsuperseded take of `weight >= 0.7` (the `real` widened to double)
+/// with a `since_date`: the abandoned-thread filters before the date is read.
+fn abandoned_candidate(take: &TakeRecord) -> bool {
+    take.active
+        && take.resolved_at_us.is_none()
+        && take.superseded_by.is_none()
+        && f64::from(take.weight) >= ABANDONED_MIN_WEIGHT
+        && take.since_date.is_some()
+}
+
+/// Whether the take's `since_date` (a `YYYY-MM` date read as its 1st) is before `cutoff`; a
+/// `since_date` that is not a date fails as the `::date` cast fails, a null one is not before it.
+fn since_before(take: &TakeRecord, cutoff: i64) -> Result<bool> {
+    let Some(since) = &take.since_date else {
+        return Ok(false);
+    };
+    let text = if since.chars().count() == 7 {
+        format!("{since}-01")
+    } else {
+        since.clone()
+    };
+    Ok(date_start_us(&parse_date(&text)?) < cutoff)
 }
 
 /// Midnight UTC of a `YYYY-MM-DD` date that `parse_date` gave back.
@@ -171,6 +196,24 @@ pub struct McpResolvedInput {
     pub holders: Option<Vec<Option<String>>>,
     /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`); null reads every page.
     pub exclude_private: Option<PrivacyPolicy>,
+}
+
+/// `readLiveTakePage` input: the page, the take's row and the claim it was judged on.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveTakeAt {
+    pub page_id: i64,
+    pub row_num: i64,
+    pub claim: String,
+}
+
+/// `revertWaveTakeResolutions` input.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevertResolutionsSpec {
+    pub take_ids: Vec<i64>,
+    pub resolved_by: String,
+    pub dry_run: bool,
 }
 
 impl Store {
@@ -466,22 +509,7 @@ impl Store {
         let read = self.read()?;
         let mut takes = Vec::new();
         for take in all_takes(&*read)? {
-            if !take.active
-                || take.resolved_at_us.is_some()
-                || take.superseded_by.is_some()
-                || f64::from(take.weight) < ABANDONED_MIN_WEIGHT
-            {
-                continue;
-            }
-            let Some(since) = &take.since_date else {
-                continue;
-            };
-            let text = if since.chars().count() == 7 {
-                format!("{since}-01")
-            } else {
-                since.clone()
-            };
-            if date_start_us(&parse_date(&text)?) < cutoff {
+            if abandoned_candidate(&take) && since_before(&take, cutoff)? {
                 takes.push(take);
             }
         }
@@ -504,6 +532,35 @@ impl Store {
             }));
         }
         Ok(out)
+    }
+
+    /// `countAbandonedTakes(sourceIds)`: how many takes `listAbandonedTakes` would list with no
+    /// limit (the doctor `abandoned_threads` count), on pages of `sourceIds` when named (a page in
+    /// any state, as `page_id IN (SELECT id FROM pages ...)` reads it), else on any page. A
+    /// candidate whose `since_date` is not a date fails the read as the list does; with
+    /// `sourceIds`, a candidate on another source's page is left out before its date is read.
+    pub fn count_abandoned_takes(&self, source_ids: Option<&[String]>) -> Result<u64> {
+        let cutoff = one_year_back(self.env.now_micros());
+        let read = self.read()?;
+        let mut pages = PageCache::new(&*read);
+        let mut count = 0;
+        for take in all_takes(&*read)? {
+            if !abandoned_candidate(&take) {
+                continue;
+            }
+            if let Some(ids) = source_ids {
+                let Some(page) = pages.get(take.page_id)? else {
+                    continue;
+                };
+                if !ids.contains(&page.source_id) {
+                    continue;
+                }
+            }
+            if since_before(&take, cutoff)? {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// `listTakeSupersessionCandidates(sourceIds)`: `[{ id, source_id, slug }]` by page id, the live
@@ -534,6 +591,68 @@ impl Store {
         Ok(out)
     }
 
+    /// `readLiveTakePage(at)`: `{ slug, source_id }` of the page when it is not soft-deleted and its
+    /// take at the row still holds the claim, else `None`.
+    pub fn read_live_take_page(&self, at: &LiveTakeAt) -> Result<Option<Value>> {
+        no_nul("readLiveTakePage", &[("claim", &at.claim)])?;
+        let (Ok(page_id), Ok(row_num)) = (u64::try_from(at.page_id), i32::try_from(at.row_num))
+        else {
+            return Ok(None);
+        };
+        let read = self.read()?;
+        let Some(page) = read_page_by_id(&*read, page_id)? else {
+            return Ok(None);
+        };
+        if page.deleted_at_us.is_some() {
+            return Ok(None);
+        }
+        Ok(take_at(&*read, page_id, row_num)?
+            .filter(|t| t.claim == at.claim)
+            .map(|_| json!({ "slug": page.slug, "source_id": page.source_id })))
+    }
+
+    /// `revertWaveTakeResolutions(spec)`: the number of the takes that `resolvedBy` resolved; unless
+    /// a dry run, clears their seven resolution fields (a take another writer resolved keeps its
+    /// resolution). `updated_at` stays as it is, as the SQL leaves it.
+    pub fn revert_wave_take_resolutions(&self, spec: &RevertResolutionsSpec) -> Result<u64> {
+        no_nul(
+            "revertWaveTakeResolutions",
+            &[("resolved_by", &spec.resolved_by)],
+        )?;
+        let ids: BTreeSet<u64> = spec
+            .take_ids
+            .iter()
+            .filter_map(|&i| u64::try_from(i).ok())
+            .collect();
+        let matching = |read: &dyn KvRead| -> Result<Vec<TakeRecord>> {
+            let mut out = Vec::new();
+            for &id in &ids {
+                if let Some(t) = read_take(read, id)?
+                    && t.resolved_by.as_deref() == Some(spec.resolved_by.as_str())
+                {
+                    out.push(t);
+                }
+            }
+            Ok(out)
+        };
+        if spec.dry_run {
+            return Ok(matching(&*self.read()?)?.len() as u64);
+        }
+        self.write(|tx| {
+            let takes = matching(&*tx)?;
+            for mut take in takes.iter().cloned() {
+                take.resolved_at_us = None;
+                take.resolved_outcome = None;
+                take.resolved_quality = None;
+                take.resolved_value = None;
+                take.resolved_unit = None;
+                take.resolved_source = None;
+                take.resolved_by = None;
+                store_take(tx, &take)?;
+            }
+            Ok(takes.len() as u64)
+        })
+    }
     /// `listTakePointers(pageId)`: `[{ row_num, superseded_by }]`, every take on the page, in key
     /// order (the SQL has no `ORDER BY`; the repair reads it into a map).
     pub fn list_take_pointers(&self, page_id: u64) -> Result<Vec<Value>> {

@@ -518,7 +518,7 @@ impl VersionRecord {
     }
 }
 
-/// `validateSlug` (`src/core/utils.ts`): returns the slug lower-cased.
+/// `validateSlug` (`src/core/utils.ts`): returns the slug in its normal form, lower-cased and then composed to Unicode NFC.
 pub fn validate_slug(slug: &str) -> Result<String> {
     let bad = |why: &str| {
         Err(StoreError::new(
@@ -548,7 +548,14 @@ pub fn validate_slug(slug: &str) -> Result<String> {
     if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
         return bad("URL-encoded path separators are not allowed in slugs.");
     }
-    Ok(lower)
+    // The one slug normal form (`normalizeSlug`, src/core/utils.ts): lowercase, then Unicode NFC. NFC runs last because
+    // lowercasing can leave a sequence that is not composed.
+    Ok(normal_slug(&lower))
+}
+
+/// `normalizeSlug`: lowercase, then Unicode NFC.
+fn normal_slug(slug: &str) -> String {
+    unicode_normalization::UnicodeNormalization::nfc(slug.to_lowercase().as_str()).collect()
 }
 
 fn blank(text: &str) -> bool {
@@ -662,7 +669,9 @@ fn write_page_as(
 ) -> Result<()> {
     let before = read_page_by_id(&*tx, record.id)?;
     crate::facts::page_purges::refuse_purged_page(&*tx, before.as_ref(), record)?;
+    let ceiling = guard_guest_page(&*tx, before.as_ref(), record)?;
     let mut stamped = stamp_page_trust(before.as_ref(), record, set)?;
+    cap_page_tier(&mut stamped, ceiling);
     // `gbrain_stamp_revision_attribution`: the actor of the write that set the live revision.
     stamped.revision_receipt = crate::write_receipt::stamp_revision(
         before
@@ -707,7 +716,7 @@ fn store_page(
 /// trigger applies to that UPDATE. A raise is kept only under a promotion that covers it (the caller's
 /// `withTrustPromotion`); otherwise an undeclared writer is refused and a declared one keeps the
 /// stored tier. The origin is the one the statement sets. Nothing for an unknown page id.
-fn restore_page_trust_in(
+pub(crate) fn restore_page_trust_in(
     tx: &mut dyn KvWrite,
     id: u64,
     tier: crate::trust::TrustTier,
@@ -724,10 +733,11 @@ fn restore_page_trust_in(
         content_changed: false,
         origin_set: true,
     };
+    let ceiling = guard_guest_page(&*tx, Some(&before), &before)?;
     let stamped = stamp(&context, TrustTable::Pages, row)?;
     let mut record = before.clone();
-    record.trust_tier =
-        (stamped.tier != TrustTier::Unknown).then(|| stamped.tier.as_str().to_owned());
+    let tier = crate::guest_sources::cap_at(stamped.tier, ceiling);
+    record.trust_tier = (tier != TrustTier::Unknown).then(|| tier.as_str().to_owned());
     record.write_origin = match stamped.origin {
         OriginStamp::Keep => origin,
         OriginStamp::Set(set) => set,
@@ -808,6 +818,48 @@ fn stamp_page_trust(
         OriginStamp::Set(origin) => origin,
     };
     Ok(out)
+}
+
+/// The guest-source rules of the trust trigger for this page write (guest_sources.rs `guard_page`): the content
+/// compared is the stamp's, without `deleted_at`, so a soft delete or restore passes. Answers the ceiling to cap at.
+fn guard_guest_page(
+    read: &dyn KvRead,
+    before: Option<&PageRecord>,
+    record: &PageRecord,
+) -> Result<Option<crate::trust::TrustTier>> {
+    use crate::guest_sources::{GuardOp, guard_page};
+    let op = match before {
+        None => GuardOp::Insert,
+        Some(old) => GuardOp::Update {
+            content_changed: old.source_id != record.source_id
+                || old.slug != record.slug
+                || old.page_type != record.page_type
+                || old.page_kind != record.page_kind
+                || old.title != record.title
+                || old.compiled_truth != record.compiled_truth
+                || old.timeline != record.timeline
+                || crate::trust::page_frontmatter_content(&old.frontmatter)
+                    != crate::trust::page_frontmatter_content(&record.frontmatter),
+        },
+    };
+    let context = crate::write_trust::stamp_context::current()?;
+    guard_page(
+        read,
+        before.map(|b| b.source_id.as_str()),
+        &record.source_id,
+        op,
+        &context,
+    )
+}
+
+/// A stamped page's tier capped at its guest source's ceiling, on every exit of the trigger.
+fn cap_page_tier(page: &mut PageRecord, ceiling: Option<crate::trust::TrustTier>) {
+    let tier = crate::trust::TrustTier::stored(page.trust_tier.as_deref());
+    let capped = crate::guest_sources::cap_at(tier, ceiling);
+    if capped != tier {
+        page.trust_tier =
+            (capped != crate::trust::TrustTier::Unknown).then(|| capped.as_str().to_owned());
+    }
 }
 
 /// An origin (`source_path`) in the form PGLite compares two of them: as stored, and on Windows
@@ -1206,6 +1258,7 @@ pub(crate) fn put_page_in(
         .source_id
         .clone()
         .unwrap_or_else(|| DEFAULT_SOURCE.into());
+    let _upsert = crate::write_scope::grant::page_upsert(page_key(&source_id, &slug));
     require_source(&*tx, &source_id)?;
     let existing = read_page(&*tx, &source_id, &slug)?;
     if options.expected_revision.is_some() || options.force.is_some() {
@@ -1265,6 +1318,7 @@ pub(crate) fn put_page_in(
     let page_kind = input.page_kind.clone().unwrap_or_else(|| "markdown".into());
     let new_version = new_page_chunker_version(input.chunker_version)?;
 
+    let existed = existing.is_some();
     let record = match existing {
         None => PageRecord {
             id: next_id(tx, NEXT_PAGE_ID)?,
@@ -1365,6 +1419,11 @@ pub(crate) fn put_page_in(
     // `putPage` is `INSERT ... ON CONFLICT DO UPDATE`: the `BEFORE INSERT` purge trigger fires for the
     // insert attempt, so a tombstoned hash is refused here even when the page already holds it.
     crate::facts::page_purges::refuse_purged_page(&*tx, None, &record)?;
+    // The trust trigger's guest rules fire for the insert attempt too: a page that already exists is refused as a
+    // create (`source_writer_restricted` ... create its pages) before the update's own check runs.
+    if existed {
+        guard_guest_page(&*tx, None, &record)?;
+    }
     write_page_setting_vector(tx, &record)?;
     if let Some(stamp) = &options.contextual_retrieval {
         crate::aliases::stamp_contextual_retrieval(tx, record.id, stamp)?;
@@ -1386,14 +1445,14 @@ pub(crate) fn put_page_in(
     Ok(record)
 }
 
-fn tag_change(tx: &mut dyn KvWrite, env: &dyn Env, page: &mut PageRecord) -> Result<()> {
+pub(crate) fn tag_change(tx: &mut dyn KvWrite, env: &dyn Env, page: &mut PageRecord) -> Result<()> {
     page.knowledge_revision = env.new_uuid();
     page.text_projection_revision = None;
     write_page(tx, page)
 }
 
-const TAG_ADDED: &str = "added";
-const TAG_FRONTMATTER: &str = "frontmatter";
+pub(crate) const TAG_ADDED: &str = "added";
+pub(crate) const TAG_FRONTMATTER: &str = "frontmatter";
 
 /// Adds `tags` to the page with PGLite's claim rules: an explicit add claims each tag `added`; a
 /// `frontmatter` claim marks a new tag and adopts only an unclaimed legacy one. A new tag
@@ -1483,14 +1542,38 @@ fn cmp_updated(a: &PageRecord, b: &PageRecord) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
+/// The `bodyGeneration` of a page snapshot: a segmented page's live body generation, which read
+/// pins and restores of the page read (page-state/snapshot.ts). An inline page's snapshot has no
+/// such key, as in PGLite.
+pub(crate) fn add_body_generation(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    fields: &mut Map<String, Value>,
+) -> Result<()> {
+    if let Some((generation, _)) = crate::page_body::segmented_reference(read, page.id)? {
+        fields.insert("bodyGeneration".into(), json!(generation));
+    }
+    Ok(())
+}
+
 impl Store {
     /// `readPageSnapshot(slug, opts)`: `{page, tags, revision, sourceIncarnation, withdrawals}`
     /// (with `globalPurges` and `globalPurgeRows` when the source has a `*` tombstone,
-    /// `page_withdrawals.rs`) or `None` when the page is not visible in the scope.
+    /// `page_withdrawals.rs`, and `bodyGeneration` when the page is segmented) or `None` when the
+    /// page is not visible in the scope.
     pub fn read_page_snapshot(&self, slug: &str, scope: &ReadScope) -> Result<Option<Value>> {
         let read = self.read()?;
-        let slug = slug.to_lowercase();
-        let Some(page) = snapshot_page(&*read, &slug, scope)? else {
+        // The TypeScript read matches `p.slug = $1` on the spelling the caller sent (lowercased), so a page stored
+        // before slugs were composed keeps its lowercase-only decomposed key and a read by that spelling returns it,
+        // even beside a composed twin. A write stores the normal slug (lowercase, then NFC; `validate_slug`), so a
+        // read by another spelling of a composed page finds it by the normal spelling second.
+        let lower = slug.to_lowercase();
+        let normal = normal_slug(slug);
+        let mut found = snapshot_page(&*read, &lower, scope)?;
+        if found.is_none() && lower != normal {
+            found = snapshot_page(&*read, &normal, scope)?;
+        }
+        let Some(page) = found else {
             return Ok(None);
         };
         let incarnation = crate::sources::read_source(&*read, &page.source_id)?
@@ -1511,6 +1594,7 @@ impl Store {
                 &page.slug,
                 scope.exclude_private.is_some(),
             )?);
+            add_body_generation(&*read, &page, fields)?;
         }
         Ok(Some(snapshot))
     }
@@ -1525,7 +1609,8 @@ impl Store {
         self.write(|tx| Ok(put_page_in(tx, &*self.env, slug, input, options)?.to_page()))
     }
 
-    /// `listPages(filters)`. Scans every page.
+    /// `listPages(filters)`. Sorted by `updated_at` with no type, tag or slug filter it walks the
+    /// updated-order lookup (`keyed_index.rs`); otherwise it scans every page.
     pub fn list_pages(&self, filters: &PageFilters) -> Result<Vec<Value>> {
         let limit = filters.limit.filter(|l| *l > 0).unwrap_or(100);
         let offset = filters.offset.unwrap_or(0);
@@ -1555,35 +1640,95 @@ impl Store {
             .collect();
         // One snapshot serves the page scan and the family columns.
         let read = self.read()?;
+        let matches = |p: &PageRecord| {
+            (filters.include_deleted || p.deleted_at_us.is_none())
+                && filters.page_type.as_ref().is_none_or(|t| &p.page_type == t)
+                && filters.tag.as_ref().is_none_or(|t| p.tags.contains(t))
+                && sources
+                    .as_ref()
+                    .is_none_or(|s| s.contains(p.source_id.as_str()))
+                && filters
+                    .slug_prefix
+                    .as_ref()
+                    .is_none_or(|x| p.slug.starts_with(x.as_str()))
+                && !excluded
+                    .iter()
+                    .any(|x| crate::search::slug_matches_hard_exclude(&p.slug, x))
+                && filters
+                    .slug_after
+                    .as_ref()
+                    .is_none_or(|x| p.slug.as_str() > x.as_str())
+                && match &after {
+                    None => true,
+                    Some((ts, None)) => p.updated_at_us > *ts,
+                    Some((ts, Some(slug))) => {
+                        p.updated_at_us > *ts
+                            || (p.updated_at_us == *ts && p.slug.as_str() > slug.as_str())
+                    }
+                }
+        };
+        // Sorted by updated_at with no type, tag or slug filter: walk the updated-order lookup
+        // (`keyed_index.rs`) and stop at offset + limit kept rows, the same rows in the same order.
+        let newest_first = !matches!(
+            filters.sort.as_deref(),
+            Some("updated_asc" | "created_desc" | "slug")
+        );
+        let by_updated = newest_first || filters.sort.as_deref() == Some("updated_asc");
+        // Under the test switch (`keyed_index::FULL_SCAN`) the walk is skipped entirely, so the
+        // comparison tests check it against this member's own scan, sort and slice below.
+        if by_updated
+            && !crate::keyed_index::full_scan()
+            && filters.page_type.is_none()
+            && filters.tag.is_none()
+            && filters.slug_prefix.is_none()
+            && excluded.is_empty()
+            && filters.slug_after.is_none()
+        {
+            let want = offset.saturating_add(limit);
+            let floor = after.as_ref().map(|(ts, _)| *ts);
+            let mut kept: Vec<PageRecord> = Vec::new();
+            let mut failure = None;
+            if want > 0 {
+                crate::keyed_index::walk_pages_by_updated(
+                    &*read,
+                    newest_first,
+                    if newest_first { None } else { floor },
+                    &mut |page| {
+                        // Newest first, every later page is older still: past the floor nothing matches.
+                        if newest_first && floor.is_some_and(|ts| page.updated_at_us < ts) {
+                            return Ok(false);
+                        }
+                        if !matches(&page) {
+                            return Ok(true);
+                        }
+                        if let Some(policy) = &filters.exclude_private {
+                            match page_hidden(&*read, &page, policy) {
+                                Ok(true) => return Ok(true),
+                                Ok(false) => {}
+                                Err(e) => {
+                                    failure = Some(e);
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        kept.push(page);
+                        Ok(kept.len() < want)
+                    },
+                )?;
+            }
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            return kept
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|page| page.to_page_with_columns(&*read))
+                .collect();
+        }
         let mut pages: Vec<PageRecord> = all_pages(&*read)?
             .into_iter()
-            .filter(|p| {
-                (filters.include_deleted || p.deleted_at_us.is_none())
-                    && filters.page_type.as_ref().is_none_or(|t| &p.page_type == t)
-                    && filters.tag.as_ref().is_none_or(|t| p.tags.contains(t))
-                    && sources
-                        .as_ref()
-                        .is_none_or(|s| s.contains(p.source_id.as_str()))
-                    && filters
-                        .slug_prefix
-                        .as_ref()
-                        .is_none_or(|x| p.slug.starts_with(x.as_str()))
-                    && !excluded
-                        .iter()
-                        .any(|x| crate::search::slug_matches_hard_exclude(&p.slug, x))
-                    && filters
-                        .slug_after
-                        .as_ref()
-                        .is_none_or(|x| p.slug.as_str() > x.as_str())
-                    && match &after {
-                        None => true,
-                        Some((ts, None)) => p.updated_at_us > *ts,
-                        Some((ts, Some(slug))) => {
-                            p.updated_at_us > *ts
-                                || (p.updated_at_us == *ts && p.slug.as_str() > slug.as_str())
-                        }
-                    }
-            })
+            .filter(|p| matches(p))
             .collect();
         if let Some(policy) = &filters.exclude_private {
             let mut kept = Vec::with_capacity(pages.len());
@@ -1702,6 +1847,12 @@ impl Store {
                 {
                     page.deleted_at_us = Some(now);
                     tag_change(tx, &*self.env, &mut page)?;
+                    // The page enters a fact purge's derivation sweep's scope: the sweep checks it again before it ends.
+                    crate::page_body::derivation_sweep::note_scope_entry(
+                        tx,
+                        &page.source_id,
+                        page.id,
+                    )?;
                     hidden.get_or_insert(page.slug);
                 }
             }
@@ -1970,7 +2121,9 @@ impl Store {
                 }
                 None => page,
             };
-            let mut row = snapshot_in(tx, &*self.env, &page)?;
+            // A caller's preimage keeps its tags in the order given, as PGLite's insert does; a page
+            // read sorts them.
+            let mut row = snapshot_in_with(tx, &*self.env, &page, options.preimage.is_none())?;
             // A segmented prune can delete the snapshot it follows; a reason never brings it back.
             let key = keys::version(page.id, row.id);
             if let Some(reason) = reason
@@ -1999,19 +2152,29 @@ impl Store {
                 {
                     continue;
                 }
-                let mut versions: Vec<VersionRecord> = Vec::new();
+                // `rederiveHiddenSql('pages', 'p')`: a page a purge marked in `needs_rederive`
+                // shows no saved version until it is derived again.
+                if crate::generations::needs_rederive::is_marked(&*read, "pages", page.id)? {
+                    continue;
+                }
+                // A row that does not parse is kept as `None` in key (id) order: it is never listed,
+                // and as a successor it counts as withholding, so the version before it shows no
+                // reason (fail closed) instead of taking the next readable row as its successor.
+                // The labelled-only conjunct of a version asks its live page once, however many versions it has.
+                let live_labelled = match policy {
+                    Some(policy) => crate::facts::live_labelled(&*read, &page, policy)?,
+                    None => None,
+                };
+                let mut versions: Vec<Option<VersionRecord>> = Vec::new();
                 scan_prefix(
                     &*read,
                     &keys::version_prefix(page.id),
                     false,
                     &mut |_, v| {
-                        if let Ok(row) = serde_json::from_slice::<VersionRecord>(v) {
-                            versions.push(row);
-                        }
+                        versions.push(serde_json::from_slice::<VersionRecord>(v).ok());
                         true
                     },
                 )?;
-                versions.sort_by_key(|v| v.id);
                 // A policy reader sees a version's reason only when its successor (the next
                 // version over every version of the page, never only the visible ones; the live
                 // page, which the page check above covers, for the newest) does not withhold it,
@@ -2020,14 +2183,18 @@ impl Store {
                     .iter()
                     .enumerate()
                     .map(|(i, row)| {
+                        let row = row.as_ref()?;
                         let withheld = policy.is_some_and(|policy| {
                             row.successor_pruned
                                 || versions.get(i + 1).is_some_and(|next| {
-                                    crate::facts::successor_withholds_reason(
-                                        &next.page_type,
-                                        &next.frontmatter,
-                                        policy,
-                                    )
+                                    next.as_ref().is_none_or(|next| {
+                                        crate::facts::successor_withholds_reason(
+                                            &next.page_type,
+                                            &next.frontmatter,
+                                            policy,
+                                            live_labelled,
+                                        )
+                                    })
                                 })
                         });
                         if withheld {
@@ -2038,12 +2205,14 @@ impl Store {
                     })
                     .collect();
                 for (row, reason) in versions.into_iter().zip(reasons) {
+                    let Some(row) = row else { continue };
                     if !policy.is_some_and(|policy| {
                         crate::facts::caller_version_hidden(
                             &page,
                             &row.page_type,
                             &row.frontmatter,
                             policy,
+                            live_labelled,
                         )
                     }) {
                         rows.push((row, reason));
@@ -2067,6 +2236,31 @@ impl Store {
             .collect())
     }
 
+    /// `readPageVersionRow(versionId, pageId)`: the whole row of version `versionId` of page `pageId`
+    /// (`SELECT * FROM page_versions WHERE id = $1 AND page_id = $2`, the row `createVersion`
+    /// returns), or null.
+    pub fn read_page_version_row(&self, version_id: i64, page_id: i64) -> Result<Value> {
+        let (Ok(version_id), Ok(page_id)) = (u64::try_from(version_id), u64::try_from(page_id))
+        else {
+            return Ok(Value::Null);
+        };
+        let read = self.read()?;
+        let mut found = None;
+        scan_prefix(
+            &*read,
+            &keys::version_prefix(page_id),
+            false,
+            &mut |_, v| match serde_json::from_slice::<VersionRecord>(v) {
+                Ok(row) if row.id == version_id => {
+                    found = Some(row);
+                    false
+                }
+                _ => true,
+            },
+        )?;
+        Ok(found.map_or(Value::Null, |row| row.to_created_json()))
+    }
+
     /// `readLatestVersionId(pageId)`: the page's newest version id, or none when it keeps no
     /// version (`SELECT max(id) FROM page_versions WHERE page_id = $1`).
     pub fn read_latest_version_id(&self, page_id: i64) -> Result<Option<u64>> {
@@ -2085,6 +2279,13 @@ impl Store {
             return Ok(0);
         };
         self.write(|tx| crate::version_prune::prune_holding(tx, &*self.env, page_id))
+    }
+
+    /// `pruneInlineVersionsById(page, versionIds)` (#9737, `gbrain pages prune-history`): deletes exactly the inline
+    /// versions the approved plan named, marks the history it cut and answers how many it deleted
+    /// (`version_prune::prune_inline_by_id`).
+    pub fn prune_inline_versions_by_id(&self, spec: &PruneByIdSpec) -> Result<u64> {
+        self.write(|tx| crate::version_prune::prune_inline_by_id(tx, &*self.env, spec))
     }
 
     /// `readLatestVersionIdAtTier(pageId, tier)`: the page's newest version whose snapshot tier is
@@ -2216,11 +2417,14 @@ impl VersionPreimage {
         out.tags = self.tags.clone();
         out.source_path = self.source_path.clone();
         // The snapshot's writer is the stored revision's only when the read is that revision, as the
-        // attribution trigger copies `write_*` only then: a stale read keeps them NULL.
-        if self.revision != page.knowledge_revision {
+        // attribution trigger copies `write_*` only then: a stale read keeps them NULL. The revision
+        // is a uuid, so any spelling of the stored one is the stored one, and it is kept lower-case,
+        // as the `::uuid` cast stores it.
+        let revision = self.revision.to_ascii_lowercase();
+        if revision != page.knowledge_revision.to_ascii_lowercase() {
             out.revision_receipt = RevisionReceipt::default();
         }
-        out.knowledge_revision = self.revision.clone();
+        out.knowledge_revision = revision;
         out.deleted_at_us = match (self.deleted, page.deleted_at_us) {
             (false, _) => None,
             (true, Some(at)) => Some(at),
@@ -2242,6 +2446,22 @@ pub struct VersionReasonStamp {
     /// Versions with an id over this one take the reason.
     pub after_version_id: i64,
     pub reason: String,
+}
+
+/// `pruneInlineVersionsById`'s page argument and the versions it names (`src/core/engine-sql/version-prune.ts`, #9737).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneByIdSpec {
+    pub page_id: i64,
+    pub source_id: String,
+    pub slug: String,
+    /// The type a `--type` plan selected; `None` is no type fence.
+    #[serde(default, rename = "type")]
+    pub page_type: Option<String>,
+    /// Also spare the page's newest `keep` versions (of any storage); `None` spares none.
+    #[serde(default)]
+    pub keep: Option<i64>,
+    pub version_ids: Vec<i64>,
 }
 
 /// The version records of one page, in id order.
@@ -2309,12 +2529,24 @@ pub(crate) fn snapshot_in(
     env: &dyn Env,
     page: &PageRecord,
 ) -> Result<VersionRecord> {
+    snapshot_in_with(tx, env, page, true)
+}
+
+/// `snapshot_in` with the tags sorted (a page read) or kept in the given order (a caller's preimage).
+fn snapshot_in_with(
+    tx: &mut dyn KvWrite,
+    env: &dyn Env,
+    page: &PageRecord,
+    sort_tags: bool,
+) -> Result<VersionRecord> {
     let context = crate::write_trust::stamp_context::current()?;
     // `gbrain_stamp_version_attribution` casts the request on every row inserted into `page_versions`.
     context.attribution.refuse_request_not_uuid()?;
     let id = next_id(tx, NEXT_VERSION_ID)?;
     let mut tags = page.tags.clone();
-    tags.sort();
+    if sort_tags {
+        tags.sort();
+    }
     let segmented = crate::page_body::segmented_reference(&*tx, page.id)?;
     // `snapshot_version_trust`: the snapshot copies the page's stamped tier and origin. No store
     // caller supplies its own, so the backfill branch never applies.
@@ -2491,6 +2723,59 @@ pub(crate) fn remove_page_own_state(tx: &mut dyn KvWrite, page: &PageRecord) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A version whose successor row does not parse shows no reason under `excludePrivate`: the unreadable row is
+    /// never listed, and the next readable row is not taken as the successor (fail closed).
+    #[test]
+    fn get_versions_withholds_the_reason_before_an_unreadable_successor() {
+        let store = crate::test_support::store();
+        let page = put(&store, "notes/history");
+        for reason in ["made private: secret plan B", "opened again", "retitled"] {
+            store
+                .create_version_with("notes/history", None, Some(reason))
+                .unwrap();
+        }
+        let read = store.read().unwrap();
+        let ids: Vec<u64> = versions_of(&*read, page.id)
+            .unwrap()
+            .iter()
+            .map(|v| v.id)
+            .collect();
+        drop(read);
+        assert_eq!(ids.len(), 3);
+        // The middle version's record stops parsing (an invalid field), as a damaged row would.
+        store
+            .write(|tx| tx.put(&keys::version(page.id, ids[1]), br#"{"id":"not a number"}"#))
+            .unwrap();
+        let reasons = |policy: Option<crate::facts::PrivacyPolicy>| -> Vec<(u64, Value)> {
+            let opts = VersionsOptions {
+                include_body: Some(false),
+                exclude_private: policy,
+                ..VersionsOptions::default()
+            };
+            let rows = store.get_versions("notes/history", &opts).unwrap();
+            rows.iter()
+                .map(|v| (v["id"].as_u64().unwrap(), v["replaced_because"].clone()))
+                .collect()
+        };
+        let policy = crate::facts::PrivacyPolicy {
+            entity_privacy: true,
+            ..crate::facts::PrivacyPolicy::default()
+        };
+        assert_eq!(
+            reasons(Some(policy)),
+            vec![(ids[2], json!("retitled")), (ids[0], Value::Null)],
+            "the unreadable row is not listed and its predecessor's reason is withheld"
+        );
+        // A trusted read (no policy) keeps the stored reasons of the rows it can read.
+        assert_eq!(
+            reasons(None),
+            vec![
+                (ids[2], json!("retitled")),
+                (ids[0], json!("made private: secret plan B"))
+            ]
+        );
+    }
 
     fn put(store: &Store, slug: &str) -> PageRecord {
         let input = PageInput {
@@ -3308,5 +3593,35 @@ mod tests {
 
         store.delete_page("a", None).unwrap();
         assert_eq!(stored_timeline(&store, page.id), None);
+    }
+
+    /// A legacy page keeps its lowercase-only decomposed key beside a composed twin; the TypeScript read matches
+    /// `p.slug = $1` exactly, so a read by the decomposed spelling gets the decomposed page, not the twin.
+    #[test]
+    fn a_decomposed_page_beside_its_composed_twin_reads_by_its_own_spelling() {
+        let store = crate::test_support::store();
+        let composed = "notes/caf\u{e9}";
+        let decomposed = "notes/cafe\u{301}";
+        let twin = put(&store, composed);
+        let legacy = put(&store, "notes/legacy-twin");
+        store
+            .write(|tx| {
+                let mut page = read_page(&*tx, DEFAULT_SOURCE, "notes/legacy-twin")?.unwrap();
+                tx.delete(&page_key(&page.source_id, &page.slug))?;
+                page.slug = decomposed.into();
+                write_page(tx, &page)
+            })
+            .unwrap();
+        assert_ne!(twin.id, legacy.id);
+        let id_of = |spelling: &str| {
+            store
+                .read_page_snapshot(spelling, &ReadScope::default())
+                .unwrap()
+                .map(|s| s["page"]["id"].as_u64().unwrap())
+        };
+        assert_eq!(id_of(decomposed), Some(legacy.id));
+        assert_eq!(id_of(composed), Some(twin.id));
+        // Capitals are lowered first: the caller's lowercase spelling still wins over the normal one.
+        assert_eq!(id_of("NOTES/CAFE\u{301}"), Some(legacy.id));
     }
 }

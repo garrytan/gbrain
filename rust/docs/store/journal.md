@@ -77,22 +77,34 @@ skips.
 
 ## Sync status reads
 
-No file `store-members/sync-status-reads.ts` or `src/core/engine-sql/sync-status-reads.ts` exists, and no TypeScript or Rust
-file names `readSyncStatusSourceRow`, `readSyncStatusCommittedRow`, `readSyncHeadRequestRow`, `readSyncRecoveryProbeRow` or
-`readIdentityDowngradeRows`. The engine does not report `managed_persistence` (`readOwnerHostBinding` is classified with it,
-`members/persistence.ts:28`) and does not report `persistence_journal`; nothing in `store-capabilities.ts` holds a capability
-back by name.
+| Member | Answer | Why |
+| --- | --- | --- |
+| `readSyncStatusSourceRow(sourceId)` | the source's incarnation, last commit and sync time, whether the drain lock row exists, the pass and withheld-delete rows, and the admission setting; `null` for an archived or missing source | While the stored admission reads as normal the two probes are `null`. Otherwise `admission_pinned` is whether the pass row is `open`, carries the live drain lease's token and started before the dated `set_at`, and `admission_destructive` is `false` (no managed delete or keep_db reconcile is admitted: a managed sync stops on `raw_sql` at `assertManagedSyncAllowed`, worktree-refresh.ts). `writeback_failed` and `refresh` are `null`: no managed Git effect and no refresh row is written. |
+| `readSyncStatusCommittedRow(sourceId)` | `{ n: 0, git_push_held: false, fence_held: false, last_committed_at: null }` | No managed-sync request commits (a managed sync stops on `raw_sql` before it admits one), and no fence generation is written. A Git effect of a worktree-bound page write is not read here yet: an open item of the capability flip. |
+| `readManagedSyncCursorHeader`, `readRetiredManagedSyncCursor` | the `managed-sync` checkpoint rows, read as the SQL reads them | The store keeps op checkpoint rows. |
+| `readManagedSyncFailureRows`, `readOrphanedManagedSyncFailureRows` | the unfinished cursors (or cursorless failures) of live source incarnations, with failure row and manifest path; `receipt` is `null` | No managed-sync request is admitted to give a receipt: a managed sync stops on `raw_sql` before it admits one. |
+| `readSyncHeadRequestRow`, `readSyncRecoveryProbeRow` | `null`; `{ n: 0, request_id: null, slug: null, blocked: null }` | No request-recovery writer has landed. A worktree-bound page write now writes a request row, which this read does not see yet: an open item of the capability flip. |
+| `readIdentityDowngradeRows(sourceIds)` | the open `sync-identity-downgrade` records, oldest first, each with the live slugs at its new path | Served with its page join by the store (persistence.md, "Identity-downgrade read"). |
 
-## Request, claim and consumer members
+The request members (`readWriteRequest`, `readWriteRequestById`, `listWriteRequestsByRequestIds`, `readWriteRequestProgress`, `countOutstandingBySource`, `readWorktreeAdmission`, `completeSyncedRefresh`, `hasDeferralRoom`, `readRefreshTiming`, `countHeldBehindImport`, `readCounterRows`, `readAdmissionRate`, `lockPersistenceCounters`,
+`insertWriteRequest`, `stampWriteClaim`, `lockWriteRequest`, `completeWriteRow`, the grouped admission
+`insertWriteRequestGroup` (one `brain.insertWriteRequestGroup` store write, in item order; a refusal keeps no row) and its
+replay read `readWriteRequestsByRequestIds` (one `brain.readWriteRequest` per distinct id, letter case folded)), the claim upkeep
+(`renewWriteClaim`, `releaseUnpublishedClaim`, `expireStaleWriteClaims`, `hasClaimableWrite`, the FIFO head read `selectClaimableWrite`) and the admission reads
+(`readSourceMembership`, `findTopologyChanges`, `readLedgerSource`) are served from the persistence
+rows in [persistence.md](persistence.md). The journal calls most of them inside `transaction`. The consumer row
+members (`listHostConsumerRows`, `probeLiveConsumerRows`, `renewConsumerRow`, `deleteConsumerRow`) keep no
+stored state; see "Members with no stored state" there. `stampWorktreeHeartbeats` stamps the
+worktree rows of "Worktree bindings" there.
 
-The write request members (`readWriteRequest`, `readWriteRequestById`, `readWriteRequestsByRequestIds`, `readCounterRows`,
-`readAdmissionRate`, `lockPersistenceCounters`, `insertWriteRequest`, `stampWriteClaim`, `lockWriteRequest`, `completeWriteRow`,
-`renewWriteClaim`, `releaseUnpublishedClaim`, `readSourceMembership`, `findTopologyChanges`, `readLedgerSource`) are classified
-`persistence_journal` and refuse on a Rust brain; none is exported from `store-members/`. The native methods behind most of them
-are in `gbrain-napi/src/families/journal.rs` (`read_write_request`, `list_write_requests_by_request_ids`, `insert_write_request`,
-`insert_write_request_group`, `stamp_write_claim`, `renew_write_claim`, `expire_stale_write_claims`, `has_claimable_write`,
-`select_claimable_write`, `count_outstanding_by_source`, `read_worktree_admission`, `complete_synced_refresh`,
-`has_deferral_room`, `read_refresh_timing`, `count_held_behind_import`, `read_source_membership`, `find_topology_changes`)
-and `worktrees.rs` (`stamp_worktree_heartbeats`). `readWriteRequestProgress`, `lockWriteRequest` and the consumer row members
-(`listHostConsumerRows`, `probeLiveConsumerRows`, `renewConsumerRow`, `deleteConsumerRow`) have no native method of that name;
-the consumer members are named only in `src/core/statement-deadline.ts`.
+Gaps on the take path (`test/engine-parity/take-proposals.test.ts`, 3 equal / 5 refused on Rust). Three raw-SQL
+callers on the journal's take writes still refuse `raw_sql` on this engine, and the parity cases are pinned to that
+refusal until they are typed:
+
+- `takes propose --accept` runs `takes_add` through the persistence coordinator, whose `persistence/takes-prepare.ts`
+  (7 sites) and `page-state/projections.ts` raw SQL refuses, so the write parks as `write_pending` blocked on
+  `engine_capability_missing`.
+- The four propose_takes cycle cases write an extract receipt (typed: `readExtractReceiptSlot`,
+  `readExtractReceiptSeal`, see [extract-bookkeeping.md](extract-bookkeeping.md)), whose page write reaches
+  `page-state/projections.ts` (`planProjectionKeep`, `resealSafeChunks`). The fill-in is lane 3 cut 1 (7f1ee5198e +
+  resealSafeChunks :467), Nov 23; a case that then returns the PGLite answer loses its pin.

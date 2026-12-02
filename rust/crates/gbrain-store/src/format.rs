@@ -36,26 +36,82 @@ use std::path::Path;
 ///   purge tombstones, whose reads scanned them (`facts/key_split.rs`). The upgrade moves each mute
 ///   in the one transaction, or refuses a record under `F 0x10` it cannot classify with
 ///   `shadow_reseed_required`. A build that keeps both kinds at `F 0x10` refuses a format-7 brain.
-pub const FORMAT_VERSION: u32 = 7;
+/// - 8: the shared-skill catalog's token secret is at `x 0x0d`, no longer at `x 0x04` beside the
+///   access member links, whose scans started on it (`access_key_split.rs`). The upgrade moves the
+///   one record in the one transaction, or refuses a record under `x 0x04` it cannot classify with
+///   `shadow_reseed_required`. A build that keeps both kinds at `x 0x04` refuses a format-8 brain.
+/// - 9: the store keeps keyed lookups (`keyed_index.rs`): entries derived from page, chunk and link
+///   records that every write keeps in step, so the chunk-id, exact-title, unserved-page, supersedes,
+///   duplicate-page and transition-origin reads look rows up instead of reading every record. The upgrade builds every
+///   entry in the one transaction. A build without the lookups refuses a format-9 brain, as its
+///   writes would leave them stale.
+/// - 12 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): the keyed lookups gain the updated-order entry (`keyed_index::UPDATED`), so `listPages`
+///   sorted by `updated_at` reads only the pages it returns. The upgrade rebuilds every keyed entry
+///   in its one write transaction. A build that stops at format 9 refuses a format-12 brain.
+/// - 13 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): a write keeps one pending record per document it changed instead of rewriting that
+///   document's keyword postings, and a later write folds the pending records into the postings
+///   (`keyword/pending.rs`); every keyword read applies the pending records. The upgrade writes no
+///   record: a format-8, 9 or 12 brain has no pending record (an 8 or 9 brain still gets its keyed
+///   lookups built, as above). A build that stops at format 12 would read the postings without the
+///   pending records, so it refuses a format-13 brain.
+/// - 14 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): the legacy word postings under `T` are gone. Chunk writes no longer keep them, and the
+///   upgrade deletes every one in its one write transaction (`legacy_postings.rs`); a format-13
+///   brain keeps its pending keyword records, which live under `R`, not `T`. The addon's
+///   `searchKeyword` answers as `searchKeywordArm` (`search.rs`). A build that stops at format 13
+///   refuses a format-14 brain.
+/// - 20 (formats 15 to 18 are held by other branches and are not opened by this build; 19 is the
+///   seeded-store number, `SEEDED_FORMAT_VERSION`, off the native line): on a store
+///   with one writer, each write that stages keyword postings moves a slice of the pending records
+///   into the postings (`keyword/prefold.rs`), so a pending document's posting keys may hold terms
+///   its forward record does not list. Every keyword read still takes the pending record. The
+///   upgrade writes no record: a format-14 brain has no pre-folded key. A build that stops at
+///   format 14 would leave a dropped term's pre-folded key behind on its next edit, so it refuses
+///   a format-20 brain. Format 19 is the seeded-store number (`SEEDED_FORMAT_VERSION`), so this
+///   change takes the next free number above the census maximum when it was pushed; the
+///   trunk may renumber it at merge by landing order: change this constant only; every test and
+///   the upgrade read it.
+pub const FORMAT_VERSION: u32 = 20;
 
 /// The format number of a store a shadow seed made (a record `M shadow_seed` is in it). Reserved for seeded stores:
 /// it is not a step in the native line above, no upgrade leads to it, and no native format bump may take it (the
-/// number counter is shared with rust-engine/main, which counts from 8 upward; `rust/docs/store/format.md`
-/// registers it as `seeded`).
+/// native line skips it: formats 15 to 18 are held by other branches; `rust/docs/store/format.md` registers 19 as
+/// `seeded`). Never add 19 to a native `FORMAT_VERSIONS` list: a build of the native line that listed it would open a
+/// seeded store and read it without its row marks. A seeded store holds the records of the native format, `FORMAT_VERSION`: the open runs
+/// the native upgrade and moves the number in that one write transaction (`upgrade_format_to` in `lib.rs`), so a native format bump that
+/// changes the records must also upgrade a seeded store.
 ///
 /// Why a number of its own: a seeded store carries the owner-only marks of rows (`owner_only_marks.rs`), and a build
 /// before them reads a store whose marker `M owner_only_mirror` exists without judging the marks, so after a
 /// rollback it could serve a marked fact. The one thing such a build refuses on open is the format number, so a
-/// seeded store is written at a number that build does not know, and a native store stays at `FORMAT_VERSION`, where
-/// every build since format 7 still opens it. A reseed makes a new seeded store.
+/// seeded store is written at a number that build does not know (no build of the native line opens 19), and a native
+/// store stays at `FORMAT_VERSION`, where every build of that format still opens it. A reseed makes a new seeded store.
 ///
 /// The seed writes it in the transaction that claims the store (`seed::claim`); an existing store at a native
 /// format whose seed record is stored is moved to it by the next writable open (`seed::mark_seeded_at_open`).
 pub const SEEDED_FORMAT_VERSION: u32 = 19;
 
-/// Every format version this build can open: the native line `1..=FORMAT_VERSION`, then the seeded-store number.
-/// Addon exports list these as `formatVersions`.
-pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, FORMAT_VERSION, SEEDED_FORMAT_VERSION];
+/// Every format version this build can open, ascending: the native line (1 to 9, then 12, 13, 14 and
+/// `FORMAT_VERSION`), with the seeded-store number in its place below `FORMAT_VERSION`. Addon exports list these as
+/// `formatVersions`.
+pub const FORMAT_VERSIONS: &[u32] = &[
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    12,
+    13,
+    14,
+    SEEDED_FORMAT_VERSION,
+    FORMAT_VERSION,
+];
 
 /// Whether `version` is the number of a seeded store (`SEEDED_FORMAT_VERSION`).
 pub fn is_seeded(version: u32) -> bool {

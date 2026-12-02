@@ -38,17 +38,17 @@
 //! is while the brain holds an owner-only source or has held owner-only data (`OwnerOnlyForm::Closed`). `owner_only_marks` (`owner_only_marks.rs`) keeps a
 //! page hidden after its owner-only input is deleted for good, as SQL's delete trigger does. A fact read applies the rule
 //! to the provenance page, the entity and holding pages, and the fact row itself (`ownerOnlyFactSql`: a fact of an
-//! owner-only source). The store keeps no `derivation_inputs`, so a row derived from an owner-only row by that table alone
-//! is not hidden here.
+//! owner-only source, marked, or derived from an owner-only row through `derivation_inputs`, `owner_only.rs`).
 //!
-//! The owner-only sources are read once per read, on the first page it judges ([`OwnerOnlyCache`]): the page reads
-//! (`searchVector`, the link, alias, salience and page-read members) each keep one, so a read of many pages does not
-//! scan the sources for each.
+//! The owner-only sources are read once per read, on the first page or fact it judges ([`OwnerOnlyCache`]): the page
+//! reads (`searchVector`, the link, alias, salience and page-read members) and the fact reads (`hidden_by_policy`,
+//! [`hidden_by_private_provenance_with`]) each keep one, so a read of many pages or facts does not scan the sources
+//! for each.
 
 use super::FactRecord;
 use crate::Result;
 use crate::access_flag::RESTRICTIONS_PRESENT_KEY;
-use crate::access_policy::kept_rules;
+use crate::access_policy::{kept_rules, retired_rules};
 use crate::access_rules::{
     AccessRuleRecord, folder_rules, pending_covers, rule_covers, stamped, valid_prefix,
 };
@@ -100,7 +100,8 @@ pub struct PrivacyPolicy {
     /// `page_readers IS NULL AND folder_rule_ids IS NULL`), so a page that names readers fails
     /// whatever the identity. The store's own flag (`access.restrictions_present`) decides the
     /// rest: unset, nothing else applies, as the short form says; set (the caller's flag read was
-    /// stale), the full form's origin walk applies too. See [`readers_allowed`].
+    /// stale), the full form's origin walk applies too. See [`readers_allowed`]. The remote floor
+    /// (`provenance_only`) is the exception: it judges the short form alone, as the SQL does.
     #[serde(default)]
     pub open: bool,
     /// The folder rules the caller satisfies (`CallerAccess.satisfiedRuleIds`, `source:rule_id`).
@@ -119,6 +120,64 @@ pub struct PrivacyPolicy {
     /// the no-caller rendering reads them.
     #[serde(default)]
     pub caller_record: bool,
+    /// The owner read rule (`ownerReadPolicyFragment`, the opt-in off): a derived page's origins are
+    /// judged by `identity` (`gbrain_access_origin_hidden_for`: an origin that names readers closes
+    /// the page only when none of them is a principal of `identity`, and a stamped rule the caller
+    /// does not satisfy or a pending prefix closes it as for any caller) instead of by any reader
+    /// list (`gbrain_access_origin_restricted`).
+    #[serde(default)]
+    pub owner_read: bool,
+    /// The fact policy of a local owner reading with privacy off (`hidePrivate` false): its text
+    /// judges the provenance page by the member-access part only, with no privacy part. Only the
+    /// TypeScript member's exact owner-record match sets it; every other policy judges the
+    /// provenance page by the privacy part too.
+    #[serde(default)]
+    pub provenance_privacy_off: bool,
+    /// The owner lineage read's fact policy (`privateProvenanceFilterUnderPolicy` with a lineage page, GST-2490,
+    /// the owner's opt-in off and no audience): a provenance page that is neither `member_page` nor another
+    /// member page (`memory/members/`) is judged by `identity` under the owner read rule (`lineageAccessSql`,
+    /// the origin test of `gbrain_access_origin_hidden_for`); the member pages are judged as without it, by
+    /// the ordinary origin test. Only the TypeScript member's owner lineage record match sets it, with
+    /// `owner_read` for the entity and holding pages.
+    #[serde(default)]
+    pub owner_lineage: bool,
+    /// The labelled-only conjunct (`labelledOnlySql`, GBRA-108 design 1): the page names one of the identities
+    /// (`page_readers && identity`) or has a folder rule in `satisfied_rule_ids` (`folder_rule_ids && satisfied`),
+    /// ANDed with the rest of the policy, so it only narrows. A stored write's writer carries it with no lineage (a write
+    /// never reads through it); a remote read carries it with `lineage` when `access.members_read_lineage` is on. Judged
+    /// by the page policies ([`page_hidden`]), by the version judgment ([`live_labelled`]) and by the fact gate
+    /// ([`hidden_by_private_provenance`], the caller's own member page); the entity and holding pages of a fact are
+    /// judged without it, as `privateEntityFilterForCaller` does.
+    #[serde(default)]
+    pub labelled_only: Option<Box<LabelledOnly>>,
+    /// A member's fact read with `access.members_read_lineage` on (row 32e-b-4): how the provenance page is judged, whatever
+    /// `owner_read` says for the entity gate. `Some(true)` is `privateProvenanceFilterUnderPolicy`'s lineage case: the caller's
+    /// own member page (`member_page`) by `identity` and the plain origin rule, any other `memory/members/` page by the empty
+    /// identity, and every other page by the member's lineage (`lineageAccessSql`, judged as an origin) and the privacy part.
+    /// `Some(false)` is `privateFactFilterForCaller`, whose provenance part is the plain no-caller fragment: lineage changes
+    /// only the labelled-only conjunct and the entity gate. None keeps the earlier rule: `identity` only on `member_page`, and
+    /// the policy's own `owner_read`.
+    #[serde(default)]
+    pub provenance_lineage: Option<bool>,
+}
+
+/// The terms of [`PrivacyPolicy::labelled_only`]: every principal a labelled-only writer may be named by, and the folder
+/// rules it satisfies (each already validated by the TypeScript member, as `labelledOnlySql` does; an invalid set is empty).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LabelledOnly {
+    #[serde(default)]
+    pub identity: Vec<String>,
+    #[serde(default)]
+    pub satisfied_rule_ids: Vec<String>,
+    /// `access.members_read_lineage` is on for this read (`labelledOnlySql` with `lineage`): a derived page with no label
+    /// of its own also passes when it has an origin and every origin names the caller ([`labelled_origin_for`]).
+    #[serde(default)]
+    pub lineage: bool,
+    /// The fact gate's own-page case (`labelledOnlyFactSql`): the caller's member id. A fact passes only on
+    /// `memory/members/<member>` while that page names `member:<member>`. None reads as `FALSE`: no fact passes.
+    #[serde(default)]
+    pub member: Option<String>,
 }
 
 /// One entry of [`PrivacyPolicy::folder_coverage`]: `''` covers the whole source.
@@ -167,6 +226,15 @@ impl FolderAccess<'_> {
 pub(crate) struct OwnerOnlyCache(Option<OwnerOnlySources>);
 
 impl OwnerOnlyCache {
+    /// The owner-only sources of this read, read from `read` on the first call only.
+    pub(crate) fn sources(&mut self, read: &dyn KvRead) -> Result<&OwnerOnlySources> {
+        let sources = match self.0.take() {
+            Some(sources) => sources,
+            None => OwnerOnlySources::read(read)?,
+        };
+        Ok(self.0.insert(sources))
+    }
+
     /// [`page_hidden_with`] with the sources of this read.
     pub(crate) fn page_hidden(
         &mut self,
@@ -174,10 +242,7 @@ impl OwnerOnlyCache {
         page: &PageRecord,
         policy: &PrivacyPolicy,
     ) -> Result<bool> {
-        let sources = match &mut self.0 {
-            Some(sources) => sources,
-            None => self.0.insert(OwnerOnlySources::read(read)?),
-        };
+        let sources = self.sources(read)?;
         page_hidden_with(read, page, policy, sources)
     }
 }
@@ -200,20 +265,43 @@ pub(crate) const EDGE_SPACE: &[char] = &[
 
 /// Whether the policy hides `row`: the fact is owner-only, its provenance page
 /// (`source_markdown_slug`) fails the page policy, or its entity page or holding page fails the
-/// entity gate. A soft-deleted page still counts, as its row stays in `pages`.
+/// entity gate. A soft-deleted page still counts, as its row stays in `pages`. It reads the
+/// owner-only sources for this one row; a read over many rows uses
+/// [`hidden_by_private_provenance_with`].
 pub(crate) fn hidden_by_private_provenance(
     read: &dyn KvRead,
     row: &FactRecord,
     policy: &PrivacyPolicy,
 ) -> Result<bool> {
-    let owner_only = &OwnerOnlySources::read(read)?;
+    hidden_by_private_provenance_with(read, row, policy, &mut OwnerOnlyCache::default())
+}
+
+/// [`hidden_by_private_provenance`] with the owner-only sources of the whole read (`owner_only`),
+/// so a read over many rows reads them once.
+pub(crate) fn hidden_by_private_provenance_with(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    policy: &PrivacyPolicy,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
+    let owner_only = owner_only.sources(read)?;
     // `ownerOnlyFactSql(facts, form)` for a caller that is not the owner: a fact of an owner-only
-    // source or one a seeded mark names (`Fn`), or any fact while the brain holds an
+    // source, marked, or derived from an owner-only row (`Fn`), or any fact while the brain holds an
     // owner-only source (`Closed`).
     if owner_only.fact_hidden(read, policy.owner_only, row.id, &row.source_id)? {
         return Ok(true);
     }
-    if hidden_by_provenance_page_with(read, row, policy, true, owner_only)? {
+    // `labelledOnlyFactSql`: a labelled-only caller reads a fact only on its own member page, and with lineage on also on a
+    // provenance page that names it.
+    if let Some(labelled) = &policy.labelled_only
+        && !fact_labelled(read, row, labelled, policy.caller_record)?
+    {
+        return Ok(true);
+    }
+    // The remote floor (`provenance_only`) of a caller that renders the short member-access form
+    // (`open`) has no origin test, whatever the store's restriction flag says, as the forget floor.
+    let restricted = !(policy.provenance_only && policy.open);
+    if hidden_by_provenance_page_with(read, row, policy, restricted, owner_only)? {
         return Ok(true);
     }
     if policy.provenance_only {
@@ -227,7 +315,7 @@ pub(crate) fn hidden_by_private_provenance(
         let Some(page) = read_page(read, &row.source_id, slug)? else {
             continue;
         };
-        if page_hidden_with(read, &page, policy, owner_only)? {
+        if page_hidden_parts(read, &page, policy, owner_only, None)? {
             return Ok(true);
         }
     }
@@ -240,16 +328,22 @@ pub(crate) fn hidden_by_private_provenance(
             let Some(page) = read_page(read, &row.source_id, &format!("{dir}/{entity}"))? else {
                 continue;
             };
-            if page_hidden_with(read, &page, policy, owner_only)? {
+            if page_hidden_parts(read, &page, policy, owner_only, None)? {
                 return Ok(true);
             }
         }
     }
-    // `sharedHeldRuledSql`: a held fact reads as its entity's page would under a folder rule
-    // (live, whatever the access state) or a pending prefix, which no served caller satisfies.
+    // `sharedHeldRuledSql`: a held fact is hidden when its entity sits under a folder rule (live,
+    // whatever the access state) the caller does not satisfy, or under a pending prefix. The rules the
+    // caller satisfies are `satisfied_rule_ids`, as `source:rule` ids (`gbrain_access_folder_rules`).
     match (&row.entity_slug, held) {
-        (Some(entity), Some(_)) => Ok(!folder_rules(read, &row.source_id, entity)?.is_empty()
-            || pending_covers(read, &row.source_id, entity)?),
+        (Some(entity), Some(_)) => {
+            let unsatisfied = folder_rules(read, &row.source_id, entity)?.iter().any(|r| {
+                let id = format!("{}:{}", r.source_id, r.rule_id);
+                !policy.satisfied_rule_ids.contains(&id)
+            });
+            Ok(unsatisfied || pending_covers(read, &row.source_id, entity)?)
+        }
         _ => Ok(false),
     }
 }
@@ -304,29 +398,41 @@ fn hidden_by_provenance_page_with(
         return Ok(false);
     };
     let access = if restricted {
-        member_access_allows(
-            read,
-            &page,
-            provenance_identity(policy, slug),
-            policy,
-            true,
-            owner_only,
-        )?
+        // The owner lineage read judges every page that is not a member page as the owner, under the owner read rule;
+        // any other page is judged by the provenance judge (the member lineage form), with the owner read rule off under
+        // the owner lineage read.
+        let lineage_page = policy.owner_lineage
+            && policy.member_page.as_deref() != Some(slug.as_str())
+            && !slug.starts_with(super::MEMBER_PAGE_PREFIX);
+        let (identity, owner_read) = if lineage_page {
+            (policy.identity.as_slice(), true)
+        } else {
+            let (identity, owner_read) = provenance_judge(policy, slug);
+            (identity, owner_read && !policy.owner_lineage)
+        };
+        member_access_allows_by(read, &page, identity, policy, true, owner_only, owner_read)?
     } else {
         !names_readers(&page)
             && stamped_rules(read, &page)?.is_empty()
             && !owner_only.page_hidden(read, &page, policy.owner_only)?
     };
-    Ok(!(access && privacy_allows(read, &page, policy.honor_aliases)?))
+    Ok(!(access
+        && (policy.provenance_privacy_off || privacy_allows(read, &page, policy.honor_aliases)?)))
 }
 
-/// The identity the provenance page at `slug` is judged by: the caller's on its own member page,
-/// else the empty identity (`readPolicyFragment('pp', [], ...)`).
-fn provenance_identity<'a>(policy: &'a PrivacyPolicy, slug: &str) -> &'a [String] {
-    if policy.member_page.as_deref() == Some(slug) {
-        &policy.identity
-    } else {
-        &[]
+/// The identity and origin test the provenance page at `slug` is judged by. Without lineage
+/// ([`PrivacyPolicy::provenance_lineage`] unset): the caller's identity on its own member page, else the empty identity
+/// (`readPolicyFragment('pp', [], ...)`), with the policy's own origin test. With it: the caller's own member page by
+/// its identity and the plain origin rule; under the lineage case (`Some(true)`) every page that is not a member page by the
+/// caller's identity and the lineage origin test (`lineageAccessSql`); every other page by the empty identity and the plain
+/// origin rule.
+fn provenance_judge<'a>(policy: &'a PrivacyPolicy, slug: &str) -> (&'a [String], bool) {
+    let own = policy.member_page.as_deref() == Some(slug);
+    match policy.provenance_lineage {
+        None => (if own { &policy.identity } else { &[] }, policy.owner_read),
+        Some(_) if own => (&policy.identity, false),
+        Some(true) if !slug.starts_with("memory/members/") => (&policy.identity, true),
+        Some(_) => (&[], false),
     }
 }
 
@@ -350,10 +456,32 @@ pub(crate) fn page_hidden_with(
     policy: &PrivacyPolicy,
     owner_only: &OwnerOnlySources,
 ) -> Result<bool> {
+    page_hidden_parts(
+        read,
+        page,
+        policy,
+        owner_only,
+        policy.labelled_only.as_deref(),
+    )
+}
+
+/// [`page_hidden_with`] with the labelled-only conjunct to apply: the policy's own, or none (the entity and holding pages
+/// of a fact, which `privateEntityFilterForCaller` judges by the caller's ordinary access).
+fn page_hidden_parts(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    policy: &PrivacyPolicy,
+    owner_only: &OwnerOnlySources,
+    labelled: Option<&LabelledOnly>,
+) -> Result<bool> {
     let allowed = member_access_allows(read, page, &policy.identity, policy, false, owner_only)?
         && (!policy.entity_privacy
             || private_source_open(page, policy)
-            || privacy_allows(read, page, policy.honor_aliases)?);
+            || privacy_allows(read, page, policy.honor_aliases)?)
+        && match labelled {
+            Some(labelled) => page_labelled(read, page, labelled, policy.caller_record)?,
+            None => true,
+        };
     Ok(!allowed)
 }
 
@@ -373,6 +501,28 @@ fn member_access_allows(
     derived: bool,
     owner_only: &OwnerOnlySources,
 ) -> Result<bool> {
+    member_access_allows_by(
+        read,
+        page,
+        identity,
+        policy,
+        derived,
+        owner_only,
+        policy.owner_read,
+    )
+}
+
+/// [`member_access_allows`] with the origin test `owner_read` names (the policy's own `owner_read`, or the form
+/// [`owner_reads_page`] puts on each of its two reads).
+fn member_access_allows_by(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    identity: &[String],
+    policy: &PrivacyPolicy,
+    derived: bool,
+    owner_only: &OwnerOnlySources,
+    owner_read: bool,
+) -> Result<bool> {
     // `satisfiedFor(identity)`: the record's satisfied rules hold for the record's own identity;
     // `coverageSql` reads the record's coverage whatever identity is judged.
     let satisfied: &[String] = if !identity.is_empty() && identity == policy.identity.as_slice() {
@@ -385,10 +535,86 @@ fn member_access_allows(
         coverage: &policy.folder_coverage,
         record: policy.caller_record,
     };
+    Ok(readers_allowed(
+        read,
+        page,
+        identity,
+        folders,
+        policy.open,
+        derived,
+        owner_read,
+    )? && !owner_only.page_hidden(read, page, policy.owner_only)?)
+}
+
+/// `accessAllowedSql(alias, identity)` for one page under a caller record's page policy: the
+/// member-access part alone (readers, folder rules, restricted origin, owner-only), with no privacy
+/// part (the who-can-read report, src/commands/access.ts).
+pub(crate) fn page_access_allowed(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    identity: &[String],
+    policy: &PrivacyPolicy,
+) -> Result<bool> {
+    let owner_only = OwnerOnlySources::read(read)?;
+    member_access_allows(read, page, identity, policy, false, &owner_only)
+}
+
+/// Whether `page` passes both reads `ownerReachesFact` puts on a page of the fact:
+/// `ownerReadPolicyFragment('pp', identity, satisfied)` (GST-2490's owner read rule with the opt-in
+/// off: the page's readers and folder rules for the owner's identity, the lineage origin test of
+/// `gbrain_access_origin_hidden_for`, then the privacy part; no owner-only test, as the owner's)
+/// and `readPolicyFragment('pp', identity, true, satisfied)` (the member-access part in the
+/// policy's form, then the privacy part). The identity and the satisfied rules are the policy's; so are the
+/// caller record's folder coverage and whether the texts are a record's rendering (`caller_record`).
+pub(crate) fn owner_reads_page(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    policy: &PrivacyPolicy,
+) -> Result<bool> {
+    let identity = policy.identity.as_slice();
+    let satisfied = policy.satisfied_rule_ids.as_slice();
+    let folders = FolderAccess {
+        satisfied,
+        coverage: &policy.folder_coverage,
+        record: policy.caller_record,
+    };
+    // The owner read rule is the `owner_read` form of the member-access part (the origin test of
+    // `gbrain_access_origin_hidden_for`); the member read rule that follows is the every-caller form.
+    if !readers_allowed(read, page, identity, folders, false, false, true)?
+        || !privacy_allows(read, page, policy.honor_aliases)?
+    {
+        return Ok(false);
+    }
+    let owner_only = OwnerOnlySources::read(read)?;
     Ok(
-        readers_allowed(read, page, identity, folders, policy.open, derived)?
-            && !owner_only.page_hidden(read, page, policy.owner_only)?,
+        member_access_allows_by(read, page, identity, policy, false, &owner_only, false)?
+            && privacy_allows(read, page, policy.honor_aliases)?,
     )
+}
+
+/// `folderRulesAllowedSql(alias, satisfied)` for one page under a caller record's page policy:
+/// every rule stamped on the page is in `satisfied`, and no prefix of the record (or, outside a
+/// record, no pending prefix the store holds) covers it.
+pub(crate) fn page_folder_rules_allowed(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    satisfied: &[String],
+    policy: &PrivacyPolicy,
+) -> Result<bool> {
+    let pending = pending_covers(read, &page.source_id, &page.slug)?;
+    let rules = if policy.caller_record && pending {
+        kept_rules(read, &page.source_id, page.id)?
+    } else {
+        stamped_rules(read, page)?
+    };
+    let folders = FolderAccess {
+        satisfied,
+        coverage: &policy.folder_coverage,
+        record: policy.caller_record,
+    };
+    Ok(folders.satisfies_all(rules.iter())
+        && !folders.covers(page)
+        && (policy.caller_record || !pending))
 }
 
 /// `orPrivateReadableSource`: the page's source is in the private-readable grant and the page
@@ -417,6 +643,18 @@ pub(crate) fn version_hidden(
     !(readers_allow && privacy_allows)
 }
 
+/// Whether the snapshot policy of `pickValidTimeEdition` hides a version of `page`: [`version_hidden`] and, for a labelled-only
+/// policy, the labelled-only conjunct of a version ([`version_unlabelled`], `live_labelled` from [`live_labelled`]).
+pub(crate) fn edition_hidden(
+    page: &PageRecord,
+    page_type: &str,
+    fm: &Map<String, Value>,
+    policy: &PrivacyPolicy,
+    live_labelled: Option<bool>,
+) -> bool {
+    version_hidden(page, page_type, fm, policy) || version_unlabelled(fm, policy, live_labelled)
+}
+
 /// Whether `getVersions` under a caller page policy hides a version of `page`:
 /// `callerReadersAllowedSql(pv, 'snapshot')` judges the version's readers by the policy's identity,
 /// then, with `entity_privacy`, `privacyForCaller(p, privateSnapshotFilterFragment(pv))` judges its
@@ -427,31 +665,53 @@ pub(crate) fn caller_version_hidden(
     page_type: &str,
     fm: &Map<String, Value>,
     policy: &PrivacyPolicy,
+    live_labelled: Option<bool>,
 ) -> bool {
     let readers_allowed = !fm.contains_key("readable_by")
         || access_readers(fm)
             .is_some_and(|readers| readers.iter().any(|r| policy.identity.contains(r)));
     !readers_allowed
+        || version_unlabelled(fm, policy, live_labelled)
         || (policy.entity_privacy
             && (fm.contains_key("pinned_question")
                 || !(private_source_open(page, policy)
                     || snapshot_fields_allow(page_type, fm, policy.honor_aliases))))
 }
 
+/// The labelled-only conjunct of a version snapshot (`callerReadersAllowedSql(pv, 'snapshot')`): the version's own readers
+/// name the caller, or its live page passes `labelledOnlySql('sp', access, false)` (`live_labelled`, from
+/// [`live_labelled`]). True when the policy has the conjunct and neither holds.
+fn version_unlabelled(
+    fm: &Map<String, Value>,
+    policy: &PrivacyPolicy,
+    live_labelled: Option<bool>,
+) -> bool {
+    let Some(labelled) = &policy.labelled_only else {
+        return false;
+    };
+    let named = access_readers(fm)
+        .is_some_and(|readers| readers.iter().any(|r| labelled.identity.contains(r)));
+    !named && live_labelled != Some(true)
+}
+
 /// Whether a version's successor (the next version of the page) withholds the version's change
 /// reason from a policy reader (`replacedBecauseSql`): the successor names readers none of which is
 /// in the policy's identity, or its own fields are private (`privateSnapshotFilterFragment`). The
 /// successor is judged by its fields alone, whatever the policy's entity privacy part or
-/// private-readable grant, as the SQL does.
+/// private-readable grant, as the SQL does, and by the labelled-only conjunct of a version
+/// ([`version_unlabelled`]) when the policy has one.
 pub(crate) fn successor_withholds_reason(
     page_type: &str,
     fm: &Map<String, Value>,
     policy: &PrivacyPolicy,
+    live_labelled: Option<bool>,
 ) -> bool {
     let readers_allowed = !fm.contains_key("readable_by")
         || access_readers(fm)
             .is_some_and(|readers| readers.iter().any(|r| policy.identity.contains(r)));
-    !readers_allowed || !snapshot_fields_allow(page_type, fm, policy.honor_aliases)
+    !readers_allowed
+        || version_unlabelled(fm, policy, live_labelled)
+        || !snapshot_fields_allow(page_type, fm, policy.honor_aliases)
 }
 
 /// `frontmatter ->> key`.
@@ -487,7 +747,7 @@ pub(crate) fn concept_inputs(read: &dyn KvRead, page: &PageRecord) -> Result<Vec
 
 /// The slugs a page names in `derived_from` (a list, or one string), each without a trailing
 /// `.md`; `None` when the field is neither.
-fn declared_slugs(frontmatter: &Map<String, Value>) -> Option<Vec<String>> {
+pub(crate) fn declared_slugs(frontmatter: &Map<String, Value>) -> Option<Vec<String>> {
     let items: Vec<&Value> = match frontmatter.get("derived_from")? {
         Value::Array(items) => items.iter().collect(),
         one @ Value::String(_) => vec![one],
@@ -565,11 +825,36 @@ fn names_readers(page: &PageRecord) -> bool {
 
 /// The folder rules stamped on a page (`folder_rule_ids`): none unless its source holds access
 /// state, else every rule whose prefix its slug starts with.
+///
+/// A page whose kept stamp (`access_policy::retired_rules`) names a rule that was removed since
+/// the last restamp also carries that rule, as a rule nobody satisfies, so it stays hidden until
+/// the restamp, as SQL keeps the deleted id in `folder_rule_ids`. A page with no kept stamp keeps
+/// the live rules alone. Every privacy read takes its rules from here.
 pub(crate) fn stamped_rules(read: &dyn KvRead, page: &PageRecord) -> Result<Vec<AccessRuleRecord>> {
-    if !stamped(read, &page.source_id, &page.slug)? {
-        return Ok(Vec::new());
+    let mut rules = if stamped(read, &page.source_id, &page.slug)? {
+        folder_rules(read, &page.source_id, &page.slug)?
+    } else {
+        Vec::new()
+    };
+    rules.extend(retired_rules(read, &page.source_id, page.id)?);
+    Ok(rules)
+}
+
+/// The folder rules a policy judges `page` by (`folder_rule_ids`). A caller record's rendering reads no live pending
+/// prefix, so a page under one (`kept`) is judged by the ids its last stamp kept, not the rules installed since;
+/// elsewhere the live pending prefix hides the page, and the kept ids equal the rules after the restamp ([`stamped_rules`]).
+fn page_rules(read: &dyn KvRead, page: &PageRecord, kept: bool) -> Result<Vec<AccessRuleRecord>> {
+    if kept {
+        kept_rules(read, &page.source_id, page.id)
+    } else {
+        stamped_rules(read, page)
     }
-    folder_rules(read, &page.source_id, &page.slug)
+}
+
+/// The short member-access form `page_readers IS NULL AND folder_rule_ids IS NULL`: the page names no readers and no
+/// folder rule is stamped on it.
+pub(crate) fn names_no_readers_or_rules(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
+    Ok(!names_readers(page) && stamped_rules(read, page)?.is_empty())
 }
 
 /// v305's restricted origin: it names readers, a stamped rule that covers derived pages
@@ -589,7 +874,7 @@ fn explicitly_private(page: &PageRecord) -> bool {
 const NOBODY: &str = "!nobody";
 
 /// `ACCESS_ID_RE`, `^[a-z0-9][a-z0-9._-]{0,63}$`.
-fn access_id(id: &str) -> bool {
+pub(crate) fn access_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     (1..=64).contains(&bytes.len())
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
@@ -649,16 +934,10 @@ fn readers_allowed(
     folders: FolderAccess<'_>,
     open: bool,
     derived: bool,
+    owner_read: bool,
 ) -> Result<bool> {
-    // A caller record's rendering reads no live pending prefix, so a page under one is judged by
-    // the ids its last stamp kept (`folder_rule_ids`), not the rules installed since; elsewhere the
-    // live pending prefix hides the page, and the kept ids equal the rules after the restamp.
     let pending = pending_covers(read, &page.source_id, &page.slug)?;
-    let rules = if folders.record && pending {
-        kept_rules(read, &page.source_id, page.id)?
-    } else {
-        stamped_rules(read, page)?
-    };
+    let rules = page_rules(read, page, folders.record && pending)?;
     if open && (names_readers(page) || !restrictions_present(read)?) {
         return Ok(!names_readers(page) && rules.is_empty());
     }
@@ -672,17 +951,261 @@ fn readers_allowed(
     if folder_closed || (!open && folders.covers(page)) || (!folders.record && pending) {
         return Ok(false);
     }
-    if names_readers(page)
-        && !access_readers(&page.frontmatter)
-            .is_some_and(|readers| readers.iter().any(|r| identity.contains(r)))
-    {
+    if names_readers(page) && !readers_name(page, identity) {
         return Ok(false);
     }
-    let plain = !matches!(
+    if plain_page(page) {
+        return Ok(true);
+    }
+    let closed = if owner_read {
+        origin_restricted_by(read, page, &|o| {
+            Ok(pending_covers(read, &o.source_id, &o.slug)?
+                || (names_readers(o) && !readers_name(o, identity))
+                || !folders
+                    .satisfies_all(stamped_rules(read, o)?.iter().filter(|r| r.covers_derived)))
+        })?
+    } else {
+        origin_restricted_by(read, page, &|o| origin_closed(read, o))?
+    };
+    Ok(!closed)
+}
+
+/// The labelled-only conjunct (`labelledOnlySql` without lineage): the page's readers name one of `labelled.identity`
+/// (`page_readers && identity`), or a folder rule stamped on it is in `labelled.satisfied_rule_ids`
+/// (`folder_rule_ids && satisfied`). A page that names nobody and has no stamped rule is named by no one.
+fn page_names_labelled(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    labelled: &LabelledOnly,
+    record: bool,
+) -> Result<bool> {
+    if readers_name(page, &labelled.identity) {
+        return Ok(true);
+    }
+    let kept = record && pending_covers(read, &page.source_id, &page.slug)?;
+    Ok(page_rules(read, page, kept)?
+        .iter()
+        .any(|r| rule_satisfied(labelled, r)))
+}
+
+/// A page with no lineage to walk: its type is not atom, question, concept or event and it has no `derived_from` key
+/// (the SQL guard `type IN (...) OR frontmatter ? 'derived_from'` of `lineageOriginAllowedSql` and `labelledOnlySql`).
+fn plain_page(page: &PageRecord) -> bool {
+    !matches!(
         page.page_type.as_str(),
         "atom" | "question" | "concept" | "event"
-    ) && !page.frontmatter.contains_key("derived_from");
-    Ok(plain || !origin_restricted(read, page)?)
+    ) && !page.frontmatter.contains_key("derived_from")
+}
+
+/// `labelledOnlySql(alias, access)` for a page read: the page names the caller ([`page_names_labelled`]), or, with
+/// lineage, it is a derived page whose origins all do ([`labelled_origin_for`]).
+fn page_labelled(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    labelled: &LabelledOnly,
+    record: bool,
+) -> Result<bool> {
+    if page_names_labelled(read, page, labelled, record)? {
+        return Ok(true);
+    }
+    Ok(labelled.lineage && !plain_page(page) && labelled_origin_for(read, page, labelled, record)?)
+}
+
+/// `labelledOnlySql('sp', access, false)`, the test a version snapshot gets of its live page: a folder rule the caller
+/// satisfies covers it (the page's own readers do not label a version), or, with lineage, a derived page whose origins
+/// all name the caller. `None` when the policy has no labelled-only conjunct.
+pub(crate) fn live_labelled(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    policy: &PrivacyPolicy,
+) -> Result<Option<bool>> {
+    let Some(labelled) = &policy.labelled_only else {
+        return Ok(None);
+    };
+    let kept = policy.caller_record && pending_covers(read, &page.source_id, &page.slug)?;
+    let ruled = page_rules(read, page, kept)?
+        .iter()
+        .any(|r| rule_satisfied(labelled, r));
+    Ok(Some(
+        ruled
+            || (labelled.lineage
+                && !plain_page(page)
+                && labelled_origin_for(read, page, labelled, policy.caller_record)?),
+    ))
+}
+
+/// `COALESCE(folder_rule_ids && satisfied, false)` for one stamped rule.
+fn rule_satisfied(labelled: &LabelledOnly, rule: &AccessRuleRecord) -> bool {
+    labelled
+        .satisfied_rule_ids
+        .iter()
+        .any(|id| id.split_once(':') == Some((rule.source_id.as_str(), rule.rule_id.as_str())))
+}
+
+/// `gbrain_access_origin_labelled_for(id, source_id, type, frontmatter, identity, satisfied)` (schema migration v308),
+/// in its order: an atom's source page, a question's or synthesized concept's inputs, a Life Chronicle event's depth page,
+/// then (not instead) the declared `derived_from` pages. Each branch that applies must pass, and at least one must apply;
+/// an origin that is missing, a list that is empty or holds a null, or one origin that names someone else fails closed.
+fn labelled_origin_for(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    labelled: &LabelledOnly,
+    record: bool,
+) -> Result<bool> {
+    let fm = &page.frontmatter;
+    let source = page.source_id.as_str();
+    let mut found = false;
+    if page.page_type == "atom" {
+        if !every_origin(
+            read,
+            source,
+            text(fm, "source_slug").as_deref(),
+            labelled,
+            record,
+        )? {
+            return Ok(false);
+        }
+        found = true;
+    } else if page.page_type == "question"
+        || (page.page_type == "concept" && text(fm, "synthesized_by").is_some())
+    {
+        let inputs = concept_inputs(read, page)?;
+        if inputs.is_empty() {
+            return Ok(false);
+        }
+        for input in &inputs {
+            if page_names_labelled(read, input, labelled, record)? {
+                continue;
+            }
+            let own_origin = input.page_type == "atom"
+                && every_origin(
+                    read,
+                    &input.source_id,
+                    text(&input.frontmatter, "source_slug").as_deref(),
+                    labelled,
+                    record,
+                )?;
+            if !own_origin {
+                return Ok(false);
+            }
+        }
+        found = true;
+    } else if page.page_type == "event" && life_chronicle(page) {
+        if !every_origin(
+            read,
+            source,
+            chronicle_depth(page).as_deref(),
+            labelled,
+            record,
+        )? {
+            return Ok(false);
+        }
+        found = true;
+    }
+    if let Some(items) = declared_items(fm) {
+        if items.is_empty() {
+            return Ok(false);
+        }
+        for item in &items {
+            if !every_origin(read, source, item.as_deref(), labelled, record)? {
+                return Ok(false);
+            }
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
+/// One origin reference of the labelled walk: the pages it names ([`origin_slugs`]) exist, at least one, and each names
+/// the caller. `NOT EXISTS (...) OR EXISTS (... AND NOT LABELLED)` returns false in the SQL; a missing slug (a NULL)
+/// resolves to no page.
+fn every_origin(
+    read: &dyn KvRead,
+    source_id: &str,
+    slug: Option<&str>,
+    labelled: &LabelledOnly,
+    record: bool,
+) -> Result<bool> {
+    let Some(slug) = slug else {
+        return Ok(false);
+    };
+    let mut found = false;
+    for origin in origin_slugs(read, source_id, slug)? {
+        if let Some(page) = read_page(read, source_id, &origin)? {
+            if !page_names_labelled(read, &page, labelled, record)? {
+                return Ok(false);
+            }
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+/// The items the labelled walk reads from `derived_from` (`jsonb_array_elements_text` over a list, or over a one-element
+/// list holding a string), each with one trailing `.md` removed (`regexp_replace(x, '\.md$', '')`). A JSON null item is
+/// kept as `None`: SQL reads it as a NULL slug that names no page, so the walk fails closed on it (unlike
+/// [`declared_slugs`], which drops it). `None` for a value that is neither a list nor a string.
+fn declared_items(frontmatter: &Map<String, Value>) -> Option<Vec<Option<String>>> {
+    let items: Vec<&Value> = match frontmatter.get("derived_from")? {
+        Value::Array(items) => items.iter().collect(),
+        one @ Value::String(_) => vec![one],
+        _ => return None,
+    };
+    Some(
+        items
+            .into_iter()
+            .map(|item| {
+                jsonb_field_text(item)
+                    .map(|s| s.strip_suffix(".md").map(str::to_string).unwrap_or(s))
+            })
+            .collect(),
+    )
+}
+
+/// `labelledOnlyFactSql`: the fact sits on the caller's own member page ([`own_page_fact`]) or, with lineage on, on a provenance
+/// page (the fact's source and `source_markdown_slug`, a soft-deleted page included, as the SQL has no `deleted_at` test) that
+/// `labelledOnlySql` passes ([`page_labelled`]). With no such page the second arm is false, and `own` alone decides.
+pub(crate) fn fact_labelled(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    labelled: &LabelledOnly,
+    record: bool,
+) -> Result<bool> {
+    if own_page_fact(read, row, labelled)? {
+        return Ok(true);
+    }
+    if !labelled.lineage {
+        return Ok(false);
+    }
+    let Some(slug) = row.source_markdown_slug.as_deref() else {
+        return Ok(false);
+    };
+    match read_page(read, &row.source_id, slug)? {
+        Some(page) => page_labelled(read, &page, labelled, record),
+        None => Ok(false),
+    }
+}
+
+/// `labelledOnlyFactSql`'s own-page case: the fact sits on `memory/members/<member>` (the caller's own member page, in the
+/// fact's source), and that page names `member:<member>`. No member, or a malformed one, reads as `FALSE`.
+fn own_page_fact(read: &dyn KvRead, row: &FactRecord, labelled: &LabelledOnly) -> Result<bool> {
+    let Some(member) = labelled.member.as_deref().filter(|m| access_id(m)) else {
+        return Ok(false);
+    };
+    let own = format!("memory/members/{member}");
+    if row.source_markdown_slug.as_deref() != Some(own.as_str()) {
+        return Ok(false);
+    }
+    Ok(match read_page(read, &row.source_id, &own)? {
+        Some(page) => readers_name(&page, &[format!("member:{member}")]),
+        None => false,
+    })
+}
+
+/// `page_readers && identity`: the page's readers name one of the principals.
+fn readers_name(page: &PageRecord, identity: &[String]) -> bool {
+    access_readers(&page.frontmatter)
+        .is_some_and(|readers| readers.iter().any(|r| identity.contains(r)))
 }
 
 /// Whether the store's member-access flag (`access.restrictions_present`) is `'1'`.
@@ -691,34 +1214,32 @@ fn restrictions_present(read: &dyn KvRead) -> Result<bool> {
     Ok(read.get(&key)?.as_deref() == Some(b"1".as_slice()))
 }
 
-/// `gbrain_access_origin_restricted(id, source_id, type, frontmatter)`.
-fn origin_restricted(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
+/// The origin walk of `gbrain_access_origin_restricted(id, source_id, type, frontmatter)` (every caller,
+/// `closes` = [`origin_closed`]) and of `gbrain_access_origin_hidden_for(...)` (an owner read, `closes` judges the
+/// origin's readers by the reader's identity): whether an origin of the page closes it.
+fn origin_restricted_by(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    closes: &dyn Fn(&PageRecord) -> Result<bool>,
+) -> Result<bool> {
     let fm = &page.frontmatter;
     let source = page.source_id.as_str();
     let restricted = if page.page_type == "atom" {
-        origin_where(read, source, text(fm, "source_slug").as_deref(), |p| {
-            origin_closed(read, p)
-        })?
+        origin_where(read, source, text(fm, "source_slug").as_deref(), closes)?
     } else if page.page_type == "question"
         || (page.page_type == "concept" && text(fm, "synthesized_by").is_some())
     {
         let mut any = false;
         for input in concept_inputs(read, page)? {
             let origin = text(&input.frontmatter, "source_slug");
-            if origin_closed(read, &input)?
-                || origin_where(read, &input.source_id, origin.as_deref(), |p| {
-                    origin_closed(read, p)
-                })?
-            {
+            if closes(&input)? || origin_where(read, &input.source_id, origin.as_deref(), closes)? {
                 any = true;
                 break;
             }
         }
         any
     } else if page.page_type == "event" && life_chronicle(page) {
-        origin_where(read, source, chronicle_depth(page).as_deref(), |p| {
-            origin_closed(read, p)
-        })?
+        origin_where(read, source, chronicle_depth(page).as_deref(), closes)?
     } else {
         false
     };
@@ -726,7 +1247,7 @@ fn origin_restricted(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
         return Ok(true);
     }
     for slug in declared_slugs(fm).unwrap_or_default() {
-        if origin_where(read, source, Some(&slug), |p| origin_closed(read, p))? {
+        if origin_where(read, source, Some(&slug), closes)? {
             return Ok(true);
         }
     }
@@ -739,12 +1260,25 @@ fn life_chronicle(page: &PageRecord) -> bool {
 }
 
 /// `frontmatter -> 'event' ->> 'depth'`.
-fn chronicle_depth(page: &PageRecord) -> Option<String> {
+pub(crate) fn chronicle_depth(page: &PageRecord) -> Option<String> {
     page.frontmatter
         .get("event")
         .and_then(Value::as_object)
         .and_then(|event| event.get("depth"))
         .and_then(jsonb_field_text)
+}
+
+/// An origin claimant's `guarded` (`listOriginClaimants`): the page names readers, a folder rule is stamped on it,
+/// the privacy part hides it, or a restricted origin closes it (`gbrain_access_origin_restricted`).
+pub(crate) fn page_guarded(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    honor_aliases: bool,
+) -> Result<bool> {
+    Ok(names_readers(page)
+        || !stamped_rules(read, page)?.is_empty()
+        || !privacy_allows(read, page, honor_aliases)?
+        || origin_restricted_by(read, page, &|o| origin_closed(read, o))?)
 }
 
 /// `privacyPartSql`: the page's own fields, its derived origin and its declared lineage.
@@ -870,6 +1404,50 @@ mod tests {
     use crate::test_support::store;
     use serde_json::{Map, Value, json};
 
+    /// A labelled-only policy hides an edition that no reader names unless its live page is labelled for the caller; an edition that
+    /// names readers none of which is the caller stays hidden whatever its live page; a policy with no labelled-only terms hides
+    /// by the version's own fields alone.
+    #[test]
+    fn an_edition_under_a_labelled_only_policy_needs_its_own_name_or_a_labelled_live_page() {
+        let policy: PrivacyPolicy = serde_json::from_value(json!({
+            "honorAliases": true, "entityPrivacy": true, "identity": ["member:carol-example"],
+            "labelledOnly": { "identity": ["member:carol-example", "carol-example"] },
+        }))
+        .unwrap();
+        let page = put(&store(), "notes/edition");
+        let fm = |value: Value| value.as_object().unwrap().clone();
+        let none = fm(json!({}));
+        let names_carol = fm(json!({ "readable_by": ["member:carol-example"] }));
+        let names_dana = fm(json!({ "readable_by": ["member:dana-example"] }));
+        let hidden = |fm: &Map<String, Value>, live: Option<bool>| {
+            edition_hidden(&page, "note", fm, &policy, live)
+        };
+        assert!(
+            hidden(&none, Some(false)),
+            "no reader names it and the live page is not labelled"
+        );
+        assert!(
+            !hidden(&none, Some(true)),
+            "the live page is labelled for the caller"
+        );
+        assert!(
+            !hidden(&names_carol, Some(false)),
+            "the edition names the caller"
+        );
+        assert!(
+            hidden(&names_dana, Some(true)),
+            "an edition that names another reader alone"
+        );
+        let plain = PrivacyPolicy {
+            labelled_only: None,
+            ..policy.clone()
+        };
+        assert!(
+            !edition_hidden(&page, "note", &none, &plain, None),
+            "no labelled-only terms: the version's own fields judge"
+        );
+    }
+
     fn readers(value: Value) -> Option<Vec<String>> {
         let mut frontmatter = Map::new();
         frontmatter.insert("readable_by".to_string(), value);
@@ -900,6 +1478,58 @@ mod tests {
             covers_derived,
             created_by: None,
         }
+    }
+
+    fn items(frontmatter: Value) -> Option<Vec<Option<String>>> {
+        declared_items(frontmatter.as_object().unwrap())
+    }
+
+    /// The labelled walk reads `derived_from` as `jsonb_array_elements_text` does: a null item stays an item (it names no
+    /// page, so the walk fails closed), one `.md` goes, and a value that is not a list or a string is no branch.
+    #[test]
+    fn declared_items_keep_a_null_item_and_strip_one_md() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(items(json!({})), None);
+        assert_eq!(items(json!({"derived_from": null})), None);
+        assert_eq!(items(json!({"derived_from": 5})), None);
+        assert_eq!(items(json!({"derived_from": {"a": 1}})), None);
+        assert_eq!(items(json!({"derived_from": []})), Some(vec![]));
+        assert_eq!(
+            items(json!({"derived_from": "a/b.md"})),
+            Some(vec![some("a/b")])
+        );
+        assert_eq!(
+            items(json!({"derived_from": "a/b.md.md"})),
+            Some(vec![some("a/b.md")])
+        );
+        assert_eq!(items(json!({"derived_from": ".md"})), Some(vec![some("")]));
+        assert_eq!(
+            items(json!({"derived_from": ["a.md", null, "b", 7]})),
+            Some(vec![some("a"), None, some("b"), some("7")])
+        );
+        // `declared_slugs`, the privacy walk's reader, drops the null: it must not be used for the labelled walk.
+        assert_eq!(
+            declared_slugs(json!({"derived_from": ["a.md", null]}).as_object().unwrap()),
+            Some(vec!["a".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_page_with_no_lineage_to_walk_is_plain() {
+        let store = store();
+        let base = put(&store, "notes/base");
+        let plain = |page_type: &str, frontmatter: Value| {
+            let mut page = base.clone();
+            page.page_type = page_type.into();
+            page.frontmatter = frontmatter.as_object().unwrap().clone();
+            plain_page(&page)
+        };
+        assert!(plain("note", json!({})));
+        assert!(plain("note", json!({"source_slug": "x"})));
+        for kind in ["atom", "question", "concept", "event"] {
+            assert!(!plain(kind, json!({})), "{kind}");
+        }
+        assert!(!plain("note", json!({"derived_from": null})));
     }
 
     #[test]
@@ -933,6 +1563,7 @@ mod tests {
                 FolderAccess::default(),
                 open,
                 derived,
+                false,
             )
             .unwrap()
         };
@@ -959,6 +1590,7 @@ mod tests {
                 },
                 false,
                 false,
+                false,
             )
             .unwrap()
         };
@@ -974,6 +1606,80 @@ mod tests {
         assert!(!origin_closed(&*read, &raw).unwrap());
         assert!(origin_closed(&*read, &queued).unwrap());
         assert!(!origin_closed(&*read, &open_page).unwrap());
+    }
+
+    #[test]
+    fn a_page_stamped_with_a_removed_rule_stays_hidden_until_the_restamp() {
+        use crate::access_policy::{AccessRuleChanges, AccessRuleInsert};
+        let store = store();
+        let stamped = put(&store, "scope/diary");
+        let open_page = put(&store, "notes/open");
+        store.put_access_policy_state("default").unwrap();
+        let change = |insert: Vec<AccessRuleInsert>, remove: &[&str], revision: i64| {
+            store
+                .apply_access_rule_changes(
+                    "default",
+                    &AccessRuleChanges {
+                        remove: remove.iter().map(|r| r.to_string()).collect(),
+                        insert,
+                        pending: Vec::new(),
+                        revision,
+                        actor: "local:test".into(),
+                    },
+                )
+                .unwrap();
+        };
+        change(
+            vec![AccessRuleInsert {
+                rule_id: "scope".into(),
+                prefix: "scope/".into(),
+                readable_by: vec!["member:bob-example".into()],
+                covers_derived: true,
+            }],
+            &[],
+            1,
+        );
+        store.finish_access_restamp("default").unwrap();
+        let identity = ["member:alice-example".to_string()];
+        let judge = || {
+            let read = store.read().unwrap();
+            let rules = stamped_rules(&*read, &stamped).unwrap();
+            let allowed = readers_allowed(
+                &*read,
+                &stamped,
+                &identity,
+                FolderAccess::default(),
+                false,
+                false,
+                false,
+            )
+            .unwrap();
+            let short = names_no_readers_or_rules(&*read, &stamped).unwrap();
+            let closed = origin_closed(&*read, &stamped).unwrap();
+            let open_rules = stamped_rules(&*read, &open_page).unwrap();
+            (
+                rules.into_iter().map(|r| r.rule_id).collect::<Vec<_>>(),
+                allowed,
+                short,
+                closed,
+                open_rules.is_empty(),
+            )
+        };
+        // The live rule covers the page and the restamp kept its id: the live rule is the only one.
+        assert_eq!(
+            judge(),
+            (vec!["scope".to_string()], false, false, true, true)
+        );
+        // The rule is removed and nothing restamped: the kept id names a rule that is gone, which
+        // no caller satisfies and which closes the origin tests, as `folder_rule_ids` does in SQL.
+        change(Vec::new(), &["scope"], 2);
+        assert_eq!(
+            judge(),
+            (vec!["scope".to_string()], false, false, true, true)
+        );
+        // The restamp drops the kept id: the page is open again, and the open page was never held.
+        store.finish_access_restamp("default").unwrap();
+        assert_eq!(judge(), (Vec::new(), true, true, false, true));
     }
 
     #[test]
@@ -998,7 +1704,7 @@ mod tests {
             prefix: "../x".into(),
         }];
         let allowed = |page: &PageRecord, folders: FolderAccess<'_>, open: bool, derived: bool| {
-            readers_allowed(&*read, page, &identity, folders, open, derived).unwrap()
+            readers_allowed(&*read, page, &identity, folders, open, derived, false).unwrap()
         };
         let named = FolderAccess {
             satisfied: &satisfied,
@@ -1223,5 +1929,462 @@ mod tests {
         // Only the name-key directories cover a bare key; a slugged key is judged by its own page only.
         assert!(!hidden(&fact("bob-example")));
         assert!(!hidden(&fact("notes/bob-example")));
+    }
+
+    /// `ownerReadPolicyFragment` and `readPolicyFragment` for an owner bound to `member:alice-example` (`owner_reads_page`):
+    /// the owner's lineage test is identity-aware where the every-caller one closes any origin that names readers.
+    #[test]
+    fn an_owner_bound_to_a_member_reads_the_pages_its_identity_and_rules_open() {
+        let store = store();
+        let put_as = |slug: &str, page_type: &str, frontmatter: Value| {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": page_type, "title": slug, "compiled_truth": "body", "frontmatter": frontmatter,
+            }))
+            .unwrap();
+            store
+                .put_page(slug, &input, &PutPageOptions::default())
+                .unwrap();
+        };
+        put_as("notes/open", "note", json!({}));
+        put_as(
+            "notes/alice",
+            "note",
+            json!({ "readable_by": ["member:alice-example"] }),
+        );
+        put_as(
+            "notes/bob",
+            "note",
+            json!({ "readable_by": ["member:bob-example"] }),
+        );
+        put_as("notes/private", "note", json!({ "visibility": "private" }));
+        put_as(
+            "notes/aliased",
+            "note",
+            json!({ "confidentiality": "secret" }),
+        );
+        for (slug, origin) in [
+            ("atoms/of-alice", "notes/alice"),
+            ("atoms/of-bob", "notes/bob"),
+            ("atoms/of-open", "notes/open"),
+        ] {
+            put_as(
+                slug,
+                "atom",
+                json!({ "visibility": "world", "source_slug": origin }),
+            );
+        }
+        put_as(
+            "notes/declares-alice",
+            "note",
+            json!({ "derived_from": ["notes/alice"] }),
+        );
+        put_as(
+            "notes/declares-bob",
+            "note",
+            json!({ "derived_from": ["notes/bob.md"] }),
+        );
+        put_as("notes/filed", "note", json!({}));
+        put_as("raw/log", "note", json!({}));
+        put_as(
+            "atoms/of-filed",
+            "atom",
+            json!({ "visibility": "world", "source_slug": "notes/filed" }),
+        );
+        put_as(
+            "atoms/of-raw",
+            "atom",
+            json!({ "visibility": "world", "source_slug": "raw/log" }),
+        );
+        store.put_access_policy_state("default").unwrap();
+        store
+            .put_access_rule(rule("filed", "notes/filed", true))
+            .unwrap();
+        store.put_access_rule(rule("raw", "raw/", false)).unwrap();
+        let policy = |satisfied: &[&str], honor_aliases: bool| PrivacyPolicy {
+            honor_aliases,
+            entity_privacy: true,
+            identity: vec!["member:alice-example".into()],
+            satisfied_rule_ids: satisfied.iter().map(|s| s.to_string()).collect(),
+            owner_only: OwnerOnlyForm::Off,
+            ..Default::default()
+        };
+        let reads = |slug: &str, policy: &PrivacyPolicy| {
+            let read = store.read().unwrap();
+            let page = read_page(&*read, "default", slug).unwrap().unwrap();
+            owner_reads_page(&*read, &page, policy).unwrap()
+        };
+        let none = policy(&[], true);
+        assert!(reads("notes/open", &none));
+        // The page's own readers: named, or another member's.
+        assert!(reads("notes/alice", &none));
+        assert!(!reads("notes/bob", &none));
+        assert!(!reads("notes/private", &none));
+        // A privacy alias counts unless the operator turned `visibility.honor_aliases` off.
+        assert!(!reads("notes/aliased", &none));
+        assert!(reads("notes/aliased", &policy(&[], false)));
+        // Lineage: the owner's test (`gbrain_access_origin_hidden_for`) closes an origin to a reader its readers do
+        // not name, where the every-caller test (`gbrain_access_origin_restricted`) closes any origin that names readers.
+        // The member read rule that follows keeps the every-caller test, so a derivative of a page that names readers
+        // is not reached by any owner; the owner's own test stands alone when it is judged by itself.
+        let identity = ["member:alice-example".to_string()];
+        let lineage = |slug: &str, satisfied: &[&str]| {
+            let satisfied: Vec<String> = satisfied.iter().map(|s| s.to_string()).collect();
+            let read = store.read().unwrap();
+            let page = read_page(&*read, "default", slug).unwrap().unwrap();
+            let folders = FolderAccess {
+                satisfied: &satisfied,
+                coverage: &[],
+                record: false,
+            };
+            let by = |owner_read| {
+                readers_allowed(&*read, &page, &identity, folders, false, false, owner_read)
+                    .unwrap()
+            };
+            (by(true), by(false))
+        };
+        assert_eq!(lineage("atoms/of-open", &[]), (true, true));
+        assert_eq!(lineage("atoms/of-alice", &[]), (true, false));
+        assert_eq!(lineage("atoms/of-bob", &[]), (false, false));
+        assert_eq!(lineage("notes/declares-alice", &[]), (true, false));
+        assert_eq!(lineage("notes/declares-bob", &[]), (false, false));
+        assert_eq!(lineage("atoms/of-filed", &[]), (false, false));
+        assert_eq!(lineage("atoms/of-filed", &["default:filed"]), (true, false));
+        assert_eq!(lineage("atoms/of-raw", &[]), (true, true));
+        assert!(reads("atoms/of-open", &none));
+        assert!(!reads("atoms/of-alice", &none));
+        assert!(!reads("atoms/of-bob", &none));
+        assert!(!reads("notes/declares-alice", &none));
+        assert!(!reads("notes/declares-bob", &none));
+        // A folder rule keeps its page to a reader that satisfies it, and a rule that covers derived pages
+        // keeps its lineage too; a raw-only rule keeps the page but not what derives from it.
+        assert!(!reads("notes/filed", &none));
+        assert!(reads("notes/filed", &policy(&["default:filed"], true)));
+        assert!(!reads("notes/filed", &policy(&["default:other"], true)));
+        assert!(!reads("atoms/of-filed", &none));
+        // (the member read rule's every-caller lineage still closes it to the owner that satisfies the rule)
+        assert!(!reads("atoms/of-filed", &policy(&["default:filed"], true)));
+        assert!(!reads("raw/log", &none));
+        assert!(reads("atoms/of-raw", &none));
+        assert!(reads("raw/log", &policy(&["default:raw"], true)));
+        // A pending prefix reads as nobody for the page and for its lineage.
+        store
+            .put_access_pending_coverage(PendingCoverageRecord {
+                source_id: "default".into(),
+                prefix: "notes/open".into(),
+                reason: "pending".into(),
+                revision: None,
+                detail: None,
+            })
+            .unwrap();
+        assert!(!reads("notes/open", &none));
+        assert!(!reads("atoms/of-open", &none));
+        // Inside a caller record the record's coverage is the whole pending test (`coverageSql`), for both rules: a
+        // prefix the store holds pending that the record does not name hides the page itself, but not its lineage,
+        // which `gbrain_access_pending_covers` reads live.
+        let record = |coverage: &[(&str, &str)]| PrivacyPolicy {
+            caller_record: true,
+            folder_coverage: coverage
+                .iter()
+                .map(|(source_id, prefix)| FolderCoverage {
+                    source_id: source_id.to_string(),
+                    prefix: prefix.to_string(),
+                })
+                .collect(),
+            ..policy(&[], true)
+        };
+        assert!(reads("notes/open", &record(&[])));
+        assert!(!reads("atoms/of-open", &record(&[])));
+        assert!(!reads("notes/open", &record(&[("default", "notes/")])));
+        assert!(reads("notes/alice", &record(&[("default", "other/")])));
+        assert!(!reads("notes/alice", &record(&[("default", "")])));
+    }
+
+    /// `owner_reads_page` ends with the member-access test of `readPolicyFragment` in the policy's form: the short form
+    /// (`open`) fails a page that names readers whatever the identity, and the owner-only forms hide an owner-only page.
+    #[test]
+    fn the_member_read_rule_of_an_owner_follows_the_policys_form() {
+        let store = store();
+        let put_as = |slug: &str, frontmatter: Value| {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": "note", "title": slug, "compiled_truth": "body", "frontmatter": frontmatter,
+            }))
+            .unwrap();
+            store
+                .put_page(slug, &input, &PutPageOptions::default())
+                .unwrap();
+        };
+        put_as(
+            "notes/alice",
+            json!({ "readable_by": ["member:alice-example"] }),
+        );
+        put_as("notes/open", json!({}));
+        let policy = |open: bool, owner_only: OwnerOnlyForm| PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            identity: vec!["member:alice-example".into()],
+            owner_only,
+            open,
+            ..Default::default()
+        };
+        let reads = |slug: &str, policy: &PrivacyPolicy| {
+            let read = store.read().unwrap();
+            let page = read_page(&*read, "default", slug).unwrap().unwrap();
+            owner_reads_page(&*read, &page, policy).unwrap()
+        };
+        assert!(reads("notes/alice", &policy(false, OwnerOnlyForm::Off)));
+        assert!(!reads("notes/alice", &policy(true, OwnerOnlyForm::Off)));
+        assert!(reads("notes/open", &policy(true, OwnerOnlyForm::Off)));
+        // Every page is hidden in the closed form while the brain holds an owner-only source.
+        store
+            .upsert_source(&crate::sources::SourceInput {
+                id: "vault".into(),
+                name: Some("vault".into()),
+                config: Some(serde_json::from_value(json!({ "owner_only": true })).unwrap()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(reads("notes/open", &policy(false, OwnerOnlyForm::Fn)));
+        assert!(!reads("notes/open", &policy(false, OwnerOnlyForm::Closed)));
+        assert!(reads("notes/open", &policy(false, OwnerOnlyForm::Off)));
+    }
+
+    /// `provenance_judge` for each page kind (row 32e-b-4): the caller's own member page, another member's page and any other page,
+    /// under the lineage case of the first fact form, the plain provenance part of the second, and no lineage at all.
+    #[test]
+    fn the_provenance_judge_follows_the_lineage_form() {
+        let policy = |lineage: Option<bool>, owner_read: bool| PrivacyPolicy {
+            identity: vec!["member:dana-example".into()],
+            member_page: Some("memory/members/dana-example".into()),
+            owner_read,
+            provenance_lineage: lineage,
+            ..Default::default()
+        };
+        let own = "memory/members/dana-example";
+        let other_member = "memory/members/bob-example";
+        let ordinary = "notes/page";
+        let identity = ["member:dana-example".to_string()];
+        let judged = |p: &PrivacyPolicy, slug: &str| {
+            let (who, owner_read) = provenance_judge(p, slug);
+            (who.to_vec(), owner_read)
+        };
+        // The lineage case: own page by its identity with the plain origin rule; another member's page by nobody; the rest by the
+        // member's lineage.
+        let case = policy(Some(true), true);
+        assert_eq!(judged(&case, own), (identity.to_vec(), false));
+        assert_eq!(judged(&case, other_member), (Vec::new(), false));
+        assert_eq!(judged(&case, ordinary), (identity.to_vec(), true));
+        // The second form: the policy's `owner_read` still serves the entity gate, and never the provenance page.
+        let plain = policy(Some(false), true);
+        assert_eq!(judged(&plain, own), (identity.to_vec(), false));
+        assert_eq!(judged(&plain, other_member), (Vec::new(), false));
+        assert_eq!(judged(&plain, ordinary), (Vec::new(), false));
+        // A policy that does not carry the key judges as it did before: the identity only on its own member page, and the
+        // policy's own origin test (the owner read rule of a member page's withdrawal sets it).
+        for owner_read in [false, true] {
+            let before = policy(None, owner_read);
+            assert_eq!(judged(&before, own), (identity.to_vec(), owner_read));
+            assert_eq!(judged(&before, other_member), (Vec::new(), owner_read));
+            assert_eq!(judged(&before, ordinary), (Vec::new(), owner_read));
+        }
+    }
+
+    /// A fact read with lineage on (row 32e-b-4): the provenance page of an atom is judged by the member's lineage in the first
+    /// form and by the plain policy in the second, another member's page is hidden, the caller's own page is read, and a
+    /// labelled-only caller also reads a fact whose provenance page names it, or whose every origin does.
+    #[test]
+    fn a_member_reads_a_fact_by_its_provenance_page_under_lineage() {
+        let store = store();
+        let put_as = |slug: &str, page_type: &str, frontmatter: Value| {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": page_type, "title": slug, "compiled_truth": "body", "timeline": "", "frontmatter": frontmatter,
+            }))
+            .unwrap();
+            store
+                .put_page(slug, &input, &PutPageOptions::default())
+                .unwrap();
+        };
+        let world = json!({ "visibility": "world" });
+        let with = |extra: Value| {
+            let mut base = world.as_object().unwrap().clone();
+            base.extend(extra.as_object().unwrap().clone());
+            Value::Object(base)
+        };
+        put_as("open/plain", "note", json!({}));
+        put_as(
+            "open/origin-dana",
+            "note",
+            json!({ "readable_by": ["dana-example"] }),
+        );
+        put_as(
+            "open/origin-carol",
+            "note",
+            json!({ "readable_by": ["carol-example"] }),
+        );
+        put_as(
+            "walk/atom-dana",
+            "atom",
+            with(json!({ "source_slug": "open/origin-dana" })),
+        );
+        put_as(
+            "walk/atom-carol",
+            "atom",
+            with(json!({ "source_slug": "open/origin-carol" })),
+        );
+        put_as(
+            "walk/null-mix",
+            "note",
+            with(json!({ "derived_from": ["open/origin-carol.md", null] })),
+        );
+        put_as(
+            "memory/members/bob-example",
+            "note",
+            json!({ "readable_by": ["member:bob-example"] }),
+        );
+        put_as(
+            "memory/members/dana-example",
+            "note",
+            json!({ "readable_by": ["member:dana-example"] }),
+        );
+        put_as(
+            "memory/members/carol-example",
+            "note",
+            json!({ "readable_by": ["member:carol-example"] }),
+        );
+        let fact = |slug: &str| FactRecord {
+            source_id: "default".into(),
+            source_markdown_slug: Some(slug.to_string()),
+            ..Default::default()
+        };
+        let hidden = |policy: &PrivacyPolicy, slug: &str| {
+            let read = store.read().unwrap();
+            hidden_by_private_provenance(&*read, &fact(slug), policy).unwrap()
+        };
+        let dana = |form: bool| PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            identity: vec!["member:dana-example".into()],
+            member_page: form.then(|| "memory/members/dana-example".to_string()),
+            owner_only: OwnerOnlyForm::Off,
+            owner_read: true,
+            caller_record: true,
+            provenance_lineage: Some(form),
+            ..Default::default()
+        };
+        // Form 1: dana reads the atom her origin names, not the atom of an origin that names carol, not bob's page, and her own page.
+        let one = dana(true);
+        assert!(!hidden(&one, "open/plain"));
+        assert!(!hidden(&one, "walk/atom-dana"));
+        assert!(hidden(&one, "walk/atom-carol"));
+        assert!(hidden(&one, "walk/null-mix"));
+        assert!(hidden(&one, "memory/members/bob-example"));
+        assert!(!hidden(&one, "memory/members/dana-example"));
+        assert!(hidden(&one, "open/origin-carol"));
+        // Form 2: the provenance part is the plain policy, so an atom derived from a page that names readers is hidden too.
+        let two = dana(false);
+        assert!(!hidden(&two, "open/plain"));
+        assert!(hidden(&two, "walk/atom-dana"));
+        assert!(hidden(&two, "memory/members/dana-example"));
+        // Carol, labelled-only, lineage on: a fact is read on her own page, on a page that names her and on an atom whose origin does;
+        // and a fact on a page that names nobody, a derived page with a null origin, or on no page, is not.
+        let carol = |form: bool| PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            identity: vec!["member:carol-example".into()],
+            member_page: form.then(|| "memory/members/carol-example".to_string()),
+            owner_only: OwnerOnlyForm::Off,
+            owner_read: true,
+            caller_record: true,
+            provenance_lineage: Some(form),
+            labelled_only: Some(Box::new(LabelledOnly {
+                identity: vec!["member:carol-example".into(), "carol-example".into()],
+                satisfied_rule_ids: Vec::new(),
+                lineage: true,
+                member: Some("carol-example".into()),
+            })),
+            ..Default::default()
+        };
+        let c = carol(true);
+        assert!(!hidden(&c, "memory/members/carol-example"));
+        assert!(!hidden(&c, "open/origin-carol"));
+        assert!(!hidden(&c, "walk/atom-carol"));
+        assert!(hidden(&c, "open/plain"));
+        assert!(hidden(&c, "walk/null-mix"));
+        assert!(hidden(&c, "walk/atom-dana"));
+        assert!(
+            hidden(&c, "nowhere/page"),
+            "no page names the caller, so the labelled conjunct fails"
+        );
+        // The labelled lineage arm needs the flag: without it only the caller's own page is read.
+        let mut off = carol(true);
+        off.labelled_only.as_mut().unwrap().lineage = false;
+        assert!(!hidden(&off, "memory/members/carol-example"));
+        assert!(hidden(&off, "open/origin-carol"));
+        assert!(hidden(&off, "walk/atom-carol"));
+    }
+
+    /// `privateProvenanceFilterUnderPolicy` for the owner's lineage read (`owner_lineage`): a provenance page that is not
+    /// a member page is judged by the owner's identity under the owner read rule, so its own `readable_by` page and a
+    /// page derived from it are served while a page derived from another member's origin stays hidden; member pages keep
+    /// the ordinary test. Without `owner_lineage` the non-member page is judged with no identity.
+    #[test]
+    fn the_owner_lineage_policy_judges_a_non_member_provenance_page_as_the_owner() {
+        let store = crate::test_support::store();
+        let put = |slug: &str, frontmatter: Value| {
+            let input: crate::pages::PageInput = serde_json::from_value(json!({
+                "type": "note", "title": slug, "compiled_truth": "body", "timeline": "", "frontmatter": frontmatter,
+            }))
+            .unwrap();
+            store.put_page(slug, &input, &Default::default()).unwrap();
+        };
+        put("notes/open", json!({}));
+        put(
+            "notes/owner-origin",
+            json!({ "readable_by": ["member:owner-example"] }),
+        );
+        put(
+            "notes/bob-origin",
+            json!({ "readable_by": ["member:bob-example"] }),
+        );
+        put(
+            "notes/from-owner",
+            json!({ "derived_from": ["notes/owner-origin"] }),
+        );
+        put(
+            "notes/from-bob",
+            json!({ "derived_from": ["notes/bob-origin.md"] }),
+        );
+        put(
+            "memory/members/bob-example",
+            json!({ "readable_by": ["member:bob-example"] }),
+        );
+        let fact = |slug: &str| FactRecord {
+            source_id: "default".into(),
+            entity_slug: Some("people/subject-example".into()),
+            source_markdown_slug: Some(slug.into()),
+            visibility: "world".into(),
+            ..Default::default()
+        };
+        let hidden = |slug: &str, owner_lineage: bool| {
+            let read = store.read().unwrap();
+            let policy = PrivacyPolicy {
+                identity: vec!["member:owner-example".into()],
+                member_page: Some("memory/members/owner-example".into()),
+                provenance_privacy_off: true,
+                owner_read: true,
+                owner_lineage,
+                owner_only: OwnerOnlyForm::Off,
+                ..Default::default()
+            };
+            hidden_by_provenance_page(&*read, &fact(slug), &policy, true).unwrap()
+        };
+        assert!(!hidden("notes/open", true));
+        assert!(!hidden("notes/owner-origin", true));
+        assert!(!hidden("notes/from-owner", true));
+        assert!(hidden("notes/bob-origin", true));
+        assert!(hidden("notes/from-bob", true));
+        assert!(hidden("memory/members/bob-example", true));
+        // The form before the lineage flag judged the owner's own origin with no identity: it hid it.
+        assert!(hidden("notes/owner-origin", false));
+        assert!(!hidden("notes/open", false));
     }
 }

@@ -34,7 +34,7 @@ import { createHash } from 'node:crypto';
 import { BODY_CAP_BYTES, parseReferenceDoc, parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
 import { readHeadRegular } from '../src/core/skills/resolver/fsutil.ts';
 import { allowSkillRetryTarget, readRegularWithRetry } from '../src/core/skills/resolver/sources.ts';
-import { encodeIndex, IndexReader } from '../src/core/skills/resolver/index-format.ts';
+import { encodeIndex, IndexReader, RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { parseSkillFrontmatter } from '../src/core/skill-frontmatter.ts';
 import { appendDailyLog, appendDailyLogSync, DAILY_LOG_DAY_CAP_BYTES, dailyLogFile, LANE_LOG, readRecentDailyLog, RESOLVER_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { EXCLUDE_MAX, STAT_CHECK_SLICE } from '../src/core/skills/resolver/resolve.ts';
@@ -1615,7 +1615,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
 
     // 6c. IndexReader.open rejects a valid-checksum header missing ranking sections with skill_index_incompatible (not TypeError)
     const truncSecHdr = JSON.parse(jbytes.subarray(44, 44 + jhLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string; sections: Record<string, [number, number]> };
-    truncSecHdr.ranker.version = 2;
+    truncSecHdr.ranker.version = RANKER_VERSION;
     truncSecHdr.tokenizer = 'gbrain-skill-lex-v2';
     truncSecHdr.sections = { metaOff: [400, 8], meta: [408, 0] };
     const tsJson = Buffer.from(JSON.stringify(truncSecHdr), 'utf8');
