@@ -6,6 +6,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { listMembers } from '../core/access/members.ts';
 import { ownerIdentity, type OwnerIdentity } from '../core/identity/owner.ts';
+import { ownerCardFrom } from '../core/setup/owner-card.ts';
 
 const HELP = `Usage: gbrain identity [--member <id>] [--json]
 
@@ -16,6 +17,8 @@ here is a setting. A name never counts; two members never share an identifier.
 
   --member <id>   Show another member's own identity (each member is their own "me")
   --json          Machine-readable output
+  --card          The owner card gbrain setup writes into user-scope instruction
+                  files (name, aliases, emails, owner page), as JSON
 `;
 
 const BASIS: Record<OwnerIdentity['entity']['basis'], string> = {
@@ -45,5 +48,10 @@ export async function runIdentity(engine: BrainEngine, args: string[]): Promise<
   if (at >= 0 && (!member || member.startsWith('--'))) throw usageError('gbrain identity: --member needs a member id.', 'Pass a member id from gbrain access member list, as in gbrain identity --member <id>.');
   if (member && !(await listMembers(engine)).some(m => m.id === member)) throw usageError(`gbrain identity: no member has the id ${member}.`, 'Pass a member id from gbrain access member list, as in gbrain identity --member <id>.');
   const id = await ownerIdentity(engine, member ? { member } : {});
+  if (args.includes('--card')) {
+    const page = await engine.getPage(id.entity.slug, id.entity.source_id ? { sourceId: id.entity.source_id } : {});
+    console.log(JSON.stringify(ownerCardFrom(id, page)));
+    return;
+  }
   console.log(args.includes('--json') ? JSON.stringify(id, null, 2) : renderIdentity(id));
 }
