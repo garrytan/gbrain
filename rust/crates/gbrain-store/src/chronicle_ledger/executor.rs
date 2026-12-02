@@ -11,10 +11,11 @@ use super::{LedgerRecord, decode, page_prefix, row_key, row_prefix};
 use crate::chronicle_state::ChronicleLedgerRow;
 use crate::cli_reads::entities::arrow_text;
 use crate::env::iso;
-use crate::error::{PAGE_NOT_FOUND, Result, StoreError};
+use crate::error::{PAGE_NOT_FOUND, Result, SOURCE_NOT_FOUND, StoreError};
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 use crate::persistence::projection_queue::parse_timestamptz;
+use crate::sources::read_source;
 use crate::timeline::{TimelineRecord, recompute_latest, remove_entry};
 use crate::{Store, get_json, keys, put_json};
 use serde::Deserialize;
@@ -242,6 +243,13 @@ impl Store {
         };
         let now = self.env.now_micros();
         self.write(|tx| {
+            // The foreign keys of `chronicle_page_state`, checked in that order, in the transaction that writes.
+            if read_source(&*tx, &q.source_id)?.is_none() {
+                return Err(StoreError::new(
+                    SOURCE_NOT_FOUND,
+                    format!("queueCampaignRow: no source {:?}", q.source_id),
+                ));
+            }
             if q.page_id < 0 || read_page_by_id(&*tx, q.page_id as u64)?.is_none() {
                 return Err(StoreError::new(
                     PAGE_NOT_FOUND,
