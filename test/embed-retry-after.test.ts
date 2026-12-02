@@ -41,8 +41,19 @@ describe('parseRetryAfterHeaderMs (RFC 7231)', () => {
     expect(parseRetryAfterHeaderMs('Wednesday, 21-Oct-26 07:28:03 GMT', nowMs)).toBe(3_000);
     expect(parseRetryAfterHeaderMs('Wed Oct 21 07:28:04 2026', nowMs)).toBe(4_000);
     expect(parseRetryAfterHeaderMs('Sun Nov  6 08:49:37 1994', Date.UTC(1994, 10, 6, 8, 49, 27))).toBe(10_000);
-    // Reject impossible calendar rollover dates in asctime
+    // Reject impossible calendar rollover dates across all three RFC 7231 formats
     expect(parseRetryAfterHeaderMs('Sun Feb 31 08:49:37 1994', Date.UTC(1994, 1, 28, 8, 49, 27))).toBeNull();
+    expect(parseRetryAfterHeaderMs('Sat, 31 Feb 2026 07:28:00 GMT', nowMs)).toBeNull();
+    expect(parseRetryAfterHeaderMs('Tue, 31 Apr 2026 07:28:00 GMT', nowMs)).toBeNull();
+    expect(parseRetryAfterHeaderMs('Saturday, 31-Feb-26 07:28:00 GMT', nowMs)).toBeNull();
+    expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2026 25:00:00 GMT', nowMs)).toBeNull();
+    // Rollover zoned date must fall through to prose/fallback rather than overriding it
+    expect(
+      parseRetryDelayMs('Please try again in 200ms', NEUTRAL_RNG, {
+        retryAfterHeader: 'Sat, 31 Feb 2026 07:28:00 GMT',
+        nowMs,
+      }),
+    ).toBe(200 + RATE_LIMIT_PAD_MS);
   });
 
   test('ignores malformed, negative, and garbage values cleanly', () => {
@@ -82,13 +93,32 @@ describe('parseRetryAfterHeaderMs (RFC 7231)', () => {
 });
 
 describe('extractRetryAfterHeader', () => {
-  test('extracts Retry-After from AI SDK APICallError responseHeaders through AITransientError cause chain', () => {
+  test('extracts Retry-After from AI SDK APICallError and RetryError.lastError through AITransientError chain', () => {
     const apiErr = Object.assign(new Error('Rate limit exceeded'), {
       statusCode: 429,
       responseHeaders: { 'content-type': 'application/json', 'retry-after': '2' },
     });
     const wrapped = new AITransientError('[embed(openai:text-embedding-3-small)] Rate limit exceeded', apiErr);
     expect(extractRetryAfterHeader(wrapped)).toBe('2');
+
+    // AI SDK RetryError stores the last attempt on lastError (no cause)
+    const retryErr = Object.assign(new Error('Failed after 3 attempts'), {
+      name: 'AI_RetryError',
+      lastError: Object.assign(new Error('Rate limit exceeded'), {
+        statusCode: 429,
+        responseHeaders: { 'retry-after': '7' },
+      }),
+    });
+    const wrappedRetry = new AITransientError('[embed(openai:text-embedding-3-small)] Failed after 3 attempts', retryErr);
+    expect(extractRetryAfterHeader(wrappedRetry)).toBe('7');
+    expect(parseRetryDelayMs(wrappedRetry.message, NEUTRAL_RNG, { error: wrappedRetry })).toBe(7_000 + RATE_LIMIT_PAD_MS);
+
+    // Both a headerless cause and a header-bearing lastError on the same wrapper
+    const mixedErr = Object.assign(new Error('Failed after retries'), {
+      cause: new Error('inner network note'),
+      lastError: Object.assign(new Error('429'), { responseHeaders: { 'retry-after': '9' } }),
+    });
+    expect(extractRetryAfterHeader(mixedErr)).toBe('9');
   });
 
   test('handles case-insensitive plain objects, Headers instances, nested response.headers, arrays, and cycles', () => {

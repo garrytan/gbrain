@@ -6,7 +6,6 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,7 +14,7 @@ import { AIConfigError } from '../../src/core/ai/errors.ts';
 import { embedBatchWithBackoff } from '../../src/core/embed-retry.ts';
 import { runCli } from '../helpers/cli-spawn.ts';
 import { startServeHttp, type ServeHttp } from '../helpers/serve-http.ts';
-import { emitDtuArtifact, type DtuScenarioOutcome } from './artifacts.ts';
+import { emitDtuArtifact, runDtuScenario, type DtuScenarioOutcome } from './artifacts.ts';
 import { startOpenAIEmbedTwin, type OpenAIEmbedTwinHandle } from './twins/openai-embed-twin.ts';
 
 const EXPLICIT_ARTIFACT_DIR = process.env.DTU_ARTIFACT_DIR?.trim() || null;
@@ -126,237 +125,244 @@ describe('Surface 2: Hosted gbrain serve HTTP + OpenAI embedding HTTP digital tw
   });
 
   test('1. OAuth /token minting & auth header enforcement on gbrain serve --http', async () => {
-    const t0 = Date.now();
-    const meta = await fetch(`${serve.base}/.well-known/oauth-authorization-server`);
-    expect(meta.status).toBe(200);
-    const metaJson = (await meta.json()) as { grant_types_supported?: string[] };
-    expect(metaJson.grant_types_supported).toContain('client_credentials');
+    await runDtuScenario(outcomes, 'serve-oauth-token-and-auth-headers', async () => {
+      const meta = await fetch(`${serve.base}/.well-known/oauth-authorization-server`);
+      expect(meta.status).toBe(200);
+      const metaJson = (await meta.json()) as { grant_types_supported?: string[] };
+      expect(metaJson.grant_types_supported).toContain('client_credentials');
 
-    const badSecret = await mintToken({ id: rwClient.id, secret: 'gbrain_cs_wrong_secret' }, 'read');
-    expect(badSecret.status).toBe(401);
+      const badSecret = await mintToken({ id: rwClient.id, secret: 'gbrain_cs_wrong_secret' }, 'read');
+      expect(badSecret.status).toBe(401);
 
-    const ok = await mintToken(rwClient, 'read write');
-    expect(ok.status).toBe(200);
-    const tokBody = (await ok.json()) as { access_token: string; token_type: string; scope: string };
-    expect(tokBody.access_token.length).toBeGreaterThan(10);
-    expect(tokBody.scope).toContain('write');
+      const ok = await mintToken(rwClient, 'read write');
+      expect(ok.status).toBe(200);
+      const tokBody = (await ok.json()) as { access_token: string; token_type: string; scope: string };
+      expect(tokBody.access_token.length).toBeGreaterThan(10);
+      expect(tokBody.scope).toContain('write');
 
-    const unauthMcp = await fetch(`${serve.base}/mcp`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-    });
-    expect(unauthMcp.status).toBe(401);
+      const unauthMcp = await fetch(`${serve.base}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+      expect(unauthMcp.status).toBe(401);
 
-    outcomes.push({
-      name: 'serve-oauth-token-and-auth-headers',
-      passed: true,
-      durationMs: Date.now() - t0,
-      httpCalls: 4,
-      contractViolations: 0,
-      keyAssertions: { badSecretStatus: badSecret.status, unauthMcpStatus: unauthMcp.status, mintedToken: true },
+      return {
+        httpCalls: 4,
+        contractViolations: 0,
+        keyAssertions: { badSecretStatus: badSecret.status, unauthMcpStatus: unauthMcp.status, mintedToken: true },
+      };
     });
   });
 
   test('2. MCP Streamable HTTP put_page + search hits loopback OpenAI embedding twin with Bearer header', async () => {
-    const t0 = Date.now();
     embedTwin.resetLogs();
     embedTwin.resetFaults();
+    await runDtuScenario(
+      outcomes,
+      'serve-mcp-put-and-search-via-embed-twin',
+      async () => {
+        const tokRes = await mintToken(rwClient, 'read write');
+        const { access_token: token } = (await tokRes.json()) as { access_token: string };
 
-    const tokRes = await mintToken(rwClient, 'read write');
-    const { access_token: token } = (await tokRes.json()) as { access_token: string };
+        const mcpCall = async (method: string, params?: Record<string, unknown>) => {
+          const res = await fetch(`${serve.base}/mcp`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/event-stream',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) }),
+          });
+          expect(res.status).toBe(200);
+          return parseJsonRpc(await res.text());
+        };
 
-    const mcpCall = async (method: string, params?: Record<string, unknown>) => {
-      const res = await fetch(`${serve.base}/mcp`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) }),
-      });
-      expect(res.status).toBe(200);
-      return parseJsonRpc(await res.text());
-    };
+        const putRpc = await mcpCall('tools/call', {
+          name: 'put_page',
+          arguments: {
+            slug: 'projects/acme-dtu-notes',
+            content: '---\ntitle: Acme DTU Architecture Notes\ntype: concept\n---\n# Acme DTU Architecture\n\nLoopback HTTP digital twin verified over real sockets.',
+          },
+        });
+        expect(putRpc.error).toBeUndefined();
+        const putResult = putRpc.result as { isError?: boolean; content?: unknown };
+        if (putResult.isError) throw new Error(`put_page returned isError: ${JSON.stringify(putResult)}`);
 
-    const putRpc = await mcpCall('tools/call', {
-      name: 'put_page',
-      arguments: {
-        slug: 'projects/acme-dtu-notes',
-        content: '---\ntitle: Acme DTU Architecture Notes\ntype: concept\n---\n# Acme DTU Architecture\n\nLoopback HTTP digital twin verified over real sockets.',
+        const searchRpc = await mcpCall('tools/call', {
+          name: 'search',
+          arguments: { query: 'loopback digital twin architecture', limit: 5 },
+        });
+        expect(searchRpc.error).toBeUndefined();
+        const searchText = JSON.stringify(searchRpc.result);
+        expect(searchText).toContain('projects/acme-dtu-notes');
+
+        expect(embedTwin.requests.length).toBeGreaterThanOrEqual(1);
+        expect(embedTwin.requests.every((r) => r.authHeader === `Bearer ${TWIN_BEARER}`)).toBe(true);
+        expect(embedTwin.requests.every((r) => r.violations.length === 0)).toBe(true);
+
+        return {
+          httpCalls: 2 + embedTwin.requests.length,
+          contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
+          keyAssertions: { embedTwinCalls: embedTwin.requests.length, bearerVerified: true, searchMatchedSlug: true },
+        };
       },
-    });
-    expect(putRpc.error).toBeUndefined();
-    const putResult = putRpc.result as { isError?: boolean; content?: unknown };
-    if (putResult.isError) throw new Error(`put_page returned isError: ${JSON.stringify(putResult)}`);
-
-    const searchRpc = await mcpCall('tools/call', {
-      name: 'search',
-      arguments: { query: 'loopback digital twin architecture', limit: 5 },
-    });
-    expect(searchRpc.error).toBeUndefined();
-    const searchText = JSON.stringify(searchRpc.result);
-    expect(searchText).toContain('projects/acme-dtu-notes');
-
-    expect(embedTwin.requests.length).toBeGreaterThanOrEqual(1);
-    expect(embedTwin.requests.every((r) => r.authHeader === `Bearer ${TWIN_BEARER}`)).toBe(true);
-    expect(embedTwin.requests.every((r) => r.violations.length === 0)).toBe(true);
-
-    outcomes.push({
-      name: 'serve-mcp-put-and-search-via-embed-twin',
-      passed: true,
-      durationMs: Date.now() - t0,
-      httpCalls: 2 + embedTwin.requests.length,
-      contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
-      keyAssertions: { embedTwinCalls: embedTwin.requests.length, bearerVerified: true, searchMatchedSlug: true },
-    });
+      () => ({
+        httpCalls: embedTwin.requests.length,
+        contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
+      }),
+    );
   });
 
   test('3. Webhook POST /ingest enforces scopes, content-types, idempotency, and ignores X-Gbrain-Source-Id spoofing', async () => {
-    const t0 = Date.now();
-    const rwTok = ((await (await mintToken(rwClient, 'read write')).json()) as { access_token: string }).access_token;
-    const roTok = ((await (await mintToken(roClient, 'read')).json()) as { access_token: string }).access_token;
+    await runDtuScenario(outcomes, 'serve-webhook-ingest-auth-spoof-idempotency', async () => {
+      const rwTok = ((await (await mintToken(rwClient, 'read write')).json()) as { access_token: string }).access_token;
+      const roTok = ((await (await mintToken(roClient, 'read')).json()) as { access_token: string }).access_token;
 
-    const r401 = await fetch(`${serve.base}/ingest`, { method: 'POST', headers: { 'Content-Type': 'text/markdown' }, body: '# hi' });
-    expect(r401.status).toBe(401);
+      const r401 = await fetch(`${serve.base}/ingest`, { method: 'POST', headers: { 'Content-Type': 'text/markdown' }, body: '# hi' });
+      expect(r401.status).toBe(401);
 
-    const r403 = await fetch(`${serve.base}/ingest`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${roTok}`, 'Content-Type': 'text/markdown' },
-      body: '# forbidden',
-    });
-    expect(r403.status).toBe(403);
+      const r403 = await fetch(`${serve.base}/ingest`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${roTok}`, 'Content-Type': 'text/markdown' },
+        body: '# forbidden',
+      });
+      expect(r403.status).toBe(403);
 
-    const r415 = await fetch(`${serve.base}/ingest`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${rwTok}`, 'Content-Type': 'image/png' },
-      body: new Uint8Array([137, 80, 78, 71]),
-    });
-    expect(r415.status).toBe(415);
+      const r415 = await fetch(`${serve.base}/ingest`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${rwTok}`, 'Content-Type': 'image/png' },
+        body: new Uint8Array([137, 80, 78, 71]),
+      });
+      expect(r415.status).toBe(415);
 
-    const r400 = await fetch(`${serve.base}/ingest`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${rwTok}`, 'Content-Type': 'text/markdown' },
-      body: '',
-    });
-    expect(r400.status).toBe(400);
+      const r400 = await fetch(`${serve.base}/ingest`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${rwTok}`, 'Content-Type': 'text/markdown' },
+        body: '',
+      });
+      expect(r400.status).toBe(400);
 
-    const payload = '# Webhook Capture\n\nCaptured from headless HTTP test.';
-    const ok1 = await fetch(`${serve.base}/ingest`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${rwTok}`,
-        'Content-Type': 'text/markdown',
-        'X-Gbrain-Slug': 'notes/webhook-capture-1',
-        'X-Gbrain-Source-Id': 'twin-source-b',
-      },
-      body: payload,
-    });
-    expect([200, 202]).toContain(ok1.status);
-    const body1 = (await ok1.json()) as { job_id: string; source_id?: string };
-    expect(body1.job_id).toBeTruthy();
-    // X-Gbrain-Source-Id: twin-source-b must NEVER be honored; server derives webhook-<clientId>
-    expect(body1.source_id).toBe(`webhook-${rwClient.id}`);
-    expect(body1.source_id).not.toBe('twin-source-b');
+      const payload = '# Webhook Capture\n\nCaptured from headless HTTP test.';
+      const ok1 = await fetch(`${serve.base}/ingest`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${rwTok}`,
+          'Content-Type': 'text/markdown',
+          'X-Gbrain-Slug': 'notes/webhook-capture-1',
+          'X-Gbrain-Source-Id': 'twin-source-b',
+        },
+        body: payload,
+      });
+      expect([200, 202]).toContain(ok1.status);
+      const body1 = (await ok1.json()) as { job_id: string; source_id?: string };
+      expect(body1.job_id).toBeTruthy();
+      // X-Gbrain-Source-Id: twin-source-b must NEVER be honored; server derives webhook-<clientId>
+      expect(body1.source_id).toBe(`webhook-${rwClient.id}`);
+      expect(body1.source_id).not.toBe('twin-source-b');
 
-    const ok2 = await fetch(`${serve.base}/ingest`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${rwTok}`,
-        'Content-Type': 'text/markdown',
-        'X-Gbrain-Slug': 'notes/webhook-capture-1',
-        'X-Gbrain-Source-Id': 'twin-source-b',
-      },
-      body: payload,
-    });
-    expect([200, 202]).toContain(ok2.status);
-    const body2 = (await ok2.json()) as { job_id: string };
-    expect(body2.job_id).toBe(body1.job_id);
+      const ok2 = await fetch(`${serve.base}/ingest`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${rwTok}`,
+          'Content-Type': 'text/markdown',
+          'X-Gbrain-Slug': 'notes/webhook-capture-1',
+          'X-Gbrain-Source-Id': 'twin-source-b',
+        },
+        body: payload,
+      });
+      expect([200, 202]).toContain(ok2.status);
+      const body2 = (await ok2.json()) as { job_id: string };
+      expect(body2.job_id).toBe(body1.job_id);
 
-    outcomes.push({
-      name: 'serve-webhook-ingest-auth-spoof-idempotency',
-      passed: true,
-      durationMs: Date.now() - t0,
-      httpCalls: 6,
-      contractViolations: 0,
-      keyAssertions: { status401: r401.status, status403: r403.status, status415: r415.status, idempotentMatch: body2.job_id === body1.job_id },
+      return {
+        httpCalls: 6,
+        contractViolations: 0,
+        keyAssertions: { status401: r401.status, status403: r403.status, status415: r415.status, idempotentMatch: body2.job_id === body1.job_id },
+      };
     });
   });
 
   test('4. Embedding HTTP twin resilience: auth mismatch 401, 429 Retry-After, timeout, and payload skew over real HTTP', async () => {
-    const t0 = Date.now();
     embedTwin.resetLogs();
     embedTwin.resetFaults();
+    try {
+      await runDtuScenario(
+        outcomes,
+        'embed-http-twin-auth-429-timeout-skew',
+        async () => {
+          configureGateway({
+            embedding_model: MODEL,
+            embedding_dimensions: DIMS,
+            env: { OPENAI_API_KEY: 'sk-wrong-key', OPENAI_BASE_URL: embedTwin.baseUrl },
+          });
+          await expect(embed(['auth check'], { maxRetries: 0 })).rejects.toThrow(/401|Incorrect API key|auth/i);
+          expect(embedTwin.requests.filter((r) => r.status === 401).length).toBe(1);
 
-    configureGateway({
-      embedding_model: MODEL,
-      embedding_dimensions: DIMS,
-      env: { OPENAI_API_KEY: 'sk-wrong-key', OPENAI_BASE_URL: embedTwin.baseUrl },
-    });
-    await expect(embed(['auth check'], { maxRetries: 0 })).rejects.toThrow(/401|Incorrect API key|auth/i);
-    expect(embedTwin.requests.filter((r) => r.status === 401).length).toBe(1);
+          configureGateway({
+            embedding_model: MODEL,
+            embedding_dimensions: DIMS,
+            env: { OPENAI_API_KEY: TWIN_BEARER, OPENAI_BASE_URL: embedTwin.baseUrl },
+          });
 
-    configureGateway({
-      embedding_model: MODEL,
-      embedding_dimensions: DIMS,
-      env: { OPENAI_API_KEY: TWIN_BEARER, OPENAI_BASE_URL: embedTwin.baseUrl },
-    });
+          embedTwin.config.fail429Count = 2;
+          embedTwin.config.retryAfterSeconds = 0;
+          const retried = await embedBatchWithBackoff(['alpha doc', 'beta doc']);
+          expect(retried).toHaveLength(2);
+          expect(retried[0]!.length).toBe(DIMS);
+          expect(embedTwin.requests.filter((r) => r.status === 429).length).toBe(2);
 
-    embedTwin.config.fail429Count = 2;
-    embedTwin.config.retryAfterSeconds = 0;
-    const retried = await embedBatchWithBackoff(['alpha doc', 'beta doc']);
-    expect(retried).toHaveLength(2);
-    expect(retried[0]!.length).toBe(DIMS);
-    expect(embedTwin.requests.filter((r) => r.status === 429).length).toBe(2);
+          embedTwin.resetFaults();
+          embedTwin.config.delayMs = 500;
+          const timeoutStart = Date.now();
+          await expect(
+            embed(['slow request'], { maxRetries: 0, abortSignal: AbortSignal.timeout(120) }),
+          ).rejects.toThrow();
+          expect(Date.now() - timeoutStart).toBeLessThan(450);
 
-    embedTwin.resetFaults();
-    embedTwin.config.delayMs = 500;
-    const timeoutStart = Date.now();
-    await expect(
-      embed(['slow request'], { maxRetries: 0, abortSignal: AbortSignal.timeout(120) }),
-    ).rejects.toThrow();
-    expect(Date.now() - timeoutStart).toBeLessThan(450);
+          embedTwin.resetFaults();
+          embedTwin.config.skewDimensions = 512;
+          await expect(embed(['dim skew'], { maxRetries: 0 })).rejects.toThrow(/dimension|512|1536/i);
 
-    embedTwin.resetFaults();
-    embedTwin.config.skewDimensions = 512;
-    await expect(embed(['dim skew'], { maxRetries: 0 })).rejects.toThrow(/dimension|512|1536/i);
+          embedTwin.resetFaults();
+          embedTwin.config.dropLastVector = true;
+          await expect(embed(['one', 'two'], { maxRetries: 0 })).rejects.toThrow(AIConfigError);
 
-    embedTwin.resetFaults();
-    embedTwin.config.dropLastVector = true;
-    await expect(embed(['one', 'two'], { maxRetries: 0 })).rejects.toThrow(AIConfigError);
+          embedTwin.resetFaults();
+          embedTwin.config.malformedJson = true;
+          await expect(embed(['truncated'], { maxRetries: 0 })).rejects.toThrow();
 
-    embedTwin.resetFaults();
-    embedTwin.config.malformedJson = true;
-    await expect(embed(['truncated'], { maxRetries: 0 })).rejects.toThrow();
+          embedTwin.resetFaults();
+          embedTwin.config.permanentQuota429 = true;
+          await expect(embed(['quota hit'], { maxRetries: 0 })).rejects.toThrow(/quota|429/i);
 
-    embedTwin.resetFaults();
-    embedTwin.config.permanentQuota429 = true;
-    await expect(embed(['quota hit'], { maxRetries: 0 })).rejects.toThrow(/quota|429/i);
-
-    embedTwin.resetFaults();
-    resetGateway();
-
-    outcomes.push({
-      name: 'embed-http-twin-auth-429-timeout-skew',
-      passed: true,
-      durationMs: Date.now() - t0,
-      httpCalls: embedTwin.requests.length,
-      contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
-      keyAssertions: {
-        auth401Caught: true,
-        retry429Recovered: true,
-        timeoutAborted: true,
-        dimSkewCaught: true,
-        countMismatchCaught: true,
-        malformedJsonCaught: true,
-        quota429Caught: true,
-      },
-    });
+          return {
+            httpCalls: embedTwin.requests.length,
+            contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
+            keyAssertions: {
+              auth401Caught: true,
+              retry429Recovered: true,
+              timeoutAborted: true,
+              dimSkewCaught: true,
+              countMismatchCaught: true,
+              malformedJsonCaught: true,
+              quota429Caught: true,
+            },
+          };
+        },
+        () => ({
+          httpCalls: embedTwin.requests.length,
+          contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
+        }),
+      );
+    } finally {
+      embedTwin.resetFaults();
+      resetGateway();
+    }
   }, 15_000);
 
   test('5. RFC 7231 Retry-After header (delta-seconds 0 and HTTP-date ~1s ahead) without OpenAI prose recovers fast', async () => {
-    const t0 = Date.now();
     embedTwin.resetLogs();
     embedTwin.resetFaults();
 
@@ -367,50 +373,61 @@ describe('Surface 2: Hosted gbrain serve HTTP + OpenAI embedding HTTP digital tw
     });
 
     try {
-      // Case A: HTTP 429 with Retry-After: 0 and NO "Please try again in ..." prose
-      embedTwin.config.fail429Count = 1;
-      embedTwin.config.retryAfterSeconds = 0;
-      embedTwin.config.omitProseRetryHint = true;
-      const startZero = Date.now();
-      const vecsZero = await embedBatchWithBackoff(['rfc7231 delta zero'], {
-        abortSignal: AbortSignal.timeout(3_500),
-      });
-      const elapsedZero = Date.now() - startZero;
-      expect(vecsZero).toHaveLength(1);
-      expect(vecsZero[0]!.length).toBe(DIMS);
-      expect(elapsedZero).toBeLessThan(2_500);
+      await runDtuScenario(
+        outcomes,
+        'embed-rfc7231-retry-after-header-only',
+        async () => {
+          // Case A: HTTP 429 with Retry-After: 0 and NO "Please try again in ..." prose
+          embedTwin.config.fail429Count = 1;
+          embedTwin.config.retryAfterSeconds = 0;
+          embedTwin.config.omitProseRetryHint = true;
+          const startZero = Date.now();
+          const vecsZero = await embedBatchWithBackoff(['rfc7231 delta zero'], {
+            abortSignal: AbortSignal.timeout(3_500),
+          });
+          const elapsedZero = Date.now() - startZero;
+          expect(vecsZero).toHaveLength(1);
+          expect(vecsZero[0]!.length).toBe(DIMS);
+          expect(elapsedZero).toBeLessThan(2_500);
 
-      // Case B: HTTP 429 with RFC 7231 HTTP-date Retry-After (~1s ahead, computed at response time) and NO prose
-      embedTwin.resetFaults();
-      embedTwin.config.fail429Count = 1;
-      embedTwin.config.retryAfterHttpDateSeconds = 1;
-      embedTwin.config.omitProseRetryHint = true;
-      const startDate = Date.now();
-      const vecsDate = await embedBatchWithBackoff(['rfc7231 http-date'], {
-        abortSignal: AbortSignal.timeout(3_500),
-      });
-      const elapsedDate = Date.now() - startDate;
-      expect(vecsDate).toHaveLength(1);
-      expect(vecsDate[0]!.length).toBe(DIMS);
-      expect(elapsedDate).toBeLessThan(3_000);
+          // Case B: HTTP 429 with RFC 7231 HTTP-date Retry-After (~1s ahead, computed at response time) and NO prose
+          embedTwin.resetFaults();
+          embedTwin.config.fail429Count = 1;
+          embedTwin.config.retryAfterHttpDateSeconds = 1;
+          embedTwin.config.omitProseRetryHint = true;
+          const startDate = Date.now();
+          const vecsDate = await embedBatchWithBackoff(['rfc7231 http-date'], {
+            abortSignal: AbortSignal.timeout(3_500),
+          });
+          const elapsedDate = Date.now() - startDate;
+          expect(vecsDate).toHaveLength(1);
+          expect(vecsDate[0]!.length).toBe(DIMS);
+          expect(elapsedDate).toBeLessThan(3_000);
 
-      const rateLimited = embedTwin.requests.filter((r) => r.status === 429);
-      expect(rateLimited).toHaveLength(2);
-      expect(rateLimited[0]!.retryAfterSent).toBe('0');
-      expect(rateLimited[1]!.retryAfterSent).toMatch(/GMT$/);
+          const rateLimited = embedTwin.requests.filter((r) => r.status === 429);
+          expect(rateLimited).toHaveLength(2);
+          expect(rateLimited[0]!.retryAfterSent).toBe('0');
+          expect(rateLimited[1]!.retryAfterSent).toMatch(/GMT$/);
 
-      outcomes.push({
-        name: 'embed-rfc7231-retry-after-header-only',
-        passed: true,
-        durationMs: Date.now() - t0,
-        httpCalls: embedTwin.requests.length,
-        contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
-        keyAssertions: {
-          deltaZeroElapsedMs: elapsedZero,
-          httpDateElapsedMs: elapsedDate,
-          rateLimitedCount: rateLimited.length,
+          return {
+            httpCalls: embedTwin.requests.length,
+            contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
+            keyAssertions: {
+              deltaZeroFast: elapsedZero < 2_500,
+              httpDateFast: elapsedDate < 3_000,
+              rateLimitedCount: rateLimited.length,
+            },
+            metrics: {
+              deltaZeroElapsedMs: elapsedZero,
+              httpDateElapsedMs: elapsedDate,
+            },
+          };
         },
-      });
+        () => ({
+          httpCalls: embedTwin.requests.length,
+          contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
+        }),
+      );
     } finally {
       embedTwin.resetFaults();
       resetGateway();

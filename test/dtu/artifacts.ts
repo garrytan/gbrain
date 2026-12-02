@@ -13,6 +13,8 @@ export interface DtuScenarioOutcome {
   httpCalls: number;
   contractViolations: number;
   keyAssertions: Record<string, string | number | boolean>;
+  /** Volatile timing or throughput measurements kept in the artifact but excluded from deterministicDigest. */
+  metrics?: Record<string, number>;
 }
 
 export interface DtuRunArtifact {
@@ -31,6 +33,55 @@ export interface DtuRunArtifact {
   scenarios: DtuScenarioOutcome[];
 }
 
+const VOLATILE_ASSERTION_KEY_RE = /(?:Ms|Duration|Timestamp|Latency)$/i;
+
+function stableAssertionsForDigest(
+  assertions: Record<string, string | number | boolean>,
+): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  for (const key of Object.keys(assertions).sort()) {
+    if (VOLATILE_ASSERTION_KEY_RE.test(key)) continue;
+    out[key] = assertions[key]!;
+  }
+  return out;
+}
+
+/**
+ * Run one DTU scenario, recording its outcome in `outcomes` on both success and
+ * failure (before rethrowing so the test runner still fails the test).
+ */
+export async function runDtuScenario(
+  outcomes: DtuScenarioOutcome[],
+  name: string,
+  fn: () =>
+    | Promise<Omit<DtuScenarioOutcome, 'name' | 'passed' | 'durationMs'>>
+    | Omit<DtuScenarioOutcome, 'name' | 'passed' | 'durationMs'>,
+  onFailureStats?: () => { httpCalls: number; contractViolations: number },
+): Promise<void> {
+  const t0 = Date.now();
+  try {
+    const detail = await fn();
+    outcomes.push({
+      name,
+      passed: true,
+      durationMs: Date.now() - t0,
+      ...detail,
+    });
+  } catch (err) {
+    const stats = onFailureStats ? onFailureStats() : { httpCalls: 0, contractViolations: 0 };
+    const message = err instanceof Error ? err.message : String(err);
+    outcomes.push({
+      name,
+      passed: false,
+      durationMs: Date.now() - t0,
+      httpCalls: stats.httpCalls,
+      contractViolations: stats.contractViolations,
+      keyAssertions: { failed: true, error: message.slice(0, 200) },
+    });
+    throw err;
+  }
+}
+
 export function emitDtuArtifact(
   outDir: string,
   surface: string,
@@ -41,7 +92,7 @@ export function emitDtuArtifact(
     name: s.name,
     passed: s.passed,
     contractViolations: s.contractViolations,
-    keyAssertions: s.keyAssertions,
+    keyAssertions: stableAssertionsForDigest(s.keyAssertions),
   }));
   const deterministicDigest = createHash('sha256')
     .update(JSON.stringify(digestPayload))

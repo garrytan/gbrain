@@ -90,14 +90,42 @@ export interface ParseRetryDelayOpts {
   maxBackoffMs?: number;
 }
 
-const RFC7231_ZONED_HTTP_DATE_RE =
-  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} (?:GMT|UTC)|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{1,2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} (?:GMT|UTC))$/;
+const RFC7231_IMF_DATE_RE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) (?:GMT|UTC)$/;
+const RFC7231_RFC850_DATE_RE =
+  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{1,2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) (?:GMT|UTC)$/;
 const RFC7231_ASCTIME_DATE_RE =
   /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: (\d)|(\d{2})) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
 const RFC7231_MONTHS: Readonly<Record<string, number>> = {
   Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
   Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
 };
+
+function parseValidatedUtcDate(
+  year: number,
+  monthName: string,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+): number | null {
+  const month = RFC7231_MONTHS[monthName];
+  if (month === undefined || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  const dateMs = Date.UTC(year, month, day, hour, minute, second);
+  if (!Number.isFinite(dateMs)) return null;
+  const check = new Date(dateMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return dateMs;
+}
 
 export interface EmbedBatchWithBackoffOpts {
   abortSignal?: AbortSignal;
@@ -163,21 +191,31 @@ function readRetryAfterFromHeaders(headers: unknown): string | null {
  * @internal exported for unit tests.
  */
 export function extractRetryAfterHeader(e: unknown): string | null {
-  let cur: unknown = e;
-  for (let depth = 0; depth < 5 && cur !== undefined && cur !== null; depth++) {
-    if (typeof cur !== 'object') break;
-    const obj = cur as {
+  const queue: Array<{ node: unknown; depth: number }> = [{ node: e, depth: 0 }];
+  const seen = new Set<object>();
+  while (queue.length > 0 && seen.size < 16) {
+    const { node, depth } = queue.shift()!;
+    if (depth >= 5 || node === undefined || node === null || typeof node !== 'object') continue;
+    if (seen.has(node)) continue;
+    seen.add(node);
+    const obj = node as {
       responseHeaders?: unknown;
       headers?: unknown;
       response?: { headers?: unknown } | null;
       cause?: unknown;
+      lastError?: unknown;
+      errors?: unknown;
     };
     const found =
       readRetryAfterFromHeaders(obj.responseHeaders) ??
       readRetryAfterFromHeaders(obj.headers) ??
       readRetryAfterFromHeaders(obj.response?.headers);
     if (found !== null) return found;
-    cur = obj.cause;
+    if (obj.cause !== undefined && obj.cause !== null) queue.push({ node: obj.cause, depth: depth + 1 });
+    if (obj.lastError !== undefined && obj.lastError !== null) queue.push({ node: obj.lastError, depth: depth + 1 });
+    if (Array.isArray(obj.errors) && obj.errors.length > 0) {
+      queue.push({ node: obj.errors[obj.errors.length - 1], depth: depth + 1 });
+    }
   }
   return null;
 }
@@ -203,24 +241,45 @@ export function parseRetryAfterHeaderMs(
     if (!Number.isFinite(secs)) return null;
     return Math.min(cap, Math.max(0, Math.ceil(secs * 1000)));
   }
-  const asctime = RFC7231_ASCTIME_DATE_RE.exec(trimmed);
-  if (asctime) {
-    const month = RFC7231_MONTHS[asctime[1]!];
-    const day = Number(asctime[2] ?? asctime[3]);
-    const hour = Number(asctime[4]);
-    const minute = Number(asctime[5]);
-    const second = Number(asctime[6]);
-    const year = Number(asctime[7]);
-    if (month === undefined || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) return null;
-    const dateMs = Date.UTC(year, month, day, hour, minute, second);
-    if (!Number.isFinite(dateMs)) return null;
-    const check = new Date(dateMs);
-    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month || check.getUTCDate() !== day) return null;
-    return Math.min(cap, Math.max(0, Math.ceil(dateMs - nowMs)));
+  let dateMs: number | null = null;
+  const imf = RFC7231_IMF_DATE_RE.exec(trimmed);
+  if (imf) {
+    dateMs = parseValidatedUtcDate(
+      Number(imf[3]),
+      imf[2]!,
+      Number(imf[1]),
+      Number(imf[4]),
+      Number(imf[5]),
+      Number(imf[6]),
+    );
+  } else {
+    const rfc850 = RFC7231_RFC850_DATE_RE.exec(trimmed);
+    if (rfc850) {
+      const yy = Number(rfc850[3]);
+      const year = yy >= 70 ? 1900 + yy : 2000 + yy;
+      dateMs = parseValidatedUtcDate(
+        year,
+        rfc850[2]!,
+        Number(rfc850[1]),
+        Number(rfc850[4]),
+        Number(rfc850[5]),
+        Number(rfc850[6]),
+      );
+    } else {
+      const asctime = RFC7231_ASCTIME_DATE_RE.exec(trimmed);
+      if (asctime) {
+        dateMs = parseValidatedUtcDate(
+          Number(asctime[7]),
+          asctime[1]!,
+          Number(asctime[2] ?? asctime[3]),
+          Number(asctime[4]),
+          Number(asctime[5]),
+          Number(asctime[6]),
+        );
+      }
+    }
   }
-  if (!RFC7231_ZONED_HTTP_DATE_RE.test(trimmed)) return null;
-  const dateMs = Date.parse(trimmed);
-  if (!Number.isFinite(dateMs)) return null;
+  if (dateMs === null) return null;
   return Math.min(cap, Math.max(0, Math.ceil(dateMs - nowMs)));
 }
 
