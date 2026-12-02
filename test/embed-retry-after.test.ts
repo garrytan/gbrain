@@ -1,0 +1,169 @@
+/**
+ * Unit tests for RFC 7231 Retry-After header parsing and precedence in
+ * src/core/embed-retry.ts (delta-seconds, HTTP-date, clamping, malformed/negative
+ * handling, cause-chain extraction, and header-vs-prose precedence).
+ */
+
+import { describe, expect, test } from 'bun:test';
+
+import { AITransientError } from '../src/core/ai/errors.ts';
+import {
+  RATE_LIMIT_ATTEMPT_FLOOR_MS,
+  RATE_LIMIT_FALLBACK_MS,
+  RATE_LIMIT_MAX_BACKOFF_MS,
+  RATE_LIMIT_PAD_MS,
+  extractRetryAfterHeader,
+  parseRetryAfterHeaderMs,
+  parseRetryDelayMs,
+  rateLimitDelayMs,
+} from '../src/core/embed-retry.ts';
+
+const NEUTRAL_RNG = () => 0.5;
+const MAX_JITTER_RNG = () => 1.0;
+
+describe('parseRetryAfterHeaderMs (RFC 7231)', () => {
+  test('parses numeric delta-seconds including 0 and decimals', () => {
+    expect(parseRetryAfterHeaderMs('0')).toBe(0);
+    expect(parseRetryAfterHeaderMs(' 0 ')).toBe(0);
+    expect(parseRetryAfterHeaderMs('3')).toBe(3_000);
+    expect(parseRetryAfterHeaderMs('1.5')).toBe(1_500);
+  });
+
+  test('parses future and past RFC 7231 HTTP-dates', () => {
+    const nowMs = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
+    expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2026 07:28:05 GMT', nowMs)).toBe(5_000);
+    // Past HTTP-date clamps cleanly to 0ms
+    expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2026 07:27:00 GMT', nowMs)).toBe(0);
+    // Exact current instant clamps to 0ms
+    expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2026 07:28:00 GMT', nowMs)).toBe(0);
+    // RFC 850 and asctime formats
+    expect(parseRetryAfterHeaderMs('Wednesday, 21-Oct-26 07:28:03 GMT', nowMs)).toBe(3_000);
+    expect(parseRetryAfterHeaderMs('Wed Oct 21 07:28:04 2026', nowMs)).toBe(4_000);
+  });
+
+  test('ignores malformed, negative, and garbage values cleanly', () => {
+    const nowMs = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
+    const invalid = [
+      null,
+      undefined,
+      '',
+      '   ',
+      '-5',
+      '-1',
+      '-0',
+      '+5',
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '0x10',
+      '1e5',
+      '10s',
+      '2026-10-21',
+      'foo 1',
+      'not-a-date',
+      'Wed, 99 Xyz 2026 99:99:99 GMT',
+    ];
+    for (const raw of invalid) {
+      expect(parseRetryAfterHeaderMs(raw, nowMs)).toBeNull();
+    }
+  });
+
+  test('clamps oversized delta-seconds and far-future HTTP-dates to maxBackoffMs', () => {
+    const nowMs = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
+    expect(parseRetryAfterHeaderMs('999999', nowMs)).toBe(RATE_LIMIT_MAX_BACKOFF_MS);
+    expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2099 07:28:00 GMT', nowMs)).toBe(RATE_LIMIT_MAX_BACKOFF_MS);
+    expect(parseRetryAfterHeaderMs('120', nowMs, 10_000)).toBe(10_000);
+    expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2026 07:30:00 GMT', nowMs, 10_000)).toBe(10_000);
+  });
+});
+
+describe('extractRetryAfterHeader', () => {
+  test('extracts Retry-After from AI SDK APICallError responseHeaders through AITransientError cause chain', () => {
+    const apiErr = Object.assign(new Error('Rate limit exceeded'), {
+      statusCode: 429,
+      responseHeaders: { 'content-type': 'application/json', 'retry-after': '2' },
+    });
+    const wrapped = new AITransientError('[embed(openai:text-embedding-3-small)] Rate limit exceeded', apiErr);
+    expect(extractRetryAfterHeader(wrapped)).toBe('2');
+  });
+
+  test('handles case-insensitive plain objects, Headers instances, nested response.headers, arrays, and cycles', () => {
+    expect(extractRetryAfterHeader({ responseHeaders: { 'Retry-After': '3' } })).toBe('3');
+    expect(extractRetryAfterHeader({ headers: new Headers({ 'Retry-After': '4' }) })).toBe('4');
+    expect(extractRetryAfterHeader({ response: { headers: new Headers({ 'retry-after': '5' }) } })).toBe('5');
+    expect(extractRetryAfterHeader({ responseHeaders: { 'retry-after': ['6', '9'] } })).toBe('6');
+    expect(extractRetryAfterHeader(null)).toBeNull();
+    expect(extractRetryAfterHeader('bare string')).toBeNull();
+
+    const cyclic: { cause?: unknown } = {};
+    cyclic.cause = cyclic;
+    expect(extractRetryAfterHeader(cyclic)).toBeNull();
+  });
+});
+
+describe('parseRetryDelayMs & rateLimitDelayMs header integration', () => {
+  test('honors Retry-After header (numeric 0, numeric seconds, HTTP-date) without OpenAI prose', () => {
+    const nowMs = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
+    expect(parseRetryDelayMs('429 Rate limit exceeded', NEUTRAL_RNG, { retryAfterHeader: '0', nowMs }))
+      .toBe(RATE_LIMIT_PAD_MS);
+    expect(parseRetryDelayMs('429 Rate limit exceeded', NEUTRAL_RNG, { retryAfterHeader: '3', nowMs }))
+      .toBe(3_000 + RATE_LIMIT_PAD_MS);
+    expect(
+      parseRetryDelayMs('429 Rate limit exceeded', NEUTRAL_RNG, {
+        retryAfterHeader: 'Wed, 21 Oct 2026 07:28:02 GMT',
+        nowMs,
+      }),
+    ).toBe(2_000 + RATE_LIMIT_PAD_MS);
+    // Past HTTP-date clamps to 0 + pad
+    expect(
+      parseRetryDelayMs('429 Rate limit exceeded', NEUTRAL_RNG, {
+        retryAfterHeader: 'Wed, 21 Oct 2026 07:27:00 GMT',
+        nowMs,
+      }),
+    ).toBe(RATE_LIMIT_PAD_MS);
+  });
+
+  test('clamps capped header delays even under maximum positive jitter', () => {
+    const nowMs = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
+    expect(parseRetryDelayMs('429', MAX_JITTER_RNG, { retryAfterHeader: '999999', nowMs }))
+      .toBe(RATE_LIMIT_MAX_BACKOFF_MS);
+    expect(parseRetryDelayMs('429', MAX_JITTER_RNG, { retryAfterHeader: '999999', nowMs, maxBackoffMs: 12_000 }))
+      .toBe(12_000);
+  });
+
+  test('precedence: valid header wins over prose; invalid header falls through to prose; neither uses fallback', () => {
+    const nowMs = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
+    // Valid header wins over shorter prose
+    expect(
+      parseRetryDelayMs('Please try again in 10ms', NEUTRAL_RNG, { retryAfterHeader: '5', nowMs }),
+    ).toBe(5_000 + RATE_LIMIT_PAD_MS);
+    // Invalid/negative header falls through cleanly to prose
+    expect(
+      parseRetryDelayMs('Please try again in 200ms', NEUTRAL_RNG, { retryAfterHeader: '-5', nowMs }),
+    ).toBe(200 + RATE_LIMIT_PAD_MS);
+    expect(
+      parseRetryDelayMs('Please try again in 200ms', NEUTRAL_RNG, { retryAfterHeader: 'garbage', nowMs }),
+    ).toBe(200 + RATE_LIMIT_PAD_MS);
+    // Invalid header + no prose falls back to 60s
+    expect(
+      parseRetryDelayMs('429 Too Many Requests', NEUTRAL_RNG, { retryAfterHeader: '-5', nowMs }),
+    ).toBe(RATE_LIMIT_FALLBACK_MS);
+  });
+
+  test('rateLimitDelayMs reads Retry-After from wrapped error cause and avoids 60s fallback', () => {
+    const wrappedZero = new AITransientError('Rate limit exceeded', {
+      statusCode: 429,
+      responseHeaders: { 'retry-after': '0' },
+    });
+    // Attempt 0: hinted is 500ms, attempt floor is 1000ms -> 1000ms (NOT 60,000ms fallback!)
+    expect(rateLimitDelayMs(wrappedZero.message, 0, NEUTRAL_RNG, { error: wrappedZero }))
+      .toBe(RATE_LIMIT_ATTEMPT_FLOOR_MS[0]);
+
+    const wrappedLarge = new AITransientError('Rate limit exceeded', {
+      statusCode: 429,
+      responseHeaders: { 'retry-after': '120' },
+    });
+    expect(rateLimitDelayMs(wrappedLarge.message, 0, NEUTRAL_RNG, { error: wrappedLarge }))
+      .toBe(120_000 + RATE_LIMIT_PAD_MS);
+  });
+});
