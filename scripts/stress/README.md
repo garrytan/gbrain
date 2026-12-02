@@ -96,9 +96,12 @@ other than an always-true one (`always()`, `success()`, `!cancelled()`,
 `true`), nor a job or step whose `continue-on-error` is not constant false.
 Each `if:` and `continue-on-error` is read as YAML, so a trailing comment or a
 block scalar does not change it. Every receipt step for the file counts on its
-own. No other skip rule excuses an arm that never connected. `run-e2e.sh`
-sends its first file's database no query of its own, so that count stays
-honest for E2E files. Each
+own. No other skip rule excuses an arm that never connected. A gated unit arm
+that ran tests but never connected also fails. An E2E arm that ran tests
+passes without a connection, because some E2E files never need the database.
+The runner sets `GBRAIN_E2E_FRESH_DATABASE=1`, so `run-e2e.sh` sends the new
+database no cleanup query of its own before the first file and the count stays
+honest. A reused database still gets that cleanup. Each
 iteration has a 15-minute wall cap (`GBRAIN_STRESS_ITERATION_TIMEOUT_MS`).
 Seeds: iteration `n` exports `GBRAIN_TEST_SEED=<base>+n-1`; the base is
 `--seed` or a hash of the commit and file, and `--randomize` passes it to

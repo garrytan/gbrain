@@ -254,7 +254,7 @@ interface RunContext { args: Args; sha: string; bun: string; pg?: PgServer; snap
 function childEnv(ctx: RunContext, profile: Profile, seed: number): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
-  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_STRESS_ADMIN_URL', 'GBRAIN_TEST_ALLOW_DATABASE_URL', 'GBRAIN_STRESS_ROOT']) delete env[k];
+  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_STRESS_ADMIN_URL', 'GBRAIN_TEST_ALLOW_DATABASE_URL', 'GBRAIN_STRESS_ROOT', 'GBRAIN_E2E_FRESH_DATABASE']) delete env[k];
   if (ctx.snapshot) env.GBRAIN_PGLITE_SNAPSHOT = ctx.snapshot;
   if (ctx.oldBinary) env.GBRAIN_TEST_OLD_BINARY = ctx.oldBinary;
   env.GBRAIN_TEST_SEED = String(seed);
@@ -279,6 +279,8 @@ async function runIteration(ctx: RunContext, file: string, profile: Profile, ind
   if (profile.name === 'e2e') {
     env.GBRAIN_TEST_RECEIPT_DIR = dir;
     env.GBRAIN_TEST_RECEIPT_LANE = 'stress-e2e';
+    // The database is new for this iteration, so the wrapper sends it no cleanup query of its own before the file runs.
+    if (withDatabase) env.GBRAIN_E2E_FRESH_DATABASE = '1';
     cmd = ['bash', 'scripts/run-e2e.sh', file];
   } else {
     cmd = ['bun', ...(withDatabase ? ['--no-env-file'] : []), 'test', `--timeout=${profile.timeoutMs}`,
@@ -514,7 +516,10 @@ async function stressFile(ctx: RunContext, file: string, profile: Profile, first
       : unconnected ? (it.skipped > 0 && notedPrerequisiteSkip(file, it.receipt) ? receiptLaneReason(file) : null)
       : skipReason(file);
     if (reason) { result.status = 'not-stressed'; result.reason = reason; result.iterations.push(it); log(`  - ${file} ${reason}`); return result; }
-    if (!it.failures.length && unconnected) {
+    // A gated unit arm that ran tests without its database fails. An E2E file runs through the wrapper, which offers every file
+    // DATABASE_URL: one may run its tests with no connection (test/e2e/db-guard.test.ts) or on another server (the PG17 seed file),
+    // so only its all-skipped case above must prove it connected.
+    if (!it.failures.length && unconnected && profile.name !== 'e2e') {
       it.failures.push({ test: '(file-level)', message: 'the PostgreSQL arm never connected: its fresh database served no transaction', signature: 'postgres arm executed no tests' });
     }
     if (!it.failures.length) {
