@@ -567,8 +567,8 @@ impl Store {
     }
 
     /// `readTombstoneWindow(pageId, hours)`: when the tombstone's recovery window ends (its delete plus `hours`, UTC, to
-    /// the second) and whether that has passed; `None` for a live or missing page. A `hours` that is not finite is
-    /// refused, as the interval cast refuses it.
+    /// the second) and whether that has passed; `None` for a live or missing page. A `hours` that is not finite, or
+    /// whose window ends outside a timestamp, is refused, as the interval cast and the addition refuse it.
     pub fn read_tombstone_window(
         &self,
         page_id: i64,
@@ -586,10 +586,19 @@ impl Store {
         let Some(deleted) = read_page_by_id(&*read, id)?.and_then(|p| p.deleted_at_us) else {
             return Ok(None);
         };
-        let until = deleted + (hours * HOUR_US).round() as i64;
+        let out_of_range = || {
+            StoreError::invalid("readTombstoneWindow: timestamp out of range".to_string())
+        };
+        let span = (hours * HOUR_US).round();
+        // `i64::MAX as f64` is 2^63, which is itself out of range.
+        if !(span >= i64::MIN as f64 && span < i64::MAX as f64) {
+            return Err(out_of_range());
+        }
+        let until = deleted.checked_add(span as i64).ok_or_else(out_of_range)?;
         let text = iso(until);
         Ok(Some(TombstoneWindow {
-            until: format!("{}Z", &text[..19]),
+            // A year past 9999 has more than four digits, so cut at the fraction, not at a fixed width.
+            until: format!("{}Z", text.split(['.', 'Z']).next().unwrap_or(&text)),
             past: until <= self.env.now_micros(),
         }))
     }
