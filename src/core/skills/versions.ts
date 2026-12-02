@@ -8,20 +8,23 @@
  * and none older than VERSIONS_MAX_AGE_DAYS except the newest two. A version's
  * identity (versionHash) covers each file's bytes and executable bit. Engine-free.
  */
-import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
+import { writeFileDurable } from './resolver/fsutil.ts';
 import { resolverHome } from './resolver/paths.ts';
-import { isOptimizerPath, skillInventory, SkillCheckError, versionHash, withModes } from './check.ts';
+import { inventoryHash, isOptimizerPath, skillInventory, SkillCheckError, versionHash, withModes } from './check.ts';
 
 export const VERSIONS_KEEP = 20;
 export const VERSIONS_MAX_AGE_DAYS = 90;
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-export type VersionEvent = 'activated' | 'evolve-base' | 'restored' | 'hand-edit';
+export type VersionEvent = 'activated' | 'evolve-base' | 'restored' | 'hand-edit' | 'retired';
 export interface VersionFile { path: string; sha256: string; bytes: number; mode: number }
-export interface VersionEntry { at: string; event: VersionEvent; dir: string; inventory_sha256: string; skill_md_sha256: string | null; files: VersionFile[]; restored_from?: string }
+/** legacy_id: the content-only id a build before execute bits joined the identity stored for this version, kept so its evolve drafts still match. */
+export interface VersionEntry { at: string; event: VersionEvent; dir: string; inventory_sha256: string; skill_md_sha256: string | null; files: VersionFile[]; restored_from?: string; legacy_id?: string }
 
 export const versionsRoot = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'skill-versions');
 const ringDir = (name: string, env: NodeJS.ProcessEnv) => {
@@ -29,11 +32,19 @@ const ringDir = (name: string, env: NodeJS.ProcessEnv) => {
   return join(versionsRoot(env), name);
 };
 
-/** Every recorded version of the skill, oldest first, each named by the identity of its stored files; a damaged line is skipped. */
+/** Every recorded version of the skill, oldest first, each named by the identity of its stored files; a damaged line, or one whose stored id no longer matches its file list, is skipped. */
 export function readVersions(name: string, env: NodeJS.ProcessEnv): VersionEntry[] {
   const p = join(ringDir(name, env), 'index.jsonl');
   if (!existsSync(p)) return [];
-  return readFileSync(p, 'utf8').split('\n').flatMap(l => { try { const e = JSON.parse(l) as VersionEntry; return typeof e.inventory_sha256 === 'string' && Array.isArray(e.files) ? [{ ...e, inventory_sha256: versionHash(e.files) }] : []; } catch { return []; } });
+  return readFileSync(p, 'utf8').split('\n').flatMap(l => {
+    try {
+      const { legacy_id: _, ...e } = JSON.parse(l) as VersionEntry;
+      if (typeof e.inventory_sha256 !== 'string' || !Array.isArray(e.files)) return [];
+      const id = versionHash(e.files);
+      if (e.inventory_sha256 === id) return [e];
+      return e.inventory_sha256 === inventoryHash(e.files) ? [{ ...e, inventory_sha256: id, legacy_id: e.inventory_sha256 }] : [];
+    } catch { return []; }
+  });
 }
 
 /** The versions kept, counted per skill folder (one name can be live in several harness folders), in their original order. */
@@ -78,7 +89,7 @@ export function lockSkill(name: string, env: NodeJS.ProcessEnv): { release(): vo
   return lock;
 }
 
-/** Store the folder's current files as one version (the event says why) and return its entry. */
+/** Store the folder's current files as one version (the event says why) and return its entry once every stored file and the index are on disk (fsynced), so a caller may then remove the live folder. */
 export function snapshotSkill(name: string, liveDir: string, event: VersionEvent, env: NodeJS.ProcessEnv, extra: { restored_from?: string; now?: Date } = {}): VersionEntry {
   const ring = ringDir(name, env);
   const inv = skillInventory(liveDir, { live: true });
@@ -90,10 +101,7 @@ export function snapshotSkill(name: string, liveDir: string, event: VersionEvent
     const files = withModes(liveDir, inv.files.filter(f => !isOptimizerPath(f.path)));
     for (const f of files) {
       const blob = join(ring, 'blobs', f.sha256);
-      if (existsSync(blob)) continue;
-      const tmp = blob + '.tmp-' + randomBytes(4).toString('hex');
-      writeFileSync(tmp, inv.contents.get(f.path)!, { mode: 0o600 });
-      renameSync(tmp, blob);
+      if (!existsSync(blob)) writeFileDurable(blob, inv.contents.get(f.path)!);
     }
     const entry: VersionEntry = {
       at: (extra.now ?? new Date()).toISOString(), event, dir: liveDir, inventory_sha256: versionHash(files),
@@ -102,12 +110,10 @@ export function snapshotSkill(name: string, liveDir: string, event: VersionEvent
       ...(extra.restored_from ? { restored_from: extra.restored_from } : {}),
     };
     const kept = pruneVersions([...readVersions(name, env), entry], extra.now ?? new Date());
-    const index = join(ring, 'index.jsonl');
-    const tmp = index + '.tmp-' + randomBytes(4).toString('hex');
-    writeFileSync(tmp, kept.map(e => JSON.stringify(e) + '\n').join(''), { mode: 0o600 });
-    renameSync(tmp, index);
+    writeFileDurable(join(ring, 'index.jsonl'), kept.map(({ legacy_id, ...e }) => JSON.stringify(legacy_id ? { ...e, inventory_sha256: legacy_id } : e) + '\n').join(''));
     const used = new Set(kept.flatMap(e => e.files.map(f => f.sha256)));
     for (const b of readdirSync(join(ring, 'blobs'))) if (!used.has(b)) rmSync(join(ring, 'blobs', b), { force: true });
+    for (let d = join(ring, 'blobs'); d.startsWith(resolverHome(env)); d = dirname(d)) flushDirectory(d);
     return entry;
   } finally {
     lock.release();

@@ -120,7 +120,7 @@ src/commands/doctor/checks/persistence-compaction.ts	execute_raw	2
 src/commands/doctor/checks/persistence-requests.ts	execute_raw	7
 src/commands/doctor/checks/pglite-worker.ts	sql_template	1
 src/commands/doctor/checks/postgres-tls.ts	execute_raw	1
-src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	1
+src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	2	+1 GST-4709: scopeHasRepo checks sources + sync.repo_path in one SQL query without the 50-source listSources cap
 src/commands/doctor/checks/projection-readiness.ts	execute_raw	1
 src/commands/doctor/checks/provenance-stamp-drift.ts	execute_raw	1
 src/commands/doctor/checks/purge-mirror.ts	execute_raw	1
@@ -242,6 +242,9 @@ src/commands/serve-http-registration.ts	execute_raw	2
 src/commands/serve-http-registration.ts	sql_template	3
 src/commands/serve-http-webhooks.ts	execute_raw	5
 src/commands/serve-http.ts	sql_template	1
+src/commands/skill-brain-bridge.ts	execute_raw	15	GST-4236 G2/G6: sources, persistence_brain, unmanaged precondition checks, unpolicied-source lockdown, and access_members lookups alongside sources/shared-skills raw SQL; converts with Track 2
+src/commands/skill-follow.ts	execute_raw	6	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
+src/commands/skill-share.ts	execute_raw	7	GST-4236 G6: shared_skill_packs, cross-host persistence_requests pending lookup, and atomic FOR UPDATE proposal status transitions in config alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/sources-add-next.ts	execute_raw	2
 src/commands/sources-canonical.ts	execute_raw	1
 src/commands/sources-git-gap.ts	execute_raw	15
@@ -326,7 +329,7 @@ src/core/behavior-change-notice.ts	execute_raw	1
 src/core/belief/append.ts	execute_raw	6
 src/core/belief/backfill.ts	execute_raw	8
 src/core/belief/changes.ts	execute_raw	2
-src/core/belief/coverage-report.ts	execute_raw	12
+src/core/belief/coverage-report.ts	execute_raw	13	GST-4658: batchSlugCuts batches slugCut over one ANY($3::text[]) pass to eliminate N+1 belief-ledger coverage queries in takes scorecard --group-by holder; converts with belief/coverage-report.ts
 src/core/belief/coverage.ts	execute_raw	5
 src/core/belief/history.ts	execute_raw	2
 src/core/belief/identity.ts	execute_raw	2
@@ -388,7 +391,7 @@ src/core/contextual-retrieval-service.ts	execute_raw	3
 src/core/conversation-parser/llm-base.ts	execute_raw	2
 src/core/core-memory.ts	execute_raw	2
 src/core/cycle.ts	execute_raw	2
-src/core/cycle/calibration-profile.ts	execute_raw	2
+src/core/cycle/calibration-profile.ts	execute_raw	4	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder; converts with calibration-profile.ts
 src/core/cycle/chronicle.ts	execute_raw	4
 src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
@@ -452,13 +455,14 @@ src/core/embedding-migration-retention.ts	execute_raw	6
 src/core/embedding-migration-worst-case.ts	execute_raw	3
 src/core/embedding-migration.ts	execute_raw	34
 src/core/embedding-readiness.ts	execute_raw	5
-src/core/embedding-restamp.ts	execute_raw	2
+src/core/embedding-restamp.ts	execute_raw	1
 src/core/embedding-state.ts	execute_raw	1
 src/core/enrichment-service.ts	execute_raw	2
 src/core/entities/near-name.ts	execute_raw	1
 src/core/entities/resolve-on-save.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): the live-page check before keeping an unbacked name tag
 src/core/entities/resolve.ts	execute_raw	13
 src/core/entity-identity.ts	execute_raw	6
+src/core/entity-views.ts	execute_raw	7	GST-4444: the zero-LLM Conflict and Timeline views read pages, facts and timeline rows under the caller read gates; no typed engine methods for these derived views yet; the timeline reads each cited page body once
 src/core/eval-contradictions/cost-prompt.ts	execute_raw	1
 src/core/export-publish.ts	driver_call	3
 src/core/export-stage.ts	driver_call	3
@@ -711,6 +715,7 @@ src/core/ops/wakeshift.ts	execute_raw	5
 src/core/ops/whois.ts	execute_raw	2
 src/core/output/writer.ts	execute_raw	1
 src/core/oversized-backfill.ts	execute_raw	6
+src/core/owner-holder.ts	execute_raw	3	GST-4658: trusted-local owner-page lookup and unique page_aliases lookup alongside identity/owner.ts; converts when owner-identity/alias reads move behind typed engine methods
 src/core/owned-folder/destination.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the default source's local_path and config
 src/core/owned-folder/remove.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the source row (incarnation, local_path, config) to find its connector cursor
 src/core/owned-folder/status.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the owned-folder sources' rows for pages_in
@@ -765,6 +770,7 @@ src/core/persistence/bounded-reads.ts	execute_raw	10
 src/core/persistence/canonical-projections.ts	execute_raw	16
 src/core/persistence/capacity-forecast.ts	execute_raw	2
 src/core/persistence/capacity-view.ts	execute_raw	1
+src/core/persistence/capture-scrub.ts	execute_raw	3	the page purge removes the purged page's copies from the Postgres write capture's side tables (they exist only while a shadow runs, with no migration): one catalog read for the tables and the role's privileges, then the delete and its gap rows; review pass 4 added the source removal sweep (the read of the source's captured page slugs, after the same privilege check)
 src/core/persistence/change-reason.ts	execute_raw	4
 src/core/persistence/checkpoint-validation.ts	execute_raw	5
 src/core/persistence/compaction-pass.ts	execute_raw	2
@@ -992,7 +998,8 @@ src/core/post-upgrade-reembed.ts	execute_raw	1
 src/core/quarantine-override.ts	execute_raw	1
 src/core/quarantine.ts	execute_raw	1
 src/core/questions/auto-think-migration.ts	execute_raw	1
-src/core/questions/freshness.ts	execute_raw	3
+src/core/questions/contradictions.ts	execute_raw	3	GST-4444: pinned-answer contradiction reads (entity names, pages changed after the watermark, newer facts); pinned questions have no typed engine methods yet
+src/core/questions/freshness.ts	execute_raw	4	GST-4444: one read of the cited pages' bodies (paragraph citations and contradiction templates); pinned questions have no typed engine methods yet
 src/core/questions/pages.ts	execute_raw	1
 src/core/questions/receipt.ts	execute_raw	1
 src/core/questions/refresh.ts	execute_raw	14
@@ -1114,7 +1121,7 @@ src/core/search/entity-facts.ts	execute_raw	1
 src/core/search/evidence-date.ts	execute_raw	3
 src/core/search/evidence-delivery.ts	execute_raw	2
 src/core/search/exact-scan.ts	execute_raw	2
-src/core/search/fact-relevance.ts	execute_raw	15	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut; GBRA-574 F #9674 (opened before this ratchet): +1 poolUnbackedKeys, the name-tag lookup for the slot-history arm; GST-4039: +1 readPooledFacts, ranked recall's second read moved here from question-recall.ts (which drops to 0) so it reuses the pool's read-policy predicate
+src/core/search/fact-relevance.ts	execute_raw	16	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut; GBRA-574 F #9674 (opened before this ratchet): +1 poolUnbackedKeys, the name-tag lookup for the slot-history arm; GST-4039: +1 readPooledFacts, ranked recall's second read moved here from question-recall.ts (which drops to 0) so it reuses the pool's read-policy predicate; GST-4534: +1 readEntityDatedFacts, general temporal-history arm read reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit
 src/core/search/facts-arm.ts	execute_raw	3
 src/core/search/feedback-boost.ts	execute_raw	1
 src/core/search/frontmatter-where.ts	execute_raw	1
@@ -1139,7 +1146,7 @@ src/core/secret-store/store.ts	execute_raw	24	secret_store and secret_store_occu
 src/core/serve-sync-runner.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
 src/core/shared-skills/adopted-packs.ts	execute_raw	1
-src/core/shared-skills/catalog.ts	execute_raw	3
+src/core/shared-skills/catalog.ts	execute_raw	4
 src/core/shared-skills/compatibility.ts	execute_raw	2
 src/core/shared-skills/content-freshness.ts	execute_raw	1
 src/core/shared-skills/knowledge-guard.ts	execute_raw	6
@@ -1150,8 +1157,8 @@ src/core/shared-skills/migration-members.ts	execute_raw	1
 src/core/shared-skills/migration-projection.ts	execute_raw	2
 src/core/shared-skills/migration.ts	execute_raw	4
 src/core/shared-skills/optimizer.ts	execute_raw	1
-src/core/shared-skills/policy.ts	execute_raw	11
-src/core/shared-skills/publication.ts	execute_raw	14
+src/core/shared-skills/policy.ts	execute_raw	12	GST-4236 G2: owner_only source policy owner_member_id read alongside existing shared_skill_policies raw SQL; converts with the shared-skills area in Track 2
+src/core/shared-skills/publication.ts	execute_raw	14	GST-4236 G2: remote tombstone metadata reads in shared_skill_heads alongside existing publication.ts raw SQL (owner_only uses canonical sourceIsOwnerOnly); converts with the shared-skills area in Track 2
 src/core/shared-skills/restore.ts	execute_raw	27
 src/core/shared-skills/retention.ts	execute_raw	12
 src/core/shared-skills/setup-source-policy.ts	execute_raw	1
@@ -1274,14 +1281,18 @@ src/eval/longmemeval/retrieval-arms.ts	execute_raw	2
 src/eval/shared/embed-cache.ts	driver_call	4
 src/mcp/http-transport.ts	sql_template	3
 src/mcp/source-preflight.ts	execute_raw	1
+src/shadow/capture-hooks.ts	execute_raw	34	the Postgres write capture installed at shadow start and dropped at shadow stop (no migration): catalog reads of the captured tables, triggers and server version, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, CREATE/DROP of the capture tables, function and statement-level triggers, the generation row, and the trigger catalog check; trigger DDL has no typed engine method and Rust never holds the capture; review pass 1 added the row-level security and insert-only policy on the side tables, the uncovered-role check, the marker read and renewal, and the capture function created in the brain's schema; the final review added the removal's read of the capture's own triggers and function (an application's same-named ones stay); +3 the install's and repair's closing of the capture tables (lane-owner ruling EMBER-pgcapture-10801:0829-PST): one read of which hosted-Postgres roles exist, one REVOKE of what default privileges gave PUBLIC and those roles on the capture tables and sequences, and one privilege check that refuses the install when a role keeps a right
 src/shadow/checks.ts	execute_raw	9	the shadow privacy check reads the access tables' revisions and times and the primary's snapshot bound and the transactions in progress (pg_snapshot_xmax, pg_current_snapshot, pg_stat_activity, pg_prepared_xacts, pg_xact_status: the proof that nothing was written or became visible since a read started), judges the pages and chunks a Rust answer named with the primary's own read-policy fragment and safe-chunk fence under the captured caller (verdicts only), and the exact vector reference sets two planner switches and runs the engine's own exact statement on its read-only transaction: only the primary can say what the caller may read or what an exact scan returns
 src/shadow/fingerprints.ts	execute_raw	6	the fingerprint probe and fact-fingerprint check run the primary's own SQL functions and read its own lower(), [[:space:]], locale and facts text (gbrain_fact_fingerprint, per-code-point tables, datctype, a count of facts holding a differing code point); the comparison is against the primary's SQL by design
 src/shadow/follow.ts	execute_raw	1	selectWhere: the shadow follow producer reads page ids and the keys of rows a delete removes, on the engine or transaction the write runs on
 src/shadow/follower.ts	execute_raw	1	the shadow follower re-reads the changed keys from the primary in one read-only REPEATABLE READ transaction; only the primary's rows can say what the Rust store must hold
+src/shadow/pg-capture.ts	execute_raw	7	the Postgres capture reader on its own one-connection pool, off the request path: the snapshot and trigger catalog read each 250 ms tick, the captured rows of a sampled write's transaction after it commits, the gap rows, and the purge of side-table rows older than 10 minutes below the snapshot xmin; only the primary's capture tables hold these rows and Rust never holds them; review pass 1 added the renewal of the generation marker after a crash empties the unlogged image table; review pass 4 added the loss bound, a new xid taken after the loss count changes
 src/shadow/read-pool.ts	execute_raw	1	before each shadow read transaction, one catalog statement asks the primary whether owner_only_marks exists (to_regclass), so the read can lock that table ACCESS SHARE before its snapshot; it runs on its own because inside the transaction it would fix the snapshot before the lock, and no typed engine member reads catalog presence; only the primary's catalog can answer
 src/core/config-values.ts	execute_raw	1	the keyed config read for a narrow executeRaw-only handle (a test fake or wrapper without getConfigValues); real engines take the typed getConfigValues read, and 23 config sites moved here from their own executeRaw
 src/shadow/replay-copy.ts	execute_raw	10	shadow replay: writes seed rows into a fresh PGLite replay copy (the Rust copy takes the same rows through importRelation); +1 the copy skips its triggers while it loads, so it sets the owner-only held flag through gbrain_owner_only_hold() the way a mark write does
-src/shadow/seed-pieces.ts	execute_raw	10	the piece seed reads the primary's rows in short read-only transactions: each piece's set_config timeouts and backend pid, the digest session settings, pg_control_*() for restore detection, the pg_stat_activity poll that confirms a timed-out piece was released, the deadline fence over the piece's statements, and the byte-size column that keeps one oversized row from being read; only the primary's rows can seed the Rust store
+src/shadow/schema-bound.ts	execute_raw	1	queryOf: the one query function over a transaction that pins and checks the approved PostgreSQL schema (SET LOCAL search_path, then current_schemas) before a reseed's seed and writer-hook transactions read or write; the pin and the resolved list are the primary's own session state, which no typed engine member reads or sets
+src/shadow/seed-pieces.ts	execute_raw	9	the piece seed reads the primary's rows in short read-only transactions: each piece's set_config timeouts and backend pid, the digest session settings, pg_control_*() for restore detection, the pg_stat_activity poll that confirms a timed-out piece was released, the deadline fence over the piece's statements, and the byte-size column that keeps one oversized row from being read; only the primary's rows can seed the Rust store
+src/shadow/seed-reads.ts	execute_raw	1	the seed's finish-line read (the highest key of each primary table) moved here from seed-pieces.ts with the reads-complete test in the same statement, so a membership revoked for that read stops the seed; only the primary's rows can seed the Rust store
 src/shadow/write-capture.ts	execute_raw	7	the write-comparison preimage copies the rows a sampled page or link write touches from the primary in one read-only snapshot, exactly as the seed reads them; only the primary's rows can seed the scratch Rust store; +1 the same snapshot counts the withdrawn and purged facts that overlay the copied pages' bodies (an overlay the scratch store does not have makes the sample uncomparable); +2 (061a42cf) two read-only reads on the primary, made only while the shadow write comparison is on and only for a sampled write (Postgres only; a PGLite brain samples none), so their cost is per sampled write while shadow runs: the id-to-page lookup in targetsOf (only for a write that names pages by id; source and slug by page id, before the write and inside the same 2 s preimage deadline, in a read-only transaction the database ends at that deadline) and readStateColumns (the three compared state columns links_extracted_at, links_attendance_blocked_revision and embedding_signature, in the text form the scratch store is read in: read back after the write returns, off the request path, and for a sampled putPage inside a transaction also once in that transaction's pre-commit pin, in a savepoint bounded by the same 2 s deadline, which the commit waits on); +1 readLinksAmong, the read-back's links among the written and copied pages in one statement bounded to MAX_PRE_LINKS + 1 rows (it replaces a getLinks call per page, which read each page's whole link list), made with readStateColumns after the write returns in one read-only transaction the database ends at the same 2 s deadline (Postgres only, only for a sampled write while shadow runs); +2 the preimage read's deadline wrapper (boundedBy): each preimage executeRaw is sent led by its own SET LOCAL statement_timeout set to what is left of the same 2 s deadline, in one pipeline, so no preimage statement outlives the deadline; it wraps the reads counted above and adds no read of its own (Postgres only, only for a sampled write while shadow runs)
 src/shadow/writer-hooks.ts	execute_raw	21	the maintainer-approved writer hooks on a Postgres primary while a Rust shadow runs: catalog reads of the brain's tables and triggers, CREATE/DROP TRIGGER, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, the gap rows (a repair's, and the one a removal records), and the one-transaction replace of every hook with its server-version and effectiveness checks; trigger DDL has no typed engine method and Rust never holds these hooks
 src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observations live in the primary only while a Rust shadow follows it (Rust never holds them): one upsert per writing process after commit under a SET LOCAL lock timeout and statement timeout (two statements), and the eligibility read; the primary's own table by design

@@ -64,7 +64,7 @@ const OP_AREAS: Record<string, string> = {
   find_orphans: 'links', rank_entities: 'links',
   wanted_pages: 'links',
   // timeline
-  add_timeline_entry: 'timeline', get_timeline: 'timeline',
+  add_timeline_entry: 'timeline', get_timeline: 'timeline', entity_timeline: 'timeline', find_conflicts: 'timeline',
   // life chronicle
   chronicle_day: 'chronicle', chronicle_on_this_day: 'chronicle',
   chronicle_since: 'chronicle', chronicle_last_seen: 'chronicle',
@@ -137,7 +137,7 @@ const OP_AREAS: Record<string, string> = {
   // discovery
   request_tools: 'discovery', capabilities: 'discovery',
   // agent policy (advisory rules for outside actions)
-  policy_check: 'agent-policy', agent_policy: 'agent-policy', policy_reserve: 'agent-policy',
+  policy_check: 'agent-policy', agent_policy: 'agent-policy', policy_snapshot: 'agent-policy', policy_reserve: 'agent-policy',
   // action ledger (what agents did outside the brain, with evidence)
   log_action: 'action-ledger', ledger: 'action-ledger', get_action: 'action-ledger', ledger_entries: 'action-ledger',
   // first-session suggestion (onboarding PR 2)

@@ -1916,7 +1916,7 @@ store cannot be cancelled, which is a difference from PGLite. Overlapping `conne
 A scope that names no source (an empty string `sourceId` or `sourceIds` entry) is never widened: `getChunks` and `getTags` answer it as PGLite does, with nothing, instead of reading every source. A keyword hit always carries `effective_date` and `effective_date_source`, null when the page has no date.
 
 Keyword search hides what PGLite hides: soft-deleted pages, archived sources, pages that carry a `quarantine` or
-`pinned_question` frontmatter key, whatever its value, and the slug prefixes `test/`, `attachments/` and `.raw/` plus any
+`pinned_question` frontmatter key, whatever its value, and the slug prefixes `test/`, `attachments/`, `.raw/` and `atoms/_` (including nested `atoms/**/_*`) plus any
 that `GBRAIN_SEARCH_EXCLUDE` names (`include_slug_prefixes` opts back in). Keyword and title search rank with a port of `ts_rank` and
 `ts_rank_cd` over a port of PostgreSQL's english text search, and match PGLite's scores and order. No keyword case is
 listed in `test/rust-expected-divergence/` (`search.tsv` is empty).
@@ -1981,10 +1981,12 @@ config table or the brain repo, and all other shadow state lives in
 gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--skip-disk-check] [--restart | --reseed [--yes]]   # copy the brain into the Rust store in resumable pieces (shadow mode off)
 gbrain engine shadow start --plan                  # preview the plan and its plan_hash, writes nothing to the shadow directory or the brain's tables (also reports whether the brain can swap)
 gbrain engine shadow start --yes --expect <hash>   # turn it on (loads the Rust addon first; refuses without it)
+                                                   # (takes the shadow directory's lock: while a reseed, seed, drill or delete holds it, it refuses with shadow_directory_busy and writes nothing)
 gbrain engine shadow reconcile [--full] [--json]   # compare the whole brain with the Rust store and repair differences
 gbrain engine shadow status [--json]
 gbrain engine shadow report [--json]               # prints the report; writes reports/provisional.{json,md} only once the shadow directory exists
 gbrain engine shadow stop [--delete]               # turn it off; --delete removes the shadow directory
+                                                   # (takes the shadow directory's lock too: while a reseed, start, seed, drill or delete holds it, it refuses with shadow_directory_busy and stops nothing)
 ```
 
 - **Fail-open.** Mirroring never fails a primary call; a sampled read pays only the bounded copy described below. The queue is bounded (`--queue-bound`, default 256)
@@ -2075,6 +2077,87 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   one client, 1,500 writes each, two rounds: a one-statement write went from about 1.08 to 1.34 ms at p50 (p99 1.46
   to 1.95 ms, about 21% fewer writes per second), and `put_page` from about 2.33 to 2.58 ms at p50 (p99 3.80 to
   4.00 ms, about 10% fewer per second). The cost applies only while shadow mode is on.
+- **Write capture (Postgres brains).** `start --yes` also installs the write capture (`src/shadow/capture-hooks.ts`):
+  four statement-level triggers (`gbrain_shadow_capture_ins`, `_upd`, `_del`, `_trunc`) on `pages`, `links`, `sources`,
+  `page_projection_jobs`, `fact_withdrawals` and `fact_purges`, one function `gbrain_shadow_capture`, three tables and one sequence:
+  `engine_shadow_row_images` (UNLOGGED: each changed row's whole old row as jsonb, without `search_vector`, plus its
+  writer's transaction id), `engine_shadow_capture_state` (the capture generation), `engine_shadow_capture_gaps` and the sequence
+  `engine_shadow_capture_lost`, all in the brain's schema (`current_schema()`).
+  There is no schema migration: the capture exists only while a shadow runs, and `stop` drops the capture's own
+  triggers and function (those that only share its names are left), the three tables and the sequence; `start`
+  refuses to install over an application trigger or function that holds a capture name. The install is one transaction under the writer hooks' lock; a role that may not
+  create the triggers or tables (it does not own the brain tables, or the server is older than PostgreSQL 13) gets
+  nothing installed, `start` prints `capture_unavailable` and keeps shadow mode on, and every write sample of that
+  brain is `uncomparable` (`capture_unavailable`). The function runs with the writer's own rights (no SECURITY
+  DEFINER). Row-level security is on for the three tables whatever the installing role, with one insert-only policy
+  (`gbrain_shadow_capture_insert`) on the image and gap tables: any writer records its captures, and no role but the
+  owner (or one that bypasses row-level security) reads a row. Install and repair revoke every right that default
+  privileges gave PUBLIC, `anon`, `authenticated` and `service_role` on the capture tables and sequences (PUBLIC keeps
+  only `nextval` on the lost sequence), and refuse the install when one of them keeps a right. A role the owner grants
+  INSERT can still add forged rows, and a writer can set its own `gbrain.shadow_capture_n` to skip its capture with no
+  marker: both are in the forging class, named, not fixed. On a default Supabase brain `service_role` can write the
+  brain tables but not record a gap, so its samples are `capture_uncovered`. While some role can write a captured table but has no way to record a gap, every
+  sample is `capture_uncovered`. Each insert takes its table's lock with NOWAIT (`lock_timeout` 50 ms): a lock it
+  cannot take is a gap row, and when the gap insert fails too the capture bumps `engine_shadow_capture_lost` (never
+  rolled back) and leaves a WARNING: every window across the bump, or that a transaction open at the bump could fall
+  in, is `capture_gap`. Any role can bump that sequence, so a role can deny comparisons that way, never make one pass. Every capture insert runs in a plpgsql exception block, so the capture
+  never fails a write; an error becomes a gap row. Each block takes a subtransaction, so the function stops after 32
+  captures per transaction and writes one budget marker: the capture adds at most 33 subtransactions to a transaction,
+  never more than 64, and a transaction past the budget is booked `capture_gap`, never failed.
+  **Cost per save, named.** Every writer runs the triggers while shadow mode is on, not only sampled ones, and an
+  update copies the whole old row. Measured on a local PostgreSQL 17, one client, `putPage` updates of one page, 120
+  saves each way (45 at 1 MiB): a 4 KiB page body went from 2.60 to 3.02 ms at p50 (+0.41 ms; p95 3.62 to 5.46 ms),
+  a 100 KiB body from 6.93 to 9.42 ms (+2.5 ms; p95 8.14 to 12.26 ms), and a 1 MiB body from 43.1 to 64.5 ms
+  (+21 ms, about 50%; p95 53.5 to 70.8 ms). This is on top of the writer-note trigger above. A sampled save also takes
+  its reservation on the request path: the first sampled save of each 100 ms window writes the owed marker durably
+  (file and directory flushed; 5.7 ms at p50 on this VM).
+  **Side table size, named.** A captured save adds about 5.3 KB (4 KiB body), 48 KB (100 KiB) or 442 KB (1 MiB) to
+  `engine_shadow_row_images` (the old row is TOAST-compressed). The capture reader deletes rows older than 10 minutes
+  once a minute (2,000 rows per transaction; a run that leaves rows behind runs again at the next tick), so the worst case is peak saves per minute × 11 minutes × the largest row: one writer saving back to
+  back holds at most about 1.1 GiB (4 KiB pages, 331 saves/s), 3.1 GiB (100 KiB) or 4.2 GiB (1 MiB, 15.5 saves/s);
+  ordinary traffic holds far less. Deleted rows are reused after autovacuum; the table's disk size stays near its peak
+  until `stop` drops it. Being UNLOGGED, the table writes no WAL and is emptied by a database crash; the reader then
+  starts a new generation by itself (within 30 seconds), and every window of the old one is `capture_off`. A purge
+  deletes the purged pages' images (old bodies included) in its own transaction and writes a `purged` gap; a role that
+  neither owns the image table nor bypasses row-level security deletes none (those copies go with the 10-minute trim
+  or at `stop`), a role refused SELECT or DELETE on the images or INSERT on the gaps skips the sweep, a fact purge that rewrites
+  page bodies deletes those pages' images the same way, deleting a source and a managed source purge delete the images of
+  every page of that source (the purge's last transaction sweeps the whole source, so a page deleted before the purge,
+  by a plain `DELETE` or an earlier batch, loses its images too), and a `stop` that drops the
+  tables while a purge waits on them fails that purge once (run it again). A purge sweeps only tables that carry the
+  capture's own comment, so an application table that only shares a capture table's name is never touched. Every page
+  purge, shadow mode on or off, costs one catalog read to look for the capture.
+  The trim runs only while some gbrain process with shadow mode on and a write sample rate above 0 is attached (it
+  trims on its first read, then once a minute): writes from other programs grow the table until one runs. The capture is
+  installed only at a write sample rate above 0 on a seeded store; any other `start` removes a capture the database has
+  (whatever the hooks file says) and exits 3 if it cannot.
+  **Reading the capture.** Each serving process has one more connection (pool size 1), the capture reader, which reads
+  `pg_current_snapshot()`, the capture generation and the triggers' catalog rows four times a second (every 5 seconds
+  while no capture is installed). The process holds at most 256 Postgres samples or 64 MiB of their arguments before
+  the reader takes them; past that a sample is `capture_queue_full`. A transaction tracks at most 1,024 writes; past
+  that every sample of it is `capture_queue_full` and nothing of it is kept. A sample whose reservation fails is booked
+  lost (`unreserved`) at once. A comparison past its deadline sends no more statements, and its slot is freed when its
+  last statement ends or 2 seconds later. Closing the reader ends the running comparison, books queued ones
+  `capture_unbounded`, waits at most 4 seconds and disconnects. A sampled write
+  takes the latest read as its mark and runs at once: nothing is read before it and nothing is held, so the order of
+  saves is the order with sampling off. After the write (or its transaction) commits, the reader finds the writer's
+  transaction from the rows the triggers captured and
+  builds the before and after pictures from the side table. A sample that a transaction committed after the mark
+  could have changed is `moved`; one whose transaction cannot be named is `capture_unowned` (a root `deletePage`,
+  `addLink`, `refreshPageBody` or `setPageEmbeddingSignature` returns nothing that names it) or `capture_ambiguous`.
+  A trigger disabled and enabled again between two reads changes its catalog row's `xmin`, so the reader sees it and
+  books the window `capture_off`; what remains is a superuser's direct catalog edit and the microseconds between the
+  catalog read and the snapshot.
+  **Comparison losses, named.** A `put_page` through the tool surface writes its page rows twice in one transaction,
+  so it is never compared (`in_transaction_later_write`), and its `links` effect right after is always
+  `capture_ambiguous` (both transactions touch the page). A transaction past the 32-statement budget (40 page writes
+  in one transaction, for example) makes every sample in it `capture_gap`. The checks the PGLite hold makes for a
+  root `refreshPageBody` (the chunk-seal lowering), `deletePage` (origin and footprint) and
+  `setPageEmbeddingSignature` (the soft-delete race) are not made on Postgres, since those writes are
+  `capture_unowned`. `target_absent` cannot happen on Postgres; a competing transaction gives `capture_ambiguous`
+  rather than `moved`, and `moved` shows only for a `putPage` whose page revision changed. The count-mismatch race
+  is tested only with a forged event. Measured at sample rate 1.0 on a clean brain (import, `put_page`, root
+  `putPage`/`addLink`/`deletePage`): 10.3% of samples `capture_unowned`, 75% of in-transaction writes compared.
 - **Eligibility.** The swap reads the evidence with one read-only query: `eligibility.writer_hosts_7d` counts the
   machines that claimed writes in the last 7 days (from the first start of the current seed at the earliest, with 10 minutes of slack; starting again keeps that
   start, `start` replaces the hooks in one transaction so writers are never unhooked in between, and `stop` records a gap row in
@@ -2160,7 +2243,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `seed --reseed --yes` needs shadow mode stopped, moves `seed.json` (first), the store, and any progress file or marker a
   crash left beside them to `retired/<timestamp>/` (nothing is deleted; the ledger, reconcile records, reports and drills
   stay where they are) and seeds a fresh generation.
-  `stop --delete` still removes the whole shadow directory.
+  `stop --delete` still removes the whole shadow directory. A `seed.json` the seed cannot read (a link to nowhere included) counts as a finished seed: `seed` and `--restart` refuse it and say to restore it from a backup or to move `store/` and `seed.json` aside yourself.
+  `gbrain engine shadow reseed --plan` is the one-command way to replace a finished seed: it stops shadow mode, moves the old store aside, seeds again and starts shadow mode again (see Shadow reseed below); `seed --reseed --yes` only moves the old generation and seeds, and does not turn shadow mode on again.
   **A partial seed in `status` and `start`.** A marker, `seed-incomplete.json`, is written before the store is first
   created and removed only after `seed.json` is durable. `status` prints the partial state (`partial`, `quarantined`,
   `orphaned`, `legacy_partial` for a store an older build left, `damaged_final`) and the next command; `status --json`
@@ -2220,15 +2304,32 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
 - **Follow.** A seeded brain is followed while shadow mode is on. Each committed write through the wrapped engine is
   read back from the brain, in its own short read-only `REPEATABLE READ` transaction (on Postgres, a dedicated
   one-connection pool, so the serving pool is never used), and applied to the Rust store, so stored ids and fact
-  fingerprints stay identical. A rolled-back transaction changes nothing. Outside a transaction, the rows a write will delete or re-key, and the
-  page ids it names, are read first. Inside a transaction nothing is read first: such a write is described relation-level
+  fingerprints stay identical. A rolled-back transaction changes nothing. Shadow follow never delays a write: the write is sent in the
+  same tick as its call, so a later write can never reach the brain ahead of it. Outside a transaction, the page ids a write names are
+  read after it answers, and its caller has the result without waiting for that read. Such a write takes a seat in the follower when it
+  is sent: its batch number is taken then, and it counts once as a page or link write when the call commits (so a write comparison
+  running meanwhile sees it, and a sampled write moves the count by one, its own), the batch carries the time the call answered, and every batch published after it waits
+  behind the seat, so the store is never told of a later write first. While a seat is open the child's status counts it in
+  `queue_depth`, so the follower reads as behind. At most 1,024 batches wait behind open seats; one more is shed as `queue_overflow`.
+  A seat not filled within 60 seconds becomes an `invalid` batch (`pend_timeout`); a write that answers later still publishes, as a
+  new batch. After the follower closes, a write that commits is recorded as lost when its call commits, not after its page-id read. A write that can delete rows names its selector as a delete (`deletes`):
+  when the selector is the table's whole primary key (`unsetConfig`), the follower deletes that row from the store; otherwise its table
+  gets a table-level recheck, because naming the rows it removed would need a read before the write. If a rename ran beside the
+  write, that read could name a page that took the slug afterwards, so the target is relation-level (`page_renamed`) instead. A
+  reserved connection's transaction counts as a rename from its first call that may rename until it settles; a rename sent as SQL on a
+  reserved connection counts until the connection is released, because that SQL may have opened a transaction of its own (`BEGIN`).
+  The reserved transaction's handle keeps its members (the driver's `sql.unsafe`), and a rename sent through one of them counts the same way. So does a rename sent
+  on a transaction that already ended, until that call settles. Until such a write has published, the follower does not report itself
+  idle or settled, and a reconcile interval read while one waits counts none of its repairs as follower misses. A relation marked for
+  a recheck while a dirty pass is queued joins that pass. Inside a transaction nothing is read: such a write is described relation-level
   (`pre_read_busy`), so each table it writes gets a table-level recheck, and when any write of a transaction is
   described this way the whole transaction is published relation-level, so a row whose parent row sits in a table
   awaiting its recheck (a tag of a page the same transaction created) is not applied ahead of it. With write sampling off, no shadow read runs in
   a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
-  the values. With write sampling on, a sampled write inside a transaction is counted `uncomparable` (`in_transaction`)
-  at its call and is not compared: the sampler reads nothing in the transaction, holds no statement and waits for
-  nothing at its end, so the transaction runs and ends as it would without the shadow. A statement sent
+  the values. With write sampling on, a sampled write inside a transaction adds nothing to it: the sampler reads
+  nothing in the transaction, holds no statement and waits for nothing at its end, so the transaction runs and ends as
+  it would without the shadow. On Postgres the write capture compares it after the commit (Write capture, above); on
+  PGLite (sampled only in tests) it is counted `uncomparable` (`in_transaction`) at its call. A statement sent
   on the transaction's driver handle (`tx.sql` as a tagged template or `unsafe`, `tx.db.query`, `tx.db.exec`, or on
   PGLite the `tx.db.sql` template) goes through the sampler and the follower as `executeRaw` does, however it is started
   (awaited, `execute()`, `forEach()` or a cursor), as the text the driver sends. A structural value the shadow cannot
@@ -2238,7 +2339,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   not wrapped), `savepoint`, `file` and `notify`, and PGLite `transaction` and `listen`. The coverage watermark says whether every
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
-  displace. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
+  displace (with every relation that points at the displaced row: its dependents, and copied rows the primary sets to NULL when it goes,
+  such as a page's `files`). **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
   only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
   seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
   `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next
@@ -2252,7 +2354,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   child committed. The close seals that point itself, and refuses when any counter moved since (`writes_since_verified`,
   this process's own writes included: a session that writes after its last full pass does not seal, so a brain served
   only by short writing sessions reaches valid only after a session completes a full pass) or when there is none
-  (`no_verified_mark`). The `config` counter, and the counters of four other bookkeeping relations every session writes, are not counted; the close and the confirmation instead compare every `config` row of the database, read in their own snapshot, with the copy's (the row count and the interval digest of the rows the copy was told, asked of the child with `relationDigest`), and any difference refuses as `config_differs` (a child that does not answer: `read_failed`). The token is version 3; the version 2 token of an older build is refused once after an upgrade
+  (`no_verified_mark`). The `config` counter, and the counters of four other bookkeeping relations every session writes, are not counted; the close and the confirmation instead compare every `config` row of the database, read in their own snapshot, with the copy's twice, both asked of the child: the row count and interval digest of the rows the copy was told (`relationDigest`), and the settings the store actually holds (`configHeld`; the store's own schema version aside, and the two marks every new store's open writes, `trust.backfill_completed_at` and `write_gate.scan_baseline`, excused only when the database lacks them). Any difference in either refuses as `config_differs` (a store that cannot list its settings, rejects a settings read or the config digest (`rust_store_unreadable`, which covers `store_corrupt`, `store_io` and `format_unknown`, or a panic, `internal_error`), or whose list moved while it was read: `config_unreadable`; a child that does not answer: `read_failed`), and a close refused for `config_differs` or `config_unreadable` marks the coverage watermark invalid under that reason. The token is version 3; the version 2 token of an older build is refused once after an upgrade
   (`mark_unreadable`). Resetting one table's counters moves the statistics epoch and is refused
   (`stats_reset_changed`). The confirmation refuses any
   difference, a new coverage gap, a hook that is not working, a login role that can write a brain table with no way to
@@ -2274,7 +2376,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   more: the child stays invalid (`seal_confirm_pending`) until that second read is quiet and the serving process sends
   `commitSeal`, and a failure withdraws it (`revokeSeal`: invalid again, full obligation). A commit that was sent but
   not acknowledged is withdrawn (`seal_commit_unacknowledged`); a commit the child cannot match to its confirmation
-  drops the seal (`seal_commit_mismatch`). A confirmation that was sent but not
+  drops the seal (`seal_commit_mismatch`), and so does a commit whose settings digest the store no longer matches, or cannot be read again (`config_changed`). After a commit the child took, the serving process compares the database settings with the copy's once more in
+  a fresh snapshot, and a difference (`config_differs`) or failed read withdraws it (`revokeSeal`). A confirmation that was sent but not
   acknowledged is withdrawn too (`seal_confirm_unacknowledged`): a timeout does not cancel what is already in the pipe.
   Every withdrawal first appends a `seal_revoked:<reason>` line to `follower-invalidations.jsonl`, which the child reads
   on its own (and always before its last write at close and before a refused seal), then sends `revokeSeal`: one try at once,
@@ -2301,7 +2404,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   second after each line as unproven. A write by a second process is therefore unproven for a short moment before its
   line lands, and a read-only command leaves no line.
 - **Reconcile.** `reconcile` compares every seeded relation with the Rust store in 500-row key intervals and replaces
-  any interval that differs, then checks allocators and the fingerprint probe. Each interval is its own short read of
+  any interval that differs, then checks allocators and the fingerprint probe (the allocator check is left out when the pass
+  skipped a relation that keeps an id counter because the login's reads of it are limited; the earlier result stands). Each interval is its own short read of
   the primary (with a pause between intervals) and nothing is held open while the pass talks to the Rust store, so a
   pass is not one snapshot: each interval is protected by the generation taken just before its read. `reconcile` and
   `reconcile --full` both run a full pass. It needs the Rust store to be free (stop the serving process first). A full
@@ -2340,13 +2444,13 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `fact_fingerprint_failed`, whether the check failed in the Rust process or never reached it, as when the primary's
   fingerprint read fails or the call times out), until a pass for `facts` settles it, by the rule for a dirty relation above.
   A dirty pass that failed this way runs again by itself after 2
-  seconds, then after a doubling delay of at most 15 minutes. A displaced page also marks `tags` dirty, because its tags go with it. An interval that already
+  seconds, then after a doubling delay of at most 15 minutes. A displaced row also marks dirty every relation that hangs off it (for a page: its tags, which go with it, and its chunks, links, timeline entries and the rest, which it keeps although the primary removed them unless the page was renamed), so a page deleted and recreated before its recheck leaves nothing of the old page behind once the dirty passes run. An interval that already
   matches is still rewritten, so its generation fence stops a follower read that began before the pass from
   overwriting what the pass verified; every full pass therefore rewrites rows that were already correct.
   **A seed written before follow existed has no digest entries**, so nothing is followed and `reconcile` refuses it:
   `status` says the brain needs a reseed (`follower.state` is `needs_reseed`, with the steps in `follower.action`).
-  Reseed with `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed`, then `gbrain engine shadow start --plan`,
-  then `gbrain engine shadow start --yes --expect <plan_hash>` (a bare `start` only prints the plan).
+  Reseed with `gbrain engine shadow reseed --plan`, then `gbrain engine shadow reseed --yes --expect <plan_hash>`
+  ([Shadow reseed](#shadow-reseed)); nothing is deleted. A bare `reseed` only prints the plan.
 - **Privacy, stable rerun and vector recall evidence.** Each sampled read carries the caller's access record (none, when there was
   none), and the shadow runs Rust under it. On a mismatch of a read made under `excludePrivate` (plain, under `remote`, or a find's `untrusted`
   policy), every Rust row the primary's own answer lacked is judged on the primary with its read
@@ -2449,6 +2553,119 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   and the readiness decision comes later in the plan
   (`docs/designs/RUST_ENGINE.md`, Phase S). Until the Rust engine serves reads, comparisons record
   `capability_missing`.
+
+### Shadow reseed
+
+`gbrain engine shadow reseed` replaces a finished shadow seed with a new one in one command. It stands in for the four manual
+steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it deletes nothing.
+
+- `gbrain engine shadow reseed --plan [--json]` prints the steps and a `plan_hash` and writes nothing. The hash binds the brain,
+  the old seed id, the start settings `state.json` recorded (sample rate, write sample rate, queue bound), the steps and, on a
+  PostgreSQL brain, the schema the brain resolves to (`current_schema()` and the effective `search_path`, which a URL option, a role
+  setting or a database setting can each change). On PostgreSQL `--plan` opens the brain once to read them, so an unreachable brain
+  is `brain_unopenable`; a PGlite brain has no schema and the hash is the one it always was. On either engine `--plan` also opens
+  the brain to size the new seed, and leaves nothing behind (see Disk floor below).
+- `gbrain engine shadow reseed --yes --expect <plan_hash> [--json] [--budget-minutes <n|none>] [--batch-rows <n>]` runs the plan: it
+  stops shadow mode when it is on (the code of `stop`, without `--delete`), moves the old `store/` and `seed.json` into
+  `<gbrain home>/shadow/<brain>/retired/<date-time>/` (UTC, such as `2026-11-29T182030Z`), runs the same seed as `gbrain engine shadow seed`,
+  and, when shadow mode was on, starts it again with the recorded settings (the code of `start --yes`). When shadow mode was off it
+  stays off. The ledger, summaries, reports and drills stay where they are. Delete `retired/` yourself once the new copy has proven itself.
+- **Refusals come before the first change** (exit 3 for a hash that is wrong or missing, and for an authoritative brain; exit 1 for the rest),
+  with the error code `shadow_reseed_refused` and a `reason`: `authoritative_store` (the configured engine is `rust`: its Rust store is the real
+  brain, so the command never deletes or replaces it, and asks you to confirm which brain is the authoritative primary), `plan_changed` (also a `--yes` under another schema than the plan was made for),
+  `no_seed`, `partial_store` (run `seed --restart` first), `seed_record_unreadable` (`seed.json` cannot be read, a link to nowhere included, whether or not a reseed journal is there, so it is not a partial store and `seed --restart` would refuse it: restore `seed.json` from a backup, or move `store/` and `seed.json` out of the shadow directory yourself, keeping the store, then run `gbrain engine shadow seed`), `seed_store_missing` (a progress file and a `seed.json` of a new seed, but the `store/` beside it is missing, is not a directory, is empty or does not hold that seed; also a `seed.json` of a seed the progress file does not name as this reseed's own, or one beside a progress file that names no new seed yet, such as a standalone `seed` left between two attempts: move `store/` and `seed.json` aside yourself and run the same command again, which then seeds again from the start; nothing is changed and the progress file stays), `retired_store_missing` (a stopped run's retirement directory does not hold the old `seed.json` and a store with files in it, while a `store/` exists in the shadow directory: after a partial file-system restore that `store/` may be the only copy of the old store, so the run refuses and deletes nothing. Restore the old files into the retirement directory, or move `store/` aside yourself, then run the same command again), `store_held` (another process, or another reseed, seed, drill or delete, holds the
+  Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `brain_changed` (a PostgreSQL brain resolves to another schema or `search_path` than the progress file of a stopped run names: nothing is moved and the run is finished under the schema it started with), `addon_unavailable`, `store_unreadable` (this build cannot open the old store, so it cannot hold its lock while it moves it: a store a newer gbrain wrote, which may still have it open, or a damaged one) and `state_unwritable`.
+- **Disk floor.** The volume holding the shadow directory must have free space of at least the larger of two floors, so the old
+  store is kept and a new one built: the new seed's own floor (the estimate its admission check reads, times 1.25, plus 1 GiB, plus
+  16 MiB for what the reseed itself writes before the seed checks: its progress file and the `retired/` directories) and
+  twice the old store's size on disk. `--plan` and `--yes` both check it before anything changes, so the seed is never refused for
+  disk after shadow mode stopped and the old store moved. To size the seed, `--plan` opens the brain and counts the tables the seed
+  copies (a scratch store under the shadow directory lists them, and is removed again); a brain that does not open is
+  `brain_unopenable`, and counts that cannot be read are `disk_space`. On a rerun after the move, the partial new store the rerun
+  clears counts as free space. `--plan --json` prints `required_bytes` (the floor), `seed_required_bytes` (the seed's own, the margin included) and
+  `reseed_margin_bytes` (the 16 MiB margin; 0 once the new seed is finished).
+- **One reseed at a time.** After the hash is confirmed, the command takes the shadow directory's exclusive lock (`drills/drill.lock`, the
+  lock `stop --delete` and the restore drill take; every `seed` run takes it too, so `seed`, `seed --restart` and `seed --reseed` cannot run
+  beside a reseed). It reads the plan again under the lock: a plan that changed since is `plan_changed`, and a lock held by another
+  reseed, seed, drill, delete or `start --yes` is `store_held` (nothing is written). `start --yes` takes the same lock, so a plain start
+  and a reseed never run at the same time: a start that arrives while a reseed runs refuses with `shadow_directory_busy` (exit 1, nothing
+  written, run it again after the reseed), and a reseed that arrives while a start runs is `store_held`; a plain `stop` takes the same lock, so it cannot remove the writer hooks a reseed's restart has just installed: it refuses with `shadow_directory_busy` (exit 1, nothing stopped) while a reseed runs, and the reseed's own stop, which already holds the lock, does not take it again; the settings the reseed checks in
+  state.json and the settings it writes at the end are read and written under the lock, with no start in between. Before the lock the command only checks that the brain opens: it does not open the old store, which can upgrade an
+  older store's format in place, so a run refused for the lock never touches the store. The Rust store is opened and held (its own lock) while the old
+  `store/` and `seed.json` move, so nothing can open the store between the check and the move; a store it cannot open is never moved
+  (`store_unreadable`). A lock left by a dead process is taken over. A shadow mode started by hand while a reseed is stopped is
+  stopped again by the rerun, so it cannot block the new seed.
+- **One brain per run.** Every step opens the brain again (the check, stop, seed and start), and each open first checks that
+  `config.json` still names the brain the plan was made for. A config that names another brain since the run began stops the run
+  (`brain_changed`); another brain is never opened, read or unhooked into this brain's shadow. The brain key leaves out parts of a
+  connection URL (two PostgreSQL schemas of one database, which differ only in the URL's `search_path`, share one key and one shadow
+  directory), so the first open also pins the exact `engine`, `database_url` and `database_path` as strings, and a later open whose
+  config differs in any of them is `brain_changed` too. On PostgreSQL every open also reads `current_schema()`, the effective
+  `search_path` and the list of schemas it resolves to that the login may use (a database or role setting, or a privilege, changes them
+  without any change to the URL): the first read is pinned, a later open that reads other values is `brain_changed`, and the plan hash
+  and the progress file hold the same triple, so `--yes` under another schema is `plan_changed` and a rerun of a stopped run under
+  another schema is `brain_changed`. The pin is also held where the rows are read: the seed's discovery, its snapshot transaction and
+  the writer-hook transactions each set `search_path` to the approved list inside their own transaction (`SET LOCAL`) and check the
+  list the database resolves before they read or write, so a schema that becomes usable mid-run is not read, and one the plan
+  approved that stops being usable is `brain_changed` before a row is copied. The URL pin is kept in memory only; the URL is never printed.
+- **The store path is closed between the renames.** The store's own lock lives inside `store/` and moves with it, so it cannot guard the
+  vacant path between the two renames. A second lock does: `store-admission.lock` in the shadow directory. The reseed holds it from its
+  last look at the store to the end of the `seed.json` move (it waits a few seconds for it; a shadow child holds it only for one open, and
+  a lock it cannot get is `store_admission_busy`, with nothing moved). A shadow child, reconcile and a serving process's follow chain all
+  open the store through the child, and that open is an admission, never a creation: under the lock it needs `store/` and a `seed.json`
+  to exist, and it closes what it opened if `seed.json` names another seed afterwards. It opens nothing at a vacant path, so it cannot
+  leave an empty store beside the retired one. Every open that can take ownership is admitted, not only the first: a client whose owner
+  exits later runs the election again, and that takeover goes through the same admission (the engine's `admit` hook, same seed id as the
+  first open). The open waits up to about 2 s for the lock; the first open that stays busy makes the child go quiet, so the parent's
+  watchdog restarts it with its backoff. A takeover refused as busy, `store_absent` or `seed_changed` fails that call, creates nothing,
+  and the next call asks again. A child refused for any of these reasons names no evidence epoch, so it never publishes or replaces
+  the manifest of the seed's owner. A child with no engine (the addon did not load, or the open was refused, failed or timed out) is
+  never the owner of the store: it does not rewrite `follower.json`, take a seal or truncate the invalidation lines. A child started
+  while the first seed is still running (no `seed.json` or no `store/`, and no reseed in progress) keeps heartbeating and asks the
+  admission again on its heartbeat, at most once per beat; when the finished seed is there it opens the store, opens the evidence
+  epoch of that seed and starts its follower. A store still locked on that try (the seed writes `seed.json` before it closes its own
+  handle on the store) is asked again on a later beat the same way. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
+  file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
+  sides still stops the run (`retire_blocked`). A `seed-progress.json` or `seed-incomplete.json` the finished seed left beside it (a crash
+  after `seed.json` became durable) moves into the same directory before `seed.json`, so the new seed never reads it as its own; a
+  name already there stops the run (`retire_blocked`).
+- **The first seed is locked too.** `seed` creates the shadow directory and `drills/` before it takes the drill lock, so two first seeds
+  (no shadow directory yet) exclude each other, and `stop --delete` takes the same lock when the shadow directory does not exist
+  yet, so it cannot delete a first seed's store while it runs. A seed that stops before it writes leaves no directory behind.
+- **Symbolic links.** A `store/` or `seed.json` that is a symbolic link, or a `store/` that holds one at its top level, is refused
+  with `store_symlink` before any change: moving it would leave the data it names where it is and break a relative link, and the disk
+  floor would measure the link, not the data. Replace the link with the real directory yourself, then run `--plan` again.
+- **`stop --delete` and `drills/`.** `stop --delete` refuses a `drills` entry that is a symbolic link or a file (`drills_not_directory`, exit 1) before it stops or deletes anything, so it never erases what a link points at; a `drills/` directory swapped for something else after the lock was taken is not cleared (`drills_changed`). The delete is reported done only when `drills/` and the shadow directory are gone; a listing or removal that fails for another reason than a new run's files (permissions, I/O) prints `delete_incomplete` and exits 1, so a drill copy is never left behind a success line.
+- **The progress file and recovery.** Before the first change the command writes `reseed.json` in the shadow directory: the plan
+  hash, the old seed id, whether shadow mode was on and its settings, the PostgreSQL schema identity (`schema`, `search_path`, the resolved schema list) the plan was made under, the one `retired/<date-time>` name this run uses, the old store's
+  size on disk (the disk floor never falls when the store has already moved) and a `phase` (`started`, `moved`, `seeded`). The file
+  and each move are flushed to disk. The phase a
+  rerun works from is read from the files, not trusted from the file: a progress file with the old `seed.json` still in place is a move
+  that did not finish (the missing moves are made into the same `retired/` entry; nothing is overwritten, and a name that exists on both
+  sides stops the run), a progress file with no `seed.json` is a moved store with a new seed to write (a partial new store is cleared, and
+  the seed starts from the start), and a progress file with a `seed.json` of another seed and a `store/` beside it is a finished new seed with only the restart left.
+  A run that stops anywhere (a crash after any rename, the seed's 30-minute budget, a brain that closes, a failed restart) is finished by the
+  same command with the same `--expect` hash: `--plan` prints that hash and says which phase is left. A rerun that only has the restart
+  left starts shadow mode again with the recorded settings. Shadow mode that is already on counts as this reseed's own start only when state.json
+  holds the recorded sample rate, write sample rate and queue bound and the new seed as its writer-evidence seed (an earlier run of this
+  reseed started it and stopped before it finished); then nothing is started and `started_again` is `true`. Any other shadow mode that is on at
+  that point, or one that is on when it was off at the start, was started by another command during the reseed: the run stops with
+  `shadow_started_elsewhere` (exit 1, the progress file kept, `started_again` not claimed), and `gbrain engine shadow stop` followed by the same command
+  starts shadow mode with the recorded settings and finishes. When shadow mode was off it only finishes the record. `reseed.json` moves into `retired/<date-time>/reseed.json` as the record of what ran only after the restart
+  succeeded, so it stays through a failed restart. If that last move fails (a permission, another volume, a full disk) the run stops with
+  `journal_finalize_failed` (exit 1, one `--json` document, the progress file kept) and the same command finishes it; only a move that
+  finds the file already gone, with the record already in `retired/<date-time>/`, counts as done.
+- **What a reseed costs until PR 10700 lands.** A seed is one read snapshot and does not resume: a stopped attempt starts again from the
+  start. Expect about 54 seconds per 10,000 pages and 1.0 to 1.5 GB peak memory; the brain database holds the snapshot open for the whole run.
+- `--json` prints one document: `reseeded`, `plan_hash`, `old_seed_id`, `new_seed_id`, `retired_to`, `shadow` (`was_on`, `started_again`,
+  `settings`) and `notes`. A run that stops after its first change prints ONE failure document instead (never the seed's own document as a
+  second one): `reseeded: false`, the seed's typed failure kept whole when it has one (`code` such as `seed_reads_limited`, with its `tables`, `role`,
+  `schema`, `outcome`, `requirement`, `doc` and the next step in `fix`; or a seed refusal such as `seed_budget` or `seed_disk_short` with its
+  `reason`, `message`, `fix`, `last_checkpoint` and `progress`), `code: seed_stopped` with its `message`, or `code: seed_failed`
+  with an `error_code` when the seed threw (a dropped connection, for example; no host or path is printed); the other stops
+  (`stop_failed`, `store_held`, `store_unreadable`, `retire_blocked`, `partial_store_kept`, `shadow_start_failed`, `shadow_started_elsewhere`) carry `code` and `message` the same way; and always
+  `plan_hash`, `old_seed_id`, `retired_to`, `retry` (the command to run again) and `notes`. Paths are written `$GBRAIN_HOME/.gbrain/shadow/<brain>/...`.
 
 [Shadow capture](guides/shadow-capture.md) records engine calls for a later replay.
 

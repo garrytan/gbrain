@@ -136,6 +136,14 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
       out.push(`Answering from the brain: a search returns top excerpts, not every relevant page, so keep going until the evidence is complete. The record whose terms are in effect on the date asked about governs: a page's ${dates} is when it was written, not when its terms take effect, and a change not yet effective does not apply yet; drafts, proposals and agent-written notes do not override records. ${batch} ${names}`);
     }
   }
+  // GST-4628: after the governing rule so its recorded offsets stay inside the 2,048-char harness read limit.
+  if (c('find_conflicts') && c('entity_timeline')) {
+    out.push('Use `find_conflicts` where notes disagree about an entity, and `entity_timeline` for its dated history.');
+  } else if (c('find_conflicts')) {
+    out.push('Use `find_conflicts` where notes disagree about an entity.');
+  } else if (c('entity_timeline')) {
+    out.push('Use `entity_timeline` for an entity\'s dated history.');
+  }
   if (c('list_skills') && c('get_skill')) {
     out.push(`When the task calls for a procedure or workflow, discover available skills with list_skills using schema_version:2 when supported. Match descriptions and frontmatter triggers to the task, then read the matching skill in full with get_skill using its qualified_id, revision and schema_version:2.${c('get_skill_asset') ? ' Load approved dependencies from that exact revision with get_skill_asset.' : ''} If an older server explicitly rejects version 2, use its documented legacy discovery; an unavailable catalog is not empty.`);
   }

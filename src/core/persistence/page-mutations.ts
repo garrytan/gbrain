@@ -63,6 +63,7 @@ import { OWNED_FOLDER_KINDS } from '../owned-folder/paths.ts';
 import { assertPolicySlugWrite } from '../policy/admission.ts';
 import { assertRuleSlugWrite } from '../rules/admission.ts';
 import { assertActionSlugWrite } from '../ledger/admission.ts';
+import { extractIncrementalF6ForMutation } from '../facts/f6-incremental.ts';
 
 export async function requestPrincipalForContext(ctx: OperationContext): Promise<Principal> {
   // #5994: a failed-writes replay is admitted under the original writer.
@@ -252,12 +253,13 @@ const OWNER_FILE_INTENTS: ReadonlySet<string> = new Set(['managed_file_import', 
 export interface PageBatchMember { id: string; index: number; size: number; requestId: string; repeats?: number[] }
 
 export async function submitPageMutation(ctx: OperationContext,
-  input: { operation: string; params: Record<string, unknown>; waitMs?: number; managedFileImport?: true; timelineSection?: TimelineSection; databaseOnly?: 'overwrite_restore' | 'detached' | 'private_derived';
+  input: { operation: string; params: Record<string, unknown>; waitMs?: number; managedFileImport?: true; timelineSection?: TimelineSection; databaseOnly?: 'overwrite_restore' | 'detached' | 'private_derived' | 'no_repo_configured' | 'disabled_by_config';
     /** commit_page_upload: `params.body_ref` names the caller's sealed upload session (persistence/page-upload.ts). */
     stagedBody?: true; unsourcedForkGuard?: true; serverComposed?: true }): Promise<Record<string, unknown>> {
   assertPersistenceAccepting(ctx.engine);
   // #6007: wait_ms is a reply deadline from arrival, never part of the write's identity.
   const arrived = performance.now();
+  const arrivedEpochMs = Date.now();
   const { wait_ms: wireWait, ...params } = input.params;
   const wireWaitMs = parseWireWriteWaitMs(wireWait);
   const waitMs = () => wireWaitMs !== undefined ? Math.max(0, wireWaitMs - (performance.now() - arrived)) : input.waitMs ?? ctx.writeWaitMs;
@@ -283,8 +285,17 @@ export async function submitPageMutation(ctx: OperationContext,
     if (prepared.prior) return withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, await waitForWrite(ctx.engine, prepared.prior, ctx.config, waitMs())), false));
     row = await admit(prepared.admission);
   }
-  const response = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, await waitForWrite(ctx.engine, row, ctx.config, waitMs())), false));
+  const settled = await waitForWrite(ctx.engine, row, ctx.config, waitMs());
+  const response = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, settled), false));
   emitFenceNotice(ctx, response, row.slug);
+  const isInternalPut = input.operation === 'put_page'
+    && (input.managedFileImport === true || Object.hasOwn(params, 'fence_repair') || typeof params.kind === 'string');
+  if (!isInternalPut) {
+    await extractIncrementalF6ForMutation(ctx, settled, {
+      wireWaitMs,
+      deadlineAtMs: wireWaitMs !== undefined ? arrivedEpochMs + wireWaitMs : undefined,
+    });
+  }
   return { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
     ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) };
 }
@@ -382,8 +393,8 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
  */
 export async function preparePageAdmission(ctx: OperationContext,
   input: { operation: string; params: Record<string, unknown>; managedFileImport?: true; batch?: PageBatchMember; timelineSection?: TimelineSection;
-    /** #6712 `repair overwritten-edits`: publish to the database only, so the restore never rewrites the committed file. */
-    databaseOnly?: 'overwrite_restore' | 'detached' | 'private_derived'; stagedBody?: true;
+    /** #6712 `repair overwritten-edits` and database-store dedupe collapses: publish to the database only, never rewriting files on disk. */
+    databaseOnly?: 'overwrite_restore' | 'detached' | 'private_derived' | 'no_repo_configured' | 'disabled_by_config'; stagedBody?: true;
     /** pages-02: put_page's handler (and put_pages, and commit_page_upload for a new page, when the caller named no source) asks for the unsourced-put fork refusal, applied to a fresh request after the write authority. */
     unsourcedForkGuard?: true;
     /** GST-4024: the page text is rebuilt by the server from the stored page; the operation screened the caller's own text (secrets.on_write). */

@@ -15,12 +15,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runEngineShadow } from '../src/commands/engine-shadow.ts';
+import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { countFingerprintMismatches, differingCodePoints, probeRecord, PROBE_CORPUS, type CharRow } from '../src/shadow/fingerprints.ts';
-import { FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
+import { displacedClosure, FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
 import { appendPass, buildFollowStatus, lagBucket, lagP99, NOT_RUN_PROBE, readFollowerFile, type FollowStatus } from '../src/shadow/follow-status.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
-import { ShadowFollower } from '../src/shadow/follower.ts';
-import type { Invalidation } from '../src/shadow/invalidations.ts';
+import { FOLLOW_QUEUE_BOUND, PEND_TIMEOUT_MS, ShadowFollower } from '../src/shadow/follower.ts';
+import { nextSeq, type Invalidation } from '../src/shadow/invalidations.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import * as reconcileModule from '../src/shadow/reconcile.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
@@ -263,10 +264,61 @@ describe('follow child', () => {
     child.handle(apply(1_900, { relation: 'content_chunks' }));
     child.handle(rpc(2, 'watermark', { valid: true, since: 2_500, relations: ['tags'] }));
     child.handle(rpc(3, 'watermark', { valid: true, since: 2_600, relations: ['content_chunks'] }));
+    child.handle(rpc(4, 'watermark', { valid: true, since: 2_600, relations: ['code_edges_chunk', 'code_edges_symbol'] }));
     await child.close();
-    expect(lines.find((l) => l.t === 'dirty')).toEqual({ t: 'dirty', relation: 'content_chunks' });
+    // A displaced chunk keeps its code edges, which the primary may have removed with it: they are rechecked too.
+    expect(lines.filter((l) => l.t === 'dirty')).toEqual(['content_chunks', 'code_edges_chunk', 'code_edges_symbol'].map((relation) => ({ t: 'dirty', relation })));
     expect(lines.find((l) => l.id === 2)).toMatchObject({ value: { valid: false, invalidated_reason: 'relation_dirty' } });
-    expect(lines.find((l) => l.id === 3)).toMatchObject({ value: { valid: true } });
+    expect(lines.find((l) => l.id === 3)).toMatchObject({ value: { valid: false, invalidated_reason: 'relation_dirty' } });
+    expect(lines.find((l) => l.id === 4)).toMatchObject({ value: { valid: true } });
+  });
+
+  test('a displaced page makes every relation that hangs off a page dirty, not only tags', () => {
+    expect(displacedClosure('pages')).toEqual(['pages', 'tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data',
+      'wanted_links', 'takes', 'synthesis_evidence', 'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions',
+      'files', 'code_edges_chunk', 'code_edges_symbol']);
+    expect(displacedClosure('links')).toEqual(['links']);
+  });
+
+  test('a displacement also rechecks every copied relation whose column the primary sets to NULL when the displaced row goes (a page\'s files)', () => {
+    // test-reads-source-ok[structural]: the SET NULL references are DDL text (src/schema.sql); a new one must join the displaced set, and no runtime call lists them
+    const schema = readFileSync(join(import.meta.dir, '..', 'src', 'schema.sql'), 'utf8');
+    const seedDir = join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src', 'seed');
+    // test-reads-source-ok[structural]: which relations the Rust seed copies is its table list (rust seed sources); the TS follower has no runtime view of it
+    const seed = ['history.rs', 'follow.rs', 'core.rs'].map((f) => readFileSync(join(seedDir, f), 'utf8')).join('\n');
+    const copied = (table: string): boolean => seed.includes(`("${table}",`) || seed.includes(`"${table}" =>`);
+    let checked = 0;
+    for (const parent of ['pages', 'content_chunks', 'takes', 'derived_generations']) {
+      let table = '';
+      for (const line of schema.split('\n')) {
+        const created = /CREATE TABLE IF NOT EXISTS (\w+)/.exec(line);
+        if (created) table = created[1]!;
+        if (!line.includes(`REFERENCES ${parent}(id) ON DELETE SET NULL`) || table === parent || !copied(table)) continue;
+        checked++;
+        expect(displacedClosure(parent)).toContain(table);
+      }
+    }
+    expect(checked).toBeGreaterThan(0); // files.page_id at least
+  });
+
+  test("the dependents a displacement rechecks are the store's DEPENDENTS (rust/crates/gbrain-store/src/seed/follow.rs)", () => {
+    // test-reads-source-ok[structural]: the store's DEPENDENTS is a Rust constant the addon does not export; the TS copy must match it row for row
+    const rust = readFileSync(join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src', 'seed', 'follow.rs'), 'utf8');
+    const block = rust.slice(rust.indexOf('const DEPENDENTS'), rust.indexOf('];', rust.indexOf('const DEPENDENTS')));
+    const parents = new Map<string, string[]>();
+    let depth = 0;
+    let named = true; // the first string after a '(' that opens depth 2 names a parent, at depth 4 a dependent
+    let parent = '';
+    for (const token of block.slice(block.indexOf('=') + 1).matchAll(/[([]|[)\]]|"([a-z_]+)"/g)) {
+      if (token[0] === '(' || token[0] === '[') { depth++; named = token[0] !== '(' || (depth !== 2 && depth !== 4); continue; }
+      if (token[0] === ')' || token[0] === ']') { depth--; continue; }
+      if (named) continue;
+      named = true;
+      if (depth === 2) parents.set(parent = token[1]!, []);
+      else if (depth === 4) parents.get(parent)!.push(token[1]!);
+    }
+    expect(parents.size).toBeGreaterThan(0);
+    for (const [name, deps] of parents) expect(displacedClosure(name).slice(1, 1 + deps.length)).toEqual(deps);
   });
 
   test('a child that does not own the store answers not_owner and writes nothing', async () => {
@@ -1211,6 +1263,491 @@ describe('relation-level writes in the readiness evidence', () => {
     f.publish({ seq: 1, committed_at: 4_242, items: [{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }] });
     await f.settle();
     expect(sent.find((l) => l.t === 'watermark')).toEqual({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 4_242 });
+  });
+
+  /**
+   * A bulk delete by a selector that is not the key (deletePages by slug) sends one rows item per page. The follower takes
+   * each relation-level, and the child adds one lag sample per relation mark it gets, so one write must send one mark per
+   * relation: a mark per selector would add a hundred fast samples for one write and pull the lag p99 under criterion 1's
+   * limit while a slow tail is still there.
+   */
+  const PAGES_PLAN = { relations: [{ relation: 'pages', key: ['id'] }, { relation: 'links', key: ['id'] }], carried: [], not_copied: [], gap_columns: [] };
+  const bulkDelete = (n: number, relation = 'pages'): Invalidation[] => Array.from({ length: n }, (_, i) => ({ kind: 'rows', relation, selector: { source_id: 'default', slug: `p/${i}` }, before_keys: null, deletes: true }) as Invalidation);
+  const follower = (send: (line: string) => void) => new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { send(l); return true; }, rpc: async () => PAGES_PLAN as never });
+
+  test('a bulk delete by a selector that is not the key sends one relation mark per relation, not one per selector', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const dirtied: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PAGES_PLAN as never, onDirty: (r) => dirtied.push(r) });
+    const level: Invalidation = { kind: 'relation', relation: 'links', reason: 'pre_read_busy' };
+    f.publish({ seq: 1, committed_at: 7_000, items: [...bulkDelete(100), level, ...bulkDelete(3, 'links'), level] });
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty')).toEqual([
+      { t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 7_000 },
+      { t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'links', committed_at: 7_000 },
+    ]);
+    expect(dirtied).toEqual(['pages', 'links']);
+    // The next write is its own batch, so it marks again.
+    f.publish({ seq: 2, committed_at: 8_000, items: bulkDelete(2) });
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty').map((l) => l.committed_at)).toEqual([7_000, 7_000, 8_000]);
+  });
+
+  test('with a lag tail over the limit, criterion 1 still fails after a bulk delete by a selector that is not the key', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const { child } = childOn(dir, {}, true, () => clock);
+    let id = 0;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: 1_500 })); // the session start
+    await child.close(); // the child runs each event in turn and reads the clock then: wait for each before the clock moves
+    const write = async (committed: number, settled: number) => {
+      clock = committed;
+      child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: committed });
+      await child.close();
+      clock = settled;
+      child.handle(rpc(++id, 'watermark', { valid: true, since: committed + 1, relations: ['pages'] }));
+      await child.close();
+    };
+    let t = 10_000;
+    for (let i = 0; i < 98; i++, t += 10_000) await write(t, t + 1_000); // 98 writes settled in a second
+    for (let i = 0; i < 2; i++, t += 200_000) await write(t, t + 90_000); // and a tail of 2 over the 60 s limit: p99 is over it
+    const f = follower((l) => child.handle(JSON.parse(l)));
+    clock = t;
+    f.publish({ seq: 1, committed_at: t, items: bulkDelete(100) }); // one deletePages of 100 pages by slug
+    await f.settle();
+    await child.close();
+    clock = t + 5_000;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: t + 1, relations: ['pages'] }));
+    await child.close();
+    const epoch = readFollowerFile(dir)!.lag.epoch;
+    const NOW = new Date('2026-12-01T00:00:00Z');
+    const criterion1 = (p99: number) => evaluateReadiness({
+      epoch_started_at: '2026-10-01T00:00:00Z',
+      follower: { state: 'following', lag_ms: 0, lag_ms_p99_epoch: p99, queue_depth: 0, coverage_watermark: { valid: true, through: 'x', invalidated_reason: null } },
+      reconcile: { consecutive_clean_full_passes: 3, last_clean_full_pass_at: '2026-11-30T23:00:00Z' },
+      seed: { seed_id: 's', finished_at: '2026-10-01T01:00:00Z', unseeded_gap_rows_total: 0 },
+    } as unknown as ShadowStatus, NOW).criteria.find((c) => c.n === 1)!;
+    // Everything else in the document passes criterion 1, so the lag tail alone decides it.
+    expect(criterion1(1_024)).toMatchObject({ state: 'pass' });
+    expect(criterion1(lagP99(epoch)!)).toMatchObject({ state: 'fail', detail: `follower lag p99 ${2 ** lagBucket(90_000)} ms (needs under 60000)` });
+    expect(epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(101); // the bulk delete is one write: one sample
+  });
+
+  /**
+   * The store displaced a page to make room for a write: the page and every relation below it (17 of them) are dirty until a pass
+   * repairs them. That is one event, so it adds one lag sample, not one per relation: 17 samples timed from the displacement would
+   * pull the lag p99 under criterion 1's limit while a slow tail is still there.
+   */
+  test('with a lag tail over the limit, criterion 1 still fails after a write that displaced a page', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    let displaced = 0;
+    const { child, lines } = childOn(dir, { replaceRelationRows: async () => ({ ...RESULT, displaced }) }, true, () => clock);
+    let id = 0;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: 1_500 })); // the session start
+    await child.close();
+    const write = async (committed: number, settled: number) => {
+      clock = committed;
+      child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: committed });
+      await child.close();
+      clock = settled;
+      child.handle(rpc(++id, 'watermark', { valid: true, since: committed + 1, relations: ['pages'] }));
+      await child.close();
+    };
+    let t = 10_000;
+    for (let i = 0; i < 188; i++, t += 10_000) await write(t, t + 1_000); // 188 writes settled in a second
+    for (let i = 0; i < 2; i++, t += 200_000) await write(t, t + 90_000); // and a tail of 2 over the 60 s limit: p99 is over it
+    displaced = 1;
+    clock = t + 100;
+    child.handle(apply(t)); // one write applied fast, and the store displaced a page for it
+    await child.close();
+    clock = t + 5_000;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: t + 200 })); // a full pass repairs every displaced relation
+    await child.close();
+    expect(lines.filter((l) => l.t === 'dirty')).toHaveLength(displacedClosure('pages').length); // every relation is still rechecked
+    expect(displacedClosure('pages')).toHaveLength(17);
+    const epoch = readFollowerFile(dir)!.lag.epoch;
+    expect(lagP99(epoch)).toBe(2 ** lagBucket(90_000)); // the tail still decides p99, so criterion 1 still fails
+    expect(epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(192); // 190 writes, the apply, and one sample for the displacement
+  });
+
+  /**
+   * The displacement's one sample waits for the page AND every relation below it: a pass that repairs only the page (its relations were chosen before the
+   * displacement) must not settle it while the page's chunks, links and timeline rows still differ, or a slow repair of those never reaches the lag p99.
+   */
+  test('a displacement repaired in two passes is sampled when its last dependent relation is repaired', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const { child } = childOn(dir, { replaceRelationRows: async () => ({ ...RESULT, displaced: 1 }) }, true, () => clock);
+    let id = 0;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: 1_500 })); // the session start
+    await child.close();
+    const t = 10_000;
+    clock = t + 100;
+    child.handle(apply(t)); // one write applied fast, and the store displaced a page for it
+    await child.close();
+    clock = t + 5_000;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: t + 200, relations: ['pages'] })); // a pass for the page alone, 5 s later
+    await child.close();
+    expect(readFollowerFile(dir)!.watermark.valid).toBe(false); // the relations below the page still differ
+    expect(readFollowerFile(dir)!.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(1); // only the apply: the displacement is not repaired yet
+    clock = t + 200_000;
+    child.handle(rpc(++id, 'watermark', { valid: true, since: t + 300, relations: displacedClosure('pages').slice(1) })); // the rest, 200 s later
+    await child.close();
+    const file = readFollowerFile(dir)!;
+    expect(file.watermark.valid).toBe(true);
+    expect(file.lag.epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(2); // the apply and one sample for the displacement
+    expect(lagP99(file.lag.epoch)).toBe(2 ** lagBucket(200_000 - 100)); // timed to the last repair, so the slow tail decides p99
+  });
+});
+
+/**
+ * A write that reads its page ids after its call (follow.ts) takes a seat in the follower as it is sent (`pend`). Its batch number and its
+ * page/link count are taken then; every batch published behind it waits, so the child never certifies a time past a write it has not seen.
+ */
+describe('a seat taken by a write that reads after its call', () => {
+  const PLAN = { relations: [{ relation: 'pages', key: ['id'] }, { relation: 'config', key: ['key'] }], carried: [], not_copied: [], gap_columns: [] };
+  const rig = () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
+    return { f, dirtyAt: () => sent.filter((l) => l.reason === 'relation_dirty').map((l) => l.committed_at) };
+  };
+  const level = (relation: string): Invalidation => ({ kind: 'relation', relation, reason: 'pre_read_busy' });
+
+  test('a batch published while an earlier write\'s seat is open waits behind it, and both reach the child in the order their writes were sent', async () => {
+    const { f, dirtyAt } = rig();
+    const fill = f.pend([]);
+    f.publish({ seq: nextSeq(), committed_at: 200, items: [level('config')] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(dirtyAt()).toEqual([]);
+    expect(f.idle()).toBe(false);
+    fill([level('pages')], 100);
+    await f.settle();
+    expect(dirtyAt()).toEqual([100, 200]);
+    expect(f.idle()).toBe(true);
+  });
+
+  test('a seat filled with nothing keeps the batch numbers whole and sends nothing', async () => {
+    const { f, dirtyAt } = rig();
+    f.pend([])([], 1);
+    f.publish({ seq: nextSeq(), committed_at: 2, items: [level('pages')] });
+    await f.settle();
+    expect(dirtyAt()).toEqual([2]);
+    expect(f.blocked()).toBeNull();
+  });
+
+  test('`published` moves when the write is sent; `pageLinkWrites` moves once, when its call commits, so a write comparison that starts before the commit, or while the write runs, sees it, and a sampled write moves it by one (its own)', () => {
+    const { f } = rig();
+    const links: Invalidation = { kind: 'relation', relation: 'links', reason: 'planned' };
+    const fill = f.pend([links]);
+    expect([f.published, f.pageLinkWrites]).toEqual([1, 0]);
+    const sampled = f.pageLinkWrites; // a comparison that starts while the write is still running
+    fill.committed!(); // the call commits during the comparison's read-back
+    expect(f.pageLinkWrites).toBe(sampled + 1);
+    fill([{ kind: 'rows', relation: 'links', selector: { from_page_id: '1' }, before_keys: null }], 1);
+    expect([f.published, f.pageLinkWrites]).toEqual([1, 1]); // the fill after the commit does not count it again
+    // A write planned to touch only tags that turns out to name a page row counts, once, when it fills.
+    const tags = f.pend([{ kind: 'relation', relation: 'tags', reason: 'planned' }]);
+    tags.committed!();
+    expect(f.pageLinkWrites).toBe(1);
+    tags([{ kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: null }], 2);
+    tags([{ kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: null }], 3);
+    expect([f.published, f.pageLinkWrites]).toEqual([2, 2]);
+    // A write whose call never reported its commit (it rejected) counts at its fill.
+    const rejected = f.pend([links]);
+    expect(f.pageLinkWrites).toBe(2);
+    rejected([{ kind: 'relation', relation: 'links', reason: 'write_rejected' }], 4);
+    expect([f.published, f.pageLinkWrites]).toEqual([3, 3]);
+  });
+
+  test('while a seat is open the child is told the follower is behind (`depth`), and told again once it has published', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
+    const fill = f.pend([]);
+    f.pend([])([], 1); // a second seat behind it does not repeat the line
+    expect(sent).toEqual([{ t: 'depth', queued: 1, held_from: null }]); // once, as the first seat opens (its call has not committed)
+    fill([], 2);
+    await f.settle();
+    expect(sent.at(-1)).toEqual({ t: 'depth', queued: 0, held_from: null });
+  });
+
+  test('after `close()` a seated write is recorded as lost as its call commits, before its read, once; a batch published behind an open seat is recorded at once', async () => {
+    const lost: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => PLAN as never, onLost: (r: string) => lost.push(r) } as never);
+    const open = f.pend([level('pages')]); // sent before the close, still running
+    f.close();
+    open.committed!();
+    expect(lost).toEqual(['published_after_close']);
+    open([level('pages')], 1);
+    await f.settle();
+    expect(lost).toEqual(['published_after_close']);
+    const held = f.pend([level('pages')]); // a later write keeps a seat open
+    f.publish({ seq: nextSeq(), committed_at: 2, items: [level('pages')] });
+    expect(lost).toEqual(['published_after_close', 'published_after_close']);
+    held([level('pages')], 3);
+  });
+
+  test('a seat counts as in flight only once its call committed: a write still waiting on a lock, which may roll back, marks no read behind', () => {
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => PLAN as never });
+    const fill = f.pend([level('pages')]);
+    expect(f.inFlight()).toBe(false); // sent, not committed: it has changed nothing a read can see
+    fill.committed!(5);
+    expect(f.inFlight()).toBe(true); // committed, rows not read yet: the child may not have it
+  });
+
+  test('`close()` records every committed write still held: batches behind an open seat and a committed seat not read yet, each once', async () => {
+    const lost: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => PLAN as never, onLost: (r: string) => lost.push(r) } as never);
+    const open = f.pend([level('pages')]); // still running when the serving process gives up on the settle
+    const read = f.pend([level('pages')]); // committed, its read not done
+    read.committed!(1);
+    f.publish({ seq: nextSeq(), committed_at: 2, items: [level('pages')] }); // two committed writes behind the open seat
+    f.publish({ seq: nextSeq(), committed_at: 3, items: [level('pages')] });
+    f.close();
+    expect(lost).toEqual(['held_at_close', 'held_at_close', 'held_at_close']); // the committed seat and both batches: the owner gets a line for each
+    read([level('pages')], 1); // the read ends after the close: already recorded
+    open.committed!();
+    expect(lost).toEqual(['held_at_close', 'held_at_close', 'held_at_close', 'published_after_close']); // the open write commits after the close: recorded once, then
+    open([level('pages')], 4);
+    await f.settle();
+    expect(lost).toHaveLength(4);
+  });
+
+  test('a batch of several relations holds its own commit time until its last apply line: the child cannot certify it after its first relation', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const col = { name: 'id', type: 'integer' };
+    const f = new ShadowFollower({
+      reads: { pauseMs: 0, read: async (fn: (q: unknown) => unknown) => fn({ executeRaw: async (_sql: string, params: string[][]) => [{ follow_guard: 'true', c0: params[0]![0], k0: params[0]![0] }] }), close: async () => {} } as never,
+      rpc: async () => ({ relations: [{ relation: 'pages', key: ['id'] }, { relation: 'links', key: ['id'] }] }) as never,
+      send: (line) => { sent.push(JSON.parse(line)); return true; },
+    });
+    for (const relation of ['pages', 'links']) (f as unknown as { reads: Map<string, Promise<unknown>> }).reads.set(relation, Promise.resolve({ columns: [col], key: [col], select: 'test' }));
+    f.publish({ seq: nextSeq(), committed_at: 50, items: ['pages', 'links'].map((relation) => ({ kind: 'rows' as const, relation, selector: { id: '1' }, before_keys: null })) });
+    await f.settle();
+    expect(sent.filter((l) => l.t === 'apply').map((l) => [l.relation, l.held_from])).toEqual([['pages', 50], ['links', null]]);
+  });
+
+  test('a write that commits after its seat timed out still publishes: a full pass between the timeout and the commit cannot hide it', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
+    jest.useFakeTimers();
+    let fill: ReturnType<ShadowFollower['pend']>;
+    try {
+      fill = f.pend([]);
+      jest.advanceTimersByTime(PEND_TIMEOUT_MS + 1);
+      jest.runOnlyPendingTimers();
+    } finally { jest.useRealTimers(); }
+    await f.settle();
+    expect(sent.filter((l) => l.t === 'watermark').map((l) => l.reason)).toEqual(['invalid:pend_timeout']);
+    expect(f.idle()).toBe(true);
+    // A full pass may run and restore coverage here; the write commits later, and its items must still reach the child.
+    fill!([{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }], 300);
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty').map((l) => [l.relation, l.committed_at])).toEqual([['pages', 300]]);
+    expect(f.idle()).toBe(true);
+    // A second fill of the same seat is still ignored.
+    fill!([{ kind: 'relation', relation: 'config', reason: 'pre_read_busy' }], 400);
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty').length).toBe(1);
+  });
+
+  test('past FOLLOW_QUEUE_BOUND open seats a write gets no seat: the watermark goes invalid at once, and its items still publish when it completes', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
+    const seats = Array.from({ length: FOLLOW_QUEUE_BOUND }, () => f.pend([]));
+    const notDepth = () => sent.filter((l) => l.t !== 'depth');
+    expect(notDepth()).toEqual([]);
+    const over = f.pend([]);
+    expect(notDepth().map((l) => l.reason)).toEqual(['queue_overflow']);
+    expect(f.quietMark()).toBe(-1);
+    for (const fill of seats) fill([], 1);
+    await f.settle();
+    over([{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }], 500);
+    over([{ kind: 'relation', relation: 'config', reason: 'pre_read_busy' }], 600);
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty').map((l) => [l.relation, l.committed_at])).toEqual([['pages', 500]]);
+    expect(f.idle()).toBe(true);
+  });
+
+  test('the quiet mark: no mark while a seat is open, and a mark is broken by any seat taken after it', () => {
+    const { f } = rig();
+    expect(f.quietMark()).toBe(0);
+    expect(f.quietSince(f.quietMark())).toBe(true);
+    const fill = f.pend([]);
+    expect(f.quietMark()).toBe(-1);
+    expect(f.quietSince(-1)).toBe(false);
+    fill([], 1);
+    const mark = f.quietMark();
+    expect(f.quietSince(mark)).toBe(true);
+    f.pend([])([], 2); // taken and filled between the mark and the check
+    expect(f.quietSince(mark)).toBe(false);
+  });
+});
+
+describe('dirty passes', () => {
+  test('relations marked while a pass runs join one queued dirty pass, never one pass per debounce', async () => {
+    jest.useFakeTimers();
+    try {
+      const dir = tmp();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let states = 0;
+      const rpc = (async (method: string) => {
+        if (method === 'state') { states++; if (states === 1) await gate; }
+        throw Object.assign(new Error('stop here'), { code: 'stopped' });
+      }) as never;
+      const reconciler = new Reconciler({ dir, rpc, reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined } });
+      const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+      const running = reconciler.run('full');
+      await flush();
+      expect(states).toBe(1);
+      for (const relation of ['pages', 'links', 'link_relationships']) {
+        reconciler.markDirty(relation);
+        jest.advanceTimersByTime(2_100);
+        await flush();
+      }
+      release();
+      await running;
+      await flush();
+      expect(states).toBe(2); // the full pass, then one dirty pass for all three
+      reconciler.markDirty('tags');
+      jest.advanceTimersByTime(2_100);
+      await flush();
+      expect(states).toBe(3); // a mark after the queued pass started gets its own
+      reconciler.stop();
+    } finally { jest.useRealTimers(); }
+  });
+});
+
+/**
+ * Seats queue batches in the order their writes were sent, not the order they committed: a seated write that committed late can reach the child before a
+ * batch that committed earlier and waited behind its seat. The child must not certify a time past a commit the serving process still holds.
+ */
+describe('the coverage watermark and commits still on the serving side', () => {
+  test('a seated write applied first does not carry the watermark past an earlier commit still queued behind it', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    let clock = 1_000;
+    const { child } = childOn(dir, {}, true, () => clock);
+    clock = 1_002;
+    child.handle(rpc(1, 'watermark', { valid: true, since: 1_001 }));
+    await child.close();
+    let reached!: () => void;
+    let go!: () => void;
+    const at = new Promise<void>((resolve) => { reached = resolve; });
+    const gate = new Promise<void>((resolve) => { go = resolve; });
+    let reads = 0;
+    const f = new ShadowFollower({
+      reads: { pauseMs: 0, read: async (fn: (q: unknown) => unknown) => { if (++reads === 2) { reached(); await gate; } return fn({ executeRaw: async (_sql: string, params: string[][]) => [{ follow_guard: 'true', c0: params[0]![0], k0: params[0]![0] }] }); }, close: async () => {} } as never,
+      rpc: async () => ({ relations: [{ relation: 'timeline_entries', key: ['id'] }, { relation: 'pages', key: ['id'] }] }) as never,
+      send: (line) => { child.handle(JSON.parse(line)); return true; },
+    });
+    const col = { name: 'id', type: 'integer' };
+    for (const relation of ['pages', 'timeline_entries']) (f as unknown as { reads: Map<string, Promise<unknown>> }).reads.set(relation, Promise.resolve({ columns: [col], key: [col], select: 'test' }));
+    const seated: Invalidation = { kind: 'rows', relation: 'timeline_entries', selector: { id: '8' }, before_keys: null };
+    const fill = f.pend([seated]);
+    f.publish({ seq: nextSeq(), committed_at: 2_000, items: [{ kind: 'rows', relation: 'pages', selector: { id: '7' }, before_keys: null }] }); // waits behind the seat
+    clock = 3_000;
+    fill([seated], 3_000); // the seated write committed later, at 3000, and goes first
+    await at; // its rows are applied; the write that committed at 2000 is still being read on the serving side
+    await child.close();
+    const held = readFollowerFile(dir)!.watermark;
+    expect(held.valid).toBe(true);
+    expect(Date.parse(held.through!)).toBeLessThan(2_000);
+    go();
+    await f.settle();
+    await child.close();
+    expect(Date.parse(readFollowerFile(dir)!.watermark.through!)).toBe(3_000); // both applied: the watermark moves on
+  });
+});
+
+describe('a committed write with no seat to wait in', () => {
+  const PLAN = { relations: [{ relation: 'pages', key: ['id'] }, { relation: 'config', key: ['key'] }], carried: [], not_copied: [], gap_columns: [] };
+  const rig = () => {
+    const lost: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => PLAN as never, onLost: (r) => lost.push(r) });
+    return { f, lost };
+  };
+  const pages: Invalidation[] = [{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }];
+  /** The serving process's clean close (attach.ts): a bounded settle, `close()`, and a seal only when it settled and the follower is idle. */
+  const closeLikeAttach = async (f: ShadowFollower): Promise<boolean> => {
+    const settled = await Promise.race([f.settle().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 100))]);
+    f.close();
+    return settled && f.idle();
+  };
+  const planRead = async (f: ShadowFollower): Promise<void> => { f.pend([])([], 1); await f.settle(); };
+  const expectHeldAtClose = async (f: ShadowFollower, lost: string[], fill: (items: readonly Invalidation[], at: number) => void, at: number): Promise<void> => {
+    expect(f.inFlight()).toBe(true);
+    expect(f.idle()).toBe(false);
+    expect(await closeLikeAttach(f)).toBe(false); // no seal while a committed write is unread
+    expect(lost).toEqual(['held_at_close']);
+    fill(pages, at); // its read ends after the close: recorded once, already
+    await f.settle();
+    expect(f.idle()).toBe(true);
+    expect(lost).toEqual(['held_at_close']);
+  };
+
+  test('a write that got no seat (every seat open) and committed is held until its read publishes: a clean close does not seal, and records it as held at close', async () => {
+    const { f, lost } = rig();
+    await planRead(f);
+    const seats = Array.from({ length: FOLLOW_QUEUE_BOUND }, () => f.pend([]));
+    const over = f.pend(pages);
+    for (const s of seats) s([], 2);
+    await f.settle();
+    over.committed!(3_000);
+    await expectHeldAtClose(f, lost, over, 3_000);
+  });
+
+  test('a write that committed after its seat timed out is held until its read publishes', async () => {
+    const { f, lost } = rig();
+    await planRead(f);
+    jest.useFakeTimers();
+    let fill!: ReturnType<ShadowFollower['pend']>;
+    try { fill = f.pend(pages); jest.advanceTimersByTime(PEND_TIMEOUT_MS + 1); } finally { jest.useRealTimers(); }
+    await f.settle();
+    fill.committed!(5_000);
+    await expectHeldAtClose(f, lost, fill, 5_000);
+  });
+
+  test('a write that committed and whose seat then timed out is held until its read publishes', async () => {
+    const { f, lost } = rig();
+    await planRead(f);
+    jest.useFakeTimers();
+    let fill!: ReturnType<ShadowFollower['pend']>;
+    try { fill = f.pend(pages); fill.committed!(4_000); jest.advanceTimersByTime(PEND_TIMEOUT_MS + 1); } finally { jest.useRealTimers(); }
+    await expectHeldAtClose(f, lost, fill, 4_000);
+  });
+});
+
+describe('a hold release that arrives while an invalidation is still queued', () => {
+  /** Lines in the order the serving process sends them: a write that committed at 13_000 applied while one at 12_000 still held, then that write's mark. */
+  const start = async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    const { child, lines } = childOn(dir, {}, true, () => 10_000);
+    child.handle(rpc(1, 'watermark', { since: 10_500 }));
+    child.handle(apply(13_000, { queued: 1, held_from: 12_000 }));
+    child.handle(rpc(2, 'state'));
+    child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'links', committed_at: 12_000 });
+    return { child, lines };
+  };
+  const through = (lines: Array<Record<string, unknown>>, id: number): number => Date.parse((lines.find((l) => l.id === id)!.value as { through: string }).through);
+
+  test('a depth line that releases the hold does not let a state asked before the mark ran claim coverage past the write it marks', async () => {
+    const { child, lines } = await start();
+    child.handle({ t: 'depth', queued: 0, held_from: null });
+    await child.pending();
+    expect(through(lines, 2)).toBeLessThan(12_000);
+  });
+
+  test('an apply line with nothing held does the same', async () => {
+    const { child, lines } = await start();
+    child.handle(apply(14_000, { seq: 3, generation: 2, queued: 0, held_from: null }));
+    await child.pending();
+    expect(through(lines, 2)).toBeLessThan(12_000);
   });
 });
 

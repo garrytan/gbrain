@@ -14,8 +14,8 @@
 use super::privacy::page_hidden;
 use super::repair::{PAGE_EXTRACTION_SOURCES, context_head};
 use super::{
-    FactRecord, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine,
-    source_rows, write_fact,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy,
+    hidden_by_quarantine, source_rows, write_fact,
 };
 use crate::Store;
 use crate::env::{civil_from_days, days_from_civil};
@@ -129,7 +129,7 @@ fn conflict_pairs(
             Some(Claim {
                 row: r,
                 value,
-                bucket: claim_bucket(r.claim_period.as_deref(), r.valid_from_us),
+                bucket: claim_bucket(r.claim_period.as_deref(), r.at_us()),
             })
         })
         .collect();
@@ -173,8 +173,8 @@ fn conflict_pairs(
                 {
                     continue;
                 }
-                let older = o.row.valid_from_us < n.row.valid_from_us
-                    || (o.row.valid_from_us == n.row.valid_from_us && o.row.id < n.row.id);
+                let older = o.row.at_us() < n.row.at_us()
+                    || (o.row.at_us() == n.row.at_us() && o.row.id < n.row.id);
                 if !older {
                     continue;
                 }
@@ -352,12 +352,14 @@ impl Store {
         let trust = TrustPolicy::parse(q.min_trust.as_deref(), q.suppress_flagged)?;
         let now = self.env.now_micros();
         let read = self.read()?;
-        let readable = |row: &FactRecord| -> Result<bool> {
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut readable = |row: &FactRecord| -> Result<bool> {
             Ok(row.active(now)
                 && (!q.remote || row.visibility == "world")
-                && !hidden_by_policy(&*read, row, &q.exclude_private)?
+                && !hidden_by_policy(&*read, row, &q.exclude_private, &mut owner_only)?
                 && !hidden_by_deleted_page(&*read, row)?
                 && !hidden_by_quarantine(&*read, row)?
+                && !super::hidden_by_rederive(&*read, row)?
                 && trust.admits(&*read, "facts", row.id, row.tier())?)
         };
         let mut out = Vec::new();

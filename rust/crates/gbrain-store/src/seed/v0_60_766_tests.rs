@@ -318,9 +318,9 @@ fn dump(read: &dyn KvRead) -> Vec<(Vec<u8>, Vec<u8>)> {
 
 /// The records that differ between two stores seeded from the same rows at different times or
 /// with different ids: the brain id, the clocks, the record file's own counters, and the shared
-/// skill catalog's random token secret (`x 0x04`), which a fresh store writes and an older store
+/// skill catalog's random token secret (`x 0x0d`), which a fresh store writes and an older store
 /// gets the first time it is read (`Store::shared_skill_token_secret`), and the stamp a new seed writes
-/// (`owner_only_marks::MIRROR_STAMP`), which an old seed never wrote.
+/// (`owner_only_marks::MIRROR_MARKER`), which an old seed never wrote.
 fn volatile(key: &[u8]) -> bool {
     [
         b"Mformat".as_slice(),
@@ -329,7 +329,7 @@ fn volatile(key: &[u8]) -> bool {
         b"M\0seq",
         b"Ctrust.backfill_completed_at",
         b"Cwrite_gate.scan_baseline",
-        &[keys::ACCESS_MEMBERS, 0x04],
+        &[keys::ACCESS_MEMBERS, crate::shared_skill_members::STATE],
     ]
     .contains(&key)
 }
@@ -352,15 +352,26 @@ fn steady(key: &[u8], value: &[u8]) -> Vec<u8> {
 fn an_old_seeded_store_reads_owner_only_closed_and_held_and_a_new_one_open() {
     let state = |s: &Store| {
         let state = s.owner_only_mark_state().unwrap();
-        (state.held, state.closed, state.row_security)
+        (
+            state.held,
+            state.closed,
+            state.row_security,
+            state.mirror_gap,
+        )
     };
-    assert_eq!(state(&old_store()), (true, true, false));
-    assert_eq!(state(&new_store()), (false, false, false));
+    assert_eq!(
+        state(&old_store()),
+        (true, true, false, Some("absent".to_owned()))
+    );
+    assert_eq!(state(&new_store()), (false, false, false, None));
 }
 
 #[test]
 fn every_record_the_old_seed_wrote_matches_this_builds_seed() {
     let (old, new) = (old_store(), new_store());
+    // This build's writes leave keyword postings pending until a fold (store format 13); fold them
+    // so both stores hold the postings themselves.
+    new.write(|w| crate::keyword::fold_pending(w)).unwrap();
     let old = dump(&*old.read().unwrap());
     let new = dump(&*new.read().unwrap());
     let keep = |records: Vec<(Vec<u8>, Vec<u8>)>| -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {

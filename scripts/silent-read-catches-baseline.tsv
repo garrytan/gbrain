@@ -94,7 +94,7 @@ src/commands/doctor/checks/calibration.ts#checkHiddenBySearchPolicy	capability_r
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	capability_refusal_swallowed	2
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	catch_empty	1	audit health-5: link_resolution_opportunity answers ok "Skipped"
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	promise_catch_empty	1
-src/commands/doctor/checks/calibration.ts#checkSubagentHealth	capability_refusal_swallowed	2
+src/commands/doctor/checks/calibration.ts#checkSubagentHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkVoiceGateHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/captured-facts.ts#capturedFactsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/chat-fallback.ts#checkChatFallbackChain	catch_empty	2
@@ -262,7 +262,6 @@ src/commands/doctor/checks/pglite-worker.ts#computePoolReapHealthCheck	catch_emp
 src/commands/doctor/checks/pglite-worker.ts#computeWorkerOomLoopCheck	catch_empty	3
 src/commands/doctor/checks/postgres-tls.ts#runPostgresTls	capability_refusal_swallowed	1
 src/commands/doctor/checks/postgres-tls.ts#runPostgresTls	catch_empty	1
-src/commands/doctor/checks/privacy-label-ignored.ts#privacyLabelIgnoredCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/projection-readiness.ts#checkProjectionReadiness	capability_refusal_swallowed	1
 src/commands/doctor/checks/projection-readiness.ts#checkProjectionReadiness	promise_catch_empty	2
 src/commands/doctor/checks/projection-readiness.ts#runProjectionResident	catch_empty	1
@@ -397,7 +396,7 @@ src/commands/hook.ts#clearDriftStatus	catch_empty	1
 src/commands/hook.ts#dirtyTreePush	catch_empty	1
 src/commands/hook.ts#gcOldFiles	catch_empty	1
 src/commands/hook.ts#hookSessionEnd	catch_empty	2
-src/commands/hook.ts#hookSessionStart<anon@1>	catch_empty	1
+src/commands/hook.ts#hookSessionStart<anon@3>	catch_empty	1
 src/commands/hook.ts#memoryDigest	catch_empty	1
 src/commands/hook.ts#pendingPushFailureBanner	catch_empty	1
 src/commands/hook.ts#pushStatusNote	catch_empty	1
@@ -1726,7 +1725,7 @@ src/core/repo-visibility.ts#readCachedPrivateVerdict	catch_empty	1
 src/core/repo-visibility.ts#writeVisibilityCache	catch_empty	1
 src/core/runtime-build.ts#installedVersion	catch_empty	1
 src/core/runtime-build.ts#runtimeInstallRoot	catch_empty	1
-src/core/rust-engine.ts#RustEngine._open	promise_catch_empty	1
+src/core/rust-engine.ts#RustEngine._openAdmitted	promise_catch_empty	1
 src/core/rust-engine/addon-loader.ts#readCachedManifest	catch_empty	1
 src/core/rust-engine/chunk-input.ts#defaultModel	catch_empty	1
 src/core/rust-engine/store-members/chunks.ts#writeChunks	promise_catch_empty	1
@@ -1900,10 +1899,8 @@ src/core/setup/launcher-lanes.ts#readJson	catch_empty	1
 src/core/setup/local-receipts.ts#parse	catch_empty	1
 src/core/setup/openclaw-skill-plugin.ts#openclawRoster	catch_empty	1
 src/core/setup/openclaw-skill-plugin.ts#readOpenclawSkillState	catch_empty	1
-src/core/setup/openclaw-skill-plugin.ts#turnOpenclawSkillOff	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#installedAccess	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#openclawPluginRegistered	catch_empty	1
-src/core/setup/openclaw-turn-plugin.ts#removeOpenclawTurnPlugin	catch_empty	1
 src/core/setup/pi-skill-extension.ts#readPiSkillState	catch_empty	1
 src/core/setup/skill-resolver-config.ts#readJsonObjectSafe	catch_empty	1
 src/core/setup/skills-block.ts#codexPairedIndex	catch_empty	1
@@ -1972,7 +1969,6 @@ src/core/skills/resolver/daily-log.ts#appendDailyLogSync	catch_empty	1
 src/core/skills/resolver/daily-log.ts#readRecentDailyLog	catch_empty	1
 src/core/skills/resolver/frontmatter.ts#yamlFields	catch_empty	1
 src/core/skills/resolver/hook-lane.ts#HOOK_SPECIFIC_IO.read	catch_empty	1
-src/core/skills/resolver/hook-lane.ts#scheduleStaleRebuilds	catch_empty	1
 src/core/skills/resolver/hook-lane.ts#skillResolverOwner	catch_empty	1
 src/core/skills/resolver/lock.ts#releaseLeaseAsync	catch_empty	1
 src/core/skills/resolver/resolve.ts#turnStaleness	catch_empty	1

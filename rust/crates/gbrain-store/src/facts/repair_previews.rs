@@ -95,7 +95,9 @@ impl Store {
         )?;
         let mut rows: Vec<FactRecord> = source_rows(&*self.read()?, &a.source_id)?
             .into_iter()
-            .filter(|f| f.expired_at_us.is_none() && iso(f.valid_from_us)[..10] == a.day)
+            .filter(|f| {
+                f.expired_at_us.is_none() && f.valid_from().is_some_and(|v| iso(v)[..10] == a.day)
+            })
             .collect();
         rows.sort_by_key(|f| f.id);
         Ok(rows
@@ -205,6 +207,7 @@ impl Store {
                         && d.value_hash.is_some()
                         && d.value_hash == f.value_hash
                         && d.source_markdown_slug.as_deref() == Some(f.source.as_str())
+                        && d.valid_from().is_some()
                         && d.valid_from_us == f.valid_from_us
                 });
                 out.push((

@@ -21,6 +21,8 @@
 
 import { resolverHealthEntry, retrievalReflexEntry, skillConformanceEntry } from './checks/skill-group.ts';
 import { skillHealthEntry } from './checks/skill-health.ts';
+import { skillSaveHooksEntry } from './checks/skill-save-hooks.ts';
+import { skillFollowHealthEntry } from './checks/skill-follow-health.ts';
 import {
   bootstrapChecksEntry,
   memorableRelayEntry,
@@ -108,7 +110,15 @@ import { legacyJobAuthorityEntry } from './checks/legacy-job-authority.ts';
 import { legacyTokenGrantsEntry } from './checks/legacy-token-grants.ts';
 import { unscopedMultiUserTokenEntry } from './checks/unscoped-multi-user-token.ts';
 import { grantNewOpsEntry } from './checks/grant-new-ops.ts';
-import { linksExtractionLagEntry, syncFreshnessEntry, searchModeEntry } from './checks/sync-search.ts';
+import {
+  linksExtractionLagEntry,
+  syncFreshnessEntry,
+  searchModeEntry,
+  wedgedQueueEntry,
+  orphanedPrivateQueueEntry,
+  googleOauthEntry,
+  graphSignalsCoverageEntry,
+} from './checks/sync-search.ts';
 import { persistenceConsumersEntry, serveBuildDriftEntry } from './checks/persistence-consumers.ts';
 import { ownerHostStaleEntry } from './checks/owner-host-stale.ts';
 import { embeddingPlaneDisagreementEntry } from './checks/embedding-plane.ts';
@@ -131,6 +141,7 @@ import { firstSessionSuggestionEntry } from './checks/first-session-suggestion.t
 import { memoryProposalsEntry } from './checks/memory-proposals.ts';
 import { policyValidEntry } from './checks/policy-valid.ts';
 import { policyServedEntry } from './checks/policy-served.ts';
+import { policyHookEntry } from './checks/policy-hook.ts';
 import { rulesRegressionEntry } from './checks/rules-regression.ts';
 import { supersessionCalibrationEntry } from './checks/supersession-calibration.ts';
 import { factAdmissionFloorsEntry } from './checks/fact-admission-floors.ts';
@@ -226,6 +237,8 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   retrievalReflexEntry,
   skillConformanceEntry,
   skillHealthEntry,
+  skillSaveHooksEntry,
+  skillFollowHealthEntry,
   skillpackUpdateEntry,
   bootstrapChecksEntry,
   memorableRelayEntry,
@@ -353,6 +366,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   memoryProposalsEntry,
   policyValidEntry,
   policyServedEntry,
+  policyHookEntry,
   rulesRegressionEntry,
   unlinkedFactsEntry,
   edgeValidityEntry,
@@ -425,6 +439,10 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   ownerIdentityEntry,
   fenceIntegrityEntry,
   searchModeEntry,
+  wedgedQueueEntry,
+  orphanedPrivateQueueEntry,
+  googleOauthEntry,
+  graphSignalsCoverageEntry,
 ];
 
 /**

@@ -21,14 +21,15 @@ import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../
 import { readManagedStorage, storageLine } from '../shadow/managed-gate.ts';
 import {
   checkRuntimeFloor, checkSeedDisk, diskFailureObject, diskRefusalLines, estimateLine, estimateSeedBytes, freeBytesFor, sqlstateOf,
-  SKIP_DISK_CHECK_FLAG, type FreeBytesResult, type SeedCountFailure, type SeedEstimate, type SeedRelationSizing,
+  SKIP_DISK_CHECK_FLAG, type FreeBytesResult, type SeedCountFailure, type SeedEstimate, type SeedRelationSizing, type SeedSizing,
 } from '../shadow/seed-disk.ts';
 import {
   partialSeedStatus, PGLITE_NO_CAP_WARNING, PGLITE_WARN_ROWS, runPieceSeed, SEED_IMPORT_CALL_ROWS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_BYTES,
   SeedStop, type PieceSeedRecord, type PieceTarget,
 } from '../shadow/seed-pieces.ts';
+import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
 import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath, writeSeedIncomplete } from '../shadow/seed-progress.ts';
-import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
+import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordEntryExists, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
 import { readShadowState } from '../shadow/state.ts';
 
@@ -63,6 +64,11 @@ export interface SeedArgs {
   budgetSource: 'flag' | typeof SEED_BUDGET_ENV | 'default';
   /** Rows per import call from `--batch-rows`; null means the piece seed's default calls (up to 10000 rows or 16 MiB). */
   batchRows: number | null;
+  /**
+   * Set only by `reseed`: the estimate its disk floor accepted before it stopped shadow mode and moved the old store. The
+   * admission check reads it instead of a new estimate, and still reads free space now; the runtime floor between pieces stays.
+   */
+  acceptedEstimate?: SeedEstimate;
 }
 
 /** Flags of other shadow commands, named back when given to `seed`; any other unknown token is reported by position only. */
@@ -127,6 +133,11 @@ interface Failure {
   facts?: string[];
   detail?: Record<string, unknown>;
   effects: { confirmed: string[]; unknown: string[] };
+}
+
+/** A refusal of the primary's checks (`checkedStop`) is the command's answer, never an unknown size or an unreadable count. */
+function rethrowCheckedStop(e: unknown): void {
+  if (e instanceof SeedReadsLimitedError || (e as { code?: unknown } | null)?.code === 'brain_changed') throw e;
 }
 
 class SeedRun {
@@ -218,6 +229,27 @@ class SeedRun {
     });
   }
 
+  /**
+   * The two refusals the checks of the primary raise with a document of their own (so `reseed --json` carries them whole):
+   * a login whose reads of a table are limited (`seed_reads_limited`, seed-reads.ts), and a run held to the schema its plan
+   * approved that no longer resolves to it (`brain_changed`, schema-bound.ts). Null for any other error.
+   */
+  checkedStop(e: unknown): number | null {
+    if (e instanceof SeedReadsLimitedError) {
+      // One line per err() call, so the last line stderr carries is the way out. No URL or credential is in the error.
+      if (this.a.json) this.deps.out(JSON.stringify(e.toJSON(), null, 2));
+      for (const line of e.message.split('\n')) this.deps.err(line);
+      return 1;
+    }
+    if ((e as { code?: unknown } | null)?.code === 'brain_changed') {
+      const message = 'the PostgreSQL schema the brain resolves to is not the one this reseed was planned for, so no row was copied';
+      if (this.a.json) this.deps.out(JSON.stringify({ code: 'brain_changed', message }, null, 2));
+      this.deps.err(`engine shadow: brain_changed: ${message}. Put the connection back as it was when the plan was made (the same database_url, and the same search_path and schema privileges for its database and role), then run the same command again.`);
+      return 1;
+    }
+    return null;
+  }
+
   /** An unexpected error: its raw text goes to a private trace file, never to a terminal or --json. */
   unexpected(e: unknown): number {
     const trace = randomBytes(6).toString('hex');
@@ -245,7 +277,7 @@ class SeedRun {
       return await this.locked();
     } catch (e) {
       // estimate, retire, restart and store-open errors land here: same typed or traced exit as the copy.
-      return e instanceof SeedStop ? this.stopFailure(e) : this.unexpected(e);
+      return e instanceof SeedStop ? this.stopFailure(e) : this.checkedStop(e) ?? this.unexpected(e);
     } finally {
       lock.release();
     }
@@ -253,11 +285,16 @@ class SeedRun {
 
   private async locked(): Promise<number> {
     const { dir } = this.brain;
-    const finished = existsSync(seedRecordPath(dir));
+    const finished = seedRecordEntryExists(dir);
     const record = readSeedRecord(dir);
     if (readShadowState(dir)?.enabled) {
       this.err('engine shadow: stop shadow mode first (gbrain engine shadow stop): its child holds the Rust store. Nothing was written.');
       return this.refuse('shadow_running', 'Run gbrain engine shadow stop, then run the seed again.');
+    }
+    if (this.a.restart && finished && !record) {
+      // A seed.json this build cannot read is not a finished seed: say so, and keep the store (the way out is the user's).
+      this.err('engine shadow: seed.json exists in the shadow directory and cannot be read, so --restart keeps the store. Restore seed.json from a backup, or replace that seed with gbrain engine shadow seed --reseed (a preview; it moves the store and seed.json aside and deletes nothing). Nothing was changed.');
+      return this.refuse('restart_finished', 'Restore seed.json from a backup, or replace that seed with gbrain engine shadow seed --reseed (a preview).');
     }
     if (this.a.restart && finished) {
       this.err(`engine shadow: --restart only clears a partial store that a stopped seed left; this seed finished (seed.json exists). To replace it, run gbrain engine shadow seed --reseed (a preview).`);
@@ -305,6 +342,7 @@ class SeedRun {
       this.deps.out(`  moves ${plan.moves.join(' and ')} to ${plan.to}/ (nothing is deleted; ${plan.keeps} stay where they are)`);
       this.deps.out(`  then ${plan.then}`);
       this.deps.out('To go ahead: gbrain engine shadow seed --reseed --yes');
+      this.deps.out('With shadow mode on, or to bind the run to a plan hash: gbrain engine shadow reseed --plan');
     }
     return 3;
   }
@@ -323,16 +361,18 @@ class SeedRun {
         this.serverVersion = row?.v ?? null;
       } catch (e) { // silent-read-ok: the version only shapes the start line; the preflight reads it again and stops on a failure
         rethrowCapabilityRefusal(e);
+        rethrowCheckedStop(e);
       }
     }
     // The disk check runs before anything is opened or deleted.
-    const sized = await this.estimate(primary, load.addon);
+    const accepted = this.a.acceptedEstimate;
+    const sized = accepted ? { estimate: accepted, rows: accepted.relations.reduce((a, r) => a + r.remaining_rows, 0) } : await this.estimate(primary, load.addon);
     if (sized.rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
     if (!this.a.json) this.err(`engine shadow: ${estimateLine(sized.estimate)}`);
     const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: this.a.skipDiskCheck });
     if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
     if (check.skipped) this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
-    if (this.a.reseed && !(await this.retireFinished(load.addon, existsSync(seedRecordPath(this.brain.dir)) ? null : this.interruptedRetirement()))) return this.refuse('reseed_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --reseed --yes again.');
+    if (this.a.reseed && !(await this.retireFinished(load.addon, seedRecordEntryExists(this.brain.dir) ? null : this.interruptedRetirement()))) return this.refuse('reseed_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --reseed --yes again.');
     if (this.a.restart) {
       if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l)))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
       removeSeedProgress(this.brain.dir);
@@ -409,7 +449,7 @@ class SeedRun {
       return 0;
     } catch (e) {
       if (e instanceof SeedStop) return this.stopFailure(e);
-      return this.unexpected(e);
+      return this.checkedStop(e) ?? this.unexpected(e);
     } finally {
       unsubscribe();
       if (grace) clearTimeout(grace);
@@ -463,6 +503,7 @@ class SeedRun {
       for (const r of rows) present.set(r.relname, Number(r.n));
     } catch (e) {
       rethrowCapabilityRefusal(e);
+      rethrowCheckedStop(e);
       countFailure = { cause: 'count_sqlstate', detail: sqlstateOf(e) ?? undefined };
     }
     for (const relation of tables) {
@@ -482,6 +523,7 @@ class SeedRun {
         relations.push({ relation, cappedCount: n, ...(left !== undefined ? { remainingRows: left } : {}) });
       } catch (e) {
         rethrowCapabilityRefusal(e);
+        rethrowCheckedStop(e);
         this.budgetDue(relation); // a count cut short by the budget is the budget's stop, not an unknown size
         const state = sqlstateOf(e);
         countFailure = state === '57014' ? { cause: 'count_timeout', relation } : { cause: 'count_sqlstate', relation, detail: state ?? undefined };
@@ -494,10 +536,30 @@ class SeedRun {
       dims = Number.isInteger(n) && n >= 0 ? n : null;
     } catch (e) { // silent-read-ok: unknown dimensions mark the estimate unresolved (embedding_dimensions), never a smaller size
       rethrowCapabilityRefusal(e);
+      rethrowCheckedStop(e);
       dims = null;
     }
     const estimate = estimateSeedBytes({ relations, embeddingDimensions: dims, countFailure });
     return { estimate, rows: estimate.relations.reduce((a, r) => a + r.remaining_rows, 0) };
+  }
+
+  /** The estimate of a fresh copy, for `reseed`'s disk floor; the seed itself runs the same `estimate`. */
+  async sizeFresh(): Promise<SeedSizing> {
+    let primary: BrainEngine;
+    try {
+      primary = await this.deps.openPrimary();
+    } catch (e) {
+      return { ok: false, kind: 'brain', code: shortCode(e, 'open_failed') };
+    }
+    try {
+      const load = await this.deps.loadAddon();
+      if (!load.ok) return { ok: false, kind: 'addon', code: `${load.code}: ${load.reason}` };
+      return { ok: true, estimate: (await this.estimate(primary, load.addon)).estimate };
+    } catch (e) {
+      return { ok: false, kind: 'sizing', code: shortCode(e, 'sizing_failed') };
+    } finally {
+      await primary.disconnect().catch(() => undefined);
+    }
   }
 
   /** The `retired/` directory an interrupted `--reseed --yes` was filling, read from its generation marker; null when there is none. */
@@ -545,12 +607,12 @@ class SeedRun {
         }
         begin();
         // seed.json first: a stop between the two moves leaves a store with no completion record, and the marker above says so.
-        if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
+        if (seedRecordEntryExists(dir)) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
         renameSync(this.storePath, join(to, 'store'));
       } finally {
         await probe.close().catch(() => undefined);
       }
-    } else if (existsSync(seedRecordPath(dir))) {
+    } else if (seedRecordEntryExists(dir)) {
       begin();
       renameSync(seedRecordPath(dir), join(to, 'seed.json'));
     }
@@ -633,6 +695,20 @@ export function renderPieceSeed(r: PieceSeedRecord, path: string, resumed: boole
   out(`  convergence: the pieces are not one snapshot; shadow mode's follower and its first full reconcile catch up${behind.length ? `, except ${behind.length} famil${behind.length === 1 ? 'y' : 'ies'} of change (seed.json convergence.not_caught_up)` : ''}`);
 }
 
+/** An error's own short code, or `fallback`: never driver text. */
+function shortCode(e: unknown, fallback: string): string {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : fallback;
+}
+
+/**
+ * The estimate the seed's disk check reads, for a fresh copy of the brain (nothing resumed). `reseed` checks its floor with it
+ * before it stops shadow mode or moves the old store, so the seed it starts is never refused for disk after the store has moved.
+ */
+export async function sizeFreshSeed(brain: Brain, deps: SeedCommandDeps): Promise<SeedSizing> {
+  return await new SeedRun(brain, { json: true, reseed: true, yes: true, restart: false, skipDiskCheck: false, budgetMs: null, budgetSource: 'default', batchRows: null }, deps).sizeFresh();
+}
+
 export async function runSeedCommand(brain: Brain, a: SeedArgs, deps: SeedCommandDeps): Promise<number> {
   return new SeedRun(brain, a, deps).run();
 }
@@ -664,7 +740,7 @@ export async function clearPartialStore(
   }
   let removed: string | null = null;
   try {
-    if (existsSync(seedRecordPath(dir))) {
+    if (seedRecordEntryExists(dir)) {
       err('engine shadow: --restart deleted nothing: a seed finished while it waited (seed.json exists). To replace it, run gbrain engine shadow seed --reseed (a preview).');
       return false;
     }

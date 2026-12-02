@@ -42,7 +42,8 @@ export const SKILLS_RESOLVER_CLI = {
   pin: { subcommands: ['add', 'remove', 'list'], valued: ['--catalog', '--line', '--class'], booleans: ['--json', '--brief', '--every-turn'] },
   'save-dir': { subcommands: [], valued: ['--harness', '--agent', '--skills-dir', '--skill', '--saver'], booleans: ['--json'] },
   saved: { subcommands: [], valued: ['--saver'], booleans: ['--pending', '--json'] },
-  saves: { subcommands: [], valued: ['--after', '--limit'], booleans: ['--json'] },
+  saves: { subcommands: [], valued: ['--after', '--limit', '--harness'], booleans: ['--refresh', '--json'] },
+  hooks: { subcommands: ['run'], valued: ['--batch'], booleans: ['--json'] },
 } as const;
 
 const HELP_INDEX = `Usage: gbrain skills index <build|status|remove> [options]
@@ -442,8 +443,9 @@ export async function runSkillResolver(args: string[]): Promise<void> {
   if (sub === 'save-dir') return saves.runSaveDir(rest);
   if (sub === 'saved') return saves.runSaved(rest);
   if (sub === 'saves') return saves.runSaves(rest);
+  if (sub === 'hooks') return saves.runHooks(rest);
   if (sub !== undefined && sub !== 'help' && sub !== '--help' && sub !== '-h') {
     exitCliError(usageError(`Unknown subcommand "skills ${sub}".`, `Use gbrain skills ${Object.keys(SKILLS_RESOLVER_CLI).join(', ')}; plain gbrain skills lists skills.`, { code: 'unknown_command' }), CMD);
   }
-  process.stdout.write(`${HELP_RESOLVE}\n${HELP_INDEX}\n${HELP_PIN}\n${HELP_LIBRARY}\n${saves.HELP_SAVE_DIR}\n${saves.HELP_SAVED}\n${saves.HELP_SAVES}`);
+  process.stdout.write(`${HELP_RESOLVE}\n${HELP_INDEX}\n${HELP_PIN}\n${HELP_LIBRARY}\n${saves.HELP_SAVE_DIR}\n${saves.HELP_SAVED}\n${saves.HELP_SAVES}\n${saves.HELP_HOOKS}`);
 }

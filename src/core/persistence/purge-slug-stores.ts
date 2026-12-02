@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
+import { scrubCapturedPages } from './capture-scrub.ts';
 
 /** Each store keyed to a page by source and slug outside any foreign key, with its slug column, keyed as the purge receipt names it. */
 const SLUG_STORES: ReadonlyArray<readonly [table: string, column: string]> = [
@@ -36,6 +37,8 @@ export async function scrubPurgedSlugStores(
     removed[table] = (await engine.executeRaw(`DELETE FROM ${table} WHERE source_id = $1 AND ${column} = ANY($2::text[]) RETURNING 1`, [sourceId, [...slugs]])).length;
   }
   for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
+  // The shadow write capture's copies of the pages (old bodies included), while a Postgres shadow runs; not a receipt store (it exists only while a shadow runs).
+  await scrubCapturedPages(engine, sourceId, slugs, opts.pageIds ?? []);
   const [store] = opts.ifPresent ? await engine.executeRaw<{ present: boolean }>("SELECT to_regclass('secret_store_occurrence') IS NOT NULL AS present") : [{ present: true }];
   if (store?.present) {
     const onPages = [...opts.secretOccurrences ?? [], ...(await pageSecretOccurrences(engine, opts.pageIds ?? [])).map(o => o.id)];

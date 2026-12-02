@@ -64,6 +64,11 @@ use LossKind::{Cache, Jobs, LockAnchor, MachineLocal, SegmentedBody, Telemetry};
 /// Sorted by table.
 pub const NOT_COPIED: &[NotCopied] = &[
     t(
+        "access_read_log",
+        Telemetry,
+        "gbrain access log and gbrain access who-read start empty; every logged member read appends a row, so a copy would differ by design",
+    ),
+    t(
         "chat_usage_log",
         Telemetry,
         "get_usage cost totals start at zero",
@@ -147,6 +152,11 @@ pub const NOT_COPIED: &[NotCopied] = &[
         "gbrain_cycle_locks",
         MachineLocal,
         "a cycle lock held at the swap is released",
+    ),
+    t(
+        "git_canonical_brain",
+        Cache,
+        "nothing: only the Postgres writer-guard trigger reads this counter (writer-guard-schema.ts:95); the store reads strictness from each copied source's config (getSourceStrictness) and never reads the table",
     ),
     t(
         "ingest_log",
@@ -394,6 +404,11 @@ pub const NOT_COPIED: &[NotCopied] = &[
         "session_context_state",
         MachineLocal,
         "each agent session starts a new context window",
+    ),
+    t(
+        "shared_skill_state",
+        MachineLocal,
+        "catalog view tokens and cursors issued before the swap stop working once; the store makes its own secret and derives its serving epoch from the brain id, as after a restore",
     ),
     t(
         "subagent_messages",

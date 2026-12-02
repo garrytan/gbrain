@@ -288,6 +288,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'policy_valid',
   // GST-4183 3c-B: served.json against the approvals, the policy hooks' file fallback (doctor/checks/policy-served.ts).
   'policy_served_mismatch',
+  // GST-4183 3c-B part 2: each harness here runs the policy hook while enforced (doctor/checks/policy-hook.ts).
+  'policy_hook_missing',
   // C2: confirmed standing rules whose keyless checks fail (doctor/checks/rules-regression.ts).
   'rules_regression',
   // #7160: title-prefixed person pages that likely duplicate an unprefixed page (preview only).
@@ -375,6 +377,10 @@ export const SKILL_CHECK_NAMES: ReadonlySet<string> = new Set([
   'skill_preconditions',
   // Skill size, growth since the last diet, triggers, and drift against this gbrain (gbrain skillpack health).
   'skill_health',
+  // Skill-saved hooks: unsafe hooks that never run, and each hook's last outcome (gbrain skills hooks).
+  'skill_save_hooks',
+  // Personal skill follow state: quarantined revisions and revoked enrollments (gbrain skills follow-dir).
+  'skill_follow_health',
   // Skillpack update journals (crash-pending updates, kept backups).
   'skillpack_update_incomplete',
   'skillpack_backups',

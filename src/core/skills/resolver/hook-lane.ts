@@ -18,7 +18,10 @@
  * hookSpecificOutput.additionalContext with hookEventName SessionStart. With
  * neither set it prints nothing. Both parts have their own caps, so the block
  * is held to LANE_PAYLOAD_CHARS_MAX (Claude Code's hook output cap), not to
- * lane_payload_chars. Compaction still resets the session first.
+ * lane_payload_chars. Compaction still resets the session first. Each such
+ * SessionStart also starts a detached `gbrain skills saves --refresh` for the
+ * harness (at most once a minute), which records skills changed by hand or by
+ * another tool (src/commands/skill-observe.ts).
  *
  * Wire shapes (LANE_IO): Claude Code and Codex send the prompt, session_id
  * and cwd at the top level (read whole, up to LANE_STDIN_CAP_BYTES) and take
@@ -115,7 +118,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, unlinkSync } from 'node:fs';
 import { mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import { spawn } from '../../spawn.ts';
 import { claudeManagedSettingsPaths, claudeUserSettingsPath, codexHooksPath } from '../../bootstrap/host-specs.ts';
@@ -126,6 +129,7 @@ import { WARM_DEADLINE_MS, warmDeadlineMs } from './limits.ts';
 import { routerTimeoutMs } from './router.ts';
 import { VECTOR_WAIT_MS } from './vectors.ts';
 import { appendDailyLog, appendDailyLogSync, LANE_LOG } from './daily-log.ts';
+import { noteSurfaced } from '../surfaced.ts';
 import { HOOK_FIELD_CAP, readHookFields } from './hook-input.ts';
 import { assertCatalogName, catalogFile, CLAUDE_PLUGINS_CATALOG, logsDir, resolverHome } from './paths.ts';
 import { type CommitHold, commitSessionAsync, historyShrank, LANE_GC_FILES, sessionGcSettled, sessionKey, type TurnDelta } from './session.ts';
@@ -133,6 +137,9 @@ import type { TurnOutput } from './resolve.ts';
 import type { LaneWorkerPins, LaneWorkerTurn } from './hook-worker.ts';
 import { laneWorkerFailed, laneWorkerReady, startLaneWorker } from './lane-worker.ts';
 import { releaseLease } from './lock.ts';
+import { RECEIPT_CAP_BYTES } from './catalog-files.ts';
+import { RANKER_ID, RANKER_VERSION } from './index-format.ts';
+import { TOKENIZER_ID } from './tokenize.ts';
 
 export { WORKER_SRC_PATH } from './lane-worker.ts';
 
@@ -297,7 +304,7 @@ function spawnDetached(argv: string[]): void {
   child.unref();
 }
 
-/** Start a detached build at most once a minute per catalog (stamp under logs/). */
+/** Start a detached gbrain command (a catalog build, or observed capture under observe-<harness>) at most once a minute per key (stamp under logs/). */
 async function scheduleBuild(home: string, catalog: string, args: string[], spawnFn: (argv: string[]) => void): Promise<boolean> {
   const stamp = join(logsDir(home), `spawn-${assertCatalogName(catalog)}.stamp`);
   try { if (Date.now() - (await stat(stamp)).mtimeMs < SPAWN_INTERVAL_MS) return false; } catch { /* none */ }
@@ -411,6 +418,9 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     const reset = hookEvent.source === 'compact' && !!sessionId;
     if (reset) await Promise.all(['on', 'shadow'].map(scope => unlink(join(home, 'skill-index', 'sessions', `${sessionKey(scope as 'on' | 'shadow', harness, sessionId)}.json`)).catch(() => {})));
     if (!SESSION_START_SOURCES.includes(hookEvent.source as string)) return { outcome: reset ? 'reset' : 'off' };
+    await scheduleBuild(home, `observe-${harness}`, ['skills', 'saves', '--refresh', '--harness', harness, '--limit', '0', '--json'], io.spawn ?? spawnDetached);
+    const sessionCatalogs = harness === 'claude-code' ? [userCatalogName(harness), CLAUDE_PLUGINS_CATALOG] : [userCatalogName(harness)];
+    if (settings.autoRebuild) await scheduleStaleRebuilds(home, sessionCatalogs, io.spawn ?? spawnDetached, { checkIncompatibleReceipt: true });
     const pins = (settings.section.pins as Record<string, unknown> | null | undefined)?.[userCatalogName(harness)];
     let pinned = '';
     if (Array.isArray(pins) && pins.length > 0) {
@@ -456,7 +466,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
   const posted = await askWorker(worker, { input: { message: prompt, harness, ...turnSettings, ...(sessionId ? { session_id: sessionId } : {}), ...(reset ? { reset_session: true } : {}) }, home, catalogs, deadlineMs: Math.max(1, turnLeft() - COMMIT_RESERVE_MS), router });
   if (posted.error || !posted.output) return { outcome: 'error', code: posted.error?.code ?? 'skill_resolver_internal', catalogs };
   const out = posted.output;
-  if (out.meta.index_stale && settings.autoRebuild) await scheduleStaleRebuilds(home, catalogs, spawnFn);
+  if ((out.meta.index_stale || out.error?.code === 'skill_index_incompatible') && settings.autoRebuild) await scheduleStaleRebuilds(home, catalogs, spawnFn, out.error?.code === 'skill_index_incompatible' ? { checkIncompatibleReceipt: true, fallbackAllIfNoneIncompatible: true } : {});
   const routerLog: LaneRouterLog | undefined = out.router ? { by: out.router.answered_by, ...(out.router.fallback ? { code: out.router.fallback.code } : {}), ms: out.router.ms } : undefined;
   const vectors: LaneVectorsLog | undefined = out.vectors ? { used: out.vectors.used, ...(out.vectors.fallback ? { code: out.vectors.fallback.code } : {}), ms: out.vectors.ms } : undefined;
   if (out.error) return { outcome: 'error', code: out.error.code, catalogs, router: routerLog, vectors };
@@ -474,6 +484,7 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
     const gc = { files: LANE_GC_FILES, until: performance.now() + turnLeft() - GC_RESERVE_MS };
     await commitSessionAsync(home, posted.pending.key, { ...posted.pending.delta, ...(hookEvent.history !== undefined ? { history: hookEvent.history } : {}) }, ctl.commit, gc);
   }
+  if (out.block && !ctl.expired) await noteSurfaced(home, out.suggestions.flatMap(s => [s.name, ...(s.path ? [basename(dirname(s.path))] : [])]), harness).catch(() => { /* the surfaced record never fails a turn, and runs after the session commit */ });
   return { outcome, catalogs, router: routerLog, vectors };
 }
 
@@ -531,15 +542,46 @@ async function projectCatalog(harness: 'claude-code' | 'codex', root: string, ho
   } catch { return null; }
 }
 
-/** Rebuild each catalog the turn marked stale (stale.stamp) from its receipt's recorded command; an adapter-owned (stdin) catalog has none and is skipped. */
-async function scheduleStaleRebuilds(home: string, catalogs: string[], spawnFn: (argv: string[]) => void): Promise<void> {
+/** Rebuild each catalog the turn marked stale (stale.stamp), or incompatible after an upgrade, from its receipt's recorded command; healthy sibling catalogs stay untouched. */
+async function scheduleStaleRebuilds(
+  home: string,
+  catalogs: string[],
+  spawnFn: (argv: string[]) => void,
+  opts: { checkIncompatibleReceipt?: boolean; fallbackAllIfNoneIncompatible?: boolean } = {},
+): Promise<void> {
+  interface Candidate { name: string; argv: string[]; stale: boolean; incompatible: boolean }
+  const candidates: Candidate[] = [];
+  let sawIncompatible = false;
   for (const name of catalogs) {
     try {
-      await stat(catalogFile(home, name, 'stale.stamp'));
-      const receipt = await readJsonFile(catalogFile(home, name, 'receipt.json')) as { build?: { rebuild_argv?: unknown } };
-      const argv = receipt.build?.rebuild_argv;
+      const stale = await stat(catalogFile(home, name, 'stale.stamp')).then(() => true, () => false);
+      if (!opts.checkIncompatibleReceipt && !stale) continue;
+      const receipt = await readJsonFile(catalogFile(home, name, 'receipt.json'), RECEIPT_CAP_BYTES) as {
+        schema_version?: unknown;
+        catalog?: unknown;
+        index?: unknown;
+        ranker?: { id?: unknown; version?: unknown; tokenizer?: unknown };
+        build?: { rebuild_argv?: unknown };
+      } | null;
+      const incompatible = !receipt || typeof receipt !== 'object' || Array.isArray(receipt)
+        || !receipt.catalog || typeof receipt.catalog !== 'object' || Array.isArray(receipt.catalog)
+        || !receipt.index || typeof receipt.index !== 'object' || Array.isArray(receipt.index)
+        || receipt.schema_version !== 1
+        || receipt.ranker?.id !== RANKER_ID
+        || receipt.ranker?.version !== RANKER_VERSION
+        || receipt.ranker?.tokenizer !== TOKENIZER_ID;
+      if (incompatible) sawIncompatible = true;
+      const argv = receipt && typeof receipt === 'object' ? receipt.build?.rebuild_argv : undefined;
       if (!Array.isArray(argv) || argv[0] !== 'gbrain' || argv.some(a => typeof a !== 'string')) continue;
-      await scheduleBuild(home, name, (argv as string[]).slice(1), spawnFn);
-    } catch { /* not stale, or no receipt */ }
+      candidates.push({ name, argv: (argv as string[]).slice(1), stale, incompatible });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException | null)?.code !== 'ENOENT') sawIncompatible = true;
+    }
+  }
+  const toRun = opts.fallbackAllIfNoneIncompatible && !sawIncompatible
+    ? candidates
+    : candidates.filter(c => c.stale || c.incompatible);
+  for (const c of toRun) {
+    try { await scheduleBuild(home, c.name, c.argv, spawnFn); } catch { /* best effort */ }
   }
 }

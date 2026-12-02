@@ -32,9 +32,10 @@ import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identit
 import { entityAnchoredPages, prefixAnchoredPages } from '../search/entity-anchor.ts';
 import { quarantinedProvenanceFilterFragment, quarantineFilterFragment } from '../quarantine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, type EvidenceKind } from './freshness.ts';
+import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, PAGE_SHELL_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, paragraphCitation, type EvidenceKind } from './freshness.ts';
 import { ownerClaims, readQuestionPage } from './pages.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
+import { pageParagraphs } from '../paragraphs.ts';
 import { acquireLease, getPin, pinId, releaseLease, type AnswerSentence, type PinRow } from './store.ts';
 
 export type BlockedReason = 'no_model_key' | 'budget_exhausted' | 'no_worker' | 'refresh_failed' | 'answer_too_long' | 'awaiting_consent';
@@ -73,7 +74,7 @@ export type RefreshOutcome =
 
 export const EST_INPUT_TOKENS = 8_000;
 /** The output cap of one refresh call; `cycle.standing_questions.max_output_tokens` overrides it. */
-export const DEFAULT_MAX_OUTPUT_TOKENS = 2_000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
 export const MAX_OUTPUT_TOKENS_KEY = 'cycle.standing_questions.max_output_tokens';
 /** #7306: `refresh_failed:answer_too_long:<cap>` records an answer that did not fit the cap; the same cap fails the same way. */
 export const ANSWER_TOO_LONG_ERROR = 'refresh_failed:answer_too_long';
@@ -167,7 +168,7 @@ function launderingIndex(rows: PublishedAnswer[]): Array<{ text: string; at: num
   return out;
 }
 
-interface CandidatePage { id: number; slug: string; source_id: string; generation: string | number; revision: string | null; type: string; compiled_truth: string; marker: boolean; updated_at: Date | string }
+interface CandidatePage { id: number; slug: string; source_id: string; generation: string | number; revision: string | null; type: string; compiled_truth: string; marker: boolean; updated_at: Date | string; shell: string }
 
 /**
  * Pages anchored to the pin's scope, newest first (search/entity-anchor.ts):
@@ -194,7 +195,7 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   }
   const candidates = slugs.size === 0 ? [] : await engine.executeRaw<CandidatePage>(
     `SELECT id, slug, source_id, generation, knowledge_revision::text AS revision, type, compiled_truth, updated_at,
-       (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker
+       (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker, ${PAGE_SHELL_HASH_SQL('pages')} AS shell
      FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND body_storage = 'inline'
        AND ${quarantineFilterFragment('pages')}`, [pin.source_id, [...slugs]]);
   const laundered = launderingIndex(await engine.executeRaw<PublishedAnswer>(
@@ -216,8 +217,13 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   const items: EvidenceItem[] = [];
   const push = (item: Omit<EvidenceItem, 'ref'>) => items.push({ ...item, ref: `E${items.length + 1}` });
   for (const p of pages) {
-    push({ kind: 'page', source_id: p.source_id, page_id: p.id, page_slug: p.slug, page_generation: Number(p.generation),
-      page_revision: p.revision, item_id: null, content_hash: null, text: `[page ${p.slug}] ${(p.compiled_truth ?? '').slice(0, PAGE_EXCERPT_CHARS)}` });
+    let budget = PAGE_EXCERPT_CHARS;
+    for (const para of pageParagraphs(p.compiled_truth ?? '')) {
+      if (budget <= 0) break;
+      push({ kind: 'page', source_id: p.source_id, page_id: p.id, page_slug: p.slug, page_generation: Number(p.generation),
+        page_revision: p.revision, item_id: null, content_hash: paragraphCitation(para.id, p.shell), text: `[page ${p.slug} ${para.id}] ${para.text.slice(0, budget)}` });
+      budget -= para.text.length;
+    }
   }
   const pageIds = pages.map(p => p.id);
   const entitySlugs = [...new Set([...pages.map(p => p.slug), ...(pin.scope_entity ? [pin.scope_entity] : [])])];
@@ -398,14 +404,14 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   let spend = 0;
   let stage: 'retrieve' | 'model' | 'parse' | 'publish' = 'retrieve';
   try {
-    const [clock] = await engine.executeRaw<{ generation: string | number; fact_id: string | number }>(
-      `SELECT (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
+    const [clock] = await engine.executeRaw<{ generation: string | number; fact_id: string | number; at: Date | string }>(
+      `SELECT now() AS at, (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
               (SELECT COALESCE(MAX(id), 0) FROM facts WHERE source_id = $1) AS fact_id`, [pin.source_id]);
     const page = await readQuestionPage(engine, pin);
     const owner = page ? ownerClaims(page.compiled_truth) : [];
     const items = await retrieveEvidence(engine, leased);
     await opts.hooks?.afterRetrieve?.();
-    const evaluation = await evaluateAnswer(engine, leased, { readableSources: null });
+    const evaluation = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false });
     const previous = leased.answer.filter(s => s.origin === 'model');
     const full = opts.full === true || previous.length === 0 || evaluation.needsFull || NON_MONOTONIC.test(leased.question);
     opts.signal?.throwIfAborted();
@@ -455,10 +461,10 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
       if (mismatch) return mismatch;
       await tx.executeRaw(
         `UPDATE pinned_questions SET answer = $2, answer_revision = answer_revision + 1, revision = revision + 1, answer_model = $3,
-           last_refresh_at = now(), last_error = NULL, watermark_generation = $4, watermark_fact_id = $5, watermark_at = now(),
+           last_refresh_at = now(), last_error = NULL, watermark_generation = $4, watermark_fact_id = $5, watermark_at = $7::timestamptz,
            lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL, spend_usd = spend_usd + $6, updated_at = now()
          WHERE id = $1`,
-        [pin.id, JSON.stringify([...ownerSentences, ...modelSentences]), response.model || model, Number(clock!.generation), Number(clock!.fact_id), spend]);
+        [pin.id, JSON.stringify([...ownerSentences, ...modelSentences]), response.model || model, Number(clock!.generation), Number(clock!.fact_id), spend, new Date(clock!.at).toISOString()]);
       await opts.hooks?.betweenPublicationStages?.();
       await tx.executeRaw('DELETE FROM question_evidence WHERE question_id = $1', [pin.id]);
       const revision = leased.answer_revision + 1;

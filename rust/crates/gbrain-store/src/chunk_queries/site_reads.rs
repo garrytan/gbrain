@@ -178,7 +178,7 @@ fn meta_line(chunk: &ChunkRecord, key: &str) -> Option<i64> {
 }
 
 /// `servedTextProjectionFilter`.
-fn served(page: &PageRecord) -> bool {
+pub(crate) fn served(page: &PageRecord) -> bool {
     sealed(page) || page.text_projection_revision.as_deref() == Some(ACTIVATION_SERVED_REVISION)
 }
 
@@ -505,10 +505,9 @@ impl Store {
                     .types
                     .as_ref()
                     .is_some_and(|types| !types.contains(&page.page_type))
-                || input
-                    .exclude_slug_prefixes
-                    .iter()
-                    .any(|prefix| page.slug.starts_with(prefix.as_str()))
+                || input.exclude_slug_prefixes.iter().any(|prefix| {
+                    crate::search::slug_matches_hard_exclude(&page.slug, prefix.as_str())
+                })
             {
                 continue;
             }

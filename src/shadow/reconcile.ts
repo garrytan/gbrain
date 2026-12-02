@@ -15,8 +15,9 @@
  * (the store moved a row off a natural key another row took) is marked dirty for another pass and is not restored by
  * this one. The owner-only held flag is a catalog comment no row shows: a pass over `owner_only_marks` or `sources` reads it
  * and, when the store does not hold yet, holds it and counts one repaired row of `owner_only_marks`. A login whose reads of
- * `owner_only_marks` row-level security limits leaves the marks unrepaired (`owner_only_marks_unreadable`): what it cannot
- * see is not proof of a delete.
+ * a table row-level security limits leaves that relation unrepaired, with the pass unverified and the child told it is
+ * dirty (`owner_only_marks_unreadable` for the marks, `reads_limited` for any other relation): what it cannot see is not
+ * proof of a delete. Every relation's interval reads its rows in the same statement as that test.
  * The `facts` rows an interval repairs (changed or missing in the store) are fingerprint-checked as the follower
  * checks the rows it applies, into the same epoch counts, before the interval is rewritten; a failed check leaves the
  * interval for the next pass (a resume point stays at or before it) and restores no coverage. Not done: reconcile
@@ -34,7 +35,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { quoteIdent, readKeysetRows, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
+import { quoteIdent, type DigestPlan, type KeysetRow } from '../core/persistence/graduation-digest.ts';
 import type { SeedEntry, SeedFollowResult, SeedIntervalDigest, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
 import { hasFingerprintFunctions, probeOnPrimary, sqlFingerprints } from './fingerprints.ts';
 import { appendPass, NIGHTLY_MS, progressPath, readFollowerFile, readPasses, unrecordedStoppedPass, type PassRecord, type Watermark } from './follow-status.ts';
@@ -43,7 +44,8 @@ import { nextGeneration, type ShadowFollower } from './follower.ts';
 import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
-import { ownerOnlyMarksUnreadable, primaryOwnerOnlyHeld, readSeedRecord, relationRead } from './seed.ts';
+import { marksUnreadableInSnapshot, primaryOwnerOnlyHeld, readMarksGuarded, readSeedRecord, relationRead } from './seed.ts';
+import { readRelationGuarded, readRelationMax, relationReadsLimited, relationTables } from './seed-reads.ts';
 import { readEpochRaw } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
@@ -52,6 +54,8 @@ const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
 /** How long a close waits for the dirty repairs it still owes (`drainThenStop`); a store that is slower leaves them owed to the next session. */
 export const DRAIN_AT_CLOSE_MS = 2_000;
+/** A PGLite close's drain starts a primary read only when the slowest read of that drain so far, plus this, fits before its bound. */
+export const READ_FIT_MARGIN_MS = 100;
 /** The retry of a dirty pass whose fact check failed: first after the debounce, then doubling, at most every 15 minutes. */
 const FACT_RETRY_MS = { first: DEBOUNCE_MS, max: 15 * 60_000 };
 const TICK_MS = 15 * 60_000;
@@ -170,8 +174,9 @@ interface PassProgress {
   /** Rows were displaced in this pass so far (restore_displaced). Absent in a point an older build wrote: that point is not continued. */
   displaced?: boolean;
   /**
-   * Present when this pass could not read every owner-only mark: whether it is verified apart from them. The marks are
-   * never done then, so a resumed pass reads them again and is verified when that read is clean and this is true.
+   * Present when this pass could not read a relation in full (the owner-only marks, or a table row-level security limits):
+   * whether it is verified apart from it. That relation is never done then, so a resumed pass reads it again and is
+   * verified when that read is clean and this is true.
    */
   verified_without_marks?: boolean;
   /**
@@ -202,8 +207,14 @@ function clearProgress(dir: string): void {
   try { rmSync(progressPath(dir), { force: true }); } catch { /* the next pass checks the continuity anyway */ }
 }
 
+/** Postgres refused a read for want of a privilege (SQLSTATE 42501): the login's reads of that table are limited. */
+const permissionDenied = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === '42501';
+
 const unref = (timer: unknown): void => { (timer as { unref?: () => void }).unref?.(); };
 const pause = (ms: number): Promise<void> => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
+
+/** A PGLite close drain's read budget: the bound, the slowest read so far, and whether a read was skipped for not fitting. */
+type ReadFit = { deadline: number; slowest: number; skipped: boolean };
 
 export class Reconciler {
   private chain: Promise<unknown> = Promise.resolve();
@@ -384,8 +395,13 @@ export class Reconciler {
    * the child (its obligation is kept until a pass starting after it settles it), so the next session repairs it. A drain that
    * ends on its deadline with relations coalesced also appends an `exit_cap` pass record naming them (`recordExitCap`). Returns whether it ended on the deadline: the pass is then
    * blocked on a store call, and the caller must not wait for it again (only `stop()` ends it), or the close takes the bound twice.
+   * `fitReads` (a PGLite close): PGLite cannot cut short a primary read it has admitted, and the close waits for that read
+   * before it lets go of the database. So a read starts only when the slowest read of this drain so far, plus
+   * READ_FIT_MARGIN_MS, fits before the bound; one that does not fit stops the drain there, as the bound would (the rest
+   * stays owed, `exit_cap` names the relations this close took, and it returns true, so no seal is written). Known limit:
+   * a read slower than every read before it in the drain (the first read has none before it) can still run past the bound.
    */
-  async drainThenStop(ms: number): Promise<boolean> {
+  async drainThenStop(ms: number, o: { fitReads?: boolean } = {}): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let capped = false;
     try {
@@ -395,9 +411,15 @@ export class Reconciler {
       const relations = [...this.dirty];
       this.dirty.clear();
       if (relations.length === 0 && this.dirtyPasses === 0) return false;
+      // No budget left: start no pass (its first primary read cannot be cut short). What it took stays owed, as on the deadline.
+      if (ms <= 0) {
+        if (relations.length > 0) this.recordExitCap(relations);
+        return true;
+      }
+      const fit: ReadFit | null = o.fitReads === true ? (this.readFit = { deadline: Date.now() + ms, slowest: 0, skipped: false }) : null;
       const owed = relations.length > 0 ? this.run('dirty', relations) : this.chain;
       const outcome = await Promise.race([owed, new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), ms); unref(timer); })]);
-      capped = outcome === 'cap';
+      capped = outcome === 'cap' || fit?.skipped === true;
       if (capped && relations.length > 0) this.recordExitCap(relations);
       return capped;
     } finally {
@@ -410,11 +432,12 @@ export class Reconciler {
    * The line the close leaves when its drain hit the bound: a dirty pass with `error: 'exit_cap'` that names the relations
    * still owed (`unreconciled`). The same record PR 10623's `drainDirty` writes: same fields, same order, same values.
    * Only the relations this close took from the dirty set are named; a dirty pass already running (its set empty) is not.
+   * Its id is new, so the pass log is not read to check it (`fresh`): that read grows with the log and the close has no time for it.
    */
   private recordExitCap(relations: string[]): void {
     const at = new Date().toISOString();
     const rec: PassRecord = { id: `pass-${at.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind: 'dirty', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: relations };
-    try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
+    try { appendPass(this.o.dir, rec, { fresh: true }); } catch { /* a full disk loses the record; the next session's full obligation repairs the relation anyway */ } // silent-read-ok: the record only names the relations; the obligation the child keeps is what makes the next session repair them
   }
 
   /**
@@ -484,7 +507,18 @@ export class Reconciler {
     unref(this.fullRetry);
   }
 
-  private readonly read: ReadSource['read'] = (fn) => (this.stopped ? Promise.reject(new Error('reconciler stopped')) : this.o.reads.read(fn));
+  /** Set by a drain with `fitReads`: its bound, the slowest read it has timed, and whether it skipped a read that did not fit. */
+  private readFit: ReadFit | null = null;
+
+  private readonly read: ReadSource['read'] = (fn, opts) => {
+    if (this.stopped) return Promise.reject(new Error('reconciler stopped'));
+    const fit = this.readFit;
+    if (!fit) return this.o.reads.read(fn, opts);
+    // A read that would not end before the drain's bound is not started: the drain stops here, keeping its progress.
+    if (Date.now() + fit.slowest + READ_FIT_MARGIN_MS > fit.deadline) { fit.skipped = true; this.stop(); return Promise.reject(new Error('reconciler stopped')); }
+    const started = Date.now();
+    return this.o.reads.read(fn, opts).finally(() => { fit.slowest = Math.max(fit.slowest, Date.now() - started); });
+  };
 
   private async tick(): Promise<void> {
     try {
@@ -502,8 +536,10 @@ export class Reconciler {
     const rec: PassRecord = { id: `pass-${startedAt.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind, started_at: startedAt, finished_at: startedAt, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 };
     let verified = true;
     let displacedRows = false; // a rewrite moved rows aside: this pass cannot vouch for them (restore_displaced)
-    // The marks could not be read in full by this run. Kept apart from `verified`: a resumed pass reads the marks again.
-    let marksUnread = false;
+    // A relation (the marks, or a table row-level security limits) could not be read in full by this run. Kept apart from `verified`: a resumed pass reads that relation again.
+    let relationUnread = false;
+    // A relation that keeps an id counter was skipped, so its highest id is missing from the maxima: the store reads a missing maximum as an empty table.
+    let maximumMissing = false;
     let repairFailed = false;
     let probeFailed = false;
     const factCheckFailuresAtStart = this.factCheckFailures;
@@ -606,7 +642,7 @@ export class Reconciler {
       const save = (at: PassProgress['cursor']): boolean => {
         lastCursor = at;
         if (!progress) return false;
-        const ok = writeProgress(this.o.dir, { ...progress, verified: verified && !marksUnread, ...(marksUnread ? { verified_without_marks: verified } : {}), ...(walkComplete ? { walk_complete: true as const } : {}), displaced: displacedRows, settled: [...settled], maxima: { ...maxima }, repaired_rows: rec.repaired_rows, repaired_by_relation: { ...rec.repaired_by_relation }, follower_misses: rec.follower_misses, done: [...done], cursor: at });
+        const ok = writeProgress(this.o.dir, { ...progress, verified: verified && !relationUnread, ...(relationUnread ? { verified_without_marks: verified } : {}), ...(walkComplete ? { walk_complete: true as const } : {}), displaced: displacedRows, settled: [...settled], maxima: { ...maxima }, repaired_rows: rec.repaired_rows, repaired_by_relation: { ...rec.repaired_by_relation }, follower_misses: rec.follower_misses, done: [...done], cursor: at });
         if (ok) countsSaved = true;
         return ok;
       };
@@ -617,16 +653,34 @@ export class Reconciler {
         if (!tables.has(rp.relation)) { settled.push(rp.relation); done.add(rp.relation); continue; }
         const read = await this.read((tx) => relationRead(tx, rp.relation, rp.key));
         if (sortKeyUnsupported(read.key)) { verified = false; done.add(rp.relation); save(null); continue; }
-        // A login whose reads of the marks row-level security limits sees only some of them: a mark it cannot see would read
-        // as deleted and be erased from the store. The pass leaves the marks as they are, is not verified, and says why. The
-        // marks are not done: a resumed pass reads them again, and a later dirty pass takes them with what else is dirty.
-        // The child is told at once, so the coverage watermark does not stay valid over marks this pass could not verify:
-        // the relation stays dirty there until a pass that reads them in full (this one resumed, or a later one) restores it.
-        const unreadable = async (): Promise<void> => {
-          marksUnread = true; rec.error ??= 'owner_only_marks_unreadable'; this.dirty.add(rp.relation); save(null);
-          await this.o.rpc('relationDirty', { relation: rp.relation, reason: 'owner_only_marks_unreadable', at: passStart - 1 }, 30_000);
+        // A login whose reads of a table row-level security limits sees only some of its rows: a row it cannot see would read
+        // as deleted and be erased from the store. The pass leaves the relation as it is, is not verified, and says why
+        // (`owner_only_marks_unreadable` for the marks, `reads_limited` for any other relation). The relation is not done: a
+        // resumed pass reads it again, and a later dirty pass takes it with what else is dirty.
+        // The child is told at once, so the coverage watermark does not stay valid over rows this pass could not verify:
+        // the relation stays dirty there until a pass that reads it in full (this one resumed, or a later one) restores it.
+        const marksRelation = rp.relation === 'owner_only_marks';
+        const reason = marksRelation ? 'owner_only_marks_unreadable' : 'reads_limited';
+        // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
+        // (a source made owner-only and open again in one transaction leaves only the flag) reads it too. A positive hold only
+        // makes the copy stricter, so it is copied whether or not this login reads the relation's rows.
+        const copyHold = async (): Promise<void> => {
+          if (rp.relation !== 'owner_only_marks' && rp.relation !== 'sources') return;
+          if (!await this.read((_, query) => primaryOwnerOnlyHeld(query)) || !await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000)) return;
+          rec.repaired_rows += 1;
+          rec.repaired_by_relation.owner_only_marks = (rec.repaired_by_relation.owner_only_marks ?? 0) + 1;
+          if (validAtStart) rec.follower_misses += 1;
+          countsSaved = false;
+          save(lastCursor);
         };
-        if (rp.relation === 'owner_only_marks' && await this.read((_, query) => ownerOnlyMarksUnreadable(query))) { await unreadable(); continue; }
+        const [k] = read.key;
+        const keepsMaximum = kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type);
+        const unreadable = async (): Promise<void> => {
+          relationUnread = true; maximumMissing ||= keepsMaximum; rec.error ??= reason; this.dirty.add(rp.relation); save(null);
+          await copyHold(); // after the save: a close that rejects this read must not lose that the relation was left unread
+          await this.o.rpc('relationDirty', { relation: rp.relation, reason, at: passStart - 1 }, 30_000);
+        };
+        if (await this.read((_, query, state) => (marksRelation ? marksUnreadableInSnapshot(query, state) : relationReadsLimited(query, rp.relation)))) { await unreadable(); continue; }
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
         const factFailuresBefore = this.factCheckFailures;
@@ -637,23 +691,22 @@ export class Reconciler {
           try { await this.o.rpc('relationDirty', { relation: rp.relation, reason: 'fact_fingerprint_failed', at: passStart - 1 }, 30_000); } catch { /* the child may be unreachable too */ } // silent-read-ok: the pass error already names the failed check
         };
         const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); }, factsUnchecked);
-        // The marks turned unreadable after the check above: the interval that saw it replaced nothing.
+        // The relation turned unreadable after the check above: the interval that saw it replaced nothing.
         if (displaced === null) { await unreadable(); continue; }
-        // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
-        // (a source made owner-only and open again in one transaction leaves only the flag) reads it too.
-        if ((rp.relation === 'owner_only_marks' || rp.relation === 'sources') && await this.read((_, query) => primaryOwnerOnlyHeld(query)) && await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000)) {
-          rec.repaired_rows += 1;
-          rec.repaired_by_relation.owner_only_marks = (rec.repaired_by_relation.owner_only_marks ?? 0) + 1;
-          if (validAtStart) rec.follower_misses += 1;
-          countsSaved = false;
-          save(lastCursor);
+        await copyHold();
+        if (keepsMaximum) {
+          // The SELECT can be withdrawn after the walk, and a policy can limit what the login reads of it: the relation is then
+          // limited, and nothing of it counts as settled. The read takes the table's lock and carries its own completeness
+          // test, as every interval of the walk does, so a policy changed after the walk never yields a smaller or empty maximum
+          // that the allocator check would take for the primary's.
+          const row = await this.read((_, query) => readRelationMax(query, rp.relation), { lock: [quoteIdent(rp.relation)] }).catch((error: unknown) => {
+            if (permissionDenied(error)) return null;
+            throw error;
+          });
+          if (row === null) { await unreadable(); continue; }
+          if (row.max !== null && /^\d+$/.test(row.max)) maxima[rp.relation] = row.max;
         }
         if (displaced > 0) { verified = false; displacedRows = true; this.markDirty(rp.relation); } else settled.push(rp.relation);
-        const [k] = read.key;
-        if (kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type)) {
-          const [row] = await this.read((_, query) => query(`SELECT max("id")::text AS m FROM ${quoteIdent(rp.relation)}`));
-          if (typeof row?.m === 'string' && /^\d+$/.test(row.m)) maxima[rp.relation] = row.m;
-        }
         // A failed fact check leaves the relation not done, its resume point at or before the unrewritten interval
         // (`relation` stops moving it), so a pass resumed by the next process repairs and checks those rows again.
         if (this.factCheckFailures > factFailuresBefore) continue;
@@ -673,7 +726,11 @@ export class Reconciler {
         }
       }
       if (kind === 'full') {
-        try { await this.o.rpc('allocatorCheck', { primaryMax: maxima }, 60_000); } catch (error) { rec.error = `allocator_check:${(error as { code?: string }).code ?? 'failed'}`; }
+        // A pass that skipped a counted relation has no maximum to compare for it: the check is not run, and the result an earlier
+        // pass left (failed, or never run) stands until a pass reads every maximum.
+        if (!maximumMissing) {
+          try { await this.o.rpc('allocatorCheck', { primaryMax: maxima }, 60_000); } catch (error) { rec.error = `allocator_check:${(error as { code?: string }).code ?? 'failed'}`; }
+        }
         try { await this.probe(); } catch (error) { rec.error ??= `probe:${(error as { code?: string }).code ?? 'failed'}`; }
         try { rec.nonterminal_refresh_rows = !tables.has('persistence_worktree_refreshes') ? 0 : Number((await this.read((_, query) => query(`SELECT count(*)::int AS n FROM persistence_worktree_refreshes WHERE state IN ${ACTIVE_REFRESH_STATES_SQL}`)))[0]?.n); } catch (error) { rec.error ??= `refresh_count:${(error as { code?: string }).code ?? 'failed'}`; }
       }
@@ -694,7 +751,7 @@ export class Reconciler {
     // A full pass whose restore the child acknowledged hands its basis over: the session's verified point.
     // A repaired fact row whose fingerprint check failed is unverified: coverage is not restored, so the next full pass runs.
     const factCheckFailed = this.factCheckFailures > factCheckFailuresAtStart;
-    const restored: RestoreOutcome = repairFailed || probeFailed || factCheckFailed ? 'skipped' : await this.restore(kind, passStart, verified && !marksUnread, settled);
+    const restored: RestoreOutcome = repairFailed || probeFailed || factCheckFailed ? 'skipped' : await this.restore(kind, passStart, verified && !relationUnread, settled);
     // A close that arrived while the restore was pending (the read source refuses, and the supervisor rejects the call) is no
     // failed restore: the walk is done, so the pass is a stopped one. Its resume point says so, and the next process asks again
     // for the restore of this pass's own start, with no walk. A restore the child acknowledged stands, whatever came after.
@@ -773,10 +830,11 @@ export class Reconciler {
 
   /**
    * Walks one relation interval by interval; returns how many rows the store displaced while rewriting, or null when the
-   * owner-only marks turned unreadable: each interval of the marks checks that in its own read, after its rows, so a
-   * policy that takes effect after the pass's check replaces nothing. Each read locks the marks before its snapshot
-   * (`lockOwnerOnlyMarks`), so a policy change waits for the read, and the policy the check reads is the one the rows
-   * were read under.
+   * relation turned unreadable. Every interval reads its rows in the same statement as the reads-complete test of its
+   * tables (`readRelationGuarded`), so a role membership that changes after the pass's check replaces nothing. The marks
+   * check that in their own read too, before their rows. Each read locks every table it selects from (`relationTables`, and
+   * the marks) before its snapshot, so a policy change waits for the read, and the policy the check reads is the one the
+   * rows were read under.
    */
   private async relation(
     rp: SeedRelationPlan, read: DigestPlan, validAtStart: boolean, rec: PassRecord,
@@ -790,8 +848,11 @@ export class Reconciler {
     let displaced = from?.displaced ?? 0;
     let checkFailed = false;
     for (;;) {
+      // A write still on its way to the follower when the interval is read (or sent while it is repaired) is not a miss: the store had not been told yet.
+      // The mark is taken before the first read, so it also covers a reread after a page_not_found refusal.
+      const quiet = this.o.follower?.quietMark() ?? 0;
       const interval = await this.repairInterval(rp.relation, lo, after, read, size, marks);
-      if (interval === null) return null; // the marks turned unreadable after the check above: the interval that saw it replaced nothing
+      if (interval === null) return null; // the relation turned unreadable after the check above: the interval that saw it replaced nothing
       const { rows, hi, result } = interval;
       displaced += result.displaced;
       if (result.fingerprintError) {
@@ -802,7 +863,7 @@ export class Reconciler {
       if (result.repaired) {
         rec.repaired_rows += result.repaired;
         rec.repaired_by_relation[rp.relation] = (rec.repaired_by_relation[rp.relation] ?? 0) + result.repaired;
-        if (validAtStart) rec.follower_misses += result.repaired;
+        if (validAtStart && (this.o.follower?.quietSince(quiet) ?? true)) rec.follower_misses += result.repaired;
         onRepaired?.(); // saved before anything else is read: the interval's own checkpoint below does not come after the last one
       }
       if (hi === null) return displaced;
@@ -819,13 +880,24 @@ export class Reconciler {
    * write makes the store refuse the whole write (`page_not_found`): the interval is then read again, under a new
    * generation, so it no longer holds the deleted page's rows. At most `REPLACE_RETRIES` times; any other error, and the
    * last refusal, go to the caller unchanged.
-   * Returns null when `marks` is set and the owner-only marks turned unreadable in the read (see `relation`).
+   * Returns null when the relation turned unreadable in the read (see `relation`).
    */
   private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number, marks: boolean, attempt = 0): Promise<{ rows: KeysetRow[]; hi: string | null; result: { repaired: number; displaced: number; fingerprintError?: string } } | null> {
     const generation = nextGeneration();
-    const rows: KeysetRow[] | null = await this.read(async (tx, query) => {
-      const got = await readKeysetRows(tx, read, after, size);
-      return marks && await ownerOnlyMarksUnreadable(query) ? null : got;
+    // A login whose SELECT was withdrawn after the pass's own check is refused by Postgres (42501) before the guard can answer:
+    // that is a limited read, the same as a guard that says no.
+    const rows: KeysetRow[] | null = await (this.read(async (tx, query, state) => {
+      // The marks are checked before their rows: a login whose SELECT was revoked since the pass's own check has no rows to
+      // read (a read of them would fail with 42501, which the catch below turns into the same answer), and the read holds the lock that
+      // keeps the policy the check sees the one the rows are read under. The lock does not hold role membership: the rows
+      // are read in the same statement as the check again (`readMarksGuarded`), so a membership revoked after the check
+      // above leaves the marks unreadable instead of reading the ones it hides as deleted.
+      if (!marks) return readRelationGuarded(tx, read, relation, after, size);
+      if (await marksUnreadableInSnapshot(query, state)) return null;
+      return readMarksGuarded(tx, query, read, after, size);
+    }, { lock: relationTables(relation) })).catch((error: unknown) => {
+      if (permissionDenied(error)) return null;
+      throw error;
     });
     if (rows === null) return null;
     // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.

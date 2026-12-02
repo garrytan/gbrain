@@ -214,6 +214,26 @@
           "status": "ok"
         },
         {
+          "category": "skill",
+          "elapsed_ms": "<volatile>",
+          "message": "No skill-saved hooks (GBRAIN_HOME/.gbrain/hooks/skill-saved.d/ does not exist)",
+          "name": "skill_save_hooks",
+          "priority": "hygiene",
+          "readiness_state": "not_applicable",
+          "severity": "info",
+          "status": "ok"
+        },
+        {
+          "category": "skill",
+          "elapsed_ms": "<volatile>",
+          "message": "Personal skill follow is not enrolled on this machine",
+          "name": "skill_follow_health",
+          "priority": "hygiene",
+          "readiness_state": "not_applicable",
+          "severity": "info",
+          "status": "ok"
+        },
+        {
           "category": "ops",
           "details": {
             "enabled": false,
@@ -3242,6 +3262,18 @@
         },
         {
           "category": "brain",
+          "details": {
+            "enforcement": "advisory",
+            "harnesses": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "Nothing is enforced, so no harness needs gbrain's policy hook.",
+          "name": "policy_hook_missing",
+          "priority": "p0",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
           "elapsed_ms": "<volatile>",
           "message": "No confirmed standing rules to check (gbrain correct saves one).",
           "name": "rules_regression",
@@ -4595,7 +4627,8 @@
             "prefixes": [
               "test/",
               "attachments/",
-              ".raw/"
+              ".raw/",
+              "atoms/_"
             ]
           },
           "elapsed_ms": "<volatile>",
@@ -4952,6 +4985,7 @@
         {
           "fix": "65 new built-in skill(s) available that this workspace hasn't installed: academic-verify, archive-crawler, article-enrichment, ask-user, blog-ingest, book-mirror, brain-ingest-gate, brain-link-discipline, … +57 more. Add them with `gbrain skillpack sync`.",
           "name": "skill_currency",
+          "priority": "hygiene",
           "status": "warn",
           "tier": "symptom"
         }

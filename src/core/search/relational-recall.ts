@@ -30,7 +30,8 @@ import { createAuditWriter } from '../audit/audit-writer.ts';
 import { listSources } from '../sources-ops.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { resolveEntitySlugWithSource, retiredPageSql } from '../entities/resolve.ts';
-import { buildVisibilityClause } from './sql-ranking.ts';
+import { buildHardExcludeClause, buildVisibilityClause } from './sql-ranking.ts';
+import { isHardExcludedSlug, resolveHardExcludes } from './source-boost.ts';
 import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
@@ -59,6 +60,8 @@ export interface RelationalArmOpts extends PageReadPolicy {
   planner?: boolean;
   /** Typed one-hop walks also read edges written on the other page (search.relational_orient_onehop). */
   orientOneHop?: boolean;
+  excludeSlugPrefixes?: string[];
+  includeSlugPrefixes?: string[];
   onMeta?: (meta: RelationalArmMeta) => void;
 }
 
@@ -182,11 +185,13 @@ async function hydrate(
   engine: BrainEngine,
   rows: RelationalFanoutRow[],
   seedSlug: string,
-  policy: PageReadPolicy,
+  policy: PageReadPolicy & Pick<RelationalArmOpts, 'excludeSlugPrefixes' | 'includeSlugPrefixes'>,
 ): Promise<SearchResult[]> {
   if (rows.length === 0) return [];
   const params: unknown[] = [rows.map(r => r.source_id), rows.map(r => r.slug)];
   const filter = pageReadFilter('p', policy, params);
+  const hardExcludes = resolveHardExcludes(policy.excludeSlugPrefixes, policy.includeSlugPrefixes);
+  const hardExcludeClause = buildHardExcludeClause('p.slug', hardExcludes);
   const pageRows = await engine.executeRaw<{
     page_id: number; slug: string; source_id: string; title: string; type: string; synopsis: string | null;
   }>(
@@ -196,7 +201,7 @@ async function hydrate(
      JOIN sources s ON s.id = p.source_id
      JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
        ON p.source_id = refs.source_id AND p.slug = refs.slug
-     WHERE ${filter} ${buildVisibilityClause('p', 's', { excludePrivate: policy.excludePrivate, requireSafeChunks: false })}`,
+     WHERE ${filter} ${buildVisibilityClause('p', 's', { excludePrivate: policy.excludePrivate, requireSafeChunks: false })} ${hardExcludeClause}`,
     params,
   );
   // Large pages: a bounded, withdrawal-overlaid prefix per row is sanitized, never the whole body.
@@ -403,6 +408,11 @@ export async function buildRelationalArm(
   try {
     const sources = await scopeSources(engine, opts);
     const temporal = await edgeValidityEnabled(engine) ? { status: parsed.edgeStatus } : undefined;
+    const hardExcludes = resolveHardExcludes(opts.excludeSlugPrefixes, opts.includeSlugPrefixes);
+    const requestedLimit = opts.limit ?? 20;
+    const fanoutLimit = hardExcludes.length > 0
+      ? Math.min(Math.max(requestedLimit * 5, 100), 500)
+      : opts.limit;
     const fanoutOpts = {
       temporal,
       sourceId: opts.sourceId,
@@ -415,7 +425,7 @@ export async function buildRelationalArm(
       linkTypes: parsed.linkTypes,
       direction: parsed.direction,
       depth: opts.depth,
-      limit: opts.limit,
+      limit: fanoutLimit,
     };
 
     if (parsed.kind === 'connects' && parsed.seeds.length === 2) {
@@ -434,10 +444,11 @@ export async function buildRelationalArm(
       const bByKey = new Map(fanB.map(r => [`${r.source_id}:${r.slug}`, r] as const));
       const endpointSlugs = new Set([...a.slugs, ...b.slugs]);
       const shared = fanA
-        .filter(r => bByKey.has(`${r.source_id}:${r.slug}`) && !endpointSlugs.has(r.slug))
+        .filter(r => bByKey.has(`${r.source_id}:${r.slug}`) && !endpointSlugs.has(r.slug) && !isHardExcludedSlug(r.slug, hardExcludes))
         .map(r => ({ row: r, combined: r.hop + bByKey.get(`${r.source_id}:${r.slug}`)!.hop }))
         .sort((x, y) => x.combined - y.combined || x.row.slug.localeCompare(y.row.slug))
-        .map(x => x.row);
+        .map(x => x.row)
+        .slice(0, requestedLimit);
       const list = await hydrate(engine, shared, parsed.seeds.join(' ↔ '), opts);
       meta.fired = list.length > 0;
       return finish(list);
@@ -455,6 +466,9 @@ export async function buildRelationalArm(
     if (opts.orientOneHop && parsed.kind === 'who_rel' && parsed.direction !== 'both'
         && parsed.linkTypes?.length && parsed.linkTypes.every(lt => LINK_SIGNATURES[lt])) {
       rows = await withOrientedOneHop(engine, rows, resolved, parsed, temporal ? { ...opts, temporal } : opts);
+    }
+    if (hardExcludes.length > 0) {
+      rows = rows.filter(r => !isHardExcludedSlug(r.slug, hardExcludes)).slice(0, requestedLimit);
     }
     const list = await hydrate(engine, rows, resolved[0].slug, opts);
     meta.fired = list.length > 0;
@@ -524,7 +538,11 @@ async function hydrateChain(
   opts: RelationalArmOpts,
 ): Promise<SearchResult[]> {
   const limit = Math.max(1, opts.limit ?? 50);
-  const picked = rows.slice(0, limit);
+  const hardExcludes = resolveHardExcludes(opts.excludeSlugPrefixes, opts.includeSlugPrefixes);
+  const eligible = hardExcludes.length > 0
+    ? rows.filter(r => !isHardExcludedSlug(r.slug, hardExcludes))
+    : rows;
+  const picked = eligible.slice(0, limit);
   const fanoutShaped: RelationalFanoutRow[] = picked.map(r => ({
     source_id: r.source_id, slug: r.slug, hop: r.hop, edge_count: r.path_count,
     via_link_types: [...new Set(r.best_path.edges.map(e => e.link_type))], path: r.best_path.nodes,

@@ -5283,6 +5283,26 @@ More: [docs/guides/agent-policy.md#policy_confirm_required](../../docs/guides/ag
 
 More: [docs/guides/agent-policy.md#policy_denied](../../docs/guides/agent-policy.md#policy_denied)
 
+### policy_hook_missing
+
+<a id="policy_hook_missing"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Enforcement is on, but a harness on this machine (Claude Code or Codex) does not run gbrain's policy hook, so its own tool calls are not gated. | The policy gates gbrain operations itself, but another server's tools and shell commands reach the policy only through the harness hook. | Run the gbrain policy setup --harness <harness> line the message names; a rerun keeps what is already done. Run: gbrain policy setup --harness claude-code | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_missing](../../docs/guides/agent-policy.md#policy_hook_missing)
+
+### policy_hook_silent
+
+<a id="policy_hook_silent"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain's policy hook is installed for a harness on this machine, but the harness has not run it for 7 days. | An installed hook the harness never runs gates nothing: the hook may be turned off in the harness, or the harness may read another settings file. | Run gbrain policy test to see what the hook answers, then make one gated tool call in the harness and run gbrain doctor again. Run: gbrain doctor --only policy_hook_missing --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/agent-policy.md#policy_hook_silent](../../docs/guides/agent-policy.md#policy_hook_silent)
+
 ### policy_hook_timeout
 
 <a id="policy_hook_timeout"></a>
@@ -5359,7 +5379,7 @@ More: [docs/guides/agent-policy.md#policy_served_missing](../../docs/guides/agen
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| gbrain serve did not answer the policy hook and served.json is older than a day on an enforced brain, so the hook asked about the mapped action. | A day-old snapshot may miss a rule the owner tightened since, so it never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
+| gbrain serve did not answer the policy hook and served.json is older than a day, so the hook asked about the mapped action. | A day-old snapshot may miss a rule the owner tightened since, so it never lets a mapped action through. | Run gbrain policy show in your own terminal (it publishes served.json) or start gbrain serve, then retry. Run: gbrain policy show | user | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_served_stale](../../docs/guides/agent-policy.md#policy_served_stale)
 
@@ -7031,6 +7051,22 @@ More: [docs/guides/setup.md#a-brand-new-brain-for-a-team](../../docs/guides/setu
 
 Reasons: `no_seed`, `no_epoch`, `no_store`, `addon_unavailable`, `disk_space`, `drill_running`, `cleanup_pending`, `snapshot_busy`, `snapshot_cancelled`, `snapshot_disk_pressure`, `snapshot_age_budget`, `snapshot_failed`, `copy_mismatch`, `copy_integrity`, `copy_unreadable`, `open_failed`, `cleanup_failed`, `drill_error`, `addon_mismatch`, `no_probe_term`, `shadow_gone`.
 
+### shadow_reseed_refused
+
+<a id="shadow_reseed_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| `gbrain engine shadow reseed` was refused before it changed anything; `reason` says why, and the shadow directory, the old store and shadow mode are as they were. | The reseed stops shadow mode, moves the old Rust store aside under `retired/<date-time>/` and seeds a new one, so it first checks what would make that unsafe or unconfirmed: the brain's Rust store is authoritative (`authoritative_store`: it never deletes or replaces an authoritative Rust brain), the plan hash is not the one the plan printed (`plan_changed`), there is no finished seed (`no_seed`), a store with no seed.json is a partial one (`partial_store`), a seed.json that cannot be read, a link to nowhere included, with or without a reseed journal (`seed_record_unreadable`: restore it from a backup, or move `store/` and `seed.json` aside yourself and run `seed`), a seed.json that names a new seed whose store beside it is missing, is not a directory, is empty or does not hold that seed, or that names a seed the reseed's progress file does not name as its own (`seed_store_missing`: move `store/` and `seed.json` aside yourself, then run the same command again), a live `store/` beside a retirement directory that does not hold the old `seed.json` and the old store (`retired_store_missing`: it may be the only copy of the old store, so it is not cleared; restore the old files there or move `store/` aside yourself, then run the same command again), another reseed, seed, drill, delete or `start --yes` holds the shadow directory's lock, or another process holds the store (`store_held`), the store or seed.json is a symbolic link or holds one at its top level (`store_symlink`: moving it would leave the data behind and break a relative link), free disk is under the larger of the new seed's own floor (its estimate times 1.25, plus 1 GiB, plus 16 MiB for the reseed's own writes) and twice the old store's size on disk, or the seed's size cannot be estimated (`disk_space`), the brain or the addon cannot be opened (`brain_unopenable`, `addon_unavailable`), a PostgreSQL brain resolves to another schema or `search_path` than the plan or the progress file names (`brain_changed`), this build cannot open the old store and so cannot hold its lock while it moves (`store_unreadable`: a store written by a newer gbrain, which may still have it open, or a damaged one), or the reseed's own progress file cannot be written (`state_unwritable`). | Read the reason, fix it (confirm an authoritative primary first, free disk space, stop the process that holds the store, replace a symbolic link with the real directory, seed first) and run `gbrain engine shadow reseed --plan` again; the refusal changed nothing. Run: gbrain engine shadow reseed --plan --json | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `authoritative_store`, `plan_changed`, `no_seed`, `partial_store`, `seed_record_unreadable`, `seed_store_missing`, `retired_store_missing`, `store_held`, `store_symlink`, `disk_space`, `brain_unopenable`, `brain_changed`, `addon_unavailable`, `store_unreadable`, `state_unwritable`.
+
+Override: reason `authoritative_store`: consent, exit 3, not retryable.
+
+Override: reason `plan_changed`: consent, exit 3, not retryable.
+
+More: [docs/ENGINES.md#shadow-reseed](../../docs/ENGINES.md#shadow-reseed)
+
 ### shared_skills_unavailable
 
 <a id="shared_skills_unavailable"></a>
@@ -7151,6 +7187,16 @@ More: [docs/guides/skill-development.md#skill_check_failed](../../docs/guides/sk
 
 More: [docs/guides/skill-development.md#skill_draft_exists](../../docs/guides/skill-development.md#skill_draft_exists)
 
+### skill_follow_quarantined
+
+<a id="skill_follow_quarantined"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A followed skill revision failed local lint, size or secret verification and was quarantined instead of installed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Inspect quarantined revisions with gbrain skills follow-dir --json and fix or roll back the source skill. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_follow_quarantined](../../docs/guides/skill-development.md#skill_follow_quarantined)
+
 ### skill_index_incompatible
 
 <a id="skill_index_incompatible"></a>
@@ -7208,6 +7254,26 @@ More: [docs/guides/skill-development.md#skill_managed_readonly](../../docs/guide
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | No authorized published skill matches this key. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+
+### skill_personal_source_unavailable
+
+<a id="skill_personal_source_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Personal skill follow is unavailable on this brain (shared/team brain or personal source not enabled yet); nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Run gbrain skills personal-source --json to inspect status, or enable it on a single-owner personal brain with gbrain skills personal-source --enable. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_personal_source_unavailable](../../docs/guides/skill-development.md#skill_personal_source_unavailable)
+
+### skill_proposal_not_found
+
+<a id="skill_proposal_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No pending share proposal matches that proposal id, or it was already decided; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | List proposals with gbrain skills share --list --json. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-development.md#skill_proposal_not_found](../../docs/guides/skill-development.md#skill_proposal_not_found)
 
 ### skill_resolve_invalid_input
 
@@ -7388,6 +7454,26 @@ More: [docs/guides/skill-resolver.md#skill_resolver_plugin_outdated](../../docs/
 | The OpenClaw skill-resolver plugin is installed, but one turn through it under Node did not resolve (the library would not load or the worker did not answer). | The request itself was wrong or no longer matches the brain; nothing was changed. | Read the code in the message (a library or worker code), fix it, then run gbrain setup openclaw --skill-loading resolve again. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-resolver.md#skill_resolver_selftest_failed](../../docs/guides/skill-resolver.md#skill_resolver_selftest_failed)
+
+### skill_resolver_send_guard_outdated
+
+<a id="skill_resolver_send_guard_outdated"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| An OpenClaw agent has --send-guard ask or owner-direct set, but the skill-resolver plugin code installed in OpenClaw, or the code the gateway last ran, predates the send guard, so no send, spend, delete or publish tool call asks yet. | Doctor reports this as a warning and changes nothing: the guard runs inside the plugin, so only rewritten plugin code and a gateway restart put the saved setting in force. | Rerun the gbrain setup openclaw command you installed with (its --workspace, --name, --agent and --skill-loading flags), which rewrites and reinstalls the plugin, then restart the OpenClaw gateway once. | user | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_send_guard_outdated](../../docs/guides/skill-resolver.md#skill_resolver_send_guard_outdated)
+
+### skill_resolver_send_guard_set
+
+<a id="skill_resolver_send_guard_set"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Turning the OpenClaw skill resolver off would leave no agent with it on, which uninstalls the plugin and with it the send guard an agent still has set, so the run refused and wrote nothing. | The send guard runs inside the plugin; removing it silently would stop every send, spend, delete or publish from asking, which the user chose to change how skills load, not to drop. | Add --send-guard off to the same command (gbrain setup openclaw --skill-loading off --send-guard off) to drop the guard with the plugin, or use --remove to take everything out. | user | `repeat the read that failed` | 3 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_send_guard_set](../../docs/guides/skill-resolver.md#skill_resolver_send_guard_set)
 
 ### skill_resolver_setup_incomplete
 

@@ -6,7 +6,7 @@
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import { startHeartbeat, type ProgressReporter } from '../../../core/progress.ts';
-import { resolveOwnerHolder } from '../../../core/owner-holder.ts';
+import { resolveOwnerHolders } from '../../../core/owner-holder.ts';
 import {
   extractEntityRefs,
   isGlobalBasenameEnabled,
@@ -17,13 +17,14 @@ import {
 // default search by the hard-exclude prefix policy. Reuses the canonical
 // exclude resolver + LIKE escaper + visibility clause so the doctor count can't
 // drift from what search actually filters.
-import { resolveHardExcludes, DEFAULT_HARD_EXCLUDES } from '../../../core/search/source-boost.ts';
+import { resolveHardExcludes, DEFAULT_HARD_EXCLUDES, RETIRED_ATOMS_EXCLUDE_PREFIX } from '../../../core/search/source-boost.ts';
 import { escapeLikePattern, buildVisibilityClause } from '../../../core/search/sql-ranking.ts';
 import { safeChunksFilter } from '../../../core/search/safe-chunks.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { pricingSetArgv } from '../../../core/budget/no-pricing.ts';
+import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 // --- v0.36.1.0 calibration doctor checks (T12) ---
 
@@ -176,7 +177,9 @@ export async function checkHiddenBySearchPolicy(engine: BrainEngine, opts: { sou
     // archived source, quarantine) and REQUIRES the `sources s` join.
     const visibility = buildVisibilityClause('p', 's');
     const filters = prefixes
-      .map((_, i) => `COUNT(DISTINCT p.id) FILTER (WHERE p.slug LIKE $${i + 1} ESCAPE '\\')::int AS c${i}`)
+      .map((pfx, i) => pfx === RETIRED_ATOMS_EXCLUDE_PREFIX
+        ? `COUNT(DISTINCT p.id) FILTER (WHERE p.slug LIKE $${i + 1} ESCAPE '\\' OR p.slug LIKE 'atoms/%/${escapeLikePattern('_')}%' ESCAPE '\\')::int AS c${i}`
+        : `COUNT(DISTINCT p.id) FILTER (WHERE p.slug LIKE $${i + 1} ESCAPE '\\')::int AS c${i}`)
       .join(',\n         ');
     const params: unknown[] = prefixes.map((pfx) => `${escapeLikePattern(pfx)}%`);
     // A remote caller's grant confines the counts to its own sources.
@@ -406,15 +409,18 @@ export async function checkAbandonedThreads(engine: BrainEngine, opts: { sourceI
  * brains see one row per source; this check uses the most recent across
  * all sources.
  */
-export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
+export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sourceIds?: string[]; remote?: boolean } = {}): Promise<Check> {
   try {
-    const ownerHolder = resolveOwnerHolder({
+    const resolvedOwner = await resolveOwnerHolders(engine, {
       configValue: await engine.getConfig('emotional_weight.user_holder'),
+      remote: opts.remote !== false,
     });
+    const useList = resolvedOwner.holders.length > 1;
+    const holderParam = useList ? resolvedOwner.holders : resolvedOwner.canonical;
     // A remote caller's grant reads only its own sources' profiles.
     const rows = await engine.executeRaw<{ generated_at: Date | null }>(
-      `SELECT MAX(generated_at) AS generated_at FROM calibration_profiles WHERE holder = $1${opts.sourceIds ? ' AND source_id = ANY($2::text[])' : ''}`,
-      opts.sourceIds ? [ownerHolder, opts.sourceIds] : [ownerHolder],
+      `SELECT MAX(generated_at) AS generated_at FROM calibration_profiles WHERE ${useList ? 'holder = ANY($1::text[])' : 'holder = $1'}${opts.sourceIds ? ' AND source_id = ANY($2::text[])' : ''}`,
+      opts.sourceIds ? [holderParam, opts.sourceIds] : [holderParam],
     );
     const generated = rows[0]?.generated_at;
     if (!generated) {
@@ -539,7 +545,7 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
         WHERE finished_at > now() - interval '24 hours'
           AND status = 'completed'
           AND name = 'subagent'`,
-    ).catch(() => [{ count: '0' }]);
+    );
     const completed = parseInt(completedRows[0]?.count ?? '0', 10);
     if (bounces >= 100 && completed === 0) {
       return {
@@ -554,15 +560,18 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
       message: `Lease pressure: ${bounces} bounces in last 24h, ${completed} subagent jobs completed — backpressure is binding but throughput is healthy`,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (process.env.GBRAIN_DEBUG === '1') {
-      process.stderr.write(`[doctor] subagent_health skipped: ${msg}\n`);
+    if (isMissingSchemaObject(err, 'table', 'minion_lease_pressure_log')) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (process.env.GBRAIN_DEBUG === '1') {
+        process.stderr.write(`[doctor] subagent_health skipped: ${msg}\n`);
+      }
+      return {
+        name: 'subagent_health',
+        status: 'ok',
+        message: 'Skipped (minion_lease_pressure_log unavailable — pre-v0.41 brain)',
+      };
     }
-    return {
-      name: 'subagent_health',
-      status: 'ok',
-      message: 'Skipped (minion_lease_pressure_log unavailable — pre-v0.41 brain)',
-    };
+    return checkError('subagent_health', 'check subagent lease pressure', err);
   }
 }
 

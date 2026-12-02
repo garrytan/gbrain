@@ -1,5 +1,5 @@
 /**
- * `gbrain engine shadow start|status|stop|report|seed` (plan PR S1, the read half of S2 and the seed of S3).
+ * `gbrain engine shadow start|status|stop|report|seed|reseed` (plan PR S1, the read half of S2 and the seed of S3).
  *
  * Shadow mode mirrors a sample of the host brain's reads to the Rust engine in a supervised child process and
  * records whether the answers agree. It is off by default. Its only writes to the brain database are the swap-eligibility
@@ -10,7 +10,8 @@
  * mode, reports a brain that cannot swap, records the mode in state.json, and never refuses over it. The
  * hidden `__child <dir>` is the child the serving process spawns. `seed` copies the brain into the Rust store in short,
  * capped, resumable pieces and writes `seed.json` (src/commands/engine-shadow-seed.ts, src/shadow/seed-pieces.ts); `start`
- * refuses a seed that did not finish. `seed`, `start --yes` and `stop` take the brain's lifecycle lock first.
+ * refuses a seed that did not finish. `seed`, `start --yes` and `stop` take the brain's lifecycle lock first. `reseed` replaces a
+ * finished seed in one command (engine-shadow-reseed.ts), through the same stop, seed and start code.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -22,7 +23,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
 import { buildBenchStatus, renderBenchStatus } from '../shadow/bench.ts';
 import { BENCH_DOCS, importBenchReceipt, sanitizeText } from '../shadow/bench-receipt.ts';
-import type { DrillDeps, DrillReason } from '../shadow/drill.ts';
+import { takeDrillLockForDelete, takeDrillLockForSeed, type DrillDeps, type DrillReason } from '../shadow/drill.ts';
 import type { FetchDeps } from '../shadow/eval-gates.ts';
 import { renderEvidenceStatus } from '../shadow/evidence.ts';
 import { renderFollowStatus } from '../shadow/follow-status.ts';
@@ -30,8 +31,13 @@ import { storageLine, type ManagedStorageRecord } from '../shadow/managed-gate.t
 import { readSeedRecord, RESEED_STEPS } from '../shadow/seed.ts';
 import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../shadow/lifecycle-lock.ts';
 import type { SeedStore } from './engine-shadow-seed.ts';
+import { removeSeedIncomplete, removeSeedProgress } from '../shadow/seed-progress.ts';
+import { sameSchema, type SchemaIdentity } from '../shadow/reseed-state.ts';
+import { outsideQuery } from '../shadow/read-pool.ts';
+import { bindEngineToSchema, hasSchemaIdentity, readSchemaIdentity, schemaChanged } from '../shadow/schema-bound.ts';
 import { seedStatus, shadowStatusDocument } from '../shadow/status-document.ts';
 import { installWriterHooks, primaryTakesWriterHooks, removeWriterHooks } from '../shadow/writer-hooks.ts';
+import { installCaptureHooks, removeCaptureHooks } from '../shadow/capture-hooks.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown, writeProvisionalReport } from '../shadow/report.ts';
 import {
   brainIdentity, DEFAULT_SHADOW_QUEUE_BOUND, DEFAULT_SHADOW_SAMPLE_RATE, DEFAULT_SHADOW_WRITE_SAMPLE_RATE, readShadowState, writeSampleRate, shadowBrainKey, shadowDirFor, shadowStatePath,
@@ -62,6 +68,11 @@ export interface EngineShadowDeps {
   seed?: Partial<Pick<import('./engine-shadow-seed.ts').SeedCommandDeps, 'freeBytes' | 'onSignal' | 'exit' | 'pieceOptions'>>;
   /** The environment `seed` reads GBRAIN_SHADOW_SEED_BUDGET_MINUTES from; default process.env. */
   env?: Record<string, string | undefined>;
+  /** Test seams for `reseed`: the free-space reading of the shadow directory's volume, and the wait between store probes after `stop`. */
+  statfs?: (path: string) => { bavail: number | bigint; bsize: number | bigint };
+  sleep?: (ms: number) => Promise<void>;
+  /** Test seam for `reseed`: runs after each step of a run; throwing from it stops the run there, the way a crash would. */
+  reseedAfterStep?: (step: import('./engine-shadow-reseed.ts').ReseedStep) => void | Promise<void>;
   /** Test seams for `drill`: the owner, verifier and clock of the restore drill, and the HTTP of the eval-gates fetch. */
   drill?: DrillDeps;
   fetchEvals?: Partial<FetchDeps>;
@@ -76,6 +87,8 @@ Usage:
   gbrain engine shadow stop [--delete]
   gbrain engine shadow report [--json]
   gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--skip-disk-check] [--restart | --reseed [--yes]]
+  gbrain engine shadow reseed --plan [--json]
+  gbrain engine shadow reseed --yes --expect <plan_hash> [--json] [--budget-minutes <n|none>] [--batch-rows <n>]
   gbrain engine shadow reconcile [--full] [--json]
   gbrain engine shadow capture on --yes | off | status [--json] | delete --yes
   gbrain engine shadow replay [--json] [--budget-minutes <n>]
@@ -118,6 +131,12 @@ mode and records it in seed.json; a mode it cannot read does not stop the seed.
 A brain that cannot be opened stops the seed: exit 1, \`could not open the brain (pglite_busy)\` while another process
 holds a PGLite brain, and nothing is written. A stopped seed prints a typed code and ends with a Fix: line; --json
 prints one object with the code, reason, progress and fix.
+
+reseed seeds a brain again: --plan prints the steps and a plan_hash and writes nothing; --yes --expect <plan_hash> stops shadow
+mode when it is on, moves the old store and seed.json under <gbrain home>/shadow/<brain>/retired/<date-time>/ (nothing is
+deleted; the ledger, reports and drills stay), runs the same seed, and starts shadow mode again with the recorded rates. It
+refuses an authoritative Rust brain, a brain with no finished seed, free disk under the new seed's own floor or twice the old store, and a store another
+process holds, all before any change. A seed that stops (its time budget) is run again with the same command and hash.
 
 A seeded brain is followed: each committed write is read back from the brain and applied to the Rust store. reconcile
 compares the whole store with the brain (digests per 500-row interval) and repairs what differs; it needs the Rust
@@ -209,6 +228,10 @@ export function shadowPlan(brain: string, primaryEngine: string, dir: string, o:
       ...(primaryTakesWriterHooks(primaryEngine) ? [
         'the brain database: one statement-level trigger (gbrain_writer_note) on every brain table while shadow mode is on, removed by stop; each records the writing connection in engine_writer_sessions at most every 10 minutes per connection, never fails the write and waits at most 50 ms on its own tables (an error becomes a row in engine_writer_coverage_gaps), and takes a short lock on each table when it is added or removed',
         `${dir}/writer-hooks.json (which tables were hooked, written before the first trigger)`,
+        ...((o.writeSampleRate ?? DEFAULT_SHADOW_WRITE_SAMPLE_RATE) > 0 ? [
+          'the brain database: write-capture triggers (gbrain_shadow_capture) on pages, links, sources, page_projection_jobs, fact_withdrawals and fact_purges while shadow mode is on, removed by stop; on every save by every writer they copy the changed rows, old page bodies included, into engine_shadow_row_images (UNLOGGED, row-level security on with an insert-only policy, rows kept about 10 minutes, and removed with a purged page), with engine_shadow_capture_state and engine_shadow_capture_gaps; a capture never fails a save and waits at most 50 ms on its own tables (a failure becomes a gap row)',
+          `${dir}/capture-hooks.json (which tables are captured, written before the first capture trigger)`,
+        ] : []),
       ] : [])],
     never_writes: ['brain content (pages, chunks, facts, links)', 'the brain config table', 'the brain repo'],
   };
@@ -269,12 +292,13 @@ export async function runEngineShadow(args: string[], deps: EngineShadowDeps = {
       return await runShadowReplayCommand(sub, rest, { out, err, now, brain, config: deps.config ?? (() => loadConfig()), openPrimary: deps.openPrimary ?? openConfiguredPrimary });
     }
     if (sub === 'bench') return await bench(rest, deps, out, err, now);
+    if (sub === 'reseed') return await reseedCommand(rest, deps, out, err, now);
     const brain = await resolveBrain(deps);
-    if (sub === 'start') return await start(brain, parseStart(rest), deps, out, err, now);
+    if (sub === 'start') return await startWithDrillLock(brain, parseStart(rest), deps, out, err, now);
     if (sub === 'status') return await status(brain, flags(rest, ['--json'], 'status').has('--json'), out, now);
     if (sub === 'stop') return await withLifecycleLock(brain, flags(rest, ['--delete'], 'stop').has('--delete') ? 'stop --delete' : 'stop', err, now, () => stopWithDrillLock(brain, rest.includes('--delete'), deps, out, err, now));
     if (sub === 'report') return report(brain, flags(rest, ['--json'], 'report').has('--json'), out, now);
-    if (sub === 'seed') return await seed(brain, rest, deps, out, err, now);
+    if (sub === 'seed') return await seedWithLock(brain, rest, deps, out, err, now);
     if (sub === 'drill') return await drillCommand(brain, flags(rest, ['--json', '--backup', '--evals'], 'drill'), deps, out, err);
     if (sub === 'reconcile') return await reconcileCommand(brain, flags(rest, ['--json', '--full'], 'reconcile').has('--json'), deps, out, err);
     throw new UsageError('unknown engine shadow subcommand (it is not shown); run gbrain engine shadow --help');
@@ -302,19 +326,39 @@ async function withLifecycleLock(brain: { dir: string }, phase: string, err: (l:
   }
 }
 
-/** `seed`: the command lives in engine-shadow-seed.ts (loaded on demand). */
-async function seed(
-  brain: ResolvedBrain, args: string[], deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date,
-): Promise<number> {
-  const { parseSeedArgs, runSeedCommand, SeedUsageError } = await import('./engine-shadow-seed.ts');
-  let parsed;
+/** `seed`'s flags, parsed by engine-shadow-seed.ts (loaded on demand); a bad flag is a usage error. */
+async function parseSeed(args: string[], deps: EngineShadowDeps): Promise<import('./engine-shadow-seed.ts').SeedArgs> {
+  const { parseSeedArgs, SeedUsageError } = await import('./engine-shadow-seed.ts');
   try {
-    parsed = parseSeedArgs(args, deps.env ?? process.env);
+    return parseSeedArgs(args, deps.env ?? process.env);
   } catch (e) {
     if (e instanceof SeedUsageError) throw new UsageError(e.message);
     throw e;
   }
-  return runSeedCommand(brain, parsed, {
+}
+
+/** `seed` under the shadow directory's exclusive lock (the drill lock), so no seed, reseed, drill or delete runs beside it. */
+async function seedWithLock(
+  brain: ResolvedBrain, args: string[], deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date,
+): Promise<number> {
+  const parsed = await parseSeed(args, deps);
+  // Created first, never skipped: the first seed runs where no shadow root exists yet, and it must still exclude a second one.
+  const done = takeDrillLockForSeed(brain.dir);
+  if (!done) { err('engine shadow: another seed, reseed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was written.'); return 1; }
+  try { return await seed(brain, parsed, deps, out, err, now); } finally { done(); }
+}
+
+/** `seed`: the command lives in engine-shadow-seed.ts (loaded on demand). */
+async function seed(
+  brain: ResolvedBrain, parsed: import('./engine-shadow-seed.ts').SeedArgs, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date,
+): Promise<number> {
+  const { runSeedCommand } = await import('./engine-shadow-seed.ts');
+  return runSeedCommand(brain, parsed, seedDeps(deps, out, err, now));
+}
+
+/** The seed's dependencies: the reseed's disk floor sizes the brain through the same ones the seed runs with. */
+function seedDeps(deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): import('./engine-shadow-seed.ts').SeedCommandDeps {
+  return {
     openPrimary: deps.openPrimary ?? openConfiguredPrimary,
     loadAddon: deps.loadAddon ?? (async () => {
       const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
@@ -325,7 +369,7 @@ async function seed(
       return openRustStore(addon, path) as unknown as SeedStore;
     }),
     out, err, now, ...deps.seed,
-  });
+  };
 }
 
 /** `start`'s refusal of a seed that did not finish: printed, exit 1, nothing changed. */
@@ -387,6 +431,25 @@ async function readStorage(brain: ResolvedBrain, deps: EngineShadowDeps, now: ()
   }
 }
 
+/**
+ * `start --yes` under the shadow directory's exclusive lock (the drill lock), so it never publishes settings between a reseed's
+ * look at state.json and its own write, and never starts while a seed, drill or delete runs. A reseed holds the lock for its whole
+ * run, so exactly one of a start and a reseed goes on and the other refuses with nothing written. `--plan` writes nothing and
+ * takes no lock.
+ */
+async function startWithDrillLock(
+  brain: ResolvedBrain, o: StartOpts, deps: EngineShadowDeps,
+  out: (l: string) => void, err: (l: string) => void, now: () => Date,
+): Promise<number> {
+  if (o.plan || !o.yes) return await start(brain, o, deps, out, err, now);
+  const done = takeDrillLockForSeed(brain.dir);
+  if (!done) {
+    err('engine shadow: shadow_directory_busy: another start, reseed, seed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was written. Wait for it to end, then run the same command again.');
+    return 1;
+  }
+  try { return await start(brain, o, deps, out, err, now); } finally { done(); }
+}
+
 async function start(
   brain: ResolvedBrain, o: StartOpts, deps: EngineShadowDeps,
   out: (l: string) => void, err: (l: string) => void, now: () => Date,
@@ -397,7 +460,9 @@ async function start(
     out(`Shadow mode plan for brain ${plan.brain} (${plan.primary_engine}):`);
     out(`  mirrors: ${plan.mirrors}`);
     out(`  sample rate ${plan.sample_rate}, serving-process queue bound ${plan.queue_bound}`);
-    out(`  write sample rate ${plan.write_sample_rate}: that share of page and link writes is checked on a throwaway Rust store (a write inside a transaction is not checked, and a PGLite brain samples no writes); a checked write first waits (at most 2 s) for one read of the rows it touches`);
+    out(primaryTakesWriterHooks(plan.primary_engine)
+      ? `  write sample rate ${plan.write_sample_rate}: that share of page and link writes is checked on a throwaway Rust store, inside transactions too; a sampled write runs when it is called, the capture triggers record what it changed, and it is compared after it commits`
+      : `  write sample rate ${plan.write_sample_rate}: that share of page and link writes is checked on a throwaway Rust store (a write inside a transaction is not checked, and a PGLite brain samples no writes); a checked write first waits (at most 2 s) for one read of the rows it touches`);
     for (const w of plan.writes) out(`  writes: ${w}`);
     out(`  never writes: ${plan.never_writes.join(', ')}`);
     const line = storageLine(await readStorage(brain, deps, now));
@@ -461,6 +526,27 @@ async function startLocked(
       primary = await (deps.openPrimary ?? openConfiguredPrimary)();
       const tables = await installWriterHooks(primary, brain.dir, hooksWereOff ? { gap: 'hooks_off_interval' } : {});
       out(`Hooked ${tables.length} brain tables to record which connections write (swap eligibility).`);
+      // The write capture (capture-hooks.ts): what lets a Postgres brain compare writes without holding one. A server or role that cannot take
+      // it leaves write samples uncomparable (`capture_unavailable`) and shadow mode on; nothing is left half-installed.
+      // No capture unless writes are sampled AND the store is seeded: only a seeded shadow's serving process compares writes and trims the capture
+      // (attach.ts), so a capture on an unseeded one would copy page bodies with nothing deleting them. Otherwise any capture the catalog has goes,
+      // whatever the manifest says, and a removal that fails stops the start: it must not report shadow mode on with a capture nothing trims.
+      const captures = o.writeSampleRate > 0 && seed?.digests === true;
+      if (!captures) {
+        try { await removeCaptureHooks(primary, brain.dir); } catch (e) {
+          const code = (e as { code?: unknown })?.code;
+          err(`engine shadow: capture_remove_failed (${typeof code === 'string' ? code : 'unknown'}): a write capture is on this brain and could not be removed, so shadow mode stays off.`);
+          err('Fix: run it again when no long transaction holds a capture table, as the database role that owns the brain tables.');
+          return 3;
+        }
+        if (o.writeSampleRate > 0) out('Writes are not captured or compared until the Rust store is seeded (stop, seed, start again).');
+      } else try {
+        const captured = await installCaptureHooks(primary, brain.dir);
+        out(`Capturing changes to ${captured.length} brain tables for write comparisons (every writer runs the capture triggers; stop removes them).`);
+      } catch (e) {
+        const code = (e as { code?: unknown })?.code;
+        err(`engine shadow: capture_unavailable (${typeof code === 'string' ? code : 'unknown'}): write comparisons stay uncomparable on this brain; reads and swap eligibility are unchanged.`);
+      }
     } catch (e) {
       const code = (e as { code?: unknown })?.code;
       err(`engine shadow: writer_hooks_failed (${typeof code === 'string' ? code : 'unknown'}): could not hook the brain tables, so shadow mode stays off.`);
@@ -526,6 +612,167 @@ async function status(brain: { key: string; dir: string }, json: boolean, out: (
 
 /** The `seed` block of `status --json` (src/shadow/status-document.ts). */
 export { seedStatus };
+
+/** `reseed`: engine-shadow-reseed.ts decides and orders; the steps it runs are this file's own `stop`, `seed`, `start` and `clearPartialStore`. */
+async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): Promise<number> {
+  const { runShadowReseedCommand } = await import('./engine-shadow-reseed.ts');
+  const seedCommand = await import('./engine-shadow-seed.ts');
+  const env = deps.env ?? process.env;
+  const loadAddon = deps.loadAddon ?? (async () => {
+    const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
+    return loadRustEngineAddon();
+  });
+  const openStore = deps.openStore ?? (async (addon: object, path: string) => {
+    const { openRustStore } = await import('../core/rust-engine/store.ts');
+    return openRustStore(addon, path);
+  });
+  return await runShadowReseedCommand(args, {
+    out, err, now, statfs: deps.statfs, sleep: deps.sleep, afterStep: deps.reseedAfterStep,
+    engine: () => (deps.config ?? (() => loadConfig()))()?.engine ?? null,
+    resolveBrain: () => resolveBrain(deps),
+    parseSeedFlags: a => {
+      try {
+        const o = seedCommand.parseSeedArgs(a, env);
+        return { json: o.json, budgetMs: o.budgetMs, batchRows: o.batchRows };
+      } catch (e) {
+        if (e instanceof seedCommand.SeedUsageError) throw new UsageError(e.message);
+        throw e;
+      }
+    },
+    usage: m => new UsageError(m),
+    steps: brain => { const bound = bindPrimary(brain, deps); return reseedSteps(brain, bound.deps, bound.schema, loadAddon, openStore, now); },
+  });
+}
+
+/**
+ * A reseed runs for minutes and opens the brain at each step (the check, stop, seed, start), while config.json can change under
+ * it. Every open checks that the config still names the brain the plan was made for; another brain is never opened, read or
+ * unhooked into this brain's shadow (`brain_changed`). The brain key leaves out parts of a connection URL (its query, so two
+ * schemas of one database share a key), so the first open also pins the exact engine, URL and path, and a later open whose
+ * config differs in any of them is refused. The pin stays in memory and is never printed: a URL can hold a password.
+ * On PostgreSQL the first open also reads the schema the connection resolves to (`current_schema()` and the effective
+ * `search_path`, which a role or database setting can change without touching the URL) and pins that too: a later open that
+ * resolves to another schema is `brain_changed`. `schema()` returns the pinned identity, which the plan and the progress file carry.
+ */
+function bindPrimary(brain: ResolvedBrain, deps: EngineShadowDeps): { deps: EngineShadowDeps; schema: () => SchemaIdentity | null } {
+  const key = brain.key;
+  let pinned: string | null = null;
+  let schema: SchemaIdentity | null | undefined;
+  const same = (config: ReturnType<NonNullable<EngineShadowDeps['config']>>): boolean => {
+    if (!config || shadowBrainKey(config) !== key) return false;
+    const exact = JSON.stringify([config.engine ?? null, config.database_url ?? null, config.database_path ?? null]);
+    pinned ??= exact;
+    return pinned === exact;
+  };
+  const open = deps.openPrimary ?? (() => openConfiguredPrimary(key, same));
+  return {
+    schema: () => schema ?? null,
+    deps: {
+      ...deps,
+      openPrimary: async () => {
+        if (!same((deps.config ?? (() => loadConfig()))())) throw brainChanged();
+        const engine = await open();
+        if (!hasSchemaIdentity(brain.engine)) return engine;
+        try {
+          const read = await readSchemaIdentity(outsideQuery(engine));
+          schema ??= read;
+          if (!sameSchema(schema, read)) throw schemaChanged('the PostgreSQL schema the brain resolves to changed after the reseed began; this run opens only the schema its plan was made for');
+        } catch (e) {
+          await engine.disconnect().catch(() => undefined);
+          throw e;
+        }
+        return engine;
+      },
+    },
+  };
+}
+
+const brainChanged = (message = 'the configured brain changed after the reseed began; this run opens only the brain its plan was made for'): Error => Object.assign(new Error(message), { code: 'brain_changed' });
+
+function reseedSteps(
+  brain: ResolvedBrain, deps: EngineShadowDeps, pinnedSchema: () => SchemaIdentity | null, loadAddon: NonNullable<EngineShadowDeps['loadAddon']>, openStore: NonNullable<EngineShadowDeps['openStore']>, now: () => Date,
+): import('./engine-shadow-reseed.ts').ReseedSteps {
+  const openBrain = async (): Promise<string | null> => {
+    try {
+      await (await (deps.openPrimary ?? openConfiguredPrimary)()).disconnect().catch(() => undefined);
+      return null;
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      return typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed';
+    }
+  };
+  // The writer hooks (stop and start) open their own transactions on the primary: held to the approved schema, so a hook is never
+  // removed from or put on a table of another schema than the one the plan was made for.
+  const hookDeps: EngineShadowDeps = { ...deps, openPrimary: async () => bindEngineToSchema(await (deps.openPrimary ?? openConfiguredPrimary)(), pinnedSchema()) };
+  return {
+      lock: () => {
+        const done = takeDrillLockForDelete(brain.dir);
+        return done ? () => done(false) : null;
+      },
+      async holdStore(expectSeedId) {
+        if (!existsSync(join(brain.dir, 'store'))) return { probe: { kind: 'absent' }, release: async () => undefined };
+        const load = await loadAddon();
+        if (!load.ok) return { probe: { kind: 'no_addon', detail: `${load.code}: ${load.reason}` }, release: async () => undefined };
+        let handle: Awaited<ReturnType<typeof openStore>>;
+        try {
+          handle = await openStore(load.addon, join(brain.dir, 'store'));
+        } catch (e) {
+          // Only the open itself can say the store is held by another process.
+          return { probe: { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' }, release: async () => undefined };
+        }
+        // From here the handle is ours and writable: whatever the seed check does, it is closed unless it is handed back as the hold.
+        try {
+          if (expectSeedId !== undefined && !(await storeHoldsSeed(handle, expectSeedId))) {
+            await handle.close().catch(() => undefined);
+            return { probe: { kind: 'seed_mismatch' }, release: async () => undefined };
+          }
+          return { probe: { kind: 'free' }, release: () => handle.close() };
+        } catch {
+          await handle.close().catch(() => undefined);
+          return { probe: { kind: 'unreadable' }, release: async () => undefined };
+        }
+      },
+      openBrain,
+      async schema() {
+        if (!hasSchemaIdentity(brain.engine)) return { ok: true as const, schema: null };
+        const code = await openBrain();
+        return code === null ? { ok: true as const, schema: pinnedSchema() } : { ok: false as const, code };
+      },
+      stop: io => stop(brain, false, hookDeps, io.out, io.err, now),
+      async clearPartialStore(io) {
+        const load = await loadAddon();
+        if (!load.ok) { io.err(`engine shadow: ${load.code} (${load.reason}): ${load.message}`); return false; }
+        const cleared = await (await import('./engine-shadow-seed.ts')).clearPartialStore(brain.dir, load.addon, openStore, io.err);
+        // A progress file of the cleared store would be read as the new seed's, and the seed would resume a store that is gone.
+        if (cleared) { removeSeedProgress(brain.dir); removeSeedIncomplete(brain.dir); }
+        return cleared;
+      },
+            // hookDeps: the seed's reads run in the schema the plan approved. The drill lock is already held, so this is `seed`, not `seedWithLock`.
+      seed: (o, io) => seed(brain, { json: o.json, reseed: false, yes: false, restart: false, skipDiskCheck: false, budgetMs: o.budgetMs, budgetSource: 'default', batchRows: o.batchRows, ...(o.estimate ? { acceptedEstimate: o.estimate } : {}) }, hookDeps, io.out, io.err, now),
+      // The same estimate the seed's admission check reads, through the same schema-bound opens: the floor --plan and --yes check.
+      seedSize: async () => (await import('./engine-shadow-seed.ts')).sizeFreshSeed(brain, seedDeps(hookDeps, () => undefined, () => undefined, now)),
+      start: (s, io) => {
+        const o = { plan: false, yes: true, sampleRate: s.sample_rate, writeSampleRate: s.write_sample_rate, queueBound: s.queue_bound };
+        return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, hookDeps, io.out, io.err, now);
+      },
+  };
+}
+
+/**
+ * Whether an open store holds the seed `seedId`: a read-only question the store answers by refusing (`invalid_state`) a seed it
+ * does not hold, or when it holds none. Any other failure, and a store that cannot answer, is thrown for the caller to read as unusable.
+ */
+async function storeHoldsSeed(handle: object, seedId: string): Promise<boolean> {
+  const ask = (handle as Partial<Pick<import('../core/rust-engine/store.ts').RustStore, 'relationEntries'>>).relationEntries;
+  if (typeof ask !== 'function') throw new Error('the store cannot say which seed it holds');
+  try {
+    await ask.call(handle, seedId, 'pages', null, null, 1);
+    return true;
+  } catch (e) {
+    if ((e as { code?: unknown } | null)?.code === 'invalid_state') return false;
+    throw e;
+  }
+}
 
 const BENCH_IMPORT_FIX = 'gbrain engine shadow bench --import <receipt.json> [--json]';
 
@@ -645,7 +892,7 @@ async function reconcileCommand(
   brain: { key: string; dir: string }, json: boolean, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void,
 ): Promise<number> {
   const seeded = readSeedRecord(brain.dir);
-  if (seeded?.digests !== true) { err(seeded ? `engine shadow: this seed was written before follow existed, so reconcile cannot guard its rows. Reseed: ${RESEED_STEPS}.` : 'engine shadow: reconcile needs a seeded store. Run gbrain engine shadow seed first.'); return 1; }
+  if (seeded?.digests !== true) { err(seeded ? `engine shadow: this seed was written before follow existed, so reconcile cannot guard its rows. Reseed with ${RESEED_STEPS}.` : 'engine shadow: reconcile needs a seeded store. Run gbrain engine shadow seed first.'); return 1; }
   const [{ Reconciler }, { ShadowSupervisor }, { shadowChildArgv }, { openReadSource }, { sealMark, readBasis }, { primaryTakesWriterHooks }, { safePass }] = await Promise.all([
     import('../shadow/reconcile.ts'), import('../shadow/supervisor.ts'), import('../shadow/attach.ts'), import('../shadow/read-pool.ts'),
     import('../shadow/seal.ts'), import('../shadow/writer-hooks.ts'), import('../shadow/pass-error.ts'),
@@ -685,11 +932,13 @@ async function reconcileCommand(
   }
 }
 
-async function openConfiguredPrimary(): Promise<BrainEngine> {
+async function openConfiguredPrimary(expectKey?: string, sameBrain?: (cfg: NonNullable<ReturnType<typeof loadConfig>>) => boolean): Promise<BrainEngine> {
   const { toEngineConfig } = await import('../core/config.ts');
   const { constructEngine } = await import('../core/engine-construct.ts');
   const cfg = loadConfig();
   if (!cfg) throw new UsageError('No brain is configured here.');
+  if (expectKey !== undefined && shadowBrainKey(cfg) !== expectKey) throw brainChanged();
+  if (sameBrain && !sameBrain(cfg)) throw brainChanged();
   const config = toEngineConfig(cfg);
   // PGLite runs initdb on a missing or uninitialized directory when it connects; a seed must not make a brain.
   if (!config.database_url && (!config.database_path || !existsSync(join(config.database_path, 'PG_VERSION')))) {
@@ -720,13 +969,39 @@ async function openConfiguredPrimary(): Promise<BrainEngine> {
   return engine;
 }
 
-/** `stop`; with `--delete` it first takes the drill lock (made if no drill has run yet), so a delete never runs under a restore drill and no first drill starts under it: it refuses (exit 1) and changes nothing. The lock is held until the shadow is gone. */
+/**
+ * `stop` under the shadow directory's lock, so it never runs inside a reseed (which turns shadow mode off and on again with the writer
+ * hooks) or beside a start, seed or drill: a stop that finds the lock held refuses with `shadow_directory_busy` (exit 1) and changes nothing.
+ * Without `--delete` the lock is the plain one `start --yes` takes. With `--delete` it is the delete's lock (made if no drill has run yet),
+ * so a delete never runs under a restore drill and no first drill starts under it. That lock is held until the shadow is gone.
+ */
 async function stopWithDrillLock(brain: { key: string; dir: string; engine: string }, del: boolean, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): Promise<number> {
-  if (!del) return stop(brain, del, deps, out, err, now);
-  const done = (await import('../shadow/drill.ts')).takeDrillLockForDelete(brain.dir);
+  if (!del) {
+    const held = takeDrillLockForSeed(brain.dir);
+    if (!held) {
+      err('engine shadow: shadow_directory_busy: another start, stop, reseed, seed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was stopped. Wait for it to end, then run the same command again.');
+      return 1;
+    }
+    try { return await stop(brain, del, deps, out, err, now); } finally { held(); }
+  }
+  let done: ReturnType<typeof takeDrillLockForDelete>;
+  try { done = takeDrillLockForDelete(brain.dir); } catch (e) {
+    if ((e as { code?: unknown } | null)?.code !== 'drills_not_directory') throw e;
+    err(`engine shadow: drills_not_directory: ${(e as Error).message} Nothing was stopped or deleted.`);
+    return 1;
+  }
   if (!done) { err(`engine shadow: drill_running: ${DRILL_FIX.drill_running} Nothing was stopped or deleted.`); return 1; }
-  let deleted = false;
-  try { const code = await stop(brain, del, deps, out, err, now); deleted = true; return code; } finally { done(deleted); }
+  let code: number;
+  try { code = await stop(brain, del, deps, out, err, now); } catch (e) { done(false); throw e; }
+  // The drills directory and the shadow directory go last, under the lock: only when they are gone is the delete reported done.
+  try { done(true); } catch (e) {
+    const why = (e as { code?: unknown } | null)?.code;
+    err(`engine shadow: delete_incomplete: shadow mode is off and the shadow's files are deleted, but ${brain.dir} could not be fully removed (${typeof why === 'string' ? why : 'error'}: ${(e as Error).message}); a drill copy may remain in it.`);
+    err('Fix: make the directory readable and writable by this user, then run gbrain engine shadow stop --delete again.');
+    return 1;
+  }
+  out(`Shadow mode is off for brain ${brain.key}; ${brain.dir} is deleted.`);
+  return code;
 }
 
 async function stop(brain: { key: string; dir: string; engine: string }, del: boolean, deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date): Promise<number> {
@@ -741,6 +1016,15 @@ async function stop(brain: { key: string; dir: string; engine: string }, del: bo
       primary = await (deps.openPrimary ?? openConfiguredPrimary)();
       const removed = await removeWriterHooks(primary, brain.dir);
       if (removed > 0) out(`Removed the writer hooks from ${removed} brain tables.`);
+      try {
+        const captureRemoved = await removeCaptureHooks(primary, brain.dir);
+        if (captureRemoved > 0) out(`Removed the write capture (${captureRemoved} triggers and its side tables).`);
+      } catch (e) {
+        hooksLeft = true;
+        const code = (e as { code?: unknown })?.code;
+        err(`engine shadow: capture_left (${typeof code === 'string' ? code : 'unknown'}): shadow mode is off, but the write capture could not be removed yet; every writer keeps copying changes into its side table until it is.`);
+        err('Fix: run gbrain engine shadow stop again when the brain database is reachable.');
+      }
     } catch (e) {
       hooksLeft = true;
       const code = (e as { code?: unknown })?.code;
@@ -753,8 +1037,7 @@ async function stop(brain: { key: string; dir: string; engine: string }, del: bo
   if (del) {
     // One destructive-delete path with `capture delete`: the replay lock first, then the folder.
     const { deleteReplayState } = await import('../shadow/capture-lock.ts');
-    deleteReplayState(brain.dir, { whole: true, keep: ['drills'] }); // the drill lock lives in drills/: `stopWithDrillLock` removes it last
-    out(`Shadow mode is off for brain ${brain.key}; ${brain.dir} is deleted.`);
+    deleteReplayState(brain.dir, { whole: true, keep: ['drills'] }); // the drill lock lives in drills/: `stopWithDrillLock` removes it last and reports the delete
   } else {
     out(state?.enabled ? `Shadow mode is off for brain ${brain.key}. Running processes stop mirroring within 30 seconds.` : `Shadow mode was already off for brain ${brain.key}.`);
   }

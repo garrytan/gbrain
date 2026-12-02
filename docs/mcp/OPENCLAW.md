@@ -374,6 +374,11 @@ OpenClaw requires `allowConversationAccess` before a non-bundled plugin's
 and prints those commands to run on the OpenClaw host; restart a running gateway
 afterwards. `--no-instructions` and `--remove` uninstall the plugin and delete
 its directory. A re-run after an upgrade rewrites the plugin with the new text.
+When the state directory or the plugin folder is reached through a symlink,
+setup gives OpenClaw the resolved real path and folds duplicate
+`plugins.load.paths` entries for gbrain's own plugins into one instead of
+adding another alias on each run; an uninstall then removes only the symlink,
+never the folder it points to.
 Every agent on the gateway gets the plugin's rule, so a `--workspace` run leaves
 it when it would name another server and `--no-instructions` there keeps it.
 
@@ -399,6 +404,41 @@ Every SKILL.md gbrain installs for OpenClaw is at most 32,000 bytes
 (`test/openclaw-route.test.ts`), so it loads on any model with 100k+ context
 and when the window is unknown; on smaller models the 16,000-character cap
 applies and the larger skills do not load.
+
+### Install Retrieval Reflex when the workspace is inside a Git repo
+
+`gbrain integrations install` expects `--target` to be the host checkout root
+that contains `.git`. If your OpenClaw workspace and its `AGENTS.md` live in a
+subdirectory (for example, AlphaClaw keeps the checkout at `~/.openclaw` and
+the workspace at `~/.openclaw/workspace`), passing the workspace directory
+fails with `target has no .git`.
+
+Find the checkout root and preview the install first:
+
+```bash
+workspace="$HOME/.openclaw/workspace"  # Adjust to your OpenClaw workspace.
+host_repo="$(git -C "$workspace" rev-parse --show-toplevel)"
+gbrain integrations install retrieval-reflex --target "$host_repo" --dry-run
+```
+
+Confirm the displayed target is the intended checkout, then re-run without
+`--dry-run`. The installer copies `skills/retrieval-reflex/SKILL.md` under
+`$host_repo`. OpenClaw loads `$host_repo/skills` automatically when
+`$host_repo` is `~/.openclaw` (its managed skills directory); if your checkout
+root is elsewhere, add `$host_repo/skills` to `skills.load.extraDirs` in
+`openclaw.json` so OpenClaw can load the skill.
+
+The installer only looks for resolver files at the checkout root and under its
+`skills/` directory, not inside a nested workspace. If the workspace
+`AGENTS.md` still has no Retrieval Reflex row afterwards, copy the marked block
+from the file the installer updated, or paste the row printed after
+`add these rows manually` into the workspace `AGENTS.md` between these markers:
+
+```markdown
+<!-- gbrain:retrieval-reflex:resolver-rows -->
+- <paste the printed retrieval-reflex row here>
+<!-- /gbrain:retrieval-reflex:resolver-rows -->
+```
 
 ## Scheduled jobs and workspace scripts
 

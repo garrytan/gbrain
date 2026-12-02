@@ -176,7 +176,8 @@ fn key_of(f: &FactRecord, entity: Option<&String>, page: Option<&String>) -> Opt
         page?.clone(),
         f.dimension.clone()?,
         f.value_hash.clone()?,
-        f.valid_from_us,
+        // `valid_from IS NOT NULL`: an undated row is never ranked.
+        f.valid_from()?,
     ))
 }
 
@@ -201,6 +202,7 @@ fn duplicate(read: &dyn KvRead, f: &FactRecord) -> Result<bool> {
                 && d.dimension.as_deref() == Some(dimension)
                 && d.value_hash.as_deref() == Some(hash)
                 && d.source_markdown_slug.as_deref() == Some(f.source.as_str())
+                && d.valid_from().is_some()
                 && d.valid_from_us == f.valid_from_us
         }))
 }

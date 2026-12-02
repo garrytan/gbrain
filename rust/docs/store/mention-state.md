@@ -23,7 +23,9 @@ The store keeps the pass's three tables (migration v206) under the `META` family
 | `M mention_entry \0 source \0 name_norm \0 target_slug \0 0\|1` | empty | `mention_gazetteer_entries` |
 
 A hard page delete removes the page's state record and a source delete removes the source's status, entries and page
-state (`cascade.rs`), as the SQL foreign keys cascade. A status write refuses a state outside
+state (`cascade.rs`), as the SQL foreign keys cascade. A page purge (`deletePages`, `purgeDeletedPages`) also deletes the
+entries whose target is a purged slug in its source (`scrub_purged_entries`, `scrubPurgedNameStores`); a soft delete keeps
+them. A purge verification probe of `mention_gazetteer_entries` searches the saved entries (`purge_probe_rows`), and a page purge receipt's `slug_key` probe counts the entries targeting the slug (`count_for_target`). A status write refuses a state outside
 `complete|pending|disabled|failed` and a missing source with the constraint errors Postgres raises.
 
 ## Semantics
@@ -31,6 +33,23 @@ state (`cascade.rs`), as the SQL foreign keys cascade. A status write refuses a 
 - Due: a page with no state, or whose `mention_revision` is not its `knowledge_revision`, or whose `mention_version` is
   not the requested version, is due for the pass (`DUE_PREDICATE`); the alias test is the same on `alias_revision` and
   `alias_version`. `countPagesDueForMentions`, `readMentionLastPass` and `readRankCoverage` read these records.
+- Coverage's saved count: `countPagesDueForMentionsAt` returns the due count and the clock reading taken just before
+  the read it counts in (`{ n, counted_at }`, ISO with microseconds); `writeMentionIndexStatus` (`countedAt` in the
+  patch) and `recountMentionIndexStatus` (`countedAt`) save that reading less `MENTION_COUNT_MARGIN_US` (5 seconds,
+  `MENTION_COUNT_MARGIN_SECONDS` in `src/core/mentions/pass.ts`) as `counted_at`, never the time of the write; with no
+  `countedAt` they save their own time less the margin, and a `countedAt` that is not an ISO time is refused.
+  Two limits: a due page written in the 5 seconds before the count that the saved count already holds is counted
+  twice until the next pass scans it; a page written by a write transaction longer than 5 seconds across the count
+  is left out of coverage until the next mention pass counts it. The page is not lost: that pass picks it up by its
+  mention state. On a healthy or idle brain autopilot reaches the pass in about 70 minutes at most (about 65 on a
+  normal one, 1 to 5 minutes on a busy one), and while the active schema pack is unavailable, once that is fixed.
+  In a transaction-bound store the count's reading is the statement time (`Env::clock_micros`), not the
+  transaction's start.
+  Coverage adds the due pages written at or after `counted_at` to the saved `pending`, so a page written between the
+  count and the write, or in a transaction that began within the margin before the count, is still added. A due page
+  written inside the margin that the count already holds is counted twice, an over-count the next scan of the page
+  ends; a write older than the margin is added by the next pass's full count (no `updated_at` filter), not by coverage
+  (`crates/gbrain-store/tests/mention_count_gap.rs`).
 - The two advisory locks (`lockMentionSources`, `lockMentionEntries`) take nothing: a store write transaction holds the
   store's one writer. `FOR SHARE` reads are plain reads for the same reason.
 - `listMentionCandidatePages` joins the title, body and timeline with two newlines (`E'\n\n'`) and matches the

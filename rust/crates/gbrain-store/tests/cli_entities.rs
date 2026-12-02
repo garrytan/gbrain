@@ -5,7 +5,7 @@ mod common;
 
 use common::{TempDir, open};
 use gbrain_store::Store;
-use gbrain_store::access_rules::AccessRuleRecord;
+use gbrain_store::access_rules::{AccessRuleRecord, PendingCoverageRecord};
 use gbrain_store::cli_reads::entities::{
     MentionDueQuery, MentionDueSinceQuery, MentionIndexRecount, MentionIndexStatusQuery,
     NameVariantCandidateQuery, SiblingCandidateQuery,
@@ -135,6 +135,7 @@ fn with_no_pass_run_every_live_page_is_due() {
                 source_id: source.map(String::from),
                 mention_version: 7,
                 aliases: None,
+                exclude_private: None,
             })
             .unwrap()
     };
@@ -162,6 +163,7 @@ fn mention_coverage_reads_see_no_status_rows_before_a_pass_ran() {
             source_id: source.into(),
             since: since.into(),
             mention_version: 0,
+            exclude_private: None,
         })
     };
     assert_eq!(since("default", "-infinity").unwrap(), 11);
@@ -178,9 +180,69 @@ fn mention_coverage_reads_see_no_status_rows_before_a_pass_ran() {
             pending: 4,
             fingerprint: "h;v".into(),
             expected_fingerprint: None,
+            counted_at: None,
         })
         .unwrap();
     assert!(status(&["default"]).is_empty());
+}
+
+#[test]
+fn mention_coverage_counts_skip_private_pages_under_the_policy() {
+    let dir = TempDir::new("cli-mention-coverage-private");
+    let store = open(&dir);
+    let page = |fm: Value| json!({"type": "note", "title": "N", "compiled_truth": "body", "frontmatter": fm});
+    put(&store, "default", "notes/a", page(json!({})));
+    put(
+        &store,
+        "default",
+        "notes/b",
+        page(json!({"visibility": "world"})),
+    );
+    put(
+        &store,
+        "default",
+        "notes/private",
+        page(json!({"visibility": "private"})),
+    );
+    put(
+        &store,
+        "default",
+        "notes/restricted",
+        page(json!({"access": "restricted"})),
+    );
+    let policy = |honor_aliases: bool| PrivacyPolicy {
+        honor_aliases,
+        entity_privacy: true,
+        ..Default::default()
+    };
+    let due = |exclude_private: Option<PrivacyPolicy>| {
+        store
+            .count_pages_due_for_mentions(&MentionDueQuery {
+                source_id: Some("default".into()),
+                mention_version: 7,
+                aliases: None,
+                exclude_private,
+            })
+            .unwrap()
+    };
+    let since = |exclude_private: Option<PrivacyPolicy>| {
+        store
+            .count_mention_due_since(&MentionDueSinceQuery {
+                source_id: "default".into(),
+                since: "-infinity".into(),
+                mention_version: 7,
+                exclude_private,
+            })
+            .unwrap()
+    };
+    // No policy counts every live page; the policy leaves out the pages it hides, and only those.
+    assert_eq!((due(None), since(None)), (4, 4));
+    assert_eq!((due(Some(policy(true))), since(Some(policy(true)))), (2, 2));
+    // Without honor_aliases a private `access` value does not hide the page.
+    assert_eq!(
+        (due(Some(policy(false))), since(Some(policy(false)))),
+        (3, 3)
+    );
 }
 
 #[test]
@@ -383,6 +445,29 @@ fn label_pages_leave_out_a_page_a_folder_rule_covers() {
         1,
         "a source with no access state has no stamped pages"
     );
+
+    // A pending folder prefix (folder_rule_ids NULL until apply finishes) hides the page too.
+    store
+        .put_access_pending_coverage(PendingCoverageRecord {
+            source_id: "default".into(),
+            prefix: "pending/".into(),
+            reason: "pending".into(),
+            revision: Some(1),
+            detail: None,
+        })
+        .unwrap();
+    put(&store, "default", "pending/label", label("pending-covered"));
+    let pending_check = store
+        .read_ignored_privacy_label_pages(
+            "default",
+            &scope(json!({"slugs": ["notes/label", "pending/label"]})),
+        )
+        .unwrap();
+    assert_eq!(
+        pending_check.len(),
+        1,
+        "the page under pending/ is covered by a pending folder prefix"
+    );
 }
 
 #[test]
@@ -523,6 +608,126 @@ fn entity_anchored_pages_name_or_link_the_entity_newest_first() {
     assert!(
         store
             .read_page_titles_by_id(&[i64::from(i32::MAX) + 1])
+            .is_err()
+    );
+}
+
+#[test]
+fn prefix_anchored_pages_read_the_newest_live_pages_under_a_literal_prefix() {
+    let dir = TempDir::new("cli-prefix-anchored");
+    let store = open(&dir);
+    store
+        .upsert_source(&SourceInput {
+            id: "other".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let page = |t: &str, day: u32, fm: Value| {
+        json!({"type": t, "title": "T", "compiled_truth": "body", "frontmatter": fm,
+            "effective_date": format!("2026-03-{day:02}T00:00:00.000Z"), "effective_date_source": "date"})
+    };
+    for day in 1..=12 {
+        put(
+            &store,
+            "default",
+            &format!("projects/widget/n{day:02}"),
+            page("note", day, json!({})),
+        );
+    }
+    put(
+        &store,
+        "default",
+        "projects/widget/q",
+        page("question", 20, json!({})),
+    );
+    put(
+        &store,
+        "default",
+        "projects/widget/s",
+        page("synthesis", 20, json!({})),
+    );
+    put(
+        &store,
+        "default",
+        "projects/widget/pinned",
+        page("note", 21, json!({"pinned_question": "q"})),
+    );
+    put(
+        &store,
+        "default",
+        "projects/widget/gone",
+        page("note", 22, json!({})),
+    );
+    store
+        .soft_delete_page("projects/widget/gone", Some("default"))
+        .unwrap();
+    put(
+        &store,
+        "default",
+        "projects/widget_x/lit",
+        page("note", 23, json!({})),
+    );
+    put(
+        &store,
+        "default",
+        "projects/widgetzx/like",
+        page("note", 24, json!({})),
+    );
+    put(
+        &store,
+        "other",
+        "projects/widget/elsewhere",
+        page("note", 25, json!({})),
+    );
+    let slugs = |prefix: &str| -> Vec<String> {
+        store
+            .read_prefix_anchored_pages("default", prefix)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.slug)
+            .collect()
+    };
+    let widget: Vec<String> = (3..=12)
+        .rev()
+        .map(|d| format!("projects/widget/n{d:02}"))
+        .collect();
+    assert_eq!(slugs("projects/widget/"), widget);
+    // `_` is literal, as the escaped LIKE pattern reads it.
+    assert_eq!(slugs("projects/widget_"), ["projects/widget_x/lit"]);
+    assert!(slugs("projects/none/").is_empty());
+}
+
+#[test]
+fn page_chunker_version_and_image_seal_probe_read_one_page_record() {
+    let dir = TempDir::new("cli-chunker-version");
+    let store = open(&dir);
+    put(
+        &store,
+        "default",
+        "images/a.png",
+        json!({"type": "image", "title": "A", "compiled_truth": "caption", "frontmatter": {}}),
+    );
+    let id = store.read_page_titles_by_id(&[1]).unwrap()[0].id as i64;
+    let version = store.read_page_chunker_version(id).unwrap().unwrap();
+    // A put page is not sealed past the fence, so the seal probe answers no row.
+    assert!(version.chunker_version.unwrap_or(0) < 4);
+    assert!(
+        store
+            .read_image_seal_probe("default", "images/a.png")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .read_image_seal_probe("default", "images/none.png")
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.read_page_chunker_version(999_999).unwrap().is_none());
+    assert!(store.read_page_chunker_version(0).unwrap().is_none());
+    assert!(
+        store
+            .read_page_chunker_version(i64::from(i32::MAX) + 1)
             .is_err()
     );
 }
@@ -776,6 +981,142 @@ fn inbound_linkers_count_each_linking_page_once() {
     );
 }
 
+#[test]
+fn visible_name_variants_skip_private_pages_under_the_policy() {
+    let dir = TempDir::new("cli-name-variants-private");
+    let store = seeded(&dir);
+    put(
+        &store,
+        "default",
+        "people/ada-private",
+        json!({"type": "person", "title": "Ada", "compiled_truth": "body", "frontmatter": {"visibility": "private"}}),
+    );
+    let world = PrivacyPolicy {
+        honor_aliases: true,
+        entity_privacy: true,
+        ..Default::default()
+    };
+    let candidates = |policy: Option<&PrivacyPolicy>| -> Vec<String> {
+        store
+            .list_visible_name_variant_candidates(
+                "default",
+                &NameVariantCandidateQuery {
+                    types: vec![],
+                    slug_patterns: vec!["people/%".into()],
+                    probes: vec!["%ada%".into()],
+                    limit: 10,
+                },
+                policy,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| r.slug)
+            .collect()
+    };
+    assert!(candidates(None).contains(&"people/ada-private".to_string()));
+    assert!(!candidates(Some(&world)).contains(&"people/ada-private".to_string()));
+    assert_eq!(candidates(Some(&world)).len() + 1, candidates(None).len());
+
+    let wanted: Vec<String> = [
+        "people/ada-private",
+        "people/ada-2",
+        "people/missing",
+        "people/ada",
+        "people/ada-2",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let pages = |policy: Option<&PrivacyPolicy>| -> Vec<String> {
+        store
+            .read_visible_variant_pages("default", &wanted, policy)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.slug)
+            .collect()
+    };
+    assert_eq!(
+        pages(None),
+        [
+            "people/ada-private",
+            "people/ada-2",
+            "people/ada",
+            "people/ada-2"
+        ]
+    );
+    assert_eq!(
+        pages(Some(&world)),
+        ["people/ada-2", "people/ada", "people/ada-2"]
+    );
+    let row = &store
+        .read_visible_variant_pages("default", &["people/ada".to_string()], None)
+        .unwrap()[0];
+    assert_eq!(
+        (row.title.as_str(), row.page_type.as_str()),
+        ("Ada", "person")
+    );
+    assert_eq!(row.frontmatter.get("identity"), Some(&json!("ada-1")));
+}
+
+#[test]
+fn name_variant_card_candidates_are_the_visible_candidates_as_card_rows() {
+    let dir = TempDir::new("cli-name-variant-cards");
+    let store = seeded(&dir);
+    put(
+        &store,
+        "default",
+        "people/ada-private",
+        json!({"type": "person", "title": "Ada", "compiled_truth": "secret body", "frontmatter": {"visibility": "private"}}),
+    );
+    let world = PrivacyPolicy {
+        honor_aliases: true,
+        entity_privacy: true,
+        ..Default::default()
+    };
+    let q = NameVariantCandidateQuery {
+        types: vec!["company".into()],
+        slug_patterns: vec!["people/%".into()],
+        probes: vec!["%ADA%".into(), "%founder%".into()],
+        limit: 10,
+    };
+    for policy in [None, Some(&world)] {
+        let cards = store
+            .list_name_variant_card_candidates("default", &q, policy)
+            .unwrap();
+        let plain = store
+            .list_visible_name_variant_candidates("default", &q, policy)
+            .unwrap();
+        let got: Vec<(&str, u64)> = cards
+            .iter()
+            .map(|r| (r.card.slug.as_str(), r.probe_hits))
+            .collect();
+        let want: Vec<(&str, u64)> = plain
+            .iter()
+            .map(|r| (r.slug.as_str(), r.probe_hits))
+            .collect();
+        assert_eq!(got, want);
+        assert_eq!(
+            cards.iter().any(|r| r.card.slug == "people/ada-private"),
+            policy.is_none()
+        );
+    }
+    let cards = store
+        .list_name_variant_card_candidates("default", &q, None)
+        .unwrap();
+    let ada = cards.iter().find(|r| r.card.slug == "people/ada").unwrap();
+    assert_eq!(
+        (ada.card.source_id.as_str(), ada.card.page_type.as_str()),
+        ("default", "person")
+    );
+    assert_eq!(ada.card.frontmatter.get("identity"), Some(&json!("ada-1")));
+    assert!(ada.card.compiled_truth.is_some());
+    assert_eq!(ada.card.last_retrieved_at, None);
+    let row = serde_json::to_value(ada).unwrap();
+    assert_eq!(row["probe_hits"], json!(1));
+    assert_eq!(row["slug"], json!("people/ada"));
+    assert_eq!(row["type"], json!("person"));
+}
+
 /// A clock the test sets by hand: every reading returns the time last set.
 struct SetClock(std::sync::atomic::AtomicI64, std::sync::atomic::AtomicU64);
 
@@ -814,8 +1155,16 @@ fn a_page_written_in_the_counts_millisecond_is_due_only_from_the_ms_cut_bound() 
         json!({"type": "note", "title": "Late", "compiled_truth": "body", "frontmatter": {}}),
     );
     clock.0.store(T0 + 900, Ordering::SeqCst);
-    let patch: gbrain_store::mention_state::MentionStatusPatch =
-        serde_json::from_value(json!({"state": "pending", "pending": 1})).unwrap();
+    // The row saves its count's time less the margin, so this count is taken one margin after the
+    // instants below: the saved `counted_at` is still `T0 + 900`.
+    let patch: gbrain_store::mention_state::MentionStatusPatch = serde_json::from_value(json!({
+        "state": "pending",
+        "pending": 1,
+        "countedAt": gbrain_store::env::iso(
+            T0 + 900 + gbrain_store::mention_state::MENTION_COUNT_MARGIN_US
+        ),
+    }))
+    .unwrap();
     store.write_mention_index_status("default", &patch).unwrap();
     let rows = store
         .read_mention_index_status(&MentionIndexStatusQuery {
@@ -831,6 +1180,7 @@ fn a_page_written_in_the_counts_millisecond_is_due_only_from_the_ms_cut_bound() 
                 source_id: "default".into(),
                 since: since.into(),
                 mention_version: 0,
+                exclude_private: None,
             })
             .unwrap()
     };

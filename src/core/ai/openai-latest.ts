@@ -101,6 +101,8 @@ const TOP_SUFFIXES = ['sol', 'pro'] as const;
 const MID_SUFFIXES = ['terra'] as const;
 const CHEAP_SUFFIXES = ['luna', 'nano', 'mini'] as const;
 const KNOWN_SUFFIXES = new Set<string>([...TOP_SUFFIXES, ...MID_SUFFIXES, ...CHEAP_SUFFIXES]);
+/** Priced for metering/budgeting only — excluded from automatic default-tier discovery so adding a pricing row never flips defaults without an explicit opt-in. */
+const METERED_ONLY: ReadonlySet<string> = new Set(['gpt-6.1-terra']);
 
 export interface ParsedOpenAIChatId {
   id: string;
@@ -140,7 +142,9 @@ export function rankOpenAIChatModels(
   ids: string[],
   priced: (id: string) => boolean = (id) => canonicalLookup(`openai:${id}`) !== undefined,
 ): { tiers: OpenAITierPick | null; newestUnpriced?: string } {
-  const parsed = ids.map(parseOpenAIChatId).filter((p): p is ParsedOpenAIChatId => p !== null);
+  const parsed = ids
+    .map(parseOpenAIChatId)
+    .filter((p): p is ParsedOpenAIChatId => p !== null && !METERED_ONLY.has(p.id));
   if (parsed.length === 0) return { tiers: null };
 
   const eligible = parsed.filter((p) => priced(p.id));

@@ -16,6 +16,7 @@ import type { BrainEngine } from '../engine.ts';
 import { AGENT_VERBS, isAgentVerb, type AgentVerb } from '../agent-verbs.ts';
 import { opError } from '../ops/contract.ts';
 import { parseLimit, type PolicyLimit } from './fence.ts';
+import { POLICY_HOOK_CUT_STRING } from '../context/policy-hook-ipc.ts';
 import type { PolicyQuery } from './evaluate.ts';
 import { confirmOnTerminal, confirmRequiredError, OWNER_SESSION_ENFORCE_ROUTE, POLICY_TOOL_MAP_KEY, withOwnerProof, type OwnerProof, type TerminalProbe } from './authority.ts';
 
@@ -57,9 +58,25 @@ export const MATCH_SCAN_MAX = 8192;
 /** One shell word as the words matcher compares it: quotes, a leading path and a trailing =value dropped. */
 const bareWord = (w: string): string => w.replace(/^['"(]+|['")]+$/g, '').replace(/^.*\//, '').split('=')[0]!;
 
-/** Whether one shell segment of `value` holds one of `lists` as words in order (not necessarily adjacent). Linear. */
+/**
+ * Whether one shell segment of `value` holds one of `lists` as words in order (not necessarily adjacent). Linear. A
+ * backslash line continuation joins its lines first. The commands split at | ; & and newlines (once outside quotes, so
+ * `gbrain delete "a;b" --purge` stays one command, and once anywhere), and each is read twice: whole (so
+ * `gbrain delete "$(cat f)" --purge` is a purge) and cut again at a command substitution, subshell or group (so
+ * `echo $(gbrain delete x --purge)` is one too). Every reading only adds matches.
+ */
 function segmentHasWords(value: string, lists: readonly (readonly string[])[]): boolean {
-  for (const segment of value.split(/[|;&\n]/)) {
+  const joined = value.replace(/\\\r?\n/g, ' ');
+  const unquoted: string[] = [];
+  let current = '';
+  let quote = '';
+  for (const c of joined) {
+    if (quote) quote = c === quote ? '' : quote;
+    else if (c === '"' || c === "'") quote = c;
+    else if ('|;&\n'.includes(c)) { unquoted.push(current); current = ''; continue; }
+    current += c;
+  }
+  for (const segment of [...unquoted, current, ...joined.split(/[|;&\n]/), ...joined.split(/[|;&\n`(){}]/)]) {
     const progress = lists.map(() => 0);
     for (const raw of segment.split(/\s+/)) {
       const word = bareWord(raw);
@@ -151,24 +168,30 @@ function pointerValue(input: unknown, pointer: string): unknown {
   return at;
 }
 
-function amountOf(input: unknown, e: ToolMapEntry): PolicyLimit | undefined {
+function amountOf(input: unknown, e: ToolMapEntry, truncated: boolean): PolicyLimit | undefined {
   const raw = e.amount ? pointerValue(input, e.amount) : undefined;
   if (typeof raw !== 'number' && typeof raw !== 'string') return undefined;
   const currency = e.currency ? pointerValue(input, e.currency) : undefined;
+  if (truncated && [raw, currency].some(v => typeof v === 'string' && v.length >= POLICY_HOOK_CUT_STRING)) return undefined;
   return parseLimit(`${raw}${typeof currency === 'string' ? ` ${currency}` : ''}`.trim()) ?? undefined;
 }
 
 /** gbrain's own MCP tools are enforced at dispatch, never by the hook. */
 export const isGbrainTool = (tool: string): boolean => /^mcp__gbrain[a-z0-9-]*__/i.test(tool);
 
-export interface MappedCall { entry: ToolMapEntry; effect: PolicyQuery }
+export interface MappedCall { entry: ToolMapEntry; effect: PolicyQuery; ambiguous?: true }
 
-/** The first entry this call matches, with the effect extracted from its input; null when unmapped. */
-export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, input: unknown): MappedCall | null {
+/**
+ * The first entry this call matches, with the effect extracted from its input; null when unmapped. `truncated`: the hook
+ * cut long strings out of an input too large to send whole (hookInput), so an entry with an input matcher counts as
+ * mapped, never as a miss; when more than one entry covers the tool, the first is returned marked `ambiguous`, since the
+ * cut cannot tell which entry the full input matched.
+ */
+export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, input: unknown, truncated = false): MappedCall | null {
   if (isGbrainTool(tool)) return null;
   for (const entry of entries) {
     if (!entry.tools.some(g => globRegex(g).test(tool))) continue;
-    if (entry.match) {
+    if (entry.match && !truncated) {
       const value = pointerValue(input, entry.match.pointer);
       if (typeof value !== 'string') continue;
       const hit = entry.match.words ? segmentHasWords(value, entry.match.words)
@@ -177,8 +200,9 @@ export function matchToolCall(entries: readonly ToolMapEntry[], tool: string, in
       if (!hit) continue;
     }
     const merchant = entry.merchant ? pointerValue(input, entry.merchant) : undefined;
-    const amount = amountOf(input, entry);
-    return { entry, effect: { verb: entry.verb, ...(amount ? { amount } : {}), ...(typeof merchant === 'string' && merchant.trim() ? { merchant: merchant.trim().slice(0, 200) } : {}) } };
+    const amount = amountOf(input, entry, truncated);
+    const ambiguous = truncated && entries.filter(e => e.tools.some(g => globRegex(g).test(tool))).length > 1;
+    return { entry, effect: { verb: entry.verb, ...(amount ? { amount } : {}), ...(typeof merchant === 'string' && merchant.trim() ? { merchant: merchant.trim().slice(0, 200) } : {}) }, ...(ambiguous ? { ambiguous: true as const } : {}) };
   }
   return null;
 }

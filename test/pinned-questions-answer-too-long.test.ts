@@ -1,6 +1,6 @@
 /**
- * #7306: a pinned answer longer than the refresh output cap. The cap is
- * `cycle.standing_questions.max_output_tokens` (default 2,000); a reply cut off
+ * #7306 / GST-4633: a pinned answer longer than the refresh output cap. The cap is
+ * `cycle.standing_questions.max_output_tokens` (default 8,192); a reply cut off
  * at it (a `length` stop, or claude-cli's "exceeded the N output token maximum"
  * error) fails `refresh_failed:answer_too_long:<cap>` after one call, the receipt
  * names the key instead of a --full refresh that fails the same way, and the
@@ -18,7 +18,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { ENTITY, MODEL, QUESTION, localCtx, seedBrain, stubAnswer, stubChat } from './helpers/pinned-questions-fixture.ts';
 
 const MAX_OUTPUT_TOKENS_KEY = 'cycle.standing_questions.max_output_tokens';
-const DEFAULT_MAX_OUTPUT_TOKENS = 2000;
+const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 
 describe('pinned-question refresh output cap (#7306)', () => {
   let engine: PGLiteEngine;
@@ -46,7 +46,7 @@ describe('pinned-question refresh output cap (#7306)', () => {
     return { requests, fn: async (req) => { requests.push(req); return reply(req); } };
   }
   const cutOff = (req: QuestionChatRequest) => Promise.resolve({ text: stubAnswer(req.user).slice(0, 60), usage: { input_tokens: 1000, output_tokens: req.maxTokens }, model: MODEL, truncated: true });
-  const cliCapError = () => Promise.reject(new Error("claude-cli reported error: API Error: Claude's response exceeded the 2000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable."));
+  const cliCapError = () => Promise.reject(new Error(`claude-cli reported error: API Error: Claude's response exceeded the ${DEFAULT_MAX_OUTPUT_TOKENS} output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.`));
 
   run('a reply cut off at the cap fails answer_too_long after one call, with no JSON retry, keeping the answer', async () => {
     const { sourceId, slug, pin } = await pinned();
@@ -62,7 +62,7 @@ describe('pinned-question refresh output cap (#7306)', () => {
   run("claude-cli's output-token-maximum error is answer_too_long, not provider_error", async () => {
     const { sourceId, slug } = await pinned();
     const outcome = await refreshPin(engine, sourceId, slug, { trigger: 'manual', full: true, chat: cliCapError, leaseOwner: 't' });
-    expect(outcome).toMatchObject({ status: 'failed', error: 'refresh_failed:answer_too_long:2000' });
+    expect(outcome).toMatchObject({ status: 'failed', error: `refresh_failed:answer_too_long:${DEFAULT_MAX_OUTPUT_TOKENS}` });
   });
 
   run('a length stop from the gateway is answer_too_long', async () => {
@@ -72,11 +72,11 @@ describe('pinned-question refresh output cap (#7306)', () => {
       calls++;
       const text = stubAnswer(String(opts.messages[opts.messages.length - 1]?.content ?? '')).slice(0, 40);
       return { text, blocks: [{ type: 'text', text }], stopReason: 'length', model: opts.model ?? MODEL, providerId: 'anthropic',
-        usage: { input_tokens: 1000, output_tokens: 2000, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        usage: { input_tokens: 1000, output_tokens: DEFAULT_MAX_OUTPUT_TOKENS, cache_read_tokens: 0, cache_creation_tokens: 0 } };
     });
     try {
       const outcome = await refreshPin(engine, sourceId, slug, { trigger: 'manual', full: true, leaseOwner: 't' });
-      expect(outcome).toMatchObject({ status: 'failed', error: 'refresh_failed:answer_too_long:2000' });
+      expect(outcome).toMatchObject({ status: 'failed', error: `refresh_failed:answer_too_long:${DEFAULT_MAX_OUTPUT_TOKENS}` });
       expect(calls).toBe(1);
     } finally { __setChatTransportForTests(null); }
   });
@@ -115,14 +115,14 @@ describe('pinned-question refresh output cap (#7306)', () => {
       expect(first.status).toBe('warn');
       expect((first.details.outcomes as Array<{ id: string; status: string }>).find(o => o.id === id)?.status).toBe('blocked:answer_too_long');
 
-      await engine.setConfig(MAX_OUTPUT_TOKENS_KEY, '4000');
+      await engine.setConfig(MAX_OUTPUT_TOKENS_KEY, '12000');
       const raised = recording(req => Promise.resolve({ text: stubAnswer(req.user), usage: { input_tokens: 1000, output_tokens: 200 }, model: MODEL }));
       const receipt = await questionStatus(localCtx(engine, sourceId), { id });
       expect(receipt.blocked_reason).not.toBe('answer_too_long');
       await runPhaseStandingQuestions(engine, { dryRun: false, chat: raised.fn });
       const own = raised.requests.filter(r => r.user.includes(QUESTION));
       expect(own.length).toBeGreaterThanOrEqual(1);
-      expect(own[0]!.maxTokens).toBe(4000);
+      expect(own[0]!.maxTokens).toBe(12000);
       expect((await getPin(engine, sourceId, slug))!.last_error).toBeNull();
     } finally {
       await engine.setConfig(MAX_OUTPUT_TOKENS_KEY, '');

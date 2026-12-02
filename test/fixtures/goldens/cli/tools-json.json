@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 346183,
-    "stdoutSha256": "f90417808d3ee5d5ce8ff5a3a80afd918366aea612922b9095a4262a7f0f2149",
+    "stdoutBytes": 348870,
+    "stdoutSha256": "b9543447a3e114f000d24e96390ac93231e20a982ca776e6a05fe14ac8f5b685",
     "toolNames": [
       "remember",
       "entity",
@@ -52,6 +52,8 @@
       "wanted_pages",
       "add_timeline_entry",
       "get_timeline",
+      "find_conflicts",
+      "entity_timeline",
       "get_stats",
       "get_health",
       "run_doctor",
@@ -105,6 +107,7 @@
       "correct",
       "policy_check",
       "agent_policy",
+      "policy_snapshot",
       "capabilities",
       "log_action",
       "ledger",
@@ -3073,6 +3076,84 @@
         "scope": "read"
       },
       {
+        "description": "Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. Call before stating a disputed fact. Paid judge: find_contradictions.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "find_conflicts",
+        "parameters": {
+          "limit": "number?",
+          "slug": "string",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "limit": {
+              "description": "Max conflicts (default 20, max 100).",
+              "type": "number"
+            },
+            "slug": {
+              "description": "Entity page slug, e.g. companies/acme-example.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Read only this source.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug"
+          ],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Zero-LLM dated history of one entity: timeline entries, mentions on other pages, and dated facts (superseded/ended marked), oldest first with citations. One page only: get_timeline.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "entity_timeline",
+        "parameters": {
+          "after": "string?",
+          "before": "string?",
+          "limit": "number?",
+          "slug": "string",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "after": {
+              "description": "Events on or after YYYY-MM-DD.",
+              "type": "string"
+            },
+            "before": {
+              "description": "Events on or before YYYY-MM-DD.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max events, newest kept (default 50, max 200).",
+              "type": "number"
+            },
+            "slug": {
+              "description": "Entity page slug, e.g. people/alice-example.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Read only this source.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug"
+          ],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
         "description": "Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. Pass by (source, type or source,type), since or collapse_aliases for live page counts per group instead, with distinct-slug totals so cross-source twins are not double counted.",
         "idempotent": true,
         "local_only": false,
@@ -5077,6 +5158,21 @@
         "local_only": false,
         "mutating": false,
         "name": "agent_policy",
+        "parameters": {},
+        "required_scopes": [],
+        "schema": {
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "The served-policy snapshot a harness policy hook reads (served.json): the rules, enforcement mode and tool map that apply to you, for a client with no local brain.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "policy_snapshot",
         "parameters": {},
         "required_scopes": [],
         "schema": {

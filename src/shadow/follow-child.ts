@@ -31,13 +31,15 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RustStore } from '../core/rust-engine/store.ts';
+import { heldConfigBuilder, sameHeldConfig, type HeldConfig } from './config-held.ts';
 import { countFingerprintMismatches, PROBE_CORPUS, probeRecord, type FingerprintPair, type ProbeMeta } from './fingerprints.ts';
-import { lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
+import { CONFIG_DIFFERS, CONFIG_UNREADABLE, lagBucket, NOT_RUN_PROBE, PGLITE_NO_DB_CONTINUITY, readFollowerFile, writeFollowerFile, type FollowerFile, type FollowerSeal, type SealOutcome, type Watermark } from './follow-status.ts';
 import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>;
+// `brain` answers the seal's settings check (`configHeld`); a store without it refuses that check, never the follow.
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'> & Partial<Pick<RustStore, 'brain'>>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -45,8 +47,39 @@ const WRITE_EVERY_MS = 1_000;
 export const SEAL_CONFIRM_PENDING = 'seal_confirm_pending';
 /** A commit for another mark, or with no confirmation waiting: the seal is dropped. */
 export const SEAL_COMMIT_MISMATCH = 'seal_commit_mismatch';
+/** The store's settings moved after the serving process's last check read and before its commit: the seal is dropped. */
+export const SEAL_CONFIG_CHANGED = 'config_changed';
 const FOREIGN_FILE = 'follower-invalidations.jsonl';
 const FOREIGN_LEASE_MS = 1_000;
+
+/**
+ * The relations whose rows hang off a row of each relation, one level down: the store's `DEPENDENTS`
+ * (rust/crates/gbrain-store/src/seed/follow.rs; test/shadow-follow-units.test.ts pins the copy). A displaced row keeps
+ * them, and on the primary they went with the row unless it was renamed, so each is rechecked after a displacement.
+ */
+const DISPLACED_DEPENDENTS: Readonly<Record<string, readonly string[]>> = {
+  pages: ['tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data', 'wanted_links', 'takes', 'synthesis_evidence',
+    'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions'],
+  content_chunks: ['code_edges_chunk', 'code_edges_symbol'],
+  takes: ['synthesis_evidence'],
+  derived_generations: ['derived_generation_items'],
+};
+
+/**
+ * The relations the store copies whose column points at a row of each relation with `ON DELETE SET NULL` (src/schema.sql; test/shadow-follow-units.test.ts pins
+ * it). The store keeps them as they were, and the primary cleared that column when the row went, so each is rechecked after a displacement too.
+ */
+const DISPLACED_SET_NULL: Readonly<Record<string, readonly string[]>> = { pages: ['files'] };
+
+/** The `deferred` key of a displacement's one lag sample: the displaced relation follows it. */
+const DISPLACED_MARK = 'displaced:';
+
+/** `relation` and every relation below it in DISPLACED_DEPENDENTS, then DISPLACED_SET_NULL, each once. */
+export function displacedClosure(relation: string): string[] {
+  const out = [relation];
+  for (let i = 0; i < out.length; i++) for (const dep of [...(DISPLACED_DEPENDENTS[out[i]!] ?? []), ...(DISPLACED_SET_NULL[out[i]!] ?? [])]) if (!out.includes(dep)) out.push(dep);
+  return out;
+}
 
 /**
  * A serving process lost a write on its way to its child (the child is gone, refused the line, or the process closed):
@@ -104,6 +137,31 @@ export function lostWriteRecorder(o: { dir: string; now?: () => number; retryMs?
   };
 }
 
+/**
+ * The settings the store holds, as digests (config-held.ts): the seal compares them with the database's. Listed by key,
+ * never through the store's object form (`getAllConfig`), which drops a key named `__proto__`. The listing and the
+ * read are two store reads: the keys are listed again after the read, and a list that moved in between (a store
+ * transaction that added or deleted a key) refuses as `config_unreadable`, so the digest is never of a map the store
+ * did not hold. Each read is one store snapshot. A read the store rejects (a corrupt or unreadable settings record)
+ * refuses as `config_unreadable` too, so the close invalidates the watermark rather than keep it as for `read_failed`;
+ * the original error goes to `report` first, so a Rust panic there is still recorded.
+ */
+async function configHeld(store: FollowStore, report: (error: unknown) => void): Promise<HeldConfig> {
+  const unreadable = (): Error => Object.assign(new Error('the store cannot list its settings'), { code: 'config_unreadable' });
+  const brain = store.brain;
+  if (typeof brain?.listConfigKeys !== 'function' || typeof brain.getConfigValues !== 'function') throw unreadable();
+  const read = async (call: () => Promise<unknown>): Promise<unknown> => { try { return await call(); } catch (error) { report(error); throw unreadable(); } };
+  const keys: unknown = await read(() => brain.listConfigKeys(''));
+  const rows: unknown = Array.isArray(keys) ? await read(() => brain.getConfigValues(keys)) : null;
+  if (!Array.isArray(rows)) throw unreadable();
+  const again: unknown = await read(() => brain.listConfigKeys(''));
+  const same = Array.isArray(again) && again.length === (keys as unknown[]).length && again.every((key, i) => key === (keys as unknown[])[i]);
+  if (!same || rows.length !== again.length) throw Object.assign(new Error('the store settings changed while they were read'), { code: 'config_unreadable' });
+  const held = heldConfigBuilder();
+  for (const row of rows as Array<{ key: string; value: string }>) held.add(row.key, row.value);
+  return held.done();
+}
+
 /** Size of the invalidation file: 0 when there is none, null when it cannot be read. */
 function foreignSize(dir: string): number | null {
   try { return statSync(join(dir, FOREIGN_FILE)).size; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : null; }
@@ -111,6 +169,8 @@ function foreignSize(dir: string): number | null {
 
 interface ApplyEvent {
   t: 'apply'; seq: number; committed_at: number; relation: string; generation: number; queued?: number;
+  /** The earliest commit time the serving process still holds (follower.ts `heldFrom`); absent or null for none. */
+  held_from?: number | null;
   keys: Parameters<RustStore['replaceRelationRows']>[3]; rows: Record<string, string | null>[];
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
   /** The primary's owner-only held flag was set when the serving process read these rows. */
@@ -118,7 +178,7 @@ interface ApplyEvent {
 }
 export type FollowEvent = ApplyEvent
   | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
-  | { t: 'depth'; queued: number }
+  | { t: 'depth'; queued: number; held_from?: number | null }
   | { t: 'rpc'; id: number; method: string; args: Record<string, unknown> }
   | { t: 'seal'; db_at: string | null; refused?: string };
 
@@ -166,13 +226,20 @@ export class FollowChild {
   private chain: Promise<void> = Promise.resolve();
   private depth = 0;
   private servingQueued = 0;
+  /**
+   * The earliest commit time the serving process still holds, as of its latest line (Infinity for none). Taken when the line arrives: anything it sent
+   * before is in `waiting` by then, so `waiting` and this together bound every commit not yet applied.
+   */
+  private servingFrom = Infinity;
   private readonly waiting: number[] = [];
+  /** Invalidation lines queued in `chain` and not yet run: a hold release (`servingFrom`) taken at arrival must not carry `through` past the write one marks. */
+  private marksQueued = 0;
   /** The latest commit time of a batch this session applied. With `waiting`, it bounds how far the watermark may move (`advanceThrough`). */
   private appliedThrough = -Infinity;
   private lastWrite = 0;
   private fullAt: number | null = null;
   private readonly dirty = new Map<string, number>();
-  /** Relation-level marks not yet settled by a pass: the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
+  /** Relation-level marks not yet settled by a pass (by relation, or `displaced:<relation>` for a displacement, settled with its whole closure): the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
   private readonly deferred = new Map<string, { first: number; n: number }>();
   /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
   private wasOwner = false;
@@ -377,14 +444,16 @@ export class FollowChild {
 
   /** Queues one event; ordering is the order of calls. */
   handle(event: FollowEvent): void {
-    if (event.t === 'depth') { this.servingQueued = event.queued; return; }
+    if (event.t === 'depth') { this.servingQueued = event.queued; this.servingFrom = event.held_from ?? Infinity; return; }
     const apply = event.t === 'apply';
     if (apply && this.depth >= FOLLOW_CHILD_QUEUE_BOUND) { this.invalidate('child_queue_full'); return; }
-    if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.waiting.push(event.committed_at); }
+    if (apply) { this.depth++; this.servingQueued = event.queued ?? 0; this.servingFrom = event.held_from ?? Infinity; this.waiting.push(event.committed_at); }
     // A relation the serving process reports as unverified goes dirty at once, not behind the queue: a fact check that never
     // returns holds every line behind it. It only marks, and `changes` moves, so a read waiting on the queue is dropped.
     if (event.t === 'rpc' && event.method === 'relationDirty') { void this.run(event); return; }
-    this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; });
+    const mark = event.t === 'watermark';
+    if (mark) this.marksQueued++;
+    this.chain = this.chain.then(() => this.run(event)).catch(() => { /* run never throws */ }).finally(() => { if (apply) this.depth--; if (mark) this.marksQueued--; });
   }
 
   /** True while the follower holds committed work, older than `ms`, that it has not applied (evidence for a `stale` comparison). */
@@ -468,7 +537,17 @@ export class FollowChild {
     };
     // Read before any write here, a refused seal's included: a veto line appended since the last read is taken in.
     this.readForeign();
-    if (refused) { notSealed(typeof refused === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(refused) ? refused : 'refused'); return; }
+    if (refused) {
+      const reason = typeof refused === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(refused) ? refused : 'refused';
+      // Settings that differ are a difference no write names, so no apply or invalidation line will repair it: the
+      // watermark goes invalid now, with a full obligation, and readiness (which reads this file while no process
+      // serves) shows the follower behind before the next start. Settings the store could not list are treated the
+      // same: equality was not shown. Any other refusal names writes the next session's own full pass already owes,
+      // and keeps the watermark it had.
+      if (reason === CONFIG_DIFFERS || reason === CONFIG_UNREADABLE) this.invalidate(reason);
+      notSealed(reason);
+      return;
+    }
     const size = foreignSize(this.o.dir);
     if (size === null) { notSealed('invalidations_unreadable'); return; }
     if (size !== this.foreignOffset) { notSealed('invalidation_unread'); return; }
@@ -496,10 +575,12 @@ export class FollowChild {
 
   /**
    * `relation` makes only that relation dirty; `until` (default now) is the time a pass must start after to settle it.
-   * A relation mark also waits for a lag sample (from `committed`, else now) and, for `facts`, counts a fact write no
-   * fingerprint checks: readiness criterion 7 reads no evidence while those are the only fact writes of the epoch.
+   * A relation mark also waits for a lag sample (from `committed`, else now; none when `sample` is false) and, for `facts`,
+   * counts a fact write no fingerprint checks: readiness criterion 7 reads no evidence while those are the only fact writes of the epoch.
+   * `write: false` is a mark that is no write (the serving process could not read a relation): it dirties the relation
+   * and invalidates the watermark, and adds no lag sample and no fact write count, whatever `sample` says.
    */
-  private invalidate(reason: string, relation?: string, until = this.now(), committed?: number): void {
+  private invalidate(reason: string, relation?: string, until = this.now(), committed?: number, sample = true, write = true): void {
     const w = this.file?.watermark;
     if (!w) return;
     this.changes++;
@@ -507,22 +588,34 @@ export class FollowChild {
     if (!this.owner()) { this.noteForeign(reason); return; }
     if (relation) {
       this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
-      const at = Math.min(committed ?? until, until);
-      const mark = this.deferred.get(relation);
-      if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(relation, { first: at, n: 1 });
-      if (relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
+      if (write && sample) this.defer(relation, Math.min(committed ?? until, until));
+      if (write && relation === 'facts') this.file!.fingerprints.relation_level_fact_writes = (this.file!.fingerprints.relation_level_fact_writes ?? 0) + 1;
     } else this.fullAt = Math.max(this.fullAt ?? 0, until);
     // The first reason is kept, except a confirmation waiting for its commit: what invalidated it is the reason then.
     if (!w.valid && w.invalidated_reason !== SEAL_CONFIRM_PENDING) return;
     w.valid = false; w.through = null; w.invalidated_reason = reason;
   }
 
-  /** The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it (a displaced page takes its tags with it, so `tags` too). */
+  /**
+   * The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it. So do
+   * the relations below it: a displaced page takes its tags with it, and keeps its chunks, links, timeline entries and the rest,
+   * which the primary removed with the page unless it was renamed (a page deleted and recreated before a recheck).
+   * One displacement is one lag sample, not one per relation below it: 17 samples for a displaced page, timed from the
+   * displacement, would pull the lag p99 under readiness criterion 1's limit while a slow tail is still there. The sample waits
+   * (`displaced:<relation>`) until every relation of the closure is repaired, so it is timed to the last repair.
+   */
   private relationDisplaced(relation: string): void {
-    for (const dirty of relation === 'pages' ? [relation, 'tags'] : [relation]) {
-      this.invalidate('relation_dirty', dirty);
+    for (const dirty of displacedClosure(relation)) {
+      this.invalidate('relation_dirty', dirty, undefined, undefined, false);
       try { this.o.writeControl(`${JSON.stringify({ t: 'dirty', relation: dirty })}\n`); } catch { /* parent gone */ }
     }
+    if (this.file?.watermark && this.owner()) this.defer(`${DISPLACED_MARK}${relation}`, this.now()); // as `invalidate` defers its own
+  }
+
+  /** One more lag sample waits under `key` (a relation, or `displaced:<relation>` for a displacement's closure), timed from `at` at the earliest. */
+  private defer(key: string, at: number): void {
+    const mark = this.deferred.get(key);
+    if (mark) { mark.first = Math.min(mark.first, at); mark.n++; } else this.deferred.set(key, { first: at, n: 1 });
   }
 
   /** Not the owner: leaves a line for the owner (at most one a second; the last one waits for its turn). */
@@ -572,10 +665,12 @@ export class FollowChild {
     if (!relations && this.provisionalAt !== null && this.provisionalAt < since) { this.provisionalAt = null; this.pendingSeal = null; this.confirmedPending = null; }
     for (const [relation, at] of this.dirty) if (at < since && (!relations || relations.includes(relation))) this.dirty.delete(relation);
     const done = this.now();
-    for (const [relation, mark] of this.deferred) {
+    for (const [key, mark] of this.deferred) {
       // A later mark is still open, or a full obligation covers every relation: the samples wait for the pass that settles it.
-      if (this.dirty.has(relation) || this.fullAt !== null || this.provisionalAt !== null) continue;
-      this.deferred.delete(relation);
+      // A displacement waits for every relation of its closure.
+      const relations = key.startsWith(DISPLACED_MARK) ? displacedClosure(key.slice(DISPLACED_MARK.length)) : [key];
+      if (relations.some((relation) => this.dirty.has(relation)) || this.fullAt !== null || this.provisionalAt !== null) continue;
+      this.deferred.delete(key);
       this.sampleLag(done, done - mark.first, mark.n);
     }
     if (this.fullAt === null && this.provisionalAt === null && this.dirty.size === 0 && !file.watermark.valid) {
@@ -641,15 +736,15 @@ export class FollowChild {
 
   /**
    * Moves a valid watermark after an apply. A batch called later can carry an earlier commit time (commits finish out of
-   * call order), so a write up to the latest applied commit time may still be queued: `through` stops 1 ms before the
-   * earliest batch still queued, and it never moves back (a restore or an earlier apply may already claim a later time).
+   * call order), so a write up to the latest applied commit time may still be queued, here or in the serving process (`servingFrom`): `through` stops
+   * 1 ms before the earliest of them, and it never moves back (a restore or an earlier apply may already claim a later time).
    */
   private advanceThrough(committedAt: number): void {
     const w = this.file!.watermark;
     this.appliedThrough = Math.max(this.appliedThrough, committedAt);
-    if (!w.valid) return;
+    if (!w.valid || this.marksQueued > 0) return; // a queued mark may name a write the serving side no longer holds: it runs first
     const queued = this.waiting.length ? Math.min(...this.waiting) : Infinity;
-    const reach = Math.min(this.appliedThrough, queued - 1);
+    const reach = Math.min(this.appliedThrough, queued - 1, this.servingFrom - 1);
     const current = w.through === null ? -Infinity : Date.parse(w.through);
     if (Number.isFinite(reach) && (!Number.isFinite(current) || reach > current)) w.through = new Date(reach).toISOString();
   }
@@ -677,7 +772,7 @@ export class FollowChild {
       // resumed run of that pass, which reads the relation again, can settle it; never later than now.
       const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
       const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
-      this.invalidate(reason, a.relation as string, at);
+      this.invalidate(reason, a.relation as string, at, undefined, false, false); // no write: no lag sample, no fact write count
       return { ...file.watermark };
     }
     const store = await this.o.store();
@@ -689,12 +784,13 @@ export class FollowChild {
       // `continuity` only once this session is known to continue the one before it (no seal waiting for its confirmation).
       case 'state': this.readForeign(); return { ...file.watermark, continuity: this.pendingSeal ? null : this.continuity, pending_seal: this.pendingSeal ? { db_at: this.pendingSeal.db_at } : null };
       case 'confirmSeal': return this.confirmSeal((a.db_at ?? null) as string | null, a.ok === true, typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'refused');
-      case 'commitSeal': return this.commitSeal((a.db_at ?? null) as string | null);
+      case 'commitSeal': return this.commitSeal((a.db_at ?? null) as string | null, a.held, store);
       case 'revokeSeal': return this.withdrawConfirmation(typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'refused');
       case 'barrier': return { stamp: this.barrier() };
       case 'seedPlan': return store.seedPlan();
       case 'relationDigest': return store.relationDigest(id, a.relation as string, lo, hi);
       case 'relationEntries': return store.relationEntries(id, a.relation as string, lo, hi, a.limit as number);
+      case 'configHeld': return configHeld(store, (error) => this.o.onRustError?.('reconcile', error));
       case 'replaceInterval': {
         this.changes++;
         const result = await store.replaceInterval(id, a.relation as string, a.generation as number, lo, hi, a.rows as ApplyEvent['rows'], a.digests as ApplyEvent['digests']);
@@ -775,14 +871,24 @@ export class FollowChild {
    * The second phase: the serving process read the primary again after the confirmation and it was still quiet. Only
    * now does the session's own full obligation go, the sealed watermark come back when nothing else is owed, and the
    * continuity become visible (so a half-done pass can resume). Written at once. A commit for another mark, or with no
-   * confirmation waiting, drops the seal like a refusal (`seal_commit_mismatch`).
+   * confirmation waiting, drops the seal like a refusal (`seal_commit_mismatch`); so does a store whose settings are no
+   * longer the ones (`checked`) the second read compared with the database's, or that cannot list them (`config_changed`).
    */
-  private commitSeal(dbAt: string | null): Watermark & { confirmed: boolean } {
+  private async commitSeal(dbAt: string | null, checked: unknown, store: FollowStore): Promise<Watermark & { confirmed: boolean }> {
+    // The settings the store holds now, against the ones the serving process's last check read compared with the
+    // database's: a write since (through the owner socket, which reaches this child as no event, or an apply) refuses.
+    const now = await configHeld(store, (error) => this.o.onRustError?.('reconcile', error)).catch((): null => null); // silent-read-ok: an unreadable store refuses the commit; a native error is reported first
     const file = this.file!;
     this.readForeign();
     const held = this.confirmedPending;
     if (!held || held.seal !== this.pendingSeal || held.seal.db_at !== dbAt) {
       if (this.pendingSeal || held) { this.changes++; this.dropPendingSeal(SEAL_COMMIT_MISMATCH); this.write(true); }
+      return { ...file.watermark, confirmed: false };
+    }
+    if (!now || !sameHeldConfig(checked, now)) {
+      this.changes++;
+      this.dropPendingSeal(SEAL_CONFIG_CHANGED);
+      this.write(true);
       return { ...file.watermark, confirmed: false };
     }
     this.pendingSeal = null;

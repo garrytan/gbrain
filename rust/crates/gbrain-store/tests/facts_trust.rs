@@ -402,7 +402,7 @@ fn head_stems_name_the_terms_each_head_matches_by_stem() {
     let b = brain("facts-trust-head-stems");
     let heads = ["widget", "running", "acme", "widgets"].map(String::from);
     let terms = ["widgets", "runs", "zebra", "the"].map(String::from);
-    let rows = b.match_head_stems(&heads, &terms).unwrap();
+    let rows = b.match_head_stems(&heads, &terms, None).unwrap();
     let got: Vec<(String, Vec<u64>)> = rows.into_iter().map(|r| (r.h, r.i)).collect();
     assert_eq!(
         got,
@@ -413,18 +413,94 @@ fn head_stems_name_the_terms_each_head_matches_by_stem() {
             ("widgets".into(), vec![1]),
         ]
     );
-    assert!(b.match_head_stems(&[], &terms).unwrap().is_empty());
+    assert!(b.match_head_stems(&[], &terms, None).unwrap().is_empty());
     assert_eq!(
-        b.match_head_stems(&["a\0b".to_string()], &terms)
+        b.match_head_stems(&["a\0b".to_string()], &terms, None)
             .unwrap_err()
             .code,
         "invalid_argument"
     );
 }
 
+#[test]
+fn head_stems_match_under_the_german_configuration_and_refuse_an_unported_one() {
+    let b = brain("facts-trust-head-stems-german");
+    // `Häuser` and `Haus` share the German stem `haus`; `und` is a German stopword.
+    let heads = ["Haus", "Straßen", "Kinder"].map(String::from);
+    let terms = ["Häuser", "Strasse", "und", "Kind"].map(String::from);
+    let german: Vec<(String, Vec<u64>)> = b
+        .match_head_stems(&heads, &terms, Some("german"))
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.h, r.i))
+        .collect();
+    assert_eq!(
+        german,
+        vec![
+            ("Haus".into(), vec![1]),
+            ("Straßen".into(), vec![2]),
+            ("Kinder".into(), vec![4]),
+        ]
+    );
+    let english: Vec<Vec<u64>> = b
+        .match_head_stems(&heads, &terms, None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.i)
+        .collect();
+    assert_ne!(
+        english,
+        german.iter().map(|(_, i)| i.clone()).collect::<Vec<_>>()
+    );
+    let refused = b
+        .match_head_stems(&heads, &terms, Some("french"))
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid_argument");
+    assert!(
+        refused.message.contains("no Snowball port for the french"),
+        "{}",
+        refused.message
+    );
+}
+
 fn newest(b: &memory_env::Brain, q: Value) -> Vec<Value> {
     b.read_entity_newest_facts(&args::<EntityNewestFactsQuery>(q))
         .unwrap()
+}
+
+/// `markNeedsRederive` for facts: the rows a purge hid until they are re-derived.
+fn mark_rederive(b: &memory_env::Brain, ids: &[u64]) {
+    b.mark_needs_rederive(&args(json!({
+        "table": "facts", "ids": ids.iter().map(u64::to_string).collect::<Vec<_>>(),
+        "sourceId": "default", "reason": "purged", "hiddenNow": [],
+    })))
+    .unwrap();
+}
+
+#[test]
+fn entity_newest_facts_skip_rows_awaiting_rederive_before_the_window_is_cut() {
+    let b = brain("facts-trust-entity-newest-rederive");
+    // 51 facts, the 50 newest awaiting re-derivation: `projectionEligibleSql` hides them before the LIMIT,
+    // so the one older eligible fact still fills the window.
+    let rows: Vec<Value> = (0..51)
+        .map(|i| {
+            json!({ "fact": format!("f{i:02}"), "source": "s", "entity_slug": "people/a",
+                "valid_from": format!("2026-01-{:02}T00:00:00.000Z", i % 28 + 1), "visibility": "world",
+                "row_num": i })
+        })
+        .collect();
+    let out = b
+        .insert_facts(&args::<InsertFactsArgs>(
+            json!({ "rows": rows, "sourceId": "default" }),
+        ))
+        .unwrap();
+    let before = newest(&b, json!({ "sourceId": "default", "slugs": ["people/a"] }));
+    assert_eq!(before.len(), 50, "insert result: {out:?}");
+    let hidden: Vec<u64> = before.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+    mark_rederive(&b, &hidden);
+    let after = newest(&b, json!({ "sourceId": "default", "slugs": ["people/a"] }));
+    assert_eq!(after.len(), 1, "rows still shown after rederive mark");
+    assert!(!hidden.contains(&after[0]["id"].as_u64().unwrap()));
 }
 
 #[test]

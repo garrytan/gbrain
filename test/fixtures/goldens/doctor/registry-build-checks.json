@@ -43,6 +43,14 @@
       },
       {
         "category": "skill",
+        "name": "skill_save_hooks"
+      },
+      {
+        "category": "skill",
+        "name": "skill_follow_health"
+      },
+      {
+        "category": "skill",
         "name": "skillpack_update_incomplete"
       },
       {
@@ -1076,6 +1084,10 @@
       {
         "category": "brain",
         "name": "policy_served_mismatch"
+      },
+      {
+        "category": "brain",
+        "name": "policy_hook_missing"
       },
       {
         "category": "brain",

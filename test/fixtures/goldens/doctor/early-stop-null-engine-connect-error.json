@@ -144,6 +144,22 @@
       "status": "ok"
     },
     {
+      "elapsed_ms": "<volatile>",
+      "message": "No skill-saved hooks (GBRAIN_HOME/.gbrain/hooks/skill-saved.d/ does not exist)",
+      "name": "skill_save_hooks",
+      "readiness_state": "not_applicable",
+      "severity": "info",
+      "status": "ok"
+    },
+    {
+      "elapsed_ms": "<volatile>",
+      "message": "Personal skill follow is not enrolled on this machine",
+      "name": "skill_follow_health",
+      "readiness_state": "not_applicable",
+      "severity": "info",
+      "status": "ok"
+    },
+    {
       "details": {
         "enabled": false,
         "out_of_band_settable": true,

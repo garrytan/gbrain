@@ -29,7 +29,7 @@ import { collapseFactReads } from '../facts/capture-dedup.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { conversationSignal } from './evidence-delivery.ts';
 import { factsFromQuotedPages } from './transcript-quote.ts';
-import { findTimeMentions } from '../temporal-grammar.ts';
+import { addDays, findTimeMentions, type DayRange } from '../temporal-grammar.ts';
 import { withDecideContested, type ContestedLookup } from '../facts/contested-claims.ts';
 import type { Contested } from '../eligibility/labels.ts';
 
@@ -72,15 +72,107 @@ export function hasTemporalCue(query: string): boolean {
   return TEMPORAL_CUE.test(query);
 }
 
-const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|ever|over time|in order|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past)\b/i;
+const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|timeline|ever|over time|over the years|in order|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past|stints?|changed|changes|changing|evolv\w*|progression|trajectory)\b/i;
+const CURRENT_VALUE_CUE = /\b(now|nowadays|currently|current|latest(?!\s+first)|most recent(?:ly)?|newest(?!\s+first)|today|these days|at the moment|at present|presently|as of (?:today|now))\b/i;
+const PRESENT_ENDPOINT_CUE = /\b(?:(?:up\s+to|until|till|through|vs\.?|versus|compared\s+(?:to|with))\s+(?:today|now|the\s+present)|(?:(?:from|since)\s+[^?,.;]{1,40}?\s+(?:to|until|till|through)|between\s+[^?,.;]{1,40}?\s+and)\s+(?:today|now|the\s+present))\b/gi;
+const PAST_REFERENCE_CUE = /\b(?:(?:before|prior\s+to|earlier\s+than|until|till)\s+(?:[^?,.;]{0,32}?\b)?(?:current|currently|latest|most\s+recent(?:ly)?|today|now|present)\b|(?:latest|most\s+recent(?:ly)?|newest)\s+[^?,.;]{1,32}?\b(?:before|prior\s+to|until|till|in|as\s+of)\s+(?:(?:19|20)\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+(?:19|20)\d{2}|q[1-4]\s+(?:19|20)\d{2})\b)/gi;
+const MIN_WINDOW_DAY = '1900-01-01';
+const BEFORE_QUALIFIER_RE = /\b(?:before|prior\s+to|earlier\s+than|up\s+until|until|till|pre-)(?:\s+the)?\s*$/i;
+const AFTER_QUALIFIER_RE = /\b(?:after|following|post-)(?:\s+the)?\s*$/i;
+const SINCE_QUALIFIER_RE = /\bsince(?:\s+the)?\s*$/i;
+const PRESENT_TAIL_RE = /^\s+(?:to|until|till|through)\s+(?:today|now|the\s+present)\b/i;
+const NON_YEAR_PREFIX_RE = /(?:\b(?:port|rfc|iso|error|code|issue|pr|bug|id|no\.?)|[#\$€£¥])\s*$/i;
+const BARE_YEAR_PREFIX_RE = /\b(?:as\s+of|since|before|prior\s+to|earlier\s+than|after|following|until|till|up\s+(?:to|until)|from|between|through|throughout|in|during|by|around|circa|for|of|pre-|post-)(?:\s+the)?\s*$/i;
+const BARE_YEAR_PAIR_PREFIX_RE = /\b(?:19|20)\d{2}\s*(?:,|and|&|or|to|through|-|–|vs\.?|versus)\s*$/i;
+const BARE_YEAR_PAIR_SUFFIX_RE = /^\s*(?:to|through|-|–|and|vs\.?|versus)\s+(?:(?:19|20)\d{2}|today|now|the\s+present)\b/i;
+const NON_YEAR_SUFFIX_RE = /^\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b|or\s+(?:more|less|fewer)\b|(?:customers|users|employees|people|dollars|euros|pounds|units|items|seats|orders|points)\b)/i;
 const today = () => new Date().toISOString().slice(0, 10);
 
+interface ParsedTemporalWindow extends DayRange {
+  /** True when the window strictly refers to the past (ended before asOf, or a past-starting since/after/from-to-today span). */
+  historical: boolean;
+}
+
+function applyWindowDirection(query: string, matchStart: number, matchEnd: number, raw: DayRange, asOf: string): ParsedTemporalWindow | null {
+  const prefix = query.slice(Math.max(0, matchStart - 28), matchStart);
+  const suffix = query.slice(matchEnd, Math.min(query.length, matchEnd + 28));
+  if (BEFORE_QUALIFIER_RE.test(prefix)) {
+    const end = addDays(raw.start, -1);
+    return end >= MIN_WINDOW_DAY ? { start: MIN_WINDOW_DAY, end, historical: true } : null;
+  }
+  if (AFTER_QUALIFIER_RE.test(prefix)) {
+    const start = addDays(raw.end, 1);
+    return start <= asOf ? { start, end: asOf, historical: raw.end < asOf } : null;
+  }
+  if (SINCE_QUALIFIER_RE.test(prefix) || (/\bfrom\s*$/i.test(prefix) && PRESENT_TAIL_RE.test(suffix))) {
+    return raw.start <= asOf ? { start: raw.start, end: asOf, historical: raw.start < asOf } : null;
+  }
+  return raw.start <= asOf ? { start: raw.start, end: raw.end, historical: raw.end < asOf } : null;
+}
+
+function parseTemporalWindows(query: string, asOf = today()): ParsedTemporalWindow[] {
+  const mentions = findTimeMentions(query, asOf, 'past');
+  const covered: Array<[number, number]> = [];
+  const rawEntries: Array<{ pos: number; range: ParsedTemporalWindow }> = [];
+  for (const m of mentions) {
+    const endIdx = m.index + m.cue.length;
+    covered.push([m.index, endIdx]);
+    if (m.kind === 'relative' && m.start === asOf && m.end === asOf) continue;
+    const adjusted = applyWindowDirection(query, m.index, endIdx, { start: m.start, end: m.end }, asOf);
+    if (adjusted) rawEntries.push({ pos: m.index, range: adjusted });
+  }
+  const hasOtherHistoryCue = HISTORY_CUE.test(query);
+  for (const m of query.matchAll(/\b((?:19|20)\d{2})\b/gi)) {
+    const pos = m.index ?? 0;
+    const endIdx = pos + m[0].length;
+    if (covered.some(([a, b]) => pos >= a && endIdx <= b)) continue;
+    const prefix = query.slice(Math.max(0, pos - 28), pos);
+    const suffix = query.slice(endIdx, Math.min(query.length, endIdx + 28));
+    if (NON_YEAR_PREFIX_RE.test(prefix) || NON_YEAR_SUFFIX_RE.test(suffix)) continue;
+    if (!hasOtherHistoryCue && !BARE_YEAR_PREFIX_RE.test(prefix) && !BARE_YEAR_PAIR_PREFIX_RE.test(prefix) && !BARE_YEAR_PAIR_SUFFIX_RE.test(suffix)) continue;
+    const y = m[1]!;
+    const adjusted = applyWindowDirection(query, pos, endIdx, { start: `${y}-01-01`, end: `${y}-12-31` }, asOf);
+    if (adjusted) rawEntries.push({ pos, range: adjusted });
+  }
+  rawEntries.sort((a, b) => a.pos - b.pos);
+  const seen = new Set<string>();
+  const out: ParsedTemporalWindow[] = [];
+  for (const { range } of rawEntries) {
+    const k = `${range.start}..${range.end}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(range);
+  }
+  return out;
+}
+
 /**
- * GBRA-574 B1: whether `query` asks about the past, by a plain-English history word or a time it names (the shared
- * temporal grammar, temporal-grammar.ts) that ended before `asOf` (today by default).
+ * Past date windows explicitly named in `query` (YYYY-MM-DD inclusive), preserving directional qualifiers
+ * ("before March 2020", "after 2021", "since 2020", "as of 2020", "from 2020 to today") and disjoint multi-year
+ * comparisons ("2019 and 2023"). Empty for unbounded timeline questions.
+ */
+export function extractTemporalWindows(query: string, asOf = today()): DayRange[] {
+  return parseTemporalWindows(query, asOf).map(({ start, end }) => ({ start, end }));
+}
+
+/**
+ * Whether `query` asks for a current/present value rather than historical stints or ended facts.
+ * Present-day endpoints of a timeline/comparison ("from 2020 to today", "2020 vs now", "up to today") and present-day
+ * reference points inside past clauses ("before her current job", "latest valuation before 2020") are not vetoes.
+ */
+export function isCurrentValueQuery(query: string): boolean {
+  const stripped = query.replace(PRESENT_ENDPOINT_CUE, ' ').replace(PAST_REFERENCE_CUE, ' ');
+  return CURRENT_VALUE_CUE.test(stripped);
+}
+
+/**
+ * GBRA-574 B1 + GST-4534: whether `query` asks about the past, by a plain-English history word or a parsed historical
+ * window (sharing the same temporal-grammar + bare-year/directional parser used by readSlotHistory). Current-value
+ * questions (e.g. "current refund policy after the changes") are vetoed so ended facts never leak into present reads.
  */
 export function hasHistoryCue(query: string, asOf = today()): boolean {
-  return HISTORY_CUE.test(query) || findTimeMentions(query, asOf, 'past').some(m => m.end < asOf);
+  if (isCurrentValueQuery(query)) return false;
+  return HISTORY_CUE.test(query) || parseTemporalWindows(query, asOf).some(w => w.historical);
 }
 
 /** GBRA-574 B3: the one date `query` names (the last day of it, YYYY-MM-DD, by the shared temporal grammar), or null for none or several. */
@@ -290,8 +382,11 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const pinned = new Set((history?.rows ?? []).map(c => Number(c.id)));
     const { candidates, stems } = await collectFactCandidates(engine, query, scope, opts.queryEmbedding,
       { depth: { keyword: 50, cosine: 50, entity: policy.maxRows }, cosineForAll: true, history: policy.dated && hasHistoryCue(query) });
-    const scored = [...(history?.rows ?? []), ...scoreFactCandidates(query, candidates, queryTerms(query), stems)
-      .filter(s => admitted(s, 'reserve') && !pinned.has(Number(s.candidate.id))).map(s => s.candidate)];
+    const ranked = scoreFactCandidates(query, candidates, queryTerms(query), stems)
+      .filter(s => admitted(s, 'reserve') && !pinned.has(Number(s.candidate.id))).map(s => s.candidate);
+    const seen = new Set([...pinned, ...ranked.map(c => Number(c.id))]);
+    const fallback = (history?.fallbackRows ?? []).filter(c => !seen.has(Number(c.id)));
+    const scored = [...(history?.rows ?? []), ...ranked, ...fallback];
     if (!scored.length) return results;
     const callerRows = (await opts.rowCap?.().catch(() => 0)) ?? 0;
     const rowCap = Math.max(results.length, callerRows);

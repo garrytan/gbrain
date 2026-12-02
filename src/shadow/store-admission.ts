@@ -1,0 +1,118 @@
+/**
+ * The store admission lock: `<shadow dir>/store-admission.lock`. It orders two kinds of actor around the Rust store path
+ * (`<shadow dir>/store`) that the redb lock cannot order, because the redb lock lives INSIDE the store directory and a
+ * reseed moves that directory away:
+ *
+ * - a reseed holds it across its whole retire phase, from its last look at the store to the end of the `seed.json` move, so
+ *   the vacant `store` path between its two renames is never open to anyone else;
+ * - a shadow child holds it only around its open of the store, and the open is an ADMISSION, never a creation: the store
+ *   directory and a `seed.json` must both exist, and `seed.json` must still name the same seed after the open. A child that
+ *   passed those checks against the old seed, then lost the race to a reseed, opens nothing (the lock was not free) or
+ *   notices the new seed and closes what it opened.
+ *
+ * The addon has no open-without-create mode, so the existence and identity checks, made while the lock is held, are what
+ * keep a child from making an empty store at a path a reseed vacated. EVERY open that can take ownership is admitted, not
+ * only the first: a client whose owner exits later runs the election again and would otherwise open (and create) the store
+ * with no check, so `storeGuard` is handed to the engine as its admission hook, which runs before each election.
+ * A lock held by anyone else is waited for briefly (`storeGuard`); still held, the open is refused (`store_admission_busy`).
+ * The first open then makes the child go quiet, so the parent's watchdog restarts it; a later takeover fails that call, and
+ * the next call asks again. A takeover that finds another seed (`seed_changed`) can never succeed in that child, whose seed
+ * is fixed at its first open: the child goes quiet for good, and the restart opens the store under the new seed. The reseed waits a few seconds for the lock the same way.
+ * The lock is held for the length of one open, never for a drill; a drill does not take it.
+ */
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { takeFileLock } from './file-lock.ts';
+import { readSeedRecord } from './seed.ts';
+
+export const storeAdmissionPath = (dir: string): string => join(dir, 'store-admission.lock');
+const takeoverPath = (dir: string): string => join(dir, 'store-admission.lock.takeover');
+
+const refused = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+
+/** Takes the lock; null when someone holds it, or the shadow directory is gone. */
+export function takeStoreAdmission(dir: string, now: number = Date.now()): (() => void) | null {
+  try { return takeFileLock(storeAdmissionPath(dir), takeoverPath(dir), now); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; // the shadow directory is gone: there is nothing to admit
+    throw e;
+  }
+}
+
+export interface StoreAdmission {
+  /** The seed the store was admitted under. */
+  seedId: string;
+  /** True while `seed.json` still names that seed. Asked after the open, before the lock is released. */
+  same(): boolean;
+  release(): void;
+}
+
+/**
+ * Admits one open of the shadow store. Throws a coded error, and creates nothing, when the lock is held (`store_admission_busy`),
+ * the store directory is absent (`store_absent`) or there is no `seed.json` (`seed_absent`).
+ */
+export function admitStoreOpen(dir: string, now: number = Date.now()): StoreAdmission {
+  const release = takeStoreAdmission(dir, now);
+  if (!release) throw refused('store_admission_busy', 'the Rust store is being moved or opened by another process');
+  try {
+    if (!existsSync(join(dir, 'store'))) throw refused('store_absent', 'the Rust store directory does not exist, and a shadow child never creates it');
+    const seed = readSeedRecord(dir);
+    if (!seed) throw refused('seed_absent', 'there is no seed.json, so there is no seed for the Rust store to belong to');
+    return { seedId: seed.seed_id, same: () => readSeedRecord(dir)?.seed_id === seed.seed_id, release };
+  } catch (e) {
+    release();
+    throw e;
+  }
+}
+
+export interface StoreGuard {
+  /** The engine's admission hook (`OpenRustEngineOptions.admit`): waits briefly for the lock, admits, and checks the seed is the one first admitted. */
+  admit(): Promise<() => void>;
+  /** True while `seed.json` names the seed this guard first admitted (and before any admission). */
+  same(): boolean;
+  /** True once an admission was refused with `seed_changed`: every later one is refused too, so only a new child can open the store. */
+  changed(): boolean;
+}
+
+/**
+ * The admission of one child, for all of its opens. The first admission fixes the seed id; a later one (a takeover after the owner
+ * went away) that finds another seed releases the lock and refuses with `seed_changed`, so a child never opens a store under a seed
+ * it did not start with. With `expectSeedId` (the seed the child read before it opened, null when it read none), the first
+ * admission is held to that seed the same way. A busy lock is retried every `pollMs` for up to `waitMs`, then refused (`store_admission_busy`).
+ */
+export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; now?: () => number; expectSeedId?: string | null } = {}): StoreGuard {
+  const now = o.now ?? Date.now;
+  let seedId: string | null = null;
+  // The seed the child read before its first open (its evidence epoch names it): when given, the first admission must find that
+  // seed too, or a reseed that finished in between would be admitted while the child's evidence names the old one.
+  const expected = o.expectSeedId;
+  let changed = false;
+  /** One try: the admission, or null while the lock is held by someone else. Any other refusal is thrown. */
+  const attempt = (): StoreAdmission | null => {
+    try { return admitStoreOpen(dir, now()); } catch (e) {
+      if ((e as { code?: unknown } | null)?.code === 'store_admission_busy') return null;
+      throw e;
+    }
+  };
+  return {
+    async admit(): Promise<() => void> {
+      const deadline = now() + (o.waitMs ?? 2_000);
+      for (;;) {
+        const admitted = attempt();
+        if (admitted) {
+          const want = seedId ?? expected;
+          if (want !== undefined && admitted.seedId !== want) {
+            admitted.release();
+            changed = true;
+            throw refused('seed_changed', 'the seed changed since this child opened its store');
+          }
+          seedId = admitted.seedId;
+          return admitted.release;
+        }
+        if (now() >= deadline) throw refused('store_admission_busy', 'the Rust store is being moved or opened by another process');
+        await new Promise<void>(resolve => setTimeout(resolve, o.pollMs ?? 50));
+      }
+    },
+    same: () => seedId === null || readSeedRecord(dir)?.seed_id === seedId,
+    changed: () => changed,
+  };
+}

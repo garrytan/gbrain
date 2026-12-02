@@ -10,8 +10,9 @@
 
 import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
+import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 11;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 14;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -24,10 +25,20 @@ import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 
-const { home, libDir, sha, rebuildMs } = workerData;
+const { home, libDir, statePath, sha, rebuildMs, debounceMs = 50 } = workerData;
 const pending = new Map();
 const lastBuild = new Map();
-let building = null;
+const lastFailed = new Map();
+const queued = new Map();
+const IMMEDIATE_CAUSES = new Set(['missing_index', 'incompatible_index']);
+const STALE_CAUSE_MAP = {
+  source_changed: 'file_mtime_changed',
+  gbrain_version_changed: 'version_mismatch',
+  vectors_changed: 'vectors_changed',
+  audiences_missing: 'audiences_missing',
+  publishing: 'index_publishing',
+};
+let building = false;
 
 function refuse(code) { const e = new Error(code); e.code = code; return e; }
 
@@ -46,13 +57,88 @@ async function loadLibrary() {
 
 const ready = loadLibrary().then((lib) => ({ lib }), (e) => ({ code: e && e.code ? e.code : 'skill_resolver_library_mismatch' }));
 
-function rebuild(lib, catalog, dirs) {
-  if (building || !Array.isArray(dirs) || dirs.length === 0) return;
-  if (Date.now() - (lastBuild.get(catalog) || 0) < rebuildMs) return;
-  lastBuild.set(catalog, Date.now());
-  building = Promise.resolve().then(() => lib.buildSkillIndex({ catalog, dirs, harness: 'openclaw' }, { home }))
-    .then(() => parentPort.postMessage({ type: 'rebuilt', catalog }), (e) => parentPort.postMessage({ type: 'rebuilt', catalog, code: (e && e.code) || 'skill_resolver_internal' }))
-    .finally(() => { building = null; });
+function staleCause(lib, catalog) {
+  try {
+    const stamp = JSON.parse(readFileSync(join(home, 'skill-index', String(catalog), 'stale.stamp'), 'utf8'));
+    if (stamp && typeof stamp.reason === 'string' && STALE_CAUSE_MAP[stamp.reason]) return STALE_CAUSE_MAP[stamp.reason];
+  } catch { /* no stale.stamp or unreadable */ }
+  try {
+    const receipt = JSON.parse(readFileSync(join(home, 'skill-index', String(catalog), 'receipt.json'), 'utf8'));
+    if (receipt && receipt.gbrain_version && lib && lib.GBRAIN_VERSION && receipt.gbrain_version !== lib.GBRAIN_VERSION) return 'version_mismatch';
+  } catch { /* no receipt */ }
+  return 'index_stale';
+}
+
+function currentDirsFor(catalog, fallback) {
+  if (!statePath) return fallback;
+  try {
+    const st = JSON.parse(readFileSync(statePath, 'utf8'));
+    if (st && st.agents && typeof st.agents === 'object') {
+      const match = Object.values(st.agents).find((a) => a && a.catalog === catalog && a.mode !== 'off' && Array.isArray(a.skill_dirs));
+      return match ? match.skill_dirs : null;
+    }
+  } catch { /* fall through */ }
+  return fallback;
+}
+
+function runQueued(lib) {
+  if (building) return;
+  const now = Date.now();
+  let pick = null;
+  for (const [cat, q] of queued) {
+    if (q.dueAt <= now) { pick = [cat, q]; break; }
+  }
+  if (!pick) {
+    for (const q of queued.values()) {
+      if (!q.timer) {
+        q.timer = setTimeout(() => { q.timer = null; runQueued(lib); }, Math.max(1, q.dueAt - now));
+        if (q.timer.unref) q.timer.unref();
+      }
+    }
+    return;
+  }
+  const [catalog, q] = pick;
+  if (q.timer) { clearTimeout(q.timer); q.timer = null; }
+  queued.delete(catalog);
+  const dirs = currentDirsFor(catalog, q.dirs);
+  if (!dirs || dirs.length === 0) { runQueued(lib); return; }
+  lastBuild.set(catalog, now);
+  building = true;
+  const coalesced = Math.max(0, q.triggers - 1);
+  const causes = [...q.causes];
+  Promise.resolve().then(() => lib.buildSkillIndex({ catalog, dirs, harness: 'openclaw' }, { home }))
+    .then(
+      () => { lastFailed.delete(catalog); parentPort.postMessage({ type: 'rebuilt', catalog, cause: q.cause, coalesced, causes }); },
+      (e) => { lastFailed.set(catalog, true); parentPort.postMessage({ type: 'rebuilt', catalog, cause: q.cause, coalesced, causes, code: (e && e.code) || 'skill_resolver_internal' }); },
+    )
+    .finally(() => { building = false; runQueued(lib); });
+}
+
+function rebuild(lib, catalog, dirs, cause) {
+  if (!catalog || !Array.isArray(dirs) || dirs.length === 0) return;
+  const why = typeof cause === 'string' && cause ? cause : 'unknown';
+  const now = Date.now();
+  const immediate = IMMEDIATE_CAUSES.has(why);
+  const cooldownUntil = immediate && !lastFailed.get(catalog) ? now : (lastBuild.get(catalog) || 0) + rebuildMs;
+  const settle = immediate ? 0 : debounceMs;
+  const maxWait = Math.max(debounceMs * 4, Math.min(rebuildMs, 5000));
+  let q = queued.get(catalog);
+  if (q) {
+    q.dirs = dirs;
+    q.causes.add(why);
+    q.triggers += 1;
+    if (IMMEDIATE_CAUSES.has(why) && !IMMEDIATE_CAUSES.has(q.cause)) q.cause = why;
+  } else {
+    q = { dirs, cause: why, causes: new Set([why]), triggers: 1, firstAt: now, dueAt: now, timer: null };
+    queued.set(catalog, q);
+  }
+  const debouncedUntil = settle > 0 ? Math.min(now + settle, q.firstAt + maxWait) : now;
+  q.dueAt = Math.max(cooldownUntil, debouncedUntil);
+  if (q.timer) { clearTimeout(q.timer); q.timer = null; }
+  const delay = q.dueAt - now;
+  if (delay <= 0 && !building) { runQueued(lib); return; }
+  q.timer = setTimeout(() => { q.timer = null; runQueued(lib); }, Math.max(1, delay));
+  if (q.timer.unref) q.timer.unref();
 }
 
 parentPort.on('message', async (m) => {
@@ -65,7 +151,7 @@ parentPort.on('message', async (m) => {
     if (p && loaded.lib) loaded.lib.commitSessionAsync(home, p.key, p.delta).catch(() => {});
     return;
   }
-  if (m.type === 'rebuild') { if (loaded.lib) rebuild(loaded.lib, m.catalog, m.dirs); return; }
+  if (m.type === 'rebuild') { if (loaded.lib) rebuild(loaded.lib, m.catalog, m.dirs, m.cause || 'unknown'); return; }
   if (m.type !== 'resolve') return;
   if (!loaded.lib) { parentPort.postMessage({ id: m.id, code: loaded.code }); return; }
   const lib = loaded.lib;
@@ -81,7 +167,10 @@ parentPort.on('message', async (m) => {
     const code = out.error ? out.error.code : null;
     parentPort.postMessage({ id: m.id, block: out.block, names: out.suggestions.map((s) => s.name), paths: out.suggestions.map((s) => s.path || null), strengths: out.suggestions.map((s) => s.match_strength),
       no_skill_reason: out.no_skill_reason, budget_exhausted: out.budget_exhausted, deduped: out.deduped.length, code, version: out.gbrain_version });
-    if (out.meta && out.meta.index_stale || code === 'skill_index_missing' || code === 'skill_index_incompatible') rebuild(lib, m.catalog, m.dirs);
+    const cause = code === 'skill_index_missing' ? 'missing_index'
+      : code === 'skill_index_incompatible' ? 'incompatible_index'
+      : out.meta && out.meta.index_stale ? staleCause(lib, m.catalog) : null;
+    if (cause) rebuild(lib, m.catalog, m.dirs, cause);
   } catch (e) {
     parentPort.postMessage({ id: m.id, code: (e && e.code) || 'skill_resolver_internal' });
   }
@@ -217,7 +306,10 @@ function ensureWorker(s) {
   if (worker) dropWorker();
   let w;
   try {
-    w = new Worker(WORKER_URL, { execArgv: [], env: {}, workerData: { home: HOME, libDir: LIB_DIR, sha: s.library_sha256, rebuildMs: Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_MS) || 60_000 } });
+    const rebuildMs = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_MS) || 60_000;
+    const rawDebounce = process.env.GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS;
+    const debounceMs = rawDebounce !== undefined && rawDebounce !== '' ? Math.max(0, Number(rawDebounce) || 0) : Math.min(50, rebuildMs);
+    w = new Worker(WORKER_URL, { execArgv: [], env: {}, workerData: { home: HOME, libDir: LIB_DIR, statePath: STATE_PATH, sha: s.library_sha256, rebuildMs, debounceMs } });
   } catch (e) {
     log({ outcome: 'error', code: 'skill_resolver_worker_crash', detail: String((e && e.message) || e).slice(0, 300) });
     backoff();
@@ -226,7 +318,12 @@ function ensureWorker(s) {
   w.unref();
   w.on('message', (m) => {
     if (m && m.type === 'warm') { if (m.code) log({ outcome: 'error', code: m.code }); return; }
-    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); if (!m.code) { refreshSkillCount(m.catalog); refreshSoon(); } return; }
+    if (m && m.type === 'rebuilt') {
+      const cause = typeof m.cause === 'string' && m.cause ? m.cause : 'unknown';
+      log({ outcome: 'rebuilt', catalog: m.catalog, rebuild_cause: cause, ...(m.coalesced > 0 ? { coalesced: m.coalesced } : {}), ...(Array.isArray(m.causes) && m.causes.length > 1 ? { rebuild_causes: m.causes } : {}), code: m.code || null });
+      if (!m.code) { refreshSkillCount(m.catalog); refreshSoon(cause); }
+      return;
+    }
     const done = m && waiters.get(m.id);
     if (done) { waiters.delete(m.id); done(m); } else if (m && m.id !== undefined) w.postMessage({ type: 'discard', id: m.id });
   });
@@ -269,12 +366,13 @@ function ruleBlock(line) {
 function keyClassOf(key) {
   if (typeof key !== 'string' || !key) return 'unknown';
   const parts = key.toLowerCase().split(':');
-  if (parts[0] === 'hook' || parts.includes('hook')) return 'webhook';
+  if (parts[0] === 'hook') return 'webhook';
   const rest = parts[0] === 'agent' ? parts.slice(2) : parts;
+  if (rest[0] === 'hook') return 'webhook';
   if (rest.length === 1 && rest[0] === 'main') return 'main';
-  if (rest.includes('cron')) return 'cron';
+  if (rest[0] === 'cron' && rest.length >= 2) return 'cron';
   if (rest.includes('subagent')) return 'internal';
-  if (rest.some((p) => p === 'relay' || p.startsWith('relay-'))) return 'relay';
+  if (rest[0] === 'relay' || (typeof rest[0] === 'string' && rest[0].startsWith('relay-'))) return 'relay';
   if (rest.includes('group')) return 'group';
   if (rest.includes('channel')) return 'channel';
   if (rest.includes('direct') || rest.includes('dm')) return 'direct';
@@ -301,6 +399,7 @@ function sessionClassOf(event, ctx, a, sessionKey) {
   if (kind === 'inter_session') return of('relay');
   if ((kind && kind !== 'external_user') || (trigger && trigger !== 'user')) return of('internal');
   const keyed = keyClassOf(sessionKey);
+  if (keyed === 'relay' || keyed === 'cron' || keyed === 'webhook' || keyed === 'internal') return of(keyed);
   if (host) {
     if (audience.kind === 'owner-private') return of('owner');
     const chat = ctx && ctx.channelContext && ctx.channelContext.chat;
@@ -343,9 +442,31 @@ function verifiedOwner(owners, event, ctx) {
   return typeof type === 'string' && ['private', 'direct', 'dm'].includes(type.toLowerCase());
 }
 
-// owner (the owner's own sessions), silent (no pins, no suggestions) or conversation (everything else, unknown included).
+// owner (the owner's own sessions), silent (no pins, no suggestions unless explicitly opted into read-only cron/relay) or conversation (everything else, unknown included).
 function tierOf(cls) {
   return OWNER_CLASSES.has(cls) ? 'owner' : SILENT_CLASSES.has(cls) ? 'silent' : 'conversation';
+}
+
+// Opt-in fail-closed read-only eligibility for non-person agentTurn cron and relay turns (default off).
+// cron requires explicit 'cron' opt-in, trigger === 'cron', an isolated ':cron:' session key (never main/group/direct),
+// and absent or internal_system/cron provenance. relay requires explicit 'relay' opt-in, a non-subagent/non-webhook/non-cron
+// session key, and either authoritative inter_session provenance or a ':relay' session key with no contradictory trigger/provenance.
+function automatedEligible(cls, event, ctx, sessionKey, suggestIn) {
+  if (cls !== 'cron' && cls !== 'relay') return false;
+  if (!suggestIn.includes(cls)) return false;
+  const pick = (k) => (ctx && ctx[k] !== undefined ? ctx[k] : event && event[k]);
+  const trigger = pick('trigger');
+  const prov = pick('inputProvenance');
+  const kind = prov && typeof prov === 'object' ? prov.kind : undefined;
+  const keyed = keyClassOf(sessionKey);
+  if (cls === 'cron') {
+    if (trigger !== 'cron' || keyed !== 'cron') return false;
+    return kind === undefined || kind === 'internal_system' || kind === 'cron';
+  }
+  if (keyed === 'internal' || keyed === 'webhook' || keyed === 'cron') return false;
+  if (kind === 'inter_session') return trigger === undefined || trigger === 'user' || trigger === 'relay' || trigger === 'inter_session';
+  if (keyed === 'relay') return (trigger === undefined || trigger === 'user') && kind === undefined;
+  return false;
 }
 
 // Durable sessions that already had their session-start brief, one JSON line each, so a gateway restart never repeats one;
@@ -498,7 +619,9 @@ function deadlineOf(a) {
 // After the worker rebuilds a catalog (a skill changed), have gbrain re-read what OpenClaw hides from each agent and
 // rewrite the state (setup --skills-index-only), so a new hidden or shadowed skill is not suggested from the new index.
 // A rebuild during the cooldown or a running refresh is not dropped: one trailing refresh runs when the cooldown ends.
-function refreshSoon() {
+let pendingRefreshCause = null;
+function refreshSoon(cause) {
+  if (typeof cause === 'string' && cause) pendingRefreshCause = cause;
   const now = Date.now();
   if (refreshing || now - refreshedAt < REFRESH_AFTER_MS) {
     if (!refreshTimer) {
@@ -507,13 +630,15 @@ function refreshSoon() {
     }
     return;
   }
+  const why = pendingRefreshCause || 'unknown';
+  pendingRefreshCause = null;
   refreshedAt = now;
   refreshing = true;
   const env = { ...process.env, ...(GBRAIN_HOME_ENV ? { GBRAIN_HOME: GBRAIN_HOME_ENV } : {}) };
   delete env.GBRAIN_SKILL_LOADING;
   execFile(GBRAIN_BIN, ['setup', 'openclaw', '--skills-index-only'], { timeout: 300_000, env }, (err) => {
     refreshing = false;
-    log({ outcome: 'refreshed', code: err ? 'skill_resolver_refresh_failed' : null });
+    log({ outcome: 'refreshed', rebuild_cause: why, code: err ? 'skill_resolver_refresh_failed' : null });
   });
 }
 
@@ -541,10 +666,18 @@ function isActive(ctx) {
   return true;
 }
 
+function agentIdOf(event, ctx) {
+  const direct = (ctx && typeof ctx.agentId === 'string' && ctx.agentId.trim()) || (event && typeof event.agentId === 'string' && event.agentId.trim());
+  if (direct) return direct;
+  const rawKey = (ctx && typeof ctx.sessionKey === 'string' && ctx.sessionKey.trim()) || (event && typeof event.sessionKey === 'string' && event.sessionKey.trim()) || '';
+  const m = /^agent:([^:]+):/i.exec(rawKey);
+  return m && m[1] ? m[1] : 'main';
+}
+
 async function resolveTurn(event, ctx, opts) {
   const s = readState();
   if (!s) return undefined;
-  const agentId = String((ctx && ctx.agentId) || (event && event.agentId) || 'main');
+  const agentId = agentIdOf(event, ctx);
   const a = s.agents[agentId];
   if (!a || a.mode === 'off' || (a.mode !== 'live' && a.mode !== 'shadow')) return undefined;
   checkSkew(s);
@@ -554,12 +687,14 @@ async function resolveTurn(event, ctx, opts) {
   const { cls, audience, rejected } = sessionClassOf(event, ctx, a, sessionKey);
   const tier = tierOf(cls);
   const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids : [];
-  const ownerSender = ownerSenderOf(owners, event, ctx);
+  const ownerSender = tier === 'silent' ? false : ownerSenderOf(owners, event, ctx);
   const groupOwner = cls === 'group' && ownerSender;
+  const suggestIn = Array.isArray(a.suggest_classes) ? a.suggest_classes : ['owner', 'conversation'];
+  const automated = tier === 'silent' && automatedEligible(cls, event, ctx, sessionKey, suggestIn);
   const resolverSession = groupOwner ? ownerSessionOf(sessionKey) : sessionKey;
   const result = {};
   const stalePins = tier === 'conversation' && !!a.conversation_pinned_block && !pinsCurrent(a);
-  if (stalePins) refreshSoon();
+  if (stalePins) refreshSoon('stale_pins');
   const pinBlock = tier === 'owner' ? a.pinned_block : tier === 'conversation' && !stalePins ? a.conversation_pinned_block : '';
   const pinIds = (tier === 'owner' ? a.pinned_ids : tier === 'conversation' ? a.conversation_pinned_ids : null) || [];
   const briefIds = (tier === 'owner' && Array.isArray(a.brief_ids) ? a.brief_ids : []);
@@ -577,7 +712,7 @@ async function resolveTurn(event, ctx, opts) {
   const text = turnText(event);
   const runId = ctx && typeof ctx.runId === 'string' && ctx.runId ? ctx.runId : null;
   const turnId = (event && (event.currentUserMessageId || event.messageId)) || (runId ? 'run:' + runId : createHash('sha256').update(text).digest('hex').slice(0, 16));
-  const memoKey = agentId + '\0' + sessionKey + '\0' + tier + (groupOwner ? '+owner_sender' : '') + '\0' + turnId;
+  const memoKey = agentId + '\0' + sessionKey + '\0' + tier + (automated ? ':ro:' + cls : groupOwner ? '+owner_sender' : '') + '\0' + turnId;
   const prior = memo.get(memoKey);
   const carried = (block) => !!block && (prior.text !== text || (Array.isArray(event && event.messages) && event.messages.some((m) => m && textOf(m.content).includes(block))));
   const briefKey = briefKeyOf(event, ctx, agentId, sessionKey);
@@ -595,24 +730,23 @@ async function resolveTurn(event, ctx, opts) {
     const brief = fresh ? briefBlock : prior && briefBlock && prior.brief && !carried(prior.brief) ? prior.brief : '';
     const ctxText = [brief, block || ''].filter(Boolean).join('\n\n');
     if (ctxText) result.appendContext = ctxText;
-    log({ agent: agentId, arm, session_class: cls, audience, owner_sender: ownerSender, ms: Date.now() - t0, pins: pinsOn ? pinIds.length : 0, ...(rule ? { rule: true } : {}), ...(withdraw ? { withdrawn: true } : {}), ...(fresh ? { brief: true } : {}), ...(stalePins ? { pins_stale: true } : {}), ...line });
+    log({ agent: agentId, arm, session_class: cls, audience, owner_sender: ownerSender, ms: Date.now() - t0, pins: pinsOn ? pinIds.length : 0, ...(rule ? { rule: true } : {}), ...(withdraw ? { withdrawn: true } : {}), ...(fresh ? { brief: true } : {}), ...(stalePins ? { pins_stale: true } : {}), ...(automated ? { read_only: true } : {}), ...line });
     return Object.keys(result).length ? result : undefined;
   };
-  if (tier === 'silent') {
+  if (tier === 'silent' && !automated) {
     const prov = (ctx && ctx.inputProvenance && ctx.inputProvenance.kind) || (event && event.inputProvenance && event.inputProvenance.kind);
     const trigger = (ctx && ctx.trigger) || (event && event.trigger);
     const why = prov && prov !== 'external_user' ? prov : trigger && trigger !== 'user' ? trigger : null;
     return finish(why ? { outcome: 'skipped_provenance', provenance: String(why).slice(0, 40) } : { outcome: 'skipped_class' });
   }
-  const suggestIn = Array.isArray(a.suggest_classes) ? a.suggest_classes : ['owner', 'conversation'];
-  if (!suggestIn.includes(tier)) return finish({ outcome: 'skipped_class' });
+  if (!automated && !suggestIn.includes(tier)) return finish({ outcome: 'skipped_class' });
   if (!text) return finish({ outcome: 'skipped_empty' });
-  if (owners.length && !isOwnerSender(owners, senderOf(event, ctx), event, ctx)) return finish({ outcome: 'skipped_sender' });
+  if (!automated && owners.length && !isOwnerSender(owners, senderOf(event, ctx), event, ctx)) return finish({ outcome: 'skipped_sender' });
   if (prior && !prior.unresolved) return finish({ outcome: 'retry' }, arm === 'live' && !carried(prior.block) ? prior.block : '');
   const w = ensureWorker(s);
   if (!w) return finish({ outcome: 'error', code: 'skill_resolver_worker_unavailable' });
-  const reset = resetNext.delete(resolverSession);
-  const input = { message: text, session_id: resolverSession, harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
+  const reset = !automated && resetNext.delete(resolverSession);
+  const input = { message: text, ...(automated ? {} : { session_id: resolverSession }), harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
   const deadline = deadlineOf(a);
   const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
     audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
@@ -631,7 +765,7 @@ async function resolveTurn(event, ctx, opts) {
   const outcome = names.length ? 'suggested' : reply.no_skill_reason || (reply.budget_exhausted ? 'budget' : reply.deduped ? 'deduped' : 'no_match');
   const deliver = arm === 'live' && reply.block ? reply.block : '';
   const active = isActive(ctx);
-  if (active && !opts.selfTest) w.postMessage({ type: 'commit', id: reply.id }); else w.postMessage({ type: 'discard', id: reply.id });
+  if (active && !opts.selfTest && !automated) w.postMessage({ type: 'commit', id: reply.id }); else w.postMessage({ type: 'discard', id: reply.id });
   if (deliver || active) remember(memo, memoKey, { block: deliver, text, brief: prior && prior.brief ? prior.brief : '' }, MEMO_MAX);
   return finish({ outcome: arm === 'live' || !names.length ? outcome : 'would_suggest', suggested: names, sources, strengths: reply.strengths, code: reply.code || null }, deliver);
 }
@@ -698,7 +832,7 @@ function onCompaction(event, ctx) {
 // /new and /reset: OpenClaw can keep the sessionId across a reset, so the ledger entry is dropped and the next turn is briefed.
 function onReset(event, ctx) {
   try {
-    const agentId = String((ctx && ctx.agentId) || (event && event.agentId) || 'main');
+    const agentId = agentIdOf(event, ctx);
     const key = sessionOf(event, ctx, agentId);
     rebrief.add(key);
     markBriefed(briefKeyOf(event, ctx, agentId, key), true);
@@ -711,7 +845,7 @@ function onSkillChanged() {
     if (!s) return;
     const w = ensureWorker(s);
     if (!w) return;
-    for (const a of Object.values(s.agents)) if (a && a.mode !== 'off' && a.catalog) w.postMessage({ type: 'rebuild', catalog: a.catalog, dirs: a.skill_dirs || [] });
+    for (const a of Object.values(s.agents)) if (a && a.mode !== 'off' && a.catalog) w.postMessage({ type: 'rebuild', catalog: a.catalog, dirs: a.skill_dirs || [], cause: 'skill_changed_hook' });
   } catch { /* best effort */ }
 }
 
@@ -727,27 +861,40 @@ const POLICY_DEFAULT_MAP = __POLICY_DEFAULT_MAP__;
 const POLICY_TIMEOUT_MS = 4500;
 const policyCalls = new Map();
 
+// A first line #silent-until<tab><epoch second> (nothing enforced) keeps the gate silent until then; past it the copy is
+// stale and the map below it gates, as in the shell prefilter.
 function policyMap() {
   let text = POLICY_DEFAULT_MAP;
-  let enforced = false;
-  try { text = readFileSync(POLICY_MAP_PATH, 'utf8'); enforced = text.trim() !== ''; } catch { if (!existsSync(POLICY_SERVED_PATH)) text = ''; }
-  return { enforced, lines: text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(9))).filter((p) => p[0]) };
+  let read = false;
+  try { text = readFileSync(POLICY_MAP_PATH, 'utf8'); read = true; } catch { if (!existsSync(POLICY_SERVED_PATH)) text = ''; }
+  const rows = text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(9))).filter((p) => p[0]);
+  if (rows[0] && rows[0][0] === '#silent-until' && Date.now() / 1000 < Number(rows[0][1])) return { enforced: false, lines: [] };
+  const lines = rows.filter((p) => p[0][0] !== '#');
+  return { enforced: read && lines.length > 0, lines };
 }
 
 function globMatch(glob, name) {
   return new RegExp('^' + glob.split('*').map((s) => s.replace(/[.]/g, '[.]')).join('.*') + '$').test(name);
 }
 
+// A dispatched call whose id names its server (server:tool) is that server's MCP tool: its first name is
+// mcp__<server>__<tool>, so the map's MCP globs see it, and the bare tool name stays a second candidate (tool_names).
 function toolCallOf(event, ctx) {
   let name = String((event && (event.toolName || event.name)) || '');
   let params = (event && (event.params || event.input || event.args)) || {};
+  let names = [name];
   if (DISPATCHERS.has(name) && params && typeof params === 'object') {
-    const inner = typeof params.id === 'string' ? params.id.split(':').pop() : typeof params.name === 'string' ? params.name : '';
-    if (inner) { name = inner; params = params.args && typeof params.args === 'object' ? params.args : params.arguments && typeof params.arguments === 'object' ? params.arguments : {}; }
+    const parts = typeof params.id === 'string' ? params.id.split(':').filter(Boolean) : [];
+    const inner = parts.length ? parts[parts.length - 1] : typeof params.name === 'string' ? params.name : '';
+    if (inner) {
+      names = parts.length >= 2 ? ['mcp__' + parts[parts.length - 2] + '__' + inner, inner] : [inner];
+      name = names[0];
+      params = params.args && typeof params.args === 'object' ? params.args : params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+    }
   }
   const id = String((event && event.toolCallId) || (ctx && ctx.toolCallId) || '');
   const session = String((ctx && (ctx.sessionId || ctx.sessionKey)) || (event && event.sessionId) || '');
-  return { tool_name: name, tool_input: params, ...(id ? { tool_use_id: id } : {}), ...(session ? { session_id: session } : {}) };
+  return { tool_name: name, ...(names.length > 1 ? { tool_names: names } : {}), tool_input: params, ...(id ? { tool_use_id: id } : {}), ...(session ? { session_id: session } : {}) };
 }
 
 function askGbrain(sub, payload) {
@@ -769,29 +916,33 @@ function askGbrain(sub, payload) {
 async function policyGuard(call) {
   const map = policyMap();
   const raw = JSON.stringify(call);
-  if (!call.tool_name || !map.lines.some((p) => globMatch(p[0], call.tool_name) && (!p[1] || raw.includes(p[1])))) return undefined;
-  if (call.tool_use_id) remember(policyCalls, call.tool_use_id, call, MEMO_MAX);
-  const answer = await askGbrain('pre-tool', { hook_event_name: 'PreToolUse', ...call });
+  const name = (call.tool_names || [call.tool_name]).find((n) => n && map.lines.some((p) => globMatch(p[0], n) && (!p[1] || raw.includes(p[1]))));
+  if (!name) return undefined;
+  const { tool_names: _names, ...asked } = { ...call, tool_name: name };
+  if (asked.tool_use_id) remember(policyCalls, asked.tool_use_id, asked, MEMO_MAX);
+  const answer = await askGbrain('pre-tool', { hook_event_name: 'PreToolUse', ...asked });
   if (answer && answer.decision === 'deny') return { block: true, blockReason: String(answer.reason || answer.code || 'blocked by the agent policy') };
   if (answer && answer.decision === 'ask') return { requireApproval: { title: 'GBrain agent policy', description: String(answer.reason || answer.code || 'the agent policy asks before this action'), severity: 'warning' } };
   if (answer && answer.failed && map.enforced) return { block: true, blockReason: 'policy_hook_timeout: gbrain did not answer for this action, so the agent policy blocks it. Fix: run gbrain doctor, then retry.' };
   return undefined;
 }
 
-// before_tool_call runs every guard on the same call: the first block wins, otherwise the first approval request.
-const TOOL_GUARDS = [policyGuard];
+${SEND_GUARD_LOADER_JS}
+// before_tool_call runs every guard on the same call, the agent policy first: the first block wins, otherwise one
+// approval request that carries every guard's (mergeApprovals). Each guard gets the parsed call and the hook's event and context.
+const TOOL_GUARDS = [policyGuard, sendGuard];
 
 async function onBeforeToolCall(event, ctx) {
   let call;
   try { call = toolCallOf(event, ctx); } catch { return undefined; }
-  let approval;
+  const approvals = [];
   for (const guard of TOOL_GUARDS) {
     let r;
-    try { r = await guard(call); } catch { r = undefined; }
+    try { r = await guard(call, event, ctx); } catch { r = undefined; }
     if (r && r.block) return r;
-    if (r && r.requireApproval && !approval) approval = r;
+    if (r && r.requireApproval) approvals.push(r.requireApproval);
   }
-  return approval;
+  return approvals.length ? { requireApproval: mergeApprovals(approvals) } : undefined;
 }
 
 function onPolicyAfter(event, ctx) {
