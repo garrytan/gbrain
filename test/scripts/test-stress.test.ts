@@ -190,6 +190,8 @@ describe('test:stress runner', () => {
     ['a constant-false if: on the job with a trailing comment', { jobIf: 'false # disabled' }],
     ['a constant-false if: on the job written as a block scalar', { jobIf: '|\n      false' }],
     ['a constant-false if: on the receipt step written as a block scalar', { runIf: '>-\n          false' }],
+    ['a job if: that is never true on a normal run', { jobIf: '${{ !always() }}' }],
+    ['a job if: that runs only on cancellation', { jobIf: 'cancelled()' }],
   ] as const) {
     test(`a receipt lane disabled by ${what} does not claim the file: still a zero-executed failure`, () => {
       const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': claimsWorkflow(opts) });
@@ -218,6 +220,19 @@ describe('test:stress runner', () => {
     ['a require-executed step whose failure is ignored', `jobs:\n  claims:\n    steps:\n${RUN_STEP}${CHECK_STEP}        continue-on-error: true\n`],
     ['a receipt step whose failure is ignored', `jobs:\n  claims:\n    steps:\n${RUN_STEP}        continue-on-error: \${{ true }}\n${CHECK_STEP}`],
     ['a job whose failure is ignored', `jobs:\n  claims:\n    continue-on-error: true\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
+  ] as const) {
+    test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
+      const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+      const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain('zero tests executed');
+    });
+  }
+
+  for (const [what, wf] of [
+    ['a receipt step switched off with a quoted if: key', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        "if": false\n')}${CHECK_STEP}`],
+    ['a job switched off with a quoted if: key', `jobs:\n  claims:\n    'if': false\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
+    ['a require-executed check that runs before the receipt step', `jobs:\n  claims:\n    steps:\n${CHECK_STEP}${RUN_STEP}`],
   ] as const) {
     test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
       const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });

@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import postgres from '#postgres';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -111,15 +112,17 @@ describe.skipIf(!DB)('test:stress with a database', () => {
 
   /** Runs scripts/run-e2e.sh on one fixture against a database of its own, created here and dropped afterwards. */
   async function onOwnDatabase(tag: string, body: (url: string, admin: ReturnType<typeof postgres>) => Promise<void>) {
-    const name = `gbrain_stress_${tag}_${process.pid}_test`;
+    // A random name, dropped only after this call created it: two runs on one server never touch each other's database.
+    const name = `gbrain_stress_${tag}_${randomUUID().replaceAll('-', '')}_test`;
     const admin = postgres(DB!, { max: 1, onnotice: () => {} });
+    let created = false;
     try {
-      await admin.unsafe(`DROP DATABASE IF EXISTS "${name}"`);
       await admin.unsafe(`CREATE DATABASE "${name}"`);
+      created = true;
       const url = new URL(DB!); url.pathname = `/${name}`;
       await body(url.toString(), admin);
     } finally {
-      await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      if (created) await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
       await admin.end({ timeout: 5 });
     }
   }
@@ -151,6 +154,16 @@ describe.skipIf(!DB)('test:stress with a database', () => {
         expect(r.stdout).toContain('Files: 1 total, 1 passed, 0 failed');
         expect((await admin`SELECT 1 FROM pg_stat_activity WHERE pid = ${pid}`).length).toBe(0);
       } finally { await stale.end({ timeout: 1 }).catch(() => {}); }
+    });
+  }, 150_000);
+
+  test('the E2E wrapper keeps the PG17 requirement: a required PG17 server that is missing fails the file instead of skipping it', async () => {
+    await onOwnDatabase('pg17', async url => {
+      const env: Record<string, string | undefined> = { ...process.env, DATABASE_URL: url, GBRAIN_TEST_REQUIRE_SEED_PG17: '1' };
+      delete env.GBRAIN_TEST_SEED_PG17_URL;
+      const r = spawnSync('bash', [join(REPO, 'scripts/run-e2e.sh'), 'test/e2e/shadow-seed-pg17.test.ts'], { cwd: REPO, encoding: 'utf8', env, timeout: 120_000 });
+      expect(r.status, `${r.stdout}\n${r.stderr}`).not.toBe(0);
+      expect(`${r.stdout}\n${r.stderr}`).toContain('GBRAIN_TEST_REQUIRE_SEED_PG17');
     });
   }, 150_000);
 
