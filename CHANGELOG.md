@@ -10,6 +10,75 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.797.0] - 2026-12-02
+
+**Codex worker sessions that another Codex launched are no longer saved as your own words.**
+
+**`gbrain setup` now tells your agent who you are: a short owner card beside the brain-first block in its user instruction file.**
+
+**Fixed Windows setup shell and path handling, WSL2 64-bit NTFS inode imports, French elided speaker-label fact linking, and stale harness bridge cleanup.**
+
+**Managed Postgres and PGLite sources now reuse unchanged atom extractions after takes-only and hidden-fence edits instead of calling the model again on every edit.**
+
+**Password-manager share links carrying decryption keys in the URL fragment are now detected and redacted by the built-in secret scanner.**
+
+<!-- behavior-change: secret_scan_share_links_10896 -->
+
+**The opt-in skill picker now caches full catalogs up to 500 skills, skips cache writes on dynamic shortlists, abstains more cleanly on casual turns, and runs as an opt-in option inside the OpenClaw plugin.**
+
+**With the Rust shadow engine on, the shadow copy no longer shows rows an owner-only mark protects, and an older gbrain build refuses a shadow store it cannot read safely.**
+
+<!-- behavior-change: shadow_store_format_19_owner_only -->
+
+**Automatic slot tagging and read-time validity windows now cover all single-valued changing attributes across people, companies, organizations, projects, teams, and products.**
+
+### Fixed
+- Codex runs gbrain's session-end hook in the background, so the gbrain process that saved the session could no longer see which program started Codex. Every headless `codex exec` worker an orchestrating Codex session launched was saved as the owner's own session, and its brief became the owner's facts (an owner-identity eval found 4 of 4 such workers misfiled). The hook command now records the chain of programs above it before it goes to the background, and gbrain reads that record. Such a worker's turns are saved as agent `agent-launched`'s, as they already were on Claude Code. A `codex exec` you start yourself is still yours, and the npm `codex` wrapper that starts the native binary no longer counts as a launcher. Upgrading does not rewrite existing Codex hooks, so re-run `gbrain setup codex` (or `gbrain bootstrap hooks` if you installed hooks that way) to pick up the new hook command; setting `GBRAIN_SESSION_AGENT` in your launcher still works and takes precedence.
+
+- Windows `gbrain setup` turn-hook verification now runs Claude Code hooks through Git Bash (`gitBashPath()`) with Windows runtime environment variables preserved instead of spawning bare `sh`, and returns a clear diagnostic when Git Bash is missing or when Codex runs on Windows without a POSIX shell (fixes #10873, reported by @ermartin265-dev, contributed by @Masashi-Ono0611).
+- `gbrain import` now uses `bigint` stat metadata when tracking visited directories so NTFS volumes mounted through WSL2 VirtioFS with 64-bit inode numbers above `Number.MAX_SAFE_INTEGER` are no longer misclassified as symlink cycles and skipped (fixes #10870, contributed by @shawnholt).
+- `gbrain setup --notes`, `--docs`, and `--transcripts` now recognize Windows drive-letter paths and `~\` home prefixes on Windows instead of resolving them as relative subdirectories under the workspace (fixes #10872, reported by @ermartin265-dev, contributed by @Masashi-Ono0611).
+- Fact subject inference now ignores unresolved French elided speaker labels such as `L'utilisateur` and `L’assistant` while keeping unknown French titles, `@handles`, and real entity pages (matched across straight and curly apostrophes) competing first (refs #10895, reported by @patobiskoto, contributed by @Masashi-Ono0611).
+- `gbrain skillpack remove --harness` now retires shared-only bridge ledger entries once the destination directory is gone while leaving existing destinations and dangling symlinks intact, serializes full bridge write sections under `skillpack-bridge-state.json.lock`, and reclaims stale skillpack locks atomically (fixes #10098, reported by @exGeni, contributed by @javieraldape).
+
+- Managed `extract_atoms` drains now compare the sanitized model input digest (`inputSha256`) against the newest completed checkpoint for the page and record a completion checkpoint for the new `content_hash` when the model input, active atom set, visibility, date, destination binding, and withdrawal state still match. Accepting takes or updating hidden fences now makes zero model calls and leaves live atoms untouched.
+- Stripped empty `## Takes` and `## Facts` headings when computing the atom input digest while preserving real prose, indented code blocks, and pre-upgrade large-page watermarks, so pages that receive their first takes fence after upgrading also reuse their prior completion on the first pass.
+- Preserved `atomsContentHash` on reused checkpoints and updated `gbrain doctor`'s `atom_provenance_drift` check to recognize atoms whose `source_hash` matches a reused managed completion, keeping drift at zero across repeated takes-only edits.
+- Serialized managed atom reuse against concurrent atom edits, soft-deletes, and post-preflight worktree claims under the atom generation lock and live worktree binding check, and preserved `atomsContentHash`, `atomCount`, `activationId`, and `destination` across retained-generation completions.
+
+- Omitted Anthropic `cache_control` on dynamic skill-picker shortlists above 500 skills and removed the 1.25x cache-write surcharge from dynamic shortlist spend reservations so uncacheable per-turn shortlists do not pay extra cache-write fees.
+- Hardened `parsePickerReply` to extract the final valid JSON object from fenced replies or responses with surrounding brace-containing prose and to treat explicit empty-selection or "none" replies as clean abstentions instead of `parse_failed` fallbacks.
+
+- With shadow on, a write that invalidated the whole owner-only marks table could leave the shadow copy showing a row whose mark the copy had not read yet, including a row the copy stored after that write. The copy now hides every page, fact, take and timeline entry until a pass has read every mark again.
+- With shadow on, an older follower could clear a page mark from the shadow store, and this build then read that store as if the mark were never set. Such a store is now refused until it is seeded again with `gbrain engine shadow reseed`.
+- A native Rust brain that gbrain v0.60.789.0 already opened is now checked again for owner-only history on its next open, instead of being trusted as checked. It is held when a source is owner-only, or when it holds pages or facts that no seed made, because that build could leave a formerly owner-only source open without the hold.
+- A shadow child now refuses a Rust store that is empty (`store_unseeded`), that belongs to another seed (`store_seed_mismatch`), whose seed it cannot check (`store_unverified`), or that it cannot read (`rust_store_unreadable`), instead of serving reads from it. A child refused for its store's seed restarts once a reseed replaces that store. A shadow child that joins a store another process already owns now waits instead of comparing reads through it.
+- A partly finished shadow seed resumes after the upgrade, a backup of a shadow store made before the upgrade restores, and a seed written inside a transaction or copied by a snapshot keeps its store format file in step.
+
+### Added
+- `gbrain setup <harness>` (and `--instructions-only`) writes a small marked "Who the owner is" card next to the brain-first block in the harness's user-scope instruction file (for example `~/.claude/CLAUDE.md` or Codex's `AGENTS.md`). It lists the brain owner's name, aliases, email addresses and owner page, read from the brain, so the agent recognizes mail, meetings and chats from you. It never carries phone numbers, never goes into a project or repository file, and is removed (or never written) for a hosted or remote brain (including a Claude Code or Codex entry that points at a hosted server), for a brain that serves several people, and for a file that resolves into a git repository (an OpenClaw workspace in a checkout, or a CLAUDE.md symlinked into a dotfiles repo). It is read even while a Claude Code or Codex session holds the brain open. Setup prints one `owner` line naming the file it wrote. `--no-owner-card` removes the card and remembers the choice, `--owner-card` opts back in, and `--no-instructions` and `--remove` take it out with the block. The card tells the agent that only an exact match on one of your email addresses identifies you and that a name alone never does; it does not decide who said what.
+- `gbrain identity --card` prints that card as JSON, with whether the brain serves several people.
+
+<!-- behavior-change: owner_card_setup_gst3216 -->
+
+- Widened automatic conversation slot tagging in `src/core/facts/slot-tagging.ts` beyond `location`, `employer`, and `role` on person pages to tag all single-valued dimensions (`location` including headquarters, `employer`, `role`, `team`, `manager`, `compensation`, `status`, `plan`, `valuation`, `budget`) plus scoped functional `lead` and `vendor` slots across all live entity page types (`person`, `company`, `organization`, `project`, `team`, `product`, `deal`, `fund`, and related entity types) in the same single batched call while excluding non-entity pages, retired pages, and private pages referenced by world facts.
+- Added scoped single-valued slot normalization (`lead:<scope>` and `vendor:<scope>`, such as `lead:ops` and `vendor:logistics`, plus headquarters aliases to `location`) and expanded state-change cues in `src/core/facts/slots.ts` so concurrent functional leads and vendors stay isolated and never end one another at read time.
+- Extended `readSlotRows`, `readEntityDatedFacts`, `applySlotEnds`, and `readSlotHistory` to query and isolate scoped `lead` and `vendor` slots alongside headquarters history and point-in-time queries without letting present-tense or current-value queries admit ended stints.
+
+### Security
+- Added host-anchored `password_manager_share_link` rules for 1Password, Bitwarden Send, Proton Pass, Keeper One-Time Share, and Yopass share links so the URL fragment decryption key is redacted while preserving the host and route context (#10896).
+- Kept non-secret URLs, Bitwarden Vault navigation routes, documentation placeholders, and unrelated hosts untouched with bounded linear-time patterns and key validation.
+- Bumped `TRANSCRIPT_SECRET_AUDIT_VERSION` to 8 so `gbrain doctor` prompts once for a fresh read-only `gbrain transcripts audit-secrets` check across previously imported conversations.
+
+### Changed
+- Raised the skill picker full-catalog threshold (`PICKER_FULL_CATALOG_MAX`) from 300 to 500 skills so mid-sized catalogs up to 500 skills keep a stable prompt prefix for provider prompt caching instead of dropping to dynamic per-turn shortlists.
+- Bumped `PICKER_PROMPT_VERSION` to 2 with explicit abstention guidance for casual banter, acknowledgements, reactions, and stray-keyword matches while preserving recall on short task commands.
+- Expanded `isAcknowledgement` in the skill resolver to cover common short conversational reactions and two-to-three-part acknowledgement phrases (such as "ok got it" or "haha nice") while continuing to pass through leading slash commands, inline `$` or `@` skill selectors, and questions.
+- Updated `gbrain-skill-resolver` OpenClaw plugin code to version 15 with separate opt-in `skills.resolver.per_harness.openclaw.router` support (strictly off by default, even when global `skills.resolver.router` is on for hook lanes). When turned on, the plugin reuses the existing `router_*` model, timeout, and spend settings, extends its turn deadline by `router_timeout_ms` plus 100 ms, forwards only allowlisted provider credentials to the worker thread, logs picker outcomes on OpenClaw turn lines (read by `gbrain doctor`), and falls back fail-open to lexical matching on timeout or error while keeping setup self-tests lexical.
+
+- A shadow store this build seeds or writes to now carries store format 19. This change does not move native Rust brains, which stay on the native store format. A gbrain build without format 19, including the release before this one, refuses a format 19 store (`format_unknown`) instead of reading it without its owner-only marks. Its `gbrain engine shadow reseed` cannot retire that store (`store_unreadable`), so going back takes these steps: `gbrain engine shadow stop`, install the older build, move `store/` and `seed.json` out of `<gbrain home>/shadow/<brain>/` by hand, then `gbrain engine shadow seed` and `gbrain engine shadow start` on the older build. Upgrading to this build does not need a reseed. A seeded store moves to format 19 on its next writable open.
+- The shadow adapter fingerprint now covers the changed store files, so a follower built before this fix is not mistaken for this one. Because the fingerprint and the addon digest change, every shadow evidence count starts over with this build.
+
 ## [0.60.796.0] - 2026-12-02
 
 **Facts from your conversations land on you only when the page shows which speaker you are.**

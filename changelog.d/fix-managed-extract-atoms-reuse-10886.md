@@ -1,7 +1,0 @@
-**Managed Postgres and PGLite sources now reuse unchanged atom extractions after takes-only and hidden-fence edits instead of calling the model again on every edit.**
-
-### Fixed
-- Managed `extract_atoms` drains now compare the sanitized model input digest (`inputSha256`) against the newest completed checkpoint for the page and record a completion checkpoint for the new `content_hash` when the model input, active atom set, visibility, date, destination binding, and withdrawal state still match. Accepting takes or updating hidden fences now makes zero model calls and leaves live atoms untouched.
-- Stripped empty `## Takes` and `## Facts` headings when computing the atom input digest while preserving real prose, indented code blocks, and pre-upgrade large-page watermarks, so pages that receive their first takes fence after upgrading also reuse their prior completion on the first pass.
-- Preserved `atomsContentHash` on reused checkpoints and updated `gbrain doctor`'s `atom_provenance_drift` check to recognize atoms whose `source_hash` matches a reused managed completion, keeping drift at zero across repeated takes-only edits.
-- Serialized managed atom reuse against concurrent atom edits, soft-deletes, and post-preflight worktree claims under the atom generation lock and live worktree binding check, and preserved `atomsContentHash`, `atomCount`, `activationId`, and `destination` across retained-generation completions.
