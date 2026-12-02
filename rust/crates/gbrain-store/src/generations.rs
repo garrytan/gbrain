@@ -1348,6 +1348,62 @@ pub(crate) struct GenerationItemView {
     pub preimage: Option<Value>,
 }
 
+/// The `live` and `superseded` generation rows of `source_id` of `kind` whose `owner_key`
+/// currently has a `live` generation (with `generation <= live.generation`), avoiding item scans
+/// for `held` rows or retired owners without a live generation.
+pub(crate) fn source_live_lineage_views(
+    read: &dyn KvRead,
+    source_id: &str,
+    kind: &str,
+) -> Result<Vec<GenerationView>> {
+    let records: Vec<GenerationRecord> = source_records(read, source_id)?
+        .into_iter()
+        .filter(|r| r.kind == kind && matches!(r.state.as_str(), "live" | "superseded"))
+        .collect();
+    let mut live_gen_by_owner: std::collections::HashMap<String, i32> =
+        std::collections::HashMap::new();
+    for r in &records {
+        if r.state == "live" {
+            live_gen_by_owner
+                .entry(r.owner_key.clone())
+                .and_modify(|g| *g = (*g).max(r.generation))
+                .or_insert(r.generation);
+        }
+    }
+    if live_gen_by_owner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for record in records {
+        let Some(&live_gen) = live_gen_by_owner.get(&record.owner_key) else {
+            continue;
+        };
+        if record.generation > live_gen {
+            continue;
+        }
+        let mut items = Vec::new();
+        let prefix = item_prefix(record.id);
+        for (k, v) in collect_prefix(read, &prefix, false, usize::MAX)? {
+            let item: ItemRecord = serde_json::from_slice(&v)?;
+            let key_text = String::from_utf8_lossy(&k[prefix.len()..]).into_owned();
+            items.push(GenerationItemView {
+                item_key: key_text,
+                action: item.action,
+                preimage: item.preimage,
+            });
+        }
+        out.push(GenerationView {
+            id: record.id,
+            owner_key: record.owner_key,
+            generation: record.generation,
+            state: record.state,
+            created_at_us: record.created_at_us,
+            items,
+        });
+    }
+    Ok(out)
+}
+
 /// The generation rows of `source_id` of `kind` with their items, in id order and item key
 /// order: the one read of this ledger outside this module.
 pub(crate) fn source_generation_views(

@@ -119,7 +119,9 @@ fn retirements<'a>(
                 .as_ref()
                 .and_then(|g| live_hashes.get(g))
                 .is_some_and(|hashes| hashes.iter().any(|h| *h != hash))
-                || ledger_replaced.contains(&(page.source_id.clone(), page.slug.clone()));
+                || key.as_ref().is_some_and(|k| {
+                    ledger_replaced.contains(&(page.source_id.clone(), page.slug.clone(), k.clone()))
+                });
             let latest = group
                 .as_ref()
                 .and_then(|g| latest.get(g))

@@ -40,10 +40,13 @@ const notImported = (alias: string) => `NULLIF(${alias}.frontmatter->>'imported_
  */
 export function atomRetirementsSql(scope = 'true'): string {
   const ledgerReplaced = `EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired'
-               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=g.source_id AND ap.slug=a.item_key
-                 AND ap.type='atom' AND ap.deleted_at IS NULL AND ${notImported('ap')}
-                 WHERE a.generation_id=g.id AND a.action IN ('published','kept','adopted','revived')))`;
+             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
+               AND lg.state='live' AND lg.generation>=g.generation
+             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
+               AND i.item_key=r.slug AND i.action='retired'
+               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
+                 AND ap.type='atom' AND ap.deleted_at IS NULL AND ${notImported('ap')} AND (${originKey('ap')})=r.okey
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived')))`;
   const replacedExpr = `((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR ${ledgerReplaced})`;
   return `WITH retired AS (
       SELECT p.id, p.source_id, p.slug, ${originKey('p')} AS okey, NULLIF(p.frontmatter->>'source_slug','') AS origin_slug,

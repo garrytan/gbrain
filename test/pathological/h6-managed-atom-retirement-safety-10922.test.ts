@@ -478,5 +478,340 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         }
       }, { databaseUrl });
     }, 240_000);
+
+    test('A1c: blocked pending retirement never bricks source extraction or burns retry ID while sibling overwrite is failing', async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        const otherSlug = 'notes/acme-example-other-page';
+        const thirdSlug = 'notes/acme-example-third-page';
+        await putNote(ctx, body('v1'));
+        expect((await extract(engine, [{ title: 'Alpha rule' }, { title: 'Beta rule' }])).status).toBe('ok');
+        const g1 = await atomsFor(engine);
+        const alphaSlug = g1.find(a => a.slug.includes('alpha'))!.slug;
+        const betaSlug = g1.find(a => a.slug.includes('beta'))!.slug;
+
+        await putNote(ctx, body('v2-blocked-resume'));
+        // Fault alpha's overwrite twice (run 1 + run 2 resume) via coordinator hook, then clear for run 3.
+        let alphaFaultsRemaining = 2;
+        installFaultHook(async (point, detail) => {
+          if (alphaFaultsRemaining <= 0 || point !== 'consumer:preparing' || !detail.writeId) return;
+          const [row] = await engine.executeRaw<{ slug: string; kind: string | null; phase: string | null }>(
+            "SELECT slug, intent->>'kind' AS kind, intent->>'phase' AS phase FROM persistence_requests WHERE id=$1::uuid",
+            [detail.writeId],
+          );
+          if (row?.kind !== 'managed_atom_page' || row.phase !== 'overwrite' || row.slug !== alphaSlug) return;
+          alphaFaultsRemaining--;
+          throw new OperationError('revision_conflict', `Injected overwrite failure on ${row.slug}`, 'Retry.');
+        });
+        try {
+          await extract(engine, [{ title: 'Alpha rule', body: 'Updated alpha v2.' }]).catch(() => undefined);
+          await drain(engine);
+          expect((await atomsFor(engine)).find(a => a.slug === betaSlug)?.live).toBe(true);
+          const [{ count: betaReqsBefore }] = await engine.executeRaw<{ count: number }>(
+            "SELECT count(*)::int AS count FROM persistence_requests WHERE source_id='default' AND slug=$1 AND intent->>'kind'='managed_atom_delete'",
+            [betaSlug],
+          );
+
+          // Run 2: alpha faults a second time; resumeManagedGenerationMembers MUST NOT throw or burn beta's retry ID,
+          // and another page in the same source MUST still extract cleanly!
+          await putNote(ctx, body('other-v1'), otherSlug);
+          const res2 = await extract(engine, [{ title: 'Other page rule' }], otherSlug);
+          expect(res2.status).toBe('ok');
+          expect((await atomsFor(engine, otherSlug)).some(a => a.live)).toBe(true);
+          expect((await atomsFor(engine)).find(a => a.slug === betaSlug)?.live).toBe(true);
+          const [{ count: betaReqsAfterBlocked }] = await engine.executeRaw<{ count: number }>(
+            "SELECT count(*)::int AS count FROM persistence_requests WHERE source_id='default' AND slug=$1 AND intent->>'kind'='managed_atom_delete'",
+            [betaSlug],
+          );
+          expect(betaReqsAfterBlocked).toBe(betaReqsBefore);
+        } finally {
+          installFaultHook(undefined);
+        }
+
+        // Run 3: fault is cleared; resumeManagedGenerationMembers settles alpha AND retires beta cleanly!
+        const res3 = await runPhaseExtractAtoms(engine, { sourceId: 'default', _pages: [], _transcripts: [], _chat: stubChat([]).chat });
+        expect(['ok', 'skipped']).toContain(res3.status);
+        const finalAtoms = await atomsFor(engine);
+        expect(finalAtoms.find(a => a.slug === alphaSlug)?.live).toBe(true);
+        expect(finalAtoms.find(a => a.slug === betaSlug)?.live).toBe(false);
+
+        // Also prove deleting a replacement witness on one origin never bricks extraction of a third page.
+        await putNote(ctx, body('other-v2'), otherSlug);
+        installFaultHook(async point => {
+          if (point === 'generation:member') throw new OperationError('revision_conflict', 'Stop before retire', 'Retry.');
+        });
+        try {
+          await extract(engine, [{ title: 'Other fresh witness' }], otherSlug).catch(() => undefined);
+          await drain(engine);
+        } finally {
+          installFaultHook(undefined);
+        }
+        const otherWitness = (await atomsFor(engine, otherSlug)).find(a => a.slug.includes('other-fresh-witness'))!;
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw("UPDATE pages SET deleted_at=now() WHERE source_id='default' AND slug=$1", [otherWitness.slug]);
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+        await putNote(ctx, body('third-v1'), thirdSlug);
+        const res4 = await extract(engine, [{ title: 'Third page unaffected' }], thirdSlug);
+        expect(res4.status).toBe('ok');
+        expect((await atomsFor(engine, thirdSlug)).some(a => a.live)).toBe(true);
+        // Old atom of otherSlug stayed live because its witness was gone.
+        expect((await atomsFor(engine, otherSlug)).find(a => a.slug.includes('other-page-rule'))?.live).toBe(true);
+      }, { databaseUrl });
+    }, 240_000);
+
+    test('A2b: withdrawn fact whose struck row was manually deleted before empty rescan still retires its verified quote', async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        const claim = 'Acme-example withdrawn fact removed before rescan canary10922';
+        await putNote(ctx, body('withdrawn-removed') + '\n' + renderFactsTable([fact(1, claim)]));
+        expect((await extract(engine, [{ title: 'Fact-backed atom', source_quote: claim }])).status).toBe('ok');
+        const before = await atomsFor(engine);
+        expect(before.length).toBe(1);
+        expect(before[0]!.live).toBe(true);
+
+        // Record world withdrawal AND remove the facts-fence row from the page body before empty rescan.
+        await engine.executeRaw(
+          "INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES('default','world',$1,gbrain_fact_fingerprint($2))",
+          [NOTE, claim],
+        );
+        await putNote(ctx, body('withdrawn-removed'));
+        expect((await extract(engine, [])).status).toBe('ok');
+
+        const after = await atomsFor(engine);
+        expect(after[0]!.live).toBe(false);
+        expect(after[0]!.retired_by).toBe('extract-atoms');
+      }, { databaseUrl });
+    }, 240_000);
+
+    test('A3b: private rename still retires old world atoms even if new publish throws; non-private rename refuses if new witness is deleted', async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        // Part 1: Private rename must retire old world atoms BEFORE publish (fail-closed privacy, GST-4061).
+        const privOld = 'notes/acme-example-priv-old';
+        const privNew = 'notes/acme-example-priv-new';
+        await putNote(ctx, body('priv-rename'), privOld);
+        expect((await extract(engine, [{ title: 'Old world priv rule' }], privOld)).status).toBe('ok');
+        expect((await atomsFor(engine, privOld)).every(a => a.live)).toBe(true);
+
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw(
+            `UPDATE pages SET slug=$1, frontmatter=jsonb_set(COALESCE(frontmatter,'{}'::jsonb),'{visibility}','"private"'::jsonb) WHERE source_id='default' AND slug=$2`,
+            [privNew, privOld],
+          );
+          await engine.executeRaw(
+            "INSERT INTO slug_rename_history(source_id, old_slug, new_slug) VALUES('default', $1, $2)",
+            [privOld, privNew],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        let faultedPrivate = false;
+        installFaultHook(async (point, detail) => {
+          if (faultedPrivate || point !== 'consumer:preparing' || !detail.writeId) return;
+          const [row] = await engine.executeRaw<{ slug: string; kind: string | null }>(
+            "SELECT slug, intent->>'kind' AS kind FROM persistence_requests WHERE id=$1::uuid",
+            [detail.writeId],
+          );
+          if (row?.kind !== 'managed_atom_page' || !row.slug.includes('new-priv-rule')) return;
+          faultedPrivate = true;
+          throw new OperationError('revision_conflict', 'Simulated private publish failure', 'Retry.');
+        });
+        try {
+          await extract(engine, [{ title: 'New priv rule' }], privNew).catch(() => undefined);
+          await drain(engine);
+        } finally {
+          installFaultHook(undefined);
+        }
+        expect(faultedPrivate).toBe(true);
+        // Old world atoms MUST already be retired even though the new publish threw!
+        const privOldAfter = await atomsFor(engine, privOld);
+        expect(privOldAfter.every(a => !a.live && a.retired_by === 'extract-atoms')).toBe(true);
+
+        // Part 2: Non-private rename refuses old-slug retirement if the new-slug replacement atom was deleted before old-slug delete prepares.
+        const worldOld = 'notes/acme-example-world-old';
+        const worldNew = 'notes/acme-example-world-new';
+        await putNote(ctx, body('world-rename'), worldOld);
+        expect((await extract(engine, [{ title: 'Old world keep rule' }], worldOld)).status).toBe('ok');
+        const oldWorldSlug = (await atomsFor(engine, worldOld))[0]!.slug;
+
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw("UPDATE pages SET slug=$1 WHERE source_id='default' AND slug=$2", [worldNew, worldOld]);
+          await engine.executeRaw(
+            "INSERT INTO slug_rename_history(source_id, old_slug, new_slug) VALUES('default', $1, $2)",
+            [worldOld, worldNew],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        // Intercept just before the old-slug managed_atom_delete prepares and soft-delete the new-slug replacement atom!
+        let wipedNewWitness = false;
+        installFaultHook(async (point, detail) => {
+          if (wipedNewWitness || point !== 'consumer:preparing' || !detail.writeId) return;
+          const [row] = await engine.executeRaw<{ slug: string; kind: string | null }>(
+            "SELECT slug, intent->>'kind' AS kind FROM persistence_requests WHERE id=$1::uuid",
+            [detail.writeId],
+          );
+          if (row?.kind !== 'managed_atom_delete' || row.slug !== oldWorldSlug) return;
+          const newLive = await engine.executeRaw<{ slug: string }>(
+            "SELECT slug FROM pages WHERE source_id='default' AND type='atom' AND deleted_at IS NULL AND frontmatter->>'source_slug'=$1",
+            [worldNew],
+          );
+          if (!newLive.length) return;
+          wipedNewWitness = true;
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          try {
+            await engine.executeRaw("UPDATE pages SET deleted_at=now() WHERE source_id='default' AND slug=$1", [newLive[0]!.slug]);
+          } finally {
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+          }
+        });
+        try {
+          const res = await extract(engine, [{ title: 'New world witness rule' }], worldNew);
+          expect(res.status).toBe('ok');
+        } finally {
+          installFaultHook(undefined);
+        }
+        expect(wipedNewWitness).toBe(true);
+        // Old world atom MUST remain live because the new-slug replacement atom was gone!
+        expect((await atomsFor(engine, worldOld)).find(a => a.slug === oldWorldSlug)?.live).toBe(true);
+      }, { databaseUrl });
+    }, 240_000);
+
+    test('A4b: 3-generation same-hash chain stays replaced=true; cross-origin slug reuse stays replaced=false', async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        const originA = 'notes/acme-example-chain-a';
+        const originB = 'notes/acme-example-chain-b';
+        await putNote(ctx, body('chain-a'), originA);
+        await putNote(ctx, body('chain-b'), originB);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.putPage('atoms/chain-old', {
+            type: 'atom', title: 'Chain Old', compiled_truth: 'Old.', timeline: '',
+            frontmatter: { source_slug: originA, source_hash: 'cccccccccccccccc', managed_extraction: 'true', retired_by: 'managed-reextract', retired_at: '2026-11-27T10:00:00Z' },
+          }, { sourceId: 'default' });
+          await engine.executeRaw("UPDATE pages SET deleted_at='2026-11-27T10:00:00Z'::timestamptz WHERE source_id='default' AND slug='atoms/chain-old'");
+          await engine.putPage('atoms/chain-new', {
+            type: 'atom', title: 'Chain New', compiled_truth: 'New.', timeline: '',
+            frontmatter: { source_slug: originA, source_hash: 'cccccccccccccccc', managed_extraction: 'true' },
+          }, { sourceId: 'default' });
+
+          // G2 (superseded) retired chain-old and published chain-new; G3 (live) kept chain-new.
+          const [g2] = await engine.executeRaw<{ id: number }>(
+            `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash, completeness)
+              VALUES ('default', 'atom', $1, 2, 'superseded', 'op-g2', 'h2', '{}'::jsonb) RETURNING id`,
+            ['source_slug:' + originA],
+          );
+          await engine.executeRaw(
+            `INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
+              VALUES ($1, 'atoms/chain-old', 'id1', 'retired', false), ($1, 'atoms/chain-new', 'id2', 'published', false)`,
+            [g2!.id],
+          );
+          const [g3] = await engine.executeRaw<{ id: number }>(
+            `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash, completeness)
+              VALUES ('default', 'atom', $1, 3, 'live', 'op-g3', 'h3', '{}'::jsonb) RETURNING id`,
+            ['source_slug:' + originA],
+          );
+          await engine.executeRaw(
+            `INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
+              VALUES ($1, 'atoms/chain-new', 'id2', 'kept', false)`,
+            [g3!.id],
+          );
+
+          // 3-gen chain: chain-old MUST be replaced=true, restorable=false while chain-new is live for originA!
+          const chainRows = await engine.executeRaw<{ replaced: boolean; restorable: boolean }>(
+            `SELECT replaced, restorable FROM (${atomRetirementsSql("p.source_id='default'")}) c WHERE slug='atoms/chain-old'`,
+          );
+          expect(chainRows).toEqual([{ replaced: true, restorable: false }]);
+
+          // Now reassign atoms/chain-new's source_slug to originB (cross-origin slug reuse!):
+          // chain-old MUST become replaced=false, restorable=true because originA has no live replacement!
+          await engine.executeRaw(
+            "UPDATE pages SET frontmatter=jsonb_set(frontmatter,'{source_slug}',to_jsonb($1::text)) WHERE source_id='default' AND slug='atoms/chain-new'",
+            [originB],
+          );
+          const reusedRows = await engine.executeRaw<{ replaced: boolean; restorable: boolean }>(
+            `SELECT replaced, restorable FROM (${atomRetirementsSql("p.source_id='default'")}) c WHERE slug='atoms/chain-old'`,
+          );
+          expect(reusedRows).toEqual([{ replaced: false, restorable: true }]);
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+      }, { databaseUrl });
+    }, 240_000);
+
+    test('A5: transcript replacement readiness verifies source_path matches the transcript origin', async () => {
+      await managedBrain(async ({ engine }) => {
+        const { writeFileSync, mkdtempSync, rmSync } = await import('node:fs');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const tDir = mkdtempSync(join(tmpdir(), 'gbrain-h6-transcript-'));
+        try {
+        const tFile = join(tDir, '2026-12-02-standup.txt');
+        const tContent1 = 'Speaker A: Always keep transcript replacement atoms bound to source_path v1.';
+        writeFileSync(tFile, tContent1);
+        const tHash1 = (await import('node:crypto')).createHash('sha256').update(tContent1).digest('hex');
+
+        const runTranscript = (content: string, contentHash: string, atoms: Array<{ title: string; body?: string }>) =>
+          runPhaseExtractAtoms(engine, {
+            sourceId: 'default',
+            _pages: [],
+            _transcripts: [{ filePath: tFile, content, contentHash, root: { path: tDir, label: 'corpus' } }],
+            _chat: stubChat(atoms).chat,
+          });
+
+        expect((await runTranscript(tContent1, tHash1, [{ title: 'Transcript baseline rule' }])).status).toBe('ok');
+        const g1 = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id='default' AND type='atom' AND deleted_at IS NULL AND frontmatter->>'source_path'=$1",
+          [tFile],
+        );
+        expect(g1.length).toBe(1);
+        const oldSlug = g1[0]!.slug;
+
+        // Update transcript and stop before the retire member runs.
+        const tContent2 = 'Speaker A: Updated transcript content v2 for source_path verification.';
+        writeFileSync(tFile, tContent2);
+        const tHash2 = (await import('node:crypto')).createHash('sha256').update(tContent2).digest('hex');
+        installFaultHook(async point => {
+          if (point === 'generation:member') throw new OperationError('revision_conflict', 'Stop before transcript retire', 'Retry.');
+        });
+        try {
+          await runTranscript(tContent2, tHash2, [{ title: 'Transcript replacement rule' }]).catch(() => undefined);
+          await drain(engine);
+        } finally {
+          installFaultHook(undefined);
+        }
+        const newLive = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id='default' AND type='atom' AND deleted_at IS NULL AND frontmatter->>'source_path'=$1 AND slug<>$2",
+          [tFile, oldSlug],
+        );
+        expect(newLive.length).toBe(1);
+
+        // Reassign the replacement atom's source_path to a DIFFERENT transcript before resuming pending retire!
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw(
+            "UPDATE pages SET frontmatter=jsonb_set(frontmatter,'{source_path}',to_jsonb($1::text)) WHERE source_id='default' AND slug=$2",
+            ['/other/unrelated-transcript.txt', newLive[0]!.slug],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        // Resuming pending members MUST refuse to retire oldSlug because the replacement atom no longer matches tFile!
+        await runPhaseExtractAtoms(engine, { sourceId: 'default', _pages: [], _transcripts: [], _chat: stubChat([]).chat });
+        const stillLive = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id='default' AND slug=$1 AND deleted_at IS NULL",
+          [oldSlug],
+        );
+        expect(stillLive.length).toBe(1);
+        } finally {
+          rmSync(tDir, { recursive: true, force: true });
+        }
+      }, { databaseUrl });
+    }, 240_000);
   });
 }

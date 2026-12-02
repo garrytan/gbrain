@@ -7,7 +7,7 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
-import { bodyBeforeWithdrawals } from '../remote-body.ts';
+import { bodyBeforeWithdrawals, withdrawnClaimsMatchingHashes } from '../remote-body.ts';
 
 /**
  * gbrain#4148: consecutive same-content failures of a content-deterministic
@@ -223,19 +223,53 @@ export function renamedPrivateReofferSql(): string {
 export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, item: AtomPageInput, promptContent: string,
   managed: boolean, omitRows?: ReadonlySet<number>): Promise<string[]> {
   if (!item.identity) return [];
-  const before = bodyBeforeWithdrawals(item.content, omitRows);
-  if (before === null) return [];
   const rows = await engine.executeRaw<{ slug: string; quote: string }>(
     `SELECT a.slug, a.frontmatter->>'source_quote' AS quote FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL AND a.frontmatter->>'source_slug'=$2
         AND (COALESCE(a.frontmatter->>'managed_extraction', '') = 'true') = $5::boolean
         AND a.frontmatter->>'source_quote_verified' = 'true' AND COALESCE(a.frontmatter->>'source_quote', '') <> ''
-        AND EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
-          AND w.withdrawn_at > COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
+        AND EXISTS (SELECT 1 FROM (
+            SELECT source_id, visibility, subject, withdrawn_at AS at FROM fact_withdrawals
+            UNION ALL SELECT source_id, visibility, subject, purged_at AS at FROM fact_purges
+          ) w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
+          AND w.at > COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
             WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), a.updated_at))
       ORDER BY a.slug`,
     [sourceId, item.slug, item.identity.sourceIncarnation, item.identity.pageId, managed]);
-  return rows.filter(row => !promptContent.includes(row.quote) && before.includes(row.quote)).map(row => row.slug);
+  const missing = rows.filter(row => !promptContent.includes(row.quote));
+  if (!missing.length) return [];
+  const before = bodyBeforeWithdrawals(item.content, omitRows);
+  const matched = new Set<string>(before !== null ? missing.filter(row => before.includes(row.quote)).map(row => row.slug) : []);
+  const unmatched = missing.filter(row => !matched.has(row.slug));
+  if (!unmatched.length) return [...matched];
+  // Fallback when a withdrawn or purged facts-fence row was already removed from the current page body before rescan:
+  // verify each remaining missing quote actually came from a withdrawn/purged world claim on this page.
+  const hashes = (await engine.executeRaw<{ fact_hash: string }>(
+    `SELECT DISTINCT w.fact_hash FROM (
+        SELECT source_id, visibility, subject, fact_hash, withdrawn_at AS at FROM fact_withdrawals
+        UNION ALL SELECT source_id, visibility, subject, fact_hash, purged_at AS at FROM fact_purges
+      ) w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
+        AND w.at > COALESCE((SELECT max(st.updated_at) FROM extract_atoms_page_state st
+          WHERE st.source_incarnation=$3::uuid AND st.page_id=$4 AND st.tombstoned), '-infinity'::timestamptz)`,
+    [sourceId, item.slug, item.identity.sourceIncarnation, item.identity.pageId])).map(r => r.fact_hash);
+  if (!hashes.length) return [...matched];
+  const hashSet = new Set(hashes);
+  const [factRows, priorVersions] = await Promise.all([
+    engine.executeRaw<{ fact: string }>(
+      `SELECT fact FROM facts WHERE source_id=$1 AND visibility='world'
+        AND (source_markdown_slug=$2 OR entity_slug=$2)
+        AND (gbrain_fact_fingerprint(fact)=ANY($3::text[]) OR gbrain_fact_fingerprint_v1(fact)=ANY($3::text[]))`,
+      [sourceId, item.slug, hashes]),
+    engine.executeRaw<{ compiled_truth: string | null }>(
+      `SELECT compiled_truth FROM page_versions WHERE page_id=$1 AND compiled_truth IS NOT NULL ORDER BY id DESC LIMIT 5`,
+      [item.identity.pageId]),
+  ]);
+  const matchedTexts = [
+    ...factRows.map(r => r.fact),
+    ...priorVersions.flatMap(v => v.compiled_truth ? withdrawnClaimsMatchingHashes(v.compiled_truth, hashSet) : []),
+  ];
+  for (const row of unmatched) if (matchedTexts.some(text => text.includes(row.quote))) matched.add(row.slug);
+  return rows.filter(row => matched.has(row.slug)).map(row => row.slug);
 }
 
 // GST-4020: a page's state row for its current content settles it only while it is the page's newest row (a revert to

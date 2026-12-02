@@ -276,7 +276,58 @@ fn same_hash_live_generation_replacement_is_not_restorable() {
         store.count_kept_atom_retirements(&sources).unwrap(),
         json!({ "origin_gone": 0, "replaced": 1, "older_generation": 0 })
     );
-    // Once the replacement atom is soft-deleted, the retired atom is no longer replaced and becomes restorable.
+    // A 3-generation same-hash chain (G1 superseded -> G2 live keeping atoms/new) must keep atoms/old replaced=true.
+    let g1_id = store
+        .read_live_generation_row(&key)
+        .unwrap()["id"]
+        .as_f64()
+        .unwrap();
+    store
+        .activate_generation_rows(
+            &key,
+            Some(g1_id),
+            &ActivationInput {
+                generation: 2.0,
+                run_id: None,
+                operation_id: "op-same-hash-g2".into(),
+                input_pin: Some("pin".into()),
+                input_size: None,
+                completeness: "{}".into(),
+                set_hash: "h2".into(),
+                restore_of: None,
+                activation_id: None,
+                locator: None,
+            },
+            &[ledger_item("atoms/new", "new", "kept")],
+        )
+        .unwrap();
+    assert!(store.list_restorable_atoms(&sources, None).unwrap().is_empty());
+    assert!(store.list_restorable_atom_retirements(&sources).unwrap().is_empty());
+
+    // Reassigning atoms/new to a different origin must NOT hide atoms/old as replaced (cross-origin slug reuse).
+    page(&store, "notes/other", "note", None, json!({}));
+    page(
+        &store,
+        "atoms/new",
+        "atom",
+        None,
+        json!({ "source_slug": "notes/other", "source_hash": "samehash00000001" }),
+    );
+    let reused = store.list_restorable_atoms(&sources, None).unwrap();
+    assert_eq!(
+        reused.iter().map(|r| r["slug"].clone()).collect::<Vec<_>>(),
+        vec![json!("atoms/old")]
+    );
+
+    // Restoring atoms/new back to notes/origin and then soft-deleting it leaves atoms/old restorable too.
+    page(
+        &store,
+        "atoms/new",
+        "atom",
+        None,
+        json!({ "source_slug": "notes/origin", "source_hash": "samehash00000001" }),
+    );
+    assert!(store.list_restorable_atoms(&sources, None).unwrap().is_empty());
     store.soft_delete_page("atoms/new", Some("default")).unwrap();
     let listed = store.list_restorable_atoms(&sources, None).unwrap();
     assert_eq!(

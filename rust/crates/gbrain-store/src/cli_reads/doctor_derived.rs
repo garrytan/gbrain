@@ -196,7 +196,7 @@ impl Store {
     /// `listRestorableAtomRetirements(sourceIds)`: per source, the restorable re-extraction
     /// retirements (the rule of `atomRetirementsSql`, shared with the purge hold) with their
     /// count, distinct origins, oldest and newest `retired_at` text and the day the hold ends.
-    /// The store keeps no generation ledger, so no retirement is ledger-covered.
+    /// Mirrors `atomRetirementsSql` including ledger-recorded retirements and same-hash live replacements.
     pub fn list_restorable_atom_retirements(&self, source_ids: &[String]) -> Result<Vec<Value>> {
         let read = self.read()?;
         let pages: Vec<PageRecord> = all_pages(&*read)?

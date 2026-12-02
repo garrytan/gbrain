@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable } from './facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from './takes-fence.ts';
 import { sanitizeText } from './batch-rows.ts';
 import { stripMaterializedMarkers } from './timeline-marker.ts';
 import { protectedRegions, type FencePair } from './fence-scan.ts';
+import { normalizeLoweredClaim } from './facts/withdrawal-schema.ts';
 
 // Index 0 is the facts pair: its world rows are re-rendered, never dropped.
 export const PROTECTED_PAIRS: readonly FencePair[] = [
@@ -90,4 +92,35 @@ export function bodyBeforeWithdrawals(body: string, omitRows?: ReadonlySet<numbe
   if (!hasWithdrawnWorld) return null;
   output.push(truncatedAt === -1 ? clean.slice(cursor) : clean.slice(cursor, truncatedAt));
   return output.join('');
+}
+
+/**
+ * #10922: world facts-fence rows in `body` whose claim fingerprint matches one of `hashes` (the exact normalized and
+ * raw hashes `overlayWithdrawalBody` checks). Used when a withdrawn or purged row was already removed from the current
+ * page body before an empty rescan and must be verified against a prior `page_versions` snapshot.
+ */
+export function withdrawnClaimsMatchingHashes(body: string, hashes: ReadonlySet<string>): string[] {
+  if (typeof body !== 'string' || !hashes.size || !body.includes(FACTS_FENCE_BEGIN)) return [];
+  const clean = stripMaterializedMarkers(sanitizeText(body));
+  const { regions } = protectedRegions(clean, PROTECTED_PAIRS);
+  const matched: string[] = [];
+  for (const region of regions) {
+    if (region.pair !== 0) continue;
+    try {
+      const parsed = parseFactsFenceFor(clean.slice(region.start, region.end), { reader: true });
+      if (parsed.warnings.length !== 0) continue;
+      for (const row of parsed.facts) {
+        if (row.visibility !== 'world') continue;
+        const lowered = row.claim.trim().toLowerCase().replace(/\s+/g, ' ');
+        const normHash = createHash('sha256').update(normalizeLoweredClaim(lowered)).digest('hex');
+        const v1Hash = createHash('sha256').update(lowered).digest('hex');
+        const rawHash = createHash('sha256').update(row.claim).digest('hex');
+        if (!hashes.has(normHash) && !hashes.has(v1Hash) && !hashes.has(rawHash)) continue;
+        matched.push(row.claim, renderFactsTable([{ ...row, active: true, forgotten: false }]));
+      }
+    } catch {
+      // Unparseable facts fence contributes nothing.
+    }
+  }
+  return matched;
 }
