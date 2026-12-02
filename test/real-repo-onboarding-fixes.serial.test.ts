@@ -26,6 +26,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { embedStaleForSource } from '../src/core/embed-stale.ts';
+import { embedBatchKeepingUsable } from '../src/core/embed-retry.ts';
 import { withBudgetTracker } from '../src/core/ai/gateway.ts';
 import { __resetOperatorGitConfigForTests } from '../src/core/hardened-git.ts';
 import { requireEmbedBackfillConsent, estimateEmbedBackfillUsd } from '../src/core/embed-consent.ts';
@@ -614,6 +615,29 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
       );
       expect(callerAbortRun.aborted).toBe(true);
       expect(callerAbortRun.embedded).toBe(0);
+
+      // Slice-boundary refusal + budget stop: 100 usable vectors in slice 0, zero-norm at index 100 in slice 1, cap-denied at index 101.
+      const boundaryTexts = Array.from({ length: 102 }, (_, i) => `boundary item ${String(i).padStart(3, '0')} ${'x'.repeat(200)}`);
+      __setEmbedTransportForTests(async ({ values }) => ({
+        values,
+        embeddings: values.map(v => v.startsWith('boundary item 100') ? new Array(1536).fill(0) : new Array(1536).fill(0.01)),
+        usage: { tokens: values.reduce((n, v) => n + Math.max(1, Buffer.byteLength(v, 'utf8')), 0) },
+        warnings: [],
+      }));
+      const slice0Bytes = boundaryTexts.slice(0, 100).reduce((s, t) => s + Buffer.byteLength(t, 'utf8'), 0);
+      const item100Bytes = Buffer.byteLength(boundaryTexts[100]!, 'utf8');
+      const boundaryCap = new BudgetTracker({
+        label: 'slice-boundary-zero-norm',
+        maxCostUsd: ((slice0Bytes + item100Bytes) * 0.13) / 1_000_000 + 1e-7,
+        auditPath: '/dev/null',
+        capSource: 'user',
+      });
+      const boundaryOut = await withBudgetTracker(boundaryCap, () => embedBatchKeepingUsable(boundaryTexts));
+      expect(boundaryOut.partial?.completed).toBe(100);
+      expect(boundaryOut.vectors.filter(Boolean)).toHaveLength(100);
+      expect(boundaryOut.refused?.failures).toEqual([{ index: 100, reason: 'zero_norm' }]);
+      expect(boundaryOut.vectors[100]).toBeNull();
+      expect(boundaryOut.vectors[101]).toBeNull();
     } finally {
       __setEmbedTransportForTests(null);
       await lite.disconnect();

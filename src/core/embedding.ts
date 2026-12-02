@@ -104,7 +104,7 @@ export async function embedBatch(
     } catch (error) {
       if (error instanceof BudgetExhausted) {
         const partial = readPartialEmbedProgress(error);
-        if (slices.length > 0 || (partial && partial.completed > 0)) {
+        if (slices.length > 0 || (partial && (partial.completed > 0 || partial.refused))) {
           const vectors: (Float32Array | null)[] = new Array(texts.length).fill(null);
           let completed = 0;
           for (const done of slices) {
@@ -114,11 +114,9 @@ export async function embedBatch(
           if (partial) {
             partial.vectors.forEach((v, j) => { if (v) { vectors[i + j] = v; completed++; } });
           }
-          if (completed > 0) {
-            const refusalSlices = [...slices, ...(partial?.refused ? [{ offset: i, vectors: null, error: partial.refused }] : [])];
-            const refused = mergeZeroNormErrors(texts.length, refusalSlices, refusalSlices.find(s => s.error)?.error?.model ?? '') ?? undefined;
-            attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
-          }
+          const refusalSlices = [...slices, ...(partial?.refused ? [{ offset: i, vectors: null, error: partial.refused }] : [])];
+          const refused = mergeZeroNormErrors(texts.length, refusalSlices, refusalSlices.find(s => s.error)?.error?.model ?? '') ?? undefined;
+          if (completed > 0 || refused) attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
         }
         throw error;
       }

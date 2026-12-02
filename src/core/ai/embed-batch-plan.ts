@@ -154,7 +154,7 @@ function attachPartialSlice<T>(error: unknown, vectors: T[]): void {
 }
 
 export function attachPartialEmbedProgress(error: unknown, progress: PartialEmbedProgress): void {
-  if (error && typeof error === 'object' && progress.completed > 0) {
+  if (error && typeof error === 'object' && (progress.completed > 0 || progress.refused)) {
     Object.defineProperty(error, PARTIAL_PROGRESS_SYM, { value: progress, configurable: true, writable: true });
   }
 }
@@ -209,7 +209,7 @@ export async function runAdmittedEmbedBatches(
             if (reason === null) { vectors[sent[j]!] = vec!; completed++; }
             else failures.push({ index: sent[j]!, reason });
           }
-          if (completed > 0) {
+          if (completed > 0 || failures.length > 0) {
             const refused = failures.length > 0 ? new EmbeddingZeroNormError(failures, vectors, model) : undefined;
             attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
           }
