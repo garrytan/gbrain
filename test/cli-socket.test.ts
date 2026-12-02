@@ -133,6 +133,8 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_TEST_UPGRADE_CGROUP', 'GBRAIN_SKILL_SAVE_CURSOR', 'GBRAIN_TEST_SKILL_HOOK_TIMEOUT_MS',
   // Opt-in incremental F6 extraction knobs: read only on write/sync paths after commit; no socket read depends on them.
   'GBRAIN_F6', 'GBRAIN_F6_EXTRACT_CAP_USD', 'GBRAIN_F6_INCREMENTAL_TIMEOUT_MS', 'GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS',
+  // Loopback Google API digital-twin seam: read only by Google OAuth/sync/probe calls; no warm socket read calls Google APIs.
+  'GBRAIN_GOOGLE_API_BASE_URL',
 ]);
 
 describe('identity', () => {

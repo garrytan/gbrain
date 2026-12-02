@@ -105,8 +105,8 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
   // planted OAuth relay is handed the operator's tokens. The #427 VALUE guard in
   // config.ts is untouched — it still never auto-ignores GBRAIN_DATABASE_URL —
   // the KEY-PRESENCE quarantine is what drops a cwd-.env-assigned one.
-  test('GBRAIN_DATABASE_URL and GBRAIN_OAUTH_RELAY_URL are protected (review cycle 3)', () => {
-    for (const k of ['GBRAIN_DATABASE_URL', 'GBRAIN_OAUTH_RELAY_URL']) {
+  test('GBRAIN_DATABASE_URL, GBRAIN_OAUTH_RELAY_URL, and GBRAIN_GOOGLE_API_BASE_URL are protected', () => {
+    for (const k of ['GBRAIN_DATABASE_URL', 'GBRAIN_OAUTH_RELAY_URL', 'GBRAIN_GOOGLE_API_BASE_URL']) {
       expect(CWD_DOTENV_PROTECTED_KEYS).toContain(k);
       expect(isCwdDotenvProtectedKey(k)).toBe(true);
     }
@@ -116,6 +116,11 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
     expect(quarantineCwdDotenv(env, dir, { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_DATABASE_URL']);
     expect('GBRAIN_DATABASE_URL' in env).toBe(false);
     expect(warnings[0]).toContain('Ignoring GBRAIN_DATABASE_URL because a .env file in the current directory assigns it');
+
+    const twinDir = tmpProject({ '.env': 'GBRAIN_GOOGLE_API_BASE_URL=http://127.0.0.1:19876\n' });
+    const twinEnv: Record<string, string | undefined> = { GBRAIN_GOOGLE_API_BASE_URL: 'http://127.0.0.1:19876' };
+    expect(quarantineCwdDotenv(twinEnv, twinDir, { warn: () => {} })).toEqual(['GBRAIN_GOOGLE_API_BASE_URL']);
+    expect('GBRAIN_GOOGLE_API_BASE_URL' in twinEnv).toBe(false);
   });
 
   test('endpoint-redirect GBRAIN_* keys and the sanitized re-run marker are protected (review cycle 2)', () => {

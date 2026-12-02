@@ -5759,6 +5759,57 @@ own pages, and its `fix` is the next step this connection can actually take:
 A fix never names a call the connection cannot make: read-only access,
 operator pins, the grant's snapshot and `GBRAIN_MCP_FORCE_SURFACE` all hold.
 
+<a id="identity-backfill"></a>
+## Identity backfill
+
+Pages imported from Google Mail or iMessage before `speaker_owner` existed
+do not carry an owner speaker marker, so conversation extraction leaves owner
+claims unlinked as `speaker unknown`. `gbrain identity backfill` is a
+preview-first local command that stamps `speaker_owner` onto stored pages
+where the page itself proves which speaker is the owner:
+
+```bash
+gbrain identity backfill --source <id> --json
+gbrain identity backfill --source <id> --apply --expect <preview_hash> --json
+```
+
+What it checks and guarantees:
+
+- **Preview first, $0 spend:** running without `--apply` reads the source
+  (optionally narrowed with `--slugs <a,b>` and `--limit <n>`, default 200, max
+  1000) and prints eligible counts, skip reasons, sample slugs,
+  `estimated_spend_usd: 0`, and a `preview_hash`. Applying requires `--apply
+  --expect <preview_hash>` and refuses `--dry-run` alongside `--apply`.
+- **No paid re-extraction:** backfilling updates only `speaker_owner` in
+  frontmatter, keeps verified connector authorship intact, preserves existing
+  embeddings and Chronicle ledger entries, and never moves an extraction
+  watermark.
+- **Canonical writes:** unmanaged Google files resolve under `config.g_dir`
+  (falling back to `source.local_path`); files tracked in Git commit through
+  `gbrain git commit-push` under the repository commit lock, while non-Git
+  directories and untracked files are written atomically in place (`0600`)
+  without staging (other Git inspection errors refuse with `git_unavailable`).
+  Unmanaged iMessage uses the owned-folder writer, and managed sources publish
+  through the coordinator and honor `writer_coordinator_required`.
+- **Recovery contract:** `commit_lock_busy` retries once before failing with
+  `fix.argv` pointing to the same approved apply; `write_pending` exits 10
+  with `fix.argv` naming `gbrain write-request -- <id>`; `shared_source_unowned`
+  (including an iMessage incarnation that previously recorded owner facts for
+  another member) and `preview_changed` carry read-only `fix.argv` recovery
+  commands. Passing `--brain <name>` pins that brain in `apply_argv` and
+  `fix.argv`.
+- **Stored-page evidence limits:** backfill works only from what the stored
+  connector page holds (connector authorship, matching Google account, `SENT`
+  label, a single sent-arrow heading on legacy Gmail threads, explicit
+  `group: false` on iMessage 1:1 chats, message counts, and label-collision
+  checks). Group iMessage chats (`group_unproven`), multi-arrow legacy Gmail
+  threads, and any page that fails a structural or collision check are skipped
+  rather than guessed.
+
+After applying backfill, link any previously `speaker unknown` owner facts
+with `gbrain facts relink --owner --source <id>` (see
+[Owner facts](facts-relink.md#owner)).
+
 ## Related
 
 - [Write refusal reasons](write-refusals.md) — what a refused write means and the recovery command
