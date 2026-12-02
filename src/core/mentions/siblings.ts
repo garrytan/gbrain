@@ -161,14 +161,16 @@ async function unheldFoldedSlug(engine: BrainEngine, sourceId: string, slug: str
   }
 }
 
-/** The page's bare basename, when no page sits at it or at the same basename under another entity directory. */
+/** The page's bare basename, when its directory is in NAME_KEY_PAGE_DIRS and no page sits at it or at the same basename under another name-key directory. */
 async function unclaimedBasename(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
   const cut = slug.lastIndexOf('/');
   if (cut <= 0) return null;
+  const dir = slug.slice(0, cut);
   const basename = slug.slice(cut + 1);
   if (!basename) return null;
-  const { BASENAME_DIRS } = await import('../entities/resolve.ts');
-  const claimants = [basename, ...BASENAME_DIRS.map(dir => `${dir}/${basename}`)].filter(s => s !== slug);
+  const { NAME_KEY_PAGE_DIRS } = await import('../entities/basename-dirs.ts');
+  if (!(NAME_KEY_PAGE_DIRS as readonly string[]).includes(dir)) return null;
+  const claimants = [basename, ...NAME_KEY_PAGE_DIRS.map(d => `${d}/${basename}`)].filter(s => s !== slug);
   const rows = await engine.executeRaw<{ slug: string }>(
     'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[]) LIMIT 1', [sourceId, claimants]).catch(() => null);
   return rows && rows.length === 0 ? basename : null;

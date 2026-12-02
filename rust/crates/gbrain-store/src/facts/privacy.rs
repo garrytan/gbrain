@@ -350,7 +350,7 @@ pub(crate) fn hidden_by_private_provenance_with(
 
 /// `NAME_KEY_PAGE_DIRS` (src/core/entities/basename-dirs.ts): the directories whose page at
 /// `<dir>/<key>` covers a bare name key's facts for privacy.
-const NAME_KEY_PAGE_DIRS: [&str; 8] = [
+const NAME_KEY_PAGE_DIRS: [&str; 13] = [
     "people",
     "companies",
     "hosts",
@@ -359,6 +359,11 @@ const NAME_KEY_PAGE_DIRS: [&str; 8] = [
     "funds",
     "orgs",
     "organizations",
+    "deals",
+    "teams",
+    "products",
+    "services",
+    "vendors",
 ];
 
 /// Whether the row's provenance page (`source_markdown_slug`) fails the page policy: the
