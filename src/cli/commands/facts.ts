@@ -17,14 +17,22 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   try {
     const { resolveSourceId, ALL_SOURCES } = await import('../../core/source-resolver.ts');
     const flag = args.indexOf('--source');
+    if (flag >= 0 && (!args[flag + 1] || args[flag + 1]!.startsWith('--'))) {
+      console.error('gbrain facts: --source requires a value.');
+      setCliExitVerdict(1);
+      return;
+    }
     const sourceId = await resolveSourceId(eng, flag >= 0 ? args[flag + 1] : null);
     if (sourceId === ALL_SOURCES && args[0] !== 'retry-dead') {
       console.error('gbrain facts relink repairs one source at a time; pass --source <id>.');
       setCliExitVerdict(1);
       return;
     }
+    const { getCliOptions } = await import('../../core/cli-options.ts');
     const config = ctx.SELECTED_CONFIG_BY_ENGINE.get(eng) ?? ({ engine: eng.kind } as never);
-    setCliExitVerdict(await facts.runFactsCommand(eng, args, config, sourceId));
+    const resolvedBrain = ctx.dbMarkerBrainId();
+    const brainFlag = getCliOptions().brain || (resolvedBrain && resolvedBrain !== 'host' ? resolvedBrain : undefined);
+    setCliExitVerdict(await facts.runFactsCommand(eng, args, config, sourceId, brainFlag));
   } finally {
     await finishCliTeardown({ engine: eng });
   }

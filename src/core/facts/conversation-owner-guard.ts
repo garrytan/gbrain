@@ -24,6 +24,9 @@ import { appendContextNote } from './subject-infer.ts';
 import { getMember } from '../access/members.ts';
 
 export const SPEAKER_UNKNOWN_NOTE = 'speaker unknown';
+export const OWNER_MENTION_UNVERIFIED_NOTE = 'owner mention unverified';
+export const OWNER_RELINK_NOTE = 'owner relinked from speaker_owner';
+export const OWNER_MOVE_NOTE = 'owner entity moved';
 
 /**
  * The owner entity a page's facts may land on, the other pages that also count as the owner (each person page carrying
@@ -36,7 +39,7 @@ export interface ConversationOwner { entity: string; also: string[]; label: stri
 /** Names on the owner card at most: a page's aliases list can be long, and the line rides every window. */
 export const OWNER_CARD_NAMES_CAP = 8;
 
-async function sourceIdentity(engine: BrainEngine, sourceId: string): Promise<OwnerIdentity> {
+export async function sourceIdentity(engine: BrainEngine, sourceId: string): Promise<OwnerIdentity> {
   const stamp = await sourceSpeakerOwnerStamp(engine, sourceId);
   return ownerIdentity(engine, stamp?.member ? { member: stamp.member } : {});
 }
@@ -48,7 +51,7 @@ async function sourceIdentity(engine: BrainEngine, sourceId: string): Promise<Ow
  * memory/owner). The other homes are each person page here carrying an owner identifier, the reserved memory/owner page
  * and the owner member's page, so a fact the extractor files on any owner home is guarded.
  */
-const ownerOf = (identity: OwnerIdentity, sourceId: string): Omit<ConversationOwner, 'label'> => {
+export const ownerOf = (identity: OwnerIdentity, sourceId: string): Omit<ConversationOwner, 'label'> => {
   const pages = identity.pages.filter(p => p.source_id === sourceId).map(p => p.slug);
   const fallback = identity.member ? `${MEMBER_PAGE_PREFIX}${identity.member}` : RESERVED_OWNER_SLUG;
   const entity = identity.entity.source_id === null || identity.entity.source_id === sourceId ? identity.entity.slug
@@ -110,5 +113,6 @@ export function guardOwnerFact<T extends { entity_slug?: string | null; attribut
   const spoke = owner.label !== null && seg.messages.some(m => m.speaker === owner.label);
   const thirdParty = row.attributed_to === 'assistant' || row.attributed_to === 'other';
   if (!inferred && owner.label !== null && (thirdParty || spoke)) return { ...row, entity_slug: owner.entity };
-  return { ...row, entity_slug: null, context: appendContextNote(row.context, SPEAKER_UNKNOWN_NOTE) };
+  const context = appendContextNote(row.context, SPEAKER_UNKNOWN_NOTE);
+  return { ...row, entity_slug: null, context: inferred ? appendContextNote(context, OWNER_MENTION_UNVERIFIED_NOTE) : context };
 }

@@ -16,14 +16,16 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
-import { SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
+import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 
 /** The context note `gbrain people promote` puts on each row it links, followed by the candidate id (#9906). */
 export const PROMOTE_NOTE = 'entity promoted from candidate';
 
-/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked. */
+/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (never owner relink/move). */
 export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
-  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')`;
+  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')
+  AND COALESCE(f.context, '') NOT LIKE '%${OWNER_RELINK_NOTE}%'
+  AND COALESCE(f.context, '') NOT LIKE '%${OWNER_MOVE_NOTE}%'`;
 const NOTE = /entity relinked from ([a-z]+)/;
 const PROMOTED = new RegExp(`${PROMOTE_NOTE} [0-9a-f]+`);
 
