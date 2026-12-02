@@ -12,7 +12,7 @@
  *  - Seam: none (pure).
  */
 import { describe, expect, test } from 'bun:test';
-import { COMPOSED_SQL, withEmbeddingColumn } from '../src/core/engine-sql/doctor-derived.ts';
+import { COMPOSED_SQL, REUSED_MANAGED_CTE, countReusedManagedAtoms, listBodyRecheckGroups, withEmbeddingColumn } from '../src/core/engine-sql/doctor-derived.ts';
 import { ignoredPrivacyLabelSql, privacyLabelKeySql, PRIVACY_LABEL_KEYS, SCAN_CAP } from '../src/core/search/ignored-privacy-labels.ts';
 import { edgeTrimSql } from '../src/core/edge-whitespace.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkGenerationFilter } from '../src/core/search/safe-chunks.ts';
@@ -89,6 +89,19 @@ describe('doctor-derived composed SQL', () => {
 
   test('the atom provenance read starts with the shared CTE', () => {
     holds(COMPOSED_SQL.ATOM_PROVENANCE_SQL, `WITH ${ATOM_PROVENANCE_CTE}`);
+  });
+
+  test('the body recheck reads take the provenance CTE and the reused-managed CTE, and the CTE carries the managed flag they read', async () => {
+    const sent: string[] = [];
+    const raw = (async (text: string) => { sent.push(text); return []; }) as never;
+    await countReusedManagedAtoms(raw);
+    await listBodyRecheckGroups(raw);
+    expect(sent).toHaveLength(2);
+    for (const sql of sent) holds(sql, `WITH ${ATOM_PROVENANCE_CTE}`, REUSED_MANAGED_CTE);
+    // Both reads filter on `atom.managed`: a CTE without that column fails on every brain with an atom.
+    holds(ATOM_PROVENANCE_CTE, `COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed`);
+    expect(sent[0]).toContain('atom.managed');
+    expect(sent[1]).toContain('atom.managed');
   });
 
   test('withEmbeddingColumn substitutes only a plain column name', () => {

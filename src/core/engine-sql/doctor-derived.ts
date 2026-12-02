@@ -188,13 +188,18 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
         FROM pages p
        WHERE p.type='atom' AND p.deleted_at IS NOT NULL AND p.frontmatter->>'retired_by'='managed-reextract' AND NULLIF(p.frontmatter->>'imported_from','') IS NULL
          AND (true)
+    ), retired_origins AS (
+      SELECT DISTINCT source_id, okey FROM retired WHERE okey IS NOT NULL
     ), latest AS (
       SELECT DISTINCT ON (source_id, okey) source_id, okey, hash FROM retired WHERE okey IS NOT NULL
        ORDER BY source_id, okey, retired_at COLLATE "C" DESC NULLS LAST, id DESC
     ), live AS (
       SELECT p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
       WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, array_agg(DISTINCT regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) AS hashes
-        FROM pages p WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (true)
+        FROM pages p
+        JOIN retired_origins ro ON ro.source_id=p.source_id AND ro.okey=(CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END)
+       WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (true)
        GROUP BY 1, 2
     )
     SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
@@ -721,6 +726,7 @@ export const ATOM_PROVENANCE_CTE = `atom AS (
                 -- pre-binding-era. \`ss IS NULL\` is THE predicate for that
                 -- population everywhere below (#4799 / #4806).
                 NULLIF(a.frontmatter->>'source_slug', '') AS ss,
+                COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
                 CASE WHEN a.frontmatter->>'extracted_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
                      THEN a.frontmatter->>'extracted_at' END AS ext
            FROM pages a
