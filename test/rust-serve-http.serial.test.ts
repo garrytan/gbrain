@@ -28,6 +28,39 @@ import { hashToken } from '../src/core/utils.ts';
 import { countSessions, sessionDelta, sessionMark, type SessionCounter } from './helpers/store-session-counter.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
+/**
+ * Read a child's stderr until `pattern` matches, the stream ends, `alive()` turns false, or the time limit passes.
+ * Polls every 500 ms so the time limit holds while the child is quiet.
+ */
+async function readUntil(
+  reader: ReadableStreamDefaultReader<Uint8Array>, pattern: RegExp, limitMs: number, alive: () => boolean = () => true,
+): Promise<string> {
+  let out = '';
+  const decoder = new TextDecoder();
+  const deadline = Date.now() + limitMs;
+  while (Date.now() < deadline && !pattern.test(out) && alive()) {
+    const next = await Promise.race([reader.read(), Bun.sleep(500).then(() => null)]);
+    if (next && !next.done) out += decoder.decode(next.value);
+    if (next?.done) break;
+  }
+  return out;
+}
+
+describe('readUntil', () => {
+  test('keeps a banner that arrives after a quiet second', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        await Bun.sleep(1500);
+        controller.enqueue(new TextEncoder().encode('  GBrain MCP Server (HTTP)\n'));
+        await Bun.sleep(1500);
+        controller.close();
+      },
+    });
+    const out = await readUntil(stream.getReader(), /GBrain MCP Server/, 10_000);
+    expect(out).toContain('GBrain MCP Server');
+  }, 20_000);
+});
+
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
 const describeAddon = HAVE_ADDON ? describe : describe.skip;
@@ -165,15 +198,8 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
       Object.assign(env, { HOME: home, GBRAIN_HOME: home, GBRAIN_SELF_UPGRADE_MODE: 'off', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_SWEEP: '0',
         GBRAIN_RUST_MULTIUSER: '1', GBRAIN_RUST_ENGINE_ADDON: rustArmAddonPath() });
       const proc = Bun.spawn(['bun', 'run', join(import.meta.dir, '..', 'src', 'cli.ts'), 'serve', '--http', '--port', '0'], { env, stdout: 'pipe', stderr: 'pipe' });
-      let stderr = '';
       const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
-      const decoder = new TextDecoder();
-      const deadline = Date.now() + 60_000;
-      while (Date.now() < deadline && !/GBrain MCP Server/.test(stderr) && proc.exitCode === null) {
-        const next = await Promise.race([reader.read(), Bun.sleep(500).then(() => null)]);
-        if (next && !next.done) stderr += decoder.decode(next.value);
-        if (next?.done) break;
-      }
+      const stderr = await readUntil(reader, /GBrain MCP Server/, 60_000, () => proc.exitCode === null);
       proc.kill();
       await proc.exited;
       expect({ started: /GBrain MCP Server/.test(stderr), rawSql: /executeRaw/.test(stderr) }).toEqual({ started: true, rawSql: false });
