@@ -1466,7 +1466,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       const full = join(d, entry);
       let stat;
       try {
-        stat = lstatSync(full);
+        stat = lstatSync(full, { bigint: true });
       } catch {
         console.warn(`[gbrain import] Skipping unreadable path: ${full}`);
         continue;
