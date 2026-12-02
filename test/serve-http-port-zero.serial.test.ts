@@ -94,6 +94,50 @@ describe('the status-only listener with --port 0', () => {
   });
 });
 
+/**
+ * Read a server's stderr until its banner names a port, or the time limit passes.
+ * Polls once a second so the time limit holds while the server is quiet. A read the timer
+ * beat stays pending and is awaited again: a new read would let the next chunk go to the
+ * abandoned one and drop the banner.
+ */
+async function readBannerPort(
+  reader: ReadableStreamDefaultReader<Uint8Array>, limitMs: number,
+): Promise<{ port: number | undefined; output: string }> {
+  let output = '';
+  const decoder = new TextDecoder();
+  const deadline = Date.now() + limitMs;
+  let port: number | undefined;
+  let pending: Promise<ReadableStreamReadResult<Uint8Array>> | undefined;
+  while (port === undefined && Date.now() < deadline) {
+    pending ??= reader.read();
+    const next = await Promise.race([pending, Bun.sleep(1000).then(() => null)]);
+    if (next === null) continue;
+    pending = undefined;
+    if (next.done) break;
+    output += decoder.decode(next.value, { stream: true });
+    const m = /Port:\s+(\d+)/.exec(output);
+    if (m) port = Number(m[1]);
+  }
+  // A read still pending at the time limit rejects when the caller kills the child; ignore it.
+  pending?.catch(() => {});
+  return { port, output };
+}
+
+describe('readBannerPort', () => {
+  test('keeps a banner that arrives after a quiet second', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        await Bun.sleep(1500);
+        controller.enqueue(new TextEncoder().encode('  Port:      45678\n'));
+        await Bun.sleep(1500);
+        controller.close();
+      },
+    });
+    const { port } = await readBannerPort(stream.getReader(), 10_000);
+    expect(port).toBe(45678);
+  }, 20_000);
+});
+
 describe('the full server with --port 0', () => {
   let home = '';
   beforeAll(async () => {
@@ -107,19 +151,9 @@ describe('the full server with --port 0', () => {
   test('serves on the OS port and its banner and OAuth issuer name that port', async () => {
     const child = Bun.spawn([process.execPath, '--no-env-file', CLI, 'serve', '--http', '--bind', '127.0.0.1', '--port', '0'],
       { cwd: home, env: keylessBrainEnv(process.env, home), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-    let output = '';
-    const decoder = new TextDecoder();
     const reader = child.stderr.getReader();
-    const deadline = Date.now() + 90_000;
-    let port: number | undefined;
     try {
-      while (port === undefined && Date.now() < deadline) {
-        const next = await Promise.race([reader.read(), Bun.sleep(1000).then(() => null)]);
-        if (next?.done) break;
-        if (next?.value) output += decoder.decode(next.value);
-        const m = /Port:\s+(\d+)/.exec(output);
-        if (m) port = Number(m[1]);
-      }
+      const { port, output } = await readBannerPort(reader, 90_000);
       expect(port, `no banner port in serve output:\n${output.slice(-3000)}`).toBeDefined();
       expect(port).not.toBe(0);
       expect(port).not.toBe(3131);
@@ -129,7 +163,6 @@ describe('the full server with --port 0', () => {
       const meta = await (await fetch(`http://127.0.0.1:${port}/.well-known/oauth-authorization-server`)).json() as { issuer?: string };
       expect(meta.issuer).toBe(`http://localhost:${port}/`);
     } finally {
-      reader.releaseLock();
       child.kill('SIGTERM');
       await child.exited;
     }
