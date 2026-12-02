@@ -207,7 +207,7 @@ listAllSources	pages	yes	28	no	yes	yes	serves
 updateSourceConfig	pages	yes	29	no	yes	yes	serves
 renameSource	pages	yes	1	no	yes	yes	serves
 readFederationExposedPages	pages	yes	1	no	yes	yes	serves
-getSource	pages	yes	48	no	yes	yes	serves
+getSource	pages	yes	47	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listActiveSourceConfigs	pages	no	0	no	-	-	-
 countRepoBoundSources	pages	yes	2	no	yes	yes	serves
@@ -298,7 +298,7 @@ readPageFolderRulesAllowed	pages	yes	3	no	yes	yes	serves
 countLineageClosingRules	pages	yes	1	no	yes	yes	serves
 readOpCheckpointCompletedKeys	pages	yes	1	no	yes	yes	serves
 readForecastPredictions	pages	yes	2	no	yes	yes	serves
-readPredictionLedgerEvents	pages	yes	2	no	yes	yes	serves
+readPredictionLedgerEvents	pages	yes	1	no	yes	yes	serves
 readTakeHorizonRows	pages	yes	1	no	yes	yes	serves
 readLatestTakeGrades	pages	yes	2	no	yes	yes	serves
 readBeliefCoverageEvents	pages	yes	3	no	yes	yes	serves
@@ -2090,7 +2090,7 @@ unlinkEntityIdentityRow	entity_identities	yes	1	no	yes	yes	serves
 listEntityIdentityRows	entity_identities	yes	17	no	yes	yes	serves
 readEntityIdentityIdsForPages	entity_identities	yes	2	no	yes	yes	serves
 readCanonicalTwin	entity_identities	yes	1	no	yes	yes	serves
-listSourceRecords	cli_reads_import	yes	16	no	yes	yes	serves
+listSourceRecords	cli_reads_import	yes	15	no	yes	yes	serves
 readSourceIncarnation	cli_reads_import	yes	18	no	yes	yes	serves
 readSyncDispatchRow	cli_reads_import	yes	1	no	yes	yes	serves
 readRetainedSources	cli_reads_import	yes	1	no	yes	yes	serves
@@ -2567,7 +2567,7 @@ readBriefPageVersions	brief_reads	yes	2	no	yes	yes	serves
 readReflexLiveKeys	reflex_reads	yes	4	no	yes	yes	serves
 readReflexPages	reflex_reads	yes	6	no	yes	yes	serves
 readBriefEntityPages	reflex_reads	yes	4	no	yes	yes	serves
-readIgnoredPrivacyLabelCounts	doctor_derived	yes	4	no	yes	yes	serves
+readIgnoredPrivacyLabelCounts	doctor_derived	yes	3	no	yes	yes	serves
 countSafeIndexPending	doctor_derived	yes	1	no	yes	yes	serves
 countCredentialProjectionPending	doctor_derived	yes	1	no	yes	yes	serves
 countPagesByTypeAndOwner	doctor_derived	yes	1	no	yes	yes	serves
