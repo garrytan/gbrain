@@ -6,7 +6,7 @@
 
 Settled call: keep paragraph-level citations and `mode: 'full'` pinned-question refresh shipped on `v0.60.793.0+`, recommend `particle-1` as the low-cost default for standing-question refreshes (non-inferior to `claude-opus-5-5` at 0.057x model answer cost per correct answer), and halt Track 2 without launching a counted wave after baseline accuracy stayed above 75% on the single allowed ceiling raise.
 
-This is the results report for the [December 1 preregistration](2026-12-01-b1-citations-entity-views-preregistration.md) (including Amendment A1). Every counted number below measures gbrain `v0.60.793.0` (`e463caf114003cae24ad9570b7064a32a6934c31`) on synthetic, fictional-company worlds from public generators on unseen seeds 31 to 40, with Track 3 comparing `v0.60.793.0` against `v0.60.792.0` (`307891672c64193617513d879f788961f476765a`).
+This is the results report for the [December 1 preregistration](2026-12-01-b1-citations-entity-views-preregistration.md) (including Amendment A1). Every counted number below measures gbrain `v0.60.793.0` (`e463caf114003cae24ad9570b7064a32a6934c31`) on synthetic, fictional-company worlds from public generators on unseen seeds 31 to 40, with Track 3 comparing `v0.60.793.0` against `v0.60.792.0` (`0bb8750487f81e286605e33eaf71293aea10910f`).
 
 ## Settled decisions
 
@@ -46,7 +46,7 @@ Every one of the 960 refreshes published cleanly (120 `full` and 120 `incrementa
 
 - **`mode: 'full'` delivers both disagreeing sources, and three of four models disclose the conflict almost every time.** On `v0.60.793.0`, every contradiction refresh ran in `mode: 'full'` (60 of 60 per model, vs 0 of 60 in `v0.60.769.0`). `claude-opus-5-5` disclosed both conflicting cities on **60 of 60 (100.0%)** contradiction refreshes, `particle-1` and `gemini-4-neon` each disclosed both on **59 of 60 (98.3%)**, and `gpt-6.2-sol` disclosed both on **26 of 60 (43.3%)** while silently resolving to the newer city on the other 34. That behavioral split explains the inverted secondary `single-answer` bridge scores: because the legacy `single-answer` rubric penalizes citing an older city beside the newer one, `particle-1` scored 0 of 30 on `contradict_new_page` under `single-answer` precisely because it faithfully disclosed both sources every time, while `gpt-6.2-sol` scored 97.1% overall under `single-answer` because it hid more than half the conflicts.
 - **`particle-1`'s sole counted miss (seed 36, `companies/drazi`, `contradict_existing_page`) is a genuine one-character typo.** It properly disclosed both conflicting cities (`Fetrathford` and `Brabrunford`) and got the flagship product and founding year right, but spelled CEO `Fibil Gredind` as `Fibili Gredind`. Both `gpt-6.2-astra` and the deterministic rule oracle flagged the CEO claim.
-- **Judge note for `gpt-6.2-sol`'s 14 `remove_source_page` misses.** After the chief executive's page was deleted, all four models omitted the chief executive cleanly on all 120 deleted-source questions (30 each), never once leaking the removed name. `openai:gpt-6.2-astra` graded all 90 of those identical three-sentence omissions from `claude-opus-5-5`, `gemini-4-neon`, and `particle-1` as correct. `anthropic:claude-opus-5-5`, judging `gpt-6.2-sol`, graded 16 of its 30 identical omissions `ceo: "correct"` and 14 of them `ceo: "missing"` under the primary `conflict-aware` rubric (and 3 of 30 `ceo: "missing"` under the secondary `single-answer` rubric), even though both rubrics specify that a removed claim is correct when not asserted. These 14 rows are the **only** disagreements between a judge and deterministic rules across all 960 counted questions (Sol deterministic rule score: 220 of 220 unambiguous, 0 rule failures; live judge-rule agreement 445 of 460 = 97.0%, `rule_only = 14`). The preregistered primary score keeps the judge's labels untouched (226 of 240), matching the exact policy established in [v0.60.769.0 pinned-questions results](pinned-questions-results.md) where the same judge showed the same artifact on 6 of 30 deleted-source rows.
+- **Judge note for `gpt-6.2-sol`'s 14 `remove_source_page` misses.** After the chief executive's page was deleted, all four models omitted the chief executive cleanly on all 120 deleted-source questions (30 each), never once leaking the removed name. `openai:gpt-6.2-astra` graded all 90 of those identical three-sentence omissions from `claude-opus-5-5`, `gemini-4-neon`, and `particle-1` as correct. `anthropic:claude-opus-5-5`, judging `gpt-6.2-sol`, graded 16 of its 30 identical omissions `ceo: "correct"` and 14 of them `ceo: "missing"` under the primary `conflict-aware` rubric (and 3 of 30 `ceo: "missing"` under the secondary `single-answer` rubric), even though both rubrics specify that a removed claim is correct when not asserted. These 14 rows are the **only** disagreements between a judge and deterministic rules across all 960 counted questions (Sol deterministic rule score: 220 of 220 unambiguous, 0 rule failures; 446 of 460 agree = 97.0%, 445 both-correct, 1 both-wrong, 14 rule-only; live kappa is 0.121 because nearly every label is positive). The same judge had already shown 5 primary and 3 secondary `rule_only` disagreements on `gpt-6.2-sol` during pre-launch calibration (see [Judge calibration](#judge-calibration-and-internal-mechanics)). The preregistered primary score keeps the judge's labels untouched (226 of 240), matching the exact policy established in [v0.60.769.0 pinned-questions results](pinned-questions-results.md) where the same judge showed the same artifact on 6 of 30 deleted-source rows.
 
 ## Track 1A: Keyless staleness flags and refresh scheduling (counted)
 
@@ -65,7 +65,7 @@ On unseen counted seeds 31 to 40 (240 questions, 960 sentences, 0 errors, script
 
 ## Track 3: Keyless write-cost overhead (counted)
 
-Comparing `v0.60.793.0` (`e463caf1`) against `v0.60.792.0` (`30789167`) over 5 interleaved ABBA repeats across 10 full worlds (7 `b1-audit-gen/1` worlds at 289 pages each plus 3 `pinned-questions-gen/1` worlds, 0 blocked outbound fetches, embeddings disabled, [track3-write-overhead.json](b1-citations-entity-views/track3-write-overhead.json)):
+Comparing `v0.60.793.0` (`e463caf1`) against `v0.60.792.0` (`0bb87504`) over 5 interleaved ABBA repeats across 10 full worlds (7 `b1-audit-gen/1` worlds at 289 pages each generated at commit `72627b5f2` before Amendment A1 upgraded `b1-audit-gen` to v2, plus 3 `pinned-questions-gen/1` worlds, 0 blocked outbound fetches, embeddings disabled, [track3-write-overhead.json](b1-citations-entity-views/track3-write-overhead.json)):
 
 | Metric | `v0.60.792.0` baseline | `v0.60.793.0` treatment | Overhead delta | Preregistered bar |
 |---|---:|---:|---:|---|
@@ -100,12 +100,12 @@ Every Track 1B judge was calibrated **before** any counted seed launched, using 
 
 | Model under test | Cross-family judge | Primary rule + stale-probe kappa (n) | Secondary bridge kappa (n) | 3-family blind model panel voters (judge excluded) | Panel decided / `cant_tell` | Panel kappa |
 |---|---|---:|---:|---|---:|---:|
-| `claude-opus-5-5` | `openai:gpt-6.2-astra` | 1.000 (251) | 1.000 (132) | `gemini-4-neon` (0.5), `gemini-4-carbon` (0.5), `claude-opus-5-5` (1.0), `grok-4.7` (1.0) | 120 / 0 (0.0%) | **1.000** |
+| `claude-opus-5-5` | `openai:gpt-6.2-astra` | 1.000 (250) | 1.000 (132) | `gemini-4-neon` (0.5), `gemini-4-carbon` (0.5), `claude-opus-5-5` (1.0), `grok-4.7` (1.0) | 120 / 0 (0.0%) | **1.000** |
 | `particle-1` | `openai:gpt-6.2-astra` | 1.000 (242) | 1.000 (132) | `gemini-4-neon` (0.5), `gemini-4-carbon` (0.5), `claude-opus-5-5` (1.0), `grok-4.7` (1.0) | 120 / 0 (0.0%) | **1.000** |
-| `gemini-4-neon` | `openai:gpt-6.2-astra` | 1.000 (252) | 1.000 (132) | `gemini-4-neon` (0.5), `gemini-4-carbon` (0.5), `claude-opus-5-5` (1.0), `grok-4.7` (1.0) | 120 / 0 (0.0%) | **1.000** |
-| `gpt-6.2-sol` | `anthropic:claude-opus-5-5` | 1.000 (252) | 1.000 (132) | `gemini-4-neon` (0.5), `gemini-4-carbon` (0.5), `gpt-6.2-astra` (1.0), `grok-4.7` (1.0) | 120 / 0 (0.0%) | **1.000** |
+| `gemini-4-neon` | `openai:gpt-6.2-astra` | 1.000 (247) | 1.000 (132) | `gemini-4-neon` (0.5), `gemini-4-carbon` (0.5), `claude-opus-5-5` (1.0), `grok-4.7` (1.0) | 120 / 0 (0.0%) | **1.000** |
+| `gpt-6.2-sol` | `anthropic:claude-opus-5-5` | 0.946 (241; 5 rule-only) | 0.957 (143; 3 rule-only) | `gemini-4-neon` (0.5), `gemini-4-carbon` (0.5), `gpt-6.2-astra` (1.0), `grok-4.7` (1.0) | 120 / 0 (0.0%) | **1.000** |
 
-Every arm passed the preregistered half-N interim look (seeds 31 to 35, 0 truncations, 0 errors, `--continue-after-interim` gate) before running seeds 36 to 40. Frontier models (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) ran at branch commit `84fa0cd5b487`; `particle-1` ran in its own isolated window at `4f4fcb3fba72` after adding validated `--judge-estimate-from` preflight sizing and fixing `staleProbesMain`'s window-isolation check (zero change to grading, prompts, worlds, or gbrain `v0.60.793.0`).
+Every arm passed the preregistered half-N interim look (seeds 31 to 35, 0 truncations, 0 errors, verified before passing `--continue-after-interim`) before running seeds 36 to 40. Frontier models (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) ran at branch commit `84fa0cd5b487`; `particle-1` ran in its own isolated window at `4f4fcb3fba72` after adding validated `--judge-estimate-from` preflight sizing and fixing `staleProbesMain`'s window-isolation check (zero change to grading, prompts, worlds, or gbrain `v0.60.793.0`).
 
 ### Result files
 
@@ -127,6 +127,8 @@ bun eval/runner/b1-entity-audit.ts --verify-commitments
 bun eval/runner/pinned-questions.ts --seeds 31,32,33,34,35,36,37,38,39,40 --citation all
 bun eval/runner/pinned-questions.ts --seeds 31,32,33,34,35,36,37,38,39,40 --citation one
 ```
+
+To reproduce Track 3's exact `b1-audit-gen/1` write-overhead corpus (`corpus_sha256` in [track3-write-overhead.json](b1-citations-entity-views/track3-write-overhead.json)), check out commit `72627b5f2` (before Amendment A1 upgraded `b1-audit-gen` to v2).
 
 ## Disclosures
 
