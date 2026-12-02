@@ -17,6 +17,7 @@
  * and plain revocation.
  */
 
+import { gmailSendAsUrl, googleTokenUrl, googleTokeninfoUrl, googleUserinfoUrl } from '../../google/base-url.ts';
 import { createHash, randomBytes } from 'node:crypto';
 
 import { CredentialError } from '../errors.ts';
@@ -240,7 +241,7 @@ async function postToken(
   params: Record<string, string>,
   fetchImpl: FetchImpl,
 ): Promise<{ res: Response; body: TokenResponse & TokenErrorBody }> {
-  const res = await fetchImpl(GOOGLE_TOKEN_URL, {
+  const res = await fetchImpl(googleTokenUrl(), {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(params).toString(),
@@ -372,7 +373,7 @@ export async function fetchUserinfoEmail(
   accessToken: string,
   fetchImpl: FetchImpl = fetch,
 ): Promise<string> {
-  const res = await fetchImpl(GOOGLE_USERINFO_URL, {
+  const res = await fetchImpl(googleUserinfoUrl(), {
     headers: { authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) throw new CredentialError('upstream', `: userinfo HTTP ${res.status}`);
@@ -383,7 +384,7 @@ export async function fetchUserinfoEmail(
 
 /** The scopes Google says an access token carries (tokeninfo; the token goes in the POST body, never a URL). */
 export async function fetchTokenScopes(accessToken: string, fetchImpl: FetchImpl = fetch): Promise<string[]> {
-  const res = await fetchImpl(GOOGLE_TOKENINFO_URL, {
+  const res = await fetchImpl(googleTokeninfoUrl(), {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ access_token: accessToken }).toString(),
@@ -452,7 +453,7 @@ export async function fetchSendAsAliases(
   fetchImpl: FetchImpl = fetch,
 ): Promise<string[]> {
   try {
-    const res = await fetchImpl(GMAIL_SENDAS_URL, {
+    const res = await fetchImpl(gmailSendAsUrl(), {
       headers: { authorization: `Bearer ${accessToken}` },
     });
     if (!res.ok) return [];
