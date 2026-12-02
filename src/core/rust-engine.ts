@@ -92,11 +92,13 @@ export interface OpenRustEngineOptions {
    */
   admit?: () => Promise<() => void>;
   /**
-   * Runs once the store of an election that made this engine the owner is open, while `admit`'s release is still held. A throw
-   * closes the store, refuses the open the same way a refused `admit` does, and leaves the engine with no store. The shadow child
-   * uses it to hold a store to the seed its `seed.json` names (shadow/store-admission.ts `storeGuard`).
+   * Runs once an election has decided this engine's role, while `admit`'s release is still held. As the owner it is handed the open
+   * store; as a client of another process's owner it is handed `null`, since the store is that process's and this engine cannot
+   * read it. A throw refuses the open the same way a refused `admit` does: an owner's store is closed, a client's connection is
+   * dropped, and the engine is left with no store and no owner. The shadow child uses it to hold a store to the seed its `seed.json`
+   * names, and to refuse an owner it cannot verify (shadow/store-admission.ts `storeGuard`).
    */
-  verifyStore?: (store: RustStore) => Promise<void>;
+  verifyStore?: (store: RustStore | null) => Promise<void>;
 }
 
 /**
@@ -204,7 +206,7 @@ export class RustEngine implements BrainEngine {
   get disconnecting(): boolean { return this._disconnecting > 0; }
   private readonly _ownerWaitMs: number | undefined;
   private readonly _openAdmission: (() => Promise<() => void>) | undefined;
-  private readonly _verifyStore: ((store: RustStore) => Promise<void>) | undefined;
+  private readonly _verifyStore: ((store: RustStore | null) => Promise<void>) | undefined;
   private _owner: OwnerRole | null = null;
   private _leaveOwner: (() => void) | null = null;
   /** Set on a transaction-bound clone (store-members/transactions.ts); null on the engine itself. */
@@ -317,6 +319,14 @@ export class RustEngine implements BrainEngine {
       ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),
     });
     if (generation !== this._generation) { await leaveRole(role); throw abandoned(); }
+    if (role.role === 'client' && this._verifyStore) {
+      // The owner's store is not this engine's to read, so nothing here shows it is the right one: the join is refused before
+      // the engine takes the connection, and a takeover that is refused keeps the members it had.
+      try { await this._verifyStore(null); } catch (refusal) {
+        await leaveRole(role);
+        throw refusal;
+      }
+    }
     // A takeover keeps the members of the owner that went away until this election is decided, then replaces them.
     const prior = this._leaveOwner;
     this._leaveOwner = null;

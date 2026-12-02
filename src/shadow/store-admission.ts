@@ -25,6 +25,11 @@
  * refuses a store with no seed record (`store_unseeded`: an empty `store/` beside a `seed.json`, as a partial restore leaves) or the
  * store of another seed (`store_seed_mismatch`). Both refusals close what was opened; neither names an evidence epoch, and neither
  * is transient, so the child stays up with no engine and answers `unavailable` until a reseed replaces the store.
+ *
+ * An engine that finds ANOTHER process owning the store has no store of its own to ask: it would read through an owner whose seed it
+ * never saw. The same hook is handed `null` then and refuses (`owner_unverified`) before the engine takes the connection, so a
+ * shadow child never compares through an owner it could not verify. That refusal is transient: the child names no evidence epoch,
+ * answers `unavailable`, and asks again on each heartbeat, so once the owner has gone its own open takes the store and verifies it.
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -77,9 +82,11 @@ export interface StoreGuard {
   /**
    * The engine's store hook (`OpenRustEngineOptions.verifyStore`): the open store must hold the seed this guard admitted. Throws
    * `store_unseeded` for a store with no seed record and `store_seed_mismatch` for another seed's; an addon that cannot say which
-   * seed a store holds fails the open too, since it cannot show the store is the right one.
+   * seed a store holds fails the open as `store_unverified`, since it cannot show the store is the right one. Handed `null` (the
+   * engine joined another process's owner, whose store it cannot read) it throws `owner_unverified`: a child never compares
+   * through an owner it could not verify, and asks again once the owner is gone.
    */
-  verifyStore(store: Pick<RustStore, 'storedSeedId'>): Promise<void>;
+  verifyStore(store: Pick<RustStore, 'storedSeedId'> | null): Promise<void>;
   /** True while `seed.json` names the seed this guard first admitted (and before any admission). */
   same(): boolean;
   /** True once an admission was refused with `seed_changed`: every later one is refused too, so only a new child can open the store. */
@@ -125,7 +132,8 @@ export function storeGuard(dir: string, o: { waitMs?: number; pollMs?: number; n
         await new Promise<void>(resolve => setTimeout(resolve, o.pollMs ?? 50));
       }
     },
-    async verifyStore(store: Pick<RustStore, 'storedSeedId'>): Promise<void> {
+    async verifyStore(store: Pick<RustStore, 'storedSeedId'> | null): Promise<void> {
+      if (store === null) throw refused('owner_unverified', 'another process owns the Rust store, so this child cannot show it holds the seed seed.json names');
       if (seedId === null) throw refused('seed_absent', 'the store was opened with no admitted seed to hold it to');
       const held = await store.storedSeedId();
       if (held === null) throw refused('store_unseeded', 'the Rust store holds no seed record, so it is not the store of any seed');

@@ -2635,7 +2635,10 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   `store_unseeded`, and the store of another seed with `store_seed_mismatch`; either way the store is closed, the child names no evidence
   epoch, and it stays up with no engine and answers `unavailable` (`open_failed:store_unseeded` or `open_failed:store_seed_mismatch`
   in the ledger), so nothing is compared against a store that is not the seed's. It does not ask again: run `gbrain engine shadow reseed`
-  to replace the store. An addon built before `storedSeedId` fails the open the same way (`unknown`), since it cannot show the store is the right one. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  to replace the store. A child that finds another process already owning the store (it would be that owner's client) has no store of
+  its own to ask, so it never compares through that owner: the open is refused with `owner_unverified` before any read goes out. That
+  refusal is transient. The child names no evidence epoch, answers `unavailable` (`open_failed:owner_unverified`), and asks again on each
+  heartbeat; once the owner has gone, its own open takes the store and checks it as above. An addon built before `storedSeedId` fails the open the same way (`unknown`), since it cannot show the store is the right one. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
   sides still stops the run (`retire_blocked`). A `seed-progress.json` or `seed-incomplete.json` the finished seed left beside it (a crash

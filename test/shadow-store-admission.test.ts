@@ -552,6 +552,11 @@ describe('the store hook: the open store must hold the seed seed.json names', ()
     const guard = await guardAt('old');
     expect(await settle(guard.verifyStore({ storedSeedId: async () => { throw new Error('this addon has no storedSeedId'); } }))).toBe('unknown');
   });
+
+  test('an open that joined another process\'s owner has no store to read, and is refused: owner_unverified', async () => {
+    const guard = await guardAt('old');
+    expect(await settle(guard.verifyStore(null))).toBe('owner_unverified');
+  });
 });
 
 real('the shadow child with the real addon', () => {

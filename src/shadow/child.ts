@@ -219,7 +219,7 @@ export async function scoreWithReruns(env: RecallEnv, event: ReadEvent, args: un
 /** The result of opening the Rust store: the engine, or why there is none (`unavailable`), and whether the open gave up waiting. */
 interface OpenedStore {
   engine: ShadowEngine | null; unavailable: Classification | null; openTimedOut: boolean;
-  /** True when the store admission refused the open (busy, seed changed, store or seed absent, store still locked): this child then names no evidence epoch. */
+  /** True when the store admission refused the open (busy, seed changed, store or seed absent, store still locked or owned by another process, store not verified): this child then names no evidence epoch. */
   refused: boolean;
   /** True when the refusal was an absent store or seed, or a store still locked, with no reseed in progress: a seed that finishes later admits this child (`runShadowChild` asks again). */
   retryable: boolean;
@@ -272,8 +272,10 @@ async function openRustStore(
     // (its progress file exists): the new seed may be back for the next child. With no reseed the brain was never seeded, so
     // the child stays up with no engine, keeps heartbeating and answers `unavailable`, and asks again once a finished seed is there.
     // A store still locked is asked again the same way: the seed writes seed.json before it closes its own handle on the store.
+    // So is a store another process owns (`owner_unverified`): this child cannot show that owner holds the seed, so it reads through
+    // none, and asks again on its heartbeat until the owner is gone and its own open can verify the store.
     const code = (error as { code?: unknown } | null)?.code;
-    const notYet = code === 'store_absent' || code === 'seed_absent' || code === 'rust_store_locked';
+    const notYet = code === 'store_absent' || code === 'seed_absent' || code === 'rust_store_locked' || code === 'owner_unverified';
     if (code === 'store_admission_busy' || code === 'seed_changed') openTimedOut = true;
     else if (notYet && existsSync(journalPath(shadowDir))) openTimedOut = true;
     // A store that holds no seed, or another seed than seed.json names, is no transient state: the child stays up with no engine
