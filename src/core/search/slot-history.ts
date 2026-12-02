@@ -378,17 +378,19 @@ const KNOWN_SCOPE_CANONICALS = new Set(Object.values(SLOT_SCOPE_ALIASES));
 
 const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
   lead: new Set(['lead', 'leads', 'leader', 'leaders', 'led', 'head', 'heads', 'dri', 'dris', 'charge', 'owner', 'owners']),
-  vendor: new Set(['vendor', 'vendors', 'supplier', 'suppliers', 'provider', 'providers', 'contractor', 'contractors', 'service']),
+  vendor: new Set(['vendor', 'vendors', 'supplier', 'suppliers', 'provider', 'providers', 'contractor', 'contractors']),
 };
+
+const GENERIC_SERVICE_PROVIDER_RE = /(?:^|\b(?:which|what|who|our|their|its|the|all|any|some|these|those|other|current|former|previous|past|primary|main|key|major)\s+)service\s+(providers?)\b/gi;
 
 const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
   lead: [
-    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(?:leads?|leaders?)\b/giu,
+    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(leads?|leaders?)\b/giu,
     /\bheads?\s+of\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
     /\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:its\s+|their\s+|our\s+|the\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
   ],
   vendor: [
-    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(?:vendors?|suppliers?|providers?|contractors?)\b/giu,
+    /\b([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\s+(vendors?|suppliers?|providers?|contractors?)\b/giu,
     /\b(?:vendors?|suppliers?|providers?|contractors?)\b[^?!.;]{0,60}\b(?:for|of)\s+(?:its\s+|their\s+|our\s+|the\s+)?([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?(?:\s+(?:and|or|&)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+)?)*)\b/giu,
   ],
 };
@@ -400,15 +402,15 @@ function extractQueryScopes(
 ): { explicit: Set<string>; topic: Set<string> } {
   const cueWords = BASE_CUE_WORDS[base] ?? new Set<string>();
   const normalizedText = attrQuery.replace(/_/g, ' ');
-  const isKnownScopeWord = (w: string) => KNOWN_SCOPE_CANONICALS.has(w) || w in SLOT_SCOPE_ALIASES;
   const isContentWord = (w: string, allowEntityOverlap = false) =>
     w.length >= 2 && !SCOPE_STOPWORDS.has(w) && !HISTORY_FRAME_WORDS.has(w) && !DATE_OR_NUMBER_RE.test(w)
     && !cueWords.has(w) && !/^q[1-4]$/.test(w)
-    && ((allowEntityOverlap && isKnownScopeWord(w)) || (!skip.has(w) && !skip.has(stemToken(w))));
+    && (allowEntityOverlap || (!skip.has(w) && !skip.has(stemToken(w))));
 
-  const addPhrase = (phrase: string, target: Set<string>) => {
+  const addPhrase = (phrase: string, target: Set<string>, cue = '') => {
     const words = (phrase.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w, true));
     if (!words.length) return;
+    if (base === 'vendor' && words.length === 1 && words[0] === 'service' && /^providers?$/i.test(cue)) return;
     const fullKey = words.join('_');
     if (words.length > 1 && fullKey in SLOT_SCOPE_ALIASES) {
       target.add(SLOT_SCOPE_ALIASES[fullKey]!);
@@ -432,12 +434,14 @@ function extractQueryScopes(
   for (const re of EXPLICIT_SCOPE_RE[base] ?? []) {
     re.lastIndex = 0;
     for (const m of normalizedText.matchAll(re)) {
-      for (const part of (m[1] ?? '').split(/\s+(?:and|or|&)\s+/i)) addPhrase(part, explicit);
+      const cue = m[2] ?? '';
+      for (const part of (m[1] ?? '').split(/\s+(?:and|or|&)\s+/i)) addPhrase(part, explicit, cue);
     }
   }
 
   const topic = new Set<string>();
-  const allWords = (normalizedText.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w));
+  const fallbackText = base === 'vendor' ? normalizedText.replace(GENERIC_SERVICE_PROVIDER_RE, '$1') : normalizedText;
+  const allWords = (fallbackText.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w));
   for (let i = 0; i < allWords.length; i++) {
     if (i + 1 < allWords.length) {
       const pairKey = `${allWords[i]}_${allWords[i + 1]}`;
@@ -576,6 +580,9 @@ function selectTemporalFacts(
     }
   }
   const allDimsNarrowed = dims.length > 0 && !!narrowedScopes?.size && dims.every(d => narrowedScopes.has(d));
+  const unnarrowedExpanded = narrowedScopes?.size
+    ? new Set(expandAllowedDimensions(dims.filter(d => !narrowedScopes.has(d))))
+    : null;
   const effectiveTopics = narrowedCueStems.size ? topics.filter(t => !narrowedCueStems.has(t)) : topics;
 
   const eligibleRows = narrowedScopes?.size
@@ -584,7 +591,7 @@ function selectTemporalFacts(
         const base = slotBaseDimension(row.dimension);
         let narrow = narrowedScopes.get(base);
         let matcher = narrowedMatchers.get(base);
-        if (!narrow && !dims.includes(row.dimension)) {
+        if (!narrow && !unnarrowedExpanded?.has(row.dimension)) {
           for (const [nBase, aliases] of Object.entries(MULTI_VALUE_DIM_ALIASES)) {
             if (narrowedScopes.has(nBase) && aliases.includes(row.dimension)) {
               narrow = narrowedScopes.get(nBase);
@@ -618,9 +625,12 @@ function selectTemporalFacts(
     });
     let topicHits = 0;
     for (const t of effectiveTopics) if (stems.has(t)) topicHits++;
+    const scopeText = row.claim_metric ? `${row.fact} ${row.claim_metric.replace(/_/g, ' ')}` : row.fact;
+    const scopeStems = row.claim_metric ? factStems(scopeText) : stems;
     const matchesAnyNarrowedScope = !allDimsNarrowed
-      || [...narrowedMatchers.values()].some(m => factMatchesScopeEvidence(row.fact, stems, m));
-    const direct = dimMatch || claimMatch || dimCueMatch || (topicHits > 0 && (!allDimsNarrowed || row.dimension != null || matchesAnyNarrowedScope));
+      || [...narrowedMatchers.values()].some(m => factMatchesScopeEvidence(scopeText, scopeStems, m));
+    const untaggedAllowed = !allDimsNarrowed || row.dimension != null || matchesAnyNarrowedScope;
+    const direct = dimMatch || dimCueMatch || ((claimMatch || topicHits > 0) && untaggedAllowed);
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
     const wm = temporalWindowMatch(row.valid_from, row.valid_until, windows);
     return { row, direct, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };

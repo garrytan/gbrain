@@ -743,6 +743,57 @@ for (const backend of testBackends()) {
       const engOwnersText = engAndOwners!.rows.map(r => r.fact).join('\n');
       expect(engOwnersText).toContain('Priya Example');
       expect(engOwnersText).toContain('Nadia Example');
+
+      // 23. Non-aliased scope word overlapping entity title ("payroll vendors" on "Atlas Payroll") isolates vendor:payroll
+      await putPage(engine, sourceId, 'companies/atlas-payroll', page('company', 'Atlas Payroll', 'Payroll platform company.'));
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'companies/atlas-payroll', 'Atlas Payroll used Gusto for payroll.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-01-10T00:00:00Z'::timestamptz, 'vendor:payroll', 'Gusto', $2, 'active'),
+                ($1, 'companies/atlas-payroll', 'Atlas Payroll used NimbusCloud for cloud hosting.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-02-10T00:00:00Z'::timestamptz, 'vendor:cloud', 'NimbusCloud', $3, 'active')`,
+        [sourceId, valueHash('Gusto'), valueHash('NimbusCloud')],
+      );
+      const atlasPayroll = await readSlotHistory(engine, 'Which payroll vendors did Atlas Payroll use over time?', scope, readScope, '2026-12-01');
+      expect(atlasPayroll).not.toBeNull();
+      const atlasPayrollText = atlasPayroll!.rows.map(r => r.fact).join('\n');
+      expect(atlasPayrollText).toContain('Gusto');
+      expect(atlasPayrollText).not.toContain('NimbusCloud');
+
+      // 24. Untagged row with claim_metric sharing generic adjective ("primary_payroll_cost") stays out of "primary cloud vendors"
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, claim_metric, claim_value)
+         VALUES ($1, 'companies/acme-example', 'Monthly payroll fee for PayMetric was $4k.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-10-01T00:00:00Z'::timestamptz, 'primary_payroll_cost', 4000)`,
+        [sourceId],
+      );
+      const primaryCloud2 = await readSlotHistory(engine, 'Which primary cloud vendors did Acme Example use over time?', scope, readScope, '2026-12-01');
+      expect(primaryCloud2).not.toBeNull();
+      const primaryCloud2Text = primaryCloud2!.rows.map(r => r.fact).join('\n');
+      expect(primaryCloud2Text).toContain('NimbusCloud');
+      expect(primaryCloud2Text).not.toContain('PayMetric');
+
+      // 25. Multi-word scope containing "service" ("food service vendors") stays scoped to vendor:food_service
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'companies/acme-example', 'Acme Example used FreshBite as its food service vendor.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-08-01T00:00:00Z'::timestamptz, 'vendor:food_service', 'FreshBite', $2, 'active')`,
+        [sourceId, valueHash('FreshBite')],
+      );
+      const foodService = await readSlotHistory(engine, 'Which food service vendors did Acme Example use over time?', scope, readScope, '2026-12-01');
+      expect(foodService).not.toBeNull();
+      const foodServiceText = foodService!.rows.map(r => r.fact).join('\n');
+      expect(foodServiceText).toContain('FreshBite');
+      expect(foodServiceText).not.toContain('NimbusCloud');
+
+      // 26. Owner alias point_of_contact survives beside scoped engineering lead when owners are explicitly requested
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'companies/acme-example', 'Samira Example was the point of contact for Acme Example.', 'fact', 'cli:extract-facts', 'world', 1, '2024-03-01T00:00:00Z'::timestamptz, 'point_of_contact', 'Samira Example', $2, 'active')`,
+        [sourceId, valueHash('Samira Example')],
+      );
+      const engAndOwners2 = await readSlotHistory(engine, 'Who was the engineering lead, and who were the owners at Acme Example over time?', scope, readScope, '2026-12-01');
+      expect(engAndOwners2).not.toBeNull();
+      const engOwners2Text = engAndOwners2!.rows.map(r => r.fact).join('\n');
+      expect(engOwners2Text).toContain('Priya Example');
+      expect(engOwners2Text).toContain('Nadia Example');
+      expect(engOwners2Text).toContain('Samira Example');
     }, 60_000);
   });
 }
