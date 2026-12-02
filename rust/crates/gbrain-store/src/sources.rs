@@ -341,7 +341,7 @@ impl Store {
             }
             if input.local_path.is_some() {
                 // The `UPDATE OF local_path` guard trigger: a source with a guest row takes no local path.
-                crate::guest_sources::refuse_local_path_on_guest(&*tx, &input.id)?;
+                crate::guest_sources::refuse_local_path_on_guest(&*tx, &record.id)?;
                 record.local_path = input.local_path.clone();
             }
             if last_sync.is_some() {

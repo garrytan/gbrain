@@ -19,9 +19,9 @@ beside a composed twin), then by the normal spelling; a scope with `exactSlug` r
 (`2026-08-10T12:00:00.000123Z`) or `null`, and the TypeScript wrapper turns them into `Date`.
 A page's `knowledge_revision` is a UUID that changes when its type, kind, title, body, timeline,
 frontmatter, deletion or tags change. `text_projection_revision` is `null` until chunks are
-installed for that revision. `resolveSlugs` scans every page. `listPages` sorted by `updated_at` with no type, tag or
-slug filter walks the updated-order keyed lookup ([keyed-index.md](keyed-index.md)) and reads only the pages it
-returns; any other `listPages` scans every page.
+installed for that revision. `resolveSlugs` scans every page, and so does `listPages` unless it sorts by
+`updated_at` with no type, tag or slug filter; the only secondary indexes are the keyed lookups
+([keyed-index.md](keyed-index.md)).
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
