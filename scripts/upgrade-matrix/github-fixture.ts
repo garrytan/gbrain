@@ -149,7 +149,12 @@ export async function startGithubFixture(opts: FixtureOptions): Promise<FixtureH
     const target = forward.get(host);
     if (target) {
       const res = await fetch(target.replace(/\/$/, '') + url.pathname + url.search, {
-        method: req.method, headers: { 'content-type': req.headers.get('content-type') ?? 'application/json', authorization: req.headers.get('authorization') ?? '' },
+        method: req.method,
+        headers: {
+          'content-type': req.headers.get('content-type') ?? 'application/json',
+          authorization: req.headers.get('authorization') ?? '',
+          connection: 'close',
+        },
         body: req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer(),
       });
       requests.push({ host, method: req.method, path: url.pathname, status: res.status });
@@ -176,9 +181,20 @@ export async function startGithubFixture(opts: FixtureOptions): Promise<FixtureH
     fetch: req => handle((req.headers.get('host') ?? '').split(':')[0]!.toLowerCase(), req),
   });
 
+  const sockets = new Set<Socket>();
+  let stopped = false;
+  const track = (s: Socket): Socket => {
+    sockets.add(s);
+    s.once('close', () => sockets.delete(s));
+    return s;
+  };
+
   const proxy: Server = createServer((client: Socket) => {
+    if (stopped) { client.destroy(); return; }
+    track(client);
     client.on('error', () => client.destroy());
     client.once('data', (head: Buffer) => {
+      if (stopped || client.destroyed) { client.destroy(); return; }
       const line = head.toString('latin1').split('\r\n')[0] ?? '';
       const m = /^CONNECT ([^:\s]+):(\d+) HTTP\/1\.[01]$/i.exec(line);
       const deny = (host: string, port: number) => { proxyLog.push({ host, port, action: 'denied' }); client.end('HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n'); };
@@ -187,9 +203,12 @@ export async function startGithubFixture(opts: FixtureOptions): Promise<FixtureH
       const fixture = (GITHUB_HOSTS as readonly string[]).includes(host) || forward.has(host);
       if (!fixture && !allow.has(host)) return deny(host, port);
       proxyLog.push({ host, port, action: fixture ? 'fixture' : 'tunnel' });
-      const upstream = fixture ? connect(tls.port!, '127.0.0.1') : connect(port, host);
+      const upstream = track(fixture ? connect(tls.port!, '127.0.0.1') : connect(port, host));
       upstream.on('error', () => { client.destroy(); upstream.destroy(); });
+      client.once('close', () => { if (!upstream.destroyed) upstream.destroy(); });
+      upstream.once('close', () => { if (!client.destroyed) client.end(); });
       upstream.once('connect', () => {
+        if (stopped || client.destroyed || upstream.destroyed) { upstream.destroy(); return; }
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         const rest = head.subarray(head.indexOf('\r\n\r\n') + 4);
         if (rest.length) upstream.write(rest);
@@ -218,6 +237,14 @@ export async function startGithubFixture(opts: FixtureOptions): Promise<FixtureH
       current = next;
     },
     refs: () => ({ ...current }),
-    stop() { plain.stop(true); tls.stop(true); proxy.close(); },
+    stop() {
+      stopped = true;
+      plain.stop(true);
+      tls.stop(true);
+      for (const s of [...sockets]) s.destroy();
+      sockets.clear();
+      proxy.close();
+      proxy.unref();
+    },
   };
 }

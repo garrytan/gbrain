@@ -11,7 +11,8 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { startGithubFixture, type FixtureHandle } from './github-fixture.ts';
-import { StdioMcp } from './mcp-probe.ts';
+import { StdioMcp, waitForExit } from './mcp-probe.ts';
+import { linuxStatIsDead } from '../../src/core/bounded-child-exec.ts';
 import { diffCatalog, diffContent, type Difference, type Snapshot } from './snapshot.ts';
 import { DOCTOR_ARGV, doctorVerdict, judgeCell, type Check, type Failure, type KnownException } from './verdict.ts';
 import type { Candidate } from './versions.ts';
@@ -239,10 +240,10 @@ export async function runCell(spec: CellSpec): Promise<Record<string, unknown>> 
       receipt.restart_fix_needed = true;
       const fix = await gbrain('restart-only', ['upgrade', '--restart-only', '--stop-mcp'], { timeoutMs: 900_000 });
       if (fix.code !== 0) fail('one_build', 'gbrain upgrade --restart-only --stop-mcp exited ' + fix.code);
-      await Promise.race([oldServe.proc.exited, new Promise(r => setTimeout(r, 20_000))]);
+      await waitForExit(oldServe.proc.exited, 20_000);
       if (oldServe.alive) fail('one_build', 'the serve started on ' + spec.from.version + ' is still running after the upgrade and restart');
-      await oldServe.close();
     }
+    await oldServe.close();
     processes.serve = null;
     const newServeVersion = await startServe('new');
     if (newServeVersion !== spec.candidate.version) fail('serve', 'the restarted serve reports ' + newServeVersion + ', expected ' + spec.candidate.version);
@@ -328,9 +329,9 @@ export async function runCell(spec: CellSpec): Promise<Record<string, unknown>> 
     if (!(e instanceof SetupError)) fail('setup', 'harness error: ' + (e instanceof Error ? e.stack ?? e.message : String(e)));
   } finally {
     await stopAll().catch(() => {});
-    for (const pid of gbrainPids(home)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
-    fx.stop();
-    mock?.stop();
+    await killHomeProcesses(home).catch(() => {});
+    try { fx.stop(); } catch { /* best effort */ }
+    try { mock?.stop(); } catch { /* best effort */ }
     if (databaseUrl && spec.postgresUrl) await adminSql(spec.postgresUrl, 'DROP DATABASE IF EXISTS ' + dbName + ' WITH (FORCE)').catch(() => {});
   }
 
@@ -390,15 +391,65 @@ export function compareInstalledTree(repo: string, sha: string, installed: strin
 }
 
 function gbrainPids(home: string): number[] {
+  let entries: string[];
+  try { entries = readdirSync('/proc'); } catch { return []; }
   const out: number[] = [];
-  for (const entry of readdirSync('/proc')) {
+  for (const entry of entries) {
     if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
     try {
+      const stat = readFileSync('/proc/' + entry + '/stat', 'utf8');
+      if (linuxStatIsDead(stat)) continue;
       const environ = readFileSync('/proc/' + entry + '/environ', 'utf8');
       if (environ.split('\0').includes('GBRAIN_HOME=' + home)) out.push(Number(entry));
     } catch { /* gone or not ours */ }
   }
   return out;
+}
+
+function liveDescendantsOf(roots: number[]): number[] {
+  if (roots.length === 0) return [];
+  let entries: string[];
+  try { entries = readdirSync('/proc'); } catch { return []; }
+  const children = new Map<number, number[]>();
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    try {
+      const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
+      if (linuxStatIsDead(stat)) continue;
+      const close = stat.lastIndexOf(')');
+      if (close < 0) continue;
+      const ppid = Number(stat.slice(close + 2).split(' ')[1]);
+      if (ppid) {
+        const list = children.get(ppid);
+        if (list) list.push(pid); else children.set(ppid, [pid]);
+      }
+    } catch { /* gone */ }
+  }
+  const found = new Set<number>(roots);
+  const queue = [...roots];
+  while (queue.length) {
+    for (const child of children.get(queue.shift()!) ?? []) {
+      if (child !== process.pid && !found.has(child)) { found.add(child); queue.push(child); }
+    }
+  }
+  return [...found];
+}
+
+/** Terminate every live process carrying GBRAIN_HOME=<home> and its descendants, waiting briefly for kernel teardown. */
+export async function killHomeProcesses(home: string, timeoutMs = 2_000): Promise<number[]> {
+  const deadline = Date.now() + timeoutMs;
+  const killed = new Set<number>();
+  for (;;) {
+    const pids = liveDescendantsOf(gbrainPids(home));
+    if (pids.length === 0) return [...killed];
+    for (const pid of pids) {
+      killed.add(pid);
+      try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+    }
+    if (Date.now() >= deadline) return [...killed];
+    await new Promise<void>(r => { const t = setTimeout(r, 25); t.unref?.(); });
+  }
 }
 
 function gbrainProcessesFor(home: string): string[] {
