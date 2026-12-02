@@ -311,6 +311,12 @@ impl Store {
                 } else {
                     page.deleted_at_us = Some(now);
                     crate::page_ops::write_changed(tx, &*self.env, &mut page)?;
+                    // The page enters a fact purge's derivation sweep's scope: the sweep checks it again before it ends.
+                    crate::page_body::derivation_sweep::note_scope_entry(
+                        tx,
+                        &page.source_id,
+                        page.id,
+                    )?;
                     hid.push(json!({ "id": id, "now": true }));
                 }
             }
