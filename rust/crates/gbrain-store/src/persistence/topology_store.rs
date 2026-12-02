@@ -337,7 +337,7 @@ fn source_row(r: &SourceRecord) -> Value {
         "incarnation": r.incarnation,
         "archived": r.archived,
         "local_path": r.local_path,
-        "config": Value::Object(r.config.clone()),
+        "config": Value::Object((*r.config).clone()),
         "name": r.name,
         "last_commit": r.last_commit,
     })
@@ -938,7 +938,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                 if let Some(name) = name {
                     s.name = Some(name.clone());
                 }
-                s.config = config;
+                s.config = config.into();
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -968,7 +968,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                 name: Some(name.clone()),
                 local_path: local_path.clone(),
                 last_sync_at_us: None,
-                config: object(config, "config")?,
+                config: object(config, "config")?.into(),
                 incarnation: pg_uuid(incarnation)?,
                 archived: false,
                 created_at_us: now,
@@ -992,7 +992,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                 s.archived_at_us = Some(s.archived_at_us.unwrap_or(now));
                 s.archive_expires_at_us =
                     Some(s.archive_expires_at_us.unwrap_or(now + ARCHIVE_WINDOW_US));
-                s.config = config;
+                s.config = config.into();
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -1003,7 +1003,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                 s.archived = false;
                 s.archived_at_us = None;
                 s.archive_expires_at_us = None;
-                s.config = config;
+                s.config = config.into();
                 Ok(())
             })?;
             Ok(Value::Null)

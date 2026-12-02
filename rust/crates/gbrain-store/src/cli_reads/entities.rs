@@ -819,7 +819,7 @@ impl Store {
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             });
         }
         Ok(rows)

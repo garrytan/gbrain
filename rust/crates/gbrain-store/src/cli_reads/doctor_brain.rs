@@ -136,7 +136,7 @@ impl Store {
             rows.push((
                 page.source_id,
                 page.slug,
-                jsonb_value(&Value::Object(page.frontmatter)),
+                jsonb_value(&Value::Object(page.frontmatter.into_inner())),
             ));
         }
         rows.sort_by(|a, b| {

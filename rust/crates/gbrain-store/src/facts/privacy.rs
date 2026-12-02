@@ -1225,7 +1225,12 @@ fn origin_restricted_by(
     let fm = &page.frontmatter;
     let source = page.source_id.as_str();
     let restricted = if page.page_type == "atom" {
-        origin_where(read, source, fm.field_text("source_slug").as_deref(), closes)?
+        origin_where(
+            read,
+            source,
+            fm.field_text("source_slug").as_deref(),
+            closes,
+        )?
     } else if page.page_type == "question"
         || (page.page_type == "concept" && text(fm, "synthesized_by").is_some())
     {
@@ -1522,7 +1527,7 @@ mod tests {
         let plain = |page_type: &str, frontmatter: Value| {
             let mut page = base.clone();
             page.page_type = page_type.into();
-            page.frontmatter = frontmatter.as_object().unwrap().clone();
+            page.frontmatter = frontmatter.as_object().unwrap().clone().into();
             plain_page(&page)
         };
         assert!(plain("note", json!({})));

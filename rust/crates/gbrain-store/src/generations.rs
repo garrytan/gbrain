@@ -1670,7 +1670,13 @@ pub(crate) fn probe_items(read: &dyn KvRead, f: EachRow) -> Result<()> {
                 ("item_key", ProbeCell::text(&item_key)),
                 ("identity_hash", ProbeCell::text(&item.identity_hash)),
                 ("action", ProbeCell::text(&item.action)),
-                ("preimage", ProbeCell::opt_jsonb(item.preimage.as_ref())),
+                (
+                    "preimage",
+                    // The kept digits, as `preimage::text` prints them.
+                    item.preimage
+                        .as_ref()
+                        .map_or(ProbeCell::Null, |p| ProbeCell::text(&p.pg_text())),
+                ),
             ],
         })
     })

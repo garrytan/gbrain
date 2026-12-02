@@ -288,7 +288,7 @@ pub struct TypeOrphanRow {
 fn body_row(p: PageRecord) -> PageBodyRow {
     PageBodyRow {
         compiled_truth: p.compiled_truth.as_deref().map(str::to_owned),
-        frontmatter: jsonb_value(&Value::Object(p.frontmatter)),
+        frontmatter: jsonb_value(&Value::Object(p.frontmatter.into_inner())),
         slug: p.slug,
     }
 }
@@ -691,7 +691,7 @@ impl Store {
         Ok(pages
             .into_iter()
             .map(|p| ShelfPageRow {
-                frontmatter: jsonb_value(&Value::Object(p.frontmatter)),
+                frontmatter: jsonb_value(&Value::Object(p.frontmatter.into_inner())),
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
@@ -1117,7 +1117,7 @@ impl Store {
             rows.push(WhoCanReadRow {
                 owner_only: owner_only.page_hidden(&*read, &p, form)?,
                 folder_rule_ids: (!ids.is_empty()).then_some(ids),
-                frontmatter: jsonb_value(&Value::Object(p.frontmatter)),
+                frontmatter: jsonb_value(&Value::Object(p.frontmatter.into_inner())),
                 slug: p.slug,
                 source_id: p.source_id,
                 page_type: p.page_type,

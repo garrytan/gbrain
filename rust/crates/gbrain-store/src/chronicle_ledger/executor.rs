@@ -415,7 +415,7 @@ impl Store {
                     "compiled_truth": compiled,
                     "body_storage": if segmented { "segmented" } else { "inline" },
                     "body_bytes": body_bytes,
-                    "frontmatter": crate::jsonb::order_map(p.frontmatter.clone()),
+                    "frontmatter": crate::jsonb::order_map((*p.frontmatter).clone()),
                     "effective_date": p.effective_date_us.map(iso),
                     "effective_date_source": p.effective_date_source,
                     "content_hash": p.content_hash,

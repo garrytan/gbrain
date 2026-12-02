@@ -182,7 +182,7 @@ impl Store {
                     "id": page.id,
                     "slug": page.slug,
                     "source_id": page.source_id,
-                    "frontmatter": Value::Object(page.frontmatter),
+                    "frontmatter": Value::Object(page.frontmatter.into_inner()),
                 }));
             }
         }

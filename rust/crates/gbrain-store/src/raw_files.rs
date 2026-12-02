@@ -342,7 +342,7 @@ fn raw_row_at(
 
 /// The data of the `ordinal`th raw_data row of page `page_id`, or `None` when the page has fewer rows.
 pub(crate) fn raw_row_data(read: &dyn KvRead, page_id: u64, ordinal: u64) -> Result<Option<Value>> {
-    Ok(raw_row_at(read, page_id, ordinal)?.map(|(_, row)| row.data))
+    Ok(raw_row_at(read, page_id, ordinal)?.map(|(_, row)| row.data.into_inner()))
 }
 
 /// `UPDATE raw_data SET data = $data WHERE id = ordinal` for page `page_id`: replaces the row's data and keeps its
@@ -356,7 +356,7 @@ pub(crate) fn set_raw_row_data(
     let Some((key, mut row)) = raw_row_at(&*tx, page_id, ordinal)? else {
         return Ok(());
     };
-    row.data = data;
+    row.data = data.into();
     put_json(tx, &key, &row)
 }
 

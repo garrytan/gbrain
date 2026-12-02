@@ -160,7 +160,7 @@ fn page_ref_row(page: &PageRecord) -> Value {
         "source_id": page.source_id,
         "slug": page.slug,
         "type": page.page_type,
-        "frontmatter": Value::Object(page.frontmatter.clone()),
+        "frontmatter": Value::Object((*page.frontmatter).clone()),
     })
 }
 

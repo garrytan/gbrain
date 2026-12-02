@@ -841,8 +841,8 @@ fn guard_guest_page(
                 || old.title != record.title
                 || old.compiled_truth != record.compiled_truth
                 || old.timeline != record.timeline
-                || crate::trust::page_frontmatter_content(&old.frontmatter)
-                    != crate::trust::page_frontmatter_content(&record.frontmatter),
+                || crate::trust::page_frontmatter_content_exact(&old.frontmatter)
+                    != crate::trust::page_frontmatter_content_exact(&record.frontmatter),
         },
     };
     let context = crate::write_trust::stamp_context::current()?;

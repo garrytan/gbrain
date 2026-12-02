@@ -4346,7 +4346,7 @@ impl Store {
             tags.sort();
             out.push(json!({
                 "id": v.id, "page_id": v.page_id, "generation": v.body_generation, "slug": page.slug, "title": v.title,
-                "type": v.page_type, "frontmatter": crate::jsonb::order_map(v.frontmatter.clone()), "tags": tags,
+                "type": v.page_type, "frontmatter": crate::jsonb::order_map((*v.frontmatter).clone()), "tags": tags,
             }));
             if out.len() == 5000 {
                 break;

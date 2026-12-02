@@ -443,7 +443,7 @@ impl Store {
                 "slug": p.slug,
                 "type": p.page_type,
                 "retired": retired(&p.frontmatter),
-                "frontmatter": jsonb_order(Value::Object(p.frontmatter)),
+                "frontmatter": jsonb_order(Value::Object(p.frontmatter.into_inner())),
                 "folder_restricted": folder_restricted,
             }));
         }

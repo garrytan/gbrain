@@ -412,7 +412,7 @@ impl Store {
                     "timeline": v.timeline.as_deref(),
                     "title": v.title,
                     "type": v.page_type,
-                    "frontmatter": crate::jsonb::order_map(v.frontmatter),
+                    "frontmatter": crate::jsonb::order_map(v.frontmatter.into_inner()),
                     "tags": v.tags,
                 })
             })
