@@ -503,7 +503,7 @@ function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; prom
   const cutoff = new Date();
   cutoff.setMonth(cutoff.getMonth() - opts.minAgeMonths);
   return engine.listTakes({
-    resolved: false, active: true, sortBy: 'since_date', oldestFirst: true, sinceOnOrBefore: utcDate(cutoff),
+    resolved: false, active: true, eligibility: {}, sortBy: 'since_date', oldestFirst: true, sinceOnOrBefore: utcDate(cutoff),
     ungradedFirst: { promptVersion: opts.promptVersion, judgeModelId: opts.judgeModelId }, limit: opts.limit,
   });
 }
