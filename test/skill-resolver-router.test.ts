@@ -103,6 +103,8 @@ describe('parsePickerReply', () => {
     expect(parsePickerReply('Example: {"needed": false, "skills": []} -> Answer: {"needed": true, "skills": ["a"]}', known)).toEqual({ needed: true, ids: ['a'] });
     expect(parsePickerReply('Example:\n```json\n{"needed": false, "skills": []}\n```\nAnswer: {"needed": true, "skills": ["a"]}', known)).toEqual({ needed: true, ids: ['a'] });
     expect(parsePickerReply('Draft: {"needed": true, "skills": ["a"]}\n```json\n{"needed": false, "skills": []}\n```', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('Draft:\n```json\n{"needed": true, "skills": ["a"]}\n```\nFinal: []', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('Draft:\n```json\n{"needed": true, "skills": ["a"]}\n```\nNote {unmatched\nFinal: {"needed": false, "skills": []}', known)).toEqual({ needed: false, ids: [] });
   });
 });
 

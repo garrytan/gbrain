@@ -283,7 +283,7 @@ describe('turn rules', () => {
       'good morning', 'gm', 'do it', 'go ahead', 'proceed',
       '/review', '/ok', '/done', '$deploy', '$ok', '@deploy', '@nice',
       'ok, $ack', 'ok,$ack', 'thanks @done', 'yes ($nice)',
-      'copy-that', 'got-it', 'ok, copy-that', 'acme:ok', 'my_bad',
+      'copy-that', 'got-it', 'ok, copy-that', 'acme:ok', 'my_bad', 'my__bad', 'noted_',
       'done?', 'ok?', 'good?', 'thanks, now deploy it', 'ok, ship it', 'yes please review this', 'hi, check my email',
     ]) {
       expect(isAcknowledgement(real), `expected non-ack: ${real}`).toBe(false);
@@ -295,6 +295,8 @@ describe('turn rules', () => {
     await jsonCatalog(h, 'c', [
       { id: 'ack', name: 'ack', description: 'Acknowledge an alert in the incident tracker' },
       { id: 'acme:copy-that', name: 'copy-that', description: 'Copy selected clipboard snippets' },
+      { id: 'my__bad', name: 'my__bad', description: 'Revert a bad local change' },
+      { id: 'noted_', name: 'noted_', description: 'Append a quick note entry' },
     ]);
     const out = (await resolveSkills({ message: 'ok, $ack', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
     expect(out.no_skill).toBe(false);
@@ -302,6 +304,12 @@ describe('turn rules', () => {
     const hyphenOut = (await resolveSkills({ message: 'copy-that', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
     expect(hyphenOut.no_skill).toBe(false);
     expect(hyphenOut.suggestions.map(s => s.id)).toEqual(['acme:copy-that']);
+    const dblUnderOut = (await resolveSkills({ message: 'my__bad', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
+    expect(dblUnderOut.no_skill).toBe(false);
+    expect(dblUnderOut.suggestions.map(s => s.id)).toEqual(['my__bad']);
+    const trailUnderOut = (await resolveSkills({ message: 'noted_', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
+    expect(trailUnderOut.no_skill).toBe(false);
+    expect(trailUnderOut.suggestions.map(s => s.id)).toEqual(['noted_']);
   });
 
   test('with the gate off (top_gate 0), a weak match is still suggested: the ranker itself has no score threshold', async () => {

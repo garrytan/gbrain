@@ -73,28 +73,23 @@ Reply with only a single JSON object, no markdown fences or extra text: {"needed
 
 function extractJsonObjects(text: string): { text: string; end: number }[] {
   const out: { text: string; end: number }[] = [];
-  let depth = 0;
-  let start = -1;
+  const starts: number[] = [];
   let inStr = false;
   let esc = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
-    if (depth > 0 && inStr) {
+    if (starts.length > 0 && inStr) {
       if (esc) { esc = false; continue; }
       if (ch === '\\') { esc = true; continue; }
-      if (ch === '"') inStr = false;
+      if (ch === '"' || ch === '\n') { inStr = false; continue; }
       continue;
     }
-    if (depth > 0 && ch === '"') { inStr = true; continue; }
+    if (starts.length > 0 && ch === '"') { inStr = true; continue; }
     if (ch === '{') {
-      if (depth === 0) start = i;
-      depth++;
-    } else if (ch === '}' && depth > 0) {
-      depth--;
-      if (depth === 0 && start >= 0) {
-        out.push({ text: text.slice(start, i + 1), end: i + 1 });
-        start = -1;
-      }
+      starts.push(i);
+    } else if (ch === '}' && starts.length > 0) {
+      const start = starts.pop()!;
+      out.push({ text: text.slice(start, i + 1), end: i + 1 });
     }
   }
   return out;
@@ -131,6 +126,8 @@ export function parsePickerReply(text: string, known: ReadonlySet<string>): { ne
   for (const m of trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
     candidates.push({ text: m[1]!.trim(), end: m.index! + m[0].length });
   }
+  const trailingEmpty = /(?:^|[\s:])(\[\s*\])(?=\s*\.?\s*$)/.exec(trimmed);
+  if (trailingEmpty) candidates.push({ text: '[]', end: trimmed.length });
   candidates.sort((a, b) => b.end - a.end);
   for (const candidate of candidates) {
     try {
