@@ -2,10 +2,15 @@
 //! `unsetConfig`, `listConfigKeys` and `getAllConfig` of the PGLite engine.
 
 use crate::error::{Result, StoreError};
-use crate::kv::{KvRead, scan_prefix};
+use crate::kv::{KvRead, prefix_end};
 use crate::{Store, keys};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Bulk config reads (`getAllConfig`) exclude conversation archive ledger rows, matching the
+/// SQL engines' `WHERE key NOT LIKE 'transcripts.archive.ledger.%'`. Single-key `get_config`,
+/// `list_config_keys`, and `get_config_values` remain unfiltered.
+pub const BULK_EXCLUDED_CONFIG_PREFIX: &str = "transcripts.archive.ledger.";
 
 /// One row of `getConfigValues`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,21 +35,44 @@ pub(crate) fn read_config(read: &dyn KvRead, key: &str) -> Result<Option<String>
     }
 }
 
-fn scan_config(read: &dyn KvRead, prefix: &str) -> Result<Vec<(String, String)>> {
+fn scan_config_range(
+    read: &dyn KvRead,
+    start: &[u8],
+    end: &[u8],
+    out: &mut Vec<(String, String)>,
+    bad: &mut bool,
+) -> Result<()> {
+    if start >= end {
+        return Ok(());
+    }
+    read.scan(start, end, false, &mut |k, v| {
+        match (std::str::from_utf8(&k[1..]), std::str::from_utf8(v)) {
+            (Ok(key), Ok(value)) => out.push((key.to_string(), value.to_string())),
+            _ => *bad = true,
+        }
+        true
+    })
+}
+
+fn scan_config(
+    read: &dyn KvRead,
+    prefix: &str,
+    exclude_prefix: Option<&str>,
+) -> Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     let mut bad = false;
-    scan_prefix(
-        read,
-        &keys::text(keys::CONFIG, &[prefix]),
-        false,
-        &mut |k, v| {
-            match (std::str::from_utf8(&k[1..]), std::str::from_utf8(v)) {
-                (Ok(key), Ok(value)) => out.push((key.to_string(), value.to_string())),
-                _ => bad = true,
-            }
-            true
-        },
-    )?;
+    let start = keys::text(keys::CONFIG, &[prefix]);
+    let end = prefix_end(&start).unwrap_or_else(|| vec![0xFF; 64]);
+    if let Some(ex) = exclude_prefix {
+        let ex_start = keys::text(keys::CONFIG, &[ex]);
+        let ex_end = prefix_end(&ex_start).unwrap_or_else(|| vec![0xFF; 64]);
+        let left_end = ex_start.as_slice().min(end.as_slice());
+        scan_config_range(read, &start, left_end, &mut out, &mut bad)?;
+        let right_start = ex_end.as_slice().max(start.as_slice());
+        scan_config_range(read, right_start, &end, &mut out, &mut bad)?;
+    } else {
+        scan_config_range(read, &start, &end, &mut out, &mut bad)?;
+    }
     if bad {
         return Err(StoreError::new(
             crate::error::STORE_CORRUPT,
@@ -88,15 +116,18 @@ impl Store {
     pub fn list_config_keys(&self, prefix: &str) -> Result<Vec<String>> {
         config_key(prefix)?;
         Ok(self
-            .scan_config(&*self.read()?, prefix)?
+            .scan_config(&*self.read()?, prefix, None)?
             .into_iter()
             .map(|(key, _)| key)
             .collect())
     }
 
-    /// Every config entry. Mirrors `getAllConfig`.
+    /// Every config entry except bulk-excluded archive ledger rows. Mirrors `getAllConfig`.
     pub fn get_all_config(&self) -> Result<BTreeMap<String, String>> {
-        Ok(self.scan_config(&*self.read()?, "")?.into_iter().collect())
+        Ok(self
+            .scan_config(&*self.read()?, "", Some(BULK_EXCLUDED_CONFIG_PREFIX))?
+            .into_iter()
+            .collect())
     }
 
     /// `getConfigValues(keys)`: the stored `{key, value}` rows of the named keys, ordered by key,
@@ -125,8 +156,13 @@ impl Store {
 
     /// `scan_config` with the member-access flag read as `'1'` when the open-time scan could not
     /// store it (`Store::flag_assumed`).
-    fn scan_config(&self, read: &dyn KvRead, prefix: &str) -> Result<Vec<(String, String)>> {
-        let mut rows = scan_config(read, prefix)?;
+    fn scan_config(
+        &self,
+        read: &dyn KvRead,
+        prefix: &str,
+        exclude_prefix: Option<&str>,
+    ) -> Result<Vec<(String, String)>> {
+        let mut rows = scan_config(read, prefix, exclude_prefix)?;
         let flag = crate::access_flag::RESTRICTIONS_PRESENT_KEY;
         if self.flag_assumed && flag.starts_with(prefix) {
             rows.retain(|(key, _)| key != flag);
@@ -134,5 +170,125 @@ impl Store {
             rows.sort();
         }
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct RecordingKv {
+        rows: BTreeMap<Vec<u8>, Vec<u8>>,
+        visited: RefCell<Vec<String>>,
+    }
+
+    impl KvRead for RecordingKv {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(self.rows.get(key).cloned())
+        }
+
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            let iter: Vec<(&Vec<u8>, &Vec<u8>)> =
+                self.rows.range(start.to_vec()..end.to_vec()).collect();
+            if reverse {
+                for (k, v) in iter.into_iter().rev() {
+                    self.visited
+                        .borrow_mut()
+                        .push(String::from_utf8_lossy(&k[1..]).into_owned());
+                    if !f(k, v) {
+                        break;
+                    }
+                }
+            } else {
+                for (k, v) in iter {
+                    self.visited
+                        .borrow_mut()
+                        .push(String::from_utf8_lossy(&k[1..]).into_owned());
+                    if !f(k, v) {
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn bulk_config_scan_skips_excluded_prefix_range_without_visiting_rows() {
+        let mut rows = BTreeMap::new();
+        for (k, v) in [
+            ("search.mode", "balanced"),
+            ("transcripts.archive.enabled", "true"),
+            ("transcripts.archive.ledger", "exact-without-dot"),
+            ("transcripts.archive.ledger.", "bare-prefix"),
+            (
+                "transcripts.archive.ledger.conversations.claude-code.abc.2026-12-01",
+                "huge-blob-1",
+            ),
+            (
+                "transcripts.archive.ledger.conversations.codex.def.2026-12-02",
+                "huge-blob-2",
+            ),
+            ("transcripts.archive.ledger/", "right-after-dot"),
+            ("transcripts.archive.source", "conversations"),
+        ] {
+            rows.insert(config_key(k).unwrap(), v.as_bytes().to_vec());
+        }
+        let kv = RecordingKv {
+            rows,
+            visited: RefCell::new(Vec::new()),
+        };
+
+        let result: BTreeMap<String, String> =
+            scan_config(&kv, "", Some(BULK_EXCLUDED_CONFIG_PREFIX))
+                .unwrap()
+                .into_iter()
+                .collect();
+        let visited = kv.visited.borrow();
+
+        assert!(
+            visited
+                .iter()
+                .all(|k| !k.starts_with(BULK_EXCLUDED_CONFIG_PREFIX)),
+            "expected KV scan to skip excluded ledger range completely, visited: {:?}",
+            visited
+        );
+        assert_eq!(
+            result.get("search.mode").map(String::as_str),
+            Some("balanced")
+        );
+        assert_eq!(
+            result
+                .get("transcripts.archive.enabled")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            result.get("transcripts.archive.ledger").map(String::as_str),
+            Some("exact-without-dot")
+        );
+        assert_eq!(
+            result
+                .get("transcripts.archive.ledger/")
+                .map(String::as_str),
+            Some("right-after-dot")
+        );
+        assert_eq!(
+            result.get("transcripts.archive.source").map(String::as_str),
+            Some("conversations")
+        );
+        assert!(!result.contains_key("transcripts.archive.ledger."));
+        assert!(
+            !result.contains_key(
+                "transcripts.archive.ledger.conversations.claude-code.abc.2026-12-01"
+            )
+        );
     }
 }

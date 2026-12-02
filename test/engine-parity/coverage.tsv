@@ -471,12 +471,12 @@ replaceDerivedAliases	sync_aliases	yes	6	no	yes	yes	refuses:pages
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
-getConfig	config	yes	4	no	yes	yes	serves
-setConfig	config	yes	11	no	yes	yes	serves
+getConfig	config	yes	5	no	yes	yes	serves
+setConfig	config	yes	12	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
-listConfigKeys	config	yes	2	no	yes	yes	serves
-getAllConfig	config	yes	1	no	yes	yes	serves
-getConfigValues	config	yes	1	no	yes	yes	serves
+listConfigKeys	config	yes	3	no	yes	yes	serves
+getAllConfig	config	yes	2	no	yes	yes	serves
+getConfigValues	config	yes	2	no	yes	yes	serves
 readStoredConfigValue	config	no	0	no	-	-	-
 listSegmentedPages	withdrawal_pages	no	0	no	-	-	-
 invalidateWithdrawnPages	withdrawal_pages	no	0	no	-	-	-
