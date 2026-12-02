@@ -192,6 +192,7 @@ describe('test:stress runner', () => {
     ['a constant-false if: on the receipt step written as a block scalar', { runIf: '>-\n          false' }],
     ['a job if: that is never true on a normal run', { jobIf: '${{ !always() }}' }],
     ['a job if: that runs only on cancellation', { jobIf: 'cancelled()' }],
+    ['a job if: that also needs an earlier failure', { jobIf: "${{ failure() && github.event_name == 'push' }}" }],
   ] as const) {
     test(`a receipt lane disabled by ${what} does not claim the file: still a zero-executed failure`, () => {
       const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': claimsWorkflow(opts) });
@@ -234,6 +235,8 @@ describe('test:stress runner', () => {
     ['a job switched off with a quoted if: key', `jobs:\n  claims:\n    'if': false\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
     ['a require-executed check that runs before the receipt step', `jobs:\n  claims:\n    steps:\n${CHECK_STEP}${RUN_STEP}`],
     ['a require-executed check commented out inside its run block', `jobs:\n  claims:\n    steps:\n${RUN_STEP}      - run: |\n          # bun scripts/require-executed-tests.ts dir fixture-lane\n          echo off\n`],
+    ['a job variable that the receipt step sets back to 0', `jobs:\n  claims:\n    env:\n      GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n    steps:\n${RUN_STEP.replace("FIXTURE_BIN: '1'", "FIXTURE_BIN: '0'")}${CHECK_STEP}`],
+    ['a variable padded with spaces, which the test does not read as 1', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace("FIXTURE_BIN: '1'", "FIXTURE_BIN: ' 1 '")}${CHECK_STEP}`],
     ['a receipt command commented out inside its run block', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('        run: bash', '        run: |\n          # bash').replace(' bun test test/needs-bin.test.ts\n', ' bun test test/needs-bin.test.ts\n          echo off\n')}${CHECK_STEP}`],
   ] as const) {
     test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
@@ -243,6 +246,14 @@ describe('test:stress runner', () => {
       expect(r.out).toContain('zero tests executed');
     });
   }
+
+  test('a variable set on the job, not on the receipt step, still claims the file', () => {
+    const wf = `jobs:\n  claims:\n    env:\n      GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n    steps:\n${RUN_STEP.replace("        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n", '')}${CHECK_STEP}`;
+    const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+    const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+    expect(r.code, r.out).toBe(0);
+    expect(r.manifest.files[0]).toMatchObject({ status: 'not-stressed' });
+  });
 
   test('a switched-off receipt step for the file does not hide a later one that runs', () => {
     const wf = `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        if: false\n')}${RUN_STEP}${CHECK_STEP}`;
