@@ -1190,6 +1190,11 @@ store side: `Store::authenticate_bearer`, `Scope::from_principal` and `Scope::re
    The owner-only form (audit row A12) is the store's too: the schema version that picks it (closed before v320, the
    lineage function since) is the one in the record the store built, never the version the TypeScript engine scope
    recorded.
+   The store builds that record from the member the session opened for, not from the token's binding as it reads at
+   that moment. When the token is bound to another member by then (a rebind writes the binding, not the grant, so the
+   revision check in step 4 does not see it), the record build refuses `permission_denied` and nothing is read as the
+   new member (`Store::scope_caller_record`). A call refused there gives its session's handle back to the store at
+   once, so refused calls never use up the 4096 sessions of step 3.
 
 **HTTP fronts.** `gbrain serve --http` gates every request on a multi-user brain whatever process holds the
 store (`withHttpPrincipalSession`, `src/core/rust-engine/served/http-session.ts`): the owning process opens a principal session
