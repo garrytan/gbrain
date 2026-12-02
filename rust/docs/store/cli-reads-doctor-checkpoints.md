@@ -3,7 +3,7 @@
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 These are the `op_checkpoints` and `ingest_log` statements that `gbrain doctor` checks ran through `executeRaw`. PGLite and
-Postgres run the same SQL as before (`src/core/engine-sql/doctor-checkpoints.ts`; the three statements that splice a shared
+Postgres run the same SQL (`src/core/engine-sql/doctor-checkpoints.ts`; the three statements that splice a shared
 predicate are pinned by `test/doctor-checkpoints-sql.test.ts`). The TypeScript side is
 `src/core/rust-engine/store-members/doctor-checkpoints.ts`; the store side is `crates/gbrain-store/src/cli_reads/doctor_checkpoints.rs`.
 
@@ -34,13 +34,14 @@ pass row's `set_at`; the store keeps no dating row for a config key, so `row_val
 
 ## Managed-sync and checkpoint reads (served from the checkpoint, source and page records)
 
-Eight members read `op_checkpoints` rows the typed writers leave: the managed-sync cursor, failure and pass rows the typed
-managed-sync members write, purge parks (`recordPurgeFailureRecord`), identity downgrades (`recordIdentityDowngrades`) and the
-rows any caller stores with the typed `writeOpCheckpointRecord(s)`. A Rust brain used to answer each from an empty stub, so a
-parked purge, a blocked managed sync, an open identity downgrade or a held atom read as a clean doctor. The store side is
-`crates/gbrain-store/src/persistence/managed_checkpoint_reads.rs`; each read evaluates its statement over the parent rows
+Nine members read `op_checkpoints` rows the typed writers leave (eight in the table, the ninth below it): the managed-sync
+cursor, failure and pass rows the typed managed-sync members write, purge parks (`recordPurgeFailureRecord`), identity
+downgrades (`recordIdentityDowngrades`) and the rows any caller stores with the typed `writeOpCheckpointRecord(s)`. A parked
+purge, a blocked managed sync, an open identity downgrade or a held atom therefore shows in `gbrain doctor` on a Rust brain.
+The store side is `crates/gbrain-store/src/persistence/managed_checkpoint_reads.rs`; each read evaluates its statement over the parent rows
 (`op_checkpoint.rs`), the source records and the page records, in byte order, and answers in the order the statement's
-`ORDER BY` names (a statement with none answers in fingerprint or source id order).
+`ORDER BY` names (a statement with none answers in fingerprint or source id order). `listHeldManagedAtomRows` keeps the earliest row of each
+request by `requestId COLLATE "C"` on Postgres and PGLite, so every engine orders requests by byte.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
@@ -61,7 +62,20 @@ parked purge, a blocked managed sync, an open identity downgrade or a held atom 
 `listCredentialResealHoldRows` reads the credential re-chunk holds, which only the credential re-seal migration writes, through
 `executeRaw`. A Rust brain refuses `executeRaw` and has no other writer, so the member answers `[]` without a store call. This is a
 known loss: a Rust brain never reports a credential re-chunk hold in `gbrain doctor`. A later writer must feed
-`listCredentialResealHoldRows` to close it. (`readOpCheckpointKeys` is also unwritten by a managed-sync pass here.)
+`listCredentialResealHoldRows` to close it.
+
+## Behaviors every engine shares
+
+The Rust reads match the SQL statement for statement, so they keep four of its limits, each tracked as a `TODOS.md` row:
+
+- `listHeldManagedAtomRows` drops a held row when any completed row of the same source, incarnation, kind, page (or locator)
+  and content hash exists, whether or not it came after the hold (`doctor-held-atoms-earlier-completion`).
+- `listCheckpointBlockedSources` joins a cursor to its source by id and archive flag only, so a cursor of an earlier
+  incarnation still counts (`doctor-checkpoint-blocked-incarnation`).
+- `listUnfinishedManagedSyncCursors` drops a cursor that a failure row written before it accompanies, so a resumed sync that
+  fails again can read as healthy (`doctor-resumed-sync-failed-again`).
+- `listManagedSyncPassStops` ignores the source's archive flag, so an archived source's old stop still counts
+  (`doctor-archived-source-pass-stop`).
 
 `crates/gbrain-store/tests/cli_reads_doctor_checkpoints.rs` covers the three served stores and `crates/gbrain-store/tests/persistence_managed_checkpoint_reads.rs` the managed-sync reads. `test/engine-parity/managed-checkpoints-on-rust.test.ts` fills each with real rows and compares the three engines. `test/engine-parity/doctor-checkpoints.test.ts`
 runs every member on PGLite, Postgres and Rust and compares them.

@@ -16,14 +16,22 @@ store keeps (`src/core/rust-engine/store-members/repair-bookkeeping.ts`).
 | `deleteOrphanBinding(binding)` | deletes the binding when it is still an orphan | `false`: no binding is an orphan |
 | `readLoopFactState(loopId, { lock })` | the loop, its commitment fact and whether another open loop holds the fact; `lock` adds `FOR UPDATE` | `facts::loops` `read_loop_fact_state`; `lock` is moot, as the store serializes writes |
 | `expireSourceFactNow(factId, sourceId)` | expires one unexpired fact of the source now | `facts::loops` `expire_source_fact_now` (`rust/docs/store/facts.md`, "Open loops") |
-| `readConnectorFactCounts(factSource)` | `{ active, stuck }`: the unexpired facts of a connector and those with no page slug or on an archived or missing source | `facts::connector_retirement` `read_connector_fact_counts`, over `every_fact` |
-| `listConnectorFactGroups(factSource)` | the unexpired facts that name a page, grouped by source and slug (byte order), with their ids | `facts::connector_retirement` `list_connector_fact_groups` |
-| `listOwnedConnectorFacts(sourceId, ids, factSource, slug, { lock })` | of the ids, the unexpired facts of the source, connector and page; `lock` adds `FOR UPDATE` | `facts::connector_retirement` `list_owned_connector_facts` through `read_fact`; `lock` is moot, as the store serializes writes |
-| `expireConnectorFacts(sourceId, ids, factSource)` | expires the unexpired facts of the ids in the source that carry the connector, and returns the ids changed | `facts::connector_retirement` `expire_connector_facts`, the `write_fact` path `expireSourceFactNow` uses: no new record kind, format number or coordinator write path |
+| `readConnectorFactCounts(factSource)` | `{ active, stuck }`: the unexpired facts of a connector and those with no page slug or on an archived or missing source | `facts::connector_retirement` `read_connector_fact_counts`, walking the facts source by source (`for_each_source_fact`), so only the counts are kept |
+| `listConnectorFactGroups(factSource)` | the unexpired facts that name a page, grouped by source and slug (`COLLATE "C"` on Postgres, so byte order on every engine), with their ids | `facts::connector_retirement` `list_connector_fact_groups`, walking the facts source by source and keeping only the ids |
+| `listOwnedConnectorFacts(sourceId, ids, factSource, slug, { lock })` | of the ids (bound as `bigint[]`), the unexpired facts of the source, connector and page; `lock` adds `FOR UPDATE` | `facts::connector_retirement` `list_owned_connector_facts` through `read_fact`; `lock` is moot, as the store serializes writes |
+| `expireConnectorFacts(sourceId, ids, factSource)` | expires the unexpired facts of the ids (bound as `bigint[]`) in the source that carry the connector, and returns the ids changed | `facts::connector_retirement` `expire_connector_facts`, the `write_fact` path `expireSourceFactNow` uses: no new record kind, format number or coordinator write path |
 | `listConnectorSources({ lock })` | every source whose `config.kind` is a connector kind; `lock` share-locks them in id order | `listSourceRecords` filtered on the connector kinds, with `readSourceIncarnation`; `lock` sorts by id |
 | `listOrphanConnectorCheckpoints(loadable, bounds, limit)` | the orphan predicate below, by op then fingerprint | `persistence::connector_orphans` |
 | `countConnectorCheckpointsKeyed(keys)` | checkpoint rows keyed by one of the keys (retry rows by `checkpointKey`) | `persistence::connector_orphans` |
 | `deleteOrphanConnectorCheckpoint(row, loadable, bounds)` | deletes the row when its stamp is unchanged and it is still an orphan | `persistence::connector_orphans` |
+
+The four connector-fact members serve the Apple Contacts source preview and removal (`src/core/apple-contacts/person-facts.ts`:
+`countPersonFacts`, `retireAllPersonFacts`) and the `retire_connector_facts` preparer
+(`src/core/persistence/connector-fact-retirement.ts`). Fact ids reach the store as JavaScript numbers, and the Rust
+`listOwnedConnectorFacts` and `expireConnectorFacts` refuse a call with an id that is not a safe integer. The holders record of that source (`apple-contacts-person-facts`) is read and
+written with the existing `readOpCheckpointRecords` and `writeOpCheckpointRecord` members, which a Rust brain also serves.
+`expireConnectorFacts` is in `UNMAPPED_WRITE_MEMBERS` (`src/shadow/write-map.ts`), as is the holders write through
+`writeOpCheckpointRecord`, so the shadow comparison does not map them.
 
 ## Orphan connector checkpoints
 
