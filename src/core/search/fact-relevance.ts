@@ -47,7 +47,7 @@ import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
 import { withVectorSettings } from './vector-settings.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './saved-facts-match.ts';
-import type { SlotRow } from '../facts/slots.ts';
+import { SCOPED_SLOT_BASES, type SlotRow } from '../facts/slots.ts';
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);
@@ -392,16 +392,37 @@ export async function countUncomparableFacts(engine: BrainEngine, scope: FactPoo
  * the pool's read policy, so a row the caller cannot see never shapes a window the caller sees; ordered by valid_from, id.
  * A row whose stored valid_until has passed still ends the value before it; withdrawn and superseded rows never do.
  */
-export async function readSlotRows(engine: BrainEngine, scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
+export async function readSlotRows(
+  engine: BrainEngine,
+  scope: FactPoolScope,
+  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>,
+  opts?: { includeScoped?: boolean },
+): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
   if (!slots.length) return [];
   const { where, params } = poolPredicate(scope, { includeExpired: true });
   const n = params.length;
-  return engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
+  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
+  const matchSql = includeScoped
+    ? `EXISTS (
+         SELECT 1 FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]) AS s(source_id, entity_slug, dimension)
+         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
+           AND (f.dimension = s.dimension OR (s.dimension = ANY($${n + 4}::text[]) AND f.dimension LIKE s.dimension || ':%'))
+       )`
+    : `(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
+  const args = [
+    ...params,
+    slots.map(s => s.source_id),
+    slots.map(s => s.entity_slug),
+    slots.map(s => s.dimension),
+    ...(includeScoped ? [[...SCOPED_SLOT_BASES]] : []),
+  ];
+  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
     `SELECT ${COLS} FROM facts f
      WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}
-       AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))
+       AND ${matchSql}
      ORDER BY f.valid_from, f.id`,
-    [...params, slots.map(s => s.source_id), slots.map(s => s.entity_slug), slots.map(s => s.dimension)]);
+    args);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
 }
 
 /** Maximum dated facts read per branch for one entity in the general temporal-history arm. */
@@ -432,7 +453,8 @@ export async function readEntityDatedFacts(
     let dimSql = '';
     if (dims) {
       params.push(dims);
-      dimSql = ` AND (f.dimension IS NULL OR f.dimension = ANY($${nextParam++}::text[]))`;
+      const dimParam = nextParam++;
+      dimSql = ` AND (f.dimension IS NULL OR f.dimension = ANY($${dimParam}::text[]) OR split_part(f.dimension, ':', 1) = ANY($${dimParam}::text[]))`;
     }
     const baseWhere = `${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
          AND f.source_id = $${pred.params.length + 1} AND f.entity_slug = ANY($${pred.params.length + 2}::text[])

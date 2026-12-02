@@ -909,7 +909,12 @@ secret that holds the token instead of pasting it."*
 
 Vendor key prefixes (OpenAI, Anthropic, Voyage, GitHub, GitLab, Slack, AWS, Google,
 Stripe, SendGrid, Twilio, Supabase, npm, Hugging Face, DigitalOcean, OpenRouter,
-Groq, xAI, Perplexity, Replicate, gbrain tokens), JWTs, `Bearer` tokens, private keys, database URLs carrying a
+Groq, xAI, Perplexity, Replicate, gbrain tokens), JWTs, password-manager share
+links carrying decryption keys in the URL fragment
+(`password_manager_share_link`: 1Password, Bitwarden Send, Proton Pass, Keeper
+One-Time Share and Yopass — the URL stays readable and only the fragment key is
+redacted; links without a fragment, non-share vault routes and placeholders are
+skipped), `Bearer` tokens, private keys, database URLs carrying a
 password, `http(s)` URLs carrying a password (`url_credentials`) and
 `Authorization: Basic` credentials (`basic_auth`). A private key is caught
 even when a snippet or chunk cut off its `BEGIN` or `END` line: the key body

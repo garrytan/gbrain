@@ -15,7 +15,7 @@
  * on starter/full, while the seven-verb surface remains memory-only.
  */
 
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, lstatSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import type { BrainEngine } from '../../core/engine.ts';
@@ -653,6 +653,7 @@ export async function cmdRemove(args: string[]): Promise<void> {
   }
   const dest = resolveDest(a);
   try {
+    const recordedBefore = loadBridgeState().entries.some(e => e.harness === a.harness && e.dest === dest);
     const result = removeHarnessBridge({
       harness: a.harness,
       destDir: dest,
@@ -660,14 +661,26 @@ export async function cmdRemove(args: string[]): Promise<void> {
       dryRun: a.dryRun,
       nowIso: new Date().toISOString(),
     });
-    // Silent-no-op guard: nothing owned at THIS (harness, dest), but the
-    // ledger knows other installs for the harness — name them instead of
-    // printing a success-shaped zero.
+    // Silent-no-op guard: nothing owned at THIS (harness, dest), so distinguish
+    // a shared-only record from an unrecorded destination (skipping the warning
+    // when this call just retired a deleted entry).
     if (result.removedFiles.length === 0 && result.keptEdited.length === 0 && result.notOwned.length === 0) {
-      const others = loadBridgeState()
-        .entries.filter(e => e.harness === a.harness && e.dest !== dest)
+      const entries = loadBridgeState().entries;
+      const remaining = entries.find(e => e.harness === a.harness && e.dest === dest);
+      const others = entries
+        .filter(e => e.harness === a.harness && e.dest !== dest)
         .map(e => e.dest);
-      if (others.length > 0) {
+      if (remaining && ownedBridgeSlugs(remaining).length === 0) {
+        let destMissing = false;
+        if (a.dryRun) {
+          try { lstatSync(dest); } catch (err) { destMissing = (err as NodeJS.ErrnoException).code === 'ENOENT'; }
+        }
+        console.error(
+          destMissing
+            ? `note: ${dest} has only shared files recorded and no longer exists; re-run without dry run to retire the ledger entry.`
+            : `note: ${dest} has only shared files recorded; shared convention files are kept.`,
+        );
+      } else if (!recordedBefore && others.length > 0) {
         console.error(
           `note: no bridge install recorded at ${dest}; this harness has installs at: ${others.join(', ')} (pass --dest).`,
         );

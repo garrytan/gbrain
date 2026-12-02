@@ -35,6 +35,7 @@ beforeAll(async () => {
   await page(ALICE, 'person', 'Alice Example');
   await page('people/bob-example', 'person', 'Bob Example', { superseded_by: ALICE });
   await page('companies/acme-example', 'company', 'Acme Example');
+  await page('notes/office-note', 'note', 'Office Note');
 }, 60_000);
 afterAll(async () => { await engine.disconnect(); });
 afterEach(() => { __setChatTransportForTests(null); resetGateway(); });
@@ -46,18 +47,28 @@ function stub(answer: (opts: ChatOpts) => ChatResult | Promise<ChatResult>): Cha
 }
 
 describe('tagSlots', () => {
-  test('makes no call when no fact is an exactly named live person of a slot kind', async () => {
+  test('makes no call when no fact is an exactly named live entity page of a slot kind', async () => {
     const seen = stub(() => reply('{"slots":[]}'));
     const rows = [
       fact('Alice Example moved to Lisbon.', 'fact', ALICE),
       fact('Alice Example wants to live in Lisbon.', 'preference', ALICE),
-      fact('Acme Example opened an office in Porto.', 'fact', 'companies/acme-example'),
+      fact('Office Note mentioned Porto.', 'fact', 'notes/office-note'),
       fact('Bob Example moved to Porto.', 'fact', 'people/bob-example'),
       fact('Someone moved to Porto.', 'fact', null),
     ];
     const out = await tagSlots(engine, 'default', rows, [false, true, true, true, true]);
     expect(out).toEqual({ rows, called: false, failed: false });
     expect(seen).toHaveLength(0);
+  });
+
+  test('includes non-person entity pages with their entity type in the prompt line', async () => {
+    const seen = stub(() => reply(JSON.stringify({ slots: [{ i: 1, dimension: 'hq', value: 'Porto' }] })));
+    const rows = [fact('Acme Example moved its headquarters to Porto.', 'event', 'companies/acme-example')];
+    const out = await tagSlots(engine, 'default', rows, [true]);
+    expect(out.called).toBe(true);
+    expect(out.failed).toBe(false);
+    expect(seen[0]!.messages).toEqual([{ role: 'user', content: '1. [Acme Example (company)] Acme Example moved its headquarters to Porto.' }]);
+    expect(out.rows as unknown[]).toEqual([{ ...rows[0]!, dimension: 'location', value: 'Porto' }]);
   });
 
   test('sends only the candidates and keeps each valid slot once, normalized', async () => {
@@ -79,7 +90,7 @@ describe('tagSlots', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.system).toBe(SLOT_TAG_SYSTEM);
     expect(seen[0]!.messages).toEqual([{ role: 'user', content:
-      '1. [Alice Example] Alice Example moved to Lisbon.\n2. [Alice Example] Alice Example joined Acme Example as head of design.' }]);
+      '1. [Alice Example (person)] Alice Example moved to Lisbon.\n2. [Alice Example (person)] Alice Example joined Acme Example as head of design.' }]);
     expect(out.rows as unknown[]).toEqual([
       { ...rows[0]!, dimension: 'location', value: 'Lisbon' },
       rows[1]!,
@@ -146,7 +157,7 @@ describe('through extract-conversation-facts', () => {
     }
     expect(tags).toHaveLength(1);
     expect(tags[0]!.messages).toEqual([{ role: 'user', content:
-      '1. [Alice Example] Alice Example joined Acme Example as head of design.\n2. [Alice Example] Alice Example works from a studio in Lisbon.' }]);
+      '1. [Alice Example (person)] Alice Example joined Acme Example as head of design.\n2. [Alice Example (person)] Alice Example works from a studio in Lisbon.' }]);
     expect(rows.filter(r => r.fact.endsWith('Lisbon.')).map(r => [r.fact, r.entity_slug, r.dimension])).toEqual([
       ['Alice moved to Lisbon.', ALICE, null], ['Alice Example works from a studio in Lisbon.', ALICE, null]]);
     expect(rows.filter(r => r.dimension)).toEqual([{ fact: 'Alice Example joined Acme Example as head of design.', entity_slug: ALICE, dimension: 'role', value: 'head of design' }]);
