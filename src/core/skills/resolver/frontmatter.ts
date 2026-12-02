@@ -200,6 +200,8 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
   let fenceChar = '';
   let fenceLen = 0;
   let inTriggerSection = false;
+  let sawTriggerLine = false;
+  let sawTriggerBullet = false;
   let triggerChars = 0;
   for (const line of bodyText.split('\n')) {
     const trimmed = line.trim();
@@ -230,16 +232,36 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
       const heading = cleanText(rawHeading.replace(/[`*_]/g, ''));
       const lower = heading.toLowerCase();
       inTriggerSection = level <= 3 && (lower === 'when to use' || lower === 'triggers' || lower === 'trigger phrases');
+      sawTriggerLine = false;
+      sawTriggerBullet = false;
       if (level <= 3 && heading && !GENERIC_REF_HEADINGS.has(lower) && headings.length < MAX_REF_HEADINGS) headings.push(heading);
       continue;
     }
-    if (inTriggerSection && trimmed && triggerChars < MAX_REF_SECTION_CHARS) {
-      const cleaned = cleanText(trimmed.replace(/^[-*+]\s+/, ''));
-      if (cleaned) { triggerSectionLines.push(cleaned); triggerChars += cleaned.length + 1; }
+    if (!inTriggerSection) continue;
+    if (!trimmed) {
+      if (sawTriggerLine) inTriggerSection = false;
+      continue;
+    }
+    const isBullet = /^(?:[-*+]|\d+[.)])\s+/.test(trimmed);
+    if (sawTriggerBullet && !isBullet) {
+      inTriggerSection = false;
+      continue;
+    }
+    if (triggerChars < MAX_REF_SECTION_CHARS) {
+      const cleaned = cleanText(trimmed.replace(/^(?:[-*+]|\d+[.)])\s+/, ''));
+      if (cleaned) {
+        const piece = cleaned.slice(0, MAX_REF_SECTION_CHARS - triggerChars);
+        if (piece) {
+          triggerSectionLines.push(piece);
+          triggerChars += piece.length + 1;
+          sawTriggerLine = true;
+          if (isBullet) sawTriggerBullet = true;
+        }
+      }
     }
   }
   for (const h of headings) addTrigger(h);
-  if (triggerSectionLines.length) addTrigger(triggerSectionLines.join(' ; ').slice(0, MAX_REF_SECTION_CHARS));
+  for (const line of triggerSectionLines) addTrigger(line);
 
   const yamlDesc = fm && typeof fm.description === 'string' ? cleanText(fm.description) : '';
   const whenToUse = fm ? cleanText(fm.when_to_use ?? fm['when-to-use'] ?? '') : '';

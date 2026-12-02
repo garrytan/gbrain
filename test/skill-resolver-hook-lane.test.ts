@@ -42,6 +42,7 @@ import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warm
 import { HOOK_FIELD_CAP, readHookFields, readJsonFields } from '../src/core/skills/resolver/hook-input.ts';
 import { historyShrank, sessionKey } from '../src/core/skills/resolver/session.ts';
 import { MESSAGE_CAP_BYTES } from '../src/core/skills/resolver/resolve.ts';
+import { RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { dailyLogFile, LANE_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { renderPinnedBlock } from '../src/core/skills/resolver/pinned-block.ts';
 
@@ -664,10 +665,10 @@ describe('skill-resolver lane: project catalog', () => {
     const r = await hook(b, cmd, { prompt: 'deploy the widget', session_id: 'inc-1' }, WIDE);
     expect(r.exitCode).toBe(0);
     expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'error', code: 'skill_index_incompatible' });
-    // Wait for background rebuild of claude-code-user to restore ranker.version === 2.
+    // Wait for background rebuild of claude-code-user to restore the current ranker version.
     let rebuilt = false;
     for (let i = 0; i < 100 && !rebuilt; i++) {
-      try { rebuilt = readJson(userReceiptPath).ranker.version === 2; } catch { /* mid-write */ }
+      try { rebuilt = readJson(userReceiptPath).ranker.version === RANKER_VERSION; } catch { /* mid-write */ }
       if (!rebuilt) await Bun.sleep(100);
     }
     expect(rebuilt).toBe(true);

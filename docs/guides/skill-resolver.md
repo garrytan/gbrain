@@ -12,10 +12,10 @@ model.
   `gbrain setup <claude-code|codex|hermes> --skill-loading resolve` (OpenClaw and
   Pi: the plugin and extension below; Cursor: pinned skills only, below).
   Setup writes nothing for it otherwise.
-- **Words, plus meaning when the brain can embed.** Word matching (BM25F v2)
-  over the catalog's names, descriptions, triggers, routing rows, bounded
-  `references/*.md` child docs, and the first 4 KB of each body, done on the
-  machine. When the brain has an embedding
+- **Words, plus meaning when the brain can embed.** Word matching (BM25F v3)
+  over each skill's core fields (name, description, first 4 KB of body),
+  disjunctive trigger and routing phrases, and per-file bounded
+  `references/*.md` child docs, done on the machine. When the brain has an embedding
   model, Claude Code and Codex turns also rank by meaning with
   [skill vectors](#skill-vectors), which sends each message to that
   embedding provider. With no embedding model and the
@@ -85,15 +85,16 @@ One catalog per skill set. Names are 1-64 characters of `a-z`, `0-9`, `_` and
   Each ranks with its own variant; the session's no-repeat set and budget are
   shared.
 
-The ranker variant (v2, tokenizer `gbrain-skill-lex-v2`) is chosen per
+The ranker variant (v3, tokenizer `gbrain-skill-lex-v2`) is chosen per
 catalog: **T** when at least 25% of skills carry triggers or routing rows, else
-**D**. Both variants index triggers, routing rows and `references/*.md` docs
-with non-empty field-length averages and sub-linear length dampening so large
-consolidated hub skills are not drowned out by long trigger lists or bodies.
-A rebuild keeps T until the share drops below 20%. Existing v1 indexes are
-flagged `ranker_changed` / `skill_index_incompatible` and rebuild
-automatically on the hook lane and OpenClaw worker. Constants are recorded in
-the receipt.
+**D**. Both variants score each trigger or routing phrase and each
+`references/*.md` child doc as its own candidate with IDF phrase coverage and
+multiple-testing dampening on large multi-workflow hubs, so casual turns cannot
+accumulate single-word hits across hundreds of hoisted triggers while specific
+child-workflow matches still clear `top_gate`. A rebuild keeps T until the
+share drops below 20%. Existing v1 and v2 indexes are flagged `ranker_changed`
+/ `skill_index_incompatible` and rebuild automatically on the hook lane and
+OpenClaw worker. Constants are recorded in the receipt.
 
 ## Hook lane: Claude Code and Codex
 
