@@ -18,7 +18,8 @@ by this build's next writable open (`seed::mark_seeded_at_open`), unless the cal
 leaves the number alone, and the seed's first write (`seed::claim`, a follow writer, `replace_interval`)
 moves it to 19. A read-only open writes nothing and reads the store as it is. A store at a native format below 7 that holds a manifest (the v0.60.766.0
 addon's shape) is upgraded to 7 first, then moved to 19. A seed call inside a transaction publishes the number (`FORMAT` and the open handle) when the transaction commits, and not
-before; a rollback leaves both at the native number. A restore of a backup of such a store at 7 compares the archived number with the one it verified before its own open, so the
+before; publishing runs one call at a time, and if `FORMAT` is missing from the directory of an open store the call fails
+with `store_io` and the handle stays at 7 until the next open rebuilds the file; a rollback leaves both at the native number. A restore of a backup of such a store at 7 compares the archived number with the one it verified before its own open, so the
 restored store ends at 19 and the restore still succeeds. A native brain without a manifest never moves to
 19. Follow, digest and drill copies keep the number the store has.
 

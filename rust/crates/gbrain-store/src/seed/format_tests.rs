@@ -536,6 +536,32 @@ fn concurrent_imports_into_a_new_store_all_succeed() {
     }
 }
 
+/// `FORMAT` missing from an open store (deleted behind its back): a seed call that commits cannot publish the number,
+/// so it fails with `STORE_IO` and the handle stays at 7 rather than reporting a number the directory does not hold.
+/// The next open rebuilds `FORMAT` from the committed record.
+#[test]
+fn a_missing_format_file_fails_the_seed_call_and_leaves_the_handle_at_the_native_number() {
+    let dir = fresh_dir("format-missing").join("brain");
+    let store = open(&dir);
+    fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+    let error = store
+        .import_relation("seed-1", "config", vec![config_row("k", "v")])
+        .expect_err("a missing FORMAT is not published");
+    assert_eq!(error.code, crate::error::STORE_IO, "{}", error.message);
+    assert_eq!(store.info().format_version, 7);
+    assert!(!dir.join(FORMAT_FILE).exists());
+    drop(store);
+    let store = open(&dir);
+    assert!(dir.join(FORMAT_FILE).exists());
+    store
+        .import_relation("seed-1", "config", vec![config_row("k", "v")])
+        .unwrap();
+    assert_eq!(store.info().format_version, 19);
+    drop(store);
+    assert_eq!(numbers(&dir), (19, 19));
+    clean(&dir);
+}
+
 /// A closed store a seed of the previous build left part way: a seed record at the native number.
 fn partial_dir(name: &str) -> PathBuf {
     let dir = seeded_dir(name);

@@ -50,7 +50,9 @@ pub use follow::{
 };
 pub use not_copied::{GapRows, LossKind, NOT_COPIED, NotCopied};
 
-use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, StoreError};
+use crate::error::{
+    CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, STORE_IO, StoreError,
+};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageRecord, read_page_by_id};
 use crate::sources::{read_source, source_key};
@@ -446,8 +448,9 @@ static PUBLISH_FORMAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl Store {
     /// After a seed call committed: `FORMAT` follows the committed record by atomic rename (as a restore's brain id
     /// does), then the open handle reports the seeded-store number; the next open repairs `FORMAT` if this is cut short.
-    /// A failure to write `FORMAT` fails the call and leaves the handle at the number `FORMAT` holds, so the retry
-    /// stores nothing again and writes `FORMAT` then.
+    /// A failure to write `FORMAT`, or a `FORMAT` that is missing, fails the call (`STORE_IO`) and leaves the handle at
+    /// the number `FORMAT` holds, so the retry stores nothing again and writes `FORMAT` then (after the next open, for a
+    /// missing file).
     /// Calls publish one at a time (`PUBLISH_FORMAT`), and each looks at the handle again once it holds the lock, so
     /// concurrent calls on one store all succeed: the first writes `FORMAT`, the others find the number published.
     /// It reads the committed state, so a call inside a transaction publishes nothing until the transaction commits
@@ -464,9 +467,16 @@ impl Store {
         let Some(stored) = stored.filter(|s| format::is_seeded(s.format_version)) else {
             return Ok(());
         };
-        if let Some(dir) = &self.dir
-            && let Some(mut on_disk) = format::read(dir)?
-        {
+        if let Some(dir) = &self.dir {
+            // A `FORMAT` that is missing (deleted while the store is open) is not rebuilt here: the call fails and the
+            // handle stays at the number it had, rather than reporting a number no file holds. The next open writes
+            // `FORMAT` from the committed record, and a retry then finds the number published.
+            let Some(mut on_disk) = format::read(dir)? else {
+                return Err(StoreError::new(
+                    STORE_IO,
+                    "FORMAT is missing from the brain directory, so the seeded store format could not be published; reopen the store to rebuild it",
+                ));
+            };
             on_disk.format_version = stored.format_version;
             format::write(dir, &on_disk)?;
         }
