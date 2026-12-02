@@ -97,10 +97,9 @@ export function operatorConfigCoreSymlinks(repoDir = '/'): boolean | null {
   if (operatorSymlinksConfig?.key === key && Date.now() - operatorSymlinksConfig.at < OPERATOR_CONFIG_TTL_MS) {
     return operatorSymlinksConfig.value;
   }
-  const env = { ...gitChildEnv(), LC_ALL: 'C' };
   const parse = (scope: '--global' | '--system'): { ok: boolean; value: boolean | null } => {
     const run = spawnSync('git', ['config', scope, '--includes', '--bool', '--get', 'core.symlinks'], {
-      ...operatorConfigOptions(), cwd: repoDir, env, stdio: ['ignore', 'pipe', 'ignore'],
+      ...operatorConfigOptions(), cwd: repoDir, env: { ...gitChildEnv(), LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'],
     });
     if (run.status === 0) {
       const out = run.stdout.toString('utf8').trim();
@@ -109,10 +108,10 @@ export function operatorConfigCoreSymlinks(repoDir = '/'): boolean | null {
     return { ok: run.status === 1, value: null };
   };
   const globalRes = parse('--global');
-  const rawNoSystem = (env as Record<string, string | undefined>).GIT_CONFIG_NOSYSTEM;
+  const rawNoSystem = (gitChildEnv() as Record<string, string | undefined>).GIT_CONFIG_NOSYSTEM;
   const noSystem = rawNoSystem !== undefined && (() => {
     const p = spawnSync('git', ['-c', `gbrain.v=${rawNoSystem}`, 'config', '--no-includes', '--bool', '--get', 'gbrain.v'], {
-      ...operatorConfigOptions(), env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, stdio: ['ignore', 'pipe', 'ignore'],
+      ...operatorConfigOptions(), env: { ...gitChildEnv(), LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, stdio: ['ignore', 'pipe', 'ignore'],
     });
     return p.status === 0 && p.stdout.toString('utf8').trim() === 'true';
   })();
