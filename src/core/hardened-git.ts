@@ -88,21 +88,28 @@ function rememberOperatorConfig(key: string, stdout: Buffer | null): string[] {
 }
 
 /**
- * The operator's system/global `core.symlinks` boolean, read from `/` so no repository config takes part.
+ * The operator's global/system `core.symlinks` boolean for `repoDir` (global overrides system; `--global` and `--system`
+ * evaluate `includeIf.gitdir` for `repoDir` without reading repository-local `.git/config` or local includes).
  * Returns `false` when operator config disables symlinks, `true` when enabled, or `null` when unset/unreadable.
  */
-export function operatorConfigCoreSymlinks(): boolean | null {
-  const key = operatorConfigKey();
+export function operatorConfigCoreSymlinks(repoDir = '/'): boolean | null {
+  const key = `${operatorConfigKey()}\0${repoDir}`;
   if (operatorSymlinksConfig?.key === key && Date.now() - operatorSymlinksConfig.at < OPERATOR_CONFIG_TTL_MS) {
     return operatorSymlinksConfig.value;
   }
-  const run = spawnSync('git', ['config', '--includes', '--bool', '--get', 'core.symlinks'], {
-    ...operatorConfigOptions(),
-    env: { ...gitChildEnv(), LC_ALL: 'C' },
-    stdio: ['ignore', 'pipe', 'ignore'],
-  });
-  const out = run.status === 0 ? run.stdout.toString('utf8').trim() : '';
-  const value = out === 'false' ? false : out === 'true' ? true : null;
+  const env = { ...gitChildEnv(), LC_ALL: 'C' };
+  const parse = (scope: '--global' | '--system'): { ok: boolean; value: boolean | null } => {
+    const run = spawnSync('git', ['config', scope, '--includes', '--bool', '--get', 'core.symlinks'], {
+      ...operatorConfigOptions(), cwd: repoDir, env, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (run.status === 0) {
+      const out = run.stdout.toString('utf8').trim();
+      return { ok: true, value: out === 'false' ? false : out === 'true' ? true : null };
+    }
+    return { ok: run.status === 1, value: null };
+  };
+  const globalRes = parse('--global');
+  const value = globalRes.value !== null ? globalRes.value : globalRes.ok ? parse('--system').value : null;
   operatorSymlinksConfig = { key, at: Date.now(), value };
   return value;
 }

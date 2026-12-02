@@ -58,6 +58,12 @@ export function singleFileReservedSkillRefusal(file: string, boundRoot: string |
   return reserved ? reservedSkillPathRefusal(reserved) : null;
 }
 
+/** Regular-file reserved-skill check before symlinked-root refusal (never follows a symlinked leaf). */
+export function regularFileReservedSkillRefusal(file: string): OperationError | null {
+  try { if (!lstatSync(file).isFile()) return null; } catch { return null; }
+  return singleFileReservedSkillRefusal(file, null);
+}
+
 /**
  * Filter reserved skill paths out of a managed directory import (matching managed sync discovery) and print a stderr
  * notice naming what was skipped. Paths already held by `heldPaths` stay with the caller's hold handler.

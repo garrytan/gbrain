@@ -158,7 +158,7 @@ type TrackedKind = 'file' | 'symlink';
 function symlinksCheckedOutAsFiles(canonical: string): boolean {
   const read = hardenedGitSync(canonical, ['config', '--no-includes', '--bool', '--get', 'core.symlinks'], { timeoutMs: 5_000, maxBytes: 4096 });
   if (read.ok) return read.stdout.toString('utf8').trim() === 'false';
-  if (read.reason === 'exit' && read.status === 1) return operatorConfigCoreSymlinks() === false;
+  if (read.reason === 'exit' && read.status === 1) return operatorConfigCoreSymlinks(canonical) === false;
   return false;
 }
 

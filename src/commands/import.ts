@@ -46,7 +46,7 @@ import { slog } from '../core/console-prefix.ts';
 import { refreshProjectionStatistics } from '../core/search/projection-statistics.ts';
 import { importAnalyzeEveryPages, maybeRefreshPlannerStats, PLANNER_STATS_REPAIR_COMMAND } from '../core/planner-stats.ts';
 import { importManagedFile, managedImportWriteThroughRefusal, nextImportBatch, settleManagedImportBatch } from '../core/persistence/import-mutations.ts';
-import { createSymlinkAncestorGuard, excludeManagedReservedSkillPaths, gitIgnoresDir, reportMalformedExcluded, resolveBoundSourceRoot, singleFileReservedSkillRefusal } from './import-reserved-paths.ts';
+import { createSymlinkAncestorGuard, excludeManagedReservedSkillPaths, gitIgnoresDir, regularFileReservedSkillRefusal, reportMalformedExcluded, resolveBoundSourceRoot, singleFileReservedSkillRefusal } from './import-reserved-paths.ts';
 import { acceptedPendingReceipt } from '../core/persistence/accepted-pending.ts';
 import { estimateCostFromChars, lookupEmbeddingPrice } from '../core/embedding-pricing.ts';
 import { getEmbeddingModel } from '../core/ai/gateway.ts';
@@ -526,13 +526,14 @@ export async function runImport(
   const ownedRefusal = (await import('./import-source-refusal.ts')).ownedFolderImportRefusal(dir); if (ownedRefusal) throw new ImportAbortError(ownedRefusal.message, 1, undefined, ownedRefusal);
   if (args.includes('--calls')) return (await import('./import-calls.ts')).runCallImport(engine, dir, args, { sourceId, json: jsonOutput });
 
-  const managedImport = await readManagedModeTyped(engine);
-  if (managedImport && dir !== resolve(dirArg)) throw symlinkedRootAbort(dirArg, dir);
-  const preAdmission = managedImport && !opts.managedBookmark && !currentCompanyBrainSync(sourceId) ? await managedImportWriteThroughRefusal(engine, sourceId ?? 'default') : null;
-  if (preAdmission) {
-    console.error(`Error [${preAdmission.code}]: ${preAdmission.message}\nFix: ${preAdmission.suggestion}`);
-    throw new ImportAbortError(preAdmission.message, 1, undefined, preAdmission);
+  const managedImport = await readManagedModeTyped(engine), resolvedArg = resolve(dirArg);
+  if (managedImport && dir !== resolvedArg) {
+    const aliasRefusal = regularFileReservedSkillRefusal(resolvedArg);
+    if (aliasRefusal) { console.error(`Error [${aliasRefusal.code}]: ${aliasRefusal.message}\nFix: ${aliasRefusal.suggestion}`); throw new ImportAbortError(aliasRefusal.message, 1, undefined, aliasRefusal); }
+    throw symlinkedRootAbort(dirArg, dir);
   }
+  const preAdmission = managedImport && !opts.managedBookmark && !currentCompanyBrainSync(sourceId) ? await managedImportWriteThroughRefusal(engine, sourceId ?? 'default') : null;
+  if (preAdmission) { console.error(`Error [${preAdmission.code}]: ${preAdmission.message}\nFix: ${preAdmission.suggestion}`); throw new ImportAbortError(preAdmission.message, 1, undefined, preAdmission); }
   const singleFile = managedImport && lstatSync(dir).isFile();
   const importRoot = singleFile ? dirname(dir) : dir;
   const boundRoot = managedImport && !currentCompanyBrainSync(sourceId) ? await resolveBoundSourceRoot(engine, sourceId ?? 'default') : null;

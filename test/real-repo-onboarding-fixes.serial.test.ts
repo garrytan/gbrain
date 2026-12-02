@@ -29,9 +29,9 @@ import { embedStaleForSource } from '../src/core/embed-stale.ts';
 import { withBudgetTracker } from '../src/core/ai/gateway.ts';
 import { __resetOperatorGitConfigForTests } from '../src/core/hardened-git.ts';
 import { requireEmbedBackfillConsent, estimateEmbedBackfillUsd } from '../src/core/embed-consent.ts';
-import { embedCostStopVerdict, noteEmbedCostStop, type EmbedCostStopFields } from '../src/core/embed-cost-cap.ts';
+import { embedCostCap, embedCostStopVerdict, noteEmbedCostStop, type EmbedCostStopFields } from '../src/core/embed-cost-cap.ts';
 import { BudgetExhausted, BudgetTracker } from '../src/core/budget/budget-tracker.ts';
-import { runEmbed, type EmbedResult } from '../src/commands/embed.ts';
+import { runEmbed, runEmbedCore, type EmbedResult } from '../src/commands/embed.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const git = (root: string, ...args: string[]) =>
@@ -494,6 +494,8 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
       expect(tightTracker.totalSpent).toBeLessThanOrEqual(capUsd + 1e-6);
       expect(firstRun.embedded).toBeGreaterThan(0);
       expect(firstRun.embedded).toBeLessThan(chunks.length);
+      expect(firstRun.budgetExhausted).toBeInstanceOf(BudgetExhausted);
+      expect(firstRun.complete).toBe(false);
       const afterFirst = await lite.executeRaw<{ chunk_index: number; has_vec: boolean }>(
         'SELECT chunk_index, embedding IS NOT NULL AS has_vec FROM content_chunks WHERE page_id = $1 ORDER BY chunk_index',
         [page.id],
@@ -527,8 +529,69 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
         'SELECT spent_usd, reserved_usd FROM page_embedding_budget WHERE page_id = $1',
         [page.id],
       );
-      expect(Number(ledgerAfter?.spent_usd ?? 0)).toBeGreaterThan(firstLedgerSpent);
+      const fullLedgerSpent = Number(ledgerAfter?.spent_usd ?? 0);
+      expect(fullLedgerSpent).toBeGreaterThan(firstLedgerSpent);
+      expect(firstLedgerSpent).toBeLessThan(fullLedgerSpent);
       expect(Number(ledgerAfter?.reserved_usd ?? 0)).toBe(0);
+
+      // Finding 2 (cost-cap abort vs caller abort) + Finding 4 (inline importFromContent partial budget stop):
+      // Inline import under tight cap persists paid prefix without stamping embedding_signature complete.
+      const inlineBody = '# Inline Partial Page\n\n'
+        + Array.from({ length: 12 }, (_, i) => `## Part ${i}\n\n${'Inline architecture note covering partial persistence. '.repeat(20)}`).join('\n\n');
+      const inlineCap = embedCostCap(0.0005, 'user')!;
+      const inlineImport = await inlineCap.metered(() => importFromContent(lite, 'docs/inline-partial.md', inlineBody, { sourceId: 'default' }));
+      expect(inlineCap.hit()).toBeInstanceOf(BudgetExhausted);
+      const [inlinePageRow] = await lite.executeRaw<{ id: number; embedding_signature: string | null }>(
+        'SELECT id, embedding_signature FROM pages WHERE source_id = $1 AND slug = $2',
+        ['default', inlineImport.slug],
+      );
+      const inlineChunks = await lite.executeRaw<{ has_vec: boolean }>(
+        'SELECT embedding IS NOT NULL AS has_vec FROM content_chunks WHERE page_id = $1 ORDER BY chunk_index',
+        [inlinePageRow!.id],
+      );
+      expect(inlineChunks.some(c => c.has_vec)).toBe(true);
+      expect(inlineChunks.some(c => !c.has_vec)).toBe(true);
+      expect(inlinePageRow!.embedding_signature).toBeNull();
+
+      // Finding 3 (CLI per-chunk fan-out preserves paid prefix when a later chunk hits cost cap):
+      await lite.executeRaw('UPDATE content_chunks SET embedding = NULL, embedded_at = NULL WHERE page_id = $1', [inlinePageRow!.id]);
+      let batchRejectOnce = true;
+      __setEmbedTransportForTests(async ({ values }) => {
+        if (batchRejectOnce && values.length > 1) {
+          batchRejectOnce = false;
+          throw Object.assign(new Error('400 invalid input length in batch'), { statusCode: 400 });
+        }
+        const tokens = values.reduce((n, v) => n + Math.max(1, Buffer.byteLength(v, 'utf8')), 0);
+        return { values, embeddings: values.map(() => new Array(1536).fill(0.02)), usage: { tokens }, warnings: [] };
+      });
+      const fanoutCap = embedCostCap(0.0005, 'user')!;
+      const fanoutRes = await fanoutCap.metered(() => runEmbedCore(lite, { slugs: [inlineImport.slug], sourceId: 'default', signal: fanoutCap.signal, quiet: true }));
+      expect(fanoutCap.hit()).toBeInstanceOf(BudgetExhausted);
+      expect(fanoutRes.embedded).toBeGreaterThan(0);
+      expect(fanoutRes.embedded).toBeLessThan(inlineChunks.length);
+
+      // Finding 2: embedCostCap signal installs paid partial vectors, while a real caller abort cancels install.
+      await lite.executeRaw('UPDATE content_chunks SET embedding = NULL, embedded_at = NULL WHERE page_id = $1', [inlinePageRow!.id]);
+      const callerAc = new AbortController();
+      __setEmbedTransportForTests(async ({ values }) => {
+        const tokens = values.reduce((n, v) => n + Math.max(1, Buffer.byteLength(v, 'utf8')), 0);
+        return { values, embeddings: values.map(() => new Array(1536).fill(0.03)), usage: { tokens }, warnings: [] };
+      });
+      const costCapOnly = embedCostCap(0.0005, 'user')!;
+      const costCapRun = await costCapOnly.metered(() =>
+        embedStaleForSource(lite, 'default', { concurrency: 1, batchSize: 2000, signal: costCapOnly.signal }),
+      );
+      expect(costCapRun.budgetExhausted).toBeInstanceOf(BudgetExhausted);
+      expect(costCapRun.embedded).toBeGreaterThan(0);
+
+      await lite.executeRaw('UPDATE content_chunks SET embedding = NULL, embedded_at = NULL WHERE page_id = $1', [inlinePageRow!.id]);
+      const callerCap = new BudgetTracker({ label: 'caller-abort-test', maxCostUsd: 0.0005, auditPath: '/dev/null', capSource: 'user' });
+      callerCap.onExhausted(() => callerAc.abort(new Error('operator cancelled job')));
+      const callerAbortRun = await withBudgetTracker(callerCap, () =>
+        embedStaleForSource(lite, 'default', { concurrency: 1, batchSize: 2000, signal: callerAc.signal }),
+      );
+      expect(callerAbortRun.aborted).toBe(true);
+      expect(callerAbortRun.embedded).toBe(0);
     } finally {
       __setEmbedTransportForTests(null);
       await lite.disconnect();
@@ -608,12 +671,18 @@ describe('Blocker 3 & 4 regressions: external skills dir + symlink prefix + glob
       expect(parsed.errors).toBe(0);
       expect(parsed.reserved_skill_skipped).toBe(1);
 
-      // 3b: single-file refusal resolves symlinked parent prefixes (like macOS /tmp -> /private/tmp) to catch skills/ in the enclosing worktree
-      const symlinkPrefixRefusal = singleFileReservedSkillRefusal(join(symlinkPrefix, 'skills', 'nested-skill', 'SKILL.md'), bound);
+      // 3b: single-file refusal resolves symlinked parent prefixes (like macOS /tmp -> /private/tmp) in both helper and CLI without admitting symlinked leaves
+      const aliasSkillPath = join(symlinkPrefix, 'skills', 'nested-skill', 'SKILL.md');
+      const symlinkPrefixRefusal = singleFileReservedSkillRefusal(aliasSkillPath, bound);
       expect(symlinkPrefixRefusal).toMatchObject({ code: 'skill_bundle_required' });
-      const singleRes = await runCli(home, tmp, 'import', join(extRepo, 'skills', 'nested-skill', 'SKILL.md'), '--source', 'bound-src', '--no-embed', '--json');
-      expect(singleRes.code).not.toBe(0);
-      expect(singleRes.stderr).toContain('skill_bundle_required');
+      const aliasCliRes = await runCli(home, tmp, 'import', aliasSkillPath, '--source', 'bound-src', '--no-embed', '--json');
+      expect(aliasCliRes.code).not.toBe(0);
+      expect(aliasCliRes.stderr).toContain('skill_bundle_required');
+      const leafLink = join(extRepo, 'skills', 'nested-skill', 'link-skill.md');
+      symlinkSync('SKILL.md', leafLink);
+      const leafCliRes = await runCli(home, tmp, 'import', leafLink, '--source', 'bound-src', '--no-embed', '--json');
+      expect(leafCliRes.code).not.toBe(0);
+      expect(leafCliRes.stderr).toContain('symlinked input root');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -643,12 +712,34 @@ describe('Blocker 3 & 4 regressions: external skills dir + symlink prefix + glob
         expect(m.files!['notes/link.md']).toBe(expected);
       });
 
+      // Conditional global [includeIf "gitdir:..."] applies only to repos matching gitdir, without reading local includes.
+      const condCfg = join(tmp, 'cond.gitconfig');
+      const incTarget = join(tmp, 'inc.gitconfig');
+      const otherRepo = join(tmp, 'other-repo');
+      mkdirSync(join(otherRepo, 'notes'), { recursive: true });
+      git(otherRepo, 'init', '-q', '-b', 'main');
+      writeFileSync(join(otherRepo, 'notes', 'real.md'), '# Real\n');
+      symlinkSync('real.md', join(otherRepo, 'notes', 'link.md'));
+      git(otherRepo, 'add', '.');
+      gitCommit(otherRepo, 'track symlink');
+      try { git(otherRepo, 'config', '--local', '--unset-all', 'core.symlinks'); } catch {}
+      rmSync(join(otherRepo, 'notes', 'link.md'));
+      writeFileSync(join(otherRepo, 'notes', 'link.md'), 'real.md');
+      writeFileSync(incTarget, '[core]\n\tsymlinks = false\n');
+      writeFileSync(condCfg, `[includeIf "gitdir:${repo}/"]\n\tpath = ${incTarget}\n`);
+      const plainHash = createHash('sha256').update('real.md').digest('hex');
+      withEnv({ GIT_CONFIG_GLOBAL: condCfg }, () => {
+        __resetOperatorGitConfigForTests();
+        expect(worktreeManifest(repo, { withFiles: true }).files!['notes/link.md']).toBe(expected);
+        expect(worktreeManifest(otherRepo, { withFiles: true }).files!['notes/link.md']).toBe(plainHash);
+      });
+
       // Local core.symlinks=true explicitly overrides global false -> stub is hashed as an untagged regular file.
       git(repo, 'config', '--local', 'core.symlinks', 'true');
       withEnv({ GIT_CONFIG_GLOBAL: globalCfg }, () => {
         __resetOperatorGitConfigForTests();
         const m = worktreeManifest(repo, { withFiles: true });
-        expect(m.files!['notes/link.md']).toBe(createHash('sha256').update('real.md').digest('hex'));
+        expect(m.files!['notes/link.md']).toBe(plainHash);
       });
     } finally {
       __resetOperatorGitConfigForTests();

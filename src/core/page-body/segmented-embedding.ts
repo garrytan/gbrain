@@ -14,6 +14,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { ChunkInput, CRMode } from '../types.ts';
 import { jsonRowBatches } from '../batch-rows.ts';
 import { readPartialEmbedProgress } from '../ai/embed-batch-plan.ts';
+import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { wrapChunkTextsForStoredMode } from '../embedding-context.ts';
 import { embeddingInputHash, plainEmbeddingTier } from '../embedding-input-hash.ts';
 import { meterPageBatch, spendGrant } from '../page-embedding-budget.ts';
@@ -107,7 +108,7 @@ export async function listSegmentedStaleRows(engine: Pick<BrainEngine, 'executeR
  * nothing to embed.
  */
 export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmbedPage, listed: readonly SegmentedStaleRow[],
-  opts: SegmentedEmbedOpts & { includeEmbedded?: boolean }): Promise<{ pending: number; installed: number; busy?: true; budgetStopped?: true } | null> {
+  opts: SegmentedEmbedOpts & { includeEmbedded?: boolean }): Promise<{ pending: number; installed: number; busy?: true; budgetStopped?: true; budgetError?: BudgetExhausted } | null> {
   if (listed.length === 0) return { pending: 0, installed: 0 };
   await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: opts.signal, whileWaiting: opts.whileWaiting });
   if (lease.busy) return { pending: listed.length, installed: 0, busy: true };
@@ -120,12 +121,12 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
   if (!metered) return null;
   const chunks = metered.chunks;
   let vectors: (Float32Array | null)[];
-  let budgetStopError: unknown = null;
+  let budgetStopError: BudgetExhausted | null = null;
   try {
     vectors = await spendGrant(metered.grant, () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
   } catch (error) {
     const partial = readPartialEmbedProgress(error);
-    if (!partial || partial.completed === 0 || partial.vectors.length !== chunks.length) throw error;
+    if (!(error instanceof BudgetExhausted) || !partial || partial.completed === 0 || partial.vectors.length !== chunks.length) throw error;
     vectors = partial.vectors;
     budgetStopError = error;
   }
@@ -146,7 +147,7 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
     pending: rows.length,
     installed: await installSegmentedVectors(engine, page, target, updates,
       async tx => { await lease.assertHeld(tx); await opts.beforeInstall?.(tx, { budgetStopped }); }),
-    ...(budgetStopped ? { budgetStopped: true as const } : {}),
+    ...(budgetStopError ? { budgetStopped: true as const, budgetError: budgetStopError } : {}),
   };
 }
 

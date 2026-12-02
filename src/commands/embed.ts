@@ -34,7 +34,7 @@ import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStat
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { slog, serr } from '../core/console-prefix.ts';
 import { embedBudgetStopVerdict, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
-import { embedCostCap, embedCostStopVerdict, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
+import { embedCostCap, embedCostStopVerdict, isCostCapAbort, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
 import { BudgetExhausted, loadPricingOverrides } from '../core/budget/budget-tracker.ts';
 import { filterOutEmbedSkipped, isEmbedSkipped } from '../core/embed-skip.ts';
@@ -2261,34 +2261,21 @@ async function embedAllStale(
  *     batch CONTENT isn't the problem, so isolation can't help — during an
  *     outage it would just multiply failing calls per page.
  *   - 401/403 (auth): nothing chunk-specific; every call would fail.
- * When we DO fan out (permanent request-shaped 4xx like 400/413/422), the
- * per-chunk pass happens at most ONCE per page per run and re-spends roughly
- * the same tokens the failed batch would have — bounded, no recursion. A
- * fresh 429 arising DURING the fan-out still gets the normal backoff (each
- * single-chunk call goes through embedBatchWithBackoff).
- *
- * Throws when nothing could be embedded (total failure — same contract as
- * the pre-#3037 single batch call). Returns `null` at the index of each
- * failed chunk otherwise.
+ * Permanent 4xx fan-out runs once per page; throws on total failure, returns `null` per failed chunk otherwise.
  */
 async function embedPageTexts(
   texts: string[],
   opts: EmbedBatchWithBackoffOpts = {},
 ): Promise<{ embeddings: (Float32Array | null)[]; failed: number; firstError?: unknown; partial?: import('../core/ai/embed-batch-plan.ts').PartialEmbedProgress }> {
   try {
-    // #4616: the gateway already isolated degenerate items; keep the rest.
     const { vectors, refused, partial } = await embedBatchKeepingUsable(texts, opts);
     return { embeddings: vectors, failed: refused?.failures.length ?? (partial ? texts.length - partial.completed : 0), firstError: refused ?? partial?.error, ...(partial ? { partial } : {}) };
   } catch (e: unknown) {
-    if (opts.abortSignal?.aborted || isAIInvocationPolicyError(e)) throw e; // shutdown or a spend refusal, not a chunk problem
-    if (isEmbeddingZeroNormError(e)) throw e; // nothing usable: fanning out would re-send the same inputs
-    if (texts.length <= 1) throw e; // nothing to isolate
-    // #3374 — network-transient exhaustion isn't chunk-specific either:
-    // fanning out during an outage multiplies failing calls per page.
+    if (opts.abortSignal?.aborted || isAIInvocationPolicyError(e) || e instanceof BudgetExhausted) throw e;
+    if (isEmbeddingZeroNormError(e) || texts.length <= 1) throw e;
     if (!isSingleInputOverLengthError(e) && (isEmbedRetriableError(e) || isTransientNetworkEmbedError(e) || e instanceof AITransientError)) throw e;
     const status = statusFromCause(e);
     if (status === 401 || status === 403) throw e;
-
     const embeddings: (Float32Array | null)[] = [];
     let failed = 0;
     let firstError: unknown;
@@ -2298,13 +2285,20 @@ async function embedPageTexts(
         embeddings.push(single[0] ?? null);
         if (single[0] === undefined) { failed++; firstError ??= e; }
       } catch (chunkErr: unknown) {
-        if (opts.abortSignal?.aborted || isAIInvocationPolicyError(chunkErr)) throw chunkErr;
+        if (chunkErr instanceof BudgetExhausted || opts.abortSignal?.aborted || isAIInvocationPolicyError(chunkErr)) {
+          const completed = embeddings.filter(Boolean).length;
+          if (completed > 0 && (chunkErr instanceof BudgetExhausted || isCostCapAbort(opts.abortSignal))) {
+            while (embeddings.length < texts.length) embeddings.push(null);
+            return { embeddings, failed: texts.length - completed, firstError: chunkErr, partial: { vectors: embeddings, completed } };
+          }
+          throw chunkErr;
+        }
         embeddings.push(null);
         failed++;
         firstError ??= chunkErr;
       }
     }
-    if (failed === texts.length) throw firstError ?? e; // total failure: pre-#3037 contract
+    if (failed === texts.length) throw firstError ?? e;
     return { embeddings, failed, firstError };
   }
 }

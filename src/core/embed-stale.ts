@@ -39,6 +39,8 @@ import { AbortError } from './abort-check.ts';
 import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStatus } from './content-drift-sweep.ts';
 import { meterPageBatch, spendGrant } from './page-embedding-budget.ts';
 import { readPartialEmbedProgress } from './ai/embed-batch-plan.ts';
+import { BudgetExhausted } from './budget/budget-tracker.ts';
+import { isCostCapAbort } from './embed-cost-cap.ts';
 import { acquirePageEmbeddingLease, stillPendingChunks } from './page-embedding-lease.ts';
 import { chunkGenerationFilter, chunkVisibleFilter, currentTextProjectionFilter } from './search/safe-chunks.ts';
 import { embedSegmentedPage, embedSegmentedRows, readSegmentedEmbedPage, type SegmentedEmbedOpts } from './page-body/segmented-embedding.ts';
@@ -155,8 +157,10 @@ export interface EmbedStaleResult {
   lastCursor: StaleCursor | null;
   /** True iff the loop exited because every stale chunk was processed. */
   done: boolean;
-  /** True iff the loop exited because `signal.aborted` fired. */
+  /** True iff the loop exited because `signal.aborted` or a budget cap fired. */
   aborted: boolean;
+  /** Set when a BudgetTracker cap stopped the drain (after persisting any already-paid partial vectors). */
+  budgetExhausted?: BudgetExhausted;
 }
 
 /** Per-drain stamp context: the signature plus the registry-active column
@@ -284,13 +288,13 @@ async function embedGrantWithPartial(
   grant: Parameters<typeof spendGrant>[0],
   expectedLength: number,
   call: () => Promise<Float32Array[]>,
-): Promise<{ embeddings: (Float32Array | null)[]; budgetStopped: boolean }> {
+): Promise<{ embeddings: (Float32Array | null)[]; budgetError: BudgetExhausted | null }> {
   try {
-    return { embeddings: await spendGrant(grant, call), budgetStopped: false };
+    return { embeddings: await spendGrant(grant, call), budgetError: null };
   } catch (error) {
     const partial = readPartialEmbedProgress(error);
-    if (!partial || partial.completed === 0 || partial.vectors.length !== expectedLength) throw error;
-    return { embeddings: partial.vectors, budgetStopped: true };
+    if (!(error instanceof BudgetExhausted) || !partial || partial.completed === 0 || partial.vectors.length !== expectedLength) throw error;
+    return { embeddings: partial.vectors, budgetError: error };
   }
 }
 
@@ -314,19 +318,16 @@ function mergeEmbeddingsForPage(
 }
 
 async function embedSegmentedStaleRows(engine: BrainEngine, stale: readonly StaleChunkRow[], result: { embedded: number; pagesProcessed: number; failures?: number },
-  opts: Omit<SegmentedEmbedOpts, 'beforeInstall'> & { stamp?: ProvenanceStamp; pacer: DbPacer; assertOwned?: (tx?: BrainEngine) => Promise<void>; cancelled: () => boolean; deadlinePassed: () => boolean }): Promise<boolean> {
+  opts: Omit<SegmentedEmbedOpts, 'beforeInstall'> & { stamp?: ProvenanceStamp; pacer: DbPacer; assertOwned?: (tx?: BrainEngine) => Promise<void>; cancelled: () => boolean; callerCancelled: () => boolean; onBudgetExhausted?: (err: BudgetExhausted) => void }): Promise<boolean> {
   const page = await observed(opts.pacer, () => readSegmentedEmbedPage(engine, { id: stale[0]!.page_id }));
   if (!page) return false;
   const done = await embedSegmentedRows(engine, page, stale, { ...opts,
-    beforeInstall: async (tx, ctx) => { await opts.assertOwned?.(tx); if (ctx?.budgetStopped ? opts.deadlinePassed() : opts.cancelled()) throw new AbortError(); } });
+    beforeInstall: async (tx, ctx) => { await opts.assertOwned?.(tx); if (ctx?.budgetStopped ? opts.callerCancelled() : opts.cancelled()) throw new AbortError(); } });
   const installed = done?.installed;
   if (opts.stamp && installed && !done?.budgetStopped) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, opts.stamp);
   result.embedded += installed ?? 0;
   if (installed) result.pagesProcessed += 1;
-  if (done?.budgetStopped) {
-    const remaining = Math.max(0, stale.length - (installed ?? 0));
-    if (remaining > 0) result.failures = (result.failures ?? 0) + remaining;
-  }
+  if (done?.budgetError) opts.onBudgetExhausted?.(done.budgetError);
   return true;
 }
 
@@ -392,10 +393,11 @@ export async function embedStalePages(
       const metered = await meterPageBatch(engine, pageRow, existing.filter(c => staleIdx.has(c.chunk_index)), { signature: opts.embeddingSignature ?? null });
       if (!metered) continue;
       const stale = metered.chunks;
-      const { embeddings, budgetStopped } = await embedGrantWithPartial(metered.grant, stale.length, () => embedFn(
+      const { embeddings, budgetError } = await embedGrantWithPartial(metered.grant, stale.length, () => embedFn(
         wrapChunkTextsForStoredMode(pageRow, stale),
         { abortSignal: opts.signal },
       ));
+      const budgetStopped = budgetError !== null;
       const merged = mergeEmbeddingsForPage(existing, stale, embeddings);
       const install = await engine.transaction(async tx => {
         await lease.assertHeld(tx);
@@ -456,7 +458,9 @@ export async function embedStaleForSource(
   if (await embeddingSendBlocked(engine)) return await embeddingsDisabled(engine) ? { ...result, done: true } : { ...result, done: true, complete: false };
   const signature = opts.embeddingSignature;
   let refused: unknown;
-  const deadlinePassed = () => Date.now() >= (opts.deadline ?? Infinity), cancelled = () => !!signal?.aborted || deadlinePassed(), stopped = () => refused !== undefined || cancelled();
+  let budgetRefusal: BudgetExhausted | undefined;
+  const deadlinePassed = () => Date.now() >= (opts.deadline ?? Infinity), callerCancelled = () => (Boolean(signal?.aborted) && !isCostCapAbort(signal)) || deadlinePassed();
+  const cancelled = () => !!signal?.aborted || deadlinePassed(), stopped = () => refused !== undefined || budgetRefusal !== undefined || cancelled();
   if (stopped()) return { ...result, aborted: true };
   await opts.assertOwned?.();
   if (stopped()) return { ...result, aborted: true };
@@ -605,7 +609,7 @@ export async function embedStaleForSource(
       const slug = stale[0].slug;
       try {
         await opts.assertOwned?.();
-        if (stopped() || await embedSegmentedStaleRows(engine, stale, result, { embedFn, signal, signature, stamp, pacer, assertOwned: opts.assertOwned, cancelled, deadlinePassed })) return;
+        if (stopped() || await embedSegmentedStaleRows(engine, stale, result, { embedFn, signal, signature, stamp, pacer, assertOwned: opts.assertOwned, cancelled, callerCancelled, onBudgetExhausted: err => { budgetRefusal ??= err; } })) return;
         await using lease = await acquirePageEmbeddingLease(engine, stale[0].page_id, { signal, deadline: opts.deadline });
         if (lease.busy) return;
         // SUP-3874: split legacy oversized chunk_text before embedding.
@@ -641,37 +645,33 @@ export async function embedStaleForSource(
         if (metered.grant) stale = metered.chunks.map(c => ({ ...(selected.get(c.chunk_index) ?? { source_id: keySourceId, slug, page_id: pageRow.id }), ...c }));
         await opts.assertOwned?.();
         if (stopped()) return;
-        const { embeddings, budgetStopped } = await embedGrantWithPartial(metered.grant, stale.length, () =>
+        const { embeddings, budgetError } = await embedGrantWithPartial(metered.grant, stale.length, () =>
           embedFn(wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: signal }));
-        const installAborted = () => budgetStopped ? deadlinePassed() : cancelled();
+        const installAborted = () => budgetError !== null ? callerCancelled() : cancelled();
         if (installAborted()) return;
         const dimensions = signature ? splitEmbeddingSignature(signature).dims
           : prepared.embeddingColumn.name === 'embedding' ? (await readContentChunksEmbeddingDim(engine)).dims : prepared.embeddingColumn.dimensions;
-        if (embeddings.length !== stale.length || embeddings.some(v => v === null ? !budgetStopped : (v.length !== dimensions || !v.every(Number.isFinite)))) {
+        if (embeddings.length !== stale.length || embeddings.some(v => v === null ? !budgetError : (v.length !== dimensions || !v.every(Number.isFinite)))) {
           throw new Error('Embedding provider returned an incomplete or invalid batch');
         }
         const merged = mergeEmbeddingsForPage(existing, stale, embeddings);
-        // The keyset's last batch stamps complete DB provenance (#4825),
-        // with context demotion in the same transaction as its vector writes.
         const install = await observed(pacer, () => engine.transaction(async tx => {
           await opts.assertOwned?.(tx);
           if (installAborted()) throw new AbortError();
           await lease.assertHeld(tx);
           const installed = await installPageEmbeddings(tx, prepared, merged);
-          if (!budgetStopped && stamp) await stampIfPageProvenanceComplete(tx, slug, keySourceId, stamp);
-          if (!budgetStopped && stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, keySourceId);
+          if (!budgetError && stamp) await stampIfPageProvenanceComplete(tx, slug, keySourceId, stamp);
+          if (!budgetError && stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, keySourceId);
           await opts.assertOwned?.(tx);
           if (installAborted()) throw new AbortError();
           return installed;
         }));
         result.embedded += install.installed;
         if (install.complete || install.installed > 0) result.pagesProcessed += 1;
-        if (budgetStopped) {
-          result.failures = (result.failures ?? 0) + Math.max(0, stale.length - install.installed);
-          return;
-        }
+        if (budgetError) { budgetRefusal ??= budgetError; return; }
       } catch (e: unknown) {
         if (isAIInvocationPolicyError(e)) { refused ??= e; return; }
+        if (e instanceof BudgetExhausted) { budgetRefusal ??= e; return; }
         result.failures = (result.failures ?? 0) + stale.length;
         // Aborted mid-fetch is expected; treat as graceful exit.
         if (stopped()) return;
@@ -704,6 +704,7 @@ export async function embedStaleForSource(
     const numWorkers = Math.min(concurrency, keys.length);
     await Promise.all(Array.from({ length: numWorkers }, () => worker()));
     if (refused !== undefined) throw refused;
+    if (budgetRefusal !== undefined) return { ...result, budgetExhausted: budgetRefusal, aborted: true, complete: false };
     if (stopped()) return { ...result, aborted: true };
 
     if (opts.onProgress) {

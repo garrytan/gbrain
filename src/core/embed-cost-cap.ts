@@ -13,6 +13,13 @@ import { BudgetExhausted, BudgetTracker, type PricingOverrides } from './budget/
 import { withBudgetTracker } from './ai/gateway.ts';
 import { shellQuote } from './shell-quote.ts';
 
+/** Abort reason set by `embedCostCap` on exhaustion so install paths distinguish a cost-cap stop from operator/watchdog cancellation. */
+export const COST_CAP_ABORT_REASON = Symbol.for('gbrain.costCapAbort');
+
+export function isCostCapAbort(signal?: AbortSignal | null): boolean {
+  return Boolean(signal?.aborted && signal.reason === COST_CAP_ABORT_REASON);
+}
+
 export interface EmbedCostCap {
   readonly signal: AbortSignal;
   /** The cap's refusal once the run reached it; null while under it. */
@@ -50,7 +57,7 @@ export function embedCostCap(capUsd: number | null | undefined, capSource: CapSo
   const reserve = tracker.reserve.bind(tracker), admit = tracker.admitReservation.bind(tracker);
   tracker.reserve = estimate => { try { return reserve(estimate); } catch (err) { return keep(err); } };
   tracker.admitReservation = (estimate, opts) => admit(estimate, opts).catch(keep);
-  tracker.onExhausted(() => controller.abort());
+  tracker.onExhausted(() => controller.abort(COST_CAP_ABORT_REASON));
   return {
     signal: controller.signal,
     hit: () => refusal ?? (controller.signal.aborted
