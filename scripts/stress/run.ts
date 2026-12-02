@@ -379,19 +379,60 @@ function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), '
   const required = [...new Set([...text.matchAll(/process\.env\.(GBRAIN_TEST_REQUIRE_[A-Z0-9_]+)/g)].map(m => m[1]!))];
   const claims = (job: string) => {
     const lines = job.split('\n').filter(l => !l.trim().startsWith('#'));
+    if (!conditionMayRun(stepCondition(lines.slice(1), 4), false)) return false;
     const stepsAt = lines.findIndex(l => l.trim() === 'steps:');
     if (stepsAt < 0) return false;
-    const steps = lines.slice(stepsAt + 1).reduce<string[][]>((acc, l) => { if (/^\s*- /.test(l)) acc.push([]); acc.at(-1)?.push(l); return acc; }, []);
-    const step = steps.find(s => s.some(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file)));
-    if (!step) return false;
-    const runLine = step.find(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file))!;
+    const steps = workflowSteps(lines.slice(stepsAt + 1));
+    const step = steps.find(s => s.lines.some(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file)));
+    if (!step || !conditionMayRun(step.condition, true)) return false;
+    const runLine = step.lines.find(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file))!;
     const lane = runLine.slice(runLine.indexOf('scripts/run-with-receipt.sh') + 'scripts/run-with-receipt.sh'.length).trim().split(/\s+/)[0];
-    const scope = [...lines.slice(0, stepsAt), ...step];
+    const scope = [...lines.slice(0, stepsAt), ...step.lines];
     const setsAll = required.every(v => scope.some(l => l.trim().startsWith(v + ':') && /^['"]?1['"]?$/.test(l.trim().slice(v.length + 1).trim())));
-    return !!lane && setsAll && lines.some(l => l.includes('scripts/require-executed-tests.ts') && l.trim().split(/\s+/).includes(lane));
+    const checks = (s: WorkflowStep) => conditionMayRun(s.condition, true) && s.lines.some(l => l.includes('scripts/require-executed-tests.ts') && l.trim().split(/\s+/).includes(lane!));
+    return !!lane && setsAll && steps.some(checks);
   };
   const requiring = required.length ? readdirSync(join(ROOT, '.github/workflows')).find(w => workflowJobs(readFileSync(join(ROOT, '.github/workflows', w), 'utf8').split('\n')).some(claims)) : undefined;
   return requiring ? `every test skipped here: its owning job in .github/workflows/${requiring} supplies the prerequisite, runs it through run-with-receipt.sh with ${required.join(', ')} set, and fails that lane on zero executed tests; not stressed` : null;
+}
+
+interface WorkflowStep { lines: string[]; condition: string | null }
+const indentOf = (line: string) => line.length - line.trimStart().length;
+
+/** The steps of a job's `steps:` list, split only at the first step item's indent (a nested `- ` in a run block or a `with:` list
+ *  stays inside its step), each with its step-level `if:` (on the `- if:` line or at the step's key indent). */
+function workflowSteps(lines: string[]): WorkflowStep[] {
+  const first = lines.find(l => /^\s*- /.test(l));
+  if (!first) return [];
+  const at = indentOf(first);
+  const steps: string[][] = [];
+  for (const l of lines) {
+    if (l.trim() && indentOf(l) < at) break;
+    if (indentOf(l) === at && /^\s*- /.test(l)) steps.push([]);
+    steps.at(-1)?.push(l);
+  }
+  return steps.map(s => ({ lines: s, condition: stepCondition([s[0]!.replace(/^(\s*)- /, '$1  '), ...s.slice(1)], at + 2) }));
+}
+
+/** The `if:` value among `lines` written at exactly `indent` (a job's or a step's own keys), or null when there is none. */
+function stepCondition(lines: string[], indent: number): string | null {
+  const line = lines.find(l => indentOf(l) === indent && /^\s*if:/.test(l));
+  return line === undefined ? null : line.trim().slice(3).trim();
+}
+
+/** Whether a step or job with this `if:` runs on a normal pull_request or push. A step counts only when its condition is absent
+ *  or always true (`always()`, `success()`, `!cancelled()`, `true`): any other condition can turn the receipt step or its
+ *  require-executed check off, so it proves nothing. A job only has to be able to run: its condition is refused only when it is
+ *  constant false (a job gated to nightly runs still runs the lane). */
+function conditionMayRun(condition: string | null, strict: boolean): boolean {
+  if (condition === null) return true;
+  let c = condition.replace(/^(['"])(.*)\1$/, '$2').trim();
+  const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(c);
+  if (wrapped) c = wrapped[1]!.trim();
+  c = c.replace(/^\((.*)\)$/, '$1').trim();
+  if (/^(always\(\)|success\(\)|!\s*cancelled\(\)|true)$/.test(c)) return true;
+  if (/^(false|0|''|"")$/.test(c)) return false;
+  return !strict;
 }
 
 /** A workflow's jobs (each top-level key under `jobs:`, env included), so the pooler requirement must be on the job that runs the file. */
