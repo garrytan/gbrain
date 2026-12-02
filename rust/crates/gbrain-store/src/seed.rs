@@ -433,9 +433,10 @@ pub(crate) fn mark_seeded_at_open(
 }
 
 impl Store {
-    /// After a seed call committed: the open handle reports the seeded-store number from here on and `FORMAT` follows
-    /// the committed record by atomic rename (as a restore's brain id does); the next open repairs it if this is cut
-    /// short. A failure to write `FORMAT` fails the call, whose retry stores nothing again and writes `FORMAT` then.
+    /// After a seed call committed: `FORMAT` follows the committed record by atomic rename (as a restore's brain id
+    /// does), then the open handle reports the seeded-store number; the next open repairs `FORMAT` if this is cut short.
+    /// A failure to write `FORMAT` fails the call and leaves the handle at the number `FORMAT` holds, so the retry
+    /// stores nothing again and writes `FORMAT` then.
     fn publish_seeded_format(&self) -> Result<()> {
         if format::is_seeded(self.info().format_version) {
             return Ok(());
@@ -444,13 +445,15 @@ impl Store {
         let Some(stored) = stored.filter(|s| format::is_seeded(s.format_version)) else {
             return Ok(());
         };
-        self.set_format_version(stored.format_version);
         if let Some(dir) = &self.dir
             && let Some(mut on_disk) = format::read(dir)?
         {
             on_disk.format_version = stored.format_version;
             format::write(dir, &on_disk)?;
         }
+        // After the file: the handle reports the number only once `FORMAT` holds it, so a call whose write failed is
+        // not mistaken for a published one when it is retried.
+        self.set_format_version(stored.format_version);
         Ok(())
     }
 }

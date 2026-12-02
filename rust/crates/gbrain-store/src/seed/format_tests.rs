@@ -412,3 +412,49 @@ fn a_store_without_a_seed_record_is_never_moved_to_the_seeded_number() {
     assert_eq!(numbers(&dir), (7, 7));
     clean(&dir);
 }
+
+/// A seed call whose commit lands while the `FORMAT` write fails (an obstacle sits where `format::write` puts its
+/// temporary file); the same call, retried on the same handle once the obstacle is gone, must leave `FORMAT` at the
+/// seeded number and the closed store verified.
+fn format_write_failure_then_retry(name: &str, call: impl Fn(&Store) -> Result<()>) {
+    let dir = fresh_dir(name).join("brain");
+    let store = open(&dir);
+    fs::create_dir(dir.join("FORMAT.tmp")).unwrap();
+    let error = call(&store).expect_err("the FORMAT write fails the call");
+    assert_eq!(error.code, crate::error::STORE_IO, "{}", error.message);
+    assert_eq!(
+        crate::format::read(&dir).unwrap().unwrap().format_version,
+        7,
+        "FORMAT was not written"
+    );
+    fs::remove_dir(dir.join("FORMAT.tmp")).unwrap();
+    call(&store).unwrap();
+    assert_eq!(
+        crate::format::read(&dir).unwrap().unwrap().format_version,
+        19,
+        "the retry on the same handle writes FORMAT"
+    );
+    assert_eq!(store.info().format_version, 19);
+    drop(store);
+    assert_eq!(numbers(&dir), (19, 19));
+    let report = crate::verify::verify_store_dir(&dir, None).unwrap();
+    assert_eq!(report.mismatches, Vec::<String>::new());
+    assert_eq!(report.verdict, crate::verify::Verdict::Ok);
+    clean(&dir);
+}
+
+#[test]
+fn a_failed_format_write_after_an_import_is_repaired_by_the_retry_on_the_same_handle() {
+    format_write_failure_then_retry("format-write-fails-import", |store| {
+        store
+            .import_relation("seed-1", "config", vec![config_row("k", "v")])
+            .map(|_| ())
+    });
+}
+
+#[test]
+fn a_failed_format_write_after_the_hold_record_is_repaired_by_the_retry_on_the_same_handle() {
+    format_write_failure_then_retry("format-write-fails-hold", |store| {
+        store.seed_owner_only_held("seed-1").map(|_| ())
+    });
+}
