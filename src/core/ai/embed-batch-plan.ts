@@ -7,7 +7,7 @@
 import type { Recipe } from './types.ts';
 import { resolveRecipe } from './model-resolver.ts';
 import { truncateUtf8 } from '../text-safe.ts';
-import { degenerateEmbeddingReason, sendableEmbeddingInputs } from './embedding-guard.ts';
+import { degenerateEmbeddingReason, EmbeddingZeroNormError, sendableEmbeddingInputs } from './embedding-guard.ts';
 import { BudgetExhausted, type BudgetAdmission, type BudgetEstimate, type BudgetReservation, type BudgetTracker } from '../budget/budget-tracker.ts';
 
 /** Per-input character cap applied before any embedding request. */
@@ -133,10 +133,11 @@ export function embedRequestCeilings(texts: ReadonlyArray<string>, modelStr: str
     .map(batch => embedRequestMaxInputTokens(batch, recipe, parsed.modelId));
 }
 
-/** Completed prefix vectors carried across a mid-batch BudgetExhausted stop. */
+/** Completed prefix vectors (and any degenerate-vector refusal seen before the cap) carried across a mid-batch BudgetExhausted stop. */
 export interface PartialEmbedProgress {
   vectors: (Float32Array | null)[];
   completed: number;
+  refused?: EmbeddingZeroNormError;
 }
 
 const PARTIAL_SLICE_SYM = Symbol.for('gbrain.partialEmbedSlice');
@@ -177,11 +178,12 @@ export async function splitEmbedHalf<T>(texts: string[], runHalf: (slice: string
   }
 }
 
-/** Run planned embedding batches in order, attaching screened partial vectors if a cap stops mid-call. */
+/** Run planned embedding batches in order, attaching screened partial vectors (and any earlier degenerate refusals) if a cap stops mid-call. */
 export async function runAdmittedEmbedBatches(
   batches: string[][],
   totalInputs: number,
   sent: number[],
+  model: string,
   runSubBatch: (batch: string[]) => Promise<Float32Array[]>,
 ): Promise<Float32Array[]> {
   const allEmbeddings: Float32Array[] = [];
@@ -194,15 +196,23 @@ export async function runAdmittedEmbedBatches(
         if (partial?.length) allEmbeddings.push(...partial);
         if (allEmbeddings.length > 0) {
           const vectors: (Float32Array | null)[] = new Array(totalInputs).fill(null);
+          const failures: EmbeddingZeroNormError['failures'] = [];
+          const sentSet = new Set(sent);
           let completed = 0;
+          const lastAttempted = sent[Math.min(allEmbeddings.length, sent.length) - 1] ?? -1;
+          for (let idx = 0; idx <= lastAttempted; idx++) {
+            if (!sentSet.has(idx)) failures.push({ index: idx, reason: 'empty_input' });
+          }
           for (let j = 0; j < allEmbeddings.length && j < sent.length; j++) {
             const vec = allEmbeddings[j];
-            if (vec && degenerateEmbeddingReason(vec) === null) {
-              vectors[sent[j]!] = vec;
-              completed++;
-            }
+            const reason = vec ? degenerateEmbeddingReason(vec) : 'zero_norm';
+            if (reason === null) { vectors[sent[j]!] = vec!; completed++; }
+            else failures.push({ index: sent[j]!, reason });
           }
-          if (completed > 0) attachPartialEmbedProgress(error, { vectors, completed });
+          if (completed > 0) {
+            const refused = failures.length > 0 ? new EmbeddingZeroNormError(failures, vectors, model) : undefined;
+            attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
+          }
         }
       }
       throw error;

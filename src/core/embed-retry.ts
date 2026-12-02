@@ -270,7 +270,7 @@ export async function embedBatchKeepingUsable(texts: string[], opts: EmbedBatchW
   } catch (e) {
     if (e instanceof BudgetExhausted) {
       const partial = readPartialEmbedProgress(e);
-      if (partial && partial.completed > 0 && partial.vectors.length === texts.length) return { vectors: partial.vectors, partial: { ...partial, error: e } };
+      if (partial && partial.completed > 0 && partial.vectors.length === texts.length) return { vectors: partial.vectors, ...(partial.refused ? { refused: partial.refused } : {}), partial: { ...partial, error: e } };
       throw e;
     }
     if (!isEmbeddingZeroNormError(e) || e.failures.length === texts.length) throw e;

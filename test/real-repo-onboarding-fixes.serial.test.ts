@@ -31,6 +31,7 @@ import { __resetOperatorGitConfigForTests } from '../src/core/hardened-git.ts';
 import { requireEmbedBackfillConsent, estimateEmbedBackfillUsd } from '../src/core/embed-consent.ts';
 import { embedCostCap, embedCostStopVerdict, noteEmbedCostStop, type EmbedCostStopFields } from '../src/core/embed-cost-cap.ts';
 import { BudgetExhausted, BudgetTracker } from '../src/core/budget/budget-tracker.ts';
+import { estimateCostFromChars } from '../src/core/embedding-pricing.ts';
 import { runEmbed, runEmbedCore, type EmbedResult } from '../src/commands/embed.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -531,8 +532,8 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
       );
       const fullLedgerSpent = Number(ledgerAfter?.spent_usd ?? 0);
       const expectedFirstSpent = afterFirst.filter(r => r.has_vec)
-        .reduce((sum, r) => sum + (Math.ceil(Number(chunks.find(c => c.chunk_index === r.chunk_index)!.len) / 4) * 0.13) / 1_000_000, 0);
-      const expectedFullSpent = chunks.reduce((sum, c) => sum + (Math.ceil(Number(c.len) / 4) * 0.13) / 1_000_000, 0);
+        .reduce((sum, r) => sum + estimateCostFromChars(Number(chunks.find(c => c.chunk_index === r.chunk_index)!.len), 0.13), 0);
+      const expectedFullSpent = chunks.reduce((sum, c) => sum + estimateCostFromChars(Number(c.len), 0.13), 0);
       expect(firstLedgerSpent).toBeCloseTo(expectedFirstSpent, 8);
       expect(firstLedgerSpent).toBeLessThan(expectedFullSpent * 0.85);
       expect(fullLedgerSpent).toBeCloseTo(expectedFullSpent, 8);

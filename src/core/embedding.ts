@@ -114,7 +114,11 @@ export async function embedBatch(
           if (partial) {
             partial.vectors.forEach((v, j) => { if (v) { vectors[i + j] = v; completed++; } });
           }
-          if (completed > 0) attachPartialEmbedProgress(error, { vectors, completed });
+          if (completed > 0) {
+            const refusalSlices = [...slices, ...(partial?.refused ? [{ offset: i, vectors: null, error: partial.refused }] : [])];
+            const refused = mergeZeroNormErrors(texts.length, refusalSlices, refusalSlices.find(s => s.error)?.error?.model ?? '') ?? undefined;
+            attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
+          }
         }
         throw error;
       }

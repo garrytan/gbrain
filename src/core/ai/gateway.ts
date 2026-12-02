@@ -1664,7 +1664,7 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
   const batches = typeof perCall === 'number' && Number.isSafeInteger(perCall) && perCall > 0
     ? planned.flatMap(batch => capBatchItems(batch, perCall)) : planned;
 
-  const allEmbeddings = await runAdmittedEmbedBatches(batches, truncated.length, sent,
+  const allEmbeddings = await runAdmittedEmbedBatches(batches, truncated.length, sent, `${recipe.id}:${modelId}`,
     batch => embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, resolveTarget, opts));
   return screenEmbeddings(truncated, sent, allEmbeddings, `${recipe.id}:${modelId}`);
 }
