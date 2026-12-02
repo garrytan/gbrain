@@ -187,6 +187,9 @@ describe('test:stress runner', () => {
     ['an if: on the require-executed step that only runs on failure', { checkIf: 'failure()' }],
     ['a constant-false if: on the require-executed step', { checkIf: '${{ false }}' }],
     ['a constant-false if: on the job', { jobIf: 'false' }],
+    ['a constant-false if: on the job with a trailing comment', { jobIf: 'false # disabled' }],
+    ['a constant-false if: on the job written as a block scalar', { jobIf: '|\n      false' }],
+    ['a constant-false if: on the receipt step written as a block scalar', { runIf: '>-\n          false' }],
   ] as const) {
     test(`a receipt lane disabled by ${what} does not claim the file: still a zero-executed failure`, () => {
       const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': claimsWorkflow(opts) });
@@ -199,6 +202,7 @@ describe('test:stress runner', () => {
   for (const [what, opts] of [
     ['always-true step conditions', { runIf: 'always()', checkIf: '${{ !cancelled() }}' }],
     ['a job gated off only for nightly runs', { jobIf: "github.event_name != 'schedule'" }],
+    ['commented and block-scalar always-true step conditions', { runIf: 'always() # keep the receipt', checkIf: '>-\n          ${{ success() }}' }],
   ] as const) {
     test(`a receipt lane with ${what} still claims the file`, () => {
       const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': claimsWorkflow(opts) });
