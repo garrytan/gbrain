@@ -105,6 +105,7 @@ export function harnessMcpUrl(harness: string, server: string | null): string | 
       : harness === 'codex' ? inspectCodexTomlTable(codexConfigPath(), ['mcp_servers', server]).value : undefined;
     const url = (entry as Record<string, unknown> | undefined)?.url;
     return typeof url === 'string' ? url : null;
+    // silent-read-ok: an unreadable or unparseable harness config names no hosted entry; setup's own MCP step reports it
   } catch {
     return null;
   }
@@ -113,6 +114,7 @@ export function harnessMcpUrl(harness: string, server: string | null): string | 
 /** The git work tree the file really lives in (after symlinks), or null. */
 export function gitRepoOf(path: string): string | null {
   let dir: string;
+  // silent-read-ok: a path that cannot be resolved has no directory to write into, so the card step writes nothing there anyway
   try { dir = existsSync(path) ? dirname(realpathSync(path)) : realpathSync(dirname(path)); } catch { return null; }
   for (;;) {
     if (existsSync(join(dir, '.git'))) return dir;

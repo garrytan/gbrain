@@ -65,10 +65,9 @@ export async function maybeDelegateOwnerCard(hostConfig: GBrainConfig | null, ar
   const { getCliOptions } = await import('../core/cli-options.ts');
   const { loadMounts } = await import('../core/brain-registry.ts');
   const { maybeDelegateLocalAdministration, persistenceConfigForBrain } = await import('../core/persistence/local-client.ts');
-  const { inspectLockHolder } = await import('../core/pglite-lock.ts');
   const brainId = resolveBrainId(getCliOptions().brain, process.cwd());
   const config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts());
-  if (config?.engine !== 'pglite' || !config.database_path || config.database_url || !inspectLockHolder(config.database_path).held) return false;
+  if (!config) return false;
   const delegated = await maybeDelegateLocalAdministration('owner_card', {}, config);
   if (!delegated.handled) return false;
   console.log(JSON.stringify(delegated.result));
