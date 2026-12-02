@@ -63,7 +63,9 @@ parses agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) and
 consumer chat exports (ChatGPT / Claude.ai `conversations.json`) into readable
 conversation pages with provenance back to the exact session file. Pattern-based redaction runs over message bodies, titles, speakers, and session
 metadata before anything is written — vendor key prefixes, JWTs, cloud/API key
-shapes, `Bearer` and `Authorization: Basic` headers, database and `http(s)`
+shapes, password-manager share links whose decryption key sits in the URL
+fragment (1Password, Bitwarden Send, Proton Pass, Keeper One-Time Share and
+Yopass; host-anchored so ordinary SPA routes stay untouched), `Bearer` and `Authorization: Basic` headers, database and `http(s)`
 URLs carrying a password, private keys (also when an excerpt cut off the
 `BEGIN` or `END` line), high-entropy `KEY=`/`TOKEN=`/`password=`
 assignments (quoted values may contain punctuation), and typed passwords
