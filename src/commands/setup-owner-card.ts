@@ -97,7 +97,10 @@ export function readOwnerCard(bin: string | null): { card: OwnerCard | null; sev
 }
 
 type McpHolder = { mcpServers?: Record<string, unknown> } | undefined;
-const readHolder = (path: string): Record<string, unknown> | undefined => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> : undefined);
+const readHolder = (path: string): Record<string, unknown> | undefined => {
+  // silent-read-ok: one unreadable config file must not hide a hosted entry another scope names
+  try { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> : undefined; } catch { return undefined; }
+};
 
 /**
  * The URL of the harness's MCP entry when it is a hosted or HTTP connection, else null: Codex's user table, and every
@@ -129,7 +132,7 @@ export function gitRepoOf(path: string): string | null {
     let root = tree;
     // silent-read-ok: a GIT_WORK_TREE that does not resolve is not a work tree this file can sit in
     try { root = realpathSync(tree); } catch { root = ''; }
-    if (root && (dir === root || dir.startsWith(root + sep))) return root;
+    if (root && (dir === root || dir.startsWith(root.endsWith(sep) ? root : root + sep))) return root;
   }
   for (;;) {
     if (existsSync(join(dir, '.git'))) return dir;

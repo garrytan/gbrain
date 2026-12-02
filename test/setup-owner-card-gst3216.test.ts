@@ -256,6 +256,27 @@ describe('ownerCardStep', () => {
     }
   });
 
+  test('a malformed project .mcp.json never hides a hosted user-scope entry', async () => {
+    const f = fixture();
+    const proj = join(f.home, 'proj');
+    mkdirSync(proj);
+    writeFileSync(join(proj, '.mcp.json'), '{ not json');
+    writeFileSync(join(f.home, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }));
+    const cwd = process.cwd();
+    process.chdir(proj);
+    try {
+      await withEnv({ GBRAIN_HOME: f.home, HOME: f.home, CLAUDE_CONFIG_DIR: undefined }, async () => {
+        ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+        expect(cards(read(f.path))).toBe(0);
+      });
+    } finally { process.chdir(cwd); }
+  });
+
+  test('GIT_WORK_TREE=/ covers every file below the root', async () => {
+    const f = fixture();
+    await withEnv({ GIT_WORK_TREE: '/' }, async () => { expect(gitRepoOf(f.path)).toBe('/'); });
+  });
+
   test('a work tree named by GIT_WORK_TREE (a bare dotfiles repo) counts as a repository; a damaged card there is reported, not called absent', async () => {
     const f = fixture();
     await withEnv({ GBRAIN_HOME: f.home, GIT_WORK_TREE: f.home }, async () => {
