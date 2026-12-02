@@ -563,3 +563,51 @@ fn the_first_write_of_the_resumed_seed_moves_the_store_to_the_seeded_number() {
         clean(&dir);
     }
 }
+
+/// A seed call inside a transaction writes the seeded number in the transaction's own view; the commit is what makes it
+/// the store's, so the commit is what must bring `FORMAT` and the open handle along.
+#[test]
+fn a_seed_call_in_a_transaction_publishes_the_seeded_number_when_the_transaction_commits() {
+    let dir = fresh_dir("tx-commit").join("brain");
+    let store = open(&dir);
+    assert_eq!(store.info().format_version, 7);
+    let bound = store.begin_transaction(false).unwrap();
+    bound
+        .import_relation("seed-1", "config", vec![config_row("k", "v")])
+        .unwrap();
+    assert_eq!(
+        store.info().format_version,
+        7,
+        "nothing is committed yet"
+    );
+    bound.commit_transaction().unwrap();
+    assert_eq!(store.info().format_version, 19, "the handle follows the commit");
+    assert_eq!(
+        crate::format::read(&dir).unwrap().unwrap().format_version,
+        19,
+        "FORMAT follows the commit"
+    );
+    drop(bound);
+    drop(store);
+    assert_eq!(numbers(&dir), (19, 19));
+    let report = crate::verify::verify_store_dir(&dir, None).unwrap();
+    assert_eq!(report.mismatches, Vec::<String>::new());
+    assert_eq!(report.verdict, crate::verify::Verdict::Ok);
+    clean(&dir);
+}
+
+#[test]
+fn a_seed_call_in_a_transaction_that_rolls_back_leaves_the_native_number() {
+    let dir = fresh_dir("tx-rollback").join("brain");
+    let store = open(&dir);
+    let bound = store.begin_transaction(false).unwrap();
+    bound
+        .import_relation("seed-1", "config", vec![config_row("k", "v")])
+        .unwrap();
+    bound.rollback_transaction().unwrap();
+    drop(bound);
+    assert_eq!(store.info().format_version, 7);
+    drop(store);
+    assert_eq!(numbers(&dir), (7, 7));
+    clean(&dir);
+}

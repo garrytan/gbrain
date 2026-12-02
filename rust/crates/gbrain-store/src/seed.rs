@@ -442,7 +442,9 @@ impl Store {
     /// does), then the open handle reports the seeded-store number; the next open repairs `FORMAT` if this is cut short.
     /// A failure to write `FORMAT` fails the call and leaves the handle at the number `FORMAT` holds, so the retry
     /// stores nothing again and writes `FORMAT` then.
-    fn publish_seeded_format(&self) -> Result<()> {
+    /// It reads the committed state, so a call inside a transaction publishes nothing until the transaction commits
+    /// (`Store::commit_transaction` calls it).
+    pub(crate) fn publish_seeded_format(&self) -> Result<()> {
         if format::is_seeded(self.info().format_version) {
             return Ok(());
         }
