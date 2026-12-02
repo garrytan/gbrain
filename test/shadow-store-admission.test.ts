@@ -554,6 +554,27 @@ describe('the shadow child opens the store only through admission', () => {
     await done;
   });
 
+  // A store whose FORMAT or records this build cannot read is no transient state and no store this child can verify: it is refused like
+  // one that holds another seed, so the child names no evidence epoch from seed.json alone.
+  test('a child whose store cannot be read is refused: it answers unavailable and writes no evidence epoch', async () => {
+    const dir = tmp();
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('old'));
+    const rows: Array<{ outcome: string; reason?: string }> = [];
+    const input = new PassThrough();
+    const done = runShadowChild(dir, {
+      input, writeControl: () => {}, ...BASE, heartbeatMs: 60_000, onRow: row => rows.push(row),
+      openEngine: (_addon, _path, admit) => ({
+        async connect() { (await admit())(); throw Object.assign(new Error('the store format is one this build does not read'), { code: 'rust_store_unreadable', reason: 'format_unknown' }); },
+        async disconnect() {},
+      }) as never,
+    });
+    input.write(`${JSON.stringify({ t: 'read', id: 1, at: Date.parse('2026-11-23T00:00:00Z'), op: 'listPages', primary_ms: 1, args: encodeValue([{}]), result: encodeValue([]) })}\n`);
+    input.end();
+    await done;
+    expect(existsSync(epochPath(dir))).toBe(false);
+    expect(rows.map(r => r.outcome)).toEqual(['error']);
+  });
 });
 
 describe('the store hook: the open store must hold the seed seed.json names', () => {
