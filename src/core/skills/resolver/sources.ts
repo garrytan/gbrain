@@ -153,23 +153,23 @@ export function readRegularWithRetry(
     try {
       head = reader(curReal, cap, curSt);
     } catch (e) {
-      if (e instanceof ResolverError) throw e;
       errCode = (e as NodeJS.ErrnoException | null)?.code;
       if (errCode !== 'ENOENT' && errCode !== 'ELOOP') return { head: null, real: curReal, raced: false };
     }
     if (head) return { head, real: curReal, raced: false };
+    let nextReal: string;
+    let nextSt: Stats;
     try {
-      const nextReal = realpathSync(full);
-      const nextSt = statSync(nextReal);
-      if (!nextSt.isFile() || !allowTarget(nextReal, nextSt)) return { head: null, real: curReal, raced: false };
-      if (errCode !== 'ENOENT' && nextReal === curReal && nextSt.dev === curSt.dev && nextSt.ino === curSt.ino) return { head: null, real: curReal, raced: false };
-      curReal = nextReal;
-      curSt = nextSt;
+      nextReal = realpathSync(full);
+      nextSt = statSync(nextReal);
     } catch (e) {
-      if (e instanceof ResolverError) throw e;
       const code = (e as NodeJS.ErrnoException | null)?.code;
       return { head: null, real: curReal, raced: code === 'ENOENT' };
     }
+    if (!nextSt.isFile() || !allowTarget(nextReal, nextSt)) return { head: null, real: curReal, raced: false };
+    if (errCode !== 'ENOENT' && nextReal === curReal && nextSt.dev === curSt.dev && nextSt.ino === curSt.ino) return { head: null, real: curReal, raced: false };
+    curReal = nextReal;
+    curSt = nextSt;
   }
   return { head: null, real: curReal, raced: true };
 }
