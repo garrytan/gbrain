@@ -109,8 +109,8 @@ afterEach(() => {
 });
 
 describe('gbrain v0.60.794.0 #10865: 10-slot vocabulary and general temporal history arm', () => {
-  test('SLOT_DIMENSIONS holds 10 single-valued slots with aliases while keeping multi-valued attributes outside', () => {
-    expect([...SLOT_DIMENSIONS].sort()).toEqual([
+  test('SLOT_DIMENSIONS holds all 10 single-valued slots from #10865 (plus #10901 scoped lead/vendor) while keeping multi-valued attributes outside', () => {
+    for (const dim of [
       'budget',
       'compensation',
       'employer',
@@ -121,6 +121,22 @@ describe('gbrain v0.60.794.0 #10865: 10-slot vocabulary and general temporal his
       'status',
       'team',
       'valuation',
+    ]) {
+      expect(SLOT_DIMENSIONS.has(dim)).toBe(true);
+    }
+    expect([...SLOT_DIMENSIONS].sort()).toEqual([
+      'budget',
+      'compensation',
+      'employer',
+      'lead',
+      'location',
+      'manager',
+      'plan',
+      'role',
+      'status',
+      'team',
+      'valuation',
+      'vendor',
     ]);
 
     expect(SLOT_DIMENSION_ALIASES.salary).toBe('compensation');
