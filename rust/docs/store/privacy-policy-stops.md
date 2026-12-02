@@ -31,6 +31,11 @@ The census comes from reading the code. It was not built or run against `cd8eac4
   `test/engine-parity/labelled-only-floor-stops.test.ts` and `test/engine-parity/hidden-exact-identity.test.ts` read each audience on every arm.
 - `storePrivacyPolicy` (fact policy) stops at `private-provenance.ts:166`. `storePageTextPolicy` and `storePagePolicy`
   stop at `:271` after `judgeWidenedCaller` (`:293`).
+- The `private-provenance.ts` line numbers in this file are those of `cd8eac4d0c` and have moved. On the current branch
+  the `refuseMember` stops are at `:275` (`storePrivacyPolicy`), `:297` (`storeFloorPolicy`), `:341` and `:350`
+  (`storeMemberReadPolicy`), `:401` (`storeOwnerReachPolicy`), `:419` (`storeOwnerReadPolicy`, not exported; it is
+  reached through `storeMemberReadPolicy` for the brain owner), and `:498`-`:592` (`storePagePolicy` and
+  `storePageTextPolicy`, after `judgeWidenedCaller` at `:714`). Find a stop by its function name, not its line.
 - `storeFloorPolicy` (the remote provenance floor) serves a labelled-only grant and a caller record that holds a pending folder prefix (row 32e-b-5, `matchFloorRecord` in `private-provenance.ts`), and an owner read; it stops for a labelled-only audience of several identities.
 - `storeMemberReadPolicy` stops at `:192` when the member whose page a save lands on meets a folder rule, and at
   `:201` for any other policy it does not model. `storeOwnerReadPolicy` stops at `:219`.
