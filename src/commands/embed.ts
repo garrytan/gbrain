@@ -1218,8 +1218,9 @@ async function embedPage(
   let embeddings: (Float32Array | null)[];
   let failed = 0;
   let firstError: unknown;
+  let partial: { completed: number } | undefined;
   try {
-    ({ embeddings, failed, firstError } = await spendGrant(metered.grant, () => embedPageTexts(
+    ({ embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => embedPageTexts(
       wrapChunkTextsForStoredMode(prepared.snapshot.page, toEmbed),
       signal ? { abortSignal: signal } : {},
     )));
@@ -1244,7 +1245,7 @@ async function embedPage(
     token_count: c.token_count || Math.ceil(c.chunk_text.length / 4),
   }));
 
-  const fullyEmbedded = failed === 0 && toEmbed.length === chunks.length;
+  const fullyEmbedded = failed === 0 && !partial && toEmbed.length === chunks.length;
   // Vectors and their completion stamps share the page guard. A later
   // contextual rebuild must not be relabeled by this attempt's restamp.
   const install = await engine.transaction(async tx => {
@@ -1258,13 +1259,13 @@ async function embedPage(
     return;
   }
   result.embedded += install.installed;
-  if (failed > 0 && !isCostCapAbort(signal) && !(firstError instanceof BudgetExhausted && signal?.aborted)) {
+  if (failed > 0) {
     recordFailure(result, failed, slug, firstError);
-    serr(`  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${toEmbed.length - failed}`);
+    serr(`  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${install.installed}`);
     await healAndReportOverLength(engine, slug, page.source_id, firstError, toEmbed.map(c => c.chunk_text), serr);
   }
   result.pages_processed++;
-  if (!quiet) slog(`${slug}: embedded ${toEmbed.length - failed} chunks`);
+  if (!quiet) slog(`${slug}: embedded ${install.installed} chunks`);
 }
 
 /**
@@ -1421,7 +1422,7 @@ async function embedAll(
       // #3037: per-chunk failure isolation — one bad chunk costs one chunk,
       // not the whole page's siblings. The wrapped texts feed the fan-out
       // too, so an isolation retry never strips the contextual prefixes.
-      const { embeddings, failed, firstError } = await spendGrant(metered.grant, () => embedPageTexts(
+      const { embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => embedPageTexts(
         wrapChunkTextsForStoredMode(page, toEmbed),
         signal ? { abortSignal: signal } : {},
       ));
@@ -1444,7 +1445,7 @@ async function embedAll(
       // Partial failures retain their old context; a full completion stamps
       // its vectors and title-tier convention in the same guarded transaction.
       const install = await observed(pacer, () => engine.transaction(async tx => {
-        const whole = failed === 0 && toEmbed.length === chunks.length;
+        const whole = failed === 0 && !partial && toEmbed.length === chunks.length;
         const installed = await installPageEmbeddings(tx, prepared, updated, whole ? signature : undefined);
         if (whole && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, page.slug, pageSourceId);
         return installed;
@@ -1454,9 +1455,9 @@ async function embedAll(
         return;
       }
       result.embedded += install.installed;
-      if (failed > 0 && !isCostCapAbort(signal) && !(firstError instanceof BudgetExhausted && signal?.aborted)) {
+      if (failed > 0) {
         recordFailure(result, failed, page.slug, firstError);
-        serr(`\n  ${page.slug}: ${failed} chunk(s) failed to embed; embedded the other ${toEmbed.length - failed}`);
+        serr(`\n  ${page.slug}: ${failed} chunk(s) failed to embed; embedded the other ${install.installed}`);
         await healAndReportOverLength(engine, page.slug, pageSourceId, firstError, toEmbed.map(c => c.chunk_text), serr);
       }
     } catch (e: unknown) {
@@ -2130,7 +2131,7 @@ async function embedAllStale(
           const metered = await meterPageBatch(engine, pageRow, existing.filter(c => !c.embedded_at), { signature, announceHeld: true });
           if (!metered) return;
           if (metered.grant) stale = metered.chunks.map(c => ({ ...(selected.get(c.chunk_index) ?? { source_id: keySourceId, slug, page_id: pageRow.id }), ...c }));
-          const { embeddings, failed, firstError } = await spendGrant(metered.grant, () => embedPageTexts(
+          const { embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => embedPageTexts(
             wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: effectiveSignal }));
           const staleIdxToEmbedding = new Map<number, Float32Array>();
           for (let j = 0; j < stale.length; j++) {
@@ -2154,15 +2155,15 @@ async function embedAllStale(
             await staleOpts?.assertOwned?.(tx);
             await lease.assertHeld(tx);
             const installed = await installPageEmbeddings(tx, prepared, merged);
-            if (stamp && failed === 0) await stampIfPageProvenanceComplete(tx, slug, keySourceId, stamp);
-            if (failed === 0 && stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, keySourceId);
+            if (stamp && failed === 0 && !partial) await stampIfPageProvenanceComplete(tx, slug, keySourceId, stamp);
+            if (failed === 0 && !partial && stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, keySourceId);
             return installed;
           }));
           if (!install.complete && install.installed === 0) return;
           result.embedded += install.installed;
-          if (failed > 0 && !isCostCapAbort(effectiveSignal) && !(firstError instanceof BudgetExhausted && effectiveSignal.aborted)) {
+          if (failed > 0) {
             recordFailure(result, failed, slug, firstError);
-            serr(`\n  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${stale.length - failed}`);
+            serr(`\n  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${install.installed}`);
             await healAndReportOverLength(engine, slug, keySourceId, firstError, stale.map(c => c.chunk_text), serr);
           }
           // #3622: reaching here means at least one chunk persisted (a total
@@ -2269,7 +2270,7 @@ async function embedPageTexts(
 ): Promise<{ embeddings: (Float32Array | null)[]; failed: number; firstError?: unknown; partial?: import('../core/ai/embed-batch-plan.ts').PartialEmbedProgress }> {
   try {
     const { vectors, refused, partial } = await embedBatchKeepingUsable(texts, opts);
-    return { embeddings: vectors, failed: refused?.failures.length ?? (partial ? texts.length - partial.completed : 0), firstError: refused ?? partial?.error, ...(partial ? { partial } : {}) };
+    return { embeddings: vectors, failed: refused?.failures.length ?? 0, firstError: refused, ...(partial ? { partial } : {}) };
   } catch (e: unknown) {
     if (opts.abortSignal?.aborted || isAIInvocationPolicyError(e) || e instanceof BudgetExhausted) throw e;
     if (isEmbeddingZeroNormError(e) || texts.length <= 1) throw e;
@@ -2289,7 +2290,7 @@ async function embedPageTexts(
           const completed = embeddings.filter(Boolean).length;
           if (completed > 0 && (chunkErr instanceof BudgetExhausted || isCostCapAbort(opts.abortSignal))) {
             while (embeddings.length < texts.length) embeddings.push(null);
-            return { embeddings, failed: texts.length - completed, firstError: chunkErr, partial: { vectors: embeddings, completed } };
+            return { embeddings, failed, firstError, partial: { vectors: embeddings, completed } };
           }
           throw chunkErr;
         }

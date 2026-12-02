@@ -530,9 +530,12 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
         [page.id],
       );
       const fullLedgerSpent = Number(ledgerAfter?.spent_usd ?? 0);
-      expect(fullLedgerSpent).toBeGreaterThan(firstLedgerSpent);
-      // Proportional settlement proof: first partial run booked roughly its completed fraction, well below the full page grant.
-      expect(firstLedgerSpent).toBeLessThan(fullLedgerSpent * 0.85);
+      const expectedFirstSpent = afterFirst.filter(r => r.has_vec)
+        .reduce((sum, r) => sum + (Math.ceil(Number(chunks.find(c => c.chunk_index === r.chunk_index)!.len) / 4) * 0.13) / 1_000_000, 0);
+      const expectedFullSpent = chunks.reduce((sum, c) => sum + (Math.ceil(Number(c.len) / 4) * 0.13) / 1_000_000, 0);
+      expect(firstLedgerSpent).toBeCloseTo(expectedFirstSpent, 8);
+      expect(firstLedgerSpent).toBeLessThan(expectedFullSpent * 0.85);
+      expect(fullLedgerSpent).toBeCloseTo(expectedFullSpent, 8);
       expect(Number(ledgerAfter?.reserved_usd ?? 0)).toBe(0);
 
       // Finding 2 (cost-cap abort vs caller abort) + Finding 4 (inline importFromContent partial budget stop):
@@ -752,11 +755,13 @@ describe('Blocker 3 & 4 regressions: external skills dir + symlink prefix + glob
         expect(worktreeManifest(otherRepo, { withFiles: true }).files!['notes/link.md']).toBe(plainHash);
       });
 
-      // GIT_CONFIG_NOSYSTEM=1 suppresses system core.symlinks=false just like ordinary git config.
-      withEnv({ GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: globalCfg, GIT_CONFIG_NOSYSTEM: '1' }, () => {
-        __resetOperatorGitConfigForTests();
-        expect(worktreeManifest(repo, { withFiles: true }).files!['notes/link.md']).toBe(plainHash);
-      });
+      // GIT_CONFIG_NOSYSTEM (1, 01, +1, 0x1) suppresses system core.symlinks=false just like ordinary git config.
+      for (const noSysVal of ['1', '01', '+1', '0x1']) {
+        withEnv({ GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: globalCfg, GIT_CONFIG_NOSYSTEM: noSysVal }, () => {
+          __resetOperatorGitConfigForTests();
+          expect(worktreeManifest(repo, { withFiles: true }).files!['notes/link.md']).toBe(plainHash);
+        });
+      }
 
       // Local core.symlinks=true explicitly overrides global false -> stub is hashed as an untagged regular file.
       git(repo, 'config', '--local', 'core.symlinks', 'true');

@@ -109,7 +109,13 @@ export function operatorConfigCoreSymlinks(repoDir = '/'): boolean | null {
     return { ok: run.status === 1, value: null };
   };
   const globalRes = parse('--global');
-  const noSystem = /^(?:true|yes|on|-?[1-9]\d*)$/i.test(((env as Record<string, string | undefined>).GIT_CONFIG_NOSYSTEM ?? '').trim());
+  const rawNoSystem = (env as Record<string, string | undefined>).GIT_CONFIG_NOSYSTEM;
+  const noSystem = rawNoSystem !== undefined && (() => {
+    const p = spawnSync('git', ['-c', `gbrain.v=${rawNoSystem}`, 'config', '--no-includes', '--bool', '--get', 'gbrain.v'], {
+      ...operatorConfigOptions(), env: { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return p.status === 0 && p.stdout.toString('utf8').trim() === 'true';
+  })();
   const value = globalRes.value !== null ? globalRes.value : (globalRes.ok && !noSystem) ? parse('--system').value : null;
   operatorSymlinksConfig = { key, at: Date.now(), value };
   return value;
