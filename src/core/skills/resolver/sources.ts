@@ -252,7 +252,8 @@ function readSkillReferences(
   const bodies: string[] = [];
   let bodyBytes = 0;
   const refs: ReferenceDoc[] = [];
-  let childTrigTotal = 0;
+  let childTrigAssoc = 0;
+  const maxChildTrigAssoc = MAX_REF_TRIGGERS * 4;
   let refCount = 0;
   let subdirsQueued = 0;
 
@@ -320,11 +321,9 @@ function readSkillReferences(
       for (const t of parsed.triggers) {
         const c = cut(t, MAX_TRIGGER_CHARS);
         if (!c) continue;
-        if (childTrigTotal < MAX_REF_TRIGGERS) { childTriggers.push(c); childTrigTotal++; }
-        if (triggers.length < MAX_REF_TRIGGERS) {
-          const key = c.toLowerCase();
-          if (!seenTrig.has(key)) { seenTrig.add(key); triggers.push(c); }
-        }
+        const key = c.toLowerCase();
+        const admitted = seenTrig.has(key) || (seenTrig.size < MAX_REF_TRIGGERS && (seenTrig.add(key), triggers.push(c), true));
+        if (admitted && childTrigAssoc < maxChildTrigAssoc) { childTriggers.push(c); childTrigAssoc++; }
       }
       let childDesc = '';
       if (parsed.description && descChars < MAX_REF_DESC_CHARS) {

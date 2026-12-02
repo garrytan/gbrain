@@ -202,6 +202,7 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
   let inTriggerSection = false;
   let sawTriggerLine = false;
   let sawTriggerBullet = false;
+  let sawBlankAfterTrigger = false;
   let triggerChars = 0;
   for (const line of bodyText.split('\n')) {
     const trimmed = line.trim();
@@ -234,17 +235,41 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
       inTriggerSection = level <= 3 && (lower === 'when to use' || lower === 'triggers' || lower === 'trigger phrases');
       sawTriggerLine = false;
       sawTriggerBullet = false;
+      sawBlankAfterTrigger = false;
       if (level <= 3 && heading && !GENERIC_REF_HEADINGS.has(lower) && headings.length < MAX_REF_HEADINGS) headings.push(heading);
       continue;
     }
     if (!inTriggerSection) continue;
     if (!trimmed) {
-      if (sawTriggerLine) inTriggerSection = false;
+      if (sawTriggerLine) sawBlankAfterTrigger = true;
       continue;
     }
+    const indent = line.length - line.trimStart().length;
     const isBullet = /^(?:[-*+]|\d+[.)])\s+/.test(trimmed);
-    if (sawTriggerBullet && !isBullet) {
+    if (sawTriggerBullet) {
+      if (isBullet) {
+        sawBlankAfterTrigger = false;
+      } else if (!sawBlankAfterTrigger && indent >= 2 && triggerSectionLines.length > 0) {
+        if (triggerChars < MAX_REF_SECTION_CHARS) {
+          const cont = cleanText(trimmed);
+          if (cont) {
+            const piece = cont.slice(0, MAX_REF_SECTION_CHARS - triggerChars);
+            if (piece) {
+              triggerSectionLines[triggerSectionLines.length - 1] += ` ${piece}`;
+              triggerChars += piece.length + 1;
+            }
+          }
+        }
+        continue;
+      } else {
+        inTriggerSection = false;
+        continue;
+      }
+    } else if (sawBlankAfterTrigger && !isBullet) {
       inTriggerSection = false;
+      continue;
+    } else if (!isBullet && trimmed.endsWith(':')) {
+      sawBlankAfterTrigger = false;
       continue;
     }
     if (triggerChars < MAX_REF_SECTION_CHARS) {
@@ -255,6 +280,7 @@ export function parseReferenceDoc(input: string, stemName: string): ReferenceDoc
           triggerSectionLines.push(piece);
           triggerChars += piece.length + 1;
           sawTriggerLine = true;
+          sawBlankAfterTrigger = false;
           if (isBullet) sawTriggerBullet = true;
         }
       }

@@ -729,4 +729,117 @@ describe('giant-hub trigger-hoisting FP suppression (GST-4711)', () => {
     expect(res.output.suggestions[0]?.reason).toContain('reconcil');
     expect(res.output.suggestions[0]?.reason).toContain('triangul');
   });
+
+  test('review regressions: intro/loose/wrapped markdown triggers, shared-heading ref budget, standalone child expansion recall, mixed routing rows, and 4096-term cap phrase integrity', async () => {
+    // 1. parseReferenceDoc keeps bullets after intro ending in ':', loose lists, and indented bullet continuations while stopping on unindented prose
+    const intro = [
+      '# Rotate Keys',
+      '',
+      '## When to use',
+      '',
+      'Use this when:',
+      '',
+      '- rotate the signing key',
+      '- renew the tls certificate',
+      '',
+      '## Steps',
+      '',
+      'Do operational steps.',
+      '',
+    ].join('\n');
+    const parsedIntro = parseReferenceDoc(intro, 'rotate-keys');
+    expect(parsedIntro.triggers).toEqual(expect.arrayContaining(['rotate the signing key', 'renew the tls certificate']));
+    expect(parsedIntro.triggers).not.toContain('Use this when:');
+
+    const loose = '# Rotate Keys\n\n## Triggers\n\n- rotate the signing key\n\n- renew the tls certificate\n\nTrailing prose paragraph.\n';
+    const parsedLoose = parseReferenceDoc(loose, 'rotate-keys');
+    expect(parsedLoose.triggers).toEqual(expect.arrayContaining(['rotate the signing key', 'renew the tls certificate']));
+    expect(parsedLoose.triggers.join(' ')).not.toContain('Trailing prose');
+
+    const wrapped = [
+      '# Vendor Recon',
+      '',
+      '## When to use',
+      '- reconcile a vendor statement',
+      '  against the ledger entries',
+      '- accounts payable drift',
+      '- duplicate invoice detection',
+      '',
+      'Unindented trailing paragraph must not leak.',
+      '',
+    ].join('\n');
+    const parsedWrapped = parseReferenceDoc(wrapped, 'vendor-recon');
+    expect(parsedWrapped.triggers).toContain('reconcile a vendor statement against the ledger entries');
+    expect(parsedWrapped.triggers).toContain('accounts payable drift');
+    expect(parsedWrapped.triggers).toContain('duplicate invoice detection');
+    expect(parsedWrapped.triggers.join(' ')).not.toContain('Unindented trailing');
+
+    // 2. Shared headings across 32 reference files do not starve later files of their unique filename triggers
+    const home = tmp('skres-sharedhd-home-');
+    const root = tmp('skres-sharedhd-dir-');
+    mkdirSync(join(root, 'hub-ops', 'references'), { recursive: true });
+    writeFileSync(join(root, 'hub-ops', 'SKILL.md'), '---\nname: hub-ops\ndescription: Operations workflows hub\n---\n# Hub Ops\n');
+    for (let i = 0; i < 32; i++) {
+      const slug = `workflow-${String(i).padStart(2, '0')}`;
+      const sharedHeadings = Array.from({ length: 8 }, (_, h) => `## Common Section ${h}`).join('\n\nDetail text.\n\n');
+      writeFileSync(join(root, 'hub-ops', 'references', `${slug}.md`), `# Shared Guide\n\n${sharedHeadings}\n`);
+    }
+    for (let i = 0; i < 15; i++) {
+      mkdirSync(join(root, `pad-${i}`), { recursive: true });
+      writeFileSync(join(root, `pad-${i}`, 'SKILL.md'), `---\nname: pad-${i}\ndescription: Pad skill ${i}\n---\n`);
+    }
+    await buildSkillIndex({ catalog: 'sharedhd', dirs: [root], harness: 'openclaw' }, { home });
+    const wf31 = await resolveSkills({ message: 'run workflow 31', harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['sharedhd'] });
+    expect(wf31.output.suggestions[0]?.id).toBe('hub-ops');
+
+    // 3. Adding a low-coverage child phrase never lowers a child ref's standalone expansion match below top_gate
+    const home2 = tmp('skres-childexp-home-');
+    const root2 = tmp('skres-childexp-dir-');
+    mkdirSync(join(root2, 'shell-helper', 'references'), { recursive: true });
+    writeFileSync(join(root2, 'shell-helper', 'SKILL.md'), '---\nname: shell-helper\ndescription: General workspace utilities\n---\n# Shell Helper\n');
+    writeFileSync(
+      join(root2, 'shell-helper', 'references', 'cmd-runner.md'),
+      '---\ndescription: shell exec command runner\ntriggers:\n  - terminal configuration troubleshooting maintenance diagnostics\n---\n# Cmd Runner\n',
+    );
+    await buildSkillIndex({ catalog: 'childexp', dirs: [root2], harness: 'openclaw' }, { home: home2 });
+    const termRes = await resolveSkills({ message: 'terminal', harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home: home2, catalogs: ['childexp'] });
+    expect(termRes.output.suggestions[0]?.id).toBe('shell-helper');
+    expect(termRes.output.block_reason).toBeNull();
+
+    // 4. splitRoutingPhrases preserves unquoted alternatives on mixed routing rows
+    expect(splitRoutingPhrases('inventory reconciliation; "monthly close"; "audit preparation"')).toEqual([
+      'inventory reconciliation',
+      'monthly close',
+      'audit preparation',
+    ]);
+    expect(splitRoutingPhrases('inventory reconciliation, "monthly close", "audit preparation"')).toEqual([
+      'monthly close',
+      'audit preparation',
+      'inventory reconciliation',
+    ]);
+
+    // 5. At MAX_TERMS_PER_SKILL=4096, partial truncated phrases are dropped instead of becoming inflated 1-word full-coverage fragments
+    const hugeBodyWords = Array.from({ length: 4200 }, (_, i) => `uword${i}`).join(' ');
+    const capDir = tmp('skres-cap4096-');
+    const { bytes, truncatedSkills } = encodeIndex([
+      {
+        id: 'cap-hub', name: 'cap-hub', description: 'Huge body skill',
+        triggers: ['uword0 brandnewalpha brandnewbeta'],
+        routing: [], body: hugeBodyWords,
+      },
+      ...Array.from({ length: 15 }, (_, i) => ({
+        id: `pad-${i}`, name: `pad-${i}`, description: `Pad ${i}`, triggers: [], routing: [], body: '',
+      })),
+    ], 'T');
+    expect(truncatedSkills).toBe(1);
+    const capBin = join(capDir, 'cap.bin');
+    writeFileSync(capBin, bytes);
+    const capIx = IndexReader.open(capBin);
+    try {
+      // The partial phrase must NOT have been truncated down to 1 term ("uword0") with full cov=1
+      expect(capIx.header.n_phrases).toBe(0);
+    } finally {
+      capIx.close();
+    }
+  });
 });

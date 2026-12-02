@@ -97,23 +97,48 @@ export function fieldText(s: SkillRecord, f: Field, _variant: Variant): string {
 export function splitRoutingPhrases(raw: string): string[] {
   const s = raw.trim();
   if (!s) return [];
-  if (s.includes('"')) {
-    const quoted: string[] = [];
-    const residual = s.replace(/"([^"]{2,})"/g, (_, inner: string) => {
-      const t = inner.trim();
-      if (t) quoted.push(t);
-      return ' ';
-    });
-    if (quoted.length >= 2) {
-      const residualTerms = lexTerms(residual);
-      if (residualTerms.length === 0 || quoted.every(q => lexTerms(q).length >= 2)) return quoted;
+  const segments: string[] = [];
+  let cur = '';
+  let inQuote = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === '"') { inQuote = !inQuote; cur += ch; }
+    else if (!inQuote && (ch === ';' || ch === '|')) {
+      const t = cur.trim();
+      if (t) segments.push(t);
+      cur = '';
+    } else cur += ch;
+  }
+  const tail = cur.trim();
+  if (tail) segments.push(tail);
+  const out: string[] = [];
+  for (const part of segments) {
+    if (part.includes('"')) {
+      const quoted: string[] = [];
+      const residual = part.replace(/"([^"]{2,})"/g, (_, inner: string) => {
+        const t = inner.trim();
+        if (t) quoted.push(t);
+        return ' ';
+      });
+      if (quoted.length >= 2) {
+        const residualTerms = lexTerms(residual);
+        if (residualTerms.length === 0 || quoted.every(q => lexTerms(q).length >= 2)) {
+          out.push(...quoted);
+          if (residualTerms.length >= 2) {
+            const extra = residual.replace(/[,]+/g, ' ').replace(/\s+/g, ' ').trim();
+            if (extra) out.push(extra);
+          }
+          continue;
+        }
+      }
+      if (/^"[^"]+"$/.test(part)) {
+        const unwrapped = part.slice(1, -1).trim();
+        if (unwrapped) { out.push(unwrapped); continue; }
+      }
     }
+    out.push(part);
   }
-  if (/[;|]/.test(s)) {
-    const parts = s.split(/[;|]/).map(p => p.trim()).filter(Boolean);
-    if (parts.length >= 2) return parts;
-  }
-  return [s];
+  return out;
 }
 
 /** aud: 1 marks an `audience: owner` skill, never offered outside its owner's sessions; jobs is its `gbrain_jobs`, written only when it declares some. */
@@ -211,9 +236,15 @@ function collectIndexData(records: readonly SkillRecord[]): CollectedIndex {
       for (const t of toks) {
         if (localSeen.has(t)) continue;
         localSeen.add(t);
-        if (admitTerm(t)) uniq.push(t);
+        uniq.push(t);
       }
-      if (uniq.length === 0) return;
+      let newNeeded = 0;
+      for (const t of uniq) if (!skillTerms.has(t)) newNeeded++;
+      if (skillTerms.size + newNeeded > MAX_TERMS_PER_SKILL) {
+        truncated = true;
+        return;
+      }
+      for (const t of uniq) skillTerms.add(t);
       const normKey = [...uniq].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(' ');
       uniqueSkillPhrases.add(normKey);
       const scopeKey = `${kind}:${refPlus1}:${normKey}`;
@@ -227,12 +258,18 @@ function collectIndexData(records: readonly SkillRecord[]): CollectedIndex {
 
     const refDocs = refDocsOf(s);
     docRefCount[doc] = refDocs.length;
-    for (const r of refDocs) {
-      const refIdx = rawRefs.length;
+    const baseRefIdx = rawRefs.length;
+    const parsedRefToks: Array<{ refIdx: number; rdToks: string[]; rbToks: string[] }> = [];
+    for (let ri = 0; ri < refDocs.length; ri++) {
+      const r = refDocs[ri]!;
+      const refIdx = baseRefIdx + ri;
       const rdToks = lexTerms(r.description);
       const rbToks = lexTerms(r.body);
       rawRefs.push({ doc, descLen: rdToks.length, bodyLen: rbToks.length });
-
+      parsedRefToks.push({ refIdx, rdToks, rbToks });
+      for (const tr of r.triggers) addPhrase(tr, 0, refIdx + 1);
+    }
+    for (const { refIdx, rdToks, rbToks } of parsedRefToks) {
       const perRef = new Map<string, [number, number]>();
       for (const t of rdToks) {
         if (!admitTerm(t)) continue;
@@ -252,8 +289,6 @@ function collectIndexData(records: readonly SkillRecord[]): CollectedIndex {
         ids.push(refIdx);
         refPostTfs.get(t)!.push(tf[0], tf[1]);
       }
-
-      for (const tr of r.triggers) addPhrase(tr, 0, refIdx + 1);
     }
 
     docPhraseCount[doc] = uniqueSkillPhrases.size;

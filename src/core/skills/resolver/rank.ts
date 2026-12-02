@@ -193,22 +193,27 @@ interface ActiveQueryTerm {
   parents?: number[];
 }
 
-interface WinMatch {
-  fields: Record<string, string[]>;
-  strong: boolean;
-}
-
+interface CoreHitEntry { qi: number; t: number; nameT: number; mask: number }
 interface RefHitEntry { qi: number; tfD: number; tfB: number }
+interface SparseTerm { qi: number; t: number }
+
+interface WinSpec {
+  mode: 'core' | 'hub_phrase' | 'child';
+  useCore: boolean;
+  trigQis: number[];
+  routeQis: number[];
+  rdQis: number[];
+  rbQis: number[];
+}
 
 interface QueryHitIndex {
   qIx: ActiveQueryTerm[];
+  expChildren: number[][];
   nDirect: number;
   idfSum: number;
   nameHits: Set<number>;
   touchedDocs: Set<number>;
-  docCoreT: Map<number, Float64Array>;
-  docCoreNameT: Map<number, Float64Array>;
-  docCoreFieldQis: Map<number, [number[], number[], number[]]>;
+  docCore: Map<number, CoreHitEntry[]>;
   docPhrases: Map<number, Array<{ u: number; qis: number[] }>>;
   docRefs: Map<number, Array<{ c: number; entries: RefHitEntry[] }>>;
 }
@@ -236,30 +241,32 @@ function collectQueryHits(ix: IndexReader, message: string, check: () => void): 
     expandedSources.push(q.expandedFrom);
   }
 
+  const nq = qIx.length;
+  const expChildren: number[][] = Array.from({ length: nq }, () => []);
   const nameHits = new Set<number>();
   const touchedDocs = new Set<number>();
-  const docCoreT = new Map<number, Float64Array>();
-  const docCoreNameT = new Map<number, Float64Array>();
-  const docCoreFieldQis = new Map<number, [number[], number[], number[]]>();
+  const docCore = new Map<number, CoreHitEntry[]>();
   const docPhrases = new Map<number, Array<{ u: number; qis: number[] }>>();
   const docRefs = new Map<number, Array<{ c: number; entries: RefHitEntry[] }>>();
-  if (qIx.length === 0 || idfSum <= 0) {
-    return { qIx, nDirect, idfSum: 0, nameHits, touchedDocs, docCoreT, docCoreNameT, docCoreFieldQis, docPhrases, docRefs };
+  if (nq === 0 || idfSum <= 0) {
+    return { qIx, expChildren, nDirect, idfSum: 0, nameHits, touchedDocs, docCore, docPhrases, docRefs };
   }
 
-  for (let i = 0; i < qIx.length; i++) {
+  for (let i = 0; i < nq; i++) {
     const from = expandedSources[i];
     if (!qIx[i]!.direct && from?.length) {
       const ps: number[] = [];
       for (const parent of from) {
         const pi = termToQi.get(parent);
-        if (pi !== undefined) ps.push(pi);
+        if (pi !== undefined) {
+          ps.push(pi);
+          expChildren[pi]!.push(i);
+        }
       }
       if (ps.length > 0) qIx[i]!.parents = ps;
     }
   }
 
-  const nq = qIx.length;
   const phraseHits = new Map<number, number[]>();
   const refHits = new Map<number, RefHitEntry[]>();
 
@@ -271,7 +278,7 @@ function collectQueryHits(ix: IndexReader, message: string, check: () => void): 
       const doc = docs[k]!;
       let t = 0;
       let nameT = 0;
-      let cf = docCoreFieldQis.get(doc);
+      let mask = 0;
       for (let f = 0; f < 3; f++) {
         const tf = tfs[k * 3 + f]!;
         if (!tf) continue;
@@ -280,19 +287,13 @@ function collectQueryHits(ix: IndexReader, message: string, check: () => void): 
         const part = (wCore[f]! * tf) / (1 - bCore[f]! + bCore[f]! * dampRatio);
         t += part;
         if (f === 0) nameT = part;
-        if (!cf) { cf = [[], [], []]; docCoreFieldQis.set(doc, cf); }
-        cf[f]!.push(qi);
+        mask |= 1 << f;
       }
       if (t > 0) {
-        let arr = docCoreT.get(doc);
-        if (!arr) { arr = new Float64Array(nq); docCoreT.set(doc, arr); touchedDocs.add(doc); }
-        arr[qi] = t;
-      }
-      if (nameT > 0) {
-        let narr = docCoreNameT.get(doc);
-        if (!narr) { narr = new Float64Array(nq); docCoreNameT.set(doc, narr); }
-        narr[qi] = nameT;
-        if (q.direct) nameHits.add(doc);
+        let arr = docCore.get(doc);
+        if (!arr) { arr = []; docCore.set(doc, arr); touchedDocs.add(doc); }
+        arr.push({ qi, t, nameT, mask });
+        if (nameT > 0 && q.direct) nameHits.add(doc);
       }
     }
 
@@ -331,7 +332,218 @@ function collectQueryHits(ix: IndexReader, message: string, check: () => void): 
     if (!arr) { arr = []; docRefs.set(d, arr); }
     arr.push({ c, entries });
   }
-  return { qIx, nDirect, idfSum, nameHits, touchedDocs, docCoreT, docCoreNameT, docCoreFieldQis, docPhrases, docRefs };
+  return { qIx, expChildren, nDirect, idfSum, nameHits, touchedDocs, docCore, docPhrases, docRefs };
+}
+
+function buildMatchedFields(
+  qIx: readonly ActiveQueryTerm[],
+  coreEntries: readonly CoreHitEntry[] | undefined,
+  win: WinSpec | undefined,
+): { fields: Record<string, string[]>; strong: boolean } {
+  if (!win) return { fields: {}, strong: false };
+  const present = new Set<number>();
+  const phSet = win.mode === 'hub_phrase' ? new Set(win.trigQis.length ? win.trigQis : win.routeQis) : null;
+  if (coreEntries) {
+    for (const e of coreEntries) {
+      if (e.nameT > 0 || win.useCore || (phSet && phSet.has(e.qi))) present.add(e.qi);
+    }
+  }
+  for (const qi of win.trigQis) present.add(qi);
+  for (const qi of win.routeQis) present.add(qi);
+  for (const qi of win.rdQis) present.add(qi);
+  for (const qi of win.rbQis) present.add(qi);
+
+  const isActive = (qi: number): boolean => {
+    if (!present.has(qi)) return false;
+    const ps = qIx[qi]!.parents;
+    return !ps || !ps.some(pi => present.has(pi));
+  };
+  const fields: Record<string, string[]> = {};
+  const addTerm = (f: string, qi: number) => {
+    if (!isActive(qi)) return;
+    const arr = (fields[f] ??= []);
+    const term = qIx[qi]!.term;
+    if (!arr.includes(term)) arr.push(term);
+  };
+  if (coreEntries) {
+    for (const e of coreEntries) {
+      if (e.mask & 1) addTerm('name', e.qi);
+      if (win.mode === 'hub_phrase') {
+        if (phSet!.has(e.qi)) {
+          if (e.mask & 2) addTerm('description', e.qi);
+          if (e.mask & 4) addTerm('body', e.qi);
+        }
+      } else if (win.useCore) {
+        if (e.mask & 2) addTerm('description', e.qi);
+        if (e.mask & 4) addTerm('body', e.qi);
+      }
+    }
+  }
+  for (const qi of win.rdQis) addTerm('description', qi);
+  for (const qi of win.rbQis) addTerm('body', qi);
+  for (const qi of win.trigQis) addTerm('triggers', qi);
+  for (const qi of win.routeQis) addTerm('routing', qi);
+  return { fields, strong: Boolean(fields.name || fields.triggers || fields.routing) };
+}
+
+function createSparseScorer(ix: IndexReader, qIx: readonly ActiveQueryTerm[], expChildren: readonly number[][], nDirect: number) {
+  const p = ix.header.ranker.params;
+  const nq = qIx.length;
+  const coreVal = new Float64Array(nq);
+  const coreContrib = new Float64Array(nq);
+  const coreGen = new Uint32Array(nq);
+  const workVal = new Float64Array(nq);
+  const workGen = new Uint32Array(nq);
+  const affGen = new Uint32Array(nq);
+  const dedupeGen = new Uint32Array(nq);
+  let curCoreGen = 0;
+  let curWorkGen = 0;
+  let curAffGen = 0;
+  let curDedupeGen = 0;
+  const bump = (buf: Uint32Array, g: number): number => {
+    if (g >= 0xfffffffe) { buf.fill(0); return 1; }
+    return g + 1;
+  };
+  const activeQis: number[] = [];
+  const affectedQis: number[] = [];
+
+  return {
+    beginDoc(coreEntries: readonly CoreHitEntry[] | undefined): { coreBase: number; nameEntries: CoreHitEntry[] } {
+      const nameEntries: CoreHitEntry[] = [];
+      curCoreGen = bump(coreGen, curCoreGen);
+      let coreBase = 0;
+      if (coreEntries) {
+        for (const e of coreEntries) {
+          coreGen[e.qi] = curCoreGen;
+          coreVal[e.qi] = e.t;
+          if (e.nameT > 0) nameEntries.push(e);
+        }
+        for (const e of coreEntries) {
+          const q = qIx[e.qi]!;
+          if (q.parents && q.parents.some(pi => coreGen[pi] === curCoreGen)) {
+            coreContrib[e.qi] = 0;
+          } else {
+            const c = (q.weight * q.idf * e.t) / (p.k1 + e.t);
+            coreContrib[e.qi] = c;
+            coreBase += c;
+          }
+        }
+      }
+      return { coreBase, nameEntries };
+    },
+    coreValueOf(qi: number): number {
+      return coreGen[qi] === curCoreGen ? coreVal[qi]! : 0;
+    },
+    beginDedupe(): void {
+      curDedupeGen = bump(dedupeGen, curDedupeGen);
+    },
+    isDedupeShadowed(qi: number): boolean {
+      const ps = qIx[qi]!.parents;
+      return ps !== undefined && ps.some(pi => dedupeGen[pi] === curDedupeGen);
+    },
+    markDedupe(qi: number): void {
+      dedupeGen[qi] = curDedupeGen;
+    },
+    evalPhrase(u: number, rawQis: number[], M: number): { psi: number; qis: number[] } {
+      curDedupeGen = bump(dedupeGen, curDedupeGen);
+      const qis: number[] = [];
+      for (const qi of rawQis) {
+        const ps = qIx[qi]!.parents;
+        if (ps && ps.some(pi => dedupeGen[pi] === curDedupeGen)) continue;
+        dedupeGen[qi] = curDedupeGen;
+        qis.push(qi);
+      }
+      if (qis.length === 0) return { psi: 0, qis };
+      let hitIdf = 0;
+      let directHits = 0;
+      for (const qi of qis) {
+        const q = qIx[qi]!;
+        hitIdf += q.weight * q.idf;
+        if (q.direct) directHits++;
+      }
+      const totalIdf = ix.phraseIdf[u]!;
+      const cov = totalIdf > 0 ? Math.min(1, hitIdf / totalIdf) : 0;
+      const covPow = M <= PHRASE_COV_RAMP_START
+        ? PHRASE_COV_POW_MIN
+        : Math.min(PHRASE_COV_POW_MAX, PHRASE_COV_POW_MIN + ((PHRASE_COV_POW_MAX - PHRASE_COV_POW_MIN) * Math.log(M / PHRASE_COV_RAMP_START)) / PHRASE_COV_RAMP_SPAN);
+      let psi = Math.pow(cov, covPow);
+      if (M > HUB_PHRASE_BASE) {
+        const logExcess = Math.log(M / HUB_PHRASE_BASE);
+        const m = qis.length;
+        if (m === 1 || directHits === 0) {
+          psi *= 1 / (1 + HUB_PHRASE_LAM1 * logExcess);
+          if (nDirect > QUERY_FOCUS_BASE1) psi *= Math.pow(QUERY_FOCUS_BASE1 / nDirect, QUERY_FOCUS_POW1);
+        } else if (m === 2) {
+          psi *= 1 / (1 + HUB_PHRASE_LAM2 * logExcess);
+          if (nDirect > QUERY_FOCUS_BASE2) psi *= Math.pow(QUERY_FOCUS_BASE2 / nDirect, QUERY_FOCUS_POW2);
+        }
+      }
+      return { psi, qis };
+    },
+    scoreStandalone(nameEntries: readonly CoreHitEntry[], extra1: readonly SparseTerm[], extra2?: readonly SparseTerm[]): number {
+      curWorkGen = bump(workGen, curWorkGen);
+      activeQis.length = 0;
+      const add = (qi: number, t: number) => {
+        if (t <= 0) return;
+        if (workGen[qi] !== curWorkGen) {
+          workGen[qi] = curWorkGen;
+          workVal[qi] = t;
+          activeQis.push(qi);
+        } else {
+          workVal[qi] = workVal[qi]! + t;
+        }
+      };
+      for (const e of nameEntries) add(e.qi, e.nameT);
+      for (const e of extra1) add(e.qi, e.t);
+      if (extra2) for (const e of extra2) add(e.qi, e.t);
+      let s = 0;
+      for (let i = 0; i < activeQis.length; i++) {
+        const qi = activeQis[i]!;
+        const q = qIx[qi]!;
+        if (q.parents && q.parents.some(pi => workGen[pi] === curWorkGen)) continue;
+        const t = workVal[qi]!;
+        s += (q.weight * q.idf * t) / (p.k1 + t);
+      }
+      return s;
+    },
+    scoreOnCore(coreBase: number, extra1: readonly SparseTerm[], extra2?: readonly SparseTerm[]): number {
+      curWorkGen = bump(workGen, curWorkGen);
+      curAffGen = bump(affGen, curAffGen);
+      affectedQis.length = 0;
+      const touch = (qi: number) => {
+        if (affGen[qi] !== curAffGen) { affGen[qi] = curAffGen; affectedQis.push(qi); }
+      };
+      const add = (qi: number, t: number) => {
+        if (t <= 0) return;
+        if (workGen[qi] !== curWorkGen) {
+          workGen[qi] = curWorkGen;
+          workVal[qi] = t;
+          touch(qi);
+          for (const ci of expChildren[qi]!) if (coreGen[ci] === curCoreGen) touch(ci);
+        } else {
+          workVal[qi] = workVal[qi]! + t;
+        }
+      };
+      for (const e of extra1) add(e.qi, e.t);
+      if (extra2) for (const e of extra2) add(e.qi, e.t);
+      let delta = 0;
+      for (let i = 0; i < affectedQis.length; i++) {
+        const qi = affectedQis[i]!;
+        const q = qIx[qi]!;
+        const hasCore = coreGen[qi] === curCoreGen;
+        const oldC = hasCore ? coreContrib[qi]! : 0;
+        const shadowed = q.parents !== undefined && q.parents.some(pi => coreGen[pi] === curCoreGen || workGen[pi] === curWorkGen);
+        if (shadowed) {
+          delta -= oldC;
+        } else {
+          const newT = (hasCore ? coreVal[qi]! : 0) + (workGen[qi] === curWorkGen ? workVal[qi]! : 0);
+          const newC = newT > 0 ? (q.weight * q.idf * newT) / (p.k1 + newT) : 0;
+          delta += newC - oldC;
+        }
+      }
+      return coreBase + delta;
+    },
+  };
 }
 
 /** Rank every skill in one index against a message. `check` is called between posting batches (the deadline). */
@@ -339,108 +551,31 @@ export function rankIndex(ix: IndexReader, message: string, check: () => void = 
   const p = ix.header.ranker.params;
   const bCore = [p.b * CORE_B_SCALE[0], p.b * CORE_B_SCALE[1], p.b * CORE_B_SCALE[2]] as const;
   const hits = collectQueryHits(ix, message, check);
-  const { qIx, nDirect, idfSum, nameHits, touchedDocs, docCoreT, docCoreNameT, docCoreFieldQis, docPhrases, docRefs } = hits;
-  const nq = qIx.length;
-  if (nq === 0 || idfSum <= 0) {
+  const { qIx, expChildren, nDirect, idfSum, nameHits, touchedDocs, docCore, docPhrases, docRefs } = hits;
+  if (qIx.length === 0 || idfSum <= 0) {
     return {
       ranked: [], idfSum: 0, nameHits,
       matchedFields: () => ({ fields: {}, strong: false }),
     };
   }
 
-  const scoreVec = (tVec: Float64Array): number => {
-    let s = 0;
-    for (let qi = 0; qi < nq; qi++) {
-      const t = tVec[qi]!;
-      if (t <= 0) continue;
-      const q = qIx[qi]!;
-      if (q.parents && q.parents.some(pi => tVec[pi]! > 0)) continue;
-      s += (q.weight * q.idf * t) / (p.k1 + t);
-    }
-    return s;
-  };
-
-  const activeMask = (tVec: Float64Array): Uint8Array => {
-    const active = new Uint8Array(nq);
-    for (let qi = 0; qi < nq; qi++) {
-      if (tVec[qi]! <= 0) continue;
-      const q = qIx[qi]!;
-      if (q.parents && q.parents.some(pi => tVec[pi]! > 0)) continue;
-      active[qi] = 1;
-    }
-    return active;
-  };
-
-  const evalPhrase = (u: number, rawQis: number[], M: number): { psi: number; qis: number[] } => {
-    const present = new Uint8Array(nq);
-    const qis: number[] = [];
-    for (const qi of rawQis) {
-      const q = qIx[qi]!;
-      if (q.parents && q.parents.some(pi => present[pi] === 1)) continue;
-      present[qi] = 1;
-      qis.push(qi);
-    }
-    if (qis.length === 0) return { psi: 0, qis };
-    let hitIdf = 0;
-    let directHits = 0;
-    for (const qi of qis) {
-      const q = qIx[qi]!;
-      hitIdf += q.weight * q.idf;
-      if (q.direct) directHits++;
-    }
-    const totalIdf = ix.phraseIdf[u]!;
-    const cov = totalIdf > 0 ? Math.min(1, hitIdf / totalIdf) : 0;
-    const covPow = M <= PHRASE_COV_RAMP_START
-      ? PHRASE_COV_POW_MIN
-      : Math.min(PHRASE_COV_POW_MAX, PHRASE_COV_POW_MIN + ((PHRASE_COV_POW_MAX - PHRASE_COV_POW_MIN) * Math.log(M / PHRASE_COV_RAMP_START)) / PHRASE_COV_RAMP_SPAN);
-    let psi = Math.pow(cov, covPow);
-    if (M > HUB_PHRASE_BASE) {
-      const logExcess = Math.log(M / HUB_PHRASE_BASE);
-      const m = qis.length;
-      if (m === 1 || directHits === 0) {
-        psi *= 1 / (1 + HUB_PHRASE_LAM1 * logExcess);
-        if (nDirect > QUERY_FOCUS_BASE1) psi *= Math.pow(QUERY_FOCUS_BASE1 / nDirect, QUERY_FOCUS_POW1);
-      } else if (m === 2) {
-        psi *= 1 / (1 + HUB_PHRASE_LAM2 * logExcess);
-        if (nDirect > QUERY_FOCUS_BASE2) psi *= Math.pow(QUERY_FOCUS_BASE2 / nDirect, QUERY_FOCUS_POW2);
-      }
-    }
-    return { psi, qis };
-  };
-
+  const scorer = createSparseScorer(ix, qIx, expChildren, nDirect);
   const ranked: Ranked[] = [];
-  const winByDoc = new Map<number, WinMatch>();
-  const tmpT = new Float64Array(nq);
-  const bestT = new Float64Array(nq);
-  let docSteps = 0;
+  const winByDoc = new Map<number, WinSpec>();
+  let steps = 0;
 
   for (const d of touchedDocs) {
-    if ((++docSteps & 255) === 0) check();
-    const coreT = docCoreT.get(d);
-    const coreNameT = docCoreNameT.get(d);
-    const cf = docCoreFieldQis.get(d);
+    if ((++steps & 255) === 0) check();
+    const { coreBase, nameEntries } = scorer.beginDoc(docCore.get(d));
+
     const M = ix.docPhraseCount[d]!;
     const C = ix.docRefCount[d]!;
     const isHub = M > HUB_PHRASE_BASE || C > REF_CHILD_BASE;
 
-    let bestScore = 0;
-    let bestMode: 'core' | 'hub_phrase' | 'child' = 'core';
-    let bestTrigQis: number[] = [];
-    let bestRouteQis: number[] = [];
-    let bestRefDescQis: number[] = [];
-    let bestRefBodyQis: number[] = [];
-    let bestUseCore = false;
-    bestT.fill(0);
-
-    if (coreT) {
-      const s = scoreVec(coreT);
-      if (s > 0) {
-        bestScore = s;
-        bestMode = 'core';
-        bestUseCore = true;
-        bestT.set(coreT);
-      }
-    }
+    let bestScore = coreBase;
+    let win: WinSpec | undefined = coreBase > 0
+      ? { mode: 'core', useCore: true, trigQis: [], routeQis: [], rdQis: [], rbQis: [] }
+      : undefined;
 
     const phrasesByRef = new Map<number, Array<{ u: number; qis: number[] }>>();
     for (const ph of docPhrases.get(d) ?? []) {
@@ -451,51 +586,58 @@ export function rankIndex(ix: IndexReader, message: string, check: () => void = 
     }
 
     // Candidate 1: Parent-level phrases (phraseRef === 0)
-    for (const ph of phrasesByRef.get(0) ?? []) {
-      const { psi, qis } = evalPhrase(ph.u, ph.qis, M);
-      if (psi <= 0) continue;
-      const isRoute = ix.phraseKind[ph.u] === 1;
-      const add = (isRoute ? p.w.routing : p.w.triggers) * psi;
-      tmpT.fill(0);
-      if (isHub) {
-        if (coreNameT) tmpT.set(coreNameT);
-        if (coreT) for (const qi of qis) tmpT[qi] = Math.max(tmpT[qi]!, coreT[qi]!);
-      } else if (coreT) {
-        tmpT.set(coreT);
-      }
-      for (const qi of qis) tmpT[qi] = tmpT[qi]! + add;
-      const s = scoreVec(tmpT);
-      if (s > bestScore) {
-        bestScore = s;
-        bestMode = isHub ? 'hub_phrase' : 'core';
-        bestUseCore = !isHub;
-        bestTrigQis = isRoute ? [] : qis;
-        bestRouteQis = isRoute ? qis : [];
-        bestRefDescQis = [];
-        bestRefBodyQis = [];
-        bestT.set(tmpT);
+    const parentPhrases = phrasesByRef.get(0);
+    if (parentPhrases) {
+      for (const ph of parentPhrases) {
+        if ((++steps & 255) === 0) check();
+        const { psi, qis } = scorer.evalPhrase(ph.u, ph.qis, M);
+        if (psi <= 0) continue;
+        const isRoute = ix.phraseKind[ph.u] === 1;
+        const add = (isRoute ? p.w.routing : p.w.triggers) * psi;
+        let s: number;
+        if (isHub) {
+          const extra: SparseTerm[] = qis.map(qi => {
+            const cv = scorer.coreValueOf(qi);
+            const nv = cv > 0 ? (nameEntries.find(e => e.qi === qi)?.nameT ?? 0) : 0;
+            return { qi, t: add + Math.max(0, cv - nv) };
+          });
+          s = scorer.scoreStandalone(nameEntries, extra);
+        } else {
+          s = scorer.scoreOnCore(coreBase, qis.map(qi => ({ qi, t: add })));
+        }
+        if (s > bestScore) {
+          bestScore = s;
+          win = {
+            mode: isHub ? 'hub_phrase' : 'core',
+            useCore: !isHub,
+            trigQis: isRoute ? [] : qis,
+            routeQis: isRoute ? qis : [],
+            rdQis: [],
+            rbQis: [],
+          };
+        }
       }
     }
 
     // Candidate 2: Folded child reference docs (each scored in its own scope)
-    const refMap = new Map<number, Array<{ qi: number; tfD: number; tfB: number }>>();
+    const refMap = new Map<number, RefHitEntry[]>();
     for (const rc of docRefs.get(d) ?? []) refMap.set(rc.c, rc.entries);
     const childRefIds = new Set<number>(refMap.keys());
     for (const rp of phrasesByRef.keys()) if (rp > 0) childRefIds.add(rp - 1);
 
     for (const c of childRefIds) {
+      if ((++steps & 255) === 0) check();
       const entries = refMap.get(c);
-      const childT = new Float64Array(nq);
+      const childTerms: SparseTerm[] = [];
       const rdQis: number[] = [];
       const rbQis: number[] = [];
-      let childHitCount = 0;
-      let childDirectHits = 0;
       if (entries) {
+        scorer.beginDedupe();
         const descLen = ix.refLens[c * 2]!;
         const bodyLen = ix.refLens[c * 2 + 1]!;
+        let childDirectHits = 0;
         for (const { qi, tfD, tfB } of entries) {
-          const q = qIx[qi]!;
-          if (q.parents && q.parents.some(pi => childT[pi]! > 0)) continue;
+          if (scorer.isDedupeShadowed(qi)) continue;
           let t = 0;
           if (tfD > 0) {
             const ratio = descLen / ix.refAvg[0]!;
@@ -510,98 +652,68 @@ export function rankIndex(ix: IndexReader, message: string, check: () => void = 
             rbQis.push(qi);
           }
           if (t > 0) {
-            childT[qi] = t;
-            childHitCount++;
-            if (q.direct) childDirectHits++;
+            scorer.markDedupe(qi);
+            childTerms.push({ qi, t });
+            if (qIx[qi]!.direct) childDirectHits++;
           }
         }
-        if (C > REF_CHILD_BASE) {
+        if (C > REF_CHILD_BASE && childTerms.length > 0) {
           const logC = Math.log(C / REF_CHILD_BASE);
           let factor = 1;
-          if (childHitCount === 1 || childDirectHits === 0) {
+          if (childTerms.length === 1 || childDirectHits === 0) {
             factor *= 1 / (1 + REF_CHILD_LAM1 * logC);
             if (nDirect > QUERY_FOCUS_BASE1) factor *= Math.pow(QUERY_FOCUS_BASE1 / nDirect, QUERY_FOCUS_POW1);
-          } else if (childHitCount === 2) {
+          } else if (childTerms.length === 2) {
             factor *= 1 / (1 + REF_CHILD_LAM2 * logC);
             if (nDirect > QUERY_FOCUS_BASE2) factor *= Math.pow(QUERY_FOCUS_BASE2 / nDirect, QUERY_FOCUS_POW2);
           }
-          if (factor < 1) for (let qi = 0; qi < nq; qi++) childT[qi] = childT[qi]! * factor;
+          if (factor < 1) for (const ct of childTerms) ct.t *= factor;
         }
       }
 
-      const childPhrases = phrasesByRef.get(c + 1) ?? [];
       const evalChild = (ph?: { u: number; qis: number[] }) => {
-        tmpT.fill(0);
-        if (isHub) {
-          if (coreNameT) tmpT.set(coreNameT);
-        } else if (coreT) {
-          tmpT.set(coreT);
-        }
-        for (let qi = 0; qi < nq; qi++) tmpT[qi] = tmpT[qi]! + childT[qi]!;
         let trigQis: number[] = [];
+        let phTerms: SparseTerm[] | undefined;
         if (ph) {
-          const { psi, qis } = evalPhrase(ph.u, ph.qis, M);
+          const { psi, qis } = scorer.evalPhrase(ph.u, ph.qis, M);
           if (psi > 0) {
             const add = p.w.triggers * psi;
-            for (const qi of qis) tmpT[qi] = tmpT[qi]! + add;
+            phTerms = qis.map(qi => ({ qi, t: add }));
             trigQis = qis;
           }
         }
-        const s = scoreVec(tmpT);
+        const s = isHub ? scorer.scoreStandalone(nameEntries, childTerms, phTerms) : scorer.scoreOnCore(coreBase, childTerms, phTerms);
         if (s > bestScore) {
           bestScore = s;
-          bestMode = 'child';
-          bestUseCore = !isHub;
-          bestTrigQis = trigQis;
-          bestRouteQis = [];
-          bestRefDescQis = rdQis;
-          bestRefBodyQis = rbQis;
-          bestT.set(tmpT);
+          win = { mode: 'child', useCore: !isHub, trigQis, routeQis: [], rdQis, rbQis };
         }
       };
-      if (childPhrases.length === 0) evalChild();
-      else for (const ph of childPhrases) evalChild(ph);
+      // Always evaluate the child ref description/body on its own first so a low-coverage child phrase never lowers its score.
+      if (childTerms.length > 0) evalChild();
+      for (const ph of phrasesByRef.get(c + 1) ?? []) {
+        if ((++steps & 255) === 0) check();
+        evalChild(ph);
+      }
     }
 
-    if (bestScore > 0) {
+    if (bestScore > 0 && win) {
       ranked.push({ doc: d, score: bestScore, norm: bestScore / idfSum });
-      const act = activeMask(bestT);
-      const fields: Record<string, string[]> = {};
-      const pushQis = (f: string, qis: readonly number[] | undefined, filterSet?: Set<number>) => {
-        if (!qis?.length) return;
-        for (const qi of qis) {
-          if (!act[qi]) continue;
-          if (filterSet && !filterSet.has(qi)) continue;
-          const arr = (fields[f] ??= []);
-          const term = qIx[qi]!.term;
-          if (!arr.includes(term)) arr.push(term);
-        }
-      };
-      pushQis('name', cf?.[0]);
-      if (bestMode === 'hub_phrase') {
-        const phSet = new Set(bestTrigQis.length ? bestTrigQis : bestRouteQis);
-        pushQis('description', cf?.[1], phSet);
-        pushQis('body', cf?.[2], phSet);
-      } else {
-        if (bestUseCore) {
-          pushQis('description', cf?.[1]);
-          pushQis('body', cf?.[2]);
-        }
-        pushQis('description', bestRefDescQis);
-        pushQis('body', bestRefBodyQis);
-      }
-      pushQis('triggers', bestTrigQis);
-      pushQis('routing', bestRouteQis);
-      winByDoc.set(d, { fields, strong: Boolean(fields.name || fields.triggers || fields.routing) });
+      winByDoc.set(d, win);
     }
   }
 
   const tie = byName(ix);
   ranked.sort((a, b) => b.norm - a.norm || tie(a, b));
+  const fieldCache = new Map<number, { fields: Record<string, string[]>; strong: boolean }>();
   return {
     ranked, idfSum, nameHits,
     matchedFields(doc: number) {
-      return winByDoc.get(doc) ?? { fields: {}, strong: false };
+      let res = fieldCache.get(doc);
+      if (!res) {
+        res = buildMatchedFields(qIx, docCore.get(doc), winByDoc.get(doc));
+        fieldCache.set(doc, res);
+      }
+      return res;
     },
   };
 }
