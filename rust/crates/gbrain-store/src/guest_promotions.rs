@@ -124,7 +124,9 @@ pub(crate) fn seed_promotion(
     Ok(true)
 }
 
-/// The shadow follower's removal of the row the primary deleted, found by its `id`; false when the store holds none.
+/// The shadow follower's removal of the row the primary deleted, found by its `id` (a digest entry written before
+/// the identity carried the link tuple names nothing else); false when the store holds none. A tuple-aware caller
+/// uses [`remove_promotion_at`].
 pub(crate) fn remove_promotion(tx: &mut dyn KvWrite, id: u64) -> Result<bool> {
     let mut found = None;
     let mut failure = None;
@@ -151,6 +153,35 @@ pub(crate) fn remove_promotion(tx: &mut dyn KvWrite, id: u64) -> Result<bool> {
         return Ok(false);
     };
     tx.delete(&key)?;
+    Ok(true)
+}
+
+/// The removal of the row `id` that the primary deleted from the promotion at its tuple. The store holds one record per
+/// tuple, so the record is another row's when its stored `id` is not `id` (nothing to remove; false). Else the record
+/// goes, unless another stored row `survivor` holds the tuple: then it stays, naming that row (an `id` always names a
+/// live row). True when the record was removed or rewritten.
+pub(crate) fn remove_promotion_at(
+    tx: &mut dyn KvWrite,
+    id: u64,
+    page_id: u64,
+    target_source: &str,
+    target_slug: &str,
+    survivor: Option<u64>,
+) -> Result<bool> {
+    let key = promotion_key(page_id, target_source, target_slug);
+    let Some(mut record) = get_json::<PromotionRecord>(&*tx, &key)? else {
+        return Ok(false);
+    };
+    if record.id != id {
+        return Ok(false);
+    }
+    match survivor {
+        None => tx.delete(&key)?,
+        Some(other) => {
+            record.id = other;
+            put_json(tx, &key, &record)?;
+        }
+    }
     Ok(true)
 }
 

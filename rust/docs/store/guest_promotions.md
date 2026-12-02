@@ -22,7 +22,10 @@ foreign key's `ON DELETE CASCADE`); the target is text, so a purge of the target
 
 The rows are also read by `readGuestMarks` (`promoted`) and the concept rebuild's attachment kinds (`guest_promotions`).
 The seed copies `guest_promotions` rows after the pages (seed/privacy.rs) and raises the id counter past each row's id;
-the shadow follower removes a row by its `id`.
+the shadow follower removes a row by its `id` and its link tuple. The store keeps one record per tuple, so when the
+primary holds several rows of one tuple (a brain that skipped the unique index, which v314 does when it finds
+duplicates), a deleted row takes the record away only if no other stored row holds the tuple; else the record stays and
+names the smallest remaining row. Until one full reconcile pass ends, a duplicate guest promotion written before this fix can still be lost when one of its rows is deleted.
 
 Not reachable: `hidden` true. On Postgres a role that row-level security keeps from reading `guest_sources` reads it
 true and guest admission refuses with `writer_coordinator_required`; the store has no roles (named loss 32m-5 of
