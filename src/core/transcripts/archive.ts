@@ -893,7 +893,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       });
       const before = prior(outcome.day);
       // GST-3216: a day archived before speaker_owner existed gets the marker only on a write it needs anyway; adding
-      // it alone would rewrite every archived day of a session that is read again. `gbrain identity backfill` adds it.
+      // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
+      // stored Google and iMessage connector pages, not archived transcript days).
       if (before?.hash && before.hash !== contentHash && rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY])) {
         const plain = renderArchiveDay({ ...dayInput, owner: undefined });
         const plainHash = sha256(plain.parts.map(p => p.content).join('\u0000'));
