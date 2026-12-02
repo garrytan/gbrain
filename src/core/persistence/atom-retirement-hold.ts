@@ -7,13 +7,14 @@
  * atom stamped `retired_by: managed-reextract`, with its origin (`source_slug` page, else `source_path` transcript),
  * stripped source hash (a `pending:` prefix removed) and three verdicts:
  *   - `origin_live`: a page origin is a live page of the same source (a transcript cannot be checked in SQL);
- *   - `replaced`: a live, non-imported atom of the same source and origin carries a different hash, so a later
- *     generation replaced it;
+ *   - `replaced`: a live, non-imported atom of the same source and origin carries a different hash, or an atom
+ *     generation that retired this atom has a live successor of the same owner (`generation >= g.generation`) owning
+ *     at least one settled (`NOT pending`), live, non-imported atom bound to the same origin;
  *   - `latest`: its hash is the hash of the origin's most recently retired `managed-reextract` atom, so an older
  *     generation that a later extraction replaced is never revived.
- * `restorable` is `origin_live AND NOT replaced AND latest`. GBRA-161 PR 1b: `ledger_generation` is the live atom generation
- * whose ledger records the retirement (null for a legacy stamp alone); doctor reports a covered atom once, through the
- * ledger (`generation_retirements`), and `atoms-restore` still restores it on a managed brain. The query is set-based (each CTE reads `pages` once,
+ * `restorable` is `origin_live AND NOT replaced AND latest`. GBRA-161 PR 1b / #10922: `ledger_generation` is the live
+ * atom generation whose ledger records the retirement (null for a legacy stamp alone); both doctor
+ * `atom_retirements_restorable` and `atoms-restore` count every restorable retirement, legacy and ledger-recorded. The query is set-based (each CTE reads `pages` once,
  * joined on source and origin), so its cost grows linearly with the atoms in scope.
  *
  * The purge (engine bulk delete and preview, the belief-ledger expiry, the managed selection) holds a restorable
@@ -46,7 +47,7 @@ export function atomRetirementsSql(scope = 'true'): string {
                AND i.item_key=r.slug AND i.action='retired'
                AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
                  AND ap.type='atom' AND ap.deleted_at IS NULL AND ${notImported('ap')} AND (${originKey('ap')})=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived')))`;
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))`;
   const replacedExpr = `((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR ${ledgerReplaced})`;
   return `WITH retired AS (
       SELECT p.id, p.source_id, p.slug, ${originKey('p')} AS okey, NULLIF(p.frontmatter->>'source_slug','') AS origin_slug,

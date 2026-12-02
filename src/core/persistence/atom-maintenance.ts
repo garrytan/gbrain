@@ -442,7 +442,7 @@ async function waitAtomReceipts(engine: BrainEngine, session: ManagedAtomSession
   return receipts;
 }
 
-export interface ResumedMember { slug: string; activation_id: string; action: 'overwrite' | 'retire'; outcome: 'waited' | 'resubmitted' | 'kept_edited' | 'unrecoverable' | 'held_session_source' | 'blocked_replacement'; reason?: string }
+export interface ResumedMember { slug: string; activation_id: string; action: 'overwrite' | 'retire'; outcome: 'waited' | 'resubmitted' | 'kept_edited' | 'unrecoverable' | 'held_session_source' | 'blocked_replacement' | 'conflict'; reason?: string }
 
 /**
  * GBRA-161 PR 1b: finishes what a crash after an activation left pending in this source. A member request still queued
@@ -458,8 +458,10 @@ export async function resumeManagedGenerationMembers(engine: BrainEngine, sessio
   const resumed: ResumedMember[] = [];
   for (const member of pending) {
     let row = await getWriteRequest(engine, session.authority.principal, memberRequestId(member.activation_id, member.slug, member.action));
-    // Follow any earlier :after:<id> retries so a retry that also failed advances instead of replaying itself forever.
-    for (let hop = 0; row && hop < 16 && !['committed', 'queued', 'running', 'recovering'].includes(row.state); hop++) {
+    // Follow any earlier :after:<id> retries until the chain tip so repeated failures advance instead of replaying.
+    const seen = new Set<string>();
+    while (row && !seen.has(row.id) && !['committed', 'queued', 'running', 'recovering'].includes(row.state)) {
+      seen.add(row.id);
       const next = await getWriteRequest(engine, session.authority.principal, memberRequestId(member.activation_id, member.slug, `${member.action}:after:${row.id}`));
       if (!next) break;
       row = next;
@@ -512,7 +514,7 @@ async function resubmitMember(engine: BrainEngine, session: ManagedAtomSession, 
     worktreeId: session.binding?.worktree_id, topologyGeneration: session.binding?.topology_generation,
     slug: member.slug, pageId: snapshot.page.id, requestId, callerIntent: intent, intent }));
   const finished = session.wait.observe(await waitForWrite(engine, row, session.config, session.wait.ms()));
-  if (finished.error_code === 'revision_conflict') return 'blocked_replacement';
+  if (finished.error_code === 'revision_conflict') return member.action === 'retire' ? 'blocked_replacement' : 'conflict';
   try { writeResponse(finished); }
   catch (error) {
     if (!acceptedPendingReceipt(error)) throw error;

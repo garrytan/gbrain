@@ -570,12 +570,12 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         expect(before.length).toBe(1);
         expect(before[0]!.live).toBe(true);
 
-        // Record world withdrawal AND remove the facts-fence row from the page body before empty rescan.
+        // Record world withdrawal AND remove the facts-fence row, then save 6 intervening prose edits (>5 versions) before empty rescan.
         await engine.executeRaw(
           "INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES('default','world',$1,gbrain_fact_fingerprint($2))",
           [NOTE, claim],
         );
-        await putNote(ctx, body('withdrawn-removed'));
+        for (let edit = 1; edit <= 6; edit++) await putNote(ctx, body(`withdrawn-removed-edit-${edit}`));
         expect((await extract(engine, [])).status).toBe('ok');
 
         const after = await atomsFor(engine);
@@ -721,11 +721,19 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
             [g3!.id],
           );
 
-          // 3-gen chain: chain-old MUST be replaced=true, restorable=false while chain-new is live for originA!
+          // 3-gen chain: chain-old MUST be replaced=true, restorable=false while chain-new is settled and live for originA!
           const chainRows = await engine.executeRaw<{ replaced: boolean; restorable: boolean }>(
             `SELECT replaced, restorable FROM (${atomRetirementsSql("p.source_id='default'")}) c WHERE slug='atoms/chain-old'`,
           );
           expect(chainRows).toEqual([{ replaced: true, restorable: false }]);
+
+          // An unsettled pending overwrite (pending=true) MUST NOT mark chain-old as replaced!
+          await engine.executeRaw("UPDATE derived_generation_items SET pending=true WHERE generation_id=$1 AND item_key='atoms/chain-new'", [g3!.id]);
+          const pendingRows = await engine.executeRaw<{ replaced: boolean; restorable: boolean }>(
+            `SELECT replaced, restorable FROM (${atomRetirementsSql("p.source_id='default'")}) c WHERE slug='atoms/chain-old'`,
+          );
+          expect(pendingRows).toEqual([{ replaced: false, restorable: true }]);
+          await engine.executeRaw("UPDATE derived_generation_items SET pending=false WHERE generation_id=$1 AND item_key='atoms/chain-new'", [g3!.id]);
 
           // Now reassign atoms/chain-new's source_slug to originB (cross-origin slug reuse!):
           // chain-old MUST become replaced=false, restorable=true because originA has no live replacement!

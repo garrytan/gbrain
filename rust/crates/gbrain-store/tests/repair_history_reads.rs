@@ -222,7 +222,9 @@ fn same_hash_live_generation_replacement_is_not_restorable() {
         None,
         json!({ "source_slug": "notes/origin", "source_hash": "h1", "retired_by": "managed-reextract", "retired_at": "2026-02-01" }),
     );
-    store.soft_delete_page("atoms/old", Some("default")).unwrap();
+    store
+        .soft_delete_page("atoms/old", Some("default"))
+        .unwrap();
     page(
         &store,
         "atoms/new",
@@ -270,16 +272,24 @@ fn same_hash_live_generation_replacement_is_not_restorable() {
         )
         .unwrap();
     let sources = vec!["default".to_string()];
-    assert!(store.list_restorable_atoms(&sources, None).unwrap().is_empty());
-    assert!(store.list_restorable_atom_retirements(&sources).unwrap().is_empty());
+    assert!(
+        store
+            .list_restorable_atoms(&sources, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_restorable_atom_retirements(&sources)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         store.count_kept_atom_retirements(&sources).unwrap(),
         json!({ "origin_gone": 0, "replaced": 1, "older_generation": 0 })
     );
     // A 3-generation same-hash chain (G1 superseded -> G2 live keeping atoms/new) must keep atoms/old replaced=true.
-    let g1_id = store
-        .read_live_generation_row(&key)
-        .unwrap()["id"]
+    let g1_id = store.read_live_generation_row(&key).unwrap()["id"]
         .as_f64()
         .unwrap();
     store
@@ -301,8 +311,81 @@ fn same_hash_live_generation_replacement_is_not_restorable() {
             &[ledger_item("atoms/new", "new", "kept")],
         )
         .unwrap();
-    assert!(store.list_restorable_atoms(&sources, None).unwrap().is_empty());
-    assert!(store.list_restorable_atom_retirements(&sources).unwrap().is_empty());
+    assert!(
+        store
+            .list_restorable_atoms(&sources, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_restorable_atom_retirements(&sources)
+            .unwrap()
+            .is_empty()
+    );
+
+    // A pending (unsettled) active overwrite on the live generation must NOT mark atoms/old as replaced.
+    let g2_id = store.read_live_generation_row(&key).unwrap()["id"]
+        .as_f64()
+        .unwrap();
+    let mut pending_item = ledger_item("atoms/new", "new", "published");
+    pending_item.pending = true;
+    store
+        .activate_generation_rows(
+            &key,
+            Some(g2_id),
+            &ActivationInput {
+                generation: 3.0,
+                run_id: None,
+                operation_id: "op-same-hash-g3-pending".into(),
+                input_pin: Some("pin".into()),
+                input_size: None,
+                completeness: "{}".into(),
+                set_hash: "h3".into(),
+                restore_of: None,
+                activation_id: None,
+                locator: None,
+            },
+            &[pending_item],
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .list_restorable_atoms(&sources, None)
+            .unwrap()
+            .iter()
+            .map(|r| r["slug"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("atoms/old")]
+    );
+    let g3_id = store.read_live_generation_row(&key).unwrap()["id"]
+        .as_f64()
+        .unwrap();
+    store
+        .activate_generation_rows(
+            &key,
+            Some(g3_id),
+            &ActivationInput {
+                generation: 4.0,
+                run_id: None,
+                operation_id: "op-same-hash-g4-settled".into(),
+                input_pin: Some("pin".into()),
+                input_size: None,
+                completeness: "{}".into(),
+                set_hash: "h4".into(),
+                restore_of: None,
+                activation_id: None,
+                locator: None,
+            },
+            &[ledger_item("atoms/new", "new", "kept")],
+        )
+        .unwrap();
+    assert!(
+        store
+            .list_restorable_atoms(&sources, None)
+            .unwrap()
+            .is_empty()
+    );
 
     // Reassigning atoms/new to a different origin must NOT hide atoms/old as replaced (cross-origin slug reuse).
     page(&store, "notes/other", "note", None, json!({}));
@@ -327,8 +410,15 @@ fn same_hash_live_generation_replacement_is_not_restorable() {
         None,
         json!({ "source_slug": "notes/origin", "source_hash": "samehash00000001" }),
     );
-    assert!(store.list_restorable_atoms(&sources, None).unwrap().is_empty());
-    store.soft_delete_page("atoms/new", Some("default")).unwrap();
+    assert!(
+        store
+            .list_restorable_atoms(&sources, None)
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .soft_delete_page("atoms/new", Some("default"))
+        .unwrap();
     let listed = store.list_restorable_atoms(&sources, None).unwrap();
     assert_eq!(
         listed.iter().map(|r| r["slug"].clone()).collect::<Vec<_>>(),

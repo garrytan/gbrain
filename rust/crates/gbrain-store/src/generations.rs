@@ -1346,6 +1346,7 @@ pub(crate) struct GenerationItemView {
     pub item_key: String,
     pub action: String,
     pub preimage: Option<Value>,
+    pub pending: bool,
 }
 
 /// The `live` and `superseded` generation rows of `source_id` of `kind` whose `owner_key`
@@ -1390,6 +1391,7 @@ pub(crate) fn source_live_lineage_views(
                 item_key: key_text,
                 action: item.action,
                 preimage: item.preimage,
+                pending: item.pending,
             });
         }
         out.push(GenerationView {
@@ -1425,6 +1427,7 @@ pub(crate) fn source_generation_views(
                 item_key: key_text,
                 action: item.action,
                 preimage: item.preimage,
+                pending: item.pending,
             });
         }
         out.push(GenerationView {

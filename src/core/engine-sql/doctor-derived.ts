@@ -185,7 +185,7 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
                AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
                  AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
       WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived')))) AS replaced,
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))) AS replaced,
            COALESCE(l.hash = r.hash, false) AS latest,
            (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
              JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
@@ -195,7 +195,7 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
                AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
                  AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
       WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived')))), false)
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))), false)
              AND COALESCE(l.hash = r.hash, false)) AS restorable,
            (SELECT g.id FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
              WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired' ORDER BY g.id DESC LIMIT 1) AS ledger_generation
@@ -482,7 +482,7 @@ const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS (
                AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
                  AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
       WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived')))) AS replaced,
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))) AS replaced,
            COALESCE(l.hash = r.hash, false) AS latest,
            (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
              JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
@@ -492,7 +492,7 @@ const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS (
                AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
                  AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
       WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived')))), false)
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))), false)
              AND COALESCE(l.hash = r.hash, false)) AS restorable,
            (SELECT g.id FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
              WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired' ORDER BY g.id DESC LIMIT 1) AS ledger_generation

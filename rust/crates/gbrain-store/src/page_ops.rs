@@ -587,7 +587,9 @@ pub(crate) fn ledger_replaced_atoms(
     let live_atoms: HashMap<(&str, &str), String> = pages
         .iter()
         .filter(|p| p.deleted_at_us.is_none() && atom_not_imported(p))
-        .filter_map(|p| atom_origin_key(p).map(|okey| ((p.source_id.as_str(), p.slug.as_str()), okey)))
+        .filter_map(|p| {
+            atom_origin_key(p).map(|okey| ((p.source_id.as_str(), p.slug.as_str()), okey))
+        })
         .collect();
     let mut replaced = HashSet::new();
     for source_id in sources {
@@ -598,19 +600,26 @@ pub(crate) fn ledger_replaced_atoms(
                 .items
                 .iter()
                 .filter(|item| {
-                    matches!(
-                        item.action.as_str(),
-                        "published" | "kept" | "adopted" | "revived"
-                    )
+                    !item.pending
+                        && matches!(
+                            item.action.as_str(),
+                            "published" | "kept" | "adopted" | "revived"
+                        )
                 })
-                .filter_map(|item| live_atoms.get(&(*source_id, item.item_key.as_str())).cloned())
+                .filter_map(|item| {
+                    live_atoms
+                        .get(&(*source_id, item.item_key.as_str()))
+                        .cloned()
+                })
                 .collect();
             if !origins.is_empty() {
-                live_origins_by_owner.insert(gen_view.owner_key.as_str(), (gen_view.generation, origins));
+                live_origins_by_owner
+                    .insert(gen_view.owner_key.as_str(), (gen_view.generation, origins));
             }
         }
         for gen_view in &views {
-            let Some((live_gen, origins)) = live_origins_by_owner.get(gen_view.owner_key.as_str()) else {
+            let Some((live_gen, origins)) = live_origins_by_owner.get(gen_view.owner_key.as_str())
+            else {
                 continue;
             };
             if gen_view.generation > *live_gen {
@@ -619,7 +628,11 @@ pub(crate) fn ledger_replaced_atoms(
             for item in &gen_view.items {
                 if item.action == "retired" {
                     for okey in origins {
-                        replaced.insert(((*source_id).to_string(), item.item_key.clone(), okey.clone()));
+                        replaced.insert((
+                            (*source_id).to_string(),
+                            item.item_key.clone(),
+                            okey.clone(),
+                        ));
                     }
                 }
             }
@@ -676,7 +689,10 @@ pub(crate) fn restorable_atoms(read: &dyn KvRead, pages: &[PageRecord]) -> Resul
             *entry = rank;
         }
     }
-    let retired_sources: HashSet<&str> = retired.iter().map(|(p, _, _)| p.source_id.as_str()).collect();
+    let retired_sources: HashSet<&str> = retired
+        .iter()
+        .map(|(p, _, _)| p.source_id.as_str())
+        .collect();
     let ledger_replaced = if retired_sources.is_empty() {
         HashSet::new()
     } else {
@@ -690,7 +706,11 @@ pub(crate) fn restorable_atoms(read: &dyn KvRead, pages: &[PageRecord]) -> Resul
             let replaced = live_hashes
                 .get(&(page.source_id.as_str(), key.clone()))
                 .is_some_and(|hashes| hashes.iter().any(|h| h != hash))
-                || ledger_replaced.contains(&(page.source_id.clone(), page.slug.clone(), key.clone()));
+                || ledger_replaced.contains(&(
+                    page.source_id.clone(),
+                    page.slug.clone(),
+                    key.clone(),
+                ));
             let is_latest = latest
                 .get(&(page.source_id.as_str(), key.as_str()))
                 .is_some_and(|l| l.2 == hash.as_str());
