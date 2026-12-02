@@ -56,7 +56,8 @@ import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { catalogSkillPaths, pinnedBlockFor, type PinClass } from './skill-pins.ts';
 import { readResolverConfig } from './skill-resolver-config.ts';
 import { effectiveSendGuard, readSendGuardOptin, recordSendGuardOptin, removeSendGuardOptin, SEND_GUARD_LIST_PIN, SEND_GUARD_PLUGIN_VERSION, sendGuardConfigured, sendGuardEntry, sendGuardFix, sendGuardReinstall, type SendGuardAgentFields, type SendGuardTuning } from './openclaw-send-guard.ts';
-import { laneTurnSettings } from '../skills/resolver/config.ts';
+import { laneTurnSettings, routerSettings } from '../skills/resolver/config.ts';
+import { routerTimeoutMs } from '../skills/resolver/router.ts';
 
 export const OPENCLAW_SKILL_PLUGIN_ID = 'gbrain-skill-resolver';
 export const OPENCLAW_SKILL_STATE_FILE = 'openclaw-skill-resolver.json';
@@ -84,6 +85,10 @@ export interface OpenclawSkillAgentState extends SendGuardAgentFields {
   min_match: string;
   /** skills.resolver.top_gate when set (0 turns the gate off); unset leaves the resolver's default. */
   top_gate?: number;
+  /** Opt-in model picker (skills.resolver.router, off by default); omitted when off. */
+  router?: boolean;
+  /** Picker timeout in ms when router is on (skills.resolver.router_timeout_ms, default 2000). */
+  router_timeout_ms?: number;
   /** skills.resolver.pinned: skills OpenClaw loads itself, so they are never suggested. */
   exclude_ids: string[];
   live_fraction: number;
@@ -576,11 +581,16 @@ export interface OpenclawSkillSyncOptions {
 }
 
 /** The lane's own turn settings for openclaw (per_harness, then the global keys), else the OpenClaw defaults. Throws skill_resolver_config_invalid on a bad value, as every lane does. */
-function openclawLaneConfig(home: string): { top_k: number; min_match: string; top_gate?: number; exclude_ids: string[] } {
+function openclawLaneConfig(home: string): { top_k: number; min_match: string; top_gate?: number; exclude_ids: string[]; router?: boolean; router_timeout_ms?: number } {
   const read = readResolverConfig(home);
   const section = read.state === 'ok' ? (read.doc.skills as { resolver?: Record<string, unknown> } | undefined)?.resolver ?? {} : {};
   const s = laneTurnSettings(section, 'openclaw');
-  return { top_k: s.top_k ?? OPENCLAW_TOP_K_DEFAULT, min_match: s.min_match_strength ?? OPENCLAW_FLOOR_DEFAULT, ...(s.top_gate !== undefined ? { top_gate: s.top_gate } : {}), exclude_ids: s.exclude ?? [] };
+  const rs = routerSettings(section);
+  return {
+    top_k: s.top_k ?? OPENCLAW_TOP_K_DEFAULT, min_match: s.min_match_strength ?? OPENCLAW_FLOOR_DEFAULT,
+    ...(s.top_gate !== undefined ? { top_gate: s.top_gate } : {}), exclude_ids: s.exclude ?? [],
+    ...(rs.on ? { router: true, router_timeout_ms: routerTimeoutMs('openclaw', rs) } : {}),
+  };
 }
 
 /** Turn the plugin on (live or shadow) for some agents, or refresh what is on. Never throws for an expected failure. */
@@ -668,6 +678,7 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
       mode: opts.mode ?? before?.mode ?? 'live', catalog, skill_dirs: dirs, skill_roots: roots, skill_files: Object.fromEntries([...files].filter(([, p]) => p)),
       path_reads: policy.path_reads, ...(policy.workspace ? { workspace_dir: policy.workspace } : {}),
       top_k: lane.top_k, min_match: lane.min_match, ...(lane.top_gate !== undefined ? { top_gate: lane.top_gate } : {}), exclude_ids: [...new Set([...lane.exclude_ids, ...hidden])],
+      ...(lane.router ? { router: true, router_timeout_ms: lane.router_timeout_ms } : {}),
       live_fraction: tune.live_fraction ?? before?.live_fraction ?? 1, pins_route: tune.pins_route ?? before?.pins_route ?? 'system',
       host_hidden: [...new Set(hidden)],
       ...((tune.suggest_classes ?? before?.suggest_classes) ? { suggest_classes: tune.suggest_classes ?? before!.suggest_classes } : {}),

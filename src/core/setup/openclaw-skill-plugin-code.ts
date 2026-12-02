@@ -9,10 +9,13 @@
  */
 
 import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
+import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver/config.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 14;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 15;
+export const OPENCLAW_ROUTER_TIMEOUT_DEFAULT_MS = 2000;
+export const OPENCLAW_ROUTER_MARGIN_MS = 100;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -159,14 +162,22 @@ parentPort.on('message', async (m) => {
   for (const [id, p] of pending) if (now - p.at > 30_000) pending.delete(id);
   const input = m.floor ? { ...m.input, min_match_strength: m.floor } : m.input;
   try {
-    const opts = { home, catalogs: [m.catalog], failOpen: true, deadlineMs: m.deadlineMs, env: {}, ...(typeof m.readRoot === 'string' ? { readRoot: m.readRoot } : {}),
-      ...(m.audience === 'owner' || m.audience === 'others' ? { audience: m.audience } : {}), ...(Array.isArray(m.hidden) ? { hidden: m.hidden } : {}) };
+    const routerOn = m.router === true;
+    const opts = {
+      home, catalogs: [m.catalog], failOpen: true, deadlineMs: m.deadlineMs,
+      env: routerOn && m.routerEnv && typeof m.routerEnv === 'object' ? m.routerEnv : {},
+      ...(routerOn ? { router: true } : {}),
+      ...(typeof m.readRoot === 'string' ? { readRoot: m.readRoot } : {}),
+      ...(m.audience === 'owner' || m.audience === 'others' ? { audience: m.audience } : {}),
+      ...(Array.isArray(m.hidden) ? { hidden: m.hidden } : {}),
+    };
     const r = await lib.resolveSkills(input, opts);
     const out = input.shadow ? (r.shadowOutput || r.output) : r.output;
     if (r.pending) pending.set(m.id, { key: r.pending.key, delta: r.pending.delta, at: now });
     const code = out.error ? out.error.code : null;
+    const router = out.router ? { by: out.router.answered_by, ...(out.router.fallback ? { code: out.router.fallback.code } : {}), ms: out.router.ms } : undefined;
     parentPort.postMessage({ id: m.id, block: out.block, names: out.suggestions.map((s) => s.name), paths: out.suggestions.map((s) => s.path || null), strengths: out.suggestions.map((s) => s.match_strength),
-      no_skill_reason: out.no_skill_reason, budget_exhausted: out.budget_exhausted, deduped: out.deduped.length, code, version: out.gbrain_version });
+      no_skill_reason: out.no_skill_reason, budget_exhausted: out.budget_exhausted, deduped: out.deduped.length, code, version: out.gbrain_version, ...(router ? { router } : {}) });
     const cause = code === 'skill_index_missing' ? 'missing_index'
       : code === 'skill_index_incompatible' ? 'incompatible_index'
       : out.meta && out.meta.index_stale ? staleCause(lib, m.catalog) : null;
@@ -214,6 +225,13 @@ const TEST_DEADLINE_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_
 const WARM_DEADLINE_MS = ${WARM_DEADLINE_MS};
 const LARGE_CATALOG_SKILLS = ${LARGE_CATALOG_SKILLS};
 const LARGE_CATALOG_DEADLINE_MS = ${LARGE_CATALOG_DEADLINE_MS};
+const ROUTER_TIMEOUT_DEFAULT_MS = ${OPENCLAW_ROUTER_TIMEOUT_DEFAULT_MS};
+const ROUTER_TIMEOUT_MIN_MS = ${ROUTER_TIMEOUT_MS_MIN};
+const ROUTER_TIMEOUT_MAX_MS = ${ROUTER_TIMEOUT_MS_MAX};
+const ROUTER_MARGIN_MS = ${OPENCLAW_ROUTER_MARGIN_MS};
+const ROUTER_KEY_ENV_RE = /^[A-Z_][A-Z0-9_]{0,63}$/;
+const PICKER_ENV_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_BASE_URL'];
+const CONFIG_PATH = join(HOME, 'config.json');
 // The setup self-test checks that the plugin resolves a turn at all, so it waits this long, not a live turn's deadline.
 const SELF_TEST_MS = 10_000;
 const STUCK_AFTER = 3;
@@ -609,11 +627,42 @@ function refreshSkillCount(catalog) {
   }).catch(() => ({ mtime: -1, skills: known.skills })).then((next) => { skillCounts.set(file, { mtime: next.mtime, skills: next.skills }); });
 }
 
-function deadlineOf(a) {
+const ROUTER_OFF = { on: false, timeoutMs: ROUTER_TIMEOUT_DEFAULT_MS, keyEnv: null };
+let routerCfgCache = ROUTER_OFF;
+let routerCfgSig = '';
+
+function readConfigRouter() {
+  let st;
+  try { st = statSync(CONFIG_PATH); } catch { routerCfgCache = ROUTER_OFF; routerCfgSig = ''; return ROUTER_OFF; }
+  const sig = st.ino + ':' + st.mtimeMs + ':' + st.size;
+  if (sig !== routerCfgSig) {
+    routerCfgSig = sig;
+    try {
+      const raw = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+      const r = raw && raw.skills && raw.skills.resolver && typeof raw.skills.resolver === 'object' ? raw.skills.resolver : {};
+      const t = r.router_timeout_ms;
+      const timeoutMs = Number.isInteger(t) && t >= ROUTER_TIMEOUT_MIN_MS && t <= ROUTER_TIMEOUT_MAX_MS ? t : ROUTER_TIMEOUT_DEFAULT_MS;
+      const keyEnv = typeof r.router_api_key_env === 'string' && ROUTER_KEY_ENV_RE.test(r.router_api_key_env) ? r.router_api_key_env : null;
+      routerCfgCache = { on: r.router === true, timeoutMs, keyEnv };
+    } catch { routerCfgCache = ROUTER_OFF; }
+  }
+  return routerCfgCache;
+}
+
+function pickerEnvFor(cfg) {
+  if (!cfg || !cfg.on) return undefined;
+  const out = {};
+  for (const k of PICKER_ENV_KEYS) if (typeof process.env[k] === 'string' && process.env[k]) out[k] = process.env[k];
+  if (cfg.keyEnv && typeof process.env[cfg.keyEnv] === 'string' && process.env[cfg.keyEnv]) out[cfg.keyEnv] = process.env[cfg.keyEnv];
+  return out;
+}
+
+function deadlineOf(a, routerCfg) {
   if (TEST_DEADLINE_MS) return TEST_DEADLINE_MS;
   refreshSkillCount(a.catalog);
   const known = skillCounts.get(join(HOME, 'skill-index', String(a.catalog), 'receipt.json'));
-  return known && known.skills > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
+  const base = known && known.skills > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
+  return routerCfg && routerCfg.on ? base + routerCfg.timeoutMs + ROUTER_MARGIN_MS : base;
 }
 
 // After the worker rebuilds a catalog (a skill changed), have gbrain re-read what OpenClaw hides from each agent and
@@ -747,8 +796,10 @@ async function resolveTurn(event, ctx, opts) {
   if (!w) return finish({ outcome: 'error', code: 'skill_resolver_worker_unavailable' });
   const reset = !automated && resetNext.delete(resolverSession);
   const input = { message: text, ...(automated ? {} : { session_id: resolverSession }), harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
-  const deadline = deadlineOf(a);
+  const routerCfg = opts.selfTest ? ROUTER_OFF : readConfigRouter();
+  const deadline = deadlineOf(a, routerCfg);
   const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
+    ...(routerCfg.on ? { router: true, routerEnv: pickerEnvFor(routerCfg) } : {}),
     audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
   if (reply.late) {
     if (reset) resetSoon(resolverSession);
@@ -767,7 +818,7 @@ async function resolveTurn(event, ctx, opts) {
   const active = isActive(ctx);
   if (active && !opts.selfTest && !automated) w.postMessage({ type: 'commit', id: reply.id }); else w.postMessage({ type: 'discard', id: reply.id });
   if (deliver || active) remember(memo, memoKey, { block: deliver, text, brief: prior && prior.brief ? prior.brief : '' }, MEMO_MAX);
-  return finish({ outcome: arm === 'live' || !names.length ? outcome : 'would_suggest', suggested: names, sources, strengths: reply.strengths, code: reply.code || null }, deliver);
+  return finish({ outcome: arm === 'live' || !names.length ? outcome : 'would_suggest', suggested: names, sources, strengths: reply.strengths, ...(reply.router ? { router: reply.router } : {}), code: reply.code || null }, deliver);
 }
 
 const DISPATCHERS = new Set(['dispatch_action', 'tool_call']);

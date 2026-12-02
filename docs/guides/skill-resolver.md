@@ -857,16 +857,21 @@ line when a model key is configured.
 
 What it does on each turn:
 
-- **Where it runs.** Only `gbrain skills resolve` and the Claude Code and Codex
-  hook lanes can call it. The OpenClaw plugin, the Pi extension and Hermes never
-  do, whatever the config says; a library caller does only when it passes
-  `router: true`.
-- **What it reads.** Every skill while the catalogs hold up to 300, else the top
+- **Where it runs.** `gbrain skills resolve`, the Claude Code and Codex hook
+  lanes, and the OpenClaw plugin (when opted in via `skills.resolver.router`;
+  off by default, with the plugin's turn deadline extended by
+  `router_timeout_ms` plus 100 ms only while on, and setup self-tests always
+  lexical). The Pi extension and Hermes never call it, whatever the config
+  says; a library caller does only when it passes `router: true`.
+- **What it reads.** Every skill while the catalogs hold up to 500, else the top
   40 highest-scoring matches merged across catalogs; when no skill shares a word with the message there,
   it makes no call and the word matcher answers, with no fallback code.
-  Descriptions come from `picker.json`, which each build writes beside the
-  index (cut at 400 characters). A project catalog's skills are sent by id
-  only, as their hints are never shown.
+  Anthropic prompt caching (`cache_control: { type: "ephemeral" }`) is attached
+  only to stable full catalogs (up to 500 skills) and omitted on dynamic
+  per-turn shortlists above 500 skills so volatile shortlists do not pay
+  cache-write surcharges. Descriptions come from `picker.json`, which each
+  build writes beside the index (cut at 400 characters). A project catalog's
+  skills are sent by id only, as their hints are never shown.
 - **What it shows.** Its picks, best first, with `match_strength: "picked"`,
   under the same rules as any suggestion: `exclude`, the `min_match_strength`
   floor, the session's no-repeat rule, pacing and the token budget. `top_gate`

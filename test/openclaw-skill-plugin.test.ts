@@ -2684,4 +2684,156 @@ describe.skipIf(!NODE)('GST-4608: rebuild_cause + debounce, opt-in cron/relay re
     ]);
     expect(afterMove[0]?.appendContext).toContain('moved-only-skill');
   });
+
+  test('opt-in OpenClaw router: OFF by default (no API calls, fast lexical deadline); ON passes router: true with configured timeout, allowlisted env, and fail-open fallback', async () => {
+    const b = box();
+    let delayMs = 0;
+    const seen: { path: string; auth: string | null; bearer: string | null; body: any }[] = [];
+    const srv = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const body = await req.json();
+        const path = new URL(req.url).pathname;
+        seen.push({ path, auth: req.headers.get('x-api-key'), bearer: req.headers.get('authorization'), body });
+        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        if (path.endsWith('/chat/completions')) {
+          return Response.json({
+            choices: [{ message: { content: '{"needed": true, "skills": ["email-triage"]}' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 400, completion_tokens: 10 },
+          });
+        }
+        return Response.json({
+          content: [{ type: 'text', text: '{"needed": true, "skills": ["calendar-sync"]}' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 500, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        });
+      },
+    });
+    const driveAsync = async (steps: unknown[], env: Record<string, string>) => {
+      const script = join(b.root, 'drive-async.mjs');
+      writeFileSync(script, String.raw`
+import { pathToFileURL } from 'node:url';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [dir, stepsJson, fixturePath] = process.argv.slice(2);
+const real = JSON.parse(readFileSync(fixturePath, 'utf8'));
+const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
+const h = {};
+m.register({ on: (e, f) => { h[e] = f; } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+await sleep(500);
+const out = [];
+const logLineCount = () => { try { return readdirSync(process.env.DRIVE_LOG_DIR).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(process.env.DRIVE_LOG_DIR, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
+const waitForLogLines = async (n) => { const deadline = Date.now() + 30_000; while (logLineCount() < n && Date.now() < deadline) await sleep(20); };
+for (const [, a] of JSON.parse(stepsJson)) {
+  const sessionKey = a.session || 'agent:main:s1';
+  const ctx = { ...real.first_turn.ctx, runId: a.run || 'drive-' + out.length, sessionKey, inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive: () => {} } };
+  out.push(await h.before_prompt_build({ prompt: a.text, messages: [] }, ctx) ?? null);
+}
+await waitForLogLines(Number(process.env.DRIVE_LOG_LINES || 0));
+await sleep(200);
+console.log(JSON.stringify(out));
+process.exit(0);
+`);
+      const proc = Bun.spawn([NODE!, script, pluginDir(b), JSON.stringify(steps), join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json')], {
+        env: { PATH: b.env.PATH!, HOME: b.home, DRIVE_LOG_DIR: join(gbrainHome(b), 'skill-index', 'logs'), ...env },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      const text = stdout.trim().split('\n').at(-1) ?? '';
+      try { return JSON.parse(text); } catch { throw new Error('driveAsync failed: ' + stderr + text); }
+    };
+    try {
+      const apiEnv = {
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${srv.port}`,
+        ANTHROPIC_API_KEY: 'k-test',
+        UNRELATED_GATEWAY_FLAG: 'no',
+      };
+
+      // 1. Default OFF: setup writes no router flag, doctor reports lexical deadline, live turns never contact the picker even with API keys present.
+      expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+      expect(readState(b).agents.main.router).toBeUndefined();
+      const docOff = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: { ...b.env, ...apiEnv } });
+      expect(JSON.parse(docOff.stdout).checks[0].details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
+      const offOut = await driveAsync([
+        ['turn', { text: 'zzqx unmatched phrase', session: 'agent:main:s-off' }],
+      ], { ...apiEnv, DRIVE_LOG_LINES: '1' });
+      expect(offOut[0]?.appendContext).toBeUndefined();
+      expect(seen).toHaveLength(0);
+      expect(logLines(b).at(-1)?.router).toBeUndefined();
+
+      // 2. Opt-in ON via skills.resolver.router: setup records router + default 2000ms timeout, self-test makes 0 API calls.
+      writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
+        skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5' } },
+      }));
+      expectExit(await setup(b, ['--skills-index-only', '--agent', 'main'], apiEnv), 0);
+      expect(readState(b).agents.main.router).toBe(true);
+      expect(readState(b).agents.main.router_timeout_ms).toBe(2000);
+      expect(seen).toHaveLength(0);
+      const docOn = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: { ...b.env, ...apiEnv } });
+      expect(JSON.parse(docOn.stdout).checks[0].details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS + 2000 + 100);
+
+      // Turn with 150ms picker latency (past 50ms lexical deadline, well inside 2000ms router timeout) succeeds via picker.
+      delayMs = 150;
+      const beforeOnLogs = logLines(b).length;
+      const onOut = await driveAsync([
+        ['turn', { text: 'zzqx completely unrelated words', session: 'agent:main:s-on' }],
+      ], { ...apiEnv, DRIVE_LOG_LINES: String(beforeOnLogs + 1) });
+      expect(onOut[0]?.appendContext).toContain('calendar-sync');
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.auth).toBe('k-test');
+      const onRow = logLines(b).slice(beforeOnLogs).find((r) => r.outcome === 'suggested');
+      expect(onRow?.router).toMatchObject({ by: 'picker' });
+
+      // 3. Configured router_timeout_ms (300ms) with slow picker (800ms) falls back cleanly to lexical suggestions (fail-open).
+      writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
+        skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5', router_timeout_ms: 300 } },
+      }));
+      delayMs = 800;
+      const beforeTimeoutLogs = logLines(b).length;
+      const fallbackOut = await driveAsync([
+        ['turn', { text: 'deploy a service to production', session: 'agent:main:s-timeout' }],
+      ], { ...apiEnv, DRIVE_LOG_LINES: String(beforeTimeoutLogs + 1) });
+      expect(fallbackOut[0]?.appendContext).toContain('deploy-service');
+      const fbRow = logLines(b).slice(beforeTimeoutLogs).find((r) => r.outcome === 'suggested');
+      expect(fbRow?.router).toMatchObject({ by: 'words', code: 'timeout' });
+
+      // 4. Worker env isolation: loader allowlists only picker provider env vars plus configured router_api_key_env.
+      const loaderText = readFileSync(join(pluginDir(b), 'index.js'), 'utf8');
+      expect(loaderText).toContain('PICKER_ENV_KEYS');
+      expect(loaderText).toContain('env: {}');
+      writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
+        skills: {
+          resolver: {
+            router: true,
+            router_model: 'compat:local-picker',
+            router_base_url: `http://127.0.0.1:${srv.port}`,
+            router_api_key_env: 'CUSTOM_PICKER_KEY',
+            router_usd_per_mtok: [0.1, 0.5],
+          },
+        },
+      }));
+      delayMs = 0;
+      const beforeCompatLogs = logLines(b).length;
+      const compatOut = await driveAsync([
+        ['turn', { text: 'zzqx compat picker check', session: 'agent:main:s-compat' }],
+      ], { ...apiEnv, CUSTOM_PICKER_KEY: 'k-compat', DRIVE_LOG_LINES: String(beforeCompatLogs + 1) });
+      expect(compatOut[0]?.appendContext).toContain('email-triage');
+      expect(seen.at(-1)?.bearer).toBe('Bearer k-compat');
+
+      // 5. Flipping skills.resolver.router back to false disables picker immediately on the next turn.
+      writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
+        skills: { resolver: { router: false, router_model: 'anthropic:claude-haiku-5-5' } },
+      }));
+      const callsBeforeDisable = seen.length;
+      const disabledOut = await driveAsync([
+        ['turn', { text: 'zzqx unmatched after disable', session: 'agent:main:s-disabled' }],
+      ], { ...apiEnv, DRIVE_LOG_LINES: String(logLines(b).length + 1) });
+      expect(disabledOut[0]?.appendContext).toBeUndefined();
+      expect(seen.length).toBe(callsBeforeDisable);
+    } finally {
+      srv.stop(true);
+    }
+  });
 });
