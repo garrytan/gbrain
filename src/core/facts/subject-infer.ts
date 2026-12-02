@@ -147,8 +147,21 @@ export async function inferFactSubject(engine: BrainEngine, sourceId: string, in
     const key = query.toLowerCase();
     let r = memo.get(key);
     if (!r) {
-      r = await resolveStrictEntityReference(engine, sourceId, query,
-        { sameName: input.mode === 'relink', excludePrivate: input.excludePrivate });
+      const opts = { sameName: input.mode === 'relink', excludePrivate: input.excludePrivate };
+      r = await resolveStrictEntityReference(engine, sourceId, query, opts);
+      if (r.slug === null && r.miss === 'no_page') {
+        const alternates = [
+          ...(query.includes('’') ? [query.replace(/’/g, "'")] : []),
+          ...(query.includes("'") ? [query.replace(/'/g, '’')] : []),
+        ];
+        for (const alt of alternates) {
+          const altRes = await resolveStrictEntityReference(engine, sourceId, alt, opts);
+          if (altRes.slug !== null || altRes.miss !== 'no_page') {
+            r = altRes;
+            break;
+          }
+        }
+      }
       memo.set(key, r);
     }
     return r;
@@ -165,10 +178,13 @@ export async function inferFactSubject(engine: BrainEngine, sourceId: string, in
     const uses = referenceUses(input.fact, query);
     return uses.length > 0 && uses.every(at => digitNames.some(d => at >= d.start && at + query.length <= d.end));
   };
-  const candidates: Array<{ query: string; sentenceStart?: true }> = [
+  const candidates: Array<{ query: string; sentenceStart?: true; isHandle?: true }> = [
     ...[...new Set(input.fact.match(SLUG_IN_TEXT_RE) ?? [])].map(query => ({ query })),
     ...digitNames.map(({ query }) => ({ query })),
-    ...extractCandidates(input.fact).filter(c => !c.weak).map(shedOpener).filter(c => !insideDigitName(c.query)),
+    ...extractCandidates(input.fact)
+      .filter(c => !c.weak)
+      .map(c => ({ ...shedOpener(c), ...(c.display.startsWith('@') ? { isHandle: true as const } : {}) }))
+      .filter(c => !insideDigitName(c.query)),
   ];
   const resolved = new Set<string>();
   const subjects = new Set<string>();
@@ -188,7 +204,7 @@ export async function inferFactSubject(engine: BrainEngine, sourceId: string, in
     // an amount with no page is no name evidence; anything else unresolved is
     // a real competing reference.
     if (r.miss === 'not_entity') continue;
-    if (r.miss === 'no_page' && (isNonName(candidate.query) || isAmountUnit(input.fact, candidate.query)
+    if (r.miss === 'no_page' && !candidate.isHandle && (isNonName(candidate.query) || isAmountUnit(input.fact, candidate.query)
       || (candidate.sentenceStart && (SENTENCE_OPENERS.has(candidate.query.toLowerCase()) || LABEL_OPENERS.has(candidate.query.toLowerCase()))))) continue;
     vetoed = true;
   }

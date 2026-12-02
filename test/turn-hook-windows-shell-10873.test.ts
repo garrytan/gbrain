@@ -14,7 +14,9 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { syncTurnRuleHook } from '../src/core/setup/turn-hook.ts';
+import { codexSetupTrustEntry, writeCodexSetupHooks } from '../src/core/bootstrap/codex-hooks.ts';
+import { appendCodexTomlTable } from '../src/core/bootstrap/codex-toml.ts';
+import { codexTurnRuleGroup, syncTurnRuleHook } from '../src/core/setup/turn-hook.ts';
 import { hookEnv, verifyTurnHook } from '../src/core/setup/turn-hook-check.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -34,9 +36,10 @@ function setupWiredHome(harness: 'claude-code' | 'codex') {
   chmodSync(bin, 0o755);
   const env: Record<string, string | undefined> = {
     HOME: home,
+    USERPROFILE: home,
     GBRAIN_HOME: home,
-    CLAUDE_CONFIG_DIR: undefined,
-    CODEX_HOME: undefined,
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    CODEX_HOME: join(home, '.codex'),
     GBRAIN_HOOKS: undefined,
     GBRAIN_AGENT_INSTRUCTIONS: undefined,
   };
@@ -136,15 +139,22 @@ describe('#10873 verifyTurnHook Windows Git Bash shell selection', () => {
   });
 
   test('codex on win32 reports unsupported POSIX shell without invoking Git Bash or run', async () => {
-    const { home, bin, env } = setupWiredHome('codex');
+    const { home, env } = setupWiredHome('codex');
     await withEnv(env, async () => {
-      const wired = syncTurnRuleHook({
-        harness: 'codex',
-        gbrainBin: bin,
-        gbrainHome: home,
-        rerun: 'gbrain setup codex',
+      // Seed hooks.json + config.toml directly because syncTurnRuleHook
+      // intentionally returns 'print' for Codex on Windows drive paths.
+      const codexDir = join(home, '.codex');
+      const hooksPath = join(codexDir, 'hooks.json');
+      const configPath = join(codexDir, 'config.toml');
+      mkdirSync(codexDir, { recursive: true });
+      const group = codexTurnRuleGroup('/usr/local/bin/gbrain', home, '/usr/local/bin/gbrain-hook');
+      const written = writeCodexSetupHooks(hooksPath, {
+        want: { UserPromptSubmit: group },
+        owned: new Set(),
+        preserve: new Set(),
       });
-      expect(wired.action).toBe('write');
+      const trust = codexSetupTrustEntry(hooksPath, 'UserPromptSubmit', written.indexes.UserPromptSubmit!, group);
+      appendCodexTomlTable(configPath, ['hooks', 'state', trust.key], { trusted_hash: trust.trusted_hash }, 'test trust');
 
       let bashCalled = false;
       let runCalled = false;

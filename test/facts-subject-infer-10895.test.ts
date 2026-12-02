@@ -55,8 +55,10 @@ beforeAll(async () => {
       await page(engine, 'people/alice-example', 'Alice Example', 'person', sourceId);
       await page(engine, 'companies/acme-example', 'Acme Example', 'company', sourceId);
     }
-    // Real entity page matching the French speaker label: must resolve BEFORE isNonName runs.
+    // Real entity pages matching French speaker labels with straight and curly apostrophes:
+    // must resolve BEFORE isNonName runs regardless of which apostrophe the fact uses.
     await page(engine, 'companies/lutilisateur', "L'utilisateur", 'company', 'source-a', ["L'utilisateur"]);
+    await page(engine, 'companies/lassistant', 'L’assistant', 'company', 'source-a', ['L’assistant']);
   }
 }, 120_000);
 
@@ -68,6 +70,7 @@ afterAll(async () => {
 const ACME = 'companies/acme-example';
 const ALICE = 'people/alice-example';
 const LUTILISATEUR = 'companies/lutilisateur';
+const LASSISTANT = 'companies/lassistant';
 
 describe('#10895 part 2: French elided speaker labels in subject inference', () => {
   for (const backend of backends) {
@@ -110,21 +113,40 @@ describe('#10895 part 2: French elided speaker labels in subject inference', () 
         }
       });
 
-      test('[' + backend + '] ' + mode + ': real entity page matching L\x27utilisateur resolves and competes before isNonName', async () => {
-        const solo = await inferFactSubject(engineFor(), 'source-a', {
-          fact: "L'utilisateur a lancé une offre.",
-          mode,
-        });
-        expect(solo).toEqual({ slug: LUTILISATEUR, via: 'mention' });
+      test('[' + backend + '] ' + mode + ': @handles matching speaker labels still compete as mentions', async () => {
+        for (const fact of [
+          '@utilisatrice a remplacé Acme Example.',
+          '@utilisateur a remplacé Acme Example.',
+          '@assistant a recommandé Acme Example.',
+        ]) {
+          const result = await inferFactSubject(engineFor(), 'default', { fact, mode });
+          expect(result).toMatchObject({ slug: null, reason: 'ambiguous' });
+        }
+      });
 
-        const competing = await inferFactSubject(engineFor(), 'source-a', {
-          fact: "L'utilisateur a choisi Acme Example.",
-          mode,
-        });
-        expect(competing.slug).toBeNull();
-        if (competing.slug !== null) throw new Error('expected ambiguous result');
-        expect(competing.reason).toBe('ambiguous');
-        expect(competing.resolved.sort()).toEqual([ACME, LUTILISATEUR]);
+      test('[' + backend + '] ' + mode + ': real entity page matching L\x27utilisateur resolves across straight and curly apostrophes before isNonName', async () => {
+        for (const [fact, expected] of [
+          ["L'utilisateur a lancé une offre.", LUTILISATEUR],
+          ['L’utilisateur a lancé une offre.', LUTILISATEUR],
+          ["L'assistant a lancé une offre.", LASSISTANT],
+          ['L’assistant a lancé une offre.', LASSISTANT],
+        ] as const) {
+          const solo = await inferFactSubject(engineFor(), 'source-a', { fact, mode });
+          expect(solo).toEqual({ slug: expected, via: 'mention' });
+        }
+
+        for (const [fact, other] of [
+          ["L'utilisateur a choisi Acme Example.", LUTILISATEUR],
+          ['L’utilisateur a choisi Acme Example.', LUTILISATEUR],
+          ["L'assistant a choisi Acme Example.", LASSISTANT],
+          ['L’assistant a choisi Acme Example.', LASSISTANT],
+        ] as const) {
+          const competing = await inferFactSubject(engineFor(), 'source-a', { fact, mode });
+          expect(competing.slug).toBeNull();
+          if (competing.slug !== null) throw new Error('expected ambiguous result');
+          expect(competing.reason).toBe('ambiguous');
+          expect(competing.resolved.sort()).toEqual([ACME, other]);
+        }
       });
     }
   }

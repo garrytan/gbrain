@@ -14,7 +14,7 @@
  * finish in seconds). Liveness is mtime only, never pid, for the reason
  * page-lock.ts gives.
  */
-import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -32,17 +32,74 @@ export function workspaceLockPath(skillsRoot: string): string {
   return join(dirname(skillsRoot), WORKSPACE_LOCK_FILENAME);
 }
 
+function isStaleLock(path: string, staleMs: number): boolean {
+  try {
+    return Date.now() - statSync(path).mtimeMs >= staleMs;
+  } catch {
+    return false;
+  }
+}
+
+function createExclusiveLock(path: string, body: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(path, 'wx');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+  try {
+    writeSync(fd, body);
+  } catch (err) {
+    try { closeSync(fd); } catch {}
+    try { unlinkSync(path); } catch {}
+    throw err;
+  }
+  closeSync(fd);
+  return true;
+}
+
+function reclaimLockFileAtomic(path: string): boolean {
+  const claimed = `${path}.reclaim.${process.pid}.${randomUUID()}`;
+  try {
+    renameSync(path, claimed);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'EPERM' || code === 'EBUSY') return false;
+    throw err;
+  }
+  try {
+    unlinkSync(claimed);
+  } catch { /* best-effort cleanup of renamed stale lock */ }
+  return true;
+}
+
+function tryReclaimAndAcquire(path: string, body: string, staleMs: number): boolean {
+  if (!isStaleLock(path, staleMs)) return false;
+  const gatePath = `${path}.reclaim`;
+  const gateToken = randomUUID();
+  if (!createExclusiveLock(gatePath, `${process.pid}\n${gateToken}\n`)) {
+    if (isStaleLock(gatePath, staleMs)) reclaimLockFileAtomic(gatePath);
+    return false;
+  }
+  try {
+    if (!isStaleLock(path, staleMs)) return false;
+    if (!reclaimLockFileAtomic(path)) return false;
+    return createExclusiveLock(path, body);
+  } finally {
+    try {
+      if (readFileSync(gatePath, 'utf-8').split('\n')[1] === gateToken) unlinkSync(gatePath);
+    } catch { // silent-read-ok: best-effort release of reclaim gate when already unlinked
+    }
+  }
+}
+
 function tryAcquire(path: string, staleMs: number): FileLock | null {
   mkdirSync(dirname(path), { recursive: true });
-  try {
-    if (Date.now() - statSync(path).mtimeMs >= staleMs) unlinkSync(path);
-  } catch { /* absent, or released between the stat and the unlink */ }
   const token = randomUUID();
-  try {
-    writeFileSync(path, `${process.pid}\n${token}\n`, { flag: 'wx' });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
-    throw err;
+  const body = `${process.pid}\n${token}\n`;
+  if (!createExclusiveLock(path, body) && !tryReclaimAndAcquire(path, body, staleMs)) {
+    return null;
   }
   return {
     path,

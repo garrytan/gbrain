@@ -547,6 +547,112 @@ describe('review-driven hardening (ship pre-landing findings)', () => {
   });
 });
 
+describe('bridge-state locking across full write sections (#10098)', () => {
+  test('applyHarnessBridge acquires bridge-state lock before copying any files', async () => {
+    const { acquireFileLockSync } = await import('../src/core/skillpack/file-lock.ts');
+    const root = fixtureRoot();
+    const dest = join(tmp('gb-bridge-lock-dest-'), 'skills');
+    const statePath = join(tmp('gb-bridge-lock-st-'), 'state.json');
+    const lock = acquireFileLockSync(`${statePath}.lock`, { code: 'skillpack_state_locked', timeoutMs: 1_000 });
+    try {
+      const plan = planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' });
+      expect(() =>
+        applyHarnessBridge(plan, { ...APPLY(dest, statePath), lockTimeoutMs: 120 }),
+      ).toThrow(/holds.*state\.json\.lock/);
+      expect(existsSync(dest)).toBe(false);
+    } finally {
+      lock.release();
+    }
+  });
+
+  test('removeHarnessBridge acquires bridge-state lock before deleting any files', async () => {
+    const { acquireFileLockSync } = await import('../src/core/skillpack/file-lock.ts');
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-lock-rm-dest-');
+    const statePath = join(tmp('gb-bridge-lock-rm-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['alpha'], mode: 'full' }), APPLY(dest, statePath));
+    const skillPath = join(dest, 'alpha', 'SKILL.md');
+    expect(existsSync(skillPath)).toBe(true);
+
+    const lock = acquireFileLockSync(`${statePath}.lock`, { code: 'skillpack_state_locked', timeoutMs: 1_000 });
+    try {
+      expect(() =>
+        removeHarnessBridge({
+          harness: 'claude-code',
+          destDir: dest,
+          slugs: ['alpha'],
+          statePath,
+          nowIso: '2026-12-02T00:00:00Z',
+          lockTimeoutMs: 120,
+        }),
+      ).toThrow(/holds.*state\.json\.lock/);
+      expect(existsSync(skillPath)).toBe(true);
+    } finally {
+      lock.release();
+    }
+  });
+
+  test('runHarnessReferenceApply acquires bridge-state lock before writing hunks', async () => {
+    const { acquireFileLockSync } = await import('../src/core/skillpack/file-lock.ts');
+    const { runHarnessReferenceApply } = await import('../src/core/skillpack/harness-bridge.ts');
+    const root = fixtureRoot();
+    const dest = tmp('gb-bridge-lock-ref-dest-');
+    const statePath = join(tmp('gb-bridge-lock-ref-st-'), 'state.json');
+    applyHarnessBridge(planHarnessBridge({ gbrainRoot: root, destDir: dest, slugs: ['beta'], mode: 'full' }), APPLY(dest, statePath));
+    const betaPath = join(dest, 'beta', 'SKILL.md');
+    const before = readFileSync(betaPath, 'utf-8');
+    writeFileSync(join(root, 'skills', 'beta', 'SKILL.md'), SKILL_MD('beta').replace('Body of beta', 'Body of beta UPDATED'));
+
+    const lock = acquireFileLockSync(`${statePath}.lock`, { code: 'skillpack_state_locked', timeoutMs: 1_000 });
+    try {
+      expect(() =>
+        runHarnessReferenceApply({
+          gbrainRoot: root,
+          destDir: dest,
+          slugs: ['beta'],
+          harness: 'claude-code',
+          statePath,
+          lockTimeoutMs: 120,
+        }),
+      ).toThrow(/holds.*state\.json\.lock/);
+      expect(readFileSync(betaPath, 'utf-8')).toBe(before);
+    } finally {
+      lock.release();
+    }
+  });
+
+  test('acquireFileLockSync reclaims a stale lock atomically and leaves no reclaim debris', async () => {
+    const { utimesSync, readdirSync } = await import('node:fs');
+    const { acquireFileLockSync } = await import('../src/core/skillpack/file-lock.ts');
+    const dir = tmp('gb-bridge-stale-lock-');
+    const lockPath = join(dir, 'state.json.lock');
+    writeFileSync(lockPath, '999999\nstale-token\n');
+    const old = new Date(Date.now() - 20 * 60 * 1000);
+    utimesSync(lockPath, old, old);
+
+    const lock = acquireFileLockSync(lockPath, {
+      code: 'skillpack_state_locked',
+      staleMs: 60_000,
+      timeoutMs: 1_000,
+    });
+    try {
+      expect(existsSync(lockPath)).toBe(true);
+      expect(readdirSync(dir)).toEqual(['state.json.lock']);
+      // A second contender cannot steal the freshly acquired lock.
+      expect(() =>
+        acquireFileLockSync(lockPath, {
+          code: 'skillpack_state_locked',
+          staleMs: 60_000,
+          timeoutMs: 120,
+        }),
+      ).toThrow(/holds.*state\.json\.lock/);
+    } finally {
+      lock.release();
+    }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+});
+
 describe('ownedBridgeSlugs (#5912)', () => {
   test('drops the reserved shared-dep key, sorts, and handles an absent entry', async () => {
     const { ownedBridgeSlugs, SHARED_DEP_LEDGER_KEY } = await import('../src/core/skillpack/harness-bridge.ts');
