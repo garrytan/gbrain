@@ -372,6 +372,8 @@ const SCOPE_STOPWORDS = new Set([
   'primary', 'main', 'overall', 'general', 'default', 'year', 'years', 'month', 'months', 'week', 'weeks', 'day',
   'days', 'quarter', 'quarters', 'time', 'period', 'long', 'while', 'decade', 'decades', 'company', 'org',
   'organization', 'team', 'project', 'entity', 'work', 'working', 'run', 'runs', 'ran', 'running',
+  'during', 'across', 'under', 'over', 'into', 'through', 'throughout', 'within', 'without', 'between', 'among',
+  'around', 'about',
 ]);
 
 const KNOWN_SCOPE_CANONICALS = new Set(Object.values(SLOT_SCOPE_ALIASES));
@@ -467,10 +469,19 @@ function extractQueryScopes(
           explicit.add(SLOT_SCOPE_ALIASES[fullKey]!);
         } else if (KNOWN_SCOPE_CANONICALS.has(fullKey)) {
           explicit.add(fullKey);
-        } else {
+        } else if (words.length > 1) {
           const head = words[0]!;
-          if (head in SLOT_SCOPE_ALIASES) explicit.add(SLOT_SCOPE_ALIASES[head]!);
-          else if (KNOWN_SCOPE_CANONICALS.has(head)) explicit.add(head);
+          const last = words[words.length - 1]!;
+          const headKnown = head in SLOT_SCOPE_ALIASES || KNOWN_SCOPE_CANONICALS.has(head);
+          const tailKnown = last in SLOT_SCOPE_ALIASES || KNOWN_SCOPE_CANONICALS.has(last);
+          if (tailKnown) {
+            const joined = normalizeSlotScope(fullKey, base);
+            if (joined) explicit.add(joined);
+            if (!headKnown) {
+              const tail = normalizeSlotScope(last, base);
+              if (tail) explicit.add(tail);
+            }
+          }
         }
       }
     }

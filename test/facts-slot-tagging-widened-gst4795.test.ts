@@ -12,6 +12,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { isFactEntityPage } from '../src/core/entities/resolve.ts';
 import { CHANGE_CUE, deriveSlotEnds, normalizeSlot, SLOT_DIMENSIONS, type SlotRow } from '../src/core/facts/slots.ts';
 import { SLOT_TAG_SYSTEM, TAGGED_SLOT_DIMENSIONS, tagSlots } from '../src/core/facts/slot-tagging.ts';
+import { textClaims } from '../src/core/paragraphs.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { applySlotEnds } from '../src/core/search/slot-ends.ts';
 import { isTemporalHistoryQuery, readSlotHistory, slotHistoryDimension, slotWindows } from '../src/core/search/slot-history.ts';
@@ -209,9 +210,12 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example does not live in Austin. In fact, she lives in Denver.',
       'In fact, Bob Example is the ops lead at Acme Example.',
       'Acme Example is not headquartered in Austin, but in Zurich.',
-      'Acme Example uses ShipFast instead of FreightCo.',
-      'Acme Example uses ShipFast rather than FreightCo.',
+      'Not Austin, but Zurich.',
+      'Acme Example chose ShipFast instead of FreightCo.',
+      'Acme Example adopted ShipFast rather than FreightCo.',
+      'Alice Example is now based in Lisbon rather than Berlin.',
       "Correction: Acme Example's headquarters is in Zurich.",
+      "Acme Example's headquarters was corrected to Zurich.",
     ];
     for (const fact of positives) {
       expect(CHANGE_CUE.test(fact)).toBe(true);
@@ -228,6 +232,11 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example gave the correct answer during the review.',
       'Alice Example took on a difficult benchmark challenge.',
       'Alice Example is not only an engineer, but also a mentor.',
+      'Alice Example prefers Python rather than Go.',
+      'Acme Example is not a big company, but it is profitable.',
+      'Alice Example is the CTO; in fact she cofounded Acme Example.',
+      'Acme Example uses tabs instead of spaces in Go code.',
+      'Alice Example made a correction to the doc.',
     ];
     for (const fact of negatives) {
       expect(CHANGE_CUE.test(fact)).toBe(false);
@@ -247,12 +256,21 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       row(7, 'location', 'Zurich', '2025-01-01', 'c/3', 'Acme Example is not in Denver. In fact, its HQ is in Zurich.'),
       row(8, 'role', 'Engineer', '2023-01-01', 'c/1', 'Alice Example works as an Engineer.'),
       row(9, 'role', 'Architect', '2024-02-01', 'c/2', 'Alice Example built the platform from scratch as an Architect.'),
+      row(10, 'vendor:cloud', 'NimbusCloud', '2023-01-01', 'c/1', 'Acme Example uses NimbusCloud for production hosting.'),
+      row(11, 'vendor:cloud', 'StratusCloud', '2024-04-01', 'c/2', 'Acme Example prefers StratusCloud rather than legacy hosting for analytics.'),
     ]);
     expect(ends.get(1)?.toISOString().slice(0, 10)).toBe('2024-03-01');
     expect(ends.get(3)?.toISOString().slice(0, 10)).toBe('2024-05-01');
     expect(ends.get(5)?.toISOString().slice(0, 10)).toBe('2024-06-01');
     expect(ends.get(6)?.toISOString().slice(0, 10)).toBe('2025-01-01');
     expect(ends.has(8)).toBe(false);
+    expect(ends.has(10)).toBe(false);
+
+    const staticClaim = textClaims('Alice Example is based in Denver; in fact she cofounded Acme Example.', ['Alice Example']);
+    expect(staticClaim.some(c => c.value === 'denver')).toBe(true);
+    expect(staticClaim.every(c => !c.change_cue)).toBe(true);
+    const correctedClaim = textClaims('Correction: Alice Example is based in Lisbon.', ['Alice Example']);
+    expect(correctedClaim.some(c => c.value === 'lisbon' && c.change_cue)).toBe(true);
   });
 
   test('isFactEntityPage honors explicit document types and rejects nested docs under new entity dirs', () => {
@@ -1123,6 +1141,38 @@ for (const backend of testBackends()) {
       const aliceProjText = aliceProjects!.rows.map(r => r.fact).join('\n');
       expect(aliceProjText).toContain('Helios project');
       expect(aliceProjText).not.toContain('dark roast coffee');
+
+      // Compound verb-phrased scopes ("who ran product design", "who led security operations") must NOT shrink to the head word
+      await putPage(engine, sourceId, 'companies/compound-scope-example', page('company', 'Compound Scope Example', 'Multi-function organization.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'companies/compound-scope-example', 'Lina Example ran product design at Compound Scope Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2022-01-01T00:00:00Z'::timestamptz, 'lead:product_design', 'Lina Example', $2, 'active'), " +
+        "($1, 'companies/compound-scope-example', 'Taro Example took over product design at Compound Scope Example.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-02-01T00:00:00Z'::timestamptz, 'lead:product_design', 'Taro Example', $3, 'active'), " +
+        "($1, 'companies/compound-scope-example', 'Carol Example ran product at Compound Scope Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-03-01T00:00:00Z'::timestamptz, 'lead:product', 'Carol Example', $4, 'active'), " +
+        "($1, 'companies/compound-scope-example', 'Nadia Example led security operations at Compound Scope Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2022-06-01T00:00:00Z'::timestamptz, 'lead:security_operations', 'Nadia Example', $5, 'active'), " +
+        "($1, 'companies/compound-scope-example', 'Owen Example led security at Compound Scope Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-07-01T00:00:00Z'::timestamptz, 'lead:security', 'Owen Example', $6, 'active'), " +
+        "($1, 'companies/compound-scope-example', 'Hector Example ran operations globally at Compound Scope Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-08-01T00:00:00Z'::timestamptz, 'lead:ops', 'Hector Example', $7, 'active')",
+        [sourceId, valueHash('Lina Example'), valueHash('Taro Example'), valueHash('Carol Example'), valueHash('Nadia Example'), valueHash('Owen Example'), valueHash('Hector Example')],
+      );
+
+      const pdHistory = await readSlotHistory(engine, 'Who ran product design at Compound Scope Example over the years?', scope, readScope, '2026-12-01');
+      expect(pdHistory).not.toBeNull();
+      const pdText = pdHistory!.rows.map(r => r.fact).join('\n');
+      expect(pdText).toContain('Lina Example');
+      expect(pdText).toContain('Taro Example');
+      expect(pdText).not.toContain('Carol Example');
+
+      const secOpsHistory = await readSlotHistory(engine, 'Who has led security operations at Compound Scope Example since 2020?', scope, readScope, '2026-12-01');
+      expect(secOpsHistory).not.toBeNull();
+      const secOpsText = secOpsHistory!.rows.map(r => r.fact).join('\n');
+      expect(secOpsText).toContain('Nadia Example');
+      expect(secOpsText).not.toContain('Owen Example');
+
+      const globalOpsHistory = await readSlotHistory(engine, 'Who ran operations globally at Compound Scope Example over the years?', scope, readScope, '2026-12-01');
+      expect(globalOpsHistory).not.toBeNull();
+      const globalOpsText = globalOpsHistory!.rows.map(r => r.fact).join('\n');
+      expect(globalOpsText).toContain('Hector Example');
+      expect(globalOpsText).not.toContain('Carol Example');
     }, 60_000);
   });
 }
