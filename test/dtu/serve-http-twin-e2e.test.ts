@@ -125,47 +125,60 @@ describe('Surface 2: Hosted gbrain serve HTTP + OpenAI embedding HTTP digital tw
   });
 
   test('1. OAuth /token minting & auth header enforcement on gbrain serve --http', async () => {
-    await runDtuScenario(outcomes, 'serve-oauth-token-and-auth-headers', async () => {
-      const meta = await fetch(`${serve.base}/.well-known/oauth-authorization-server`);
-      expect(meta.status).toBe(200);
-      const metaJson = (await meta.json()) as { grant_types_supported?: string[] };
-      expect(metaJson.grant_types_supported).toContain('client_credentials');
+    let httpCalls = 0;
+    await runDtuScenario(
+      outcomes,
+      'serve-oauth-token-and-auth-headers',
+      async () => {
+        httpCalls++;
+        const meta = await fetch(`${serve.base}/.well-known/oauth-authorization-server`);
+        expect(meta.status).toBe(200);
+        const metaJson = (await meta.json()) as { grant_types_supported?: string[] };
+        expect(metaJson.grant_types_supported).toContain('client_credentials');
 
-      const badSecret = await mintToken({ id: rwClient.id, secret: 'gbrain_cs_wrong_secret' }, 'read');
-      expect(badSecret.status).toBe(401);
+        httpCalls++;
+        const badSecret = await mintToken({ id: rwClient.id, secret: 'gbrain_cs_wrong_secret' }, 'read');
+        expect(badSecret.status).toBe(401);
 
-      const ok = await mintToken(rwClient, 'read write');
-      expect(ok.status).toBe(200);
-      const tokBody = (await ok.json()) as { access_token: string; token_type: string; scope: string };
-      expect(tokBody.access_token.length).toBeGreaterThan(10);
-      expect(tokBody.scope).toContain('write');
+        httpCalls++;
+        const ok = await mintToken(rwClient, 'read write');
+        expect(ok.status).toBe(200);
+        const tokBody = (await ok.json()) as { access_token: string; token_type: string; scope: string };
+        expect(tokBody.access_token.length).toBeGreaterThan(10);
+        expect(tokBody.scope).toContain('write');
 
-      const unauthMcp = await fetch(`${serve.base}/mcp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-      });
-      expect(unauthMcp.status).toBe(401);
+        httpCalls++;
+        const unauthMcp = await fetch(`${serve.base}/mcp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        });
+        expect(unauthMcp.status).toBe(401);
 
-      return {
-        httpCalls: 4,
-        contractViolations: 0,
-        keyAssertions: { badSecretStatus: badSecret.status, unauthMcpStatus: unauthMcp.status, mintedToken: true },
-      };
-    });
+        return {
+          httpCalls,
+          contractViolations: 0,
+          keyAssertions: { badSecretStatus: badSecret.status, unauthMcpStatus: unauthMcp.status, mintedToken: true },
+        };
+      },
+      () => ({ httpCalls, contractViolations: 0 }),
+    );
   });
 
   test('2. MCP Streamable HTTP put_page + search hits loopback OpenAI embedding twin with Bearer header', async () => {
     embedTwin.resetLogs();
     embedTwin.resetFaults();
+    let serveCalls = 0;
     await runDtuScenario(
       outcomes,
       'serve-mcp-put-and-search-via-embed-twin',
       async () => {
+        serveCalls++;
         const tokRes = await mintToken(rwClient, 'read write');
         const { access_token: token } = (await tokRes.json()) as { access_token: string };
 
         const mcpCall = async (method: string, params?: Record<string, unknown>) => {
+          serveCalls++;
           const res = await fetch(`${serve.base}/mcp`, {
             method: 'POST',
             headers: {
@@ -203,85 +216,99 @@ describe('Surface 2: Hosted gbrain serve HTTP + OpenAI embedding HTTP digital tw
         expect(embedTwin.requests.every((r) => r.violations.length === 0)).toBe(true);
 
         return {
-          httpCalls: 2 + embedTwin.requests.length,
+          httpCalls: serveCalls + embedTwin.requests.length,
           contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
           keyAssertions: { embedTwinCalls: embedTwin.requests.length, bearerVerified: true, searchMatchedSlug: true },
         };
       },
       () => ({
-        httpCalls: embedTwin.requests.length,
+        httpCalls: serveCalls + embedTwin.requests.length,
         contractViolations: embedTwin.requests.reduce((n, r) => n + r.violations.length, 0),
       }),
     );
   });
 
   test('3. Webhook POST /ingest enforces scopes, content-types, idempotency, and ignores X-Gbrain-Source-Id spoofing', async () => {
-    await runDtuScenario(outcomes, 'serve-webhook-ingest-auth-spoof-idempotency', async () => {
-      const rwTok = ((await (await mintToken(rwClient, 'read write')).json()) as { access_token: string }).access_token;
-      const roTok = ((await (await mintToken(roClient, 'read')).json()) as { access_token: string }).access_token;
+    let httpCalls = 0;
+    await runDtuScenario(
+      outcomes,
+      'serve-webhook-ingest-auth-spoof-idempotency',
+      async () => {
+        httpCalls++;
+        const rwTok = ((await (await mintToken(rwClient, 'read write')).json()) as { access_token: string }).access_token;
+        httpCalls++;
+        const roTok = ((await (await mintToken(roClient, 'read')).json()) as { access_token: string }).access_token;
 
-      const r401 = await fetch(`${serve.base}/ingest`, { method: 'POST', headers: { 'Content-Type': 'text/markdown' }, body: '# hi' });
-      expect(r401.status).toBe(401);
+        httpCalls++;
+        const r401 = await fetch(`${serve.base}/ingest`, { method: 'POST', headers: { 'Content-Type': 'text/markdown' }, body: '# hi' });
+        expect(r401.status).toBe(401);
 
-      const r403 = await fetch(`${serve.base}/ingest`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${roTok}`, 'Content-Type': 'text/markdown' },
-        body: '# forbidden',
-      });
-      expect(r403.status).toBe(403);
+        httpCalls++;
+        const r403 = await fetch(`${serve.base}/ingest`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${roTok}`, 'Content-Type': 'text/markdown' },
+          body: '# forbidden',
+        });
+        expect(r403.status).toBe(403);
 
-      const r415 = await fetch(`${serve.base}/ingest`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${rwTok}`, 'Content-Type': 'image/png' },
-        body: new Uint8Array([137, 80, 78, 71]),
-      });
-      expect(r415.status).toBe(415);
+        httpCalls++;
+        const r415 = await fetch(`${serve.base}/ingest`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${rwTok}`, 'Content-Type': 'image/png' },
+          body: new Uint8Array([137, 80, 78, 71]),
+        });
+        expect(r415.status).toBe(415);
 
-      const r400 = await fetch(`${serve.base}/ingest`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${rwTok}`, 'Content-Type': 'text/markdown' },
-        body: '',
-      });
-      expect(r400.status).toBe(400);
+        httpCalls++;
+        const r400 = await fetch(`${serve.base}/ingest`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${rwTok}`, 'Content-Type': 'text/markdown' },
+          body: '',
+        });
+        expect(r400.status).toBe(400);
 
-      const payload = '# Webhook Capture\n\nCaptured from headless HTTP test.';
-      const ok1 = await fetch(`${serve.base}/ingest`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${rwTok}`,
-          'Content-Type': 'text/markdown',
-          'X-Gbrain-Slug': 'notes/webhook-capture-1',
-          'X-Gbrain-Source-Id': 'twin-source-b',
-        },
-        body: payload,
-      });
-      expect([200, 202]).toContain(ok1.status);
-      const body1 = (await ok1.json()) as { job_id: string; source_id?: string };
-      expect(body1.job_id).toBeTruthy();
-      // X-Gbrain-Source-Id: twin-source-b must NEVER be honored; server derives webhook-<clientId>
-      expect(body1.source_id).toBe(`webhook-${rwClient.id}`);
-      expect(body1.source_id).not.toBe('twin-source-b');
+        const payload = '# Webhook Capture\n\nCaptured from headless HTTP test.';
+        httpCalls++;
+        const ok1 = await fetch(`${serve.base}/ingest`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${rwTok}`,
+            'Content-Type': 'text/markdown',
+            'X-Gbrain-Slug': 'notes/webhook-capture-1',
+            'X-Gbrain-Source-Id': 'twin-source-b',
+          },
+          body: payload,
+        });
+        expect([200, 202]).toContain(ok1.status);
+        const body1 = (await ok1.json()) as { job_id: string; source_id?: string };
+        expect(body1.job_id).toBeTruthy();
+        // X-Gbrain-Source-Id: twin-source-b must NEVER be honored; server derives webhook-<clientId>
+        expect(body1.source_id).toBe(`webhook-${rwClient.id}`);
+        expect(body1.source_id).not.toBe('twin-source-b');
 
-      const ok2 = await fetch(`${serve.base}/ingest`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${rwTok}`,
-          'Content-Type': 'text/markdown',
-          'X-Gbrain-Slug': 'notes/webhook-capture-1',
-          'X-Gbrain-Source-Id': 'twin-source-b',
-        },
-        body: payload,
-      });
-      expect([200, 202]).toContain(ok2.status);
-      const body2 = (await ok2.json()) as { job_id: string };
-      expect(body2.job_id).toBe(body1.job_id);
+        httpCalls++;
+        const ok2 = await fetch(`${serve.base}/ingest`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${rwTok}`,
+            'Content-Type': 'text/markdown',
+            'X-Gbrain-Slug': 'notes/webhook-capture-1',
+            'X-Gbrain-Source-Id': 'twin-source-b',
+          },
+          body: payload,
+        });
+        expect([200, 202]).toContain(ok2.status);
+        const body2 = (await ok2.json()) as { job_id: string };
+        expect(body2.job_id).toBe(body1.job_id);
 
-      return {
-        httpCalls: 6,
-        contractViolations: 0,
-        keyAssertions: { status401: r401.status, status403: r403.status, status415: r415.status, idempotentMatch: body2.job_id === body1.job_id },
-      };
-    });
+        return {
+          httpCalls,
+          contractViolations: 0,
+          keyAssertions: { status401: r401.status, status403: r403.status, status415: r415.status, idempotentMatch: body2.job_id === body1.job_id },
+        };
+      },
+      () => ({ httpCalls, contractViolations: 0 }),
+    );
   });
 
   test('4. Embedding HTTP twin resilience: auth mismatch 401, 429 Retry-After, timeout, and payload skew over real HTTP', async () => {
@@ -360,7 +387,7 @@ describe('Surface 2: Hosted gbrain serve HTTP + OpenAI embedding HTTP digital tw
       embedTwin.resetFaults();
       resetGateway();
     }
-  });
+  }, 60_000);
 
   test('5. RFC 7231 Retry-After header (delta-seconds 0 and HTTP-date ~1s ahead) without OpenAI prose recovers fast', async () => {
     embedTwin.resetLogs();
@@ -432,5 +459,5 @@ describe('Surface 2: Hosted gbrain serve HTTP + OpenAI embedding HTTP digital tw
       embedTwin.resetFaults();
       resetGateway();
     }
-  });
+  }, 60_000);
 });

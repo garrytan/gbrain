@@ -39,6 +39,8 @@ describe('parseRetryAfterHeaderMs (RFC 7231)', () => {
     expect(parseRetryAfterHeaderMs('Wed, 21 Oct 2026 07:28:00 GMT', nowMs)).toBe(0);
     // RFC 850 and asctime formats (RFC 7231 §7.1.1.1: asctime is always GMT)
     expect(parseRetryAfterHeaderMs('Wednesday, 21-Oct-26 07:28:03 GMT', nowMs)).toBe(3_000);
+    // RFC 7231 §7.1.1.1 50-year sliding window: in 2010, 01-Jan-69 (>50y ahead) means 1969 (past -> 0ms)
+    expect(parseRetryAfterHeaderMs('Wednesday, 01-Jan-69 00:00:00 GMT', Date.UTC(2010, 0, 1, 0, 0, 0))).toBe(0);
     expect(parseRetryAfterHeaderMs('Wed Oct 21 07:28:04 2026', nowMs)).toBe(4_000);
     expect(parseRetryAfterHeaderMs('Sun Nov  6 08:49:37 1994', Date.UTC(1994, 10, 6, 8, 49, 27))).toBe(10_000);
     // Reject impossible calendar rollover dates across all three RFC 7231 formats
@@ -119,6 +121,61 @@ describe('extractRetryAfterHeader', () => {
       lastError: Object.assign(new Error('429'), { responseHeaders: { 'retry-after': '9' } }),
     });
     expect(extractRetryAfterHeader(mixedErr)).toBe('9');
+
+    // RetryError.errors with Retry-After on an earlier attempt and a headerless final attempt
+    const multiAttempt = Object.assign(new Error('Failed after 2 attempts'), {
+      errors: [
+        Object.assign(new Error('429'), { responseHeaders: { 'retry-after': '7' } }),
+        new Error('socket closed'),
+      ],
+    });
+    expect(extractRetryAfterHeader(multiAttempt)).toBe('7');
+
+    // Bounded inspection: a 32-element errors array stops reading once the 16-node budget is reached
+    let gettersHit = 0;
+    const largeErrors = new Array<unknown>(32);
+    for (let i = 0; i < 32; i++) {
+      Object.defineProperty(largeErrors, i, {
+        enumerable: true,
+        get() {
+          gettersHit++;
+          return { message: `attempt-${i}` };
+        },
+      });
+    }
+    expect(extractRetryAfterHeader({ errors: largeErrors })).toBeNull();
+    expect(gettersHit).toBeLessThanOrEqual(16);
+
+    // Null slots and depth-boundary errors arrays must also respect the work/depth caps
+    let nullGettersHit = 0;
+    const nullErrors = new Array<unknown>(32);
+    for (let i = 0; i < 32; i++) {
+      Object.defineProperty(nullErrors, i, {
+        enumerable: true,
+        get() {
+          nullGettersHit++;
+          return null;
+        },
+      });
+    }
+    expect(extractRetryAfterHeader({ errors: nullErrors })).toBeNull();
+    expect(nullGettersHit).toBeLessThanOrEqual(16);
+
+    let deepGettersHit = 0;
+    const deepErrors = new Array<unknown>(32);
+    for (let i = 0; i < 32; i++) {
+      Object.defineProperty(deepErrors, i, {
+        enumerable: true,
+        get() {
+          deepGettersHit++;
+          return { message: `deep-${i}` };
+        },
+      });
+    }
+    expect(
+      extractRetryAfterHeader({ cause: { cause: { cause: { cause: { errors: deepErrors } } } } }),
+    ).toBeNull();
+    expect(deepGettersHit).toBe(0);
   });
 
   test('handles case-insensitive plain objects, Headers instances, nested response.headers, arrays, and cycles', () => {

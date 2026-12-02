@@ -15,6 +15,8 @@ export interface DtuScenarioOutcome {
   keyAssertions: Record<string, string | number | boolean>;
   /** Volatile timing or throughput measurements kept in the artifact but excluded from deterministicDigest. */
   metrics?: Record<string, number>;
+  /** Diagnostic error message for failed scenarios, kept in the artifact but excluded from deterministicDigest. */
+  error?: string;
 }
 
 export interface DtuRunArtifact {
@@ -76,7 +78,8 @@ export async function runDtuScenario(
       durationMs: Date.now() - t0,
       httpCalls: stats.httpCalls,
       contractViolations: stats.contractViolations,
-      keyAssertions: { failed: true, error: message.slice(0, 200) },
+      keyAssertions: { failed: true },
+      error: message.slice(0, 200),
     });
     throw err;
   }

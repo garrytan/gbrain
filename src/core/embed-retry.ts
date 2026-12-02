@@ -191,11 +191,20 @@ function readRetryAfterFromHeaders(headers: unknown): string | null {
  * @internal exported for unit tests.
  */
 export function extractRetryAfterHeader(e: unknown): string | null {
+  const MAX_TRAVERSAL_WORK = 16;
+  const MAX_TRAVERSAL_DEPTH = 5;
   const queue: Array<{ node: unknown; depth: number }> = [{ node: e, depth: 0 }];
   const seen = new Set<object>();
-  while (queue.length > 0 && seen.size < 16) {
+  let work = 1;
+  const enqueue = (node: unknown, depth: number) => {
+    if (work >= MAX_TRAVERSAL_WORK) return;
+    work++;
+    if (depth >= MAX_TRAVERSAL_DEPTH || node === undefined || node === null || typeof node !== 'object') return;
+    queue.push({ node, depth });
+  };
+  while (queue.length > 0 && seen.size < MAX_TRAVERSAL_WORK) {
     const { node, depth } = queue.shift()!;
-    if (depth >= 5 || node === undefined || node === null || typeof node !== 'object') continue;
+    if (depth >= MAX_TRAVERSAL_DEPTH || node === undefined || node === null || typeof node !== 'object') continue;
     if (seen.has(node)) continue;
     seen.add(node);
     const obj = node as {
@@ -211,10 +220,13 @@ export function extractRetryAfterHeader(e: unknown): string | null {
       readRetryAfterFromHeaders(obj.headers) ??
       readRetryAfterFromHeaders(obj.response?.headers);
     if (found !== null) return found;
-    if (obj.cause !== undefined && obj.cause !== null) queue.push({ node: obj.cause, depth: depth + 1 });
-    if (obj.lastError !== undefined && obj.lastError !== null) queue.push({ node: obj.lastError, depth: depth + 1 });
-    if (Array.isArray(obj.errors) && obj.errors.length > 0) {
-      queue.push({ node: obj.errors[obj.errors.length - 1], depth: depth + 1 });
+    if (depth + 1 >= MAX_TRAVERSAL_DEPTH) continue;
+    if (obj.cause !== undefined && obj.cause !== null) enqueue(obj.cause, depth + 1);
+    if (obj.lastError !== undefined && obj.lastError !== null) enqueue(obj.lastError, depth + 1);
+    if (Array.isArray(obj.errors)) {
+      for (let i = obj.errors.length - 1; i >= 0 && work < MAX_TRAVERSAL_WORK; i--) {
+        enqueue(obj.errors[i], depth + 1);
+      }
     }
   }
   return null;
@@ -256,15 +268,33 @@ export function parseRetryAfterHeaderMs(
     const rfc850 = RFC7231_RFC850_DATE_RE.exec(trimmed);
     if (rfc850) {
       const yy = Number(rfc850[3]);
-      const year = yy >= 70 ? 1900 + yy : 2000 + yy;
-      dateMs = parseValidatedUtcDate(
-        year,
-        rfc850[2]!,
-        Number(rfc850[1]),
-        Number(rfc850[4]),
-        Number(rfc850[5]),
-        Number(rfc850[6]),
+      const day = Number(rfc850[1]);
+      const monthName = rfc850[2]!;
+      const hour = Number(rfc850[4]);
+      const minute = Number(rfc850[5]);
+      const second = Number(rfc850[6]);
+      const nowDate = new Date(nowMs);
+      const nowYear = nowDate.getUTCFullYear();
+      const century = Math.floor(nowYear / 100) * 100;
+      const fiftyYearsAheadMs = Date.UTC(
+        nowYear + 50,
+        nowDate.getUTCMonth(),
+        nowDate.getUTCDate(),
+        nowDate.getUTCHours(),
+        nowDate.getUTCMinutes(),
+        nowDate.getUTCSeconds(),
       );
+      let year = century + yy;
+      if (year - nowYear > 50) {
+        year -= 100;
+      } else if (nowYear - year >= 50) {
+        year += 100;
+      }
+      let candidate = parseValidatedUtcDate(year, monthName, day, hour, minute, second);
+      if (candidate !== null && candidate > fiftyYearsAheadMs) {
+        candidate = parseValidatedUtcDate(year - 100, monthName, day, hour, minute, second);
+      }
+      dateMs = candidate;
     } else {
       const asctime = RFC7231_ASCTIME_DATE_RE.exec(trimmed);
       if (asctime) {

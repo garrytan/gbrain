@@ -34,6 +34,7 @@ describe('DTU artifact emitter and scenario recorder', () => {
     expect(outcomes[1]!.passed).toBe(false);
     expect(outcomes[1]!.httpCalls).toBe(3);
     expect(outcomes[1]!.contractViolations).toBe(1);
+    expect(outcomes[1]!.error).toContain('simulated assertion failure');
 
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-dtu-art-'));
     try {
@@ -48,7 +49,7 @@ describe('DTU artifact emitter and scenario recorder', () => {
     }
   });
 
-  test('deterministicDigest ignores elapsed timings and metrics while reflecting stable assertion changes', () => {
+  test('deterministicDigest ignores elapsed timings, metrics, and failure error text while reflecting stable assertion changes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-dtu-digest-'));
     try {
       const runA = emitDtuArtifact(dir, 'digest-a', [
@@ -87,6 +88,15 @@ describe('DTU artifact emitter and scenario recorder', () => {
       expect(runA.artifact.deterministicDigest).toBe(runB.artifact.deterministicDigest);
       expect(runA.artifact.deterministicDigest).not.toBe(runC.artifact.deterministicDigest);
       expect(runB.artifact.scenarios[0]!.metrics).toEqual({ waitMs: 1485 });
+
+      const failA: DtuScenarioOutcome[] = [];
+      const failB: DtuScenarioOutcome[] = [];
+      await expect(runDtuScenario(failA, 'timing-fail', () => { throw new Error('Expected 2501 < 2500'); })).rejects.toThrow();
+      await expect(runDtuScenario(failB, 'timing-fail', () => { throw new Error('Expected 2512 < 2500'); })).rejects.toThrow();
+      const digFailA = emitDtuArtifact(dir, 'fail-a', failA);
+      const digFailB = emitDtuArtifact(dir, 'fail-b', failB);
+      expect(digFailA.artifact.deterministicDigest).toBe(digFailB.artifact.deterministicDigest);
+      expect(failA[0]!.error).toContain('2501');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

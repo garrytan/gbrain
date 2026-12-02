@@ -78,6 +78,7 @@ async function seedBackfilledSource(
   rootDir: string,
   sourceId: string,
   services: string,
+  twinBox?: { current: GoogleTwinHandle | null },
 ): Promise<{
   twin: GoogleTwinHandle;
   syncDir: string;
@@ -85,6 +86,7 @@ async function seedBackfilledSource(
   cfg: ReturnType<typeof parseGoogleSourceConfig>;
 }> {
   const twin = startGoogleTwin(createDefaultGoogleTwinState());
+  if (twinBox) twinBox.current = twin;
   try {
     const syncDir = join(rootDir, `sync-${sourceId}`);
     mkdirSync(syncDir, { recursive: true });
@@ -165,6 +167,9 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
         'http://0.0.0.0:8080',
         'http://169.254.169.254',
         'http://127.0.0.1:8080/prefix',
+        'http://127.0.0.1:8080/./',
+        'http://127.0.0.1:8080?',
+        'http://127.0.0.1:8080#',
         'http://127.0.0.1:8080?x=1',
         'http://127.0.0.1:8080#frag',
         'not-a-valid-url',
@@ -213,6 +218,7 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
 
   test('0b. Security guard: credential-bearing Google OAuth and API requests reject HTTP redirects without following', async () => {
     let targetHits = 0;
+    let redirectCalls = 0;
     const targetServer = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
@@ -228,6 +234,7 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
       hostname: '127.0.0.1',
       port: 0,
       fetch(req) {
+        redirectCalls++;
         const u = new URL(req.url);
         return new Response(null, {
           status: 307,
@@ -236,7 +243,10 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
       },
     });
     try {
-      await runDtuScenario(outcomes, 'google-redirect-rejection', async () => {
+      await runDtuScenario(
+        outcomes,
+        'google-redirect-rejection',
+        async () => {
         const origin = `http://127.0.0.1:${redirector.port}`;
         await withEnv({ GBRAIN_GOOGLE_API_BASE_URL: origin }, async () => {
           await expect(
@@ -261,11 +271,13 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
         });
         expect(targetHits).toBe(0);
         return {
-          httpCalls: 5,
+          httpCalls: redirectCalls,
           contractViolations: 0,
           keyAssertions: { redirectTargetHits: targetHits, redirectsRejected: true },
         };
-      });
+        },
+        () => ({ httpCalls: redirectCalls, contractViolations: 0 }),
+      );
     } finally {
       redirector.stop(true);
       targetServer.stop(true);
@@ -461,13 +473,14 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
   });
 
   test('3. Incremental watermark sync fetches ONLY delta changes and advances historyId + syncTokens', async () => {
-    const seeded = await seedBackfilledSource(engine, rootDir, 'gtwin-inc', 'gmail,calendar,contacts');
-    const { twin: incTwin, syncDir, vault, cfg } = seeded;
+    const twinBox: { current: GoogleTwinHandle | null } = { current: null };
     try {
       await runDtuScenario(
         outcomes,
         'incremental-watermarks-delta-only',
         async () => {
+          const seeded = await seedBackfilledSource(engine, rootDir, 'gtwin-inc', 'gmail,calendar,contacts', twinBox);
+          const { twin: incTwin, syncDir, vault, cfg } = seeded;
           incTwin.state.messages.push({
             id: 'm-006',
             threadId: 't-006',
@@ -528,21 +541,22 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
             },
           };
         },
-        () => ({ httpCalls: incTwin.requests.length, contractViolations: incTwin.violations.length }),
+        () => ({ httpCalls: twinBox.current?.requests.length ?? 0, contractViolations: twinBox.current?.violations.length ?? 0 }),
       );
     } finally {
-      incTwin.stop();
+      twinBox.current?.stop();
     }
   });
 
   test('4. Expired cursor recovery (404 Gmail historyId + 410 Calendar syncToken) falls back cleanly', async () => {
-    const seeded = await seedBackfilledSource(engine, rootDir, 'gtwin-exp', 'gmail,calendar');
-    const { twin: expTwin, syncDir, vault, cfg } = seeded;
+    const twinBox: { current: GoogleTwinHandle | null } = { current: null };
     try {
       await runDtuScenario(
         outcomes,
         'cursor-expiry-404-410-recovery',
         async () => {
+          const seeded = await seedBackfilledSource(engine, rootDir, 'gtwin-exp', 'gmail,calendar', twinBox);
+          const { twin: expTwin, syncDir, vault, cfg } = seeded;
           expTwin.state.historyExpired = true;
           expTwin.state.calendarSyncTokenExpired = true;
           expTwin.state.profileHistoryId = '2000';
@@ -566,10 +580,10 @@ describe('Surface 1: Google connector headless E2E against loopback HTTP digital
             keyAssertions: { reanchoredHistoryId: st.gmail_history_id ?? '', reanchoredCalToken: st.calendar_sync_token ?? '' },
           };
         },
-        () => ({ httpCalls: expTwin.requests.length, contractViolations: expTwin.violations.length }),
+        () => ({ httpCalls: twinBox.current?.requests.length ?? 0, contractViolations: twinBox.current?.violations.length ?? 0 }),
       );
     } finally {
-      expTwin.stop();
+      twinBox.current?.stop();
     }
   });
 
