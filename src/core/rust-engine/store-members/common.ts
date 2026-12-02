@@ -9,6 +9,7 @@ import { RUST_ENGINE_MEMBERS } from '../members.ts';
 import { mapStoreError, type StoreErrorContext } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
+import { normalizeSlug } from '../../utils.ts';
 
 /** A member implemented on the store: `brain` first, then the arguments of the BrainEngine member it serves. */
 export type StoreMember<Args extends unknown[], R> = (brain: StoreBrain, ...args: Args) => Promise<R>;
@@ -54,6 +55,21 @@ export function storeFtsConfig(member: string, what = 'the text search configura
 export function refuseMember(member: string, what: string, refusal?: NamedRefusal): never {
   const error = capabilityMissing(memberCapability(member), `${member} (${what})`);
   throw refusal ? nameRefusal(error, refusal) : error;
+}
+
+/**
+ * Refuses a page write by a slug spelling the store would turn into another page's key. The store keys a page by its
+ * normal slug (lowercase, then NFC) and every write member looks the slug up that way, so a write by the spelling of a
+ * page stored under an older one (decomposed accents, or capitals) lands on a composed twin, creates one, or misses the
+ * page; the TypeScript engines write the row held under the exact spelling (`withStoredSlug`). One exact-key read
+ * finds out whether such a row is held; if so the write is refused by name and nothing is written. A slug already in
+ * normal form costs no read, and a spelling no row holds goes on as before (the store writes the normal slug).
+ */
+export async function refuseLegacySpelling(brain: StoreBrain, member: string, slug: string, sourceId: string | undefined): Promise<void> {
+  if (slug === normalizeSlug(slug)) return;
+  const held = await storeCall({ member, slug, sourceId }, () =>
+    brain.readPageSnapshot(slug, { sourceId: sourceId ?? 'default', includeDeleted: true, exactSlug: true }));
+  if (held !== null) refuseMember(member, 'a page stored under an older decomposed or capitalised spelling of its slug');
 }
 
 /** Runs one store call and maps a rejection. `ctx` names the page and source for the errors that need them. */
