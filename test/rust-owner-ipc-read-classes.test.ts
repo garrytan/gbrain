@@ -341,6 +341,20 @@ function testModuleFiles(files: readonly string[], read: (file: string) => strin
   return out;
 }
 
+/**
+ * The text with every inline `#[cfg(test)] mod name { ... }` blanked (newlines kept, so line numbers hold), whatever
+ * its visibility: `pub mod` and `pub(crate) mod` test modules are test-only code too.
+ */
+function blankInlineTestModules(text: string): string {
+  let t = text;
+  const test = /#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/g;
+  for (let m = test.exec(t); m; m = test.exec(t)) {
+    const e = matchBrace(t, m.index + m[0].length - 1);
+    t = t.slice(0, m.index) + t.slice(m.index, e + 1).replace(/[^\n]/g, ' ') + t.slice(e + 1);
+  }
+  return t;
+}
+
 function buildRustIndex(): Map<string, RustFn[]> {
   const fns = new Map<string, RustFn[]>();
   for (const crate of ['gbrain-store', 'gbrain-napi']) {
@@ -348,12 +362,7 @@ function buildRustIndex(): Map<string, RustFn[]> {
     const testOnly = testModuleFiles(files);
     for (const file of files) {
       if (testOnly.has(file)) continue;
-      let t = stripRust(readFileSync(file, 'utf8'));
-      const test = /#\[cfg\(test\)\]\s*mod\s+\w+\s*\{/g;
-      for (let m = test.exec(t); m; m = test.exec(t)) {
-        const e = matchBrace(t, m.index + m[0].length - 1);
-        t = t.slice(0, m.index) + t.slice(m.index, e + 1).replace(/[^\n]/g, ' ') + t.slice(e + 1);
-      }
+      const t = blankInlineTestModules(stripRust(readFileSync(file, 'utf8')));
       const re = /\bfn\s+(\w+)\s*(?:<[^{;]*?>)?\s*\(/g;
       for (let m = re.exec(t); m; m = re.exec(t)) {
         let i = m.index + m[0].length; let depth = 1;
@@ -497,6 +506,16 @@ describe('the Rust scan skips only test-only modules', () => {
       '/r/src/hidden.rs': 'pub fn hidden() {}\n', '/r/src/tests.rs': 'mod helpers;\n', '/r/src/tests/helpers.rs': 'fn h() {}\n',
     };
     expect([...testModuleFiles(files, file => text[file]!)].sort()).toEqual(['/r/src/tests.rs', '/r/src/tests/helpers.rs']);
+  });
+
+  // Value: protects=a helper in a `pub(crate)` test module is not taken for the production function a read calls;
+  // fails_when=the inline skip matches only a bare `mod`; why_new=a closure named like a test helper made a false write; seam=in-memory text
+  test('an inline test module is skipped whatever its visibility', () => {
+    const text = 'pub fn read() {}\n#[cfg(test)]\npub(crate) mod tests {\n    fn note() { put_page(); }\n}\n#[cfg(test)]\npub mod more {\n    fn other() {}\n}\n#[cfg(test)]\nmod plain {\n    fn third() {}\n}\n';
+    const out = blankInlineTestModules(text);
+    expect(out).toContain('pub fn read() {}');
+    for (const gone of ['fn note', 'put_page', 'fn other', 'fn third']) expect(out).not.toContain(gone);
+    expect(out.split('\n').length).toBe(text.split('\n').length);
   });
 });
 
