@@ -1,6 +1,7 @@
 //! Group 5 facts reads, search relevance and trust reads (src/core/engine-sql/facts-trust.ts).
 //!
-//! Served: `listFactsForRelevance` (the keyword and entity arms) and `countUncomparableFacts`.
+//! Served: `listFactsForRelevance` and `countUncomparableFacts`. The `entity_ended` and `entity_dated` history arms
+//! of `listFactsForRelevance` are in `facts/relevance_history.rs`.
 //! Both read the search pool of `search/fact-relevance.ts`, which is, clause by clause:
 //!
 //! - `f.source_id = ANY(sources)`, then unless `includeExpired`: `expired_at IS NULL`,
@@ -19,13 +20,13 @@
 //!
 //! `matchSavedFacts` is served by `facts/saved_match.rs`; `listLexicalContestCandidates` by `facts/contest.rs`.
 //! `listRestatedPrivateCopies` is served by `facts/trust_reads.rs`; `readFactForOwnerAction`, `listStandingPreferences`
-//! and `countDerivedFactTaint` by `facts/trust_owner.rs`. The `entity_ended` history
-//! arm reads the withdrawal ledger through `gbrain_fact_fingerprint`, which no store read joins yet.
+//! and `countDerivedFactTaint` by `facts/trust_owner.rs`.
 //!
 //! `similarity` is `1 - (embedding <=> query)` for a row whose embedding is comparable (a vector
 //! of the query's model and length whose `embedded_text_hash` is `md5(fact)`), else NULL.
 
 use super::embedding::{cosine_distance, md5_hex, parse_vector, to_halfvec};
+use super::relevance_history::{DatedArg, entity_dated_rows, entity_ended_rows};
 use super::widen::world_admits;
 use super::{
     AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, count_arg, entity_rows, hidden_by_deleted_page,
@@ -93,14 +94,16 @@ pub struct VectorArg {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RelevanceQuery {
-    /// `keyword` or `entity`.
+    /// `keyword`, `entity`, `entity_ended` or `entity_dated`.
     pub arm: String,
     pub pool: PoolArgs,
     pub vector: Option<VectorArg>,
     /// The keyword arm's search terms.
     pub terms: String,
-    /// The entity arm's named entity.
+    /// The entity arms' named entity (`entity_dated` reads only its source).
     pub entity: Option<EntityRef>,
+    /// The `entity_dated` arm's keys, dimensions and windows.
+    pub dated: Option<DatedArg>,
     pub limit: f64,
     /// The text search configuration (`GBRAIN_FTS_LANGUAGE`): absent is `english`; `german` is
     /// the other one ported, and any other name refuses.
@@ -283,18 +286,18 @@ fn uncomparable_declared(row: &FactRecord, model: &str) -> bool {
 }
 
 impl Store {
-    /// `listFactsForRelevance` (keyword and entity arms): the pool's rows of one arm, with each
+    /// `listFactsForRelevance`: the pool's rows of one arm, with each
     /// row's cosine to the query vector when it is comparable. The keyword arm keeps the rows
     /// whose `to_tsvector('english', fact || ' ' || entity name)` matches the OR of the terms'
     /// lexemes, a row matching every searched word (the AND `plainto_tsquery`) ahead of any partial
     /// match, then best `ts_rank_cd` first, then `valid_from` and `id` descending; the entity arm
     /// reads the named entity's rows newest first (a future-dated row as of its `created_at`),
-    /// then `id` descending.
+    /// then `id` descending. The `entity_ended` and `entity_dated` arms are `facts/relevance_history.rs`.
     pub fn list_facts_for_relevance(&self, q: &RelevanceQuery) -> Result<Vec<Value>> {
         const OP: &str = "listFactsForRelevance";
         let keyword = match q.arm.as_str() {
             "keyword" => true,
-            "entity" => false,
+            "entity" | "entity_ended" | "entity_dated" => false,
             other => return Err(invalid(format!("{OP}: no store read for the {other} arm"))),
         };
         let mut texts = vec![("terms", q.terms.as_str())];
@@ -324,6 +327,21 @@ impl Store {
             (None, None)
         };
         let read = self.read()?;
+        if q.arm != "keyword" && q.arm != "entity" {
+            let now = self.env.now_micros();
+            let entity = q
+                .entity
+                .as_ref()
+                .ok_or_else(|| invalid(format!("{OP}: the {} arm needs an entity", q.arm)))?;
+            if q.arm == "entity_ended" {
+                return entity_ended_rows(&*read, &q.pool, entity, &target, limit, now);
+            }
+            let dated = q
+                .dated
+                .as_ref()
+                .ok_or_else(|| invalid(format!("{OP}: the entity_dated arm needs its keys")))?;
+            return entity_dated_rows(&*read, &q.pool, entity, dated, limit, now);
+        }
         let pool = Pool::new(OP, &q.pool, self.env.now_micros())?;
         let candidates: Vec<FactRecord> = if keyword {
             let mut all = Vec::new();

@@ -99,6 +99,7 @@ pub mod quote;
 pub mod quoted;
 pub mod recall;
 pub mod reconcile;
+pub mod relevance_history;
 pub mod relink;
 pub mod relink_writes;
 pub mod remember_reads;
