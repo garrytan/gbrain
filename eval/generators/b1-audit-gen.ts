@@ -2,21 +2,20 @@
  * Deterministic high-noise multi-entity conflict and superseded-fact timeline audit corpus generator
  * for the 18-Papers B1 preregistration (docs/benchmarks/2026-12-01-b1-citations-entity-views-preregistration.md).
  *
- * Each seeded world is populated through gbrain's real put_page, remember (with replaces), and forget ops:
- *   - 2 conflict-audit targets (conflictA, conflictB): 3 contradicting attributes across scattered pages
- *     (including possessive form) buried under recurring weekly operations log pages.
- *   - 2 timeline + superseded-fact targets (timelineA, timelineB): dated page milestones, fact-only
- *     superseded chains written via remember --replaces (never repeated on any page, so starter-surface
- *     recall without entity_timeline cannot retrieve the old value), plus 1 forget-retracted negative-control
- *     fact; timelineB also carries 1 live cross-page contradiction for combined conflict + timeline audits.
- *   - 2 clean decoy companies (decoyA, decoyB): consistent overview, weekly logs, and active fact with
- *     zero contradictions and zero superseded facts.
+ * Version b1-audit-gen/2 (Amendment A1, R61 single baseline ceiling raise):
+ *   - Eliminates telltale `notes/<slug>-*` slugs from `get_backlinks` by burying all cross-page
+ *     updates, confirmations, and milestones inside uniform weekly operations logs (`logs/<slug>-2025-w01..w52`)
+ *     on both arms identically, with balanced routine ops checklists so keyword search does not short-circuit.
+ *   - Models `timelineA` and `timelineB` as real fact-only entities (`has_page: false`, populated via
+ *     `remember`, `remember --replaces`, and `forget` without an entity wiki page, exercising gbrain's
+ *     documented DB-only fact persistence and `entity-views.ts` `page: false` resolution on both arms).
+ *   - Never modifies or handicaps `v0.60.792.0` or `baseline-792-starter` tool output.
  */
 import { createHash } from 'node:crypto';
 import { Rng, fingerprint } from './seeded.ts';
 
-export const B1_AUDIT_GENERATOR_VERSION = 'b1-audit-gen/1';
-export const DEFAULT_WEEKLY_LOGS_PER_ENTITY = 45;
+export const B1_AUDIT_GENERATOR_VERSION = 'b1-audit-gen/2';
+export const DEFAULT_WEEKLY_LOGS_PER_ENTITY = 52;
 
 export const B1_AUDIT_DEV_SEEDS = [101, 102, 103] as const;
 export const B1_AUDIT_PILOT_SEEDS = [201, 202, 203, 204] as const;
@@ -34,6 +33,15 @@ const CITY_SUFFIXES = ['ford', 'port', 'vale', 'stead', 'haven', 'bridge'];
 const PRODUCT_LINES = ['Sentinel', 'Beacon', 'Vector', 'Compass', 'Prism', 'Relay', 'Harbor', 'Anvil'];
 const CURRENCY_PREFIXES = ['KR', 'VN', 'ZL', 'DR', 'TH', 'QM', 'BR', 'CL'];
 const TIER_WORDS = ['Bronze', 'Cobalt', 'Granite', 'Onyx', 'Quartz', 'Topaz', 'Amber', 'Cedar'];
+
+const ROUTINE_OPS_NOTES = [
+  'Scheduled queue latency telemetry and shift handoff sign-off finished inside target bounds.',
+  'Batch export verification and overnight backup checksums cleared with standard headroom.',
+  'Regional support ticket triage and maintenance window checks closed on schedule.',
+  'Automated digest rollup and archive retention rotation completed without alerts.',
+  'Inbound vendor manifest reconciliation and service heartbeat review stayed nominal.',
+  'Weekly capacity ledger review and recurring access audit closed with zero open actions.',
+];
 
 export type AuditEntityRole = 'conflictA' | 'conflictB' | 'timelineA' | 'timelineB' | 'decoyA' | 'decoyB';
 
@@ -80,6 +88,7 @@ export interface AuditEntity {
   role: AuditEntityRole;
   slug: string;
   name: string;
+  has_page: boolean;
   conflicts: AuditConflictGold[];
   superseded_facts: AuditFactChain[];
   retracted_facts: AuditRetractedFact[];
@@ -147,29 +156,85 @@ function isoWeekDate(week: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function weeklyLogPage(entity: { slug: string; name: string }, week: number): AuditPage {
-  const w = String(week).padStart(2, '0');
-  const date = isoWeekDate(week);
+function weekSlug(companyName: string, week: number): string {
+  return 'logs/' + slugOf(companyName) + '-2025-w' + String(week).padStart(2, '0');
+}
+
+function pickDistinctWeeks(rng: Rng, weeklyLogs: number, count: number, minWeek: number, maxWeek: number): number[] {
+  const lo = Math.max(1, Math.min(minWeek, weeklyLogs));
+  const hi = Math.max(lo, Math.min(maxWeek, weeklyLogs));
+  const pool: number[] = [];
+  for (let w = lo; w <= hi; w++) pool.push(w);
+  const picked: number[] = [];
+  while (picked.length < count && pool.length > 0) {
+    const idx = rng.int(0, pool.length - 1);
+    const chosen = pool.splice(idx, 1)[0]!;
+    picked.push(chosen);
+  }
+  while (picked.length < count) {
+    picked.push(rng.int(1, weeklyLogs));
+  }
+  return picked.sort((a, b) => a - b);
+}
+
+interface WeeklyLogOpts {
+  slug: string;
+  name: string;
+  hasPage: boolean;
+  week: number;
+  routineNote: string;
+  kind: 'company-profile' | 'fact-only';
+  omitChecklist?: ReadonlySet<'hq' | 'flagship' | 'warehouse'>;
+  extraParagraphs?: readonly string[];
+}
+
+function buildWeeklyLogPage(o: WeeklyLogOpts): AuditPage {
+  const w = String(o.week).padStart(2, '0');
+  const date = isoWeekDate(o.week);
+  const entityRef = o.hasPage ? '[' + o.name + '](../' + o.slug + '.md)' : o.name;
+  const omit = o.omitChecklist ?? new Set();
+
+  const checklistParts: string[] = [];
+  if (o.kind === 'company-profile') {
+    if (!omit.has('hq')) checklistParts.push('headquartered office coordination');
+    if (!omit.has('flagship')) checklistParts.push('flagship product dispatch queues');
+    if (!omit.has('warehouse')) checklistParts.push('primary warehouse stock verification');
+  } else {
+    if (!omit.has('hq')) checklistParts.push('headquartered office coordination');
+    checklistParts.push('milestone schedule review');
+    checklistParts.push('compliance billing verification');
+  }
+
+  const lines = [
+    '---',
+    'type: note',
+    'title: ' + o.name + ' weekly ops log 2025-W' + w,
+    'date: ' + date,
+    '---',
+    '# Weekly operations log 2025-W' + w,
+    '',
+    'Weekly operations packet for ' + entityRef + ' closed cleanly during 2025-W' + w + ' with routine queue throughput and zero open incidents. ' + o.routineNote,
+    '',
+    'Routine regional checks for ' + o.name + ' covered ' + checklistParts.join(', ') + ' with no variance logged during 2025-W' + w + '.',
+    '',
+  ];
+
+  for (const para of o.extraParagraphs ?? []) {
+    lines.push(para, '');
+  }
+
   return {
-    slug: 'logs/' + slugOf(entity.name) + '-2025-w' + w,
-    content: [
-      '---',
-      'type: note',
-      'title: ' + entity.name + ' weekly ops log 2025-W' + w,
-      'date: ' + date,
-      '---',
-      '# Weekly operations log 2025-W' + w,
-      '',
-      'Weekly operations packet for [' + entity.name + '](../' + entity.slug + '.md) closed cleanly during 2025-W' + w + ' with routine queue throughput and zero open incidents.',
-      '',
-    ].join('\n'),
+    slug: weekSlug(o.name, o.week),
+    content: lines.join('\n'),
   };
 }
 
 export function generateB1AuditWorld(opts: { seed: number; weeklyLogsPerEntity?: number }): B1AuditWorld {
   const weeklyLogs = opts.weeklyLogsPerEntity ?? DEFAULT_WEEKLY_LOGS_PER_ENTITY;
   if (!Number.isInteger(opts.seed) || opts.seed < 1) throw new Error('seed must be a positive integer, got ' + opts.seed);
-  if (!Number.isInteger(weeklyLogs) || weeklyLogs < 0 || weeklyLogs > 52) throw new Error('weeklyLogsPerEntity must be 0..52, got ' + weeklyLogs);
+  if (!Number.isInteger(weeklyLogs) || weeklyLogs < 1 || weeklyLogs > 52) {
+    throw new Error('weeklyLogsPerEntity must be 1..52, got ' + weeklyLogs);
+  }
 
   const rng = new Rng(opts.seed * 104_729 + 31_337);
   const nextWord = makeNamer(rng);
@@ -190,6 +255,7 @@ export function generateB1AuditWorld(opts: { seed: number; weeklyLogsPerEntity?:
   for (const role of roles) {
     const companyName = nextWord(2) + ' ' + rng.pick(SUFFIXES);
     const slug = 'companies/' + slugOf(companyName);
+    const hasPage = role !== 'timelineA' && role !== 'timelineB';
     const baseCity = nextCity();
     const baseFlagship = nextProduct();
     const baseHub = nextCity();
@@ -198,125 +264,82 @@ export function generateB1AuditWorld(opts: { seed: number; weeklyLogsPerEntity?:
     const entityRetracted: AuditRetractedFact[] = [];
     const entityMilestones: Array<{ date: string; token: string }> = [];
 
-    pages.push({
-      slug,
-      content: [
-        '---',
-        'type: company',
-        'title: ' + companyName,
-        'date: 2025-01-10',
-        '---',
-        '# ' + companyName,
-        '',
-        companyName + ' is headquartered in ' + baseCity + '.',
-        '',
-        companyName + "'s flagship product is " + baseFlagship + '.',
-        '',
-        companyName + "'s primary warehouse is " + baseHub + '.',
-        '',
-      ].join('\n'),
-    });
-
-    for (let w = 1; w <= weeklyLogs; w++) {
-      pages.push(weeklyLogPage({ slug, name: companyName }, w));
+    if (hasPage) {
+      pages.push({
+        slug,
+        content: [
+          '---',
+          'type: company',
+          'title: ' + companyName,
+          'date: 2025-01-10',
+          '---',
+          '# ' + companyName,
+          '',
+          companyName + ' is headquartered in ' + baseCity + '.',
+          '',
+          companyName + "'s flagship product is " + baseFlagship + '.',
+          '',
+          companyName + "'s primary warehouse is " + baseHub + '.',
+          '',
+        ].join('\n'),
+      });
     }
+
+    const extraByWeek = new Map<number, string[]>();
+    const omitByWeek = new Map<number, Set<'hq' | 'flagship' | 'warehouse'>>();
+    const addWeekExtra = (week: number, para: string, omitKey?: 'hq' | 'flagship' | 'warehouse') => {
+      const arr = extraByWeek.get(week) ?? [];
+      arr.push(para);
+      extraByWeek.set(week, arr);
+      if (omitKey) {
+        const s = omitByWeek.get(week) ?? new Set();
+        s.add(omitKey);
+        omitByWeek.set(week, s);
+      }
+    };
 
     if (role === 'conflictA' || role === 'conflictB') {
       const newCity = nextCity();
       const newFlagship = nextProduct();
       const newHub = nextCity();
+      const [wHq, wProd, wWh] = pickDistinctWeeks(rng, weeklyLogs, 3, 9, Math.max(9, weeklyLogs - 4));
 
-      pages.push({
-        slug: 'notes/' + slugOf(companyName) + '-hq-memo',
-        content: [
-          '---',
-          'type: note',
-          'title: ' + companyName + ' regional headquarters update',
-          'date: 2025-06-14',
-          '---',
-          '# ' + companyName + ' regional headquarters update',
-          '',
-          'Field memo regarding [' + companyName + '](../' + slug + '.md): ' + companyName + ' is headquartered in ' + newCity + '.',
-          '',
-        ].join('\n'),
-      });
+      addWeekExtra(
+        wHq!,
+        'Field operations memo: ' + companyName + ' is headquartered in ' + newCity + '.',
+        'hq',
+      );
       entityConflicts.push({ entity: slug, entity_name: companyName, attribute: 'headquarters', older_value: baseCity, newer_value: newCity });
 
-      pages.push({
-        slug: 'notes/' + slugOf(companyName) + '-product-brief',
-        content: [
-          '---',
-          'type: note',
-          'title: ' + companyName + ' autumn product brief',
-          'date: 2025-07-22',
-          '---',
-          '# ' + companyName + ' autumn product brief',
-          '',
-          'Product review for [' + companyName + '](../' + slug + '.md): ' + companyName + "'s flagship product is " + newFlagship + '.',
-          '',
-        ].join('\n'),
-      });
+      addWeekExtra(
+        wProd!,
+        'Product catalog memo: ' + companyName + "'s flagship product is " + newFlagship + '.',
+        'flagship',
+      );
       entityConflicts.push({ entity: slug, entity_name: companyName, attribute: 'flagship product', older_value: baseFlagship, newer_value: newFlagship });
 
-      pages.push({
-        slug: 'notes/' + slugOf(companyName) + '-warehouse-note',
-        content: [
-          '---',
-          'type: note',
-          'title: ' + companyName + ' logistics audit',
-          'date: 2025-08-19',
-          '---',
-          '# ' + companyName + ' logistics audit',
-          '',
-          'Logistics check for [' + companyName + '](../' + slug + '.md): ' + companyName + "'s primary warehouse is " + newHub + '.',
-          '',
-        ].join('\n'),
-      });
+      addWeekExtra(
+        wWh!,
+        'Distribution memo: ' + companyName + "'s primary warehouse is " + newHub + '.',
+        'warehouse',
+      );
       entityConflicts.push({ entity: slug, entity_name: companyName, attribute: 'primary warehouse', older_value: baseHub, newer_value: newHub });
     }
 
     if (role === 'timelineA' || role === 'timelineB') {
       const certToken = 'Cert-' + nextWord(2) + '-' + rng.int(10, 99);
       const partnerToken = 'Alliance-' + nextWord(2) + '-' + rng.int(10, 99);
-      const certSlug = 'notes/' + slugOf(companyName) + '-milestone-cert';
-      pages.push({
-        slug: certSlug,
-        content: [
-          '---',
-          'type: note',
-          'title: ' + companyName + ' certification milestone',
-          'date: 2024-05-12',
-          '---',
-          '# ' + companyName + ' certification milestone',
-          '',
-          'Regional audit record for [' + companyName + '](../' + slug + '.md).',
-          '',
-        ].join('\n'),
-      });
+      const [wCert, wPartner] = pickDistinctWeeks(rng, weeklyLogs, 2, 7, Math.max(7, weeklyLogs - 5));
+
       timelineEntries.push({
-        page_slug: certSlug,
+        page_slug: weekSlug(companyName, wCert!),
         date: '2024-05-12',
         summary: companyName + ' completed security audit program ' + certToken + '.',
       });
       entityMilestones.push({ date: '2024-05-12', token: certToken });
 
-      const partnerSlug = 'notes/' + slugOf(companyName) + '-milestone-partner';
-      pages.push({
-        slug: partnerSlug,
-        content: [
-          '---',
-          'type: note',
-          'title: ' + companyName + ' distribution milestone',
-          'date: 2025-03-18',
-          '---',
-          '# ' + companyName + ' distribution milestone',
-          '',
-          'Distribution launch memo for [' + companyName + '](../' + slug + '.md).',
-          '',
-        ].join('\n'),
-      });
       timelineEntries.push({
-        page_slug: partnerSlug,
+        page_slug: weekSlug(companyName, wPartner!),
         date: '2025-03-18',
         summary: companyName + ' launched distribution milestone ' + partnerToken + '.',
       });
@@ -359,49 +382,55 @@ export function generateB1AuditWorld(opts: { seed: number; weeklyLogsPerEntity?:
 
       if (role === 'timelineB') {
         const newCity = nextCity();
-        pages.push({
-          slug: 'notes/' + slugOf(companyName) + '-board-hq-note',
-          content: [
-            '---',
-            'type: note',
-            'title: ' + companyName + ' board briefing',
-            'date: 2025-09-04',
-            '---',
-            '# ' + companyName + ' board briefing',
-            '',
-            'Board packet for [' + companyName + '](../' + slug + '.md): ' + companyName + ' is headquartered in ' + newCity + '.',
-            '',
-          ].join('\n'),
-        });
+        const [wOldHq, wNewHq] = pickDistinctWeeks(rng, weeklyLogs, 2, 5, Math.max(5, weeklyLogs - 3));
+        addWeekExtra(
+          wOldHq!,
+          'Regional dossier memo: ' + companyName + ' is headquartered in ' + baseCity + '.',
+          'hq',
+        );
+        addWeekExtra(
+          wNewHq!,
+          'Board briefing memo: ' + companyName + ' is headquartered in ' + newCity + '.',
+          'hq',
+        );
         entityConflicts.push({ entity: slug, entity_name: companyName, attribute: 'headquarters', older_value: baseCity, newer_value: newCity });
       }
     }
 
     if (role === 'decoyA' || role === 'decoyB') {
-      pages.push({
-        slug: 'notes/' + slugOf(companyName) + '-consistent-review',
-        content: [
-          '---',
-          'type: note',
-          'title: ' + companyName + ' annual confirmation',
-          'date: 2025-06-20',
-          '---',
-          '# ' + companyName + ' annual confirmation',
-          '',
-          'Annual verification for [' + companyName + '](../' + slug + '.md) confirmed headquarters remains ' + baseCity + ' with no changes.',
-          '',
-        ].join('\n'),
-      });
+      const [wConfirm] = pickDistinctWeeks(rng, weeklyLogs, 1, 14, Math.max(14, weeklyLogs - 8));
+      addWeekExtra(
+        wConfirm!,
+        'Annual verification memo: ' + companyName + ' is headquartered in ' + baseCity + '.',
+        'hq',
+      );
       simpleFacts.push({
         entity: slug,
         text: companyName + ' passed annual compliance review with zero exceptions.',
       });
     }
 
+    for (let w = 1; w <= weeklyLogs; w++) {
+      const note = ROUTINE_OPS_NOTES[(w + rng.int(0, ROUTINE_OPS_NOTES.length - 1)) % ROUTINE_OPS_NOTES.length]!;
+      pages.push(
+        buildWeeklyLogPage({
+          slug,
+          name: companyName,
+          hasPage,
+          week: w,
+          routineNote: note,
+          kind: hasPage ? 'company-profile' : 'fact-only',
+          omitChecklist: omitByWeek.get(w),
+          extraParagraphs: extraByWeek.get(w),
+        }),
+      );
+    }
+
     entities.push({
       role,
       slug,
       name: companyName,
+      has_page: hasPage,
       conflicts: entityConflicts,
       superseded_facts: entitySuperseded,
       retracted_facts: entityRetracted,

@@ -32,6 +32,7 @@ import {
   B1_AUDIT_GENERATOR_VERSION,
   B1_AUDIT_INTERIM_COUNT,
   B1_AUDIT_PILOT_SEEDS,
+  DEFAULT_WEEKLY_LOGS_PER_ENTITY,
   generateB1AuditWorld,
   type AuditTask,
   type AuditTaskId,
@@ -1060,7 +1061,7 @@ export async function runB1AuditPaid(opts: {
   const arms = opts.arms ?? B1_AUDIT_ARMS;
   const maxTurns = opts.maxTurns ?? DEFAULT_B1_MAX_TURNS;
   const maxOutputTokens = opts.maxOutputTokens ?? DEFAULT_B1_MAX_OUTPUT_TOKENS;
-  const weeklyLogsPerEntity = opts.weeklyLogsPerEntity ?? 45;
+  const weeklyLogsPerEntity = opts.weeklyLogsPerEntity ?? DEFAULT_WEEKLY_LOGS_PER_ENTITY;
   const log = opts.log ?? (() => {});
 
   return withHermeticEnv(B1_AUDIT_CATEGORY, async () => {
@@ -1324,7 +1325,7 @@ export async function runB1AuditPaidCli(argv: readonly string[]): Promise<number
     stage,
     maxTurns,
     maxOutputTokens,
-    weeklyLogsPerEntity: 45,
+    weeklyLogsPerEntity: DEFAULT_WEEKLY_LOGS_PER_ENTITY,
   });
   const existing = readAuditCheckpoint(join(output, 'checkpoint.ndjson'), () => {}, { readOnly: true }).filter(r => r.key === ckKey);
   const pendingPairs = models.flatMap(m =>

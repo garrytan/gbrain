@@ -154,7 +154,16 @@ Registered in [docs/benchmarks/preregistrations.d/b1-citations-entity-views.json
 
 ## Amendments
 
-None yet.
+### Amendment A1 (2026-12-01): Track 2 corpus `b1-audit-gen/2` (single baseline ceiling raise, R61)
+
+During the Track 2 frontier pilot on seed `201` (24 cells across `claude-opus-5-5`, `gpt-6.2-sol`, and `gemini-4-neon`), `baseline-792-starter` hit a `12/12` (100.0%) ceiling (`p = 0.032` against the preregistered `< 75%` headroom gate, while `treatment-793-starter` matched `12/12` with `-28%` to `-59%` lower cost and `1.25–1.75` fewer turns) due to two synthetic giveaways in `b1-audit-gen/1`: (1) conflict and milestone pages used telltale `notes/<slug>-*` slugs surfaced directly by `get_backlinks`, and (2) writing entity pages for `timelineA`/`timelineB` before `remember --replaces` exposed every superseded fact inline in `get_page`'s `## Facts` table.
+
+Before running pilot seeds `202..204` or any Track 2 counted seed, this single R61 amendment upgrades Track 2 to `b1-audit-gen/2` (`eval/generators/b1-audit-gen.ts`, regenerated `eval/data/b1-citations-entity-views/seed-commitments.json`) without changing `v0.60.792.0`, `baseline-792-starter`, tool behavior, prompts, or the scorer:
+
+1. **Uniform weekly logs (zero `notes/*` slugs):** All 6 entities carry 52 uniform `logs/<slug>-2025-w01..w52` operations logs (316 pages/world) with balanced routine checklists, burying conflict updates, confirmations, and dated `add_timeline_entry` milestones inside deterministically seeded weeks on both arms identically.
+2. **Fact-only `timelineA`/`timelineB` entities:** `timelineA` and `timelineB` have no entity wiki page (`has_page: false`), storing superseded and retracted facts strictly via gbrain's real DB-only `remember` / `remember --replaces` / `forget` path and exercising `entity-views.ts`'s `page: false` resolution on both arms identically.
+
+Track 1A, Track 1B (`pinned-questions-gen/1`), and the already-completed keyless Track 3 write-overhead benchmark (`docs/benchmarks/b1-citations-entity-views/track3-write-overhead.json`, run on `b1-audit-gen/1` + `pinned-questions-gen/1`) are unchanged. If `baseline-792-starter` still scores `>= 75%` on `b1-audit-gen/2` seed `201`, no second ceiling raise will be made.
 
 ## Disclosures
 

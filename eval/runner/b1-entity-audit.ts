@@ -361,11 +361,17 @@ export async function verifyB1AuditWorld(opts: {
         }
         const gpRes = await dispatchStarterToolCall(engine, baseline, 'get_page', { slug: ent.slug, include_content: true });
         const gpBody = gpRes.content[0]?.text ?? '';
-        if (gpRes.isError || gpBody.trim().length === 0) {
-          problems.push('get_page probe failed on ' + ent.slug + ': ' + gpBody);
+        if (ent.has_page) {
+          if (gpRes.isError || gpBody.trim().length === 0) {
+            problems.push('get_page probe failed on ' + ent.slug + ': ' + gpBody);
+          }
+          if (ent.retracted_facts.some(r => gpBody.includes(r.token))) getPageShowsRetractedAuditTrail = true;
+          if (ent.superseded_facts.some(f => gpBody.includes(f.old_value))) getPageShowsSupersededFactsTable = true;
+        } else {
+          if (!gpRes.isError || parseToolJson(gpRes).code !== 'page_not_found') {
+            problems.push('fact-only entity ' + ent.slug + ' unexpectedly had a page: ' + gpBody);
+          }
         }
-        if (ent.retracted_facts.some(r => gpBody.includes(r.token))) getPageShowsRetractedAuditTrail = true;
-        if (ent.superseded_facts.some(f => gpBody.includes(f.old_value))) getPageShowsSupersededFactsTable = true;
         for (const m of ent.milestones) {
           milestonesExpected += 1;
           if (tlBody.includes(m.token) && tlBody.includes(m.date)) milestonesFound += 1;
