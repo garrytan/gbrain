@@ -314,7 +314,7 @@ impl PurgeProbeArgs {
                         if out.len() >= cap {
                             return Ok(out);
                         }
-                        if self.hit(&[("data", Some(jsonb_text(&row.data)))])? {
+                        if self.hit(&[("data", Some(row.data.pg_text()))])? {
                             // A record written before the store kept `raw_data.id` cannot be named.
                             out.push(ProbeHit {
                                 item: row.id.map(|id| {
@@ -419,7 +419,7 @@ impl Store {
         let mut n = 0;
         for page in source_pages(&*read, &q.source_id)? {
             for v in versions_of(&*read, page.id)? {
-                let frontmatter = jsonb_text(&Value::Object(v.frontmatter.clone()));
+                let frontmatter = v.frontmatter.pg_text();
                 let inline = lower_has(v.compiled_truth.as_deref(), &[claim])
                     || lower_has(Some(v.timeline.as_deref().unwrap_or("")), &[claim])
                     || lower_has(Some(&v.title), &[claim])

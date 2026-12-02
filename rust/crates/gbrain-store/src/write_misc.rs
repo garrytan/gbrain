@@ -94,7 +94,7 @@ impl Store {
             incarnation: r.incarnation,
             archived: r.archived,
             local_path: r.local_path,
-            config: r.config,
+            config: r.config.into_inner(),
         }))
     }
 

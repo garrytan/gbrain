@@ -14,7 +14,7 @@
 
 use crate::Store;
 use crate::chunks::{SAFE_FENCE_CHUNKER_VERSION, segmented};
-use crate::cli_reads::pg_text::{fm_text, jsonb_text};
+use crate::cli_reads::pg_text::jsonb_text;
 use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::PrivacyPolicy;
@@ -275,7 +275,7 @@ impl Store {
             }
             let rebuildable = page.page_kind == "markdown"
                 || (page.page_kind == "code"
-                    && (fm_text(&page.frontmatter, "file").is_some()
+                    && (page.frontmatter.field_text("file").is_some()
                         || page.source_path.is_some()));
             out.push(SafeChunksPending {
                 id: page.id,

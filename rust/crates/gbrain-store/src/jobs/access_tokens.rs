@@ -56,7 +56,7 @@ pub(crate) struct TokenRecord {
     pub(crate) name: String,
     pub(crate) token_hash: String,
     pub(crate) scopes: Option<Vec<String>>,
-    pub(crate) permissions: Value,
+    pub(crate) permissions: crate::jsonb_exact::Exact<Value>,
     pub(crate) source_grant: Option<String>,
     pub(crate) source_id: Option<String>,
     pub(crate) federated_read: Option<Vec<String>>,
@@ -304,9 +304,9 @@ impl Store {
                 token_hash: row.token_hash.clone(),
                 scopes: row.scopes.clone(),
                 permissions: if row.permissions.is_null() {
-                    json!({})
+                    json!({}).into()
                 } else {
-                    row.permissions.clone()
+                    row.permissions.clone().into()
                 },
                 source_grant: row.source_grant.clone(),
                 source_id: row.source_id.clone(),
@@ -622,7 +622,7 @@ impl Store {
                 t.scopes = Some(scopes.clone());
             }
             t.grant_revision += 1;
-            t.permissions = permissions.clone();
+            t.permissions = permissions.clone().into();
             t.check()?;
             put_json(tx, &token_key(&id), &t)?;
             Ok(Some(t.grant_revision))
@@ -815,13 +815,16 @@ impl Store {
                 if t.revoked_at.is_some() || t.name != name {
                     continue;
                 }
-                let mut fields = match t.permissions {
-                    Value::Null => serde_json::Map::new(),
-                    Value::Object(ref m) => m.clone(),
-                    _ => continue,
-                };
-                fields.insert("setup_reads".to_owned(), json!(reads));
-                t.permissions = Value::Object(fields);
+                if t.permissions.is_null() {
+                    t.permissions = Value::Object(serde_json::Map::new()).into();
+                }
+                // Every other permission keeps Postgres's digits (`jsonb_exact`).
+                if !t
+                    .permissions
+                    .set_field("setup_reads".to_owned(), json!(reads))
+                {
+                    continue;
+                }
                 put_json(tx, &token_key(&t.id), &t)?;
             }
             Ok(())

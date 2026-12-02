@@ -1511,7 +1511,7 @@ impl Store {
                 // A shell holds no inline body and no hash until a flip publishes one, as in PGLite.
                 compiled_truth: PageText::null(),
                 timeline: PageText::null(),
-                frontmatter: meta.frontmatter.clone().unwrap_or_default(),
+                frontmatter: meta.frontmatter.clone().unwrap_or_default().into(),
                 content_hash: None,
                 chunker_version: Some(smallint_chunker_version(meta)?.unwrap_or(0)),
                 source_path: meta.source_path.clone(),
@@ -1683,7 +1683,7 @@ impl Store {
             page.page_type = page_type.clone();
             page.page_kind = meta_page_kind(meta);
             page.title = clean(&meta.title);
-            page.frontmatter = meta.frontmatter.clone().unwrap_or_default();
+            page.frontmatter = meta.frontmatter.clone().unwrap_or_default().into();
             page.compiled_truth = PageText::null();
             page.timeline = PageText::null();
             page.content_hash = Some(body.content_hash.clone());

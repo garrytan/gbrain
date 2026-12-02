@@ -18,7 +18,7 @@
 //! (`cli_reads::pg_text::jsonb_text`). A NULL compiled_truth holds no needle, as `strpos(NULL, n) > 0` is
 //! NULL. Soft-deleted pages count: the join does not filter them.
 
-use crate::cli_reads::pg_text::{jsonb_text, pg_lower};
+use crate::cli_reads::pg_text::pg_lower;
 use crate::kv::scan_prefix;
 use crate::pages::VersionRecord;
 use crate::{Result, Store, StoreError, keys};
@@ -102,10 +102,7 @@ impl Store {
                         return true;
                     }
                     let title = holds(&v.title, &query.needle);
-                    let frontmatter = holds(
-                        &jsonb_text(&Value::Object(v.frontmatter.clone())),
-                        &query.escaped,
-                    );
+                    let frontmatter = holds(&v.frontmatter.pg_text(), &query.escaped);
                     let body = v
                         .compiled_truth
                         .as_deref()

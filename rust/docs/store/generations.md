@@ -70,7 +70,7 @@ keeps the digits and scale `numeric` keeps (`1.0`, `1.50`, `100e-2` reads `1.00`
 is a scalar error). A number past `numeric`'s range, which Postgres refuses with "value overflows numeric format"
 (more than 16383 fraction digits, more than 131072 digits before the point, or an exponent past 1073741823), is
 `invalid_argument`; a zero takes any exponent up to that bound and keeps only its scale. A row written before these
-fields renders its text from the value. A number past the double range
+fields renders its text from the value. A ledger item's `preimage` keeps its digits the same way, so the scrub reads the number text the seed copied. A number past the double range
 (`1e400`, which `numeric` takes) never reaches the store: every engine's member refuses it first
 (`engine-sql/derived-generations.ts` `checkGenerationJsonNumbers`), and the store's own parse refuses it with
 `invalid_argument` as a backstop.

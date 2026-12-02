@@ -462,7 +462,7 @@ fn due_row(read: &dyn KvRead, page: &PageRecord, with_frontmatter: bool) -> Resu
         } else {
             mention_ignore(page)
         },
-        frontmatter: with_frontmatter.then(|| Value::Object(page.frontmatter.clone())),
+        frontmatter: with_frontmatter.then(|| Value::Object((*page.frontmatter).clone())),
         body_storage: if with_frontmatter {
             None
         } else {
