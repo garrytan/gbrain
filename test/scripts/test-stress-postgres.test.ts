@@ -171,15 +171,49 @@ describe.skipIf(!DB)('test:stress with a database', () => {
     });
   }, 150_000);
 
+  /** Runs the stress check on a real E2E file of this checkout, with `unset` removed from its environment. The run records the
+   *  databases it owns in a private folder: the checkout's own folder holds the records of other runs, which this one must not sweep. */
+  function stressCheckout(file: string, unset: string[] = []) {
+    const out = mkdtempSync(join(tmpdir(), 'gbrain-test-stress-checkout-'));
+    const owned = mkdtempSync(join(tmpdir(), 'gbrain-test-stress-owned-'));
+    dirs.push(out, owned);
+    const env: Record<string, string | undefined> = { ...process.env, GBRAIN_STRESS_ADMIN_URL: DB, GBRAIN_STRESS_OWNED_DIR: owned };
+    for (const k of ['DATABASE_URL', 'GBRAIN_STRESS_ROOT', ...unset]) delete env[k];
+    return spawnSync(process.execPath, [RUNNER, file, '--postgres', '--iterations', '1', '--out', out], { cwd: REPO, encoding: 'utf8', env, timeout: 150_000 });
+  }
+
   test('an E2E file that runs its tests without touching the database passes stress: only an all-skipped arm must prove it connected', () => {
-    const out = mkdtempSync(join(tmpdir(), 'gbrain-test-stress-pure-e2e-'));
-    dirs.push(out);
-    const env: Record<string, string | undefined> = { ...process.env, GBRAIN_STRESS_ADMIN_URL: DB };
-    delete env.DATABASE_URL; delete env.GBRAIN_STRESS_ROOT;
-    const r = spawnSync(process.execPath, [RUNNER, 'test/e2e/db-guard.test.ts', '--postgres', '--iterations', '1', '--out', out], { cwd: REPO, encoding: 'utf8', env, timeout: 150_000 });
+    const r = stressCheckout('test/e2e/db-guard.test.ts');
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(r.stdout).toContain('1 passed');
   }, 180_000);
+
+  test('a stress run on the checkout leaves the ownership records of other runs in the checkout alone', () => {
+    // A run in another PID namespace (a container on the same checkout) looks dead from here, so its record must not be swept.
+    const ownedDir = join(REPO, '.context', 'test-stress', 'owned');
+    mkdirSync(ownedDir, { recursive: true });
+    const planted = join(ownedDir, `planted-${randomUUID()}.json`);
+    const gone = spawnSync(process.execPath, ['-e', '0']).pid!;
+    writeFileSync(planted, JSON.stringify({ pid: gone, server: 'planted.invalid:1', databases: [], compose: `gbrain-stress-planted-${randomUUID().slice(0, 8)}` }));
+    try {
+      const r = stressCheckout('test/e2e/db-guard.test.ts');
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      expect(existsSync(planted)).toBe(true);
+    } finally { rmSync(planted, { force: true }); }
+  }, 180_000);
+
+  for (const [file, unset, reason] of [
+    ['test/e2e/pgbouncer-teardown.test.ts', ['GBRAIN_PGBOUNCER_URL', 'GBRAIN_PGBOUNCER_DIRECT_URL'], 'without the PgBouncer fixture (GBRAIN_PGBOUNCER_URL)'],
+    ['test/e2e/supavisor-read-pool.test.ts', ['GBRAIN_SUPAVISOR_URL'], 'without GBRAIN_SUPAVISOR_URL'],
+    ['test/e2e/salience-llm-routing.test.ts', ['ANTHROPIC_API_KEY'], 'without ANTHROPIC_API_KEY'],
+  ] as const) {
+    test(`an E2E file that skips every test without ${unset[0]}, which this run does not have, is not stressed, as on master`, () => {
+      const r = stressCheckout(file, [...unset]);
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      expect(r.stdout).toContain(reason);
+      expect(r.stdout).toContain('1 not stressed');
+    }, 180_000);
+  }
 
   test('a platform skip rule does not excuse a database arm that never connected', () => {
     const root = tree({ 'test/gated.test.ts': "import { test } from 'bun:test';\nconst unix = process.platform !== 'win32';\ntest.skipIf(!unix || !!process.env.DATABASE_URL)('runs only without a database', () => {});\n" });
