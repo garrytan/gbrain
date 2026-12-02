@@ -21,7 +21,7 @@ import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-ment
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
 import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
 import { loadActivePackForLocalEngine, packSupportsNerInference } from './schema-pack/best-effort.ts';
-import { OperationError } from './ops/contract.ts';
+import { classifyItemFailure, ItemRun } from './item-failure.ts';
 import { isQuarantined } from './quarantine.ts';
 import { renderFragment, sqlFragment } from './engine-sql/fragment.ts';
 import { entityTypePredicateSql, resolveEntityTypes } from './schema-pack/entity-types.ts';
@@ -142,6 +142,7 @@ export async function extractNerLinks(
 
   let processed = 0;
   let created = 0;
+  const skippedPages = new ItemRun('links.extract_stale');
   const batch: LinkBatchInput[] = [];
   const BATCH_SIZE = 500;
   const sinceMs = opts.since ? new Date(opts.since).getTime() : null;
@@ -165,8 +166,12 @@ export async function extractNerLinks(
     try {
       page = await engine.getPage(slug, { sourceId: source_id });
     } catch (e: unknown) {
-      // A page stored in segments has no whole-body read; skip it, not the job.
-      if (e instanceof OperationError && e.code === 'page_body_segmented') continue;
+      // A page that fails the same way until it changes (e.g. segmented storage has no whole-body read) is skipped, not the job.
+      const failure = classifyItemFailure(e);
+      if (failure.scope === 'item' && failure.class === 'content') {
+        skippedPages.record(`${source_id}::${slug}`, e);
+        continue;
+      }
       throw e;
     }
     if (!page || isQuarantined(page.frontmatter)) continue;
