@@ -969,7 +969,7 @@ const parseJsonb = <T>(v: unknown): T => (typeof v === 'string' ? JSON.parse(v) 
  * with surviving atoms still extract normally.
  */
 export async function reuseManagedAtomCompletion(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
-  item: AtomPageInput, promptContent: string, page: { visibility: string; date: string | null; legacyInputSha256s?: string[] }): Promise<boolean> {
+  item: AtomPageInput, promptContent: string, page: { visibility: string; date: string | null; legacyInputSha256s?: string[] }): Promise<boolean | 'stale_session'> {
   if (session.retry || origin.kind !== 'page' || origin.pageId === null || !origin.revision || !origin.inputSha256 || origin.partialInputChars) return false;
   const pinnedItem: AtomPageInput = item.identity
     ? item
@@ -998,11 +998,15 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
     // Acquire the generation writer's locks (sorted page_write_guards + pages FOR UPDATE, then generationKeyLock) before validating.
     await lockGeneration(tx, atomGenerationAdapter, genKey, candidateSlugs);
     const [state] = await tx.executeRaw<{
+      archived: boolean;
+      incarnation: string;
       canonical_git: boolean;
       last_k: Record<string, unknown> | string | null;
       atoms: Array<{ slug: string; source_slug: string | null; visibility: string | null; date: string | null; source_hash: string | null }> | string;
       gen: { input_pin: string | null; activation_id: string | null; pending_items: number | string; active_items: string[] } | string | null;
     }>(`SELECT
+        s.archived,
+        s.incarnation::text AS incarnation,
         COALESCE(s.config->>'canonical', '') = 'git' AS canonical_git,
         (SELECT ac.completed_keys->0 FROM op_checkpoints ac
           WHERE ac.op='managed-atoms'
@@ -1030,18 +1034,19 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
             'active_items', COALESCE((SELECT jsonb_agg(i.item_key ORDER BY i.item_key) FROM derived_generation_items i
               WHERE i.generation_id=dg.id AND i.action IN ('published','kept','adopted','revived')), '[]'::jsonb))
           FROM derived_generations dg
-         WHERE dg.source_id=p.source_id AND dg.kind='atom' AND dg.owner_key=$7 AND dg.state='live') AS gen
+         WHERE dg.source_id=p.source_id AND dg.kind='atom' AND dg.owner_key=$6 AND dg.state='live') AS gen
       FROM pages p
       JOIN sources s ON s.id=p.source_id
-     WHERE p.source_id=$1 AND p.slug=$2 AND p.id=$3 AND s.incarnation=$4::uuid AND NOT s.archived
-       AND p.content_hash=$5 AND p.knowledge_revision=$6::uuid AND p.deleted_at IS NULL
+     WHERE p.source_id=$1 AND p.slug=$2 AND p.id=$3
+       AND p.content_hash=$4 AND p.knowledge_revision=$5::uuid AND p.deleted_at IS NULL
      FOR SHARE OF p, s`,
-    [session.sourceId, origin.locator, origin.pageId, session.incarnation, origin.contentHash, origin.revision, ownerKey]);
-    if (!state?.last_k) return false;
-    if (!(await managedPersistenceEnabled(tx))) return false;
+    [session.sourceId, origin.locator, origin.pageId, origin.contentHash, origin.revision, ownerKey]);
+    if (!state) return false;
+    if (state.archived || state.incarnation !== session.incarnation) return 'stale_session';
+    if (!(await managedPersistenceEnabled(tx))) return 'stale_session';
     const liveWriteThrough = !/^(false|0|off|no)$/i.test(await tx.getConfig('sync.write_through') ?? 'true');
-    if (liveWriteThrough !== (session.authority.databaseOnlyReason !== 'disabled_by_config')) return false;
-    if (session.authority.databaseOnlyReason === 'foreign_checkout' && state.canonical_git) return false;
+    if (liveWriteThrough !== (session.authority.databaseOnlyReason !== 'disabled_by_config')) return 'stale_session';
+    if (session.authority.databaseOnlyReason === 'foreign_checkout' && state.canonical_git) return 'stale_session';
     const expectedBinding = session.observedBinding !== undefined ? session.observedBinding : session.binding;
     const liveBinding = await getWorktreeBinding(tx, session.sourceId, hostIdFor(engine));
     if ((liveBinding?.worktree_id ?? null) !== (expectedBinding?.worktree_id ?? null)
@@ -1052,8 +1057,9 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
         || liveBinding.git_durability !== expectedBinding.git_durability
         || liveBinding.local_path !== expectedBinding.local_path
         || liveBinding.relative_path !== expectedBinding.relative_path))) {
-      return false;
+      return 'stale_session';
     }
+    if (!state.last_k) return false;
     if ((await withdrawnQuoteAtoms(tx, session.sourceId, pinnedItem, promptContent, true)).length) return false;
 
     const k = parseJsonb<Record<string, unknown>>(state.last_k);
@@ -1148,7 +1154,7 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
     return true;
   });
   } catch (error) { // capability-refusal-ok: only handles PageSourceMissingError; all other errors are rethrown
-    if (error instanceof PageSourceMissingError) return false;
+    if (error instanceof PageSourceMissingError) return 'stale_session';
     throw error;
   }
 }

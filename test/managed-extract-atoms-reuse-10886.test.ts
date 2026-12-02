@@ -839,13 +839,13 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
           // 3. Canonical owner claims the connector AFTER preflight, BEFORE reuse runs.
           await claimWorktree(engine, sourceId, claimDir);
 
-          // 4. Stale DB-only session must refuse reuse so atom files are not stranded.
+          // 4. Stale DB-only session must report stale_session so atom files are not stranded.
           const reused = await reuseManagedAtomCompletion(
             engine, staleSession, origin,
             { slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! },
             input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256s: input.legacyInputSha256s },
           );
-          expect(reused, backend).toBe(false);
+          expect(reused, backend).toBe('stale_session');
 
           // 5. Fresh owner drain still sees the page, extracts once, and materializes atom files on disk.
           const afterClaim = copyingChat();
@@ -897,7 +897,7 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
           { slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! },
           input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256s: input.legacyInputSha256s },
         );
-        expect(reused, backend).toBe(false);
+        expect(reused, backend).toBe('stale_session');
 
         // 4. Fresh drain with write_through=true extracts once and materializes atom files on disk.
         const third = copyingChat();
@@ -909,6 +909,80 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
           expect(existsSync(join(root, `${atom.slug}.md`)), `${backend}: ${atom.slug}.md`).toBe(true);
         }
       }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
+    }
+  }, 180_000);
+
+  test('mid-drain sync.write_through flip stops the stale drain early instead of calling the model and publishing with the stale session', async () => {
+    const page1 = 'notes/a-first-page';
+    const page2 = 'notes/b-second-page';
+    const bodyA = WORLD_PAGE_BODY;
+    const bodyB = WORLD_PAGE_BODY + '\n\nIndependent release milestone note for page 2.';
+    const ordered = async (engine: BrainEngine) => {
+      const p1 = (await engine.getPage(page1, { sourceId: 'default' }))!;
+      const p2 = (await engine.getPage(page2, { sourceId: 'default' }))!;
+      return [
+        { slug: p1.slug, content: p1.compiled_truth, contentHash: p1.content_hash! },
+        { slug: p2.slug, content: p2.compiled_truth, contentHash: p2.content_hash! },
+      ];
+    };
+    for (const backend of testBackends()) {
+      const dbUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+      // Direction 1: write_through=true -> false mid-drain must stop before page2's model call and stale file write.
+      await managedBrain(async ({ engine }) => {
+        await putPage(engine, 'default', bodyA, { visibility: 'world', date: '2026-01-15' }, page1);
+        await putPage(engine, 'default', bodyB, { visibility: 'world', date: '2026-01-15' }, page2);
+        const seed = copyingChat();
+        expect((await run(engine, 'default', seed.chat)).status, backend).toBe('ok');
+        expect(seed.prompts.length, backend).toBe(2);
+
+        await putPage(engine, 'default', bodyA + '\n\nAdditional prose paragraph for page 1.', { visibility: 'world', date: '2026-01-15' }, page1);
+        await putPage(engine, 'default', withExtraTake(bodyB, 2), { visibility: 'world', date: '2026-01-15' }, page2);
+        const midFlipOff = copyingChat();
+        const flipOffChat = async (opts: ChatOpts): Promise<ChatResult> => {
+          const res = await midFlipOff.chat(opts);
+          if (midFlipOff.prompts.length === 1) await engine.setConfig('sync.write_through', 'false');
+          return res;
+        };
+        await runPhaseExtractAtoms(engine, { sourceId: 'default', _chat: flipOffChat, _transcripts: [], _pages: await ordered(engine) });
+        expect(midFlipOff.prompts.length, backend + ' true->false').toBe(1);
+        expect(await countExtractAtomsBacklog(engine, 'default'), backend + ' page2 remains in backlog').toBe(1);
+      }, { databaseUrl: dbUrl });
+
+      // Direction 2: write_through=false -> true mid-drain must stop before page2's model call and stale DB-only publish,
+      // then a fresh drain under write_through=true extracts page2 once and materializes its atom files on disk.
+      await managedBrain(async ({ engine, root }) => {
+        await engine.setConfig('sync.write_through', 'false');
+        await putPage(engine, 'default', bodyA, { visibility: 'world', date: '2026-01-15' }, page1);
+        await putPage(engine, 'default', bodyB, { visibility: 'world', date: '2026-01-15' }, page2);
+        const seed = copyingChat();
+        expect((await run(engine, 'default', seed.chat)).status, backend).toBe('ok');
+        expect(seed.prompts.length, backend).toBe(2);
+
+        await putPage(engine, 'default', bodyA + '\n\nSecond prose edit for page 1.', { visibility: 'world', date: '2026-01-15' }, page1);
+        await putPage(engine, 'default', withExtraTake(bodyB, 2), { visibility: 'world', date: '2026-01-15' }, page2);
+        const midFlipOn = copyingChat();
+        const flipOnChat = async (opts: ChatOpts): Promise<ChatResult> => {
+          const res = await midFlipOn.chat(opts);
+          if (midFlipOn.prompts.length === 1) await engine.setConfig('sync.write_through', 'true');
+          return res;
+        };
+        await runPhaseExtractAtoms(engine, { sourceId: 'default', _chat: flipOnChat, _transcripts: [], _pages: await ordered(engine) });
+        expect(midFlipOn.prompts.length, backend + ' false->true').toBe(1);
+        expect(await countExtractAtomsBacklog(engine, 'default'), backend + ' page2 still queued for fresh owner').toBe(1);
+
+        const fresh = copyingChat();
+        expect((await run(engine, 'default', fresh.chat)).status, backend).toBe('ok');
+        expect(fresh.prompts.length, backend).toBe(1);
+        expect(await countExtractAtomsBacklog(engine, 'default'), backend).toBe(0);
+        const page2Atoms = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id='default' AND type='atom' AND deleted_at IS NULL AND frontmatter->>'source_slug'=$1",
+          [page2],
+        );
+        expect(page2Atoms.length, backend).toBeGreaterThan(0);
+        for (const atom of page2Atoms) {
+          expect(existsSync(join(root, `${atom.slug}.md`)), `${backend}: ${atom.slug}.md`).toBe(true);
+        }
+      }, { databaseUrl: dbUrl });
     }
   }, 180_000);
 });
