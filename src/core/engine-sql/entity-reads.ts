@@ -16,14 +16,13 @@ export type RetirementPrivacy = 'none' | 'caller' | 'floor' | 'member_access';
  * `limit` (default SCAN_CAP) of them, in no particular order.
  */
 export async function readIgnoredPrivacyLabelPages(exec: TimedRawRead, sourceId: string,
-  scope: { slugs: readonly string[] } | { since: string }, opts: { limit?: number; timeoutMs?: number } = {}): Promise<IgnoredLabelPageRow[]> {
+  scope: { slugs: readonly string[] } | { since: string }, opts: { limit?: number; timeoutMs?: number; honorAliases?: boolean } = {}): Promise<IgnoredLabelPageRow[]> {
   const bySlug = 'slugs' in scope;
   const limit = Math.max(0, Math.floor(opts.limit ?? SCAN_CAP));
   const within = bySlug ? sqlFragment`p.slug = ANY(${[...new Set(scope.slugs)]}::text[])` : sqlFragment`p.updated_at >= ${scope.since}::timestamptz`;
   const { text, params } = renderFragment(sqlFragment`SELECT p.type, p.frontmatter FROM pages p
       WHERE p.source_id = ${sourceId} AND ${within} AND p.deleted_at IS NULL
-        AND NOT (p.frontmatter ? 'readable_by') AND p.folder_rule_ids IS NULL
-        AND ${trustedSql(privacyLabelKeySql('p'))} AND ${trustedSql(ignoredPrivacyLabelSql('p'))}
+        AND ${trustedSql(privacyLabelKeySql('p'))} AND ${trustedSql(ignoredPrivacyLabelSql('p', { honorAliases: opts.honorAliases }))}
       LIMIT ${limit}`);
   return exec.executeRaw<IgnoredLabelPageRow>(text, params, { timeoutMs: opts.timeoutMs ?? NOTICE_READ_TIMEOUT_MS });
 }

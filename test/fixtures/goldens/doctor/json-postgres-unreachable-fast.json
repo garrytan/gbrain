@@ -1024,12 +1024,14 @@
           },
           "fix": "Skipping DB checks (--fast mode, URL present from config-file)",
           "name": "connection",
+          "priority": "p0",
           "status": "warn",
           "tier": "root"
         },
         {
           "fix": "65 new built-in skill(s) available that this workspace hasn't installed: academic-verify, archive-crawler, article-enrichment, ask-user, blog-ingest, book-mirror, brain-ingest-gate, brain-link-discipline, … +57 more. Add them with `gbrain skillpack sync`.",
           "name": "skill_currency",
+          "priority": "hygiene",
           "status": "warn",
           "tier": "symptom"
         }

@@ -103,10 +103,13 @@ export function p0AlertLines(report: Pick<DoctorReport, 'checks'>): string[] {
     ...p0.map((c) => `  [${isUnknown(c) ? 'UNKNOWN' : c.status === 'fail' ? 'FAIL' : 'WARN'}] ${c.name}`), ''];
 }
 
-/** Text output: the one summary line of the priority counts (under a filter, only that priority, since the other did not run). */
+/** Text output: the one summary line of the priority counts (under a filter, only that priority, except a failed/unknown connection on hygiene). */
 export function priorityLine(counts: PriorityCounts, filter?: CheckPriority): string {
   const part = (p: CheckPriority) =>
     `${counts[`${p}_failures`]} failed, ${counts[`${p}_warnings`]} warning(s)${counts[`${p}_unknown`] ? `, ${counts[`${p}_unknown`]} unknown` : ''}`;
+  if (filter === 'hygiene' && (counts.p0_failures || counts.p0_warnings || counts.p0_unknown)) {
+    return `Priority:      P0 ${part('p0')} (connection); hygiene ${part('hygiene')} (--priority hygiene; other P0 checks did not run)`;
+  }
   if (filter) return `Priority:      ${filter === 'p0' ? 'P0' : 'hygiene'} only: ${part(filter)} (--priority ${filter}; the other checks did not run)`;
   return `Priority:      P0 ${part('p0')}; hygiene ${part('hygiene')}`;
 }

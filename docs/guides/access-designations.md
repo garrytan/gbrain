@@ -111,18 +111,25 @@ keeps `restricted`, `confidential` and `confidentiality` as real restrictions
 Any other value of `access` or `confidentiality` is ignored: `access: personal`, a confidentiality value naming a
 health record, or free text such as `access: "PRIVATE - do not share"` makes nothing private. A page that carries one
 and no `visibility` reads like an unlabelled page: every remote caller of its source can read it (unless `readable_by`
-or a folder rule limits it), and on a source with a git checkout the label does not keep it out of git, so it can be
-committed and pushed to the brain's git remote. gbrain does not add values to the lists or rewrite the label.
+or a folder rule limits it), and on a source with a git checkout an unrecognized label does not keep it out of git, so it can be
+committed and pushed to the brain's git remote. When `visibility.honor_aliases` is turned off, recognized alias values
+such as `access: private` are also ignored for remote visibility (while still keeping the page out of git on
+`canonical: git` sources, not ordinary non-canonical checkouts). gbrain does not add values to the lists or rewrite
+the label.
 
 Instead it says so. A `put_page`, `gbrain import` or `gbrain sync` that stores such a page carries one
 `privacy_label_ignored` safety notice: it names the key and the value (an import or sync counts pages by value and names
-no page), leaves out the git sentence on a repo-less source, and its fix asks the user before adding
-`visibility: private`. `gbrain doctor --only privacy_label_ignored` counts the stored pages by value: a value containing
-private, confidential, secret, restricted, personal, health, therapy, sensitive, classified, privileged, medical, PII,
-do not share or owner-only (any case, as a word of its own or with a plain ending such as `trade secrets` or
-`privateNotes`, and not negated as in `non-confidential`, `not private` or `unrestricted`) is a warning, any other value is
-information, and the fix is the read-only listing `gbrain list --where <key>=<value> --json`. To keep such a page private,
-add `visibility: private` to its frontmatter.
+no page), omits the notice on a repo-less source when `readable_by` or a folder rule already limits remote readers
+(on a git-backed source, `put_page` and doctor still warn with a git-only message for unrecognized labels because
+member and folder access do not govern git placement), leaves out the git-exposure claim on a repo-less source and on
+recognized alias values of `canonical: git` sources when `visibility.honor_aliases` is off, and its fix asks the user
+before adding `visibility: private`. `gbrain doctor --only privacy_label_ignored` applies the same rules and counts the stored
+pages by value: a value containing private, confidential, secret, restricted, personal, health, therapy, sensitive,
+classified, privileged, medical, PII, do not share, eyes-only or owner-only (any case, as a word of its own or in a
+compound such as `trade secrets`, `topsecret`, `psychotherapy notes`, `privateNotes`, `mentalHealth` or
+`strictlyConfidential`, and not negated as in `non-confidential`, `not private` or `unrestricted`) is a warning, any
+other value is information, and the fix is the read-only listing `gbrain list --where <key>=<value> --json`. To keep
+such a page private, add `visibility: private` to its frontmatter.
 
 ### Derived pages and lineage
 
