@@ -381,7 +381,7 @@ const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
   vendor: new Set(['vendor', 'vendors', 'supplier', 'suppliers', 'provider', 'providers', 'contractor', 'contractors']),
 };
 
-const GENERIC_SERVICE_PROVIDER_RE = /(?:^|\b(?:which|what|who|our|their|its|the|all|any|some|these|those|other|current|former|previous|past|primary|main|key|major)\s+)service\s+(providers?)\b/gi;
+const SERVICE_PROVIDER_CUE_RE = /\bservice\s+(providers?)\b/gi;
 
 const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
   lead: [
@@ -410,7 +410,8 @@ function extractQueryScopes(
   const addPhrase = (phrase: string, target: Set<string>, cue = '') => {
     const words = (phrase.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w, true));
     if (!words.length) return;
-    if (base === 'vendor' && words.length === 1 && words[0] === 'service' && /^providers?$/i.test(cue)) return;
+    const isServiceProviderCue = base === 'vendor' && /^providers?$/i.test(cue) && words[words.length - 1] === 'service';
+    if (isServiceProviderCue && words.length === 1) return;
     const fullKey = words.join('_');
     if (words.length > 1 && fullKey in SLOT_SCOPE_ALIASES) {
       target.add(SLOT_SCOPE_ALIASES[fullKey]!);
@@ -418,6 +419,10 @@ function extractQueryScopes(
     }
     const joined = normalizeSlotScope(fullKey, base);
     if (joined) target.add(joined);
+    if (isServiceProviderCue && words.length > 1) {
+      const prefix = normalizeSlotScope(words.slice(0, -1).join('_'), base);
+      if (prefix) target.add(prefix);
+    }
     if (words.length > 1) {
       const head = words[0]!;
       const last = words[words.length - 1]!;
@@ -440,7 +445,7 @@ function extractQueryScopes(
   }
 
   const topic = new Set<string>();
-  const fallbackText = base === 'vendor' ? normalizedText.replace(GENERIC_SERVICE_PROVIDER_RE, '$1') : normalizedText;
+  const fallbackText = base === 'vendor' ? normalizedText.replace(SERVICE_PROVIDER_CUE_RE, '$1') : normalizedText;
   const allWords = (fallbackText.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).filter(w => isContentWord(w));
   for (let i = 0; i < allWords.length; i++) {
     if (i + 1 < allWords.length) {
@@ -633,7 +638,7 @@ function selectTemporalFacts(
     const direct = dimMatch || dimCueMatch || ((claimMatch || topicHits > 0) && untaggedAllowed);
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
     const wm = temporalWindowMatch(row.valid_from, row.valid_until, windows);
-    return { row, direct, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
+    return { row, direct, untaggedAllowed, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
   });
 
   // Direct matches always stay ahead of co-group additions so sharing a metric/dimension never evicts matching evidence.
@@ -646,7 +651,7 @@ function selectTemporalFacts(
     if (s.row.claim_metric) matchedMetrics.add(s.row.claim_metric.toLowerCase());
     if (s.row.dimension) matchedDims.add(s.row.dimension);
   }
-  const coGroupRows = scored.filter(s => !s.direct && (
+  const coGroupRows = scored.filter(s => !s.direct && s.untaggedAllowed && (
     (s.row.claim_metric != null && matchedMetrics.has(s.row.claim_metric.toLowerCase()))
     || (s.row.dimension != null && matchedDims.has(s.row.dimension))
   ));

@@ -794,6 +794,38 @@ for (const backend of testBackends()) {
       expect(engOwners2Text).toContain('Priya Example');
       expect(engOwners2Text).toContain('Nadia Example');
       expect(engOwners2Text).toContain('Samira Example');
+
+      // 27. Metric co-grouping never pulls an untagged non-cloud row into a narrowed cloud-vendor query
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, claim_metric, claim_value)
+         VALUES ($1, 'companies/acme-example', 'Cloud migration raised primary payroll cost to $5k.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-11-01T00:00:00Z'::timestamptz, 'primary_payroll_cost', 5000)`,
+        [sourceId],
+      );
+      const primaryCloud3 = await readSlotHistory(engine, 'Which primary cloud vendors did Acme Example use over time?', scope, readScope, '2026-12-01');
+      expect(primaryCloud3).not.toBeNull();
+      const primaryCloud3Text = primaryCloud3!.rows.map(r => r.fact).join('\n');
+      expect(primaryCloud3Text).toContain('NimbusCloud');
+      expect(primaryCloud3Text).not.toContain('PayMetric');
+
+      // 28. "cloud service providers" matches vendor:cloud while "food service vendors" still isolates vendor:food_service
+      const cloudServiceProviders = await readSlotHistory(engine, 'Which cloud service providers did Acme Example use over time?', scope, readScope, '2026-12-01');
+      expect(cloudServiceProviders).not.toBeNull();
+      const cloudSpText = cloudServiceProviders!.rows.map(r => r.fact).join('\n');
+      expect(cloudSpText).toContain('NimbusCloud');
+      expect(cloudSpText).not.toContain('FreshBite');
+
+      // 29. Possessive generic "Acme Example's service providers" stays unscoped even when a vendor:service row exists
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status)
+         VALUES ($1, 'companies/acme-example', 'Acme Example used ServiceDesk as its service vendor.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-06-01T00:00:00Z'::timestamptz, 'vendor:service', 'ServiceDesk', $2, 'active')`,
+        [sourceId, valueHash('ServiceDesk')],
+      );
+      const possessiveSp = await readSlotHistory(engine, "How have Acme Example's service providers changed over time?", scope, readScope, '2026-12-01');
+      expect(possessiveSp).not.toBeNull();
+      const possessiveSpText = possessiveSp!.rows.map(r => r.fact).join('\n');
+      expect(possessiveSpText).toContain('NimbusCloud');
+      expect(possessiveSpText).toContain('Gusto');
+      expect(possessiveSpText).toContain('ServiceDesk');
     }, 60_000);
   });
 }
