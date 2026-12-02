@@ -125,7 +125,7 @@ describe('audit-secrets uses the transcript-lane rules', () => {
     expect(result.by_pattern).toEqual({ cookie_header: 1 });
     expect(result.pages[0]!.lines).toEqual([2]);
     expect(JSON.stringify(result)).not.toContain(SID);
-    expect(TRANSCRIPT_SECRET_AUDIT_VERSION).toBe(7);
+    expect(TRANSCRIPT_SECRET_AUDIT_VERSION).toBe(8);
   });
 
   test('the audit finds the follow-up shapes on a stored page', async () => {

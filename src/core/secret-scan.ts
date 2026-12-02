@@ -116,6 +116,7 @@ import type { ScanWork } from './secret-scan-work.ts';
 export { createScanWork, type ScanWork } from './secret-scan-work.ts';
 import { COOKIE_PRECHECK_RE, ECHO_MAX_UNIQUE_COOKIE, cookieHeaderValues, curlContinues } from './secret-scan-cookie.ts';
 import { compileTranscriptPatterns } from './secret-scan-transcript.ts';
+import { previewLineSpans, shareLinkPatterns, shareLinkValueForms } from './secret-scan-share-links.ts';
 export { TRANSCRIPT_LANE_SCAN_OPTS, trailingDanglingLabel } from './secret-scan-labeled.ts';
 
 // ── Patterns ────────────────────────────────────────────────────────────────
@@ -331,6 +332,7 @@ const CORE_PATTERNS: ReadonlyArray<CorePattern> = [
     prebuilt: true,
     escaped: `(${ESCAPE_BOUNDARY})${JWT_VALUE}`,
   },
+  ...shareLinkPatterns(ESCAPE_BOUNDARY),
   // ── Catch-alls: LAST, so vendor/JWT attribution above claims the span first.
   // Bearer: prebuilt two-group layout — the `Bearer ` keyword is the anchor
   // (group 1), only the token is the value (group 2), so the redacted text
@@ -1038,7 +1040,7 @@ function buildPreview(hit: RawHit): string {
   // they are sorted by end too: binary-search the first span ending after
   // winStart, walk while spans begin before winEnd. Snapping an edge to a
   // span boundary cannot pull a further span into the window — one pass.
-  const byStart = (hit.spans.byStart ??= [...hit.spans.all].sort((a, b) => a.start - b.start));
+  const byStart = (hit.spans.byStart ??= previewLineSpans(lineText, hit.spans.all));
   let lo = 0;
   let hi = byStart.length;
   while (lo < hi) {
@@ -1362,13 +1364,13 @@ function addEchoValue(into: EchoDictionary, pattern: string, value: string): voi
             ? ECHO_MIN_CHARS_ENTROPY
           : VENDOR_ECHO_PATTERNS.has(pattern) ? ECHO_MIN_CHARS_VENDOR : Infinity;
   if (value.length < floor || value.length > ECHO_MAX_VALUE_CHARS || into.has(value)) return;
-  const bucket = (p: string): 'cookie' | 'vendor' | 'shared' => (p === 'cookie_header' ? 'cookie' : VENDOR_ECHO_PATTERNS.has(p) ? 'vendor' : 'shared');
+  const bucket = (p: string): 'cookie' | 'share_link' | 'vendor' | 'shared' => (p === 'cookie_header' ? 'cookie' : p === 'password_manager_share_link' ? 'share_link' : VENDOR_ECHO_PATTERNS.has(p) ? 'vendor' : 'shared');
   let used = 0;
   for (const claimedBy of into.values()) if (bucket(claimedBy) === bucket(pattern)) used++;
-  if (used >= { cookie: ECHO_MAX_UNIQUE_COOKIE, vendor: ECHO_MAX_UNIQUE_VENDOR, shared: ECHO_MAX_UNIQUE }[bucket(pattern)]) return;
+  if (used >= { cookie: ECHO_MAX_UNIQUE_COOKIE, share_link: ECHO_MAX_UNIQUE_COOKIE, vendor: ECHO_MAX_UNIQUE_VENDOR, shared: ECHO_MAX_UNIQUE }[bucket(pattern)]) return;
   into.set(value, pattern);
-  const unescaped = value.replaceAll('\\/', '/');
-  if (unescaped !== value) addEchoValue(into, pattern, unescaped);
+  const alts = pattern === 'password_manager_share_link' ? shareLinkValueForms(value) : value.includes('\\/') ? [value.replaceAll('\\/', '/')] : [];
+  for (const alt of alts) addEchoValue(into, pattern, alt);
 }
 
 /**
