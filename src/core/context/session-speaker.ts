@@ -33,7 +33,7 @@
  * a sidecar would re-attribute the owner's banked turns.
  */
 
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync } from '../spawn.ts';
 import { basename, dirname, join } from 'node:path';
 import { corpusFileSessionId, SPEAKER_SIDECAR_SUFFIX, speakerFileName } from './corpus-segments.ts';
@@ -112,7 +112,7 @@ export function detectAgentLaunched(ancestry: readonly AncestorProcess[]): boole
   const harness = harnessOfArgs(ancestry[at].args)!;
   if (!headless(harness, ancestry[at].args)) return false;
   const parent = ancestry[at + 1];
-  const wrapper = !!parent && harnessOfArgs(parent.args) === harness
+  const wrapper = !!parent && harnessOfArgs(parent.args.slice(0, 1)) === null && harnessOfArgs(parent.args) === harness
     && argsAfterEntry(parent.args).join('\0') === argsAfterEntry(ancestry[at].args).join('\0');
   const launcher = ancestry.slice(at + (wrapper ? 2 : 1)).find((p) => harnessOfArgs(p.args) !== null);
   if (!launcher) return false;
@@ -154,9 +154,16 @@ export function readProcessAncestry(startPid: number = process.ppid): AncestorPr
 export function hookAncestry(env: Env): AncestorProcess[] {
   const file = env[HOOK_ANCESTRY_ENV];
   if (!file) return readProcessAncestry();
-  let text: string;
-  try { text = readFileSync(file, 'utf8'); } catch { return readProcessAncestry(); }
-  if (text.length > ANCESTRY_SNAPSHOT_MAX_BYTES) text = text.slice(0, text.lastIndexOf('\n', ANCESTRY_SNAPSHOT_MAX_BYTES) + 1);
+  let text = '';
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    const size = stat.isFile() ? stat.size : 0;
+    const buf = Buffer.alloc(Math.min(size, ANCESTRY_SNAPSHOT_MAX_BYTES));
+    text = buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0));
+    if (size > buf.length) text = text.slice(0, text.lastIndexOf('\n') + 1);
+  } catch { text = ''; } finally { if (fd !== undefined) closeSync(fd); }
   const recorded = text.split('\n').flatMap((line) => {
     const [pid, kind, hex = ''] = line.trim().split(' ');
     if (!(Number(pid) > 1) || hex.length % 2 || !/^[0-9a-f]*$/.test(hex)) return [];

@@ -48,10 +48,10 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-async function sessionEnd(stage: 'orchestrate' | 'work', name: string, prompt = 'task', viaPs = false, codex = 'codex'): Promise<unknown> {
+async function sessionEnd(stage: 'orchestrate' | 'work', name: string, prompt = 'task', viaPs = false, codex = 'codex', extra: Record<string, string> = {}): Promise<unknown> {
   const out = join(dir, name);
   const hook = buildCodexSessionEndCommand(join(dir, 'bin', 'gbrain'));
-  const env: Record<string, string | undefined> = { ...process.env, HOOK_CMD: viaPs ? hook.replaceAll('/proc/$p/stat', '/nonexistent/$p/stat') : hook, PROBE_OUT: out };
+  const env: Record<string, string | undefined> = { ...process.env, HOOK_CMD: viaPs ? hook.replaceAll('/proc/$p/stat', '/nonexistent/$p/stat') : hook, PROBE_OUT: out, ...extra };
   delete env.GBRAIN_SESSION_AGENT;
   delete env.GBRAIN_HOOK_ANCESTRY;
   // Started in the background of a shell that exits at once, so the fake codex leaves the test runner's ancestry.
@@ -77,9 +77,10 @@ describe.skipIf(process.platform === 'win32')('Codex SessionEnd speaker', () => 
     expect(await sessionEnd('orchestrate', 'worker-numbered.json', NUMBERED)).toEqual(AGENT);
   });
 
-  test('without /proc (macOS) one ps snapshot gives the same verdicts', async () => {
+  test('without /proc (macOS) one ps snapshot gives the same verdicts, whatever x the hook inherits', async () => {
     expect(await sessionEnd('orchestrate', 'worker-ps.json', NUMBERED, true)).toEqual(AGENT);
     expect(await sessionEnd('work', 'owner-ps.json', NUMBERED, true)).toEqual({ kind: 'owner' });
+    expect(await sessionEnd('orchestrate', 'worker-ps-x.json', 'task', true, 'codex', { x: '999 1 bogus' })).toEqual(AGENT);
   });
 
   test('a prompt of any length keeps the npm wrapper matched and the launcher in view', async () => {
@@ -97,6 +98,7 @@ test('the npm codex wrapper running the native binary with the same arguments is
   expect(detectAgentLaunched([native, wrapper, { pid: 2, args: ['zsh'] }])).toBe(false);
   expect(detectAgentLaunched([native, wrapper, shell, orchestrator])).toBe(true);
   expect(detectAgentLaunched([native, shell, orchestrator])).toBe(true);
+  expect(detectAgentLaunched([native, orchestrator, { pid: 2, args: ['zsh'] }])).toBe(true);
 });
 
 test('a recorded ancestry is read nearest first; a malformed, empty or unreadable record falls back to the live one', () => {
@@ -107,4 +109,11 @@ test('a recorded ancestry is read nearest first; a malformed, empty or unreadabl
   writeFileSync(file, '');
   expect(hookAncestry({ GBRAIN_HOOK_ANCESTRY: file }).length).toBeGreaterThan(0);
   expect(hookAncestry({ GBRAIN_HOOK_ANCESTRY: join(dir, 'missing') }).length).toBeGreaterThan(0);
+});
+
+test.skipIf(process.platform === 'win32')('a record that is not a regular file is never read: no hang on a FIFO, no unbounded read of a device', () => {
+  const fifo = join(dir, 'ancestry-fifo');
+  expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+  expect(hookAncestry({ GBRAIN_HOOK_ANCESTRY: fifo }).length).toBeGreaterThan(0);
+  expect(hookAncestry({ GBRAIN_HOOK_ANCESTRY: '/dev/zero' }).length).toBeGreaterThan(0);
 });
