@@ -796,7 +796,7 @@ fn assert_lost(e: &StoreError, reason: LostReason, what: &str) {
 /// under `FOR KEY SHARE`. The multi-writer mode must recheck every recorded fence at commit against
 /// the current clock, or refuse `engine_capability_missing` while `serialized_transactions` is off.
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L1 optimistic transactions; waits on explicit transactions not holding the writer; due 2026-12-09"]
 fn c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer() {
     let b = brain("c06-fence");
     b.set_brain_enabled(true).unwrap();
