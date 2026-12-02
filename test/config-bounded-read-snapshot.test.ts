@@ -26,9 +26,9 @@ function engineWith(initial: Record<string, string>, opts: { gateBulk?: boolean 
   let gated = !!opts.gateBulk;
   const fake = makeFakeSql(stmt => {
     if (/INSERT INTO config/i.test(stmt.text)) { live.set(String(stmt.params[0]), String(stmt.params[1])); return []; }
-    if (/FROM config/i.test(stmt.text) && /WHERE key/i.test(stmt.text)) return live.has(String(stmt.params[0])) ? [{ value: live.get(String(stmt.params[0])) }] : [];
+    if (/FROM config/i.test(stmt.text) && /WHERE key\s*=/i.test(stmt.text)) return live.has(String(stmt.params[0])) ? [{ value: live.get(String(stmt.params[0])) }] : [];
     if (/FROM config/i.test(stmt.text)) {
-      const rows = () => [...live].map(([key, value]) => ({ key, value }));
+      const rows = () => [...live].filter(([key]) => !key.startsWith('transcripts.archive.ledger.')).map(([key, value]) => ({ key, value }));
       if (!gated) return rows();
       gated = false;
       return new Promise<unknown[]>(resolve => { release = () => resolve(rows()); });
@@ -40,7 +40,7 @@ function engineWith(initial: Record<string, string>, opts: { gateBulk?: boolean 
   const texts = () => fake.statements().map(stmt => stmt.text);
   return { fake, engine, live, texts, release: () => release() };
 }
-const bulk = (texts: string[]) => texts.filter(text => /FROM config/i.test(text) && !/WHERE key/i.test(text));
+const bulk = (texts: string[]) => texts.filter(text => /FROM config/i.test(text) && !/WHERE key\s*=/i.test(text));
 
 test('a bounded read under an unseeded snapshot sends its own bounded statement and no whole-table read', async () => {
   const { engine, texts } = engineWith({ 'sync.repo_path': '/repo' });
@@ -49,7 +49,7 @@ test('a bounded read under an unseeded snapshot sends its own bounded statement 
   expect(bulk(texts())).toEqual([]);
   // The transaction-local bound, then the keyed SELECT.
   expect(texts().some(text => /SET LOCAL statement_timeout = 1000/i.test(text))).toBe(true);
-  expect(texts().filter(text => /WHERE key/i.test(text))).toHaveLength(1);
+  expect(texts().filter(text => /WHERE key\s*=/i.test(text))).toHaveLength(1);
 });
 
 test('a bounded read under a seeded snapshot sends its own bounded statement and answers the live value (the cost: one statement)', async () => {
@@ -83,7 +83,7 @@ test('after a write made while the snapshot\'s bulk read is pending, a bounded r
     const snapshot = await all;
     const before = texts().length;
     const boundedValue = await engine.getConfig('k', { timeoutMs: 1_000 });
-    return { snapshotK: snapshot.k, boundedValue, live: live.get('k'), own: texts().slice(before).filter(text => /WHERE key/i.test(text)).length, unbounded: await engine.getConfig('k') };
+    return { snapshotK: snapshot.k, boundedValue, live: live.get('k'), own: texts().slice(before).filter(text => /WHERE key\s*=/i.test(text)).length, unbounded: await engine.getConfig('k') };
   });
   expect(out).toEqual({ snapshotK: 'new', boundedValue: 'new', live: 'new', own: 1, unbounded: 'new' });
 });

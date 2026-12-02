@@ -230,6 +230,7 @@ still finds it, and doctor `unlinked_facts` does not count it.
 | `fence_owned` | no | The fact lives in another page fence or is a conversation page's extracted fact. Relink does not move fence-owned facts; conversation facts are linked by relink with --conversation (free, preview with --dry-run). |
 | `budget_exhausted` | no | The model tier reached --max-usd. Raise --max-usd (or pass off) and rerun with the printed continuation command. |
 | `revision_conflict` | no | The fact or the entity page changed while relink ran. Rerun. |
+| `owner_unproven` | yes | The fact is about you, the brain's owner, but nothing on its conversation page proves you said it, so relink never puts it on your page. If it is yours, remember it again with --entity. |
 
 ## Doctor
 
