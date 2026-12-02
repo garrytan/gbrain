@@ -196,11 +196,11 @@ fn fact_fingerprints_give_the_normalized_and_the_raw_text_hash() {
 #[test]
 fn import_with_digests_stores_an_entry_per_row_stored_skipped_and_dropped() {
     let s = store();
-    // owner_only_marks drops the rows of any table but pages.
+    // owner_only_marks drops the rows of a table the store has no mark for.
     let rows = || {
         vec![
             row(&[("row_table", "pages"), ("row_id", "7")]),
-            row(&[("row_table", "facts"), ("row_id", "3")]),
+            row(&[("row_table", "sources"), ("row_id", "vault")]),
         ]
     };
     s.import_relation("seed-1", "pages", vec![]).unwrap();
@@ -1756,6 +1756,10 @@ const R_LIVE: &str = "01a1efa3-9ee6-701e-ada3-d202d5776740";
 
 /// Every stored entry but the store's own bookkeeping (counters, the manifest, digest entries).
 fn snapshot(s: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+    // Every write's pre-fold step moves some pending keyword records into the postings
+    // (`keyword/prefold.rs`), so the snapshot compares the folded index: the same answers, one
+    // layout.
+    s.write(|w| crate::keyword::fold_pending(w)).unwrap();
     let read = s.read().unwrap();
     let mut out = Vec::new();
     crate::kv::KvRead::scan(&*read, &[], &[0xFF; 64], false, &mut |k, v| {

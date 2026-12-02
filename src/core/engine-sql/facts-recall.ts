@@ -25,6 +25,7 @@ import {
 } from './facts-trust.ts';
 import type { FactRowSqlShape } from './facts.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
+import { memberFactAdmitSql } from '../access/member-facts.ts';
 import type { PageReadScope } from '../types.ts';
 
 // The vetted builder below is named in scripts/check-engine-sql-dynamic.ts: it wraps one constant fragment.
@@ -189,6 +190,30 @@ export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolSco
 /** The whole fact rows of these ids within these sources (recall's final read; the caller strips the embedding). */
 export async function listFactRowsByIds(raw: EngineRawRead, sourceIds: readonly string[], ids: readonly number[]): Promise<FactRowSqlShape[]> {
   return raw<FactRowSqlShape>('SELECT * FROM facts WHERE source_id = ANY($1::text[]) AND id = ANY($2::bigint[])', [[...sourceIds], [...ids]]);
+}
+
+/** One fact's written day: `d` is `YYYY-MM-DD` in UTC, as the database writes it (a driver's timestamp parse reads years 1-99 as 19xx). */
+export interface FactWrittenDateRow { id: number | string; d: string }
+
+/** The statement `ops/qm-memory.ts` ran through `executeRaw` for memory_recall's dates, byte for byte. A fact with no event date (`valid_from` is nullable since migration v339) gets the day it was saved. */
+export const FACT_WRITTEN_DATES_SQL = `SELECT id, to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM facts WHERE id = ANY($1::bigint[])`;
+
+/** The written day of each of the facts `ids` (memory_recall's date column); a missing id has no row, and the rows come in no set order. */
+export async function readFactWrittenDates(raw: EngineRawRead, ids: readonly number[]): Promise<FactWrittenDateRow[]> {
+  return raw<FactWrittenDateRow>(FACT_WRITTEN_DATES_SQL, [[...ids]]);
+}
+
+/** One fact id of the caller's own member page (`readOwnMemberFactIds`). */
+export interface OwnMemberFactIdRow { id: number | string }
+
+/**
+ * The facts among `ids` in `sourceId` that sit on the current caller's own member page, by `memberFactAdmitSql` (private facts on the
+ * caller's live member page that names it, while the caller may read that page). The statement is the one `ownMemberFactIds`
+ * (access/member-facts.ts) ran through `executeRaw`, byte for byte: the caller renders the admission text, so it names the caller's member.
+ */
+export async function readOwnMemberFactIds(raw: EngineRawRead, sourceId: string, ids: readonly number[]): Promise<OwnMemberFactIdRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT id FROM facts WHERE id = ANY(${[...ids]}::bigint[]) AND source_id = ${sourceId} AND ${trustedSql(memberFactAdmitSql('facts'))}`);
+  return raw<OwnMemberFactIdRow>(text, params);
 }
 
 /**

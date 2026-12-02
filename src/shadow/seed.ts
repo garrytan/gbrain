@@ -11,19 +11,28 @@
  * and lets PGLite rewrite its own control and log files).
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWNER_ONLY_HELD } from '../core/access/owner-only.ts';
+import { ownerOnlyReadsCompleteExpr } from '../core/schema-migrations/v328-owner-only-reads-complete.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
 import {
-  DIGEST_SESSION_SETTINGS, digestQuery, quoteIdent, readKeysetRows, tableColumns, type DigestPlan,
+  DIGEST_SESSION_SETTINGS, digestQuery, quoteIdent, readKeysetRows, readKeysetRowsGuarded, tableColumns, type DigestPlan,
+  type KeysetRow,
 } from '../core/persistence/graduation-digest.ts';
 import type { SeedDigest, SeedImportResult, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
-import { lockOwnerOnlyMarks, ownerOnlyMarksPresent } from './read-pool.ts';
-import { countSeedGaps, primaryTables, type SeedQuery } from './seed-gaps.ts';
+import { outsideQuery } from './read-pool.ts';
+import type { SchemaIdentity } from './reseed-state.ts';
+import { confirmSchema, inApprovedSchema, pinSearchPath } from './schema-bound.ts';
+import { checkMarksInSnapshot, lockTables, MARKS_TABLE, probeOwnerOnlyMarks, retryOnce, type MarksState } from './marks-probe.ts';
+import { countSeedGaps, primaryTables, type SeedCount, type SeedQuery } from './seed-gaps.ts';
+import {
+  checkTablesInSnapshot, DEFAULT_SEED_LOCK_TIMEOUT_MS, discoverSeedTables, lockNames, readsCompleteExpr, readsLimitedError, relationTables, refuseLimitedReads, SeedReadsLimitedError, unselectable,
+  type SeedTables,
+} from './seed-reads.ts';
 
 export const SEED_RECORD_VERSION = 1;
 export const DEFAULT_SEED_BATCH_ROWS = 500;
@@ -101,7 +110,10 @@ export interface SeedRecord {
   digests?: true;
 }
 
-export const RESEED_STEPS = 'gbrain engine shadow stop --delete (deletes the store, ledger and reports), then gbrain engine shadow seed, then gbrain engine shadow start --plan, then gbrain engine shadow start --yes --expect <plan_hash> to turn shadow mode on again';
+export const RESEED_STEPS = 'gbrain engine shadow reseed --plan (it prints the steps and a plan_hash), then gbrain engine shadow reseed --yes --expect <plan_hash> (the old store is moved aside, never deleted, and shadow mode is turned on again if it was on)';
+
+/** What to do when seed.json exists and cannot be read: nothing deletes the store, and neither `seed --restart` nor `reseed` can act on it. */
+export const SEED_RECORD_UNREADABLE_STEP = 'Restore seed.json from a backup, or move both store/ and seed.json out of the shadow directory yourself (the store is kept, never deleted), then run gbrain engine shadow seed.';
 
 export interface SeedOptions {
   primaryEngine: string;
@@ -110,8 +122,16 @@ export interface SeedOptions {
   batchRows?: number;
   /** The wall-clock budget in milliseconds; null means no limit, undefined the default (30 minutes). */
   budgetMs?: number | null;
+  /** How long the seed waits for its table locks (default 15 seconds). */
+  lockTimeoutMs?: number;
   now?: () => Date;
   seedId?: string;
+  /**
+   * The PostgreSQL schema a reseed's plan approved. With it, the discovery and the snapshot each pin `search_path` to its resolved
+   * schemas and confirm them inside their own transaction before they read, and a mismatch refuses with `brain_changed` before any row
+   * is copied. Absent for a plain seed and for a brain that is not on PostgreSQL.
+   */
+  schema?: SchemaIdentity | null;
   /** Called after each batch, for progress on stderr; the seed waits for a returned promise. */
   onBatch?: (relation: string, rowsRead: number) => void | Promise<void>;
 }
@@ -144,29 +164,82 @@ export async function primaryOwnerOnlyHeld(query: SeedQuery): Promise<boolean> {
 }
 
 /**
- * Whether this login's reads of `owner_only_marks` are incomplete (row-level security limits them; v322
- * `gbrain_owner_only_marks_denied('r')`), so a mark missing from what it reads may still exist. False on a primary that
- * has no such check.
+ * Whether this login's reads of `owner_only_marks` are incomplete (row-level security limits them, or it cannot select
+ * them), so a mark missing from what it reads may still exist. False only on a primary that has no such table. The v328
+ * test runs here, in the same statement, whatever version the primary's `gbrain_owner_only_marks_denied` is at: a
+ * function from v322 counts any permissive policy as complete. A primary without that function (a schema before v322)
+ * is judged by the v328 test alone, so a marks table it does have is never read as complete for want of the function.
  */
 export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolean> {
-  const [check] = await query("SELECT (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL)::text AS present");
-  if (check?.present !== 'true') return false;
-  return (await query("SELECT public.gbrain_owner_only_marks_denied('r')::text AS denied"))[0]?.denied === 'true';
+  const denied = await marksDeniedExpr(query);
+  return denied !== null && (await query(`SELECT (${denied})::text AS denied`))[0]?.denied === 'true';
+}
+
+/** The SQL test `ownerOnlyMarksUnreadable` runs, true when the marks read is incomplete. Null on a primary with no marks table. */
+async function marksDeniedExpr(query: SeedQuery): Promise<string | null> {
+  // The helper reads `public.owner_only_marks`: it speaks for the table the rows come from only when that is the one.
+  const [check] = await query(`SELECT (pg_catalog.to_regclass('${MARKS_TABLE}') IS NOT NULL)::text AS marks,
+    (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL AND pg_catalog.to_regclass('${MARKS_TABLE}') = pg_catalog.to_regclass('public.owner_only_marks'))::text AS helper`);
+  if (check?.marks !== 'true') return null;
+  const rel = `'${MARKS_TABLE}'::pg_catalog.regclass`;
+  const helper = check.helper === 'true' ? "public.gbrain_owner_only_marks_denied('r') OR " : '';
+  return `${helper}NOT (${ownerOnlyReadsCompleteExpr(rel, "'r'")})`;
+}
+
+/**
+ * `ownerOnlyMarksUnreadable` for a read that has already met the marks' state (`MarksState` from its snapshot). A marks
+ * table the snapshot found unreadable is unreadable, whatever the catalog says now: the read took no lock, so a grant
+ * and a policy committed after the snapshot can make the completeness check (which reads the policies in the snapshot)
+ * pass while the rows are planned under the new policy and come back filtered.
+ */
+export async function marksUnreadableInSnapshot(query: SeedQuery, state: MarksState | undefined): Promise<boolean> {
+  return state === 'present_unreadable' || await ownerOnlyMarksUnreadable(query);
 }
 
 /** Throws `owner_only_marks_unreadable` when this login cannot read every owner-only mark (`ownerOnlyMarksUnreadable`). */
 async function refuseUnreadableMarks(query: SeedQuery): Promise<void> {
   if (!await ownerOnlyMarksUnreadable(query)) return;
-  throw Object.assign(new Error('shadow seed: row-level security limits what this login reads of owner_only_marks; seed with a login that reads every mark'), { code: 'owner_only_marks_unreadable' });
+  throw marksUnreadableError();
+}
+
+/**
+ * One keyset batch of the owner-only marks, read in the same statement as the test `ownerOnlyMarksUnreadable` runs, or
+ * null when that test finds them unreadable. Postgres checks role membership against the live catalog: a membership
+ * revoked after a check in a statement of its own filters the read beside it, and the marks it hides would read as
+ * deleted. A primary with no marks table reads the batch unguarded.
+ */
+export async function readMarksGuarded(tx: BrainEngine, query: SeedQuery, read: DigestPlan, after: readonly string[] | null, limit: number): Promise<KeysetRow[] | null> {
+  const guard = await marksReadableExpr(query);
+  if (guard === null) return readKeysetRows(tx, read, after, limit);
+  const batch = await readKeysetRowsGuarded(tx, read, after, limit, guard);
+  return batch.guard ? batch.rows : null;
+}
+
+/** The SQL test that is true when this login reads every owner-only mark, for a read to run in its own statement. Null on a primary with no marks table. */
+export async function marksReadableExpr(query: SeedQuery): Promise<string | null> {
+  const denied = await marksDeniedExpr(query);
+  return denied === null ? null : `NOT (${denied})`;
+}
+
+/** One keyset batch of the marks, refused with `owner_only_marks_unreadable` when the same statement finds them unreadable. */
+async function readMarksBatch(tx: BrainEngine, read: DigestPlan, after: readonly string[] | null, limit: number, denied: string): Promise<KeysetRow[]> {
+  const batch = await readKeysetRowsGuarded(tx, read, after, limit, `NOT (${denied})`);
+  if (!batch.guard) throw marksUnreadableError();
+  return batch.rows;
+}
+
+function marksUnreadableError(): Error {
+  return Object.assign(new Error('shadow seed: row-level security limits what this login reads of owner_only_marks; seed with a login that reads every mark'), { code: 'owner_only_marks_unreadable' });
 }
 
 const TERMINAL_JOB_STATUSES = ['completed', 'failed', 'dead', 'cancelled'];
 
 /**
  * The keyset read of one relation: every stored column as text, keyed by the plan's key columns. `extra` are further
- * SELECT expressions (aliased by the caller) that ride along without being part of the row.
+ * SELECT expressions (aliased by the caller) that ride along without being part of the row. `from` names a FROM item to read a relation
+ * from instead of the table itself (the write capture's before picture, capture-hooks.ts `capturedFrom`); a relation it leaves undefined is read as it is.
  */
-export async function relationRead(tx: BrainEngine, relation: string, keyNames: readonly string[], extra: readonly string[] = []): Promise<DigestPlan> {
+export async function relationRead(tx: BrainEngine, relation: string, keyNames: readonly string[], extra: readonly string[] = [], from?: (relation: string) => string | undefined): Promise<DigestPlan> {
   const all = await tableColumns(tx, relation);
   // A generated column and a tsvector are derived by the store from kept columns; they are never sent.
   const columns: ColumnMeta[] = all.filter(c => !c.generated && c.type !== 'tsvector');
@@ -179,21 +252,34 @@ export async function relationRead(tx: BrainEngine, relation: string, keyNames: 
     ...key.map((k, i) => `t.${quoteIdent(k.name)}::text AS ${quoteIdent(`k${i}`)}`),
     ...columns.map((c, i) => `t.${quoteIdent(c.name)}::text AS ${quoteIdent(`c${i}`)}`),
   ];
-  let from = `${quoteIdent(relation)} AS t`;
+  let fromItem = `${from?.(relation) ?? quoteIdent(relation)} AS t`;
   if (relation === 'pages') {
     for (const [name, expr] of PROJECTION_JOB_COLUMNS) {
       list.push(`${expr}::text AS ${quoteIdent(`c${columns.length}`)}`);
       columns.push({ name, type: 'text', category: 'S', collatable: true, generated: false });
     }
-    from += ' LEFT JOIN sources AS s ON s.id = t.source_id'
-      + ' LEFT JOIN page_projection_jobs AS j ON j.source_incarnation = s.incarnation AND j.slug = t.slug';
+    fromItem += ` LEFT JOIN ${from?.('sources') ?? 'sources'} AS s ON s.id = t.source_id`
+      + ` LEFT JOIN ${from?.('page_projection_jobs') ?? 'page_projection_jobs'} AS j ON j.source_incarnation = s.incarnation AND j.slug = t.slug`;
   }
-  return { relation, columns, key, select: `SELECT ${[...list, ...extra].join(', ')} FROM ${from}`, filter: '' };
+  return { relation, columns, key, select: `SELECT ${[...list, ...extra].join(', ')} FROM ${fromItem}`, filter: '' };
 }
 
 async function countRows(query: SeedQuery, sql: string, params: unknown[] = []): Promise<number> {
   const [row] = await query(sql, params);
   return Number(row?.n ?? 0);
+}
+
+/**
+ * A count that carries `guard` (the complete-read test, `readsCompleteExpr`) in its own statement; `refused` makes the
+ * error thrown when the guard is false there. With no guard (no selectable table) the count runs as it is.
+ */
+function guardedCount(query: SeedQuery, guard: string | null, refused: (table: string) => Promise<Error>): SeedCount {
+  if (guard === null) return (_table, sql, params) => countRows(query, sql, params);
+  return async (table, sql, params = []) => {
+    const [row] = await query(`SELECT coalesce((${guard}), false)::text AS read_guard, r.n FROM (SELECT 1) AS g LEFT JOIN LATERAL (${sql}) AS r ON true`, params);
+    if (row?.read_guard !== 'true') throw await refused(table);
+    return Number(row?.n ?? 0);
+  };
 }
 
 /**
@@ -209,20 +295,83 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
   const started = now();
   const seedId = opts.seedId ?? `seed-${started.toISOString().replace(/[-:.]/g, '')}-${randomUUID().slice(0, 8)}`;
   const plan = await target.seedPlan();
-  const marks = await ownerOnlyMarksPresent(primary);
+  const lockTimeoutMs = opts.lockTimeoutMs ?? DEFAULT_SEED_LOCK_TIMEOUT_MS;
+  // Set by the first store call: a refusal after it leaves a partial store (`outcome: 'partial'`).
+  let touched = false;
+  const store: SeedTarget = {
+    seedPlan: () => target.seedPlan(),
+    holdOwnerOnly: id => { touched = true; return target.holdOwnerOnly(id); },
+    importRelation: (id, relation, rows, digests) => { touched = true; return target.importRelation(id, relation, rows, digests); },
+  };
 
+  // Each attempt probes the marks and the tables outside the transaction (a probe inside it would be its first query and
+  // fix the snapshot too early); a change the snapshot finds rolls the attempt back before any store call, once.
+  return retryOnce(async () => {
+    touched = false;
+    // Held to the approved schema, when there is one, in a transaction of its own (not the snapshot: its first query would fix it too early).
+    const { marks, found } = await inApprovedSchema(primary, opts.schema, async source => {
+      const run = outsideQuery(source);
+      return { marks: await probeOwnerOnlyMarks(run), found: await discoverSeedTables(run) };
+    });
+    // A table this login cannot select is refused without a lock attempt on it.
+    if (unselectable(found).length) throw new SeedReadsLimitedError(unselectable(found), found.role, found.schema, 'none');
+    return seedAttempt(primary, store, opts, { plan, seedId, started, now, batchRows, budgetMs, lockTimeoutMs, marks, found, schema: opts.schema ?? null, touched: () => touched });
+  });
+}
+
+interface SeedAttempt {
+  plan: SeedPlan;
+  seedId: string;
+  started: Date;
+  now: () => Date;
+  batchRows: number;
+  budgetMs: number | null;
+  lockTimeoutMs: number;
+  marks: MarksState;
+  found: SeedTables;
+  schema: SchemaIdentity | null;
+  touched: () => boolean;
+}
+
+/** One keyset batch read in the same statement as `guard`; `refused` makes the error thrown when the guard is false there. */
+async function readGuardedBatch(tx: BrainEngine, read: DigestPlan, after: readonly string[] | null, limit: number, guard: string, refused: () => Promise<Error>): Promise<KeysetRow[]> {
+  const batch = await readKeysetRowsGuarded(tx, read, after, limit, guard);
+  if (!batch.guard) throw await refused();
+  return batch.rows;
+}
+
+async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedOptions, a: SeedAttempt): Promise<SeedRecord> {
+  const { plan, seedId, started, now, batchRows, budgetMs, marks, found } = a;
   return primary.transaction(async tx => {
     const query = digestQuery(tx);
-    // The first non-utility statement of the transaction fixes its snapshot for every later read: the marks lock comes
-    // before it, so a row-level security policy on the marks cannot change between the snapshot and their read.
+    // The first non-utility statement of the transaction fixes its snapshot for every later read: the locks come before
+    // it, so a row-level security policy on a table the seed reads cannot change between the snapshot and the read.
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    if (marks) await lockOwnerOnlyMarks(query);
+    // The approved schemas, for every statement of this transaction (a utility statement: it fixes no snapshot). The locks below are
+    // qualified by discovery; the confirmation is the first query, after them, so the snapshot is taken under the pinned path.
+    if (a.schema) await pinSearchPath(query, a.schema);
+    // A marks table this login cannot read ends the attempt below (a refusal, or a restart once it is readable): no lock then.
+    const names = marks === 'present_unreadable' ? [] : lockNames(found, marks === 'present_lockable');
+    if (names.length) {
+      await query(`SET LOCAL lock_timeout = '${Math.max(1, Math.round(a.lockTimeoutMs))}ms'`);
+      await lockTables(query, names);
+    }
     await query(DIGEST_SESSION_SETTINGS);
+    if (a.schema) await confirmSchema(query, a.schema);
+    const inSnapshot = await checkMarksInSnapshot(query, marks);
+    await checkTablesInSnapshot(query, found);
+    // A marks table this login cannot read: refused, with no lock taken and no function consulted.
+    if (inSnapshot === 'present_unreadable') throw marksUnreadableError();
     const tables = new Set(await primaryTables(query));
-    // A login whose reads of the marks row-level security limits would copy only some of them: a store seeded so reads
+    // A login whose reads of a table row-level security limits would copy only some of its rows: a store seeded so reads
     // rows the primary hides. The seed refuses, before any row and again after the last, so a policy that takes effect
-    // while it copies is seen too.
+    // while it copies is seen too. The marks are checked by `refuseUnreadableMarks`, under their own code.
+    await refuseLimitedReads(query, found, a.touched() ? 'partial' : 'none');
     await refuseUnreadableMarks(query);
+    // The check above is a statement of its own, and role membership is checked against the live catalog: every batch
+    // and count below carries the same test in its own statement, so a membership revoked after it never reads as fewer rows.
+    const complete = readsCompleteExpr(found);
+    const limited = (read: readonly string[]) => (): Promise<Error> => readsLimitedError(query, found, read, a.touched() ? 'partial' : 'none');
     // The held flag is a catalog comment no row shows: a mark or owner-only source that set it may be gone. Copied before
     // any row, so an addon that cannot hold refuses before the store is half seeded.
     if (await primaryOwnerOnlyHeld(query)) await target.holdOwnerOnly(seedId);
@@ -236,10 +385,16 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
       const read = await relationRead(tx, relation, key);
       const unmapped = new Set<string>();
       const digested = sortKeyUnsupported(read.key) === null;
+      // Each batch of marks carries the readability test in its own statement: role membership is checked against the
+      // live catalog, so a membership revoked between a separate check and the read (and granted again before the check
+      // after the last row) would hide marks from the read with every check passing.
+      const denied = relation === 'owner_only_marks' ? await marksDeniedExpr(query) : null;
       let after: readonly string[] | null = null;
       for (;;) {
         if (budgetMs !== null && now().getTime() - started.getTime() > budgetMs) throw new SeedBudgetError(relation, budgetMs);
-        const rows = await readKeysetRows(tx, read, after, batchRows);
+        const rows: KeysetRow[] = denied !== null ? await readMarksBatch(tx, read, after, batchRows, denied)
+          : complete === null ? await readKeysetRows(tx, read, after, batchRows)
+          : await readGuardedBatch(tx, read, after, batchRows, complete, limited(relationTables(relation)));
         if (!rows.length) break;
         const result = await target.importRelation(seedId, relation, rows.map(r => r.values), digested
           ? rows.map((r): SeedDigest => ({ sort: sortKey(read.key, r.key).toString('hex'), digest: rowDigest(r.values).toString('hex') }))
@@ -257,19 +412,21 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
       rec.unmapped_columns = [...unmapped].sort();
     }
 
+    await refuseLimitedReads(query, found, a.touched() ? 'partial' : 'none');
     await refuseUnreadableMarks(query);
-    const gaps = await countSeedGaps(plan, query);
+    const count = guardedCount(query, complete, table => limited([table])());
+    const gaps = await countSeedGaps(plan, query, count);
     const notCopied: SeedRecord['losses']['not_copied'] = [];
     for (const n of plan.not_copied) {
-      const rows = tables.has(n.table) ? await countRows(query, `SELECT count(*)::bigint::text AS n FROM ${quoteIdent(n.table)}`) : 0;
+      const rows = tables.has(n.table) ? await count(n.table, `SELECT count(*)::bigint::text AS n FROM ${quoteIdent(n.table)}`) : 0;
       notCopied.push({ table: n.table, kind: n.kind, read: n.read, rows });
     }
     const nonTerminalJobs = tables.has('minion_jobs')
-      ? await countRows(query, `SELECT count(*)::bigint::text AS n FROM minion_jobs WHERE status <> ALL($1::text[])`, [TERMINAL_JOB_STATUSES])
+      ? await count('minion_jobs', `SELECT count(*)::bigint::text AS n FROM minion_jobs WHERE status <> ALL($1::text[])`, [TERMINAL_JOB_STATUSES])
       : 0;
     const segmentedPages = tables.has('pages')
       && (await query(`SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'pages' AND column_name = 'body_storage'`)).length
-      ? await countRows(query, `SELECT count(*)::bigint::text AS n FROM pages WHERE body_storage = 'segmented'`)
+      ? await count('pages', `SELECT count(*)::bigint::text AS n FROM pages WHERE body_storage = 'segmented'`)
       : 0;
 
     return {
@@ -301,6 +458,15 @@ export function writeSeedRecord(dir: string, record: SeedRecord): string {
   writeFileSync(tmp, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
   renameSync(tmp, path);
   return path;
+}
+
+/**
+ * Whether a directory entry named seed.json is there at all, whatever it is: a file, a directory, a link (a link that points
+ * nowhere included) or something that cannot be read. Only an entry that is truly absent (the entry itself, never what a
+ * link leads to) is false; an entry that cannot be examined counts as present.
+ */
+export function seedRecordEntryExists(dir: string): boolean {
+  try { lstatSync(seedRecordPath(dir)); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; } // silent-read-ok: only a missing entry is absent; every other failure is a present entry
 }
 
 /** The seed record, or null when the store was never seeded (or the file is unreadable). */

@@ -77,36 +77,21 @@ const PRIVACY_LABEL_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages 
        GROUP BY l.key, l.raw, l.is_string
        ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
        LIMIT $2`;
-const PRIVACY_LABEL_NO_ALIAS_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
-          WHERE p.deleted_at IS NULL 
-            AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL
-    AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
-    AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
-    AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
-    AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
-    AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
-          LIMIT 100001)
-       SELECT l.key, l.raw, l.is_string, count(*)::int AS pages, (SELECT count(*)::int FROM hits) AS scanned, (count(*) OVER ())::int AS groups
-       FROM hits p CROSS JOIN LATERAL (VALUES ('access', p.frontmatter->>'access', jsonb_typeof(p.frontmatter->'access') = 'string'), ('confidentiality', p.frontmatter->>'confidentiality', jsonb_typeof(p.frontmatter->'confidentiality') = 'string')) AS l(key, raw, is_string)
-       WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
-       GROUP BY l.key, l.raw, l.is_string
-       ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
-       LIMIT $1`;
-const PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
-          WHERE p.deleted_at IS NULL AND p.source_id = ANY($1::text[])
-            AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL
-    AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
-    AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
-    AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
-    AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
-    AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
-          LIMIT 100001)
-       SELECT l.key, l.raw, l.is_string, count(*)::int AS pages, (SELECT count(*)::int FROM hits) AS scanned, (count(*) OVER ())::int AS groups
-       FROM hits p CROSS JOIN LATERAL (VALUES ('access', p.frontmatter->>'access', jsonb_typeof(p.frontmatter->'access') = 'string'), ('confidentiality', p.frontmatter->>'confidentiality', jsonb_typeof(p.frontmatter->'confidentiality') = 'string')) AS l(key, raw, is_string)
-       WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
-       GROUP BY l.key, l.raw, l.is_string
-       ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
-       LIMIT $2`;
+
+/**
+ * The same scans with visibility.honor_aliases off (ignoredPrivacyLabelSql(p, { honorAliases: false })): no alias value
+ * reads as private, so the alias predicate after the visibility test is cut and the alias values count as ignored too.
+ */
+const ALIAS_CUT_START = "p.frontmatter->>'visibility' IS NULL";
+const ALIAS_CUT_END = "\n    AND p.frontmatter->>'pinned_question' IS NULL";
+function withoutAliasPredicate(sql: string): string {
+  const start = sql.indexOf(ALIAS_CUT_START) + ALIAS_CUT_START.length;
+  const end = sql.indexOf(ALIAS_CUT_END);
+  if (start < ALIAS_CUT_START.length || end < start) throw new Error('privacy-label scan: the alias predicate was not found');
+  return sql.slice(0, start) + sql.slice(end);
+}
+const PRIVACY_LABEL_NO_ALIAS_SQL = withoutAliasPredicate(PRIVACY_LABEL_SQL);
+const PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL = withoutAliasPredicate(PRIVACY_LABEL_SCOPED_SQL);
 
 /** The group limit of `readIgnoredPrivacyLabelCounts`: a non-negative integer (a negative LIMIT is a Postgres error; the Rust store takes a u32). */
 export function checkPrivacyLabelLimit(limit: number): void {

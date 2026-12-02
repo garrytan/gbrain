@@ -1,6 +1,6 @@
 /**
  * The pinned-question reads (src/core/engine-sql/question-reads.ts) send the statements their callers sent through
- * executeRaw at f9592f7a7e (questions/refresh.ts, freshness.ts and pages.ts), rebuilt here from
+ * executeRaw at f9592f7a7e, with the paragraph-citation and contradiction columns master added later (questions/refresh.ts, freshness.ts and pages.ts), rebuilt here from
  * the same fragments those callers interpolated, so a drift in a fragment or in the written-out text fails.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
@@ -15,12 +15,13 @@ import * as Q from '../src/core/engine-sql/question-reads.ts';
 import { PINNED_QUESTION_MARKER } from '../src/core/questions/identity.ts';
 import { quarantinedProvenanceFilterFragment, quarantineFilterFragment } from '../src/core/quarantine.ts';
 import { projectionEligibleSql } from '../src/core/eligibility/sql.ts';
-import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL } from '../src/core/questions/freshness.ts';
+import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, PAGE_SHELL_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL } from '../src/core/questions/freshness.ts';
+import { claimKeySql } from '../src/core/questions/contradictions.ts';
 
 const MAX_FACTS = 30, MAX_TIMELINE = 20, MAX_TAKES = 20;
 const OLD: Record<string, string> = {
 CANDIDATES: `SELECT id, slug, source_id, generation, knowledge_revision::text AS revision, type, compiled_truth, updated_at,
-       (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker
+       (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker, ${PAGE_SHELL_HASH_SQL('pages')} AS shell
      FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND body_storage = 'inline'
        AND ${quarantineFilterFragment('pages')}`,
 PUBLISHED: `SELECT q.answer, q.last_refresh_at AS published_at,
@@ -40,19 +41,21 @@ TAKES: `SELECT k.id, k.claim, k.holder, k.weight, p.id AS page_id, p.slug, p.gen
        FROM takes k JOIN pages p ON p.id = k.page_id WHERE p.id = ANY($1::integer[]) AND k.active AND k.superseded_by IS NULL
          AND ${projectionEligibleSql('takes', 'k', undefined)}
        ORDER BY k.id DESC LIMIT ${MAX_TAKES}`,
-CLOCK: `SELECT (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
+CLOCK: `SELECT now() AS at, (SELECT COALESCE(MAX(generation), 0) FROM pages) AS generation,
               (SELECT COALESCE(MAX(id), 0) FROM facts WHERE source_id = $1) AS fact_id`,
 QUESTION_PAGE: `SELECT id, generation, knowledge_revision::text AS revision, compiled_truth, body_storage,
        COALESCE(frontmatter->>'status', '') = 'archived' AS archived
      FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`,
-EVIDENCE_JOIN: `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_generation, e.page_revision, e.content_hash,
+EVIDENCE_JOIN: `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_slug, e.page_generation, e.page_revision, e.content_hash,
        p.id AS p_id, p.generation AS p_generation, p.knowledge_revision::text AS p_revision, p.deleted_at AS p_deleted,
-       s.archived AS p_source_archived, ${OWNER_BODY_HASH_SQL('p')} AS p_body_hash,
+       s.archived AS p_source_archived, ${OWNER_BODY_HASH_SQL('p')} AS p_body_hash, ${PAGE_SHELL_HASH_SQL('p')} AS p_shell,
        f.id AS f_id, f.expired_at AS f_expired, (f.valid_until IS NOT NULL AND f.valid_until <= now()) AS f_valid_until_passed,
        f.superseded_by AS f_superseded, ${FACT_HASH_SQL('f')} AS f_hash,
        (f.id IS NOT NULL AND NOT ${quarantinedProvenanceFilterFragment('f')}) AS f_source_quarantined,
        t.id AS t_id, ${TIMELINE_HASH_SQL('t')} AS t_hash,
-       k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, ${TAKE_HASH_SQL('k')} AS k_hash
+       k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, ${TAKE_HASH_SQL('k')} AS k_hash,
+       f.fact AS f_text, f.entity_slug AS f_entity, f.dimension AS f_dimension, f.value AS f_value, ${claimKeySql('f')} AS f_claim_key, f.claim_value AS f_claim_value,
+       t.summary AS t_text, k.claim AS k_text
      FROM question_evidence e
      LEFT JOIN pages p ON p.id = e.page_id
      LEFT JOIN sources s ON s.id = p.source_id

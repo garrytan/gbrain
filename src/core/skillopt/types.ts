@@ -18,6 +18,7 @@ import type { ToolLoopStopReason } from '../ai/gateway.ts';
 import type { ModelUsageRow } from '../budget/models-used.ts';
 import type { NoPricingGuidance } from '../budget/no-pricing.ts';
 import type { ModelsPlanEntry, SkillOptModels, StrictVerdict } from './models-plan.ts';
+import type { SafetyFinding } from './safety-gate.ts';
 
 // ─── Benchmarks + judges ──────────────────────────────────────────────────
 
@@ -214,6 +215,12 @@ export interface SkillOptOpts {
   criteriaText?: string;
   /** B1.3 (library only): every rollout the run makes goes through this hook; gbrain's budget then meters optimizer calls only. */
   rolloutHook?: RolloutBatchHook;
+  /**
+   * EfficientSkill Stage 2 (library only until the E1 eval decides the
+   * default): after a one-shot rewrite is promoted, one accuracy-guarded
+   * compression pass on that champion. Ignored in reflect mode.
+   */
+  efficientStage2?: boolean;
 
   // Safety.
   /** USD cap for the run. #3516: 0 means UNCAPPED (--no-max-cost) — pricing
@@ -316,6 +323,22 @@ export interface RunReceipt {
   cost_scope?: 'all' | 'optimizer_only';
   /** D2: the single held-out check on the final champion, when one ran. */
   held_out?: { baseline_score: number; candidate_score: number; passed: boolean };
+  /** EfficientSkill Stage 2, when `efficientStage2` was set on a one-shot run. */
+  stage2?: {
+    ran: boolean;
+    accepted: boolean;
+    reason?: string;
+    anchor_score?: number;
+    score?: number;
+    words_before?: number;
+    words_after?: number;
+    /** Saved under skillopt/proposed-scripts/ for review; never installed or run. */
+    proposed_scripts?: Array<{ path: string; purpose: string }>;
+  };
+  /** Safe-Personal-RSI: candidates the differential safety gate refused, by global step. */
+  safety_rejections?: Array<{ step: number; findings: SafetyFinding[] }>;
+  /** SIM: records read from and appended to skillopt/opt-memory.jsonl. */
+  opt_memory?: { prior_records: number; written: number; blocked: number };
 }
 
 export interface HistoryRow {

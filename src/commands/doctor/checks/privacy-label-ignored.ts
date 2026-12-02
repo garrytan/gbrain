@@ -60,9 +60,10 @@ export async function privacyLabelIgnoredCheck(engine: BrainEngine, sourceIds?: 
       + (honorAliases ? '' : 'visibility.honor_aliases is off, so gbrain reads no access or confidentiality value as private, not even private, restricted, confidential or secret. ')
       + `gbrain ignores these values, so remote callers read these pages like unlabelled ones${git ? ' and the label does not keep them out of git' : ''}. `
       + 'To keep a page private, add visibility: private to its frontmatter (gbrain rewrites no label itself).';
-    if (!warned.length && (capped || details.value_count > CLASSIFY_ROWS)) {
+    // Past the rows the engine classified (CLASSIFY_ROWS on PGLite and Postgres, fewer on the Rust engine), a clean answer is unknown.
+    if (!warned.length && (capped || details.value_count > rows.length)) {
       return { name, status: 'warn', fix_unavailable_reason: 'operator_judgement', details: { ...details, ...boundUnknownDetails(capped ? 'scan_cap' : 'classify_cap') },
-        message: `${message} ${capped ? `Only the first ${SCAN_CAP} labelled pages were scanned` : `Only the ${CLASSIFY_ROWS} most frequent of ${details.value_count} values were classified`}, so whether any other value reads as private is unknown.` };
+        message: `${message} ${capped ? `Only the first ${SCAN_CAP} labelled pages were scanned` : `Only the ${rows.length} most frequent of ${details.value_count} values were classified`}, so whether any other value reads as private is unknown.` };
     }
     if (!warned.length) {
       return { name, status: 'ok', severity: 'info', readiness_state: 'ok', details, message: `${message} None of these values reads as private, so this is information.` };

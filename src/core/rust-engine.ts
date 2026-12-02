@@ -136,6 +136,13 @@ export interface OpenRustEngineOptions {
    * shadow child and the shadow replay set it. Unset for a store that holds its brain.
    */
   seeded?: boolean;
+  /**
+   * Runs before EVERY election this engine starts: the first `connect` and each takeover after the owner went away. It
+   * returns the release the engine calls once that election and the store open it led to have ended. A throw refuses the
+   * open: nothing is elected, created or opened, and the call that started the election fails with that error. The shadow
+   * child uses it to keep its opens inside the store admission lock (shadow/store-admission.ts).
+   */
+  admit?: () => Promise<() => void>;
 }
 
 /**
@@ -269,6 +276,7 @@ export class RustEngine implements BrainEngine {
   private readonly _ownerWaitMs: number | undefined;
   private readonly _served: ServedTarget | undefined;
   private readonly _servedOptions: Partial<ServedServerOptions> | undefined;
+  private readonly _openAdmission: (() => Promise<() => void>) | undefined;
   private _owner: OwnerRole | null = null;
   private _leaveOwner: (() => void) | null = null;
   /** Set on a transaction-bound clone (store-members/transactions.ts); null on the engine itself. */
@@ -321,6 +329,7 @@ export class RustEngine implements BrainEngine {
     this._createStore = opts.createStore !== false;
     this.seeded = opts.seeded === true || opts.foldersUnseeded === true;
     this._foldersUnseeded = this.seeded;
+    this._openAdmission = opts.admit;
   }
 
   /** The store is a shadow's seeded copy (`OpenRustEngineOptions.foldersUnseeded`): its brain handles are marked at open and in each transaction. */
@@ -462,7 +471,13 @@ export class RustEngine implements BrainEngine {
     return this._opening ?? Promise.resolve();
   }
 
+  /** Every election goes through the admission hook first (`OpenRustEngineOptions.admit`), and lets it go when the open has ended. */
   private async _open(generation: number): Promise<void> {
+    const release = await this._openAdmission?.();
+    try { await this._openAdmitted(generation); } finally { release?.(); }
+  }
+
+  private async _openAdmitted(generation: number): Promise<void> {
     const abandoned = () => mapStoreError({ code: 'store_closed' }, { member: 'connect' });
     let opened: RustStore | null = null;
     // Set when the store open under the owner lock failed or was abandoned: the election then ends with that error and

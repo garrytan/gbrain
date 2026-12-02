@@ -1,0 +1,4 @@
+---
+kind: add
+---
+On a Postgres brain, gbrain engine shadow start now also adds a write capture: statement-level triggers on the page and link tables, one function (gbrain_shadow_capture) and three tables (engine_shadow_row_images, engine_shadow_capture_state, engine_shadow_capture_gaps). While shadow mode is on, every write to those tables copies the old version of each changed row into engine_shadow_row_images, which keeps it for about 10 minutes, so the shadow can compare the Rust engine's writes after they commit without changing the order of saves. This costs time on every save (about 0.4 ms for a 4 KiB page, 2.5 ms for 100 KiB, 21 ms for 1 MiB on a local test server) and disk space for about 11 minutes of writes. Each serving process also opens one more database connection. gbrain engine shadow stop removes the triggers, the function and the tables. Brains that never run shadow mode are not changed.

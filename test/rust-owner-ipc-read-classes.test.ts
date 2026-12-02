@@ -31,8 +31,8 @@
  * readMentionGenerations, readMentionPageRevisions, readPageRevisionForShare,
  * readLiveStoredBody, readNoopEmbeddingCandidates, readOAuthClientWriteGrant, readPairFactRow, readReplacementTarget,
  * readSourceMembership, readSourceState, readWorktreeAdmission, readWriterAdminState, selectClaimableEffect, selectClaimableLaneHead (lane LM: the lane-head select, FOR UPDATE SKIP LOCKED),
- * selectClaimableWrite, listExpiredPages (master's FOR UPDATE read of the expired tombstones), listSecretHoldingPages (the batch 6c secret store), the credential, source and shared-skill row-lock reads the batch 10 lanes added
- * (the list below), and lockEffectRow.
+ * selectClaimableWrite, listSecretHoldingPages (the batch 6c secret store), the credential, source and shared-skill row-lock reads the batch 10 lanes added
+ * (the list below), lockEffectRow, and listExpiredPages (the retention purge locks the tombstones it lists).
  *
  * A constant that maps names to statements (`CREDENTIAL_SQL = { token_list: '...', client_token_ttl: '...' }`) is read per
  * statement: a function that names `CREDENTIAL_SQL.token_list` is charged with that statement, not with its siblings.
@@ -68,6 +68,8 @@ const LOCK_ONLY_READS: readonly string[] = [
   'lockEffectRow',
   // attest-rights-rust: the client attest read, whose `lock` form reads the row FOR UPDATE for the grant-write path.
   'readOauthClientAttest',
+  // The retention purge's list of expired tombstones, which it locks FOR UPDATE before it purges them (GST-4183).
+  'listExpiredPages',
 ];
 
 /**

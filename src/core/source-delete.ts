@@ -1,6 +1,7 @@
 import type { BrainEngine } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
+import { scrubCapturedSource } from './persistence/capture-scrub.ts';
 
 export { EXPIRED_ARCHIVE_SQL, UNVERIFIED_ARCHIVE_SQL, removedSourceRescrubStatement, removedSourceScrubCtes, sourceIncarnationDeleteStatement } from './engine-sql/sources.ts';
 export const unverifiedArchiveReason = (id: string) =>
@@ -12,12 +13,13 @@ export const unverifiedArchiveReason = (id: string) =>
  * pages would not cascade (#7072) is not deleted and `source_pages_remain` is thrown. Returns whether a row was deleted.
  */
 export async function deleteSourceRow(
-  engine: Pick<BrainEngine, 'deleteSourceRecord'>,
+  engine: Pick<BrainEngine, 'deleteSourceRecord' | 'executeRaw'>,
   id: string,
   opts: { expiredArchiveOnly?: boolean } = {},
 ): Promise<boolean> {
   const { deleted, stranded } = await engine.deleteSourceRecord(id, opts);
   if (stranded > 0) throw sourcePagesRemain(id, stranded);
+  if (deleted) await scrubCapturedSource(engine, id); // the cascade's capture images hold the pages' bodies (shadow write capture)
   return deleted;
 }
 

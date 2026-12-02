@@ -31,13 +31,14 @@
  * test/helpers/openclaw-skill-plugin-fixture.ts.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { openclawCatalogName } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { SEND_GUARD_LIST_DIGEST } from '../src/core/setup/openclaw-send-guard.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 import { NODE, cleanupBoxes, type Box, skill, box, setup, expectExit, calls, gbrainHome, statePath, pluginDir, readState, OWNER, WITHDRAWN, CONVERSATION, drive, logLines } from './helpers/openclaw-skill-plugin-fixture.ts';
 
@@ -1081,5 +1082,103 @@ describe.skipIf(!NODE)('owner senders in shared group sessions (plugin code 10)'
     const d = await doctor(b);
     expect(d.details.code).toBe('skill_resolver_owner_unverified');
     expect(d.details.openclaw.recent.owner_skills_outside_owner).toBe(1);
+  });
+});
+
+describe.skipIf(!NODE)('GST-4377: gbrain setup openclaw --send-guard', () => {
+  test('saves the mode and allow list per agent with the pinned list, records the opt-in, and shows them in --status --json and doctor; bad values refuse', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--send-guard', 'ask', '--send-guard-allow', 'send_email']), 0);
+    expect(readState(b).agents.main).toMatchObject({ send_guard: 'ask', send_guard_allow: ['send_email'], send_guard_list: { version: 1, digest: SEND_GUARD_LIST_DIGEST } });
+    const optin = join(gbrainHome(b), 'openclaw-send-guard.json');
+    expect(Object.keys(JSON.parse(readFileSync(optin, 'utf8')).agents)).toEqual(['main']);
+    expect((statSync(optin).mode & 0o777).toString(8)).toBe('600');
+    const status = async () => { const r = await runCli(['setup', 'openclaw', '--status', '--json'], { env: b.env }); expectExit(r, 0); return JSON.parse(r.stdout); };
+    const first = await status();
+    expect(first.plugin).toMatchObject({ installed_code_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, running_code_version: null, send_guard_min_code_version: 13 });
+    expect(first.send_guard_list).toMatchObject({ version: 1, digest: SEND_GUARD_LIST_DIGEST });
+    expect(first.agents).toEqual([expect.objectContaining({ id: 'main', send_guard: 'ask', effective: 'ask', send_guard_allow: ['send_email'], plugin_code_version: OPENCLAW_SKILL_PLUGIN_CODE_VERSION, enforced: false, summary: 'reminder only' })]);
+    const human = await runCli(['setup', 'openclaw', '--status'], { env: b.env });
+    expect(human.stdout).toContain('agent main: reminder only; send guard ask; scheduled runs may use send_email');
+
+    const od = await runCli(['setup', 'openclaw', '--skills-index-only', '--agent', 'main', '--send-guard', 'owner-direct', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expectExit(od, 0);
+    expect(od.stdout).toContain('no --owner-sender is set, so every listed call asks');
+    expect(readState(b).agents.main).toMatchObject({ send_guard: 'owner-direct', send_guard_allow: ['send_email'] });
+    expectExit(await runCli(['setup', 'openclaw', '--skills-index-only', '--agent', 'main', '--send-guard', 'off', '--send-guard-allow', 'none', '--json'], { env: b.env, timeoutMs: 110_000 }), 0);
+    expect(readState(b).agents.main).toMatchObject({ send_guard: 'off', send_guard_allow: [] });
+    expect(Object.keys(JSON.parse(readFileSync(optin, 'utf8')).agents)).toEqual(['main']);
+
+    for (const [argv, said] of [
+      [['setup', 'openclaw', '--skills-index-only', '--send-guard', 'strict'], "unknown --send-guard 'strict'"],
+      [['setup', 'openclaw', '--skills-index-only', '--send-guard-allow', 'label_email'], 'label_email is not'],
+      [['setup', 'claude-code', '--instructions-only', '--send-guard', 'ask'], 'are for openclaw only'],
+      [['setup', 'openclaw', '--skill-loading', 'off', '--send-guard', 'ask'], 'cannot be set while turning the OpenClaw skill resolver off'],
+    ] as const) {
+      const r = await runCli([...argv], { env: b.env });
+      expectExit(r, 2);
+      expect(r.stderr).toContain(said);
+    }
+
+    expectExit(await runCli(['setup', 'openclaw', '--skills-index-only', '--agent', 'main', '--send-guard', 'ask', '--send-guard-allow', 'message', '--json'], { env: b.env, timeoutMs: 110_000 }), 0);
+    const index = join(pluginDir(b), 'index.js');
+    writeFileSync(index, readFileSync(index, 'utf8').replace(/const PLUGIN_VERSION = "\d+";/, 'const PLUGIN_VERSION = "12";'));
+    const refresh = await runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expect(refresh.stdout).toContain('skill_resolver_send_guard_outdated');
+    const doctor = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(doctor).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_send_guard_outdated' } });
+    expect(doctor.message).toContain('--send-guard ask is set (--send-guard-allow message)');
+    expect(doctor.message).toContain('send guard ask (scheduled runs may use message)');
+    expect(doctor.fix.actor).toBe('user');
+    expect(doctor.fix.argv).toBeUndefined();
+    expect(doctor.fix.user_message).toContain('run gbrain setup openclaw --skill-loading resolve --agent main (keep the --workspace and --name flags');
+    expect(doctor.fix.user_message).toContain('restart the OpenClaw gateway');
+    expect((await status()).agents[0]).toMatchObject({ plugin_code_version: 12, enforced: false, summary: 'reminder only' });
+
+    const before = readFileSync(statePath(b), 'utf8');
+    const off = await setup(b, ['--skill-loading', 'off']);
+    expectExit(off, 3);
+    expect(off.stdout + off.stderr).toContain('skill_resolver_send_guard_set');
+    expect(off.stdout + off.stderr).toContain('gbrain setup openclaw --skill-loading off --send-guard off');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
+    expect(existsSync(optin)).toBe(true);
+    expect(existsSync(index)).toBe(true);
+    for (const extra of [['--dry-run'], ['--skill-loading', 'spring']]) {
+      const r = await setup(b, extra[0] === '--dry-run' ? ['--skill-loading', 'off', '--dry-run'] : extra);
+      expectExit(r, 3);
+      expect(r.stdout + r.stderr).toContain('skill_resolver_send_guard_set');
+    }
+    const unset = readState(b);
+    delete unset.agents.main.send_guard;
+    writeFileSync(statePath(b), JSON.stringify(unset));
+    expectExit(await setup(b, ['--skill-loading', 'off']), 3);
+    expect(existsSync(index)).toBe(true);
+    rmSync(statePath(b));
+    expectExit(await setup(b, ['--skill-loading', 'off']), 3);
+    expect(existsSync(optin)).toBe(true);
+    expect(existsSync(index)).toBe(true);
+    writeFileSync(statePath(b), before);
+    const mixed = await runCli(['setup', 'openclaw', '--status', '--skills-index-only', '--send-guard', 'off'], { env: b.env });
+    expectExit(mixed, 2);
+    expect(mixed.stderr).toContain('--status only reads the send guard state');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
+    const envOff = { ...b.env, GBRAIN_SKILL_LOADING: 'off' };
+    expectExit(await runCli(['setup', 'openclaw', '--status', '--json'], { env: envOff }), 0);
+    const envDrop = await runCli(['setup', 'openclaw', '--skills-index-only', '--agent', 'main', '--send-guard', 'off'], { env: envOff, timeoutMs: 110_000 });
+    expectExit(envDrop, 2);
+    expect(envDrop.stderr).toContain('cannot be set while turning the OpenClaw skill resolver off');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
+
+    rmSync(statePath(b));
+    expect((await status()).agents).toEqual([expect.objectContaining({ id: 'main', send_guard: null, effective: 'ask', effective_reason: 'send_guard_state_missing' })]);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--send-guard', 'ask']), 0);
+    expectExit(await setup(b, ['--remove']), 0);
+    expect(existsSync(statePath(b))).toBe(false);
+    expect(existsSync(optin)).toBe(false);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--send-guard', 'ask']), 0);
+    expectExit(await setup(b, ['--skill-loading', 'off', '--send-guard', 'off']), 0);
+    expect(existsSync(statePath(b))).toBe(false);
+    expect(existsSync(optin)).toBe(false);
+    expect(existsSync(index)).toBe(false);
   });
 });

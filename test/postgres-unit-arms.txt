@@ -198,6 +198,7 @@ test/engine-parity/brief-reads.test.ts
 test/engine-parity/budget-ledger-writes.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/caller-typed-reads.test.ts
+test/engine-parity/captured-record-fact-reads.test.ts
 test/engine-parity/checkpoint-validation.test.ts
 test/engine-parity/chronicle-backfill-done.test.ts
 test/engine-parity/chronicle-backfill.test.ts
@@ -408,6 +409,7 @@ test/engine-parity/known-names.test.ts
 test/engine-parity/label-guard-tiers.test.ts
 test/engine-parity/labelled-access-allowed.test.ts
 test/engine-parity/labelled-only-floor-stops.test.ts
+test/engine-parity/labelled-only-floors.test.ts
 test/engine-parity/labelled-only-for.test.ts
 test/engine-parity/labelled-only-policy.test.ts
 test/engine-parity/labelled-only-reads.test.ts
@@ -440,6 +442,7 @@ test/engine-parity/meetings-connector-sync-end-to-end.test.ts
 test/engine-parity/meetings-sync.test.ts
 test/engine-parity/memory-mutation-reads.test.ts
 test/engine-parity/memory-proposal-reads.test.ts
+test/engine-parity/memory-recall-dates.test.ts
 test/engine-parity/mention-coverage-private.test.ts
 test/engine-parity/mention-coverage.test.ts
 test/engine-parity/mention-pass.test.ts
@@ -463,6 +466,7 @@ test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/open-pages.test.ts
 test/engine-parity/orphan-lifetimes.test.ts
+test/engine-parity/owner-captured-record.test.ts
 test/engine-parity/owner-fact-reads.test.ts
 test/engine-parity/owner-lineage-plain-fact-forms.test.ts
 test/engine-parity/owner-only-marks.test.ts

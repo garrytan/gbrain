@@ -1,0 +1,191 @@
+/**
+ * The skill-saved hook folder (skill loop v2): <home>/hooks/skill-saved.d/,
+ * where home is GBRAIN_HOME/.gbrain (else ~/.gbrain). Each owner-only
+ * executable there gets every finished skill save line on stdin, so a tool
+ * such as gskills hears about a save the moment it is written instead of at
+ * the next session start. Nothing runs until something is placed there.
+ *
+ * recordSkillSave calls startSaveHooks after it releases the save log's lock:
+ * with no eligible hook it returns after one readdir; otherwise it starts one
+ * detached `gbrain skills hooks run <cursor>` and returns, so a hook can never
+ * fail or hold up the save. That runner claims the cursor (a cursor runs at
+ * most once and is never replayed), runs each hook with stdin = the save line,
+ * an environment of PATH, HOME, GBRAIN_HOME and GBRAIN_SKILL_SAVE_CURSOR only,
+ * its own process group killed after 5 s, and appends one outcome per hook to
+ * <home>/skill-save-hooks/outcomes.jsonl (the newest 200 are kept), which
+ * `gbrain skills hooks` and the skill_save_hooks doctor check read.
+ *
+ * Only the local CLI records saves (no MCP or remote operation imports the save
+ * log), so a remote caller never starts a hook. A hook runs only when it and
+ * both folders above it are owned by this user and not writable by group or
+ * others, and it is a regular file (never a symlink) with the owner execute
+ * bit. macOS and Linux only. Engine-free.
+ */
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, writeSync, type Stats } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from '../spawn.ts';
+import { flushFile } from '../fs-durable.ts';
+import { acquireNativeLockSync } from '../persistence/native-lock.ts';
+import { resolverHome } from './resolver/paths.ts';
+
+export const SAVE_HOOK_TIMEOUT_MS = 5000;
+export const SAVE_HOOKS_MAX = 16;
+const HOOK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const OUTCOMES_KEEP = 200, OUTCOMES_TRIM_AT = 400;
+
+export const saveHooksDir = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'hooks', 'skill-saved.d');
+const outcomesFile = (env: NodeJS.ProcessEnv) => join(resolverHome(env), 'skill-save-hooks', 'outcomes.jsonl');
+
+export interface SaveHook { name: string; path: string; runs: boolean; why?: string }
+export interface SaveHooksListing { dir: string; state: 'absent' | 'present' | 'unsafe' | 'unsupported'; why?: string; hooks: SaveHook[] }
+export interface HookOutcome { at: string; cursor: string; hook: string; outcome: 'ok' | 'failed' | 'timeout' | 'spawn_failed'; exit_code?: number; signal?: string; ms: number }
+
+/** The hook folder and each entry in it, with whether it would run and, if not, why. */
+export function listSaveHooks(env: NodeJS.ProcessEnv): SaveHooksListing {
+  const dir = saveHooksDir(env);
+  if (process.platform === 'win32' || typeof process.getuid !== 'function') return { dir, state: 'unsupported', why: 'skill-saved hooks run on macOS and Linux only', hooks: [] };
+  const uid = process.getuid();
+  const unsafe = (st: Stats) => st.isSymbolicLink() ? 'is a symlink' : st.uid !== uid ? 'is owned by user ' + st.uid + ', not this user (' + uid + ')' : (st.mode & 0o022) ? 'is writable by group or others (mode ' + (st.mode & 0o777).toString(8) + ')' : null;
+  for (const d of [join(dir, '..'), dir]) {
+    let st: Stats;
+    try { st = lstatSync(d); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { dir, state: 'absent', hooks: [] };
+      return { dir, state: 'unsafe', why: d + ' cannot be read (' + ((e as NodeJS.ErrnoException).code ?? 'error') + ')', hooks: [] };
+    }
+    const why = unsafe(st) ?? (st.isDirectory() ? null : 'is not a folder');
+    if (why) return { dir, state: 'unsafe', why: d + ' ' + why + ', so no skill-saved hook runs', hooks: [] };
+  }
+  let names: string[];
+  try { names = readdirSync(dir).filter(n => !n.startsWith('.')).sort(); } catch (e) { return { dir, state: 'unsafe', why: dir + ' cannot be listed (' + ((e as NodeJS.ErrnoException).code ?? 'error') + ')', hooks: [] }; }
+  let eligible = 0;
+  const hooks = names.map((name): SaveHook => {
+    const path = join(dir, name);
+    const skip = (why: string): SaveHook => ({ name, path, runs: false, why });
+    if (!HOOK_NAME_RE.test(name)) return skip('the name is not letters, digits, ., _ and - (up to 64)');
+    let st: Stats;
+    try { st = lstatSync(path); } catch { return skip('it cannot be read'); }
+    const why = unsafe(st) ?? (st.isFile() ? null : 'is not a regular file');
+    if (why) return skip('it ' + why);
+    if (!(st.mode & 0o100)) return skip('it is not executable by its owner');
+    if (++eligible > SAVE_HOOKS_MAX) return skip('only the first ' + SAVE_HOOKS_MAX + ' hooks run');
+    return { name, path, runs: true };
+  });
+  return { dir, state: 'present', hooks };
+}
+
+/** argv of the detached runner: the compiled binary (its entry is a /$bunfs/ or ~BUN virtual path) runs itself, else bun runs src/cli.ts. */
+export function hookRunnerArgv(cursor: string): string[] {
+  const args = ['skills', 'hooks', 'run', cursor];
+  const entry = process.argv[1] ?? '';
+  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath, ...args] : [process.execPath, fileURLToPath(new URL('../../cli.ts', import.meta.url)), ...args];
+}
+
+/** After a finished save: start the detached runner when a hook would run. Never throws; returns whether it started one. */
+export function startSaveHooks(cursor: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    if (!listSaveHooks(env).hooks.some(h => h.runs)) return false;
+    const [cmd, ...args] = hookRunnerArgv(cursor);
+    const child = spawn(cmd!, args, { detached: true, stdio: 'ignore', env, cwd: resolverHome(env) });
+    child.on('error', () => { /* best effort: a runner that cannot start leaves no outcome, and the save is unaffected */ });
+    child.unref();
+    return true;
+  } catch { return false; /* silent-read-ok: a hook folder that cannot be read starts nothing, and the save is unaffected */ }
+}
+
+/** The recorded outcomes, oldest first. */
+export function readHookOutcomes(env: NodeJS.ProcessEnv): Array<HookOutcome | { at: string; cursor: string; claimed: true } | { at: string; cursor: string; horizon: true }> {
+  let text = '';
+  try { text = readFileSync(outcomesFile(env), 'utf8'); } catch { return []; /* silent-read-ok: no outcomes file means no hook has run */ }
+  return text.split('\n').flatMap(l => { try { const r = JSON.parse(l); return r && typeof r.cursor === 'string' && typeof r.at === 'string' ? [r] : []; } catch { return []; } });
+}
+
+const cursorKey = (cursor: string) => { const m = /^v1\.([^.]+)\.(\d+)$/.exec(cursor); return m ? { gen: m[1]!, n: Number(m[2]) } : null; };
+
+/**
+ * Append lines to the outcomes file under its lock, keeping the newest
+ * OUTCOMES_KEEP once it passes OUTCOMES_TRIM_AT; with claim, refuse a cursor
+ * already recorded. Trimming drops claims, so the first kept line is a horizon:
+ * the newest dropped claim's cursor, and any cursor of that log generation at
+ * or below it counts as claimed (a trimmed save's hooks never run again).
+ */
+function appendOutcomes(env: NodeJS.ProcessEnv, lines: object[], claim?: string): 'written' | 'claimed_before' | 'busy' {
+  const file = outcomesFile(env);
+  const lock = acquireNativeLockSync(file + '.lock', { timeoutMs: 5000 });
+  if (!lock) return 'busy';
+  try {
+    const rows = readHookOutcomes(env);
+    if (claim !== undefined) {
+      const k = cursorKey(claim), h = cursorKey(rows.find(r => 'horizon' in r)?.cursor ?? '');
+      if (rows.some(r => r.cursor === claim) || (k && h && k.gen === h.gen && k.n <= h.n)) return 'claimed_before';
+    }
+    const text = lines.map(l => JSON.stringify(l) + '\n').join('');
+    if (rows.length + lines.length > OUTCOMES_TRIM_AT) {
+      const keep = OUTCOMES_KEEP - lines.length - 1;
+      const marks = rows.slice(0, -keep).filter(r => 'claimed' in r || 'horizon' in r).flatMap(r => cursorKey(r.cursor) ?? []);
+      const gen = marks.at(-1)?.gen;
+      const head = gen === undefined ? [] : [{ at: new Date().toISOString(), cursor: `v1.${gen}.${Math.max(...marks.filter(m => m.gen === gen).map(m => m.n))}`, horizon: true }];
+      const tmp = file + '.tmp-' + randomBytes(4).toString('hex');
+      const fd = openSync(tmp, 'wx', 0o600);
+      try { writeSync(fd, [...head, ...rows.slice(-keep).filter(r => !('horizon' in r))].map(r => JSON.stringify(r) + '\n').join('') + text); } finally { closeSync(fd); }
+      renameSync(tmp, file);
+    } else {
+      const fd = openSync(file, 'a', 0o600);
+      try { writeSync(fd, text); } finally { closeSync(fd); }
+    }
+    flushFile(file);
+    return 'written';
+  } finally { lock.release(); }
+}
+
+function runOne(hook: SaveHook, line: string, cursor: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<HookOutcome> {
+  const started = Date.now();
+  const done = (outcome: HookOutcome['outcome'], extra: Partial<HookOutcome> = {}): HookOutcome => ({ at: new Date().toISOString(), cursor, hook: hook.name, outcome, ...extra, ms: Date.now() - started });
+  return new Promise(resolve => {
+    let child;
+    try {
+      child = spawn(hook.path, [], {
+        detached: true, stdio: ['pipe', 'ignore', 'ignore'], cwd: saveHooksDir(env),
+        env: { PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME ?? homedir(), GBRAIN_HOME: env.GBRAIN_HOME?.trim() || homedir(), GBRAIN_SKILL_SAVE_CURSOR: cursor },
+      });
+    } catch { resolve(done('spawn_failed')); return; }
+    let timedOut = false;
+    const killGroup = () => { try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* the group already exited */ } };
+    const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
+    child.on('error', () => { clearTimeout(timer); resolve(done('spawn_failed')); });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      killGroup();
+      resolve(timedOut ? done('timeout') : code === 0 ? done('ok') : done('failed', code !== null ? { exit_code: code } : { signal: signal ?? 'unknown' }));
+    });
+    child.stdin?.on('error', () => { /* a hook that does not read stdin closes it early */ });
+    child.stdin?.end(line + '\n');
+  });
+}
+
+/**
+ * The detached runner's body: claim the cursor, run every eligible hook at once
+ * with stdin = line, record one outcome each. already_run when the cursor was
+ * claimed before (a save's hooks never run twice); busy, with nothing run or
+ * claimed, when the outcomes file stayed locked.
+ */
+export async function runSaveHooks(cursor: string, line: string, env: NodeJS.ProcessEnv): Promise<{ already_run: boolean; busy?: true; outcomes: HookOutcome[] }> {
+  const hooks = listSaveHooks(env).hooks.filter(h => h.runs);
+  const claim = appendOutcomes(env, [{ at: new Date().toISOString(), cursor, claimed: true }], cursor);
+  if (claim === 'busy') return { already_run: false, busy: true, outcomes: [] };
+  if (claim === 'claimed_before') return { already_run: true, outcomes: [] };
+  const raw = Number(env.GBRAIN_TEST_SKILL_HOOK_TIMEOUT_MS);
+  const timeoutMs = Number.isInteger(raw) && raw > 0 ? raw : SAVE_HOOK_TIMEOUT_MS;
+  const outcomes = await Promise.all(hooks.map(h => runOne(h, line, cursor, env, timeoutMs)));
+  if (outcomes.length) appendOutcomes(env, outcomes);
+  return { already_run: false, outcomes };
+}
+
+/** Each hook's newest outcome. */
+export function lastHookOutcomes(env: NodeJS.ProcessEnv): Map<string, HookOutcome> {
+  const last = new Map<string, HookOutcome>();
+  for (const r of readHookOutcomes(env)) if ('hook' in r) last.set(r.hook, r);
+  return last;
+}

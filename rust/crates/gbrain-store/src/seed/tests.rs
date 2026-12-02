@@ -200,7 +200,7 @@ fn sources_are_copied_verbatim_and_retries_skip() {
     ]);
     let r = import(&s, "sources", vec![wiki.clone(), default.clone()]);
     assert_eq!((r.imported, r.skipped), (2, 0));
-    assert_eq!(r.unmapped_columns, vec!["last_commit".to_string()]);
+    assert!(r.unmapped_columns.is_empty(), "{:?}", r.unmapped_columns);
 
     let read = s.read().unwrap();
     let got = read_source(&*read, "wiki").unwrap().unwrap();
@@ -210,6 +210,13 @@ fn sources_are_copied_verbatim_and_retries_skip() {
     assert_eq!(got.config.get("federated"), Some(&json!(false)));
     assert_eq!(got.incarnation, INCARNATION);
     assert_eq!(got.created_at_us, us("2025-12-31T23:59:59Z"));
+    // The commit a source's last git sync reached comes across, and a source without one keeps none.
+    assert_eq!(got.last_commit.as_deref(), Some("deadbeef"));
+    assert_eq!(
+        s.read_source_last_commit("wiki").unwrap().as_deref(),
+        Some("deadbeef")
+    );
+    assert_eq!(s.read_source_last_commit("default").unwrap(), None);
     let default_source = read_source(&*read, "default").unwrap().unwrap();
     assert_eq!(default_source.incarnation, REV);
     assert_eq!(default_source.created_at_us, us("2025-01-01T00:00:00Z"));

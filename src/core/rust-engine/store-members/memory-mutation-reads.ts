@@ -9,20 +9,22 @@
  *
  * Refused (`engine_capability_missing`):
  *  - a fact id that is not an integer, rather than guess at Postgres's bind error;
- *  - `factReadableUnder` for a caller whose world visibility rule a member page or a private-facts grant widens
- *    (factVisibilitySql is then more than `visibility IN ('world')`), and under `excludePrivate` for a caller whose
- *    policy `storePrivacyPolicy` refuses;
+ *  - `factReadableUnder` for a caller whose world visibility rule a member page or a private-facts grant widens in a way
+ *    `storeVisibility` does not model (an audience, a folder rule, a relaxed read), and under `excludePrivate` for a
+ *    caller whose policy `storePrivacyPolicy` refuses;
  *  - `readRemoteForgetTier` under `remoteFloor` for a caller whose remote provenance floor (remoteProvenanceFloorSql)
  *    is none of the forms the store models: the floor with no caller record, or a caller record on a brain with or
- *    without member-access restrictions, for the owner or not, at the caller's schema version. A labelled-only caller,
- *    folder coverage or a relaxed privacy setting renders other text. `readForgetTarget`, `readLinkedFactCopies`
+ *    without member-access restrictions, for the owner or not, at the caller's schema version, and the floor of a labelled-only
+ *    caller or of a caller whose record holds pending folder prefixes (`matchFloorRecord`: the store reads the labelled-only
+ *    terms and the prefixes). A labelled-only audience or a relaxed privacy setting renders other text. `readForgetTarget`, `readLinkedFactCopies`
  *    and `readFactWithdrawalClaim` under `remoteFloor`, and `hasHiddenFactCopy` (always under the floor), refuse the same;
  *  - `ownerReachesFact` for an owner bound to a member (ownerReadPolicyFragment renders GST-2490's owner read rule rather
  *    than FALSE) whose rule text, or the member read rule's, is not the canonical rendering `storeOwnerReachPolicy`
  *    compares (a caller context that changes it, or an identity or satisfied rule the text dropped as invalid).
  */
 import type { BrainEngine, FactWithdrawalClaim, ForgetTargetRow, LinkedFactCopy } from '../../engine.ts';
-import { MEMBER_PAGE_PREFIX, factVisibilitySql } from '../../access/member-facts.ts';
+import { MEMBER_PAGE_PREFIX } from '../../access/member-facts.ts';
+import { storeVisibility } from './fact-visibility.ts';
 import { withDates } from '../store-codec.ts';
 import {
   privateProvenanceFilterUnderPolicy, ownerReadPolicyFragment,
@@ -32,9 +34,6 @@ import { storeOwnerReachPolicy, storePrivacyPolicy } from './private-provenance.
 import { storeRemoteFloor } from './remote-floor.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
-
-/** The world rule with no member page or grant widening it, which the store models. */
-const WORLD_ONLY = "facts.visibility IN ('world')";
 
 function requireInteger(member: string, value: number): void {
   if (!Number.isSafeInteger(value)) refuseMember(member, 'a fact id that is not an integer');
@@ -57,9 +56,9 @@ export const hasLiveFileBackedPage: Member<'hasLiveFileBackedPage'> = (brain, so
 export const factReadableUnder: Member<'factReadableUnder'> = (brain, spec) => {
   const member = 'factReadableUnder';
   requireInteger(member, spec.id);
-  if (!spec.anyVisibility && factVisibilitySql('facts', ['world']) !== WORLD_ONLY) {
-    refuseMember(member, 'a caller whose member page or private-facts grant widens the world visibility rule');
-  }
+  // The world-only rule, widened by the caller's own member page or private-facts grant (`storeVisibility` refuses a widening it
+  // does not model); the brain owner's any-visibility check has no rule to widen.
+  const { widen } = spec.anyVisibility ? { widen: undefined } : storeVisibility(member, ['world']);
   const excludePrivate = storePrivacyPolicy(member, spec.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true, fragment: 'under_policy' });
   const e = spec.eligibility;
   return storeCall({ member }, () => brain.factReadableUnder({
@@ -68,6 +67,7 @@ export const factReadableUnder: Member<'factReadableUnder'> = (brain, spec) => {
     anyVisibility: spec.anyVisibility,
     minTrust: e?.floor || null,
     suppressFlagged: e?.suppressFlagged === true,
+    ...(widen ? { widen } : {}),
     ...(excludePrivate ? { excludePrivate } : {}),
   }));
 };

@@ -43,6 +43,10 @@
       },
       {
         "category": "skill",
+        "name": "skill_save_hooks"
+      },
+      {
+        "category": "skill",
         "name": "skillpack_update_incomplete"
       },
       {

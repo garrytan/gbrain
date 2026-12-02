@@ -132,20 +132,44 @@ const collate = (c: ColumnMeta, expr: string) => c.collatable ? `${expr} COLLATE
 
 export interface KeysetRow { key: readonly string[]; values: Record<string, string | null> }
 
-/** Up to `limit` rows strictly after `afterKey` (raw key texts), in COLLATE "C" primary-key order, each value as its `::text`. Run inside a digest transaction. */
-export async function readKeysetRows(tx: BrainEngine, plan: DigestPlan, afterKey: readonly string[] | null, limit: number): Promise<KeysetRow[]> {
-  const order = plan.key.map(k => collate(k, `t.${quoteIdent(k.name)}`)).join(', ');
+const keysetOrder = (plan: DigestPlan): string => plan.key.map(k => collate(k, `t.${quoteIdent(k.name)}`)).join(', ');
+
+function keysetSelect(plan: DigestPlan, afterKey: readonly string[] | null, limit: number, extra = ''): { sql: string; params: string[] } {
+  const order = keysetOrder(plan);
   const where = [
     plan.filter ? `(${plan.filter})` : '',
     afterKey ? `(${order}) > (${plan.key.map((k, i) => collate(k, `$${i + 1}::${k.type}`)).join(', ')})` : '',
   ].filter(Boolean);
-  const rows = await tx.executeRaw<Record<string, string | null>>(
-    `${plan.select}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order} LIMIT ${Math.max(1, Math.floor(limit))}`, afterKey ? [...afterKey] : []);
-  return rows.map(r => {
-    const values: Record<string, string | null> = {};
-    plan.columns.forEach((c, i) => { values[c.name] = r[`c${i}`] ?? null; });
-    return { key: plan.key.map((_, i) => r[`k${i}`] as string), values };
-  });
+  const select = extra ? plan.select.replace(/^SELECT /, `SELECT ${extra}, `) : plan.select;
+  return { sql: `${select}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order} LIMIT ${Math.max(1, Math.floor(limit))}`, params: afterKey ? [...afterKey] : [] };
+}
+
+/** The one keyset read site: both keyset readers below run their statement through it. */
+const keysetQuery = (tx: BrainEngine, sql: string, params: string[]) => tx.executeRaw<Record<string, string | null>>(sql, params);
+
+function keysetRow(plan: DigestPlan, r: Record<string, string | null>): KeysetRow {
+  const values: Record<string, string | null> = {};
+  plan.columns.forEach((c, i) => { values[c.name] = r[`c${i}`] ?? null; });
+  return { key: plan.key.map((_, i) => r[`k${i}`] as string), values };
+}
+
+/** Up to `limit` rows strictly after `afterKey` (raw key texts), in COLLATE "C" primary-key order, each value as its `::text`. Run inside a digest transaction. */
+export async function readKeysetRows(tx: BrainEngine, plan: DigestPlan, afterKey: readonly string[] | null, limit: number): Promise<KeysetRow[]> {
+  const { sql, params } = keysetSelect(plan, afterKey, limit);
+  return (await keysetQuery(tx, sql, params)).map(r => keysetRow(plan, r));
+}
+
+/**
+ * `readKeysetRows`, with the boolean SQL expression `guard` evaluated in the same statement, so under the same role
+ * membership and row-level security policies the rows are read with. Postgres checks role membership against the live
+ * catalog, not the transaction's snapshot: a check in a statement of its own can pass while the read beside it is
+ * filtered. `guard` is false when the expression is false or null; it comes back for an empty batch too.
+ */
+export async function readKeysetRowsGuarded(tx: BrainEngine, plan: DigestPlan, afterKey: readonly string[] | null, limit: number, guard: string): Promise<{ rows: KeysetRow[]; guard: boolean }> {
+  const { sql, params } = keysetSelect(plan, afterKey, limit, `pg_catalog.row_number() OVER (ORDER BY ${keysetOrder(plan)}) AS keyset_n`);
+  const rows = await keysetQuery(tx,
+    `SELECT coalesce((${guard}), false)::text AS keyset_guard, r.* FROM (SELECT 1) AS g LEFT JOIN LATERAL (${sql}) AS r ON true ORDER BY r.keyset_n`, params);
+  return { rows: rows.filter(r => r.keyset_n !== null && r.keyset_n !== undefined).map(r => keysetRow(plan, r)), guard: rows[0]?.keyset_guard === 'true' };
 }
 
 /** Up to `limit` rows strictly after `afterKey` as canonical row text, in key order. Run inside a digest transaction. */

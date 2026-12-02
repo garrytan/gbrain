@@ -125,10 +125,7 @@ fn format_version_is_the_last_shipped_row() {
         shipped, FORMAT_VERSIONS,
         "the shipped rows must be exactly FORMAT_VERSIONS"
     );
-    for row in rows
-        .iter()
-        .filter(|row| row.status == "reserved" || row.status == "opt-in")
-    {
+    for row in rows.iter().filter(|row| row.status == "reserved") {
         assert!(
             row.format > FORMAT_VERSION,
             "format {} is {} but this build already ships format {FORMAT_VERSION}",

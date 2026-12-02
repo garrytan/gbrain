@@ -14,7 +14,7 @@ import { readEpoch, readEpochState } from './evidence-epoch.ts';
 import { buildFollowStatus } from './follow-status.ts';
 import { readFaults, readShadowSummary } from './ledger.ts';
 import { storageReport, type StorageReport } from './managed-gate.ts';
-import { readSeedRecord, seedRecordPath, type SeedRecord } from './seed.ts';
+import { readSeedRecord, seedRecordEntryExists, type SeedRecord } from './seed.ts';
 import { seedPartialView, type SeedPartialView } from './seed-progress.ts';
 import { readShadowState, shadowBrainKey, shadowDirFor, shadowStatePath } from './state.ts';
 
@@ -87,7 +87,7 @@ export function seedStatus(record: SeedRecord | null, dir?: string): {
 
 /** Whether `seed.json` exists and this build can read it. */
 export function finishedSeedState(dir: string, record: SeedRecord | null = readSeedRecord(dir)): 'readable' | 'unreadable' | 'absent' {
-  return record ? 'readable' : existsSync(seedRecordPath(dir)) ? 'unreadable' : 'absent';
+  return record ? 'readable' : seedRecordEntryExists(dir) ? 'unreadable' : 'absent';
 }
 
 /** The evidence epoch id the configured brain's epoch file names, read synchronously from that file alone (no database,

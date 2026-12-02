@@ -87,7 +87,7 @@ function seen(engine: RustEngine): Set<string> {
  */
 const SCHEMA_READ_SETTINGS: ReadonlySet<string> = new Set([
   'gbrain.materializing_revision', 'gbrain.refresh_barrier',
-  'gbrain.trust_generation_bumped', 'gbrain.graduation_run',
+  'gbrain.trust_generation_bumped', 'gbrain.graduation_run', 'gbrain.shadow_capture_n',
 ]);
 /** Postgres's custom setting name: two or more simple identifiers separated by dots, here under `gbrain`. */
 const CUSTOM_SETTING_NAME = /^gbrain(\.[a-z_][a-z0-9_]*)+$/;

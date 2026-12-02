@@ -25,7 +25,7 @@ import { SHADOW_READ_MEMBERS } from '../src/shadow/reads.ts';
 import { buildProvisionalReport, renderProvisionalMarkdown } from '../src/shadow/report.ts';
 import { closeAllOwedAtExit, sampleWeight, ShadowSupervisor } from '../src/shadow/supervisor.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
-import { ensureEpoch } from '../src/shadow/evidence-epoch.ts';
+import { ensureEpoch, readEpochRaw } from '../src/shadow/evidence-epoch.ts';
 import { buildFollowStatus } from '../src/shadow/follow-status.ts';
 import { owedPath, readOwed, sampleQualifyingWeight, writeOwed, type OwedRecord } from '../src/shadow/write-compare.ts';
 import { wrapShadowEngine, type ShadowSink } from '../src/shadow/wrapper.ts';
@@ -465,6 +465,27 @@ describe('supervisor', () => {
     rmSync(h.dir, { recursive: true, force: true });
   });
 
+  // An idle serving process sends nothing, so only the watchdog can notice `stop` and let the child release the store.
+  test('turning shadow mode off in state.json ends an idle child at the next watchdog check, with no send', () => {
+    let enabled = true;
+    const h = harness({ stillEnabled: () => enabled, stateCheckMs: 30_000 });
+    expect(h.sup.send('x\n')).toBe(true);
+    h.children[0].stdout.write('{"t":"hb"}\n');
+    h.advance(10_000);
+    h.sup.checkHang();
+    expect(h.sup.disabled).toBeNull(); // still enabled, and the check is not due again until the full spacing has passed
+    enabled = false;
+    h.advance(15_000);
+    h.sup.checkHang();
+    expect(h.sup.disabled).toBeNull(); // 25 s since the last check: not due yet
+    h.advance(10_000);
+    h.sup.checkHang();
+    expect(h.sup.disabled).toBe('stopped');
+    expect(h.children[0].stdin.writableEnded).toBe(true); // the child's input ended: it closes the store and exits
+    expect(h.faults.map((f) => f.kind)).not.toContain('child_hung');
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+
   describe('a disable waits for the samples still being read back (the `settle` option) before the child\'s input ends', () => {
     const made: Array<ReturnType<typeof harness>> = [];
     const open = (overrides: Record<string, unknown>) => { const h = harness(overrides); made.push(h); return h; };
@@ -894,7 +915,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     h.done();
   });
 
-  test('samples the sampler cannot record while a disable settles (its lost-line append failed) are still owed, and sends stay refused; once the input has ended they are refused too', async () => {
+  test('samples the sampler cannot record while a disable settles (its lost-line append failed) are still owed, and sends stay refused; once the input has ended they are owed in a kept record that the next owner worker books', async () => {
     let enabled = true; let owedWhileSettling: boolean | undefined; let sentWhileSettling: boolean | undefined;
     const h = harness({ maxBufferedBytes: 1_000_000, stillEnabled: () => enabled, stateCheckMs: 0, settle: async () => { owedWhileSettling = h.sup.oweRefused(3); sentWhileSettling = h.sup.send(sample(9)); } }); // the settle's final handoff: the journal write failed, so the count goes to the supervisor
     expect(h.sup.send(sample(0))).toBe(true);
@@ -904,7 +925,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     expect(sentWhileSettling).toBe(false); // sends are refused from the disable on
     expect(owedWhileSettling).toBe(true); // was false: the refused count lived only in the sampler's memory, and the child's last record left it out
     expect(h.owed()).toMatchObject({ owed: 4, closed: true }); // the accepted sample and the three the settle could not record
-    expect(h.sup.oweRefused(1)).toBe(false); // the input has ended: nothing is owed to a child that is gone
+    expect(h.sup.oweRefused(1)).toBe(true); // the input has ended: the count is owed in a kept record of its own, booked once by the next owner worker (`receipt_orphaned`), never dropped
     h.done();
   });
 
@@ -1257,6 +1278,62 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
         expect(h.status()).toMatchObject({ state: 'measured' });
       } finally { h.done(); }
       function epoch(): string { return ensureEpoch(h.dir, INPUTS_S2D, NOW_S2D.getTime()).epoch_id; }
+    });
+
+    test('a refused sample is on disk the moment oweRefused returns: a hard exit before the keeper\'s timer leaves a record or a pending marker, never nothing (p4 outside-voice#14)', async () => {
+      const h = flakyHarness();
+      try {
+        h.sup.send(sample(0)); await turn(); const s0 = h.sessions[0]!; h.settle({ [s0]: 1 });
+        await h.respawn(0); h.clockBack();
+        expect(h.sup.oweRefused(1)).toBe(true);
+        // No await: a process killed right here has run no timer. What it leaves must make the next reader see the sample as owed.
+        const left = readdirSync(h.dir).filter((n) => /^write-(owed|pending)\.r/.test(n));
+        expect(left.length).toBeGreaterThan(0);
+        expect(h.status()).not.toMatchObject({ state: 'measured' });
+      } finally { h.done(); }
+    });
+
+    test('bi: a sample selected as its send finds shadow mode off, before any epoch exists, is owed durably (a kept record the next owner books as receipt_orphaned), never left only in memory', async () => {
+      let enabled = true;
+      const h = harness({ stillEnabled: () => enabled, stateCheckMs: 0 });
+      const { WriteTally, readWriteTally } = await import('../src/shadow/write-compare.ts');
+      const { samplerLossHooks } = await import('../src/shadow/attach.ts');
+      try {
+        expect(readEpochRaw(h.dir)).toBeNull(); // a freshly seeded brain: no worker has opened an epoch yet
+        const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, send: (line: string) => h.sup.send(line), owe: (n: number) => h.sup.owe(n), ...samplerLossHooks(h.dir, h.sup) });
+        const fn = async () => 1; const ctx = { engine: {}, inTransaction: false, mayWrite: () => true };
+        enabled = false; // shadow mode is turned off as the selected write is sent
+        await (sampler.wrap('addTag', fn, ctx as never) as () => Promise<unknown>)();
+        expect(h.sup.disabled).toBe('stopped');
+        await sampler.settle(10); await wait(60); // the disconnect's final handoff, then the keeper's publish
+        const names = readdirSync(h.dir).filter((n) => /^write-owed\.r/.test(n));
+        expect(names).toHaveLength(1); // was none: the count lived only in the sampler's memory and the disconnect dropped it
+        expect(readOwed(h.dir, names[0]!.slice('write-owed.'.length, -'.json'.length))).toMatchObject({ owed: 1, closed: true, child_exited: true });
+        const epoch = ensureEpoch(h.dir, INPUTS_S2D, NOW_S2D.getTime()).epoch_id; // shadow starts again: its first worker opens the epoch
+        new WriteTally(h.dir, () => epoch, () => true, process.pid, 'owner').recover();
+        expect(readWriteTally(h.dir, epoch)!.uncomparable_by_reason).toMatchObject({ receipt_orphaned: 1 });
+        expect(readdirSync(h.dir).filter((n) => /^write-owed\.r/.test(n))).toEqual([]);
+      } finally { h.done(); }
+    });
+
+    for (const owes of [true, false]) test(`F3: a lost line the append put in the file is counted once when its flush fails (${owes ? 'the refusal could be owed' : 'nothing could owe it'}): the sampler neither retries it nor owes it another way`, async () => {
+      const durable = await import('../src/core/fs-durable.ts');
+      const { WriteTally, readWriteTally, lostPath } = await import('../src/shadow/write-compare.ts');
+      const { samplerLossHooks } = await import('../src/shadow/attach.ts');
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-lost-once-'));
+      const epoch = ensureEpoch(dir, INPUTS_S2D, NOW_S2D.getTime()).epoch_id;
+      let failures = 1; const real = durable.flushFile;
+      const spy = spyOn(durable, 'flushFile').mockImplementation(((path: string) => { if (path === lostPath(dir, process.pid) && failures-- > 0) throw new Error('EIO'); return real(path); }) as never);
+      let owed = 0;
+      try {
+        const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, send: () => false, owe: (n: number) => { owed += n; return true; }, ...samplerLossHooks(dir, { oweRefused: (n: number) => { if (!owes) return false; owed += n; return true; } }) });
+        const fn = async () => 1; const ctx = { engine: {}, inTransaction: false, mayWrite: () => true };
+        await (sampler.wrap('addTag', fn, ctx as never) as () => Promise<unknown>)(); // the pipe refuses the sample; its lost line is appended, then the file flush fails
+        await sampler.settle(10); // the disconnect's final handoff
+        new WriteTally(dir, () => epoch, () => true, process.pid, 'owner').recover();
+        expect(readWriteTally(dir, epoch)!.uncomparable).toBe(1); // was 2 when nothing could owe it: the retry appended the line again
+        expect(owed).toBe(0); // was 1: the refusal was owed as well as written
+      } finally { spy.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
     });
 
     test('D1-F4: nothing durable (no writer call, no link, no flush) runs inside send(), on a cold start or a respawn; the first writer call comes in a later turn', async () => {

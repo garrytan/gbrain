@@ -1,0 +1,105 @@
+/**
+ * Deterministic entity views (GST-4444): find_conflicts (CLI `gbrain conflicts`) and entity_timeline (CLI
+ * `gbrain entity-timeline`). Zero LLM, derived on read from pages, facts and timeline rows (core/entity-views.ts),
+ * with paragraph-level citations. Remote callers read through their page and fact read gates.
+ */
+import type { Operation, OperationContext } from './contract.ts';
+import { opError } from './contract.ts';
+import { opTransport } from './op-fix.ts';
+import { parseSourceIdParam, slugOutsideCallerFence, sourceScopeOpts } from './context.ts';
+import { requestSourceScope } from './search-source-scope.ts';
+import type { ViewReadOpts } from '../entity-views.ts';
+
+const flag = (ctx: OperationContext, name: string) => (opTransport(ctx) === 'cli' ? `--${name.replace(/_/g, '-')}` : `\`${name}\``);
+
+async function readOpts(ctx: OperationContext, op: string, p: Record<string, unknown>): Promise<ViewReadOpts | null> {
+  const sourceIdParam = parseSourceIdParam(p.source_id, op);
+  const scope = sourceIdParam !== undefined ? await requestSourceScope(ctx, sourceIdParam, undefined) : sourceScopeOpts(ctx);
+  if (scope.sourceIds?.length === 0) return null;
+  const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
+  const fenced = Boolean(ctx.auth?.boundSlugPrefixes) || ctx.viaSubagent === true;
+  return {
+    sourceIds: scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null),
+    worldOnlyFacts: worldOnlyFacts(ctx.remote),
+    excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+    ...(fenced ? { pageAllowed: (slug: string) => !slugOutsideCallerFence(ctx, slug) } : {}),
+  };
+}
+
+function slugParam(ctx: OperationContext, op: string, p: Record<string, unknown>): string {
+  const slug = typeof p.slug === 'string' ? p.slug.trim() : '';
+  if (!slug) throw opError('invalid_params', `${op}: slug is required.`, `Pass the entity page slug as ${opTransport(ctx) === 'cli' ? 'the first argument' : '\`slug\`'}, for example companies/acme-example.`);
+  return slug;
+}
+
+function limitParam(ctx: OperationContext, op: string, value: unknown, max: number): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw opError('invalid_params', `${op}: limit ${String(value)} is not a whole number of 1 or more.`, `Pass ${flag(ctx, 'limit')} as a whole number from 1 to ${max}, or omit it.`);
+  }
+  return value;
+}
+
+function dateParam(ctx: OperationContext, op: string, field: string, value: unknown): string | undefined {
+  if (value === undefined || value === '') return undefined;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
+    throw opError('invalid_params', `${op}: ${field} "${String(value)}" is not a YYYY-MM-DD calendar date.`, `Pass ${flag(ctx, field)} as a date such as 2026-04-03.`);
+  }
+  return value;
+}
+
+const find_conflicts: Operation = {
+  name: 'find_conflicts',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'retrieval',
+  description: 'Conflict view of one entity, zero LLM: attributes your notes and facts give two or more values for, such as a city, a role or a metric, each value with its citations (page#paragraph or fact id, event time, quote), newest first. Use before stating a disputed fact. Paid judge findings: find_contradictions.',
+  params: {
+    slug: { type: 'string', required: true, description: 'Entity page slug, e.g. companies/acme-example.' },
+    source_id: { type: 'string', description: 'Read only this source.' },
+    limit: { type: 'number', description: 'Max conflicts (default 20, max 100).' },
+  },
+  scope: 'read',
+  annotations: { title: 'find_conflicts (zero LLM)', readOnlyHint: true },
+  handler: async (ctx, p) => {
+    const slug = slugParam(ctx, 'find_conflicts', p);
+    const limit = limitParam(ctx, 'find_conflicts', p.limit, 100);
+    const opts = await readOpts(ctx, 'find_conflicts', p);
+    const { entityConflicts } = await import('../entity-views.ts');
+    const view = opts ? await entityConflicts(ctx.engine, slug, { ...opts, ...(limit !== undefined ? { limit } : {}) })
+      : { found: false, entity: null, conflicts: [], scanned: { pages: 0, paragraphs: 0, facts: 0 }, truncated: false };
+    return { protocol_version: 1, slug, ...view };
+  },
+  cliHints: { name: 'conflicts', positional: ['slug'] },
+};
+
+const entity_timeline: Operation = {
+  name: 'entity_timeline',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'retrieval',
+  description: 'Timeline view of one entity, zero LLM: its timeline entries, entries on other pages that name it, and its dated facts (superseded and ended marked), oldest first, each with a citation (page#paragraph, fact or timeline id). One page\'s own rows: get_timeline.',
+  params: {
+    slug: { type: 'string', required: true, description: 'Entity page slug, e.g. people/alice-example.' },
+    after: { type: 'string', description: 'Events on or after this date (YYYY-MM-DD).' },
+    before: { type: 'string', description: 'Events on or before this date (YYYY-MM-DD).' },
+    source_id: { type: 'string', description: 'Read only this source.' },
+    limit: { type: 'number', description: 'Max events, newest kept (default 50, max 200).' },
+  },
+  scope: 'read',
+  annotations: { title: 'entity_timeline (zero LLM)', readOnlyHint: true },
+  handler: async (ctx, p) => {
+    const slug = slugParam(ctx, 'entity_timeline', p);
+    const limit = limitParam(ctx, 'entity_timeline', p.limit, 200);
+    const after = dateParam(ctx, 'entity_timeline', 'after', p.after);
+    const before = dateParam(ctx, 'entity_timeline', 'before', p.before);
+    const opts = await readOpts(ctx, 'entity_timeline', p);
+    const { entityTimeline } = await import('../entity-views.ts');
+    const view = opts ? await entityTimeline(ctx.engine, slug, { ...opts, ...(limit !== undefined ? { limit } : {}), ...(after ? { after } : {}), ...(before ? { before } : {}) })
+      : { found: false, entity: null, events: [], truncated: false };
+    return { protocol_version: 1, slug, ...view };
+  },
+  cliHints: { name: 'entity-timeline', positional: ['slug'] },
+};
+
+export const viewsOperations: Operation[] = [find_conflicts, entity_timeline];

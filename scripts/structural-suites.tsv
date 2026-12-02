@@ -450,13 +450,14 @@ test/setup-pi-skill-extension.test.ts	(file-level)	8	readFileSync
 test/shadow-adapter-identity.test.ts	parallel branches	5	readFileSync
 test/shadow-drill.test.ts	the probe of the opened copy	7	readFileSync
 test/shadow-drill.test.ts	the stop word list is the Rust engine list (review round 2)	2	readFileSync
+test/shadow-follow-units.test.ts	follow child	15	readFileSync
 test/shadow-process-bookkeeping-map.test.ts	process bookkeeping members in the shadow write map	1	readFileSync
 test/shadow-replay.test.ts	comparison	2	readFileSync
 test/shadow-replay.test.ts	replay child (in-memory arms)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship final review of the queued head)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship pass 2)	3	readFileSync
 test/shadow-replay.test.ts	the per-brain hash key (review of 3e7a623341)	3	readFileSync
-test/shadow-write-order-switch.test.ts	the Postgres sampling switch is for tests only	2	readFileSync
+test/shadow-write-order-switch.test.ts	the in-transaction sampling switch is for tests only	1	readFileSync
 test/shared-skills-adoption-keeps-files.test.ts	re-adoption after a reviewed SKILL.md edit (${name})	12	readFileSync
 test/shared-skills-case-collisions.test.ts	two skills cannot publish paths that collide by letter case (${name})	7	readFileSync
 test/shared-skills-catalog.test.ts	(file-level)	22	readFileSync
@@ -464,7 +465,7 @@ test/shared-skills-export.serial.test.ts	(file-level)	15	readFileSync
 test/shared-skills-import-closure.test.ts	(file-level)	28	readFileSync
 test/shared-skills-init.serial.test.ts	real combined brain initialization	6	readFileSync
 test/shared-skills-migration-cli.serial.test.ts	(file-level)	1	readFileSync
-test/shared-skills-optimizer.serial.test.ts	(file-level)	15	readFileSync
+test/shared-skills-optimizer.serial.test.ts	(file-level)	16	readFileSync
 test/shared-skills-publication-sparse.test.ts	(file-level)	4	readFileSync
 test/shared-skills-setup.test.ts	packaged default skills	2	readFileSync
 test/shared-skills-setup.test.ts	shared-skills migration recovery (#5569, #5476, A-NEW-4)	4	readFileSync
@@ -503,6 +504,7 @@ test/skillpack-scaffold.test.ts	runScaffold — IRON-RULE regressions (R1, R2)	3
 test/skillpack-scaffold.test.ts	runScaffold — happy path	3	readFileSync
 test/skillpack-scrub-legacy.test.ts	runScrubLegacy	8	readFileSync
 test/skillpack-writer-guard.test.ts	(file-level)	6	readFileSync
+test/skills-loop-observe.test.ts	skill-saved hooks	10	readFileSync
 test/skills-loop-retire.test.ts	retire	6	readFileSync
 test/skills-loop-retire.test.ts	review follow-ups	3	readFileSync
 test/skills-loop.test.ts	activate	22	readFileSync

@@ -61,11 +61,21 @@ use std::path::Path;
 ///   upgrade deletes every one in its one write transaction (`legacy_postings.rs`); a format-13
 ///   brain keeps its pending keyword records, which live under `R`, not `T`. The addon's
 ///   `searchKeyword` answers as `searchKeywordArm` (`search.rs`). A build that stops at format 13
-///   refuses a format-14 brain. The trunk may renumber this at merge by landing order: change this
-///   constant only; every test and the upgrade read it.
-pub const FORMAT_VERSION: u32 = 14;
+///   refuses a format-14 brain.
+/// - 20 (formats 15, 17 and 19 are held by other lanes, 16 is void and none is opened by this build;
+///   18 is the commit log format, opened only with the log on, see `LOG_FORMAT_VERSION`): on a store
+///   with one writer, each write that stages keyword postings moves a slice of the pending records
+///   into the postings (`keyword/prefold.rs`), so a pending document's posting keys may hold terms
+///   its forward record does not list. Every keyword read still takes the pending record. The
+///   upgrade writes no record: a format-14 brain has no pre-folded key. A build that stops at
+///   format 14 would leave a dropped term's pre-folded key behind on its next edit, so it refuses
+///   a format-20 brain. Format 19 is claimed by a lane whose stores are not pushed yet, so this
+///   change takes the next free number above the census maximum when it was pushed; the
+///   trunk may renumber it at merge by landing order: change this constant only; every test and
+///   the upgrade read it.
+pub const FORMAT_VERSION: u32 = 20;
 /// Every format version this build can open. Addon exports list these as `formatVersions`.
-pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, FORMAT_VERSION];
+pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, FORMAT_VERSION];
 /// The commit log format (`commit_log.rs`, registry row `opt-in`): a brain opened with the commit
 /// log on (`GBRAIN_RUST_MULTIUSER=1`). Its records are a base format's shapes; the format record
 /// keeps that base as `log.base_format`. A new brain never starts here, `FORMAT_VERSIONS` does not
@@ -84,6 +94,7 @@ pub const OPENED_FORMATS: &[u32] = &[
     9,
     12,
     13,
+    14,
     FORMAT_VERSION,
     LOG_FORMAT_VERSION,
 ];
@@ -132,7 +143,13 @@ pub(crate) fn check_version_in(version: u32, known: &[u32]) -> Result<()> {
         .filter(|v| *v != LOG_FORMAT_VERSION)
         .collect();
     let newest = known.last().copied().unwrap_or(0);
-    let why = if version > newest { "newer" } else { "older" };
+    // The commit log format counts as newer whatever its number: a build without the log refuses it as
+    // a format it has no way to read, and the base formats may have passed its number.
+    let why = if version > newest || version == LOG_FORMAT_VERSION {
+        "newer"
+    } else {
+        "older"
+    };
     Err(StoreError::new(
         FORMAT_UNKNOWN,
         format!(

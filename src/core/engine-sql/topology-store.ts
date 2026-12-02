@@ -17,6 +17,7 @@ import type { WriteRequest } from '../persistence/model.ts';
 import type { TopologyChange } from './persistence-claims.ts';
 import { removedSourceRescrubStatement, sourceIncarnationDeleteStatement } from './sources.ts';
 import { sqlContentReceiptStore, type ContentReceiptStore } from './writer-admin.ts';
+import { scrubCapturedPages } from '../persistence/capture-scrub.ts';
 
 type RawSql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -364,7 +365,12 @@ export function sqlTopologyStore(exec: RawSql): TopologyStore {
     bindingDigests: sourceId => exec.executeRaw<{ digest: string | null }>(BINDING_DIGESTS_SQL, [sourceId]),
     retireState: (sourceId, expiredOnly) => first(expiredOnly ? RETIRE_STATE_EXPIRED_SQL : RETIRE_STATE_SQL, [sourceId]),
     oauthClientOf: async sourceId => (await first<{ client_id: string }>(OAUTH_CLIENT_OF_SQL, [sourceId]))?.client_id ?? null,
-    deletePageBatch: async (sourceId, limit) => (await exec.executeRaw(DELETE_PAGE_BATCH_SQL, [sourceId, limit])).length,
+    deletePageBatch: async (sourceId, limit) => {
+      const rows = await exec.executeRaw<{ id: number | string }>(DELETE_PAGE_BATCH_SQL, [sourceId, limit]);
+      // The batch's Postgres write-capture images hold the deleted pages' bodies (shadow write capture); a no-op with no capture.
+      await scrubCapturedPages(exec, sourceId, [], rows.map(row => Number(row.id)));
+      return rows.length;
+    },
     isExpiredArchive: async sourceId => (await exec.executeRaw(EXPIRED_ARCHIVE_ROW_SQL, [sourceId])).length > 0,
     updateSourceRoot: (id, localPath, name, config) => run(UPDATE_SOURCE_ROOT_SQL, [id, localPath, name, JSON.stringify(config)]),
     insertSource: (id, name, localPath, config, incarnation) => run(INSERT_SOURCE_SQL, [id, name, localPath, JSON.stringify(config), incarnation]),

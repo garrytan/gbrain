@@ -216,6 +216,7 @@ pub const KW_PAGE_FORWARD: u8 = 0x06;
 pub const KW_CHUNK_PENDING: u8 = 0x07;
 pub const KW_PAGE_PENDING: u8 = 0x08;
 pub const KW_PENDING_COUNT: u8 = 0x09;
+pub const KW_PREFOLD_CURSOR: u8 = 0x0A;
 
 /// `R kind len(2) text`: the start of the postings of one lexeme or basename. The length prefix
 /// keeps one text's range apart from a longer text that starts with it.
@@ -291,6 +292,12 @@ pub fn page_pending(page_id: u64) -> Vec<u8> {
 /// `R 0x09`: how many pending records exist (8-byte little-endian i64).
 pub fn keyword_pending_count() -> Vec<u8> {
     vec![TRIGRAM, KW_PENDING_COUNT]
+}
+
+/// `R 0x0A`: the posting key after which the next pre-fold step starts (store format 20,
+/// `keyword/prefold.rs`); absent when the walk starts at the first pending entry.
+pub fn keyword_prefold_cursor() -> Vec<u8> {
+    vec![TRIGRAM, KW_PREFOLD_CURSOR]
 }
 
 /// `P source \0 slug`
