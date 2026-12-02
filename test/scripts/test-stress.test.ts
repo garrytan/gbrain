@@ -212,6 +212,29 @@ describe('test:stress runner', () => {
     });
   }
 
+  const RUN_STEP = "      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n";
+  const CHECK_STEP = '      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n';
+  for (const [what, wf] of [
+    ['a require-executed step whose failure is ignored', `jobs:\n  claims:\n    steps:\n${RUN_STEP}${CHECK_STEP}        continue-on-error: true\n`],
+    ['a receipt step whose failure is ignored', `jobs:\n  claims:\n    steps:\n${RUN_STEP}        continue-on-error: \${{ true }}\n${CHECK_STEP}`],
+    ['a job whose failure is ignored', `jobs:\n  claims:\n    continue-on-error: true\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
+  ] as const) {
+    test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
+      const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+      const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain('zero tests executed');
+    });
+  }
+
+  test('a switched-off receipt step for the file does not hide a later one that runs', () => {
+    const wf = `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        if: false\n')}${RUN_STEP}${CHECK_STEP}`;
+    const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+    const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+    expect(r.code, r.out).toBe(0);
+    expect(r.manifest.files[0]).toMatchObject({ status: 'not-stressed', reason: expect.stringContaining('.github/workflows/claims.yml supplies the prerequisite') });
+  });
+
   test('a nested list item inside the receipt step does not split the step away from its env', () => {
     const wf = "jobs:\n  claims:\n    steps:\n      - name: run\n        run: |\n          bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        with:\n          paths:\n            - a\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n";
     const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });

@@ -84,6 +84,18 @@ describe.skipIf(!DB)('test:stress with a database', () => {
     expect(arm.iterations).toHaveLength(1);
   }, 150_000);
 
+  test('a skip record is found when --out is a sibling directory whose name starts with the checkout\'s name', () => {
+    const root = tree({
+      'test/needs-addon.test.ts': needsAddon({ note: 'GBRAIN_TEST_REQUIRE_FIXTURE_ADDON' }),
+      '.github/workflows/claims.yml': CLAIMS,
+    });
+    const out = `${root}-results`;
+    dirs.push(out);
+    const r = spawnSync(process.execPath, [RUNNER, 'test/needs-addon.test.ts', '--postgres', '--iterations', '1', '--out', out], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
+    expect(r.stdout).not.toContain('the PostgreSQL arm never connected');
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+  }, 150_000);
+
   for (const [what, file] of [
     ['bare JUnit skips with no record of why', needsAddon()],
     ['a skip record that names a variable its owning lane does not set', needsAddon({ note: 'GBRAIN_TEST_REQUIRE_OTHER' })],
@@ -96,6 +108,24 @@ describe.skipIf(!DB)('test:stress with a database', () => {
       expect(r.stdout).toContain('the PostgreSQL arm never connected');
     }, 150_000);
   }
+
+  test('the E2E wrapper itself serves no transaction on the database of a file that never connects', async () => {
+    const root = tree({ 'never.test.ts': "import { test } from 'bun:test';\ntest.skipIf(true)('never connects', () => {});\n" });
+    const name = `gbrain_stress_wrapper_${process.pid}_test`;
+    const admin = postgres(DB!, { max: 1, onnotice: () => {} });
+    try {
+      await admin.unsafe(`DROP DATABASE IF EXISTS "${name}"`);
+      await admin.unsafe(`CREATE DATABASE "${name}"`);
+      const url = new URL(DB!); url.pathname = `/${name}`;
+      spawnSync('bash', [join(REPO, 'scripts/run-e2e.sh'), join(root, 'never.test.ts')], { cwd: REPO, encoding: 'utf8', env: { ...process.env, DATABASE_URL: url.toString() }, timeout: 120_000 });
+      await Bun.sleep(1000);
+      const [row] = await admin`SELECT (xact_commit + xact_rollback)::int AS n FROM pg_stat_database WHERE datname = ${name}`;
+      expect(Number(row?.n ?? 0)).toBe(0);
+    } finally {
+      await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      await admin.end({ timeout: 5 });
+    }
+  }, 150_000);
 
   test('a platform skip rule does not excuse a database arm that never connected', () => {
     const root = tree({ 'test/gated.test.ts': "import { test } from 'bun:test';\nconst unix = process.platform !== 'win32';\ntest.skipIf(!unix || !!process.env.DATABASE_URL)('runs only without a database', () => {});\n" });
