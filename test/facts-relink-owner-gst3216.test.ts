@@ -464,4 +464,73 @@ for (const backend of testBackends()) describe(`[${backend}] preview and apply o
     expect(a2).toMatchObject({ moved: 1, changed: 0 });
     expect((await readRecordedOwnerEntities(db, sourceId)).map(e => e.entity_slug)).toEqual([pageC]);
   });
+
+  if (backend === 'postgres') test('concurrent READ COMMITTED publications and move-entity prune never drop an active prior owner entity', async () => {
+    await session(null, false, false, 'pg-race-1');
+    const idA = { member: null, identifiers: [], pages: [], skipped_sources: [], conflicts: [], entity: { slug: 'people/race-a', basis: 'identifier_page' as const, source_id: sourceId } };
+    const idB = { member: null, identifiers: [], pages: [], skipped_sources: [], conflicts: [], entity: { slug: 'people/race-b', basis: 'identifier_page' as const, source_id: sourceId } };
+    const idC = { member: null, identifiers: [], pages: [], skipped_sources: [], conflicts: [], entity: { slug: 'people/race-c', basis: 'identifier_page' as const, source_id: sourceId } };
+    // Seed an existing row so txB enters ON CONFLICT DO UPDATE while waiting on txA's row lock.
+    await recordOwnerEntityChoice(db, sourceId, idC, 'people/race-c');
+
+    let txAReady!: () => void;
+    const txAReadyP = new Promise<void>(r => { txAReady = r; });
+    let releaseTxA!: () => void;
+    const releaseTxAP = new Promise<void>(r => { releaseTxA = r; });
+
+    const txAP = db.transaction(async tx => {
+      await tx.executeRaw(
+        `INSERT INTO facts(source_id,entity_slug,fact,source,source_markdown_slug,source_session,row_num) VALUES ($1,$2,'I live in Race City A.',$3,$4,'race-a',1)`,
+        [sourceId, 'people/race-a', source, page],
+      );
+      await recordOwnerEntityChoice(tx, sourceId, idA, 'people/race-a');
+      txAReady();
+      await releaseTxAP;
+    });
+    await txAReadyP;
+
+    const txBP = db.transaction(async tx => {
+      await tx.executeRaw(
+        `INSERT INTO facts(source_id,entity_slug,fact,source,source_markdown_slug,source_session,row_num) VALUES ($1,$2,'I live in Race City B.',$3,$4,'race-b',2)`,
+        [sourceId, 'people/race-b', source, page],
+      );
+      // Starts ON CONFLICT DO UPDATE before txA commits, blocks on op_checkpoints row lock.
+      await recordOwnerEntityChoice(tx, sourceId, idB, 'people/race-b');
+    });
+    // Give txB time to enter ON CONFLICT and block on txA's row lock before txA commits.
+    await new Promise(r => setTimeout(r, 150));
+    releaseTxA();
+    await Promise.all([txAP, txBP]);
+
+    const slugs = (await readRecordedOwnerEntities(db, sourceId)).map(e => e.entity_slug);
+    expect(slugs).toContain('people/race-a');
+    expect(slugs).toContain('people/race-b');
+
+    // Mode B (--move-entity prune) must also serialize on op_checkpoints before reading active facts,
+    // so a concurrent publication for people/race-d is never pruned under READ COMMITTED.
+    const idD = { member: null, identifiers: [], pages: [], skipped_sources: [], conflicts: [], entity: { slug: 'people/race-d', basis: 'identifier_page' as const, source_id: sourceId } };
+    const idE = { member: null, identifiers: [], pages: [], skipped_sources: [], conflicts: [], entity: { slug: 'people/race-e', basis: 'identifier_page' as const, source_id: sourceId } };
+    let txDReady!: () => void;
+    const txDReadyP = new Promise<void>(r => { txDReady = r; });
+    let releaseTxD!: () => void;
+    const releaseTxDP = new Promise<void>(r => { releaseTxD = r; });
+    const txDP = db.transaction(async tx => {
+      await tx.executeRaw(
+        `INSERT INTO facts(source_id,entity_slug,fact,source,source_markdown_slug,source_session,row_num) VALUES ($1,$2,'I live in Race City D.',$3,$4,'race-d',3)`,
+        [sourceId, 'people/race-d', source, page],
+      );
+      await recordOwnerEntityChoice(tx, sourceId, idD, 'people/race-d');
+      txDReady();
+      await releaseTxDP;
+    });
+    await txDReadyP;
+    const txPruneP = db.transaction(async tx => {
+      await recordOwnerEntityChoice(tx, sourceId, idE, 'people/race-e', { prune: ['people/race-d'] });
+    });
+    await new Promise(r => setTimeout(r, 150));
+    releaseTxD();
+    await Promise.all([txDP, txPruneP]);
+    const slugsAfterPrune = (await readRecordedOwnerEntities(db, sourceId)).map(e => e.entity_slug);
+    expect(slugsAfterPrune).toContain('people/race-d');
+  }, 30_000);
 });

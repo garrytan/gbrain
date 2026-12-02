@@ -121,12 +121,12 @@ async function fileLocation(engine: BrainEngine, source: Source, page: StoredPag
   if (!isWriteTargetContained(path, dir)) throw drift(source.id, page.slug, brainFlag);
   const top = git(dir, ['rev-parse', '--show-toplevel']);
   if (top.code !== 0) {
-    if (/not a git repository/i.test(top.stderr)) return { mode: 'google_file' as const, path, root: dir, rel };
+    if (/not a git repository \(or any /i.test(top.stderr)) return { mode: 'google_file' as const, path, root: dir, rel };
     throw opError('git_unavailable', `Could not inspect Git state for ${dir}: ${top.stderr.trim() || 'git rev-parse failed'}`,
       'Fix the Git repository permissions or safe.directory configuration before retrying.');
   }
   const repo = top.stdout.trim();
-  const tracked = git(repo, ['ls-files', '--error-unmatch', '--', path]);
+  const tracked = git(repo, ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', path]);
   if (tracked.code === 0) return { mode: 'google_git' as const, path, root: dir, rel, repo };
   if (tracked.code === 1) return { mode: 'google_file' as const, path, root: dir, rel };
   throw opError('git_unavailable', `Could not check Git tracking state for ${path}: ${tracked.stderr.trim() || 'git ls-files failed'}`,
@@ -227,8 +227,8 @@ async function checkItem(engine: BrainEngine, manifest: Manifest, item: Item, br
   return { source, page };
 }
 
-async function applySpeakerOwnerPatchInTx(tx: BrainEngine, manifest: Manifest, item: Item, beforePatch?: (source: Source, page: StoredPage) => Promise<void>): Promise<Outcome> {
-  const checked = await checkItem(tx, manifest, item, undefined, false);
+async function applySpeakerOwnerPatchInTx(tx: BrainEngine, manifest: Manifest, item: Item, beforePatch?: (source: Source, page: StoredPage) => Promise<void>, verifyFile = false): Promise<Outcome> {
+  const checked = await checkItem(tx, manifest, item, undefined, verifyFile);
   if (typeof checked === 'string') return checked;
   const { source, page } = checked;
   const current = await readProjectionSnapshot(tx, item.slug, source.id, { allowUnsealed: true });
@@ -296,8 +296,16 @@ export async function prepareIdentityBackfill(engine: BrainEngine, row: WriteReq
     }
   }
   if (!file && item.file_mode !== 'database') throw drift(m.source_id, item.slug);
-  return { file, observedRevision: item.revision, deferEmbedding: true, apply: tx => withTrustKeep(tx, ['pages','facts'], async () => {
-    const status = await applySpeakerOwnerPatchInTx(tx, m, item);
+  const validate = async (tx: BrainEngine) => {
+    if (item.file_mode !== 'database') return;
+    const live = await checkItem(tx, m, item, undefined, true);
+    if (live === 'file_drift') throw drift(m.source_id, item.slug);
+    if (typeof live === 'string') throw new OperationError('revision_conflict', 'The page or its owner changed before publication.',
+      `Preview the source again with gbrain identity backfill --source ${m.source_id} --json.`);
+  };
+  return { file, observedRevision: item.revision, deferEmbedding: true, validate, apply: tx => withTrustKeep(tx, ['pages','facts'], async () => {
+    const status = await applySpeakerOwnerPatchInTx(tx, m, item, undefined, item.file_mode === 'database');
+    if (status === 'file_drift') throw drift(m.source_id, item.slug);
     if (status !== 'applied') throw new OperationError('revision_conflict', 'The page or its owner changed before publication.',
       `Preview the source again with gbrain identity backfill --source ${m.source_id} --json.`);
     return { status };
@@ -364,6 +372,8 @@ async function writeUnmanagedFile(tx: BrainEngine, source: Source, page: StoredP
     const prev = process.env[COMMIT_LOCK_ENV];
     process.env[COMMIT_LOCK_ENV] = lock.lockPath;
     try {
+      const liveLoc = await fileLocation(tx, source, page, brainFlag);
+      if (liveLoc?.mode !== 'google_git' || liveLoc.repo !== loc.repo || liveLoc.path !== loc.path) throw drift(source.id, item.slug, brainFlag);
       const content = await replaceGoogleFile(tx, source, item, loc.path, brainFlag);
       commitAndPush({ repo: loc.repo, paths: [loc.path], message });
       if (readReviewedFile(loc.path, source.id, item.slug, brainFlag) !== content) throw drift(source.id, item.slug, brainFlag);

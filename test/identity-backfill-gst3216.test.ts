@@ -441,6 +441,61 @@ for (const backend of testBackends()) describe(`[${backend}] connector files dur
         await expect(previewIdentityBackfill(engine, { sourceId, slugs: [slug3] })).rejects.toMatchObject({ code: 'git_unavailable' });
       } finally { gitErrSpy.mockRestore(); }
       expect(readFileSync(gPath3, 'utf8')).not.toContain('speaker_owner: ');
+
+      // Broken gitdir diagnostic ("fatal: not a git repository: '<gitdir>'") must also throw git_unavailable, not treat as non-git dir.
+      const brokenGitSpy = spyOn(gitRunMod, 'git').mockImplementation(() => ({ code: 128, stdout: '', stderr: "fatal: not a git repository: '/broken/.git'" }));
+      try {
+        await expect(previewIdentityBackfill(engine, { sourceId, slugs: [slug3] })).rejects.toMatchObject({ code: 'git_unavailable' });
+      } finally { brokenGitSpy.mockRestore(); }
+
+      // Untracked bracketed filename must use literal pathspec matching, never matching tracked sibling emails/a.md.
+      const trackedSibling = join(gDir, 'emails', 'a.md');
+      mkdirSync(dirname(trackedSibling), { recursive: true });
+      writeFileSync(trackedSibling, 'sibling');
+      gGit('add', 'emails/a.md');
+      gGit('commit', '-m', 'track sibling a.md');
+      const bracketRel = 'emails/[a].md';
+      const bracketPath = join(gDir, bracketRel);
+      const bracketSlug = 'emails/bracket-a';
+      writeFileSync(bracketPath, md3);
+      await importFromContent(engine, bracketSlug, md3, { sourceId, sourcePath: bracketRel, noEmbed: true, content_author: 'connector:google' });
+      const pBracket = await previewIdentityBackfill(engine, { sourceId, slugs: [bracketSlug] });
+      expect(pBracket.eligible).toBe(1);
+      expect(pBracket.items[0]!.file_mode).toBe('google_file');
+
+      // Re-checking git tracking inside the commit lock refuses file_drift if another lock holder untracks the file during retry.
+      const t4 = { threadId: 'gdir-untrack-race', account, messages: [msg(`Alice Example <${account}>`, ['SENT'])] };
+      const { relPath: rel4, markdown: md4 } = renderThreadPage(t4)!;
+      const gPath4 = join(gDir, rel4);
+      const slug4 = slugifyPath(rel4);
+      mkdirSync(dirname(gPath4), { recursive: true });
+      writeFileSync(gPath4, md4);
+      gGit('add', rel4);
+      gGit('commit', '-m', 'track rel4 before untrack race');
+      await importFromContent(engine, slug4, md4, { sourceId, sourcePath: rel4, noEmbed: true, content_author: 'connector:google' });
+      const p4 = await previewIdentityBackfill(engine, { sourceId, slugs: [slug4] });
+      expect(p4.items[0]!.file_mode).toBe('google_git');
+      const headBeforeRace = gGit('rev-parse', 'HEAD');
+      const { OperationError } = await import('../src/core/ops/contract.ts');
+      const realAcquire = commitPushMod.acquireCommitLock;
+      let acquireAttempts = 0;
+      const untrackSpy = spyOn(commitPushMod, 'acquireCommitLock').mockImplementation((root: string, waitMs?: number) => {
+        acquireAttempts++;
+        if (acquireAttempts === 1) {
+          gGit('rm', '--cached', '--', rel4);
+          throw new OperationError('commit_lock_busy', 'Lock held by another writer', 'Retry once.');
+        }
+        return realAcquire(root, waitMs);
+      });
+      let res4: Awaited<ReturnType<typeof applyIdentityBackfill>>;
+      try {
+        res4 = await applyIdentityBackfill(engine, cfg, { sourceId, slugs: [slug4], expect: p4.preview_hash, retryDelayMs: 1 });
+      } finally { untrackSpy.mockRestore(); }
+      expect(acquireAttempts).toBe(2);
+      expect(res4).toMatchObject({ applied: 0, file_drift: 1 });
+      expect(gGit('rev-parse', 'HEAD')).toBe(headBeforeRace);
+      expect(gGit('ls-files', '--', rel4)).toBe('');
+      expect(readFileSync(gPath4, 'utf8')).not.toContain('speaker_owner: ');
     } finally { rmSync(gDir, { recursive: true, force: true }); }
   }, 60_000);
 });
@@ -483,6 +538,35 @@ for (const backend of testBackends()) test(`[${backend}] managed resume refuses 
     writeFileSync(gFile, mailMd);
     const applied = await applyIdentityBackfill(engine, ctx.config, { sourceId, expect: preview.preview_hash });
     expect(applied).toMatchObject({ applied: 0, file_drift: 1 });
+    expect((await readSpeakerOwners(engine, [{ source_id: sourceId, slug: gSlug }]))[0]?.status).toBe('absent');
+
+    // Also verify post-prepare topology drift: prepare while write-through is disabled, then enable write-through before validate/apply.
+    await engine.setConfig('sync.write_through', 'false');
+    _resetWriteThroughCacheForTest();
+    rmSync(gFile, { force: true });
+    await saveApprovedSet(engine, { command: 'identity-backfill', hash: preview.preview_hash }, [preview]);
+    const { prepareIdentityBackfill, IDENTITY_BACKFILL_INTENT } = await backfill();
+    const { maintenancePreflight } = await import('../src/core/persistence/prepared-maintenance.ts');
+    const auth = await maintenancePreflight(engine, sourceId);
+    const snap = await engine.readPageSnapshot(gSlug, { sourceId });
+    const fakeRow = {
+      id: '00000000-0000-4000-a000-000000000001',
+      source_id: sourceId,
+      source_incarnation: preview.source_incarnation,
+      slug: gSlug,
+      page_id: preview.items[0]!.page_id,
+      worktree_id: null,
+      authority: auth!.writer,
+      intent: { kind: IDENTITY_BACKFILL_INTENT, expected_revision: snap!.revision, preview_hash: preview.preview_hash },
+    } as never;
+    const prepared = await prepareIdentityBackfill(engine, fakeRow);
+    expect(prepared.file).toBeUndefined();
+    await engine.setConfig('sync.write_through', 'true');
+    _resetWriteThroughCacheForTest();
+    writeFileSync(gFile, mailMd);
+    expect(prepared.validate).toBeDefined();
+    await expect(engine.transaction(tx => prepared.validate!(tx))).rejects.toMatchObject({ code: 'file_database_drift' });
+    await expect(engine.transaction(tx => prepared.apply(tx, snap))).rejects.toMatchObject({ code: 'file_database_drift' });
     expect((await readSpeakerOwners(engine, [{ source_id: sourceId, slug: gSlug }]))[0]?.status).toBe('absent');
   }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined, setup: async ({ engine }) => {
     await engine.executeRaw('UPDATE sources SET config=$1::text::jsonb WHERE id=$2', [JSON.stringify({ kind: 'google', g_account: account }), sourceId]);

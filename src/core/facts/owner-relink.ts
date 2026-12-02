@@ -3,7 +3,7 @@ import type { BrainEngine, FactAttribution } from '../engine.ts';
 import type { Page } from '../types.ts';
 import type { FactVisibility } from './visibility.ts';
 import type { OwnerEntityBasis } from '../identity/owner.ts';
-import { activeDerivedOwnerEntities, ownerEntityBasis, readRecordedOwnerEntities, recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
+import { ownerEntityBasis, readRecordedOwnerEntities, recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
 import { readSpeakerOwners } from '../identity/speaker-owner.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -397,8 +397,7 @@ async function applyBatch(db: BrainEngine, batch: Batch): Promise<number> {
     if (!manifest) await recordOwnerEntityChoice(db, sourceId, resolved.identity, batch.to_entity);
   }
   if (manifest && moving.length + already === ids.length) {
-    const remaining = await activeDerivedOwnerEntities(db, sourceId, manifest.from_entities);
-    if (!remaining.length) await recordOwnerEntityChoice(db, sourceId, resolved.identity, batch.to_entity);
+    await recordOwnerEntityChoice(db, sourceId, resolved.identity, batch.to_entity, { prune: manifest.from_entities });
   }
   return moving.length + already;
 }

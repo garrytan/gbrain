@@ -73,15 +73,21 @@ export function ownerEntityBasis(identity: OwnerIdentity, sourceId: string, enti
   return entitySlug === RESERVED_OWNER_SLUG ? 'reserved_page' : 'member_page';
 }
 
-export async function recordOwnerEntityChoice(tx: BrainEngine, sourceId: string, identity: OwnerIdentity, entitySlug: string): Promise<void> {
+export async function recordOwnerEntityChoice(
+  tx: BrainEngine,
+  sourceId: string,
+  identity: OwnerIdentity,
+  entitySlug: string,
+  opts?: { prune?: readonly string[] },
+): Promise<void> {
+  await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', [OWNER_ENTITY_RECORD_OP, sourceId]);
   const src = (await listSourceOwnerRecords(tx, sourceId))[0];
   if (!src) return;
   const basis = ownerEntityBasis(identity, sourceId, entitySlug);
-  const sameMember = src.entries.filter(entry => entry.member === identity.member);
-  const current = sameMember.find(entry => entry.entity_slug === entitySlug);
-  const others = sameMember.filter(entry => entry.entity_slug !== entitySlug);
-  const activeOthers = others.length ? new Set(await activeDerivedOwnerEntities(tx, sourceId, others.map(entry => entry.entity_slug))) : new Set<string>();
-  if (current && current.basis === basis && activeOthers.size === others.length) return;
+  const prune = opts?.prune?.length ? [...new Set(opts.prune.filter(slug => slug !== entitySlug))] : [];
+  const current = src.entries.find(entry => entry.member === identity.member && entry.entity_slug === entitySlug);
+  if (current && current.basis === basis && !prune.length) return;
+  if (prune.length && (await activeDerivedOwnerEntities(tx, sourceId, prune)).length) return;
   const nextEntry: RecordedOwnerEntity = {
     source_id: src.source_id,
     source_incarnation: src.source_incarnation,
@@ -99,15 +105,10 @@ export async function recordOwnerEntityChoice(tx: BrainEngine, sourceId: string,
        WHERE (e->>'source_id') = $2 AND (e->>'source_incarnation') = $4
          AND (
            (e->>'member') IS DISTINCT FROM $5::text
-           OR ((e->>'entity_slug') <> $6::text AND EXISTS (
-             SELECT 1 FROM facts f
-             WHERE f.source_id = $2 AND f.entity_slug = (e->>'entity_slug')
-               AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
-               AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source <> ALL($7::text[])
-           ))
+           OR ((e->>'entity_slug') <> $6::text AND NOT ((e->>'entity_slug') = ANY($7::text[])))
          )),
        '[]'::jsonb
      ) || $3::text::jsonb, updated_at = now()`,
-    [OWNER_ENTITY_RECORD_OP, sourceId, JSON.stringify([nextEntry]), src.source_incarnation, identity.member, entitySlug, [...AUDIT_ROW_SOURCES]],
+    [OWNER_ENTITY_RECORD_OP, sourceId, JSON.stringify([nextEntry]), src.source_incarnation, identity.member, entitySlug, prune],
   );
 }
