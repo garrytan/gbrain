@@ -462,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             row.next_attempt_at.as_deref(),
-            Some("2026-11-20T12:00:00.000Z")
+            Some("2026-11-20T12:00:00.000000Z")
         );
         assert_eq!(
             (
