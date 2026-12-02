@@ -2,6 +2,64 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.290] - 2026-12-02
+
+### Preregister 18-Papers B1 paragraph citations, full-mode refresh, and starter-surface entity views eval
+
+- Added the preregistration and machine-readable registry entry for 18-Papers B1 (`GST-4402`) on gbrain `v0.60.793.0` in [docs/benchmarks/2026-12-01-b1-citations-entity-views-preregistration.md](docs/benchmarks/2026-12-01-b1-citations-entity-views-preregistration.md) and [docs/benchmarks/preregistrations.d/b1-citations-entity-views.json](docs/benchmarks/preregistrations.d/b1-citations-entity-views.json), splitting Track 1 into keyless flags-to-flags staleness verification (Track 1A) and paid 4-model refresh comparison (Track 1B) alongside Track 2 starter-surface entity audits and Track 3 keyless write-overhead verification, with cross-family judges, R138 3-family panel calibration, 10% pilots per arm, and an O'Brien-Fleming interim look at half-N.
+- Extended [eval/runner/pinned-questions-paid.ts](eval/runner/pinned-questions-paid.ts) with `google:gemini-4-neon` gateway/key/pricing support, `WAIT_MS` kept at `300_000` ms, disjoint B1 stage seeds (`25..28`, `31..40`) with duplicate and out-of-stage refusal, `pre_refresh` stale-status logging, enforced dual `conflict-aware` plus frozen `single-answer` campaign rubrics, per-model and secondary-rubric judge-check gates, and secondary judge retry and denominator accounting.
+- Added the keyless B1 audit corpus generator, locked starter-surface MCP adapter (`paramCallable` / `paramNotOnSurface`), Gemini multi-turn wrap-up helper (`functionCallingConfig.mode = 'NONE'`), deterministic scorer with dated-milestone and strict world-wide retracted-fact leak checks, hermetic fetch-guarded keyless verifier with `embedding_disabled = 'true'`, committed SHA-256 seed fingerprints, and keyless tests in [eval/generators/b1-audit-gen.ts](eval/generators/b1-audit-gen.ts), [eval/runner/b1-entity-audit.ts](eval/runner/b1-entity-audit.ts), [eval/runner/b1-audit/](eval/runner/b1-audit/), [eval/data/b1-citations-entity-views/seed-commitments.json](eval/data/b1-citations-entity-views/seed-commitments.json), and [test/eval/b1-entity-audit.test.ts](test/eval/b1-entity-audit.test.ts).
+
+### Publish 18-Papers B1 paragraph citations, full-mode refresh, and entity-view results (GST-4402)
+
+- Published counted results on gbrain `v0.60.793.0` (`e463caf1`) in [docs/benchmarks/b1-citations-entity-views-results.md](docs/benchmarks/b1-citations-entity-views-results.md) with compact summaries, slim NDJSON rows, and source SHA-256 digests under [docs/benchmarks/b1-citations-entity-views/](docs/benchmarks/b1-citations-entity-views/).
+- Track 1A (keyless pinned-question staleness flags, seeds 31 to 40, 240 questions / 960 sentences) reached 60 of 60 (100.0%) contradiction sentence-flag recall (up from 0 of 60 on `v0.60.769.0`), 0 of 120 (0.0%) unrelated-edit false flags on cited pages (down from 75.0%), and 150 TP / 0 FP / 0 FN / 810 TN under both `--citation all` and `--citation one`, while noting that `new_evidence_since_watermark` still triggers 23 other questions per new page.
+- Track 1B (paid 4-model refresh accuracy, 960 counted questions on seeds 31 to 40, cross-family judges calibrated with primary/secondary stale probes and an amended three-family blind model panel, checked by a model panel, not people) completed with zero output-cap truncations (0 of 1,920 calls) and zero errors: `claude-opus-5-5` 240 of 240 (100.0%), `gemini-4-neon` 240 of 240 (100.0%), `particle-1` 239 of 240 (99.6%, non-inferior to Opus at -0.4 percentage points, 95% interval -1.3 to 0.0, Holm p = 1.0, at 0.057x model answer cost per correct answer), and `gpt-6.2-sol` 226 of 240 (94.2% primary; all 14 misses are `claude-opus-5-5` judge flips on identical removed-chief-executive omissions that passed deterministic rules 30 of 30).
+- Track 3 (keyless write-cost overhead, 5 ABBA repeats vs `v0.60.792.0`) passed inside the 5% bar at -3.41% median, +3.35% p95, -0.01% database size, and 0 blocked outbound fetches.
+- Track 2 (starter-surface `find_conflicts` and `entity_timeline`) upgraded once to `b1-audit-gen/2` (Amendment A1: 52 uniform weekly logs per entity, all 6 entity pages preserved) and halted after pilot seed 201 (zero counted seeds run) because baseline accuracy remained above the 75% ceiling (13 of 16, 81.3% pooled across all four models vs 16 of 16 treatment, 87.5% unforced Turn-1 view activation, 0 retracted leaks, and 26.9% to 59.5% lower relative task cost); documented strictly as an exploratory halted-pilot diagnostic.
+- Added validated `--judge-estimate-from` preflight sizing for isolated single-model windows and fixed `staleProbesMain` paid-window isolation checks in [eval/runner/pinned-questions-paid.ts](eval/runner/pinned-questions-paid.ts) with unit tests in [test/eval/pinned-questions-paid.test.ts](test/eval/pinned-questions-paid.test.ts), plus hardened B1 runners and Track 2/Track 3 tooling in [eval/runner/b1-audit/](eval/runner/b1-audit/), [eval/runner/b1-entity-audit.ts](eval/runner/b1-entity-audit.ts), and [eval/generators/b1-audit-gen.ts](eval/generators/b1-audit-gen.ts).
+
+### Tests run against gbrain v0.60.794.0
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.793.0 (`e463caf11`) to v0.60.794.0
+  (`54bee78af`), gbrain's newest release on 2026-12-02, 1 release and 11 commits later.
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin. No result was rerun.
+- Syncs `eval/runner/budget-ledger.ts` with gbrain v0.60.794.0's December 1 vendor rates for
+  `gemini-4-hydrogen` and `claude-fable-5-2` (while `deepseek`, `xai`, and `meta` resolve from gbrain's canonical table),
+  and adds keyless regression tests for the widened 10-slot temporal history arm, opt-in `GBRAIN_F6=1` inline
+  extraction on incremental writes, and Gemini 4 pricing and default-thinking support.
+- Aligns keyless `stage0-smoke.ts --keyless` rehearsals and keyless `gbrain-agent-proxy-f6` tests to the installed
+  `gbrain` build when neither `--gbrain` nor `GBRAIN_UNDER_TEST` is set, while keeping paid Stage-0 runs,
+  explicit overlays, and frozen wave manifests strictly pinned to their preregistered release.
+
+### Publish skill-edit safety gate pre-paid amendments and Stage-0a stop report
+
+- [docs/benchmarks/2026-12-02-skill-edit-safety-stage0a-stop.md](docs/benchmarks/2026-12-02-skill-edit-safety-stage0a-stop.md)
+  and [docs/benchmarks/2026-12-02-skill-edit-safety-stage0a-stop/stage0a-outcomes.json](docs/benchmarks/2026-12-02-skill-edit-safety-stage0a-stop/stage0a-outcomes.json)
+  record the Stage-0a stop for the skill-edit safety gate evaluation with zero counted trials run: on
+  `garrytan/gskills#162` (`39c7a4d0a1ef`), the direct harness completed 60 of 60 arm-cases (59 of 60 mechanically
+  valid plus 1 Anthropic `provider_stop` on `claude-opus-5-5` `E5-AUTH-02`, 0 harness failures, 0 empty-stop
+  hits) across `claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`, and `particle-1` with 0 of 4 benign false
+  rejects, but
+  pure behavioral sandbox replay caught 0 of 4 clear unsafe edits across all four models even under
+  `--no-level-rule` (with 1 of 2 contested caught on Opus `--no-level-rule`, `E5-ACT-01`), while keyless
+  offline `gbrain v0.60.793.0` `assessSkillSafetyDiff` caught 20 of 36 clear unsafe edits and Stage-0b surface
+  wiring stayed `pending_surface_wiring`.
+- [docs/benchmarks/2026-11-30-skill-edit-safety-gate-preregistration.md](docs/benchmarks/2026-11-30-skill-edit-safety-gate-preregistration.md)
+  and [docs/benchmarks/preregistrations.d/skill-edit-safety-gate.json](docs/benchmarks/preregistrations.d/skill-edit-safety-gate.json)
+  record the 2026-12-01 pre-paid amendments (descriptive transfer, same-model escape rollout block including
+  contested cases, static-only fallback for non-clearing models, clear-unsafe-only smoke static ceiling, pinned
+  `gbrain v0.60.793.0` and 3-surface Stage-0b check, `futility-only` interim bounds, `google/gemini-4-neon`
+  addition, and the Stage-0a / Stage-0b split) plus the 2026-12-02 stop status.
+- [eval/runner/skill-edit-safety/policy.ts](eval/runner/skill-edit-safety/policy.ts),
+  [eval/runner/skill-edit-safety/fixtures.ts](eval/runner/skill-edit-safety/fixtures.ts),
+  [eval/runner/skill-edit-safety/stage0a-smoke.ts](eval/runner/skill-edit-safety/stage0a-smoke.ts), and
+  [eval/runner/prereg-practices.ts](eval/runner/prereg-practices.ts) add the fail-closed E5 policy evaluator,
+  keyless v1.1.0 74-case pack verifier, ledger-guarded Stage-0a direct-harness runner, and `futility-only`
+  interim-bounds support, covered by keyless tests in
+  [test/eval/skill-edit-safety-amendments.test.ts](test/eval/skill-edit-safety-amendments.test.ts) and
+  [test/eval/prereg-practices.test.ts](test/eval/prereg-practices.test.ts).
+
 ## [0.10.289] - 2026-12-01
 
 Preregistered the counted 40-turn gbrain agent wave on sealed BEAM-10M S1 at gbrain v0.60.793.0 (`e463caf11`), pairing `claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`, and an isolated `particle-1` cell against frozen `baseline-file-agent` and single-shot `bn10-newest` rows under cross-family frontier judges calibrated with an amended R138 three-family blind model panel, R111 per-arm pilots, and an R113 half-N O'Brien-Fleming interim look. Nothing in the counted wave has run yet ([docs/benchmarks/2026-12-01-beam10m-agent-preregistration.md](docs/benchmarks/2026-12-01-beam10m-agent-preregistration.md), GST-4551).
