@@ -270,7 +270,7 @@ readPageFolderRulesAllowed	pages	yes	3	no	yes	yes	serves
 countLineageClosingRules	pages	yes	1	no	yes	yes	serves
 readOpCheckpointCompletedKeys	pages	yes	1	no	yes	yes	serves
 readForecastPredictions	pages	yes	2	no	yes	yes	serves
-readPredictionLedgerEvents	pages	yes	2	no	yes	yes	serves
+readPredictionLedgerEvents	pages	yes	1	no	yes	yes	serves
 readTakeHorizonRows	pages	yes	1	no	yes	yes	serves
 readLatestTakeGrades	pages	yes	2	no	yes	yes	serves
 readBeliefCoverageEvents	pages	yes	2	no	yes	yes	serves
