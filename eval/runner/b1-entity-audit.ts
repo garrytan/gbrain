@@ -57,6 +57,8 @@ export interface B1WorldVerification {
   baseline_entity_timeline_blocked: boolean;
   treatment_instructions_name_views: boolean;
   baseline_instructions_omit_views: boolean;
+  blocked_outbound_fetches: number;
+  blocked_outbound_urls: string[];
   write_overhead_ms: number;
   pass: boolean;
   problems: string[];
@@ -102,23 +104,99 @@ export async function openKeylessAuditEngine(gut: GbrainUnderTest): Promise<Brai
   return engine;
 }
 
-async function withKeylessFetchGuard<T>(fn: () => Promise<T>): Promise<T> {
+export async function withKeylessFetchGuard<T>(
+  fn: () => Promise<T>,
+): Promise<{ value: T; blocked_urls: string[] }> {
   const origFetch = globalThis.fetch;
+  const blocked_urls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    blocked_urls.push(url);
     throw new Error('Keyless B1 audit verifier refused outbound network request to ' + url);
   }) as unknown as typeof fetch;
   try {
-    return await fn();
+    const value = await fn();
+    return { value, blocked_urls };
   } finally {
     globalThis.fetch = origFetch;
   }
 }
 
+export interface ConflictCitationCandidate {
+  values?: Array<{
+    value?: string;
+    citations?: Array<{ anchor?: string | null; paragraph_id?: string | null }>;
+  }>;
+}
+
+export interface TimelineEventCandidate {
+  kind?: string;
+  citation?: { anchor?: string | null; paragraph_id?: string | null } | null;
+}
+
+/**
+ * Verify that every returned conflict carries >= 2 values and that EVERY value carries at least one
+ * non-empty paragraph-anchored citation (both anchor and paragraph_id non-empty).
+ */
+export function checkConflictCitationsAnchored(
+  returnedConflicts: readonly ConflictCitationCandidate[],
+  expectedConflictsCount: number,
+  entitySlug: string,
+): { ok: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (expectedConflictsCount > 0 && returnedConflicts.length === 0) {
+    reasons.push('find_conflicts returned 0 conflicts for ' + entitySlug + ' (expected ' + expectedConflictsCount + ')');
+    return { ok: false, reasons };
+  }
+  for (let ci = 0; ci < returnedConflicts.length; ci++) {
+    const c = returnedConflicts[ci]!;
+    const vals = Array.isArray(c.values) ? c.values : [];
+    if (vals.length < 2) {
+      reasons.push('find_conflicts entry #' + ci + ' on ' + entitySlug + ' has fewer than 2 values');
+      continue;
+    }
+    for (let vi = 0; vi < vals.length; vi++) {
+      const cites = Array.isArray(vals[vi]!.citations) ? vals[vi]!.citations! : [];
+      if (cites.length === 0) {
+        reasons.push('find_conflicts value #' + vi + ' on ' + entitySlug + ' has empty citations[]');
+        continue;
+      }
+      for (const cite of cites) {
+        if (!cite.anchor || !cite.anchor.trim() || !cite.paragraph_id || !cite.paragraph_id.trim()) {
+          reasons.push('find_conflicts citation missing paragraph anchor on ' + entitySlug);
+        }
+      }
+    }
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
+/**
+ * Verify that entity_timeline returned at least expectedMilestonesCount timeline events and that
+ * EVERY timeline event carries a non-empty paragraph-anchored citation.
+ */
+export function checkTimelineCitationsAnchored(
+  tlEvents: readonly TimelineEventCandidate[],
+  expectedMilestonesCount: number,
+  entitySlug: string,
+): { ok: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  const timelineEvents = tlEvents.filter(ev => ev.kind === 'timeline');
+  if (expectedMilestonesCount > 0 && timelineEvents.length < expectedMilestonesCount) {
+    reasons.push('entity_timeline returned ' + timelineEvents.length + ' timeline events on ' + entitySlug + ' (expected >= ' + expectedMilestonesCount + ')');
+  }
+  for (const ev of timelineEvents) {
+    if (!ev.citation?.anchor || !ev.citation.anchor.trim() || !ev.citation.paragraph_id || !ev.citation.paragraph_id.trim()) {
+      reasons.push('entity_timeline milestone missing paragraph anchor on ' + entitySlug);
+    }
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
 export async function ingestB1AuditWorld(
   engine: BrainEngine,
   world: B1AuditWorld,
-  bundle: StarterSurfaceBundle,
+  bundle: { modules: Pick<StarterSurfaceBundle['modules'], 'dispatchToolCall'> },
 ): Promise<{ write_ms: number }> {
   const dispatch = bundle.modules.dispatchToolCall;
   const t0 = performance.now();
@@ -171,7 +249,8 @@ export async function verifyB1AuditWorld(opts: {
   weeklyLogsPerEntity?: number;
   gbrainSpec?: string | null;
 }): Promise<B1WorldVerification> {
-  return withHermeticEnv('b1-entity-audit', () => withKeylessFetchGuard(async () => {
+  return withHermeticEnv('b1-entity-audit', async () => {
+    const guarded = await withKeylessFetchGuard(async () => {
     const gut = resolveGbrainUnderTest(opts.gbrainSpec ?? null);
     const world = generateB1AuditWorld({ seed: opts.seed, weeklyLogsPerEntity: opts.weeklyLogsPerEntity });
     const [treatment, baseline] = await Promise.all([
@@ -221,15 +300,14 @@ export async function verifyB1AuditWorld(opts: {
           if (hasOld && hasNew) conflictsFound += 1;
           else problems.push('find_conflicts missed ' + ent.slug + ' ' + gold.attribute + ' (' + gold.older_value + ' vs ' + gold.newer_value + ')');
         }
-        for (const c of returnedConflicts as Array<{ values?: Array<{ citations?: Array<{ anchor?: string | null; paragraph_id?: string | null }> }> }>) {
-          for (const v of c.values ?? []) {
-            for (const cite of v.citations ?? []) {
-              if (!cite.anchor || !cite.paragraph_id) {
-                conflictCitationsAnchored = false;
-                problems.push('find_conflicts citation missing paragraph anchor on ' + ent.slug);
-              }
-            }
-          }
+        const citeCheck = checkConflictCitationsAnchored(
+          returnedConflicts as ConflictCitationCandidate[],
+          ent.conflicts.length,
+          ent.slug,
+        );
+        if (!citeCheck.ok) {
+          conflictCitationsAnchored = false;
+          problems.push(...citeCheck.reasons);
         }
         if (returnedConflicts.length > ent.conflicts.length) {
           const extra = returnedConflicts.length - ent.conflicts.length;
@@ -247,11 +325,10 @@ export async function verifyB1AuditWorld(opts: {
         const tlBody = tlRes.content[0]?.text ?? '';
         const tlJson = parseToolJson(tlRes);
         const tlEvents = Array.isArray(tlJson.events) ? (tlJson.events as Array<{ kind?: string; citation?: { anchor?: string | null; paragraph_id?: string | null } }>) : [];
-        for (const ev of tlEvents) {
-          if (ev.kind === 'timeline' && (!ev.citation?.anchor || !ev.citation?.paragraph_id)) {
-            timelineCitationsAnchored = false;
-            problems.push('entity_timeline milestone missing paragraph anchor on ' + ent.slug);
-          }
+        const tlCiteCheck = checkTimelineCitationsAnchored(tlEvents, ent.milestones.length, ent.slug);
+        if (!tlCiteCheck.ok) {
+          timelineCitationsAnchored = false;
+          problems.push(...tlCiteCheck.reasons);
         }
         for (const chain of ent.superseded_facts) {
           supersededExpected += 1;
@@ -284,11 +361,17 @@ export async function verifyB1AuditWorld(opts: {
         }
         const gpRes = await dispatchStarterToolCall(engine, baseline, 'get_page', { slug: ent.slug, include_content: true });
         const gpBody = gpRes.content[0]?.text ?? '';
-        if (gpRes.isError || gpBody.trim().length === 0) {
-          problems.push('get_page probe failed on ' + ent.slug + ': ' + gpBody);
+        if (ent.has_page) {
+          if (gpRes.isError || gpBody.trim().length === 0) {
+            problems.push('get_page probe failed on ' + ent.slug + ': ' + gpBody);
+          }
+          if (ent.retracted_facts.some(r => gpBody.includes(r.token))) getPageShowsRetractedAuditTrail = true;
+          if (ent.superseded_facts.some(f => gpBody.includes(f.old_value))) getPageShowsSupersededFactsTable = true;
+        } else {
+          if (!gpRes.isError || parseToolJson(gpRes).code !== 'page_not_found') {
+            problems.push('fact-only entity ' + ent.slug + ' unexpectedly had a page: ' + gpBody);
+          }
         }
-        if (ent.retracted_facts.some(r => gpBody.includes(r.token))) getPageShowsRetractedAuditTrail = true;
-        if (ent.superseded_facts.some(f => gpBody.includes(f.old_value))) getPageShowsSupersededFactsTable = true;
         for (const m of ent.milestones) {
           milestonesExpected += 1;
           if (tlBody.includes(m.token) && tlBody.includes(m.date)) milestonesFound += 1;
@@ -305,16 +388,16 @@ export async function verifyB1AuditWorld(opts: {
 
     const baselineRecallBlockedIncludeExpired = blockExp.isError === true && (blockExp.content[0]?.text ?? '').includes(PARAM_NOT_ON_SURFACE_CODE);
     const baselineRecallBlockedSupersessions = blockSup.isError === true && (blockSup.content[0]?.text ?? '').includes(PARAM_NOT_ON_SURFACE_CODE);
-    const baselineFindConflictsBlocked = blockFc.isError === true;
-    const baselineEntityTimelineBlocked = blockTl.isError === true;
+    const baselineFindConflictsBlocked = blockFc.isError === true && parseToolJson(blockFc).code === 'unknown_tool';
+    const baselineEntityTimelineBlocked = blockTl.isError === true && parseToolJson(blockTl).code === 'unknown_tool';
 
     const treatmentInstructionsNameViews = treatment.instructions.includes('find_conflicts') && treatment.instructions.includes('entity_timeline');
     const baselineInstructionsOmitViews = !baseline.instructions.includes('find_conflicts') && !baseline.instructions.includes('entity_timeline');
 
     if (!baselineRecallBlockedIncludeExpired) problems.push('baseline recall(include_expired: true) was not blocked with ' + PARAM_NOT_ON_SURFACE_CODE);
     if (!baselineRecallBlockedSupersessions) problems.push('baseline recall(supersessions: true) was not blocked with ' + PARAM_NOT_ON_SURFACE_CODE);
-    if (!baselineFindConflictsBlocked) problems.push('baseline find_conflicts was not blocked');
-    if (!baselineEntityTimelineBlocked) problems.push('baseline entity_timeline was not blocked');
+    if (!baselineFindConflictsBlocked) problems.push('baseline find_conflicts was not blocked with unknown_tool');
+    if (!baselineEntityTimelineBlocked) problems.push('baseline entity_timeline was not blocked with unknown_tool');
     if (!treatmentInstructionsNameViews) problems.push('treatment instructions did not name find_conflicts and entity_timeline');
     if (!baselineInstructionsOmitViews) problems.push('baseline instructions unexpectedly named find_conflicts or entity_timeline');
 
@@ -342,6 +425,8 @@ export async function verifyB1AuditWorld(opts: {
       baseline_entity_timeline_blocked: baselineEntityTimelineBlocked,
       treatment_instructions_name_views: treatmentInstructionsNameViews,
       baseline_instructions_omit_views: baselineInstructionsOmitViews,
+      blocked_outbound_fetches: 0,
+      blocked_outbound_urls: [] as string[],
       write_overhead_ms: write_ms,
       pass: problems.length === 0,
       problems,
@@ -349,7 +434,16 @@ export async function verifyB1AuditWorld(opts: {
     } finally {
       if (typeof (engine as unknown as { disconnect?: () => Promise<void> }).disconnect === 'function') await (engine as unknown as { disconnect: () => Promise<void> }).disconnect();
     }
-  }));
+    });
+    const res = guarded.value;
+    res.blocked_outbound_fetches = guarded.blocked_urls.length;
+    res.blocked_outbound_urls = guarded.blocked_urls;
+    if (guarded.blocked_urls.length > 0) {
+      res.problems.push('keyless fetch guard blocked ' + guarded.blocked_urls.length + ' outbound attempt(s): ' + guarded.blocked_urls.join(', '));
+      res.pass = false;
+    }
+    return res;
+  });
 }
 
 function sha256List(items: string[]): string {
@@ -424,8 +518,58 @@ export function verifyB1SeedCommitments(path = B1_SEED_COMMITMENTS_PATH): { ok: 
 if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.includes('--paid')) {
-    console.error('Refused: counted paid entity-audit runner launches on the results branch with --budget-run-id and an open paid window (preregistration harness is keyless).');
-    process.exit(2);
+    const { runB1AuditPaidCli } = await import('./b1-audit/paid-loop.ts');
+    const { PaidArmRefusal, WindowRefusal } = await import('./paid-arm.ts');
+    try {
+      const code = await runB1AuditPaidCli(args);
+      process.exit(code);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (e instanceof PaidArmRefusal || e instanceof WindowRefusal) {
+        console.error('Refused: ' + msg);
+        process.exit(2);
+      }
+      console.error(msg);
+      process.exit(3);
+    }
+  }
+  if (args.includes('--write-overhead')) {
+    const { runWriteOverheadBenchmark } = await import('./b1-audit/write-overhead.ts');
+    const flag = (name: string) => {
+      const i = args.indexOf(name);
+      return i >= 0 ? args[i + 1] : args.find(a => a.startsWith(name + '='))?.slice(name.length + 1);
+    };
+    const baselineSpec = flag('--baseline-gbrain') ?? null;
+    if (!baselineSpec) {
+      console.error('Refused: --write-overhead requires --baseline-gbrain <checkout>@v0.60.792.0 so baseline and treatment never measure the same build');
+      process.exit(2);
+    }
+    const treatmentSpec = gbrainSpecFrom(args);
+    const repeats = flag('--repeats') ? Number(flag('--repeats')) : undefined;
+    const auditSeeds = flag('--audit-seeds') ? flag('--audit-seeds')!.split(',').map(Number) : undefined;
+    const pqSeeds = flag('--pq-seeds') ? flag('--pq-seeds')!.split(',').map(Number) : undefined;
+    const weeklyLogsPerEntity = flag('--weekly-logs') ? Number(flag('--weekly-logs')) : undefined;
+    const pqCompanies = flag('--pq-companies') ? Number(flag('--pq-companies')) : undefined;
+    const outputPath = flag('--output');
+    let receipt;
+    try {
+      receipt = await runWriteOverheadBenchmark({
+        baselineSpec,
+        treatmentSpec,
+        repeats,
+        auditSeeds,
+        pqSeeds,
+        weeklyLogsPerEntity,
+        pqCompanies,
+        outputPath,
+        log: line => console.error(line),
+      });
+    } catch (e) {
+      console.error('Refused: ' + (e instanceof Error ? e.message : String(e)));
+      process.exit(2);
+    }
+    console.log(JSON.stringify(receipt.data.summary, null, 2));
+    process.exit(receipt.verdict === 'pass' ? 0 : 1);
   }
   if (args.includes('--write-commitments')) {
     const out = writeB1SeedCommitments();

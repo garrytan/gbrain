@@ -1,0 +1,208 @@
+{
+  "category": "pinned-questions-paid",
+  "campaign": "b1",
+  "stage": "judge-check-and-r138-panel",
+  "gbrain_version": "0.60.793.0",
+  "gbrain_pin": "github:garrytan/gbrain#e463caf114003cae24ad9570b7064a32a6934c31",
+  "seeds": [
+    25,
+    26,
+    27,
+    28
+  ],
+  "companies_per_seed": 24,
+  "disclosure": "checked by a model panel, not people",
+  "rule_and_stale_probe_agreement": {
+    "primary_conflict_aware": {
+      "anthropic:claude-opus-5-5": {
+        "n": 250,
+        "excluded_ambiguous": 2,
+        "excluded_no_judge": 0,
+        "both": 190,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 60,
+        "agreement": 1,
+        "kappa": 1
+      },
+      "openai:gpt-6.2-sol": {
+        "n": 241,
+        "excluded_ambiguous": 11,
+        "excluded_no_judge": 0,
+        "both": 176,
+        "judge_only": 0,
+        "rule_only": 5,
+        "neither": 60,
+        "agreement": 0.979253112033195,
+        "kappa": 0.9460246360582306
+      },
+      "google:gemini-4-neon": {
+        "n": 247,
+        "excluded_ambiguous": 5,
+        "excluded_no_judge": 0,
+        "both": 187,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 60,
+        "agreement": 1,
+        "kappa": 1
+      },
+      "particle:particle-1": {
+        "n": 242,
+        "excluded_ambiguous": 10,
+        "excluded_no_judge": 0,
+        "both": 182,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 60,
+        "agreement": 1,
+        "kappa": 1
+      }
+    },
+    "secondary_single_answer": {
+      "anthropic:claude-opus-5-5": {
+        "n": 132,
+        "excluded_ambiguous": 24,
+        "excluded_no_judge": 0,
+        "both": 72,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 60,
+        "agreement": 1,
+        "kappa": 1
+      },
+      "openai:gpt-6.2-sol": {
+        "n": 143,
+        "excluded_ambiguous": 13,
+        "excluded_no_judge": 0,
+        "both": 80,
+        "judge_only": 0,
+        "rule_only": 3,
+        "neither": 60,
+        "agreement": 0.9790209790209791,
+        "kappa": 0.9572240502542627
+      },
+      "google:gemini-4-neon": {
+        "n": 132,
+        "excluded_ambiguous": 24,
+        "excluded_no_judge": 0,
+        "both": 72,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 60,
+        "agreement": 1,
+        "kappa": 1
+      },
+      "particle:particle-1": {
+        "n": 132,
+        "excluded_ambiguous": 24,
+        "excluded_no_judge": 0,
+        "both": 72,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 60,
+        "agreement": 1,
+        "kappa": 1
+      }
+    }
+  },
+  "r138_three_family_blind_panel": {
+    "weighting": "1.0 per provider family (gemini-4-neon 0.5 + gemini-4-carbon 0.5 for Google; 1.0 each for Anthropic, OpenAI, and xAI; judge family excluded)",
+    "per_arm": {
+      "anthropic:claude-opus-5-5": {
+        "judge": "openai:gpt-6.2-astra",
+        "voters": [
+          "gemini:gemini-4-neon",
+          "gemini:gemini-4-carbon",
+          "anthropic:claude-opus-5-5",
+          "xai:grok-4.7"
+        ],
+        "items": 120,
+        "counted": 120,
+        "cant_tell": 0,
+        "drop_rate": 0,
+        "kappa": 1,
+        "failed_votes": {
+          "gemini:gemini-4-neon": 0,
+          "gemini:gemini-4-carbon": 0,
+          "anthropic:claude-opus-5-5": 0,
+          "xai:grok-4.7": 0
+        },
+        "passes": true
+      },
+      "openai:gpt-6.2-sol": {
+        "judge": "anthropic:claude-opus-5-5",
+        "voters": [
+          "gemini:gemini-4-neon",
+          "gemini:gemini-4-carbon",
+          "openai:gpt-6.2-astra",
+          "xai:grok-4.7"
+        ],
+        "items": 120,
+        "counted": 120,
+        "cant_tell": 0,
+        "drop_rate": 0,
+        "kappa": 1,
+        "failed_votes": {
+          "gemini:gemini-4-neon": 0,
+          "gemini:gemini-4-carbon": 0,
+          "openai:gpt-6.2-astra": 0,
+          "xai:grok-4.7": 0
+        },
+        "passes": true
+      },
+      "google:gemini-4-neon": {
+        "judge": "openai:gpt-6.2-astra",
+        "voters": [
+          "gemini:gemini-4-neon",
+          "gemini:gemini-4-carbon",
+          "anthropic:claude-opus-5-5",
+          "xai:grok-4.7"
+        ],
+        "items": 120,
+        "counted": 120,
+        "cant_tell": 0,
+        "drop_rate": 0,
+        "kappa": 1,
+        "failed_votes": {
+          "gemini:gemini-4-neon": 0,
+          "gemini:gemini-4-carbon": 0,
+          "anthropic:claude-opus-5-5": 0,
+          "xai:grok-4.7": 0
+        },
+        "passes": true
+      },
+      "particle:particle-1": {
+        "judge": "openai:gpt-6.2-astra",
+        "voters": [
+          "gemini:gemini-4-neon",
+          "gemini:gemini-4-carbon",
+          "anthropic:claude-opus-5-5",
+          "xai:grok-4.7"
+        ],
+        "items": 120,
+        "counted": 120,
+        "cant_tell": 0,
+        "drop_rate": 0,
+        "kappa": 1,
+        "failed_votes": {
+          "gemini:gemini-4-neon": 0,
+          "gemini:gemini-4-carbon": 1,
+          "anthropic:claude-opus-5-5": 0,
+          "xai:grok-4.7": 0
+        },
+        "passes": true
+      }
+    }
+  },
+  "truncation_in_calibration": {
+    "frontier": {
+      "bar": 0.05,
+      "models_over_bar": []
+    },
+    "particle_isolated": {
+      "bar": 0.05,
+      "models_over_bar": []
+    }
+  }
+}

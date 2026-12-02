@@ -1,0 +1,81 @@
+{
+  "note": "sha256 and byte length of each full source receipt these public summaries were built from",
+  "receipts": {
+    "track1a-keyless-citation-all": {
+      "sha256": "285bd79f6d80bdb43a813c54a673d7f414a097d23c0facd1e3c242b48799bb50",
+      "bytes": 457271
+    },
+    "track1a-keyless-citation-one": {
+      "sha256": "dfade3958d3b223663f9f6218279e5596ec1f9eef88cfe01342b413a7927a6e0",
+      "bytes": 457271
+    },
+    "track3-write-overhead": {
+      "sha256": "e92de9532a13508715c277b596be30f9148d26ac7ac4ddad344adb7fb1d85995",
+      "bytes": 7955
+    },
+    "track1b-counted-opus": {
+      "sha256": "316ac72e5fe4e80737953d7277b71a5861cd457e7b701b8ba2553053aa35c677",
+      "bytes": 1184387
+    },
+    "track1b-counted-particle": {
+      "sha256": "0adbea67a7184c85d007bf57a0bb77e2f9f0214cf6555143340a4b27612c69aa",
+      "bytes": 1164012
+    },
+    "track1b-counted-sol": {
+      "sha256": "c1731ae8f0f0204428e87ce57f6106531d932afff05a110fb289a5f3a7cf6679",
+      "bytes": 1148577
+    },
+    "track1b-counted-neon": {
+      "sha256": "783190fcdbb535da9c841a6ae10a12d05f80a983e951e2e5874699447133a1bb",
+      "bytes": 1163715
+    },
+    "track1b-judge-check-frontier": {
+      "sha256": "1154a10bf82b66e2355ec100b91d0662bb20c8a178b4f2edf18be084f3ffeded",
+      "bytes": 1401942
+    },
+    "track1b-stale-probes-primary-frontier": {
+      "sha256": "e61a3c86b00cd3fa28a71d54759ad2da0de0ae2ed21428e1a090a3f11cbe37fa",
+      "bytes": 225590
+    },
+    "track1b-stale-probes-secondary-frontier": {
+      "sha256": "406ac928e7a276117a21d9867c4005d6a8bacaf4a2ee84d6f2016f282135d0d0",
+      "bytes": 225598
+    },
+    "track1b-panel-r138-frontier": {
+      "sha256": "7062035c471bed7501a24723b7ada901f9119c5ed90742e48e21ad2bdf37c87f",
+      "bytes": 256878
+    },
+    "track1b-judge-check-particle": {
+      "sha256": "c0f489c413613d478a0b83ed76e971db10a0b9fc2b1baea1e671a83ee3a3e4de",
+      "bytes": 469677
+    },
+    "track1b-stale-probes-primary-particle": {
+      "sha256": "6af5d8c40145f9d4e18d21ee0af995dba9d6010204171505e8be77ed94efb8d4",
+      "bytes": 77010
+    },
+    "track1b-stale-probes-secondary-particle": {
+      "sha256": "3ed20808dff7a388940449b5432566837ec982813a0ddadd85b036264129ea9f",
+      "bytes": 77014
+    },
+    "track1b-panel-r138-particle": {
+      "sha256": "f9a910d7f38441e85ef369caa9003a7012390316ae23a0180abdec05ba94a3f6",
+      "bytes": 86429
+    },
+    "track2-halted-pilot-seed201-opus": {
+      "sha256": "1faa330fa74f2a8d0767a46823d8dcbea8f5ffedfbf2f873ff076f344d2fda13",
+      "bytes": 4960
+    },
+    "track2-halted-pilot-seed201-particle": {
+      "sha256": "3b280c3acae0634ad479c636263b39bcbe4bd4820f199b2a81c62c7d7bf3bd18",
+      "bytes": 4920
+    },
+    "track2-halted-pilot-seed201-sol": {
+      "sha256": "676c05bccd19045ab6c5e7f5f2732cd5693c81a5d66602fd8191b115b33d9989",
+      "bytes": 4922
+    },
+    "track2-halted-pilot-seed201-neon": {
+      "sha256": "40fe2ac257ff9cc8144f34d35e53b0df1f609a080ecb3d65d2e1b9db857627d5",
+      "bytes": 4925
+    }
+  }
+}

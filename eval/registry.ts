@@ -1605,7 +1605,7 @@ export const RUNNER_HELPERS: Readonly<Record<string, RunnerHelper>> = {
   'people-round-trip-score.ts': { role: 'people round-trip scoring: owner-visible snapshot comparison per family, trust tier drops, orphans, owner edits and per-kind metrics', part_of: 'people-merge-round-trip' },
   'pinned-questions-score.ts': { role: 'pinned-questions scoring: sentence flag confusion, question signal, spillover and latency summaries', part_of: 'pinned-questions' },
   'pinned-questions-stats.ts': { role: 'pinned-questions statistics: cluster bootstrap intervals, McNemar tests, Holm correction and the paired non-inferiority comparison', part_of: 'pinned-questions' },
-  'b1-entity-audit.ts': { role: 'keyless 18-Papers B1 entity-audit corpus verifier, starter-surface enforcement check, and SHA-256 seed-commitment generator (docs/benchmarks/2026-12-01-b1-citations-entity-views-preregistration.md)' },
+  'b1-entity-audit.ts': { role: '18-Papers B1 entity-audit keyless verifier, SHA-256 seed-commitment checker, Track 2 paid starter-surface runner (--paid), and Track 3 keyless write-overhead runner (--write-overhead) (docs/benchmarks/2026-12-01-b1-citations-entity-views-preregistration.md)' },
   'attendance-world-score.ts': { role: 'keyless W3 attendance scorer over N9 receipts, against the list on each meeting page', part_of: 'multi-hop-paraphrase' },
   'attendee-role-planner.ts': { role: 'attendee-role questions (constrained-relational development phrasing) with planner and parser instrumentation, hermetic', part_of: 'multi-hop-paraphrase' },
   'n2-3-prompt-ab.ts': { role: 'matched before/after of the gbrain contradiction-judge prompt (N2-3) on a fresh N2 seed, development data', part_of: 'contradiction-surfacing' },
