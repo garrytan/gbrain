@@ -229,7 +229,7 @@ interface Loaded extends OpenedCatalog { stale: string | null }
 
 /** Where a turn gets its settings and catalogs: the cold path reads them every turn, a warm handle (handle.ts) keeps them. */
 export interface TurnSource {
-  settings(home: string, env?: NodeJS.ProcessEnv): ResolverSettings;
+  settings(home: string, env?: NodeJS.ProcessEnv, harness?: string): ResolverSettings;
   open(home: string, name: string): OpenedCatalog;
   /** Called once per turn with every catalog it opened. */
   done(opened: OpenedCatalog[]): void;
@@ -442,7 +442,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
   const check = opts.deadlineMs === undefined ? () => {} : () => {
     if (performance.now() - t0 > opts.deadlineMs!) throw new ResolverError('skill_resolve_timeout', `The resolver ran past its ${opts.deadlineMs} ms deadline; nothing was committed.`, { suggestion: 'The turn proceeds without a block; check the index size with gbrain skills index status.' });
   };
-  const settings = source.settings(home, opts.env);
+  const settings = source.settings(home, opts.env, input.harness);
   const budget = opts.sessionTokenBudget === undefined ? settings.sessionTokenBudget : validateSessionTokenBudget(opts.sessionTokenBudget, 'sessionTokenBudget');
   const names = opts.catalogs?.length ? [...new Set(opts.catalogs.map(assertCatalogName))] : defaultCatalogs(home);
   const loaded: Loaded[] = [];

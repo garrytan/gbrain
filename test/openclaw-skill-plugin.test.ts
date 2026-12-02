@@ -2751,9 +2751,12 @@ process.exit(0);
         UNRELATED_GATEWAY_FLAG: 'no',
       };
 
-      // 1. Default OFF: setup writes no router flag, doctor reports lexical deadline, live turns never contact the picker even with API keys present.
+      // 1. Default OFF (and global skills.resolver.router: true for CLI/Claude Code/Codex alone must NEVER opt OpenClaw in).
+      mkdirSync(gbrainHome(b), { recursive: true });
+      writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
+        skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5' } },
+      }));
       expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
-      expect(readState(b).agents.main.router).toBeUndefined();
       const docOff = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: { ...b.env, ...apiEnv } });
       expect(JSON.parse(docOff.stdout).checks[0].details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
       const offOut = await driveAsync([
@@ -2763,13 +2766,12 @@ process.exit(0);
       expect(seen).toHaveLength(0);
       expect(logLines(b).at(-1)?.router).toBeUndefined();
 
-      // 2. Opt-in ON via skills.resolver.router: setup records router + default 2000ms timeout, self-test makes 0 API calls.
-      writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
-        skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5' } },
-      }));
+      // 2. Explicit OpenClaw opt-in via gbrain config set skills.resolver.per_harness.openclaw.router true (other harnesses refused); self-test makes 0 API calls.
+      const badHarness = await runCli(['config', 'set', 'skills.resolver.per_harness.codex.router', 'true'], { env: b.env });
+      expect(badHarness.exitCode).toBe(1);
+      const setOc = await runCli(['config', 'set', 'skills.resolver.per_harness.openclaw.router', 'true'], { env: b.env });
+      expect(setOc.exitCode, setOc.stderr).toBe(0);
       expectExit(await setup(b, ['--skills-index-only', '--agent', 'main'], apiEnv), 0);
-      expect(readState(b).agents.main.router).toBe(true);
-      expect(readState(b).agents.main.router_timeout_ms).toBe(2000);
       expect(seen).toHaveLength(0);
       const docOn = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: { ...b.env, ...apiEnv } });
       expect(JSON.parse(docOn.stdout).checks[0].details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS + 2000 + 100);
@@ -2788,7 +2790,7 @@ process.exit(0);
 
       // 3. Configured router_timeout_ms (300ms) with slow picker (800ms) falls back cleanly to lexical suggestions (fail-open).
       writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
-        skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5', router_timeout_ms: 300 } },
+        skills: { resolver: { router_model: 'anthropic:claude-haiku-5-5', router_timeout_ms: 300, per_harness: { openclaw: { router: true } } } },
       }));
       delayMs = 800;
       const beforeTimeoutLogs = logLines(b).length;
@@ -2806,11 +2808,11 @@ process.exit(0);
       writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
         skills: {
           resolver: {
-            router: true,
             router_model: 'compat:local-picker',
             router_base_url: `http://127.0.0.1:${srv.port}`,
             router_api_key_env: 'CUSTOM_PICKER_KEY',
             router_usd_per_mtok: [0.1, 0.5],
+            per_harness: { openclaw: { router: true } },
           },
         },
       }));
@@ -2822,9 +2824,17 @@ process.exit(0);
       expect(compatOut[0]?.appendContext).toContain('email-triage');
       expect(seen.at(-1)?.bearer).toBe('Bearer k-compat');
 
-      // 5. Flipping skills.resolver.router back to false disables picker immediately on the next turn.
+      // 5. Outdated plugin loader (< 15) keeps lexical deadline_ms in doctor even when OpenClaw router is enabled in config.
+      const loaderFile = join(pluginDir(b), 'index.js');
+      const savedLoader = readFileSync(loaderFile, 'utf8');
+      writeFileSync(loaderFile, savedLoader.replace('const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";', 'const PLUGIN_VERSION = "14";')); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=14 simulates pre-router plugin install
+      const docOld = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: { ...b.env, ...apiEnv } });
+      expect(JSON.parse(docOld.stdout).checks[0].details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
+      writeFileSync(loaderFile, savedLoader);
+
+      // 6. Flipping per_harness.openclaw.router back to false disables picker immediately on the next turn (even if global router stays true).
       writeFileSync(join(gbrainHome(b), 'config.json'), JSON.stringify({
-        skills: { resolver: { router: false, router_model: 'anthropic:claude-haiku-5-5' } },
+        skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5', per_harness: { openclaw: { router: false } } } },
       }));
       const callsBeforeDisable = seen.length;
       const disabledOut = await driveAsync([

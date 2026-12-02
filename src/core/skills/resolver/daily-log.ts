@@ -15,6 +15,7 @@ export const DAILY_LOG_DAY_CAP_BYTES = 2 * 1024 * 1024;
 
 export interface DailyLog { prefix: string; ext: string }
 export const LANE_LOG: DailyLog = { prefix: 'lane', ext: '.jsonl' };
+export const OPENCLAW_LOG: DailyLog = { prefix: 'openclaw', ext: '.jsonl' };
 export const RESOLVER_LOG: DailyLog = { prefix: 'resolver', ext: '.log' };
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);

@@ -3,7 +3,7 @@
  * that reads the catalog's skill ids and descriptions and picks the skills a
  * turn needs, or none. Only callers that pass ResolveOptions.router may start
  * it: the command line, the Claude Code and Codex hook lanes, and the OpenClaw
- * plugin when opted in via skills.resolver.router. The Pi extension, Hermes,
+ * plugin when opted in via skills.resolver.per_harness.openclaw.router. The Pi extension, Hermes,
  * and setup's sample/self-test never pass it, so the setting in config.json
  * cannot start a call there.
  *
@@ -127,17 +127,18 @@ function evalPickerJson(j: unknown, known: ReadonlySet<string>): { needed: boole
 export function parsePickerReply(text: string, known: ReadonlySet<string>): { needed: boolean; ids: string[] } | { code: 'parse_failed' | 'no_known_ids' } {
   const trimmed = text.trim();
   if (!trimmed) return { code: 'parse_failed' };
-  for (const m of trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+  const fenced = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].reverse();
+  for (const m of fenced) {
     try {
       const r = evalPickerJson(JSON.parse(m[1]!.trim()), known);
       if (r) return r;
-    } catch { /* try next fence or fall through */ }
+    } catch { /* try previous fence or fall through */ }
   }
-  for (const candidate of extractJsonObjects(trimmed)) {
+  for (const candidate of extractJsonObjects(trimmed).reverse()) {
     try {
       const r = evalPickerJson(JSON.parse(candidate), known);
       if (r) return r;
-    } catch { /* try next balanced object */ }
+    } catch { /* try previous balanced object */ }
   }
   if (EMPTY_ARRAY_PREFIX_RE.test(trimmed) && !/[{[]/.test(trimmed.slice(trimmed.indexOf(']') + 1))) {
     return { needed: false, ids: [] };

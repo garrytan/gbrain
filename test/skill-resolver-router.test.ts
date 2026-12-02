@@ -100,6 +100,7 @@ describe('parsePickerReply', () => {
     expect(parsePickerReply('None.', known)).toEqual({ needed: false, ids: [] });
     expect(parsePickerReply('no skill', known)).toEqual({ needed: false, ids: [] });
     expect(parsePickerReply('No skills needed.', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('Example: {"needed": false, "skills": []} -> Answer: {"needed": true, "skills": ["a"]}', known)).toEqual({ needed: true, ids: ['a'] });
   });
 });
 
@@ -225,6 +226,9 @@ describe('the picker in a turn', () => {
     expect(routerTimeoutMs('claude-code', s)).toBe(2000);
     expect(routerTimeoutMs('codex', s)).toBe(2500);
     expect(routerTimeoutMs('claude-code', routerSettings({ router: true }))).toBe(1500);
+    expect(routerSettings({ router: true }, 'openclaw').on).toBe(false);
+    expect(routerSettings({ per_harness: { openclaw: { router: true } } }, 'openclaw').on).toBe(true);
+    expect(routerSettings({ per_harness: { openclaw: { router: true } } }, 'claude-code').on).toBe(false);
   });
 
   test('above 500 skills, a message sharing no word with any skill makes no call', async () => {

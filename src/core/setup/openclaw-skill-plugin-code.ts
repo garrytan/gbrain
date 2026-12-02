@@ -14,6 +14,7 @@ import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } fro
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
 export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 15;
+export const OPENCLAW_ROUTER_PLUGIN_VERSION = 15;
 export const OPENCLAW_ROUTER_TIMEOUT_DEFAULT_MS = 2000;
 export const OPENCLAW_ROUTER_MARGIN_MS = 100;
 
@@ -640,10 +641,12 @@ function readConfigRouter() {
     try {
       const raw = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
       const r = raw && raw.skills && raw.skills.resolver && typeof raw.skills.resolver === 'object' ? raw.skills.resolver : {};
+      const per = r.per_harness && typeof r.per_harness === 'object' && !Array.isArray(r.per_harness) ? r.per_harness : null;
+      const oc = per && per.openclaw && typeof per.openclaw === 'object' && !Array.isArray(per.openclaw) ? per.openclaw : null;
       const t = r.router_timeout_ms;
       const timeoutMs = Number.isInteger(t) && t >= ROUTER_TIMEOUT_MIN_MS && t <= ROUTER_TIMEOUT_MAX_MS ? t : ROUTER_TIMEOUT_DEFAULT_MS;
       const keyEnv = typeof r.router_api_key_env === 'string' && ROUTER_KEY_ENV_RE.test(r.router_api_key_env) ? r.router_api_key_env : null;
-      routerCfgCache = { on: r.router === true, timeoutMs, keyEnv };
+      routerCfgCache = { on: Boolean(oc && oc.router === true), timeoutMs, keyEnv };
     } catch { routerCfgCache = ROUTER_OFF; }
   }
   return routerCfgCache;
