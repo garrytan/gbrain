@@ -997,9 +997,11 @@ them.** Every doctor check has a priority (`src/core/doctor-priority.ts`):
 `gbrain doctor --priority p0 --json` runs only the entries that emit a p0
 check and reports only p0 checks (and a `connection` check that did not pass,
 so an outage never reads as clean), and exits 1 only on a p0 failure.
-`--priority hygiene` is the weekly sweep; `--priority all` (the default) is
+`--priority hygiene` is the weekly sweep (still surfacing a non-ok `connection`
+check in `checks`, `priority_counts` and the `Priority:` summary line so a
+database outage never reads as clean); `--priority all` (the default) is
 the full report, unchanged. Every report, with or without the flag, carries a
-`priority` on each check and `priority_counts` (`p0_failures`, `p0_warnings`,
+`priority` on each check and each `top_issues[]` entry alongside `priority_counts` (`p0_failures`, `p0_warnings`,
 `p0_unknown`, `hygiene_failures`, `hygiene_warnings`, `hygiene_unknown`; an
 unknown is a check that did not finish or could not look, counted apart from
 warnings, and an advisory warning such as the optional autopilot install is

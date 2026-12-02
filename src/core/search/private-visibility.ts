@@ -891,10 +891,20 @@ function honorAliases(): boolean {
   return honorAliasEngines.size > 0 || aliasOptOutEngines.size === 0;
 }
 
-/** Reads this brain's `visibility.honor_aliases` into the process setting (an embedded engine's: its own); true unless it is false/0/off/no. Unreadable keeps the last value. */
-export async function readHonorAliases(engine: BrainEngine): Promise<boolean> {
+/**
+ * Reads this brain's `visibility.honor_aliases` into the process setting (an embedded engine's: its own); true unless
+ * it is false/0/off/no. Throws when the config read fails unless `onError: 'fail_closed'` (used by remote read
+ * enforcement so an unreadable config keeps the fail-closed value instead of opening alias-labelled pages).
+ */
+export async function readHonorAliases(
+  engine: BrainEngine,
+  opts?: { onError?: 'throw' | 'fail_closed'; timeoutMs?: number },
+): Promise<boolean> {
   try {
-    const optOut = ALIAS_OPT_OUT_VALUES.includes((await engine.getConfig(HONOR_ALIASES_KEY))?.trim().toLowerCase() ?? '');
+    const raw = opts?.timeoutMs !== undefined
+      ? await engine.getConfig(HONOR_ALIASES_KEY, { timeoutMs: opts.timeoutMs })
+      : await engine.getConfig(HONOR_ALIASES_KEY);
+    const optOut = ALIAS_OPT_OUT_VALUES.includes(raw?.trim().toLowerCase() ?? '');
     const embedded = embeddedKey(engine);
     if (embedded) {
       embeddedPolicyOf(embedded).honorAliases = !optOut;
@@ -903,9 +913,16 @@ export async function readHonorAliases(engine: BrainEngine): Promise<boolean> {
     (optOut ? aliasOptOutEngines : honorAliasEngines).add(engine);
     (optOut ? honorAliasEngines : aliasOptOutEngines).delete(engine);
     return !optOut;
-  } catch {
+  } catch (error) {
+    if (opts?.onError !== 'fail_closed') throw error;
     const embedded = embeddedKey(engine);
-    return embedded ? embeddedPolicy.get(embedded)?.honorAliases ?? true : !aliasOptOutEngines.has(engine);
+    if (embedded) {
+      embeddedPolicyOf(embedded).honorAliases = true;
+      return true;
+    }
+    aliasOptOutEngines.delete(engine);
+    honorAliasEngines.add(engine);
+    return true;
   }
 }
 
@@ -1294,7 +1311,7 @@ export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean
   } catch {
     expose = false; // config unreadable → enforce (fail-closed)
   }
-  await readHonorAliases(engine);
+  await readHonorAliases(engine, { onError: 'fail_closed' });
   cache.set(engine, { at: Date.now(), expose });
   const embedded = embeddedKey(engine);
   if (embedded) {

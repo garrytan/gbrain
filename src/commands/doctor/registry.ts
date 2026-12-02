@@ -110,7 +110,15 @@ import { legacyJobAuthorityEntry } from './checks/legacy-job-authority.ts';
 import { legacyTokenGrantsEntry } from './checks/legacy-token-grants.ts';
 import { unscopedMultiUserTokenEntry } from './checks/unscoped-multi-user-token.ts';
 import { grantNewOpsEntry } from './checks/grant-new-ops.ts';
-import { linksExtractionLagEntry, syncFreshnessEntry, searchModeEntry } from './checks/sync-search.ts';
+import {
+  linksExtractionLagEntry,
+  syncFreshnessEntry,
+  searchModeEntry,
+  wedgedQueueEntry,
+  orphanedPrivateQueueEntry,
+  googleOauthEntry,
+  graphSignalsCoverageEntry,
+} from './checks/sync-search.ts';
 import { persistenceConsumersEntry, serveBuildDriftEntry } from './checks/persistence-consumers.ts';
 import { ownerHostStaleEntry } from './checks/owner-host-stale.ts';
 import { embeddingPlaneDisagreementEntry } from './checks/embedding-plane.ts';
@@ -431,6 +439,10 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   ownerIdentityEntry,
   fenceIntegrityEntry,
   searchModeEntry,
+  wedgedQueueEntry,
+  orphanedPrivateQueueEntry,
+  googleOauthEntry,
+  graphSignalsCoverageEntry,
 ];
 
 /**

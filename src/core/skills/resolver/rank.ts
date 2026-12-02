@@ -50,18 +50,52 @@ export function isAcknowledgement(message: string): boolean {
  * not a path such as "look at /reports") or next to the word "skill".
  */
 export function mentionsSkillNormalized(text: string, id: string, name: string): boolean {
-  const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_-]/u.test(c);
+  const isWordCp = (cp: number | undefined) => cp !== undefined && /[\p{L}\p{N}_-]/u.test(String.fromCodePoint(cp));
+  const isAlphaNumCp = (cp: number | undefined) => cp !== undefined && /[\p{L}\p{N}]/u.test(String.fromCodePoint(cp));
+  const isDelim = (c: string | undefined) => c !== undefined && (c === ':' || c === "'" || c === '"' || c === '`' || /\s/.test(c));
+  const prevCpLen = (end: number) => (end >= 2 && text.charCodeAt(end - 1) >= 0xdc00 && text.charCodeAt(end - 1) <= 0xdfff && text.charCodeAt(end - 2) >= 0xd800 && text.charCodeAt(end - 2) <= 0xdbff ? 2 : 1);
+  const cpBefore = (idx: number): number | undefined => (idx > 0 ? text.codePointAt(idx - prevCpLen(idx)) : undefined);
+  const cpAt = (idx: number): number | undefined => (idx < text.length ? text.codePointAt(idx) : undefined);
+  const isLeadingSlash = (idx: number): boolean => {
+    if (text[idx - 1] !== '/') return false;
+    for (let i = idx - 2; i >= 0; i--) if (!/\s/.test(text[i]!)) return false;
+    return true;
+  };
+  const adjacentPreWord = (at: number): string => {
+    let end = at;
+    while (end > 0 && isDelim(text[end - 1])) end--;
+    let start = end;
+    while (start > 0) {
+      const len = prevCpLen(start);
+      if (!isAlphaNumCp(text.codePointAt(start - len))) break;
+      start -= len;
+    }
+    return start < end ? text.slice(start, end) : '';
+  };
+  const adjacentPostWord = (from: number): string => {
+    let start = from;
+    while (start < text.length && isDelim(text[start])) start++;
+    let end = start;
+    while (end < text.length) {
+      const cp = text.codePointAt(end);
+      if (!isAlphaNumCp(cp)) break;
+      end += cp! > 0xffff ? 2 : 1;
+    }
+    return end > start ? text.slice(start, end) : '';
+  };
   for (const form of new Set([id.normalize('NFKC').toLowerCase(), name.normalize('NFKC').toLowerCase()])) {
     if (form.length < 2) continue;
     const compound = /[-_:]/.test(form);
     for (let at = text.indexOf(form); at >= 0; at = text.indexOf(form, at + 1)) {
       const before = text[at - 1];
       const after = text[at + form.length];
-      if (isWord(before) || isWord(after)) continue;
-      if (compound || before === '$' || before === '@' || (before === '/' && !text.slice(0, at - 1).trim())) return true;
-      const pre = text.slice(0, at).trimEnd().split(/[^\p{L}\p{N}]+/u).pop();
-      const post = text.slice(at + form.length).trimStart().split(/[^\p{L}\p{N}]+/u)[0];
-      if (pre === 'skill' || pre === 'skills' || post === 'skill' || post === 'skills') return true;
+      if (isWordCp(cpBefore(at)) || isWordCp(cpAt(at + form.length))) continue;
+      if (((before === '.' || before === ':') && isWordCp(cpBefore(at - 1))) || ((after === '.' || after === ':') && isWordCp(cpAt(at + form.length + 1)))) continue;
+      if (compound || before === '$' || before === '@' || isLeadingSlash(at)) return true;
+      const pre = adjacentPreWord(at);
+      if (pre === 'skill' || pre === 'skills') return true;
+      const post = adjacentPostWord(at + form.length);
+      if (post === 'skill' || post === 'skills') return true;
     }
   }
   return false;
@@ -72,28 +106,55 @@ export function mentionsSkill(message: string, id: string, name: string): boolea
 }
 
 const MAX_SELECTOR_CANDIDATES = 64;
+const isAdjGap = (gap: string): boolean => gap.length > 0 && /^[\s:'"`]+$/.test(gap);
 /** Extract candidate skill selector tokens from a pre-normalized lowercased message for O(log V) exact-name lookup. */
 export function extractSelectorCandidates(text: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const add = (tok: string | undefined) => {
-    if (!tok || tok.length < 2 || seen.has(tok) || out.length >= MAX_SELECTOR_CANDIDATES) return;
-    seen.add(tok);
-    out.push(tok);
+  const sigil: string[] = [];
+  const sigilSeen = new Set<string>();
+  const adj: string[] = [];
+  const adjSeen = new Set<string>();
+  const compound: string[] = [];
+  const compoundSeen = new Set<string>();
+  const clean = (raw: string | undefined): { tok: string; trimmed: number } => {
+    if (!raw) return { tok: '', trimmed: 0 };
+    let end = raw.length;
+    while (end > 0 && (raw[end - 1] === ':' || raw[end - 1] === '.')) end--;
+    return { tok: end === raw.length ? raw : raw.slice(0, end), trimmed: raw.length - end };
   };
-  const lead = /^\s*\/([\p{L}\p{N}_:-]{2,})/u.exec(text);
-  if (lead) add(lead[1]);
+  const push = (list: string[], seen: Set<string>, tok: string) => {
+    if (tok.length < 2 || seen.has(tok) || list.length >= MAX_SELECTOR_CANDIDATES) return;
+    seen.add(tok);
+    list.push(tok);
+  };
+  const lead = /^\s*\/([\p{L}\p{N}_-][\p{L}\p{N}_:.-]*)/u.exec(text);
+  if (lead) push(sigil, sigilSeen, clean(lead[1]).tok);
   let prev = '';
+  let prevEnd = -1;
   let prevWasSkill = false;
-  for (const m of text.matchAll(/[\p{L}\p{N}_:-]+/gu)) {
-    const tok = m[0];
-    const before = m.index > 0 ? text[m.index - 1] : undefined;
-    if (before === '$' || before === '@') add(tok);
-    if (tok.length >= 2 && /[-_:]/.test(tok)) add(tok);
-    if (prevWasSkill) add(tok);
-    if (/^skills?(?:$|[-_:])/.test(tok) && prev) add(prev);
+  for (const m of text.matchAll(/[\p{L}\p{N}_-][\p{L}\p{N}_:.-]*/gu)) {
+    const { tok, trimmed } = clean(m[0]);
+    if (!tok) continue;
+    const start = m.index;
+    const end = start + m[0].length - trimmed;
+    const before = start > 0 ? text[start - 1] : undefined;
+    if (before === '$' || before === '@') push(sigil, sigilSeen, tok);
+    if (/[-_:]/.test(tok)) push(compound, compoundSeen, tok);
+    if (prevEnd >= 0 && isAdjGap(text.slice(prevEnd, start))) {
+      if (prevWasSkill) push(adj, adjSeen, tok);
+      if (/^skills?(?:$|[-_:])/.test(tok) && prev) push(adj, adjSeen, prev);
+    }
     prev = tok;
-    prevWasSkill = /(?:^|[-_:])skills?$/.test(tok);
+    prevEnd = end;
+    const tail = tok.length > 7 ? tok.slice(-7) : tok;
+    prevWasSkill = /(?:^|[-_:])skills?$/.test(tail);
+  }
+  const out: string[] = [];
+  const outSeen = new Set<string>();
+  for (const list of [sigil, adj, compound]) {
+    for (const tok of list) {
+      if (out.length >= MAX_SELECTOR_CANDIDATES) return out;
+      if (!outSeen.has(tok)) { outSeen.add(tok); out.push(tok); }
+    }
   }
   return out;
 }

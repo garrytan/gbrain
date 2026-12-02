@@ -243,13 +243,13 @@ getPage	pages	yes	59	yes	yes	yes	serves
 readPageSnapshot	pages	yes	31	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	217	yes	yes	yes	serves
+putPage	pages	yes	218	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	54	yes	yes	yes	serves
+softDeletePage	pages	yes	55	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	8	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -646,7 +646,7 @@ readFolderAccess	write_misc	no	0	no	-	-	-
 readMayActFor	write_misc	no	0	no	-	-	-
 readAudiencePrincipals	write_misc	no	0	no	-	-	-
 readAccessMembers	write_misc	no	0	no	-	-	-
-readIgnoredPrivacyLabelPages	entity_reads	yes	2	no	yes	yes	serves
+readIgnoredPrivacyLabelPages	entity_reads	yes	3	no	yes	yes	serves
 readLivePageFrontmatter	entity_reads	yes	1	no	yes	yes	serves
 ownerOnlyMarkTriggers	owner_only	yes	2	no	yes	yes	refuses:raw_sql
 lockRegisteredSourceIds	wanted_links	yes	1	no	yes	yes	refuses:links

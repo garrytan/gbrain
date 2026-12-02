@@ -5,7 +5,7 @@
  * brain-repo writes and pulls in the persistence layer; these files are a
  * derived cache under GBRAIN_HOME, so the resolver keeps its own leaf copy.)
  */
-import { closeSync, constants, fsyncSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync, fstatSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { flushDirectory } from '../../fs-durable.ts';
@@ -70,12 +70,22 @@ export function readHead(path: string, max: number): { bytes: Buffer; size: numb
   }
 }
 
-/** Read the first `max` bytes of a resolved regular file without following a trailing symlink (returns null for non-regular files). */
-export function readHeadRegular(path: string, max: number): { bytes: Buffer; size: number; mtimeMs: number } | null {
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+/** Read the first `max` bytes of a resolved regular file without following a trailing symlink or blocking on FIFOs (returns null for non-regular files or inode mismatches). */
+export function readHeadRegular(
+  path: string,
+  max: number,
+  expected?: { dev: number; ino: number },
+): { bytes: Buffer; size: number; mtimeMs: number } | null {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return null;
+    if (expected) {
+      if (st.dev !== expected.dev || st.ino !== expected.ino) return null;
+    } else {
+      const cur = lstatSync(path);
+      if (!cur.isFile() || cur.dev !== st.dev || cur.ino !== st.ino) return null;
+    }
     const n = Math.min(st.size, max);
     const bytes = Buffer.alloc(n);
     let off = 0;
