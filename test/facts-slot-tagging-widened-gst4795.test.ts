@@ -192,7 +192,10 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
     expect(slotHistoryDimension('Who ran into outages at Acme Example in 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who ran out of runway at Acme Example in 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who has run the tests for Beacon Example over time?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Who ran engineering tests at Acme Example in 2024?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Who ran product design tests at Acme Example in 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Who ran the marathon at Beacon Example before 2020?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Who was heading to Austin before 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension("How long did Acme Example's benchmark run in 2024?", AS_OF)).toBeNull();
     expect(slotHistoryDimension('How has Acme Example run operations over time?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('What supplies did Acme Example buy in 2024?', AS_OF)).toBeNull();
@@ -213,7 +216,7 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example does not live in Austin. In fact, she lives in Denver.',
       'Acme Example is not headquartered in Austin, but in Zurich.',
       'Alice Example is not the CEO, but the CTO.',
-      'The CEO is not Bob Example, but Alice Example.',
+      'The CEO is not Bob Example, but rather Alice Example.',
       'Acme Example chose ShipFast instead of FreightCo.',
       'Acme Example adopted ShipFast rather than FreightCo.',
       'Alice Example is now based in Lisbon rather than Berlin.',
@@ -233,7 +236,17 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example built the parser from  scratch.',
       'Alice Example keeps notes on a scratch pad in Austin.',
       'Alice Example also works at Scratch Labs.',
+      'Scratch Studio is headquartered in Denver.',
+      'Scratch Studio — founded in 2020 — is headquartered in Denver.',
+      'Alice Example works at Acme Example, which is not a bank, but a tech firm.',
+      'Scratch is the coding platform the school uses.',
       'The school uses Scratch to teach kids.',
+      'The phone ships with an anti-scratch coating.',
+      'Alice Example works at Beta Example, which is not public, but profitable.',
+      'Bob Example is not here, but Alice Example is.',
+      'Alice Example started looking for a job.',
+      'Alice Example took on more responsibility in her role.',
+      'Alice Example is not just the CEO, but also the chair.',
       'In fact, Alice Example has always lived in Denver.',
       'Actually, Alice Example has always lived in Denver.',
       'Not sure, but Alice Example lives in Berlin.',
@@ -1214,12 +1227,50 @@ for (const backend of testBackends()) {
       expect(opsAfterText).toContain('Hector Example');
       expect(opsAfterText).not.toContain('Carol Example');
 
-      // Reverse supply direction ("Who has <Entity> supplied over time?") asks for customers, NOT vendors
+      // Coordinated aliased + unaliased scopes ("engineering and sales") preserve both leads
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'companies/compound-scope-example', 'Dana Example led engineering at Compound Scope Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-01-01T00:00:00Z'::timestamptz, 'lead:engineering', 'Dana Example', $2, 'active'), " +
+        "($1, 'companies/compound-scope-example', 'Eli Example led sales at Compound Scope Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-02-01T00:00:00Z'::timestamptz, 'lead:sales', 'Eli Example', $3, 'active')",
+        [sourceId, valueHash('Dana Example'), valueHash('Eli Example')],
+      );
+      const engAndSales = await readSlotHistory(engine, 'Who has led engineering and sales at Compound Scope Example over time?', scope, readScope, '2026-12-01');
+      expect(engAndSales).not.toBeNull();
+      const engAndSalesText = engAndSales!.rows.map(r => r.fact).join('\n');
+      expect(engAndSalesText).toContain('Dana Example');
+      expect(engAndSalesText).toContain('Eli Example');
+      expect(engAndSalesText).not.toContain('Carol Example');
+
+      // Reverse supply direction (both active "Who has <Entity> supplied" and passive agent "supplied by <Entity>") asks for customers, NOT vendors
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'companies/compound-scope-example', 'MarketCo was supplied by Compound Scope Example in 2023.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-15T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/compound-scope-example', 'Compound Scope Example restocked office supplies in March 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-03-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/compound-scope-example', 'Compound Scope Example faced a supply chain shortage in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/compound-scope-example', 'Compound Scope Example migration was running late in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-15T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
       const suppliedCustomers = await readSlotHistory(engine, 'Who has Compound Scope Example supplied over time?', scope, readScope, '2026-12-01');
       expect(suppliedCustomers).not.toBeNull();
       const suppliedCustText = suppliedCustomers!.rows.map(r => r.fact).join('\n');
       expect(suppliedCustText).toContain('RetailCo');
       expect(suppliedCustText).not.toContain('ShipFast');
+
+      const passiveAgentCustomers = await readSlotHistory(engine, 'Which customers were supplied by Compound Scope Example in 2023?', scope, readScope, '2026-12-01');
+      expect(passiveAgentCustomers).not.toBeNull();
+      const passiveAgentText = passiveAgentCustomers!.rows.map(r => r.fact).join('\n');
+      expect(passiveAgentText).toContain('RetailCo');
+      expect(passiveAgentText).not.toContain('ShipFast');
+
+      // Inbound vendor query must NOT promote outbound supply facts or office supplies / supply chain into Tier 1
+      const inboundVendors = await readSlotHistory(engine, 'Which vendors did Compound Scope Example use over time?', scope, readScope, '2026-12-01');
+      expect(inboundVendors).not.toBeNull();
+      const inboundVendorText = inboundVendors!.rows.map(r => r.fact).join('\n');
+      expect(inboundVendorText).toContain('ShipFast');
+      expect(inboundVendorText).not.toContain('RetailCo');
+      expect(inboundVendorText).not.toContain('MarketCo');
+      expect(inboundVendorText).not.toContain('office supplies');
+      expect(inboundVendorText).not.toContain('supply chain');
 
       // Passive supply ("Was <Entity> supplied in 2022?") still maps to vendor
       const passiveSupplied = await readSlotHistory(engine, 'Who was Compound Scope Example supplied by in 2022?', scope, readScope, '2026-12-01');
