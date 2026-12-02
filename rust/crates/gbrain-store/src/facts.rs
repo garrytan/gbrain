@@ -1477,6 +1477,8 @@ fn new_record(
     if input.confidence_null {
         return Err(not_null("confidence"));
     }
+    // A value that narrows to zero is out of range for a `real`, as `float4in` refuses it.
+    crate::takes::real(confidence, op)?;
     let mut row = FactRecord {
         source_id: source_id.to_string(),
         entity_slug: input.entity_slug.clone(),
