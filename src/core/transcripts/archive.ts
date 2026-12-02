@@ -40,6 +40,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { importFromContent } from '../import-file.ts';
@@ -78,7 +79,7 @@ export const DEFAULT_ARCHIVE_SOURCE = 'conversations';
 export const DEFAULT_BACKFILL_DAYS_PER_RUN = 30;
 export const DEFAULT_RUN_WINDOW_DAYS = 2;
 export const DEFAULT_QUIET_MINUTES = 180;
-const LEDGER_PREFIX = 'transcripts.archive.ledger.';
+const LEDGER_PREFIX = BULK_CONFIG_EXCLUDED_PREFIX;
 const PIN_PREFIX = 'transcripts.archive.pinned_timezone.';
 const LEGACY_PREFIX = 'transcripts.archive.legacy.';
 /** The audience (personal or shared) the archive last ran under, per configured source. */

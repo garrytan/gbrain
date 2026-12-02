@@ -32,7 +32,7 @@ the install defaults (`voyage:voyage-4`, 1024). A stored width with no known mod
 | `brain.setConfig(key, value)` | `null`; an upsert | `setConfig` |
 | `brain.unsetConfig(key)` | rows removed, `0` or `1` | `unsetConfig` |
 | `brain.listConfigKeys(prefix)` | sorted `string[]`; the prefix is literal (`%` and `_` are plain characters) | `listConfigKeys` |
-| `brain.getAllConfig()` | `{ [key]: value }` | `getAllConfig` |
+| `brain.getAllConfig()` | `{ [key]: value }`, excluding `transcripts.archive.ledger.*` rows | `getAllConfig` |
 
 `readStoredConfigValue(key)`, the `sync.admission` read of `readSyncAdmission`, is not served on a Rust brain: it is
 classified `pages` with the comment "held: no Rust store member yet" (`src/core/rust-engine/members/content.ts:6`) and

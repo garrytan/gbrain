@@ -1,5 +1,6 @@
 /** Detach restored execution configuration without deleting memory or history. */
 import type { BrainEngine } from '../engine.ts';
+import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { AgentInstallError, checkedRelativePath, confinedPath } from '../agent-install/state.ts';
 import { posix, win32 } from 'node:path';
@@ -76,7 +77,7 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
     }
   }
 
-  const settings = await tx.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config');
+  const settings = await tx.executeRaw<{ key: string; value: string }>(`SELECT key, value FROM config WHERE ${BULK_CONFIG_EXCLUDED_WHERE}`);
   const paths = new Set(['sync.repo_path', 'mcp.skills_dir', 'dream.synthesize.session_corpus_dir', 'dream.synthesize.meeting_transcripts_dir']);
   for (const setting of settings) {
     let next: string | null | undefined;
