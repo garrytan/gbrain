@@ -439,4 +439,42 @@ describe('the managed-sync and checkpoint reads, on rows a brain really keeps', 
       return { rows: shape(rows.map((row) => ({ ...row, attempts: Number(row.attempts) }))), scoped, vaultOnly: shape(vaultOnly.map((row) => ({ ...row, attempts: Number(row.attempts) }))), listed: shape(listed), check: shape(check) };
     },
   );
+  // Known limits, pinned as they answer today on every arm (TODOS.md: doctor-held-atoms-earlier-completion and
+  // doctor-checkpoint-blocked-incarnation). Each asserts today's wrong answer on purpose, so the fix must flip it.
+  parityTest(
+    'known limit: an earlier completion of the same content hides a later held run of that page',
+    { methods: ['putPage', 'getPage', 'readSourceMembership', 'writeOpCheckpointRecord', 'listHeldManagedAtomRows'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'redo', {});
+      const incarnation = (await engine.readSourceMembership('redo'))!.incarnation;
+      const pageId = await putLive(engine, 'redo/page', 'redo');
+      const contentHash = (await engine.getPage('redo/page', { sourceId: 'redo' }))!.content_hash as string;
+      const base = { sourceId: 'redo', incarnation, kind: 'page', locator: 'redo/page', pageId, contentHash, withdrawnAt: null };
+      // First the extraction succeeds, then the page is extracted again (same content) and that run is held after three attempts.
+      await engine.writeOpCheckpointRecord('managed-atoms', 'run-redo-done', [{ ...base, requestId: 'req-redo-1' }]);
+      await pause();
+      await engine.writeOpCheckpointRecord('managed-atoms', 'run-redo-held', [{ ...base, requestId: 'req-redo-2', failure: 'extractor_unavailable', attempts: 3, held: true }]);
+      const rows = await engine.listHeldManagedAtomRows(undefined, 'storage_manifest');
+      // Wanted: [['req-redo-2']]. Today the earlier completion matches on kind, page and hash only, so the later hold is hidden.
+      expect(rows.map((row) => [row.request_id])).toEqual([]);
+      return { rows };
+    },
+  );
+
+  parityTest(
+    'known limit: a checkpoint cursor of an earlier incarnation still lists the current source as checkpoint-blocked',
+    { methods: ['writeOpCheckpointRecord', 'readSourceMembership', 'listCheckpointBlockedSources'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'lima', {});
+      expect((await engine.readSourceMembership('lima'))!.incarnation).not.toBe('00000000-0000-4000-8000-000000000005');
+      await engine.writeOpCheckpointRecord('managed-sync', 'cur-lima-old', [{
+        sourceId: 'lima', incarnation: '00000000-0000-4000-8000-000000000005', index: 2, total: 10,
+        discoveredAt: '2026-11-01T00:00:00.000Z', processingOptions: { noEmbed: true }, pending: { intent: { kind: 'managed_sync_checkpoint' } },
+      }]);
+      const blocked = await engine.listCheckpointBlockedSources();
+      // Wanted: []. Today the cursor's incarnation is not compared with the source's, so the retired cursor marks lima blocked.
+      expect(blocked).toEqual(['lima']);
+      return { blocked };
+    },
+  );
 });
