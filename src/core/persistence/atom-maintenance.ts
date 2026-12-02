@@ -1029,11 +1029,19 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
          WHERE dg.source_id=p.source_id AND dg.kind='atom' AND dg.owner_key=$7 AND dg.state='live') AS gen
       FROM pages p
       JOIN sources s ON s.id=p.source_id
-     WHERE p.source_id=$1 AND p.slug=$2 AND p.id=$3 AND s.incarnation=$4::uuid
+     WHERE p.source_id=$1 AND p.slug=$2 AND p.id=$3 AND s.incarnation=$4::uuid AND NOT s.archived
        AND p.content_hash=$5 AND p.knowledge_revision=$6::uuid AND p.deleted_at IS NULL
      FOR SHARE OF p, s`,
     [session.sourceId, origin.locator, origin.pageId, session.incarnation, origin.contentHash, origin.revision, ownerKey]);
     if (!state?.last_k) return false;
+    if (!(await managedPersistenceEnabled(tx))) return false;
+    const liveBinding = await getWorktreeBinding(tx, session.sourceId, hostIdFor(engine));
+    if ((liveBinding?.worktree_id ?? null) !== (session.binding?.worktree_id ?? null)
+      || (liveBinding && session.binding && (liveBinding.state !== session.binding.state
+        || liveBinding.owner_host_id !== session.binding.owner_host_id
+        || liveBinding.topology_generation !== session.binding.topology_generation))) {
+      return false;
+    }
     if ((await withdrawnQuoteAtoms(tx, session.sourceId, pinnedItem, promptContent, true)).length) return false;
 
     const k = parseJsonb<Record<string, unknown>>(state.last_k);

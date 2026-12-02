@@ -651,7 +651,7 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
     expect(a.inputSha256).not.toBe(c.inputSha256);
   });
 
-  test('sanitizeAtomPageBody stays strictly linear across internal blank lines, long lines with empty fences, and 16k headed fences', () => {
+  test('sanitizeAtomPageBody stays strictly linear across internal blank lines, long lines with empty fences, and 4k/8k headed fences', () => {
     const emptyTakesFence = `<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | ${HIDDEN_TAKE_ROW} | take | brain | 0.6 | 2026-01 | test |\n<!--- gbrain:takes:end -->`;
     // 1. Internal run of blank lines before trailing prose (catches unanchored /[\r\n]+$/ backtracking).
     const internalBlanks = `# Heading\n${'\n'.repeat(120_000)}Trailing prose after blank lines.`;
@@ -669,18 +669,18 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
     expect(outLong.inputSha256).toBeTruthy();
     expect(longMs).toBeLessThan(500);
 
-    // 3. Scaling check on headed empty takes fences (8k vs 16k; catches rope flattening).
+    // 3. Scaling check on headed empty takes fences (4k vs 8k; catches rope flattening).
     const mkHeaded = (n: number) => `# Title\n\n${`## Takes\n\n${emptyTakesFence}\n\n`.repeat(n)}Closing prose.`;
-    const headed8k = mkHeaded(4_000);
-    const headed16k = mkHeaded(8_000);
+    const headed4k = mkHeaded(4_000);
+    const headed8k = mkHeaded(8_000);
+    const t4k0 = performance.now();
+    extractAtomsInput({ kind: 'page', slug: SLUG, content: headed4k, contentHash: '6'.repeat(64) }, 50_000);
+    const ms4k = performance.now() - t4k0;
     const t8k0 = performance.now();
-    extractAtomsInput({ kind: 'page', slug: SLUG, content: headed8k, contentHash: '6'.repeat(64) }, 50_000);
+    extractAtomsInput({ kind: 'page', slug: SLUG, content: headed8k, contentHash: '7'.repeat(64) }, 50_000);
     const ms8k = performance.now() - t8k0;
-    const t16k0 = performance.now();
-    extractAtomsInput({ kind: 'page', slug: SLUG, content: headed16k, contentHash: '7'.repeat(64) }, 50_000);
-    const ms16k = performance.now() - t16k0;
-    expect(ms16k).toBeLessThan(500);
-    expect(ms16k).toBeLessThan(Math.max(ms8k * 3.5, 100));
+    expect(ms8k).toBeLessThan(500);
+    expect(ms8k).toBeLessThan(Math.max(ms4k * 3.5, 100));
   });
 
   test('retained-generation unchanged completion and identical-atom prose edit preserve reuse with 0 model calls', () =>
@@ -790,4 +790,76 @@ describe('#10886 managed extract_atoms reuse invariants (PGLite + Postgres)', ()
       await engine2.disconnect();
     }
   }, 120_000);
+
+  test('tab-indented lines inside ## Takes are treated as visible code, never as ATX headings', () => {
+    const emptyTakesFence = `<!--- gbrain:takes:begin -->\n| # | Take | Kind | Scope | Confidence | Date | Source |\n|---|---|---|---|---|---|---|\n| 1 | ${HIDDEN_TAKE_ROW} | take | brain | 0.6 | 2026-01 | test |\n<!--- gbrain:takes:end -->`;
+    // (a) \t# literal code is indented code (column 4), not a section-ending ATX heading.
+    const withTabCodeUnderTakes = `${PROSE('canaryalpha10886')}\n\n## Takes\n\n${emptyTakesFence}\n\n\t# literal code\n\nFollow-up prose.`;
+    const withoutTakesHeading = `${PROSE('canaryalpha10886')}\n\n\t# literal code\n\nFollow-up prose.`;
+    const a = extractAtomsInput({ kind: 'page', slug: SLUG, content: withTabCodeUnderTakes, contentHash: 'a'.repeat(64) }, 50_000);
+    const b = extractAtomsInput({ kind: 'page', slug: SLUG, content: withoutTakesHeading, contentHash: 'b'.repeat(64) }, 50_000);
+    expect(a.inputSha256).not.toBe(b.inputSha256);
+
+    // (b) \t## Takes is an indented code line, not an ATX heading, so it must never be stripped.
+    const withTabTakesCode = `${PROSE('canaryalpha10886')}\n\n\t## Takes\n\n${emptyTakesFence}`;
+    const proseOnly = PROSE('canaryalpha10886');
+    const c = extractAtomsInput({ kind: 'page', slug: SLUG, content: withTabTakesCode, contentHash: 'c'.repeat(64) }, 50_000);
+    const d = extractAtomsInput({ kind: 'page', slug: SLUG, content: proseOnly, contentHash: 'd'.repeat(64) }, 50_000);
+    expect(c.inputSha256).not.toBe(d.inputSha256);
+  });
+
+  test('post-preflight claimWorktree on an unbound connector refuses reuse from the stale database-only session', async () => {
+    for (const backend of testBackends()) {
+      await managedBrain(async ({ engine }) => {
+        const sourceId = `conn-race-10886-${backend}`;
+        const claimDir = mkdtempSync(join(tmpdir(), `gbrain-10886-claim-race-${backend}-`));
+        try {
+          await unmanaged(engine, async () => {
+            await engine.executeRaw(
+              `INSERT INTO sources(id, name, local_path, config) VALUES($1, $1, $2, '{"kind":"slack"}'::jsonb)`,
+              [sourceId, claimDir],
+            );
+            await engine.putPage(SLUG, { type: 'note', title: 'Launch review', compiled_truth: WORLD_PAGE_BODY, timeline: '', frontmatter: { visibility: 'world', date: '2026-01-15' } }, { sourceId });
+          });
+
+          // 1. Initial DB-only extraction on unbound connector source.
+          const first = copyingChat();
+          expect((await run(engine, sourceId, first.chat)).status, backend).toBe('ok');
+          expect(first.prompts.length, backend).toBe(1);
+
+          // 2. Takes-only edit + preflight BEFORE claimWorktree (stale DB-only session).
+          await putPage(engine, sourceId, withExtraTake(WORLD_PAGE_BODY, 2), { visibility: 'world', date: '2026-01-15' });
+          const staleSession = (await managedAtomSession(engine, sourceId))!;
+          expect(staleSession.binding, backend).toBeNull();
+          const pageRow = (await engine.getPage(SLUG, { sourceId }))!;
+          const input = extractAtomsInput({ kind: 'page', slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! }, 50_000);
+          const origin = (await readAtomOrigin(engine, staleSession, { kind: 'page', slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! }))!;
+          origin.inputSha256 = input.inputSha256;
+
+          // 3. Canonical owner claims the connector AFTER preflight, BEFORE reuse runs.
+          await claimWorktree(engine, sourceId, claimDir);
+
+          // 4. Stale DB-only session must refuse reuse so atom files are not stranded.
+          const reused = await reuseManagedAtomCompletion(
+            engine, staleSession, origin,
+            { slug: SLUG, content: pageRow.compiled_truth, contentHash: pageRow.content_hash! },
+            input.promptContent, { visibility: 'world', date: '2026-01-15', legacyInputSha256s: input.legacyInputSha256s },
+          );
+          expect(reused, backend).toBe(false);
+
+          // 5. Fresh owner drain still sees the page, extracts once, and materializes atom files on disk.
+          const afterClaim = copyingChat();
+          expect((await run(engine, sourceId, afterClaim.chat)).status, backend).toBe('ok');
+          expect(afterClaim.prompts.length, backend).toBe(1);
+          const atoms = await liveAtoms(engine, sourceId);
+          expect(atoms.length, backend).toBeGreaterThan(0);
+          for (const atom of atoms) {
+            expect(existsSync(join(claimDir, `${atom.slug}.md`)), `${backend}: ${atom.slug}.md`).toBe(true);
+          }
+        } finally {
+          rmSync(claimDir, { recursive: true, force: true });
+        }
+      }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
+    }
+  }, 180_000);
 });

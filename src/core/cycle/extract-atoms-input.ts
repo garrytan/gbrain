@@ -68,10 +68,10 @@ export interface ExtractAtomsInput {
 }
 
 const EMPTY_FENCE_HEADING_LINE_RE = [
-  /^[ \t]{0,3}##[ \t]+facts[ \t]*$/i,
-  /^[ \t]{0,3}##[ \t]+takes[ \t]*$/i,
+  /^ {0,3}##[ \t]+facts[ \t]*$/i,
+  /^ {0,3}##[ \t]+takes[ \t]*$/i,
 ] as const;
-const SECTION_END_HEADING_RE = /^[ \t]{0,3}#{1,2}(?:[ \t]|$)/;
+const SECTION_END_HEADING_RE = /^ {0,3}#{1,2}(?:[ \t]|$)/;
 
 function trimTrailingNewlines(s: string): string {
   let end = s.length;
