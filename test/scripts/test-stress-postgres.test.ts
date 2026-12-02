@@ -109,23 +109,60 @@ describe.skipIf(!DB)('test:stress with a database', () => {
     }, 150_000);
   }
 
-  test('the E2E wrapper itself serves no transaction on the database of a file that never connects', async () => {
-    const root = tree({ 'never.test.ts': "import { test } from 'bun:test';\ntest.skipIf(true)('never connects', () => {});\n" });
-    const name = `gbrain_stress_wrapper_${process.pid}_test`;
+  /** Runs scripts/run-e2e.sh on one fixture against a database of its own, created here and dropped afterwards. */
+  async function onOwnDatabase(tag: string, body: (url: string, admin: ReturnType<typeof postgres>) => Promise<void>) {
+    const name = `gbrain_stress_${tag}_${process.pid}_test`;
     const admin = postgres(DB!, { max: 1, onnotice: () => {} });
     try {
       await admin.unsafe(`DROP DATABASE IF EXISTS "${name}"`);
       await admin.unsafe(`CREATE DATABASE "${name}"`);
       const url = new URL(DB!); url.pathname = `/${name}`;
-      spawnSync('bash', [join(REPO, 'scripts/run-e2e.sh'), join(root, 'never.test.ts')], { cwd: REPO, encoding: 'utf8', env: { ...process.env, DATABASE_URL: url.toString() }, timeout: 120_000 });
-      await Bun.sleep(1000);
-      const [row] = await admin`SELECT (xact_commit + xact_rollback)::int AS n FROM pg_stat_database WHERE datname = ${name}`;
-      expect(Number(row?.n ?? 0)).toBe(0);
+      await body(url.toString(), admin);
     } finally {
       await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
       await admin.end({ timeout: 5 });
     }
+  }
+  /** The wrapper runs from the checkout and checks that the native report names the selected file, so it gets a real E2E file:
+   *  test/e2e/db-guard.test.ts runs its tests without opening a database connection. */
+  const CONNECTION_FREE = 'test/e2e/db-guard.test.ts';
+  const wrapper = (url: string, extra: Record<string, string> = {}) =>
+    spawnSync('bash', [join(REPO, 'scripts/run-e2e.sh'), CONNECTION_FREE], { cwd: REPO, encoding: 'utf8', env: { ...process.env, DATABASE_URL: url, ...extra }, timeout: 120_000 });
+  const transactions = async (admin: ReturnType<typeof postgres>, url: string) =>
+    Number((await admin`SELECT (xact_commit + xact_rollback)::int AS n FROM pg_stat_database WHERE datname = ${new URL(url).pathname.slice(1)}`)[0]?.n ?? 0);
+
+  test('on a fresh stress database the E2E wrapper serves no transaction of its own before the first file', async () => {
+    await onOwnDatabase('wrapper', async (url, admin) => {
+      const r = wrapper(url, { GBRAIN_E2E_FRESH_DATABASE: '1' });
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      expect(r.stdout).toContain('Files: 1 total, 1 passed, 0 failed');
+      await Bun.sleep(1000);
+      expect(await transactions(admin, url)).toBe(0);
+    });
   }, 150_000);
+
+  test('a reused database still has stale sessions cleared before the first file (scripts/ubicloud/ci-item.sh runs one file per wrapper call)', async () => {
+    await onOwnDatabase('reused', async (url, admin) => {
+      const stale = postgres(url, { max: 1, onnotice: () => {} });
+      try {
+        const [{ pid }] = await stale`SELECT pg_backend_pid()::int AS pid`;
+        const r = wrapper(url);
+        expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+        expect(r.stdout).toContain('Files: 1 total, 1 passed, 0 failed');
+        expect((await admin`SELECT 1 FROM pg_stat_activity WHERE pid = ${pid}`).length).toBe(0);
+      } finally { await stale.end({ timeout: 1 }).catch(() => {}); }
+    });
+  }, 150_000);
+
+  test('an E2E file that runs its tests without touching the database passes stress: only an all-skipped arm must prove it connected', () => {
+    const out = mkdtempSync(join(tmpdir(), 'gbrain-test-stress-pure-e2e-'));
+    dirs.push(out);
+    const env: Record<string, string | undefined> = { ...process.env, GBRAIN_STRESS_ADMIN_URL: DB };
+    delete env.DATABASE_URL; delete env.GBRAIN_STRESS_ROOT;
+    const r = spawnSync(process.execPath, [RUNNER, 'test/e2e/db-guard.test.ts', '--postgres', '--iterations', '1', '--out', out], { cwd: REPO, encoding: 'utf8', env, timeout: 150_000 });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    expect(r.stdout).toContain('1 passed');
+  }, 180_000);
 
   test('a platform skip rule does not excuse a database arm that never connected', () => {
     const root = tree({ 'test/gated.test.ts': "import { test } from 'bun:test';\nconst unix = process.platform !== 'win32';\ntest.skipIf(!unix || !!process.env.DATABASE_URL)('runs only without a database', () => {});\n" });
