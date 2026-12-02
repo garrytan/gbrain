@@ -14,7 +14,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { runIdentity } from '../src/commands/identity.ts';
-import { ownerCardStep } from '../src/commands/setup-owner-card.ts';
+import { ownerCardStep, readOwnerCard } from '../src/commands/setup-owner-card.ts';
+import { _resetCliOptionsForTest, getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
 import { BRAIN_FIRST_BEGIN, BRAIN_FIRST_END, type BrainFirstOutcome, type BrainFirstTarget } from '../src/core/setup/brain-first.ts';
 import { OWNER_CARD_BEGIN, OWNER_CARD_END, ownerCardFrom, renderOwnerCard, type OwnerCard } from '../src/core/setup/owner-card.ts';
 import { describeOwnerCardOutcome } from '../src/commands/setup-owner-card.ts';
@@ -59,6 +60,15 @@ describe('ownerCardFrom and renderOwnerCard', () => {
     expect(body).toContain('## Who the owner is');
     expect(body).toContain('- Email: alice@example.com');
     expect(body).toContain('gbrain setup codex --instructions-only --no-owner-card');
+  });
+
+  test('never truncates an email and never shows a phone-number page slug', () => {
+    const long = 'a'.repeat(130) + '@example.com';
+    const id = { identifiers: [{ kind: 'member_email', value: long }], entity: { slug: 'memory/members/4155550100', source_id: null, basis: 'member_page' } } as unknown as OwnerIdentity;
+    const card = ownerCardFrom(id, { title: 'Alice Example' })!;
+    expect(card.emails).toEqual([long]);
+    expect(card.slug).toBeNull();
+    expect(renderOwnerCard('codex', card)).not.toContain('4155550100');
   });
 
   test('a name or alias never proves identity: the card says so, and no address-like alias or title is listed', () => {
@@ -176,6 +186,42 @@ describe('ownerCardStep', () => {
     });
   });
 
+  test('a failed owner read with a card already in the file says the card was not refreshed; with none it stays quiet', async () => {
+    const f = fixture();
+    await withEnv({ GBRAIN_HOME: f.home }, async () => {
+      const quiet = ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, () => ({ error: 'timed out' }));
+      expect(describeOwnerCardOutcome(quiet.owner_card!, false)).toBeNull();
+      ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+      const stale = ownerCardStep(f.outcome('accepted', 'keep'), f.target, access, { dryRun: false }, () => ({ error: 'timed out' }));
+      expect(describeOwnerCardOutcome(stale.owner_card!, false)).toContain('not refreshed');
+    });
+  });
+
+  test('a thin-client brain removes a card written earlier; --no-instructions with --no-owner-card records the opt-out', async () => {
+    const f = fixture();
+    mkdirSync(join(f.home, '.gbrain'), { recursive: true });
+    await withEnv({ GBRAIN_HOME: f.home }, async () => {
+      ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+      writeFileSync(join(f.home, '.gbrain', 'config.json'), JSON.stringify({ remote_mcp: { mcp_url: 'https://brain.example.test/mcp' } }));
+      expect(ownerCardStep(f.outcome('accepted', 'keep'), f.target, access, { dryRun: false }, reader()).owner_card?.action).toBe('remove');
+      expect(cards(read(f.path))).toBe(0);
+      ownerCardStep(f.outcome('declined', 'remove'), f.target, access, { dryRun: false, ownerCard: false }, reader());
+      expect(JSON.parse(read(join(f.home, '.gbrain', 'owner-card.json'))).entries).toHaveLength(1);
+    });
+  });
+
+  test('removing the card never deletes the file, even when nothing else is left in it', async () => {
+    const f = fixture();
+    await withEnv({ GBRAIN_HOME: f.home }, async () => {
+      writeFileSync(f.path, '');
+      ownerCardStep(f.outcome(), f.target, access, { dryRun: false }, reader());
+      expect(cards(read(f.path))).toBe(1);
+      ownerCardStep(f.outcome('accepted', 'keep'), f.target, access, { dryRun: false, ownerCard: false }, reader());
+      expect(existsSync(f.path)).toBe(true);
+      expect(read(f.path).trim()).toBe('');
+    });
+  });
+
   test('a brain with no owner yet, or an unreadable one, writes nothing; dry-run writes nothing', async () => {
     const f = fixture();
     const before = read(f.path);
@@ -185,6 +231,18 @@ describe('ownerCardStep', () => {
       expect(ownerCardStep(f.outcome(), f.target, access, { dryRun: true }, reader()).owner_card?.action).toBe('write');
     });
     expect(read(f.path)).toBe(before);
+  });
+});
+
+describe('readOwnerCard', () => {
+  test('reads the owner from the brain setup pinned (--brain or a prior receipt), not the default one', () => {
+    const bin = join(tmp(), 'gbrain');
+    writeFileSync(bin, '#!/bin/sh\necho "{\\"card\\":{\\"name\\":\\"$GBRAIN_BRAIN_ID\\",\\"aliases\\":[],\\"emails\\":[],\\"slug\\":\\"x\\"},\\"serves\\":\\"one\\"}"\n');
+    chmodSync(bin, 0o755);
+    setCliOptions({ ...getCliOptions(), brain: 'work-example' });
+    try {
+      expect(readOwnerCard(bin)).toEqual({ card: { name: 'work-example', aliases: [], emails: [], slug: 'x' } });
+    } finally { _resetCliOptionsForTest(); }
   });
 });
 

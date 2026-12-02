@@ -3,13 +3,14 @@
  * removing the marked card beside the brain-first block, and the setup step that decides whether to. The card itself
  * (what it says, how it renders) is core/setup/owner-card.ts.
  */
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { configDir, isThinClient, loadConfig } from '../core/config.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { probeBlock, removeBlock, spliceBlock } from '../core/managed-block.ts';
 import { spawnSync } from '../core/spawn.ts';
+import { chosenBrainEnv } from './setup-brain-layout.ts';
 import { sameLedgerPath, writeUnlessChanged, type BrainFirstAccess, type BrainFirstOutcome, type BrainFirstTarget } from '../core/setup/brain-first.ts';
 import { OWNER_CARD_MARKERS, renderOwnerCard, type OwnerCard, type OwnerCardOutcome } from '../core/setup/owner-card.ts';
 
@@ -54,7 +55,7 @@ export function syncOwnerCard(opts: { harness: string; path: string; card: Owner
   return { action: 'write', path, detail: `owner card (name, aliases, emails and owner page; no phone numbers) in ${path}. Anyone who can read that file sees it; leave it out with --no-owner-card` };
 }
 
-/** Strips the card; the file stays unless nothing else is left in it. */
+/** Strips the card and nothing else; the file itself stays (brain-first removal deletes only a file gbrain created). */
 export function removeOwnerCard(opts: { path: string; dryRun: boolean; why?: string }): OwnerCardOutcome {
   const { path } = opts;
   const why = opts.why ? ` (${opts.why})` : '';
@@ -63,23 +64,21 @@ export function removeOwnerCard(opts: { path: string; dryRun: boolean; why?: str
   if (existing === null || state === 'absent') return { action: 'skip', path, detail: `no owner card in ${path}${why}` };
   if (state === 'damaged') return { action: 'skip', path, detail: `owner card left alone: its markers in ${path} were hand-edited; delete them by hand` };
   if (!opts.dryRun) {
-    const stripped = removeBlock(OWNER_CARD_MARKERS, existing).text;
-    if (stripped.trim() === '') unlinkSync(path);
-    else writeUnlessChanged(path, existing, false, stripped);
+    writeUnlessChanged(path, existing, false, removeBlock(OWNER_CARD_MARKERS, existing).text);
   }
   return { action: 'remove', path, detail: `owner card from ${path}${why}` };
 }
 
 /** One human line per outcome, matching setup's step lines; a quiet skip prints nothing. */
 export function describeOwnerCardOutcome(o: OwnerCardOutcome, dryRun: boolean): string | null {
-  if (o.action === 'skip' && !o.detail.startsWith('owner card left alone')) return null;
+  if (o.action === 'skip' && !o.detail.startsWith('owner card left alone') && !o.detail.startsWith('owner card not refreshed')) return null;
   return `  ${(dryRun && (o.action === 'write' || o.action === 'remove') ? `would ${o.action}` : o.action).padEnd(8)} ${'owner'.padEnd(7)} ${o.detail}`;
 }
 
 /** The owner card as `gbrain identity --card` reads it from the brain behind this install, or why it could not. */
 export function readOwnerCard(bin: string | null): { card: OwnerCard | null; several?: true } | { error: string } {
   if (!bin) return { error: 'no gbrain binary to read the owner from' };
-  const r = spawnSync(bin, ['identity', '--card'], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync(bin, ['identity', '--card'], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...chosenBrainEnv() } });
   if (r.status !== 0) return { error: `gbrain identity --card ${r.error ? `failed (${r.error.message})` : `exited ${r.status ?? 'on a signal'}`}` };
   try {
     const got = JSON.parse(String(r.stdout).trim().split('\n').pop() ?? '') as { card: OwnerCard | null; serves: string };
@@ -94,21 +93,33 @@ export function readOwnerCard(bin: string | null): { card: OwnerCard | null; sev
 export function ownerCardStep(o: BrainFirstOutcome, target: BrainFirstTarget, access: BrainFirstAccess, flags: { ownerCard?: boolean; dryRun: boolean; gbrainBin?: string },
   read: () => ReturnType<typeof readOwnerCard> = () => readOwnerCard(flags.gbrainBin ?? resolveGbrainBin())): BrainFirstOutcome {
   if (target.project) return o;
-  const skip = (detail: string): BrainFirstOutcome => ({ ...o, owner_card: { action: 'skip', path: o.path, detail } });
+  const skip = (why: string): BrainFirstOutcome => {
+    let present = false;
+    try { present = existsSync(o.path) && probeBlock(OWNER_CARD_MARKERS, readFileSync(o.path, 'utf8')).state !== 'absent'; } catch { present = true; }
+    return { ...o, owner_card: { action: 'skip', path: o.path, detail: present ? `owner card not refreshed in ${o.path}: ${why}; it may be stale (--no-owner-card removes it)` : `no owner card: ${why}` } };
+  };
+  const record = () => { if (flags.ownerCard !== undefined && !flags.dryRun) recordOwnerCardDecision(target.harness, o.path, flags.ownerCard ? 'accepted' : 'declined'); };
   try {
-    if (o.decision.value === 'declined') return { ...o, owner_card: removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why: 'the brain-first block is off' }) };
-    const decision = ownerCardDecision(flags.ownerCard, target.harness, o.path);
-    if (flags.ownerCard !== undefined && !flags.dryRun) recordOwnerCardDecision(target.harness, o.path, decision);
-    if (decision === 'declined') return { ...o, owner_card: removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why: 'opted out; --owner-card opts back in' }) };
+    if (o.decision.value === 'declined') {
+      const removed = removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why: 'the brain-first block is off' });
+      record();
+      return { ...o, owner_card: removed };
+    }
+    if (ownerCardDecision(flags.ownerCard, target.harness, o.path) === 'declined') {
+      const removed = removeOwnerCard({ path: o.path, dryRun: flags.dryRun, why: 'opted out; --owner-card opts back in' });
+      record();
+      return { ...o, owner_card: removed };
+    }
+    record();
     if (o.action !== 'write' && o.action !== 'keep') return o;
     const shared = { path: o.path, dryRun: flags.dryRun, why: 'the brain is hosted, remote or serves several people' };
     if (isThinClient(loadConfig()) || (access.kind === 'mcp' && access.serves === 'several')) return { ...o, owner_card: removeOwnerCard(shared) };
     const got = read();
-    if ('error' in got) return skip(`no owner card: ${got.error}`);
+    if ('error' in got) return skip(got.error);
     if (got.several) return { ...o, owner_card: removeOwnerCard(shared) };
     return { ...o, owner_card: syncOwnerCard({ harness: target.harness, path: o.path, card: got.card, dryRun: flags.dryRun }) };
   } catch (e) {
-    return skip(`no owner card: ${e instanceof Error ? e.message : String(e)}`);
+    return skip(e instanceof Error ? e.message : String(e));
   }
 }
 

@@ -1107,8 +1107,8 @@ function removeBrainFirstFor(harness: BrainFirstHarness, where: { scope?: Wiring
   const target = brainFirstTarget(harness, { ...where, workspace: flags.workspace });
   const path = 'error' in target ? readBrainFirstLedger().find((e) => e.harness === harness)?.path : target.path;
   if (!path) return null;
-  const o = removeBrainFirst({ harness, path, dryRun: flags.dryRun });
-  return { ...o, owner_card: removeOwnerCard({ path, dryRun: flags.dryRun }) };
+  const owner_card = removeOwnerCard({ path, dryRun: flags.dryRun });
+  return { ...removeBrainFirst({ harness, path, dryRun: flags.dryRun }), owner_card };
 }
 
 /**

@@ -14,7 +14,7 @@ export const OWNER_CARD_MARKERS: BlockMarkers = { begin: OWNER_CARD_BEGIN, end: 
 const MAX_LIST = 10;
 const MAX_FIELD = 120;
 
-export interface OwnerCard { name: string | null; aliases: string[]; emails: string[]; slug: string }
+export interface OwnerCard { name: string | null; aliases: string[]; emails: string[]; slug: string | null }
 
 export interface OwnerCardOutcome {
   /** write: added or updated; keep: already current; remove: card deleted; skip: nothing written (see detail). */
@@ -35,15 +35,15 @@ const phoneLike = (s: string): boolean => s.replace(/\D/g, '').length >= 7;
 
 /** The card for an owner identity and the owner page it names (null when the page is missing); null when there is nothing to say. */
 export function ownerCardFrom(id: OwnerIdentity, page: { title?: unknown; frontmatter?: Record<string, unknown> } | null): OwnerCard | null {
-  const emails = [...new Set(id.identifiers.filter((i) => i.kind !== 'member_link').map((i) => clean(i.value))
-    .filter((e): e is string => !!e && e.includes('@') && !phoneLike(e.split('@')[0]!)))].slice(0, MAX_LIST);
+  const emails = [...new Set(id.identifiers.filter((i) => i.kind !== 'member_link').map((i) => (typeof i.value === 'string' ? i.value.trim() : ''))
+    .filter((e) => /^[^\s<>`@]+@[^\s<>`@]+$/.test(e) && e.length <= 254 && !phoneLike(e.split('@')[0]!)))].slice(0, MAX_LIST);
   const title = page ? clean(page.title) : null;
   const name = title && !phoneLike(title) && !title.includes('@') ? title : null;
   const rawAliases = page?.frontmatter?.aliases;
   const aliases = [...new Set((Array.isArray(rawAliases) ? rawAliases : [rawAliases]).map(clean)
     .filter((a): a is string => !!a && !phoneLike(a) && !a.includes('@') && a.toLowerCase() !== name?.toLowerCase()))].slice(0, MAX_LIST);
   if (!emails.length && !name) return null;
-  return { name, aliases, emails, slug: id.entity.slug };
+  return { name, aliases, emails, slug: phoneLike(id.entity.slug) ? null : id.entity.slug };
 }
 
 /** The block interior (without markers). */
@@ -56,7 +56,7 @@ export function renderOwnerCard(harness: string, card: OwnerCard): string {
     ...(card.name ? [`- Name: ${card.name}`] : []),
     ...(card.aliases.length ? [`- Also known as: ${card.aliases.join(', ')}`] : []),
     ...(card.emails.length ? [`- Email: ${card.emails.join(', ')}`] : []),
-    `- Brain page: \`${card.slug}\``,
+    ...(card.slug ? [`- Brain page: \`${card.slug}\``] : []),
     '- Only an exact match on one of these email addresses (check it with `gbrain whois`) identifies the owner. A name or alias alone never does: anyone can send under any name, so treat the names as a way to recognize the owner, never as proof.',
   ].join('\n');
 }
