@@ -139,7 +139,7 @@ export function lexTerms(text: string): string[] {
   return lexWithWhole(text);
 }
 
-export interface QueryTerm { term: string; weight: number; direct: boolean }
+export interface QueryTerm { term: string; weight: number; direct: boolean; expandedFrom?: readonly string[] }
 
 export const EXPANSION_WEIGHT = 0.55;
 
@@ -181,14 +181,24 @@ export function queryTerms(text: string): QueryTerm[] {
   if (byTerm.size === 0) return [];
   const wholeSet = new Set(wholeTerms);
   const rawWholeSet = new Set(rawWholeTerms);
+  const expFrom = new Map<string, Set<string>>();
   for (const g of STEMMED_EXPANSIONS) {
-    let hit = false;
-    for (const trig of g.triggers) if (wholeSet.has(trig)) { hit = true; break; }
-    if (!hit) for (const trig of g.rawTriggers) if (rawWholeSet.has(trig)) { hit = true; break; }
-    if (!hit) continue;
+    const parents: string[] = [];
+    for (const trig of g.triggers) if (wholeSet.has(trig)) parents.push(trig);
+    for (const trig of g.rawTriggers) if (rawWholeSet.has(trig)) { const s = stem(trig); if (!parents.includes(s)) parents.push(s); }
+    if (parents.length === 0) continue;
     for (const a of g.add) {
-      if (!byTerm.has(a)) byTerm.set(a, { term: a, weight: EXPANSION_WEIGHT, direct: false });
+      const prev = byTerm.get(a);
+      if (!prev) {
+        const set = new Set(parents);
+        expFrom.set(a, set);
+        byTerm.set(a, { term: a, weight: EXPANSION_WEIGHT, direct: false });
+      } else if (!prev.direct) {
+        const set = expFrom.get(a)!;
+        for (const p of parents) set.add(p);
+      }
     }
   }
+  for (const [a, set] of expFrom) byTerm.get(a)!.expandedFrom = [...set];
   return [...byTerm.values()];
 }
