@@ -801,7 +801,9 @@ fn c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer() {
         b.acquire_cycle_lock("drain", &lock(1, holder, 1.0))
             .unwrap()
             .expect("the drain lease");
-        let tx = b.begin_transaction(false).unwrap();
+        // An optimistic transaction (I-1), the explicit transaction multi-user mode runs: it does not hold the writer.
+        let tx = b.begin_bound(host_options(1)).unwrap();
+        assert!(tx.transaction_optimistic(), "the transaction holds the writer");
         let passed = tx
             .sync_store_rows("lease_fence", &[json!("drain"), json!(holder)])
             .unwrap();
