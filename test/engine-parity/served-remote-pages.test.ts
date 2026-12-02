@@ -3,29 +3,36 @@
  * (countPagesBy), the slug and ref lists (getAllSlugs, listAllPageRefs, livePageIdsAt, slugsEndingIn), the resolvers
  * (resolveSlugs, resolveSlugWithAlias, resolveSlugsByPaths), effective dates (getEffectiveDates), the duplicate checks
  * (findDuplicatePage, findDuplicatePages), the samplers and entity keys (listCorpusSample, listPrefixSampledPages,
- * listEntityKeyRows) and the stale-page reads (countStalePagesForExtraction, countStaleFrontmatterKeyPages,
- * listStaleFrontmatterKeyPages).
+ * listEntityKeyRows), the stale-page reads (countStalePagesForExtraction, countStaleFrontmatterKeyPages,
+ * listStaleFrontmatterKeyPages), the mention-coverage count (countMentionDueSince) and the people names list
+ * (listKnownNames, which the Rust arm still refuses).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite; Postgres with DATABASE_URL; the Rust arm, embedded or served) each read, called by a
  *    remote caller with no identity and by the remote member alice-example, answers what PGLite answers in process for the
- *    same caller, with and without the privacy flag where the read takes one.
+ *    same caller, with and without the privacy flag where the read takes one. countMentionDueSince runs with the member
+ *    claim a remote operation sends (a token grant of both sources the case writes); a call with no member claim names no
+ *    grant, so over the served wire it counts nothing.
  *  - Regression: a served answer that differs from the in-process one (a page missing or added, a wrong count, a floor
  *    applied for the wrong caller) fails the harness comparison; a refusal fails the case.
- *  - Why existing coverage misses it: pages, extraction, search-reads, private-page-reads, sync-aliases and
- *    collate-engine-sql call these members on the arm's own engine, and no served case calls them with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv).
+ *  - Why existing coverage misses it: pages, extraction, search-reads, private-page-reads, sync-aliases, known-names and
+ *    collate-engine-sql call these members on the arm's own engine, countMentionDueSince has no parity case, and no
+ *    served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages are written with typed members (putPage, sealChunks, setPageAliases, addLink, updateSlug,
  *    softDeletePage); the reads run inside withRemoteCaller as the production callers call them. Page ids and times are
  *    per arm, so answers name pages by slug.
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { memberClaimOf, withMemberClaim } from '../../src/core/member-claim.ts';
+import { MENTION_EXTRACTOR_VERSION } from '../../src/core/mentions/versions.ts';
+import { canonicalPeople } from '../../src/core/ops/known-names.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { seedEntityBrain } from '../helpers/served-remote-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createSource, parityArms, sorted } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -33,6 +40,14 @@ const { parityTest } = parityArms(testBackends());
 const asWorld = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: [], hidePrivate: true }, fn));
 const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, fn));
 type As = typeof asWorld;
+/**
+ * The caller with the member claim a remote operation sends (operation-load.ts memberClaimOf): a credential whose token grant
+ * (auth.allowedSources) names both sources the case writes, acting in `default`.
+ */
+const granted = (as: As, clientId: string): As => {
+  const claim = memberClaimOf({ auth: { clientId, allowedSources: ['default', 'second'] }, sourceId: 'default' });
+  return fn => as(() => withMemberClaim(claim, fn));
+};
 /** A row without the per-arm fields (ids, times, generations). */
 const PER_ARM = new Set(['id', 'page_id', 'generation', 'created_at', 'updated_at', 'last_retrieved_at']);
 const plain = (row: object) => Object.fromEntries(Object.entries(row).filter(([k]) => !PER_ARM.has(k)));
@@ -168,7 +183,7 @@ parityTest('a remote caller resolves slugs, renamed slugs, source paths and dupl
 
 parityTest('a remote caller samples pages, reads entity keys and counts stale pages as the in-process read does', {
   methods: ['putPage', 'sealChunks', 'setPageAliases', 'addLink', 'setConfig', 'softDeletePage', 'listCorpusSample', 'listPrefixSampledPages',
-    'listEntityKeyRows', 'countStalePagesForExtraction', 'countStaleFrontmatterKeyPages', 'listStaleFrontmatterKeyPages'],
+    'listEntityKeyRows', 'countStalePagesForExtraction', 'countStaleFrontmatterKeyPages', 'listStaleFrontmatterKeyPages', 'countMentionDueSince'],
   timeout: 240_000,
 }, async (engine: BrainEngine, backend) => {
   await seedEntityBrain(engine);
@@ -185,7 +200,9 @@ parityTest('a remote caller samples pages, reads entity keys and counts stale pa
   await put(engine, 'notes/gone', 'Gone.', { title: 'T' });
   await engine.softDeletePage('notes/gone');
   const keys = { types: ['company', 'person'], keys: ['email'] };
-  const read = async (as: As) => ({
+  // As mentions/coverage.ts calls it for a remote caller: privacy on, from no bound or from a bound after every write.
+  const due = (sourceId: string, since = '-infinity') => engine.countMentionDueSince(sourceId, since, MENTION_EXTRACTOR_VERSION, { excludePrivate: true });
+  const read = async (as: As, claimed: As) => ({
     corpus: sorted((await as(() => engine.listCorpusSample({ n: 100, seed: 7 }))).map(r => r.slug)),
     corpusScoped: sorted((await as(() => engine.listCorpusSample({ n: 100, seed: 7, excludeSlugs: ['companies/acme'], sourceIds: ['second'] }))).map(r => r.slug)),
     prefixed: sorted((await as(() => engine.listPrefixSampledPages({ prefixes: ['companies', 'people'] }))).map(plain), json),
@@ -203,9 +220,40 @@ parityTest('a remote caller samples pages, reads entity keys and counts stale pa
     staleKeys: await as(() => engine.countStaleFrontmatterKeyPages({ sourceIds: ['default', 'second', 'absent'] })),
     staleKeysNone: await as(() => engine.countStaleFrontmatterKeyPages({ sourceIds: [] })),
     staleKeyPages: (await as(() => engine.listStaleFrontmatterKeyPages({ sourceId: 'default', afterId: 0, limit: 10 }))).map(r => ({ slug: r.slug, keys: r.keys })),
+    mentionDue: {
+      default: await claimed(() => due('default')),
+      second: await claimed(() => due('second')),
+      absent: await claimed(() => due('absent')),
+      future: await claimed(() => due('default', '2999-01-01T00:00:00Z')),
+    },
   });
-  const answer = { world: await read(asWorld), alice: await read(asAlice) };
+  const answer = { world: await read(asWorld, granted(asWorld, 'client-world')), alice: await read(asAlice, granted(asAlice, 'client-alice')) };
   expect(answer.world.corpusScoped).toEqual(['notes/stale-second']);
+  expect(answer.world.mentionDue.default).toBeGreaterThan(0);
+  expect(answer.world.mentionDue.future).toBe(0);
+  // A call with no member claim names no grant, so the served check counts nothing.
+  if (rustServedRequested() && backend === 'rust') expect(await asWorld(() => due('default'))).toBe(0);
   expect(answer.world.staleKeyPages.map(r => r.slug)).toContain('notes/stale-open');
+  return answer;
+});
+
+// The Rust store holds listKnownNames as raw_sql, so the Rust arm (embedded and served) stops this case on the typed
+// refusal (docs/research/served-remote-proof-overrides.tsv, held); PGLite and Postgres still compare it.
+parityTest('a remote caller reads the known people names list as the in-process read does', {
+  methods: ['putPage', 'sealChunks', 'setPageAliases', 'addLink', 'setConfig', 'listKnownNames'],
+  timeout: 240_000,
+}, async (engine: BrainEngine, backend) => {
+  await seedEntityBrain(engine);
+  await createSource(engine, backend, 'second');
+  await engine.putPage('people/bob-second', { type: 'person', title: 'Bob Second', compiled_truth: 'Bob.', timeline: '', frontmatter: { twitter: 'bob_second' } },
+    { sourceId: 'second' });
+  // As ops/known-names.ts calls it: the person type, the remote page policy, one or both sources.
+  const names = async (as: As, sourceIds: string[]) => canonicalPeople(await as(() => engine.listKnownNames({ sourceIds, types: { types: ['person'], per_source: [] },
+    policy: { excludePrivate: true } as never }))).map(p => [p.source_id, p.slug, p.former ?? false, p.names.map(n => `${n.kind}:${n.text}`)]);
+  const read = async (as: As) => ({ default: await names(as, ['default']), both: await names(as, ['default', 'second']) });
+  const answer = { world: await read(asWorld), alice: await read(asAlice) };
+  expect(answer.world.default.map(r => r[1])).toContain('people/jane-doe');
+  expect(answer.world.default.map(r => r[1])).not.toContain('people/jane-zqprivmark');
+  expect(answer.world.both.map(r => r[1])).toContain('people/bob-second');
   return answer;
 });

@@ -1,7 +1,7 @@
 /**
  * BrainEngine parity: the folder-rule reads a remote caller's page policy rides on, over the served wire: whether a slug
  * sits under a folder rule or a pending prefix (isFolderRestricted) and the folder rules and coverage a reader set meets
- * (readFolderAccess).
+ * (readFolderAccess), and whoami's shared check, whether anyone besides the owner holds access (hasNonOwnerAccessHolder).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite; Postgres with DATABASE_URL; the Rust arm, embedded or served) each read, called by a
@@ -10,10 +10,11 @@
  *  - Regression: a served answer that differs from the in-process one (a rule dropped, a restricted slug read as open, or
  *    a refusal) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: write-misc, import-path, access-policy and access-sort-order call these members on
- *    the arm's own engine, and no served case calls them with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv).
- *  - Seam: none. Rules and pending prefixes are written with the harness's restrictFolder; the reads run inside
- *    withRemoteCaller as the production callers call them.
+ *    the arm's own engine, hasNonOwnerAccessHolder has no parity case (whoami-shared-owner-change scripts the engine),
+ *    and no served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *  - Seam: none. Rules and pending prefixes are written with the harness's restrictFolder, and members with
+ *    insertAccessMember and setAccessMemberDisabled, outside the remote caller; the reads run inside withRemoteCaller as
+ *    the production callers call them.
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -30,7 +31,7 @@ const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCa
 const byBytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 parityTest('a remote caller reads folder restriction and folder access as the in-process read does', {
-  methods: ['putPage', 'isFolderRestricted', 'readFolderAccess'],
+  methods: ['putPage', 'isFolderRestricted', 'readFolderAccess', 'insertAccessMember', 'setAccessMemberDisabled', 'hasNonOwnerAccessHolder'],
   timeout: 240_000,
 }, async (engine: BrainEngine, backend) => {
   await createSource(engine, backend, 'work');
@@ -68,5 +69,22 @@ parityTest('a remote caller reads folder restriction and folder access as the in
   expect(answer.world.alice.rules.map(r => r.rule_id)).toEqual(['rule-alice', 'rule-team']);
   expect(answer.world.bob.rules.map(r => r.rule_id)).toEqual(['rule-team']);
   expect(answer.world.stranger.rules).toEqual([]);
-  return answer;
+  // whoami's shared check (access/serves.ts brainShared) as each member write lands; an empty owner counts every enabled member.
+  const member = (id: string) => ({ id, displayName: null, email: null, kind: 'person' as const, groups: [], bindTokenId: null });
+  const holders = async () => {
+    const one = async () => ({ owner: await engine.hasNonOwnerAccessHolder('owner-example'), noOwner: await engine.hasNonOwnerAccessHolder('') });
+    return { world: await asWorld(one), alice: await asAlice(one) };
+  };
+  const shared = { none: await holders() } as Record<string, Awaited<ReturnType<typeof holders>>>;
+  await engine.insertAccessMember(member('owner-example'));
+  shared.ownerOnly = await holders();
+  await engine.insertAccessMember(member('alice-example'));
+  shared.withAlice = await holders();
+  await engine.setAccessMemberDisabled('alice-example', true);
+  shared.aliceDisabled = await holders();
+  expect(shared).toEqual(Object.fromEntries(Object.entries({
+    none: { owner: false, noOwner: false }, ownerOnly: { owner: false, noOwner: true },
+    withAlice: { owner: true, noOwner: true }, aliceDisabled: { owner: false, noOwner: true },
+  }).map(([k, v]) => [k, { world: v, alice: v }])));
+  return { ...answer, shared };
 });

@@ -1,17 +1,20 @@
 /**
  * BrainEngine parity: the link reads a remote caller's operations reach, over the served wire: the provenance tags and
  * their counts (listLinkSources), which pages link to a set of pages (pagesLinkingTo), which page supersedes each page
- * (supersedingPageSlugs) and the sources that hold a referrer target (listReferrerTargetSources).
+ * (supersedingPageSlugs), the sources that hold a referrer target (listReferrerTargetSources) and the observed types of
+ * a target's referrers (readReferrerTypes).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite; Postgres with DATABASE_URL; the Rust arm, embedded or served) each read, called by a
  *    remote caller with no identity and by the remote member alice-example (each with a token grant of both sources the case
  *    writes), answers what PGLite answers in process for the same caller, with and without the privacy flag where the read
- *    takes one. A call with no member claim names no grant: over the served wire it finds no referrer target source.
+ *    takes one. A call with no member claim names no grant: over the served wire it finds no referrer target source and
+ *    no referrer type.
  *  - Regression: a served answer that differs from the in-process one (a link or source missing or added, a wrong count,
  *    a floor applied for the wrong caller) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: links, search-reads, trust-reads and collate-engine-sql call these members on the
- *    arm's own engine; listReferrerTargetSources has no parity case; and no served case calls them with a remote caller
+ *    arm's own engine; listReferrerTargetSources has no parity case; referrer-reads calls readReferrerTypes on the arm's
+ *    own engine; and no served case calls them with a remote caller
  *    (docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages and links are written with typed members (putPage, sealChunks, addLink, softDeletePage); the reads
  *    run inside withRemoteCaller as the production callers call them. Page ids are per arm, so answers name pages by slug.
@@ -43,7 +46,7 @@ const granted = (as: As, clientId: string): As => {
 
 parityTest('a remote caller reads link sources, linking pages, superseding pages and referrer target sources as the in-process read does', {
   methods: ['putPage', 'sealChunks', 'setPageAliases', 'addLink', 'setConfig', 'getPage', 'softDeletePage', 'listLinkSources', 'pagesLinkingTo',
-    'supersedingPageSlugs', 'listReferrerTargetSources'],
+    'supersedingPageSlugs', 'listReferrerTargetSources', 'readReferrerTypes'],
   timeout: 240_000,
 }, async (engine: BrainEngine, backend) => {
   await seedEntityBrain(engine);
@@ -70,6 +73,10 @@ parityTest('a remote caller reads link sources, linking pages, superseding pages
   const slugOf = new Map([...ids].map(([slug, id]) => [id, slug]));
   const name = (list: number[]) => sorted(list.map(id => slugOf.get(Number(id)) ?? `other:${id}`));
   const all = [...ids.values()];
+  // As mentions/referrers.ts referrerTypes calls it: the target's pages, the referrer sources, the pack's alias pairs, privacy on.
+  const referrerTypes = async (as: As, target: { sources: string[]; slugs: string[] }, referrerSources: string[], pairs = { stored: [] as string[], canonical: [] as string[] }) =>
+    sorted((await as(() => engine.readReferrerTypes(target, { referrerSources, storedTypes: pairs.stored, canonicalTypes: pairs.canonical, excludePrivate: true })))
+      .map(r => `${r.canonical_type}|${r.type ?? ''}`));
   const superseded = (m: Map<number, string>) => sorted([...m].map(([id, by]) => `${slugOf.get(Number(id)) ?? id}<${by}`));
   const read = async (as: As) => ({
     sources: sorted(await as(() => engine.listLinkSources()), r => String(r.link_source)),
@@ -93,6 +100,14 @@ parityTest('a remote caller reads link sources, linking pages, superseding pages
       gone: await as(() => engine.listReferrerTargetSources('companies/gone', ['default'])),
       none: await as(() => engine.listReferrerTargetSources('companies/acme', [])),
     },
+    referrerTypes: {
+      acme: await referrerTypes(as, { sources: ['default'], slugs: ['companies/acme'] }, ['default', 'second']),
+      aliased: await referrerTypes(as, { sources: ['default'], slugs: ['companies/acme'] }, ['default'], { stored: ['meeting'], canonical: ['event'] }),
+      both: await referrerTypes(as, { sources: ['default', 'second'], slugs: ['companies/acme', 'companies/acme'] }, ['default', 'second']),
+      jane: await referrerTypes(as, { sources: ['default'], slugs: ['people/jane-doe'] }, ['default']),
+      absentTarget: await referrerTypes(as, { sources: ['absent'], slugs: ['companies/acme'] }, ['default']),
+      absentReferrers: await referrerTypes(as, { sources: ['default'], slugs: ['companies/acme'] }, ['absent']),
+    },
   });
   const answer = { world: await read(granted(asWorld, 'client-world')), alice: await read(granted(asAlice, 'client-alice')) };
   expect(answer.world.targets.acme).toEqual(['default', 'second']);
@@ -109,8 +124,14 @@ parityTest('a remote caller reads link sources, linking pages, superseding pages
       }
     }
     // A call with no member claim names no grant, so the served check finds no granted source that holds the target.
-    if (served) expect(await asWorld(() => engine.listReferrerTargetSources('companies/acme', ['default', 'second']))).toEqual([]);
+    if (served) {
+      expect(await asWorld(() => engine.listReferrerTargetSources('companies/acme', ['default', 'second']))).toEqual([]);
+      expect(await referrerTypes(asWorld, { sources: ['default'], slugs: ['companies/acme'] }, ['default'])).toEqual([]);
+    }
   }
+  expect(answer.world.referrerTypes.acme).toContain('meeting|meeting');
+  expect(answer.world.referrerTypes.aliased).toContain('event|meeting');
+  expect(answer.world.referrerTypes.absentTarget).toEqual([]);
   expect(answer.world.superseding.off).toContain('notes/old-a<notes/new-open');
   expect(answer.world.superseding.on).not.toContain('notes/old-b<notes/new-zqprivmark');
   return answer;
