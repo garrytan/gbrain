@@ -405,7 +405,8 @@ function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), '
     if (!isRecord(job) || !conditionMayRun(workflowValue(job, 'if'), false) || !failureCounts(workflowValue(job, 'continue-on-error'))) return false;
     const steps = Array.isArray(job.steps) ? job.steps.filter(isRecord) : [];
     const runs = (s: Record<string, unknown>) => conditionMayRun(workflowValue(s, 'if'), true) && failureCounts(workflowValue(s, 'continue-on-error'));
-    const runLines = (s: Record<string, unknown>) => typeof s.run === 'string' ? s.run.split('\n') : [];
+    // A shell comment inside a run block never runs, so it proves nothing.
+    const runLines = (s: Record<string, unknown>) => typeof s.run === 'string' ? s.run.split('\n').filter(l => !l.trim().startsWith('#')) : [];
     const sets = (env: unknown, v: string) => isRecord(env) && (typeof env[v] === 'string' || typeof env[v] === 'number') && String(env[v]).trim() === '1';
     // Every step that runs the file through a receipt counts on its own: a switched-off one does not hide a later one that runs.
     return steps.some((step, i) => {
