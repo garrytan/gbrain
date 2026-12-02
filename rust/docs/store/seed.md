@@ -39,8 +39,9 @@ previous build seeded at 7 is moved to 19 by the next writable open of this buil
 seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
 leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
 moves the store. A refused resume therefore leaves a partial store the original build still opens. The shadow child's
-admission uses the same open: it asks which seed the store holds with the number kept, and only a store of the right seed is
-closed and opened again to be moved to 19, so a misplaced store of another seed stays at 7. A read-only open
+admission asks which seed the store holds through a read-only open (`storedSeedIdAt` in the addon), and only a store of the
+right seed is then opened writable and moved to 19, so a misplaced store of another seed stays byte for byte as it was. When
+the read-only open cannot run (a record file a crash left open), it asks through the open that keeps the number instead. A read-only open
 leaves it at 7. A native brain, with no manifest, stays at 7. See `docs/store/format.md`.
 
 ### The owner-only held flag and a store seeded by older code

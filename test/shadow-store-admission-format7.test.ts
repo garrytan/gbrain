@@ -4,9 +4,10 @@
  *
  * Protects: a writable open moves a seeded store from format 7 to 19 and rewrites its FORMAT file, so the admission must ask
  * which seed the store holds BEFORE that move. A misplaced store of another seed (a partial restore put it beside seed.json) is
- * refused `store_seed_mismatch` and stays byte for byte as it was, at format 7, where an older build still reads it; a store of
+ * refused `store_seed_mismatch` and stays byte for byte as it was (FORMAT and records.redb), at format 7, where an older build still reads it; a store of
  * the right seed is accepted and then moves to 19.
- * Regression it catches: the engine opens the store writable first and refuses it after, so a refused store is already at 19.
+ * Regression it catches: the engine opens the store writable first and refuses it after, so a refused store is already at 19, or
+ * asks through a writable open that keeps the number, which still rewrites records.redb.
  * Uses the real addon and the format-7 seeded store in test/fixtures/shadow-format7-seed (it holds seed `seed-1`).
  * Needs the addon `bun run rust:build` writes, or GBRAIN_RUST_ENGINE_ADDON; skips without one.
  */
@@ -64,8 +65,9 @@ const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() =>
 
   test('the store of another seed is refused store_seed_mismatch and stays at format 7, byte for byte', async () => {
     const { shadow, store } = await shadowWith('some-other-seed');
-    // records.redb is not compared: redb rewrites its own bookkeeping on every writable open, with or without a format move.
-    const before = readFileSync(join(store, 'FORMAT'));
+    // Both files, byte for byte: the seed id is asked through a read-only open, so nothing at all is written to a refused store.
+    const files = (): Buffer[] => ['FORMAT', 'records.redb'].map((name) => readFileSync(join(store, name)));
+    const before = files();
     expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
     const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
     const rust = openRustEngine({ addon, databasePath: store, admit: guard.admit, verifyStore: guard.verifyStore });
@@ -73,7 +75,9 @@ const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() =>
       expect(await connectCode(rust.connect({}))).toBe('store_seed_mismatch');
     } finally { await rust.disconnect(); }
     expect(existsSync(storeAdmissionPath(shadow))).toBe(false); // the refusal let the lock go
-    expect(readFileSync(join(store, 'FORMAT')).equals(before)).toBe(true);
+    const now = files();
+    expect(now[0]!.equals(before[0]!)).toBe(true); // FORMAT
+    expect(now[1]!.equals(before[1]!)).toBe(true); // records.redb
     const after = await verifyStoreDir(addon, store);
     expect(after.engine_format_version).toBe(7);
     expect(after.format_file_version).toBe(7);

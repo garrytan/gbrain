@@ -339,6 +339,28 @@ export async function openRustStore(addon: object, databasePath: string, options
  * "Verifying a copy"). A damaged file is the `integrity` verdict, not a rejection; a file that is missing or was not
  * closed cleanly rejects `rust_store_unreadable`.
  */
+/**
+ * Which seed owns the brain directory `dir`, read through a read-only open that writes nothing (`Pool.storedSeedIdAt`): `read` is
+ * false, with no seed id, when that open cannot run (an addon built before it, a record file a crash left open, a store another
+ * handle holds, or any other failure), so the caller asks through its own open instead. Never throws.
+ */
+export async function storedSeedIdAt(addon: object, dir: string): Promise<{ read: true; seedId: string | null } | { read: false }> {
+  const { Pool } = addon as { Pool?: new (threads: number) => StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> } };
+  if (typeof Pool !== 'function') return { read: false };
+  let pool: (StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> }) | null = null;
+  try {
+    pool = new Pool(1);
+    if (typeof pool.storedSeedIdAt !== 'function') return { read: false };
+    const held = await pool.storedSeedIdAt(dir);
+    if (held === null || typeof held === 'string') return { read: true, seedId: held };
+    return { read: false };
+  } catch { // silent-read-ok: a read-only open that cannot run hands the question to the caller's own open, which reports its error
+    return { read: false };
+  } finally {
+    await pool?.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
+  }
+}
+
 export async function verifyStoreDir(addon: object, dir: string, expected?: StoreSnapshotManifest): Promise<StoreVerifyReport> {
   const { Pool } = addon as { Pool: new (threads: number) => StorePool & { verifyStoreDir?: (dir: string, options: object) => Promise<unknown> } };
   const pool = new Pool(1);

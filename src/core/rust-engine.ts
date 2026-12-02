@@ -23,7 +23,7 @@ import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
-import { openRustStore, type RustStore, type StoreBrain } from './rust-engine/store.ts';
+import { openRustStore, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
 import { mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
@@ -98,7 +98,7 @@ export interface OpenRustEngineOptions {
    * dropped, and the engine is left with no store and no owner. The shadow child uses it to hold a store to the seed its `seed.json`
    * names, and to refuse an owner it cannot verify (shadow/store-admission.ts `storeGuard`).
    */
-  verifyStore?: (store: RustStore | null) => Promise<void>;
+  verifyStore?: (store: Pick<RustStore, 'storedSeedId'> | null) => Promise<void>;
 }
 
 /**
@@ -206,7 +206,7 @@ export class RustEngine implements BrainEngine {
   get disconnecting(): boolean { return this._disconnecting > 0; }
   private readonly _ownerWaitMs: number | undefined;
   private readonly _openAdmission: (() => Promise<() => void>) | undefined;
-  private readonly _verifyStore: ((store: RustStore | null) => Promise<void>) | undefined;
+  private readonly _verifyStore: ((store: Pick<RustStore, 'storedSeedId'> | null) => Promise<void>) | undefined;
   private _owner: OwnerRole | null = null;
   private _leaveOwner: (() => void) | null = null;
   /** Set on a transaction-bound clone (store-members/transactions.ts); null on the engine itself. */
@@ -376,10 +376,13 @@ export class RustEngine implements BrainEngine {
   }
 
   /**
-   * Opens the store, and with a store hook shows it is the right one BEFORE the open can move its format number: a store that
-   * holds a seed record is moved to the seeded-store number by a writable open, so the first open keeps the number
-   * (`keepSeedFormat`) and a refused store is closed exactly as it was found. A store that is accepted is closed and opened again
-   * the usual way (which makes the move) and asked once more, since the same admission still holds the lock and the store directory.
+   * Opens the store, and with a store hook shows it is the right one BEFORE anything is written to it: a store that holds a seed
+   * record is moved to the seeded-store number by a writable open. The hook first asks a read-only open which seed the store
+   * holds (`storedSeedIdAt`, which writes nothing), so a refused store stays byte for byte as it was. Only when that read-only
+   * open cannot run (an addon without it, a record file left open by a crash, a store another handle holds) does the first ask
+   * go through a writable open that keeps the format number (`keepSeedFormat`): the store's records may then be touched, but
+   * its format stays. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
+   * same admission still holds the lock and the store directory.
    */
   private async _openVerified(): Promise<RustStore> {
     const verify = this._verifyStore;
@@ -389,7 +392,9 @@ export class RustEngine implements BrainEngine {
       await store.close().catch(() => undefined);
       throw refusal;
     });
-    await (await opened(await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }))).close();
+    const held = await storedSeedIdAt(this.addon, this.databasePath);
+    if (held.read) await verify({ storedSeedId: async () => held.seedId });
+    else await (await opened(await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }))).close();
     return opened(await openRustStore(this.addon, this.databasePath));
   }
 
