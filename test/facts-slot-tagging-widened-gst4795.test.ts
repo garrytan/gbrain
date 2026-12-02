@@ -212,6 +212,7 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
       'Alice Example started her new role as Principal Engineer.',
       'Alice Example started the operations lead role at Acme Example.',
       "Scratch the earlier location — Acme Example's headquarters is in Denver.",
+      'Actually, scratch FreightCo; Acme Example uses ShipFast.',
       'Actually, scratch that; Acme Example uses ShipFast.',
       'Actually, scratch the previous vendor — Acme Example uses ShipFast.',
       'We tried FreightCo; scratch that, Acme Example uses ShipFast.',
@@ -1254,6 +1255,7 @@ for (const backend of testBackends()) {
         "($1, 'companies/compound-scope-example', 'MarketCo was supplied by Compound Scope Example in 2023.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-15T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example regularly supplied OutboundCo with sensors in 2023.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-20T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Two manufacturers supply Compound Scope Example with precision lenses in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-25T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/compound-scope-example', 'Two co-ops supply Compound Scope Example with mounting brackets in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-26T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example restocked office supplies in March 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-03-01T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example faced a supply chain shortage in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-01T00:00:00Z'::timestamptz), " +
         "($1, 'companies/compound-scope-example', 'Compound Scope Example kept a six-month supply of sensors in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-10T00:00:00Z'::timestamptz), " +
@@ -1278,6 +1280,7 @@ for (const backend of testBackends()) {
       const inboundVendorText = inboundVendors!.rows.map(r => r.fact).join('\n');
       expect(inboundVendorText).toContain('ShipFast');
       expect(inboundVendorText).toContain('precision lenses');
+      expect(inboundVendorText).toContain('mounting brackets');
       expect(inboundVendorText).not.toContain('RetailCo');
       expect(inboundVendorText).not.toContain('MarketCo');
       expect(inboundVendorText).not.toContain('OutboundCo');
