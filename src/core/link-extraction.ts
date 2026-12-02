@@ -16,7 +16,7 @@ import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 import { maskLinksFence } from './links-fence.ts';
-import { targetTakesVerb } from './link-target-roles.ts';
+import { subjectTakesVerb, targetTakesVerb } from './link-target-roles.ts';
 import { inSuppressedRange, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
@@ -1501,6 +1501,7 @@ export function traceLinkType(pageType: PageType, context: string, globalContext
   // "works at [A] and also advises [B]", A is works_at and B advises.
   const investorPrior = () => pageType === 'person' && PARTNER_ROLE_RE.test(pageText ?? globalContext ?? '');
   const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType);
+  if (attached?.rule && !subjectTakesVerb(attached.rule.verb, pageType)) return out('mentions', null, 'attached', [`${attached.rule.id}:subject-role`]);
   if (attached?.rule) return out(attached.rule.verb, attached.rule.id, 'attached', attached.suppressed);
   const suppressed = attached?.suppressed ?? [];
   if (attached === undefined) {
@@ -1509,7 +1510,7 @@ export function traceLinkType(pageType: PageType, context: string, globalContext
       for (const m of context.matchAll(r.re)) {
         const veto = unitVerbVeto({ rule: r, context, start: m.index ?? 0, end: (m.index ?? 0) + m[0].length, investorPrior });
         if (veto) { suppressed.push(veto); continue; }
-        if (!targetTakesVerb(r.verb, targetSlug, targetType)) { suppressed.push(`${r.id}:target-role`); continue; }
+        if (!targetTakesVerb(r.verb, targetSlug, targetType) || !subjectTakesVerb(r.verb, pageType)) { suppressed.push(`${r.id}:${targetTakesVerb(r.verb, targetSlug, targetType) ? 'subject-role' : 'target-role'}`); continue; }
         return out(r.verb, r.id, 'window', suppressed);
       }
     }

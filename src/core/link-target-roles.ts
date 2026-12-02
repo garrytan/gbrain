@@ -12,8 +12,8 @@
  * `calendar/`, `cal/`, `emails/`, ...). Every other target is allowed, so
  * pack-defined organization types keep working.
  */
-const TEMPORAL_OR_MEDIA_TYPES = new Set(['meeting', 'calendar', 'calendar-event', 'media', 'image', 'transcript']);
-const TEMPORAL_PREFIXES = ['meetings/', 'calendar/', 'cal/'];
+const TEMPORAL_OR_MEDIA_TYPES = new Set(['meeting', 'calendar', 'calendar-event', 'media', 'image', 'transcript', 'slack']);
+const TEMPORAL_PREFIXES = ['meetings/', 'calendar/', 'cal/', 'slack/'];
 const DOCUMENT_TYPES = ['conversation', 'email', 'source', 'note', 'inbox'];
 const DOCUMENT_PREFIXES = ['conversations/', 'emails/', 'sources/', 'notes/', 'inbox/'];
 const ROLE_VERBS = new Set(['works_at', 'founded', 'invested_in', 'advises']);
@@ -28,4 +28,9 @@ export function targetTakesVerb(verb: string, targetSlug?: string, targetType?: 
     ? [NON_EMPLOYER_TYPES, NON_EMPLOYER_PREFIXES]
     : [[...TEMPORAL_OR_MEDIA_TYPES, ...DOCUMENT_TYPES], [...TEMPORAL_PREFIXES, ...DOCUMENT_PREFIXES]];
   return targetType ? !types.includes(targetType) : !prefixes.some(p => targetSlug?.startsWith(p));
+}
+
+/** #10921: a document or temporal page is not an entity, so it cannot found, invest in, advise or employ; its links stay mentions. */
+export function subjectTakesVerb(verb: string, pageType?: string | null): boolean {
+  return !ROLE_VERBS.has(verb) || !pageType || !(TEMPORAL_OR_MEDIA_TYPES.has(pageType) || DOCUMENT_TYPES.includes(pageType) || pageType === 'concept' || pageType === 'event');
 }
