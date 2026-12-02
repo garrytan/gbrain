@@ -10,6 +10,42 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.795.0] - 2026-12-02
+
+**Hardened `gbrain doctor --priority` filtering and `privacy_label_ignored` detection across repo-less and git-backed brains so large non-private brains resolve cleanly and every privacy surface enforces consistent remote-read and git-placement rules.**
+
+**`gbrain setup openclaw` now resolves symlinked OpenClaw state and plugin directories to their real paths and removes duplicate `plugins.load.paths` entries instead of adding duplicate aliases on each run.**
+
+**Score skill trigger phrases, routing rows, and folded reference docs individually in BM25F v3 so large multi-workflow hub skills stop flooding casual messages with false positives.**
+
+**The optional Rust store engine catches up with its core: it opens brains in data format 20 and fixes write and purge checks found in review. The Rust engine stays off by default.**
+
+### Fixed
+- Split the bundled `search_mode` doctor registry entry into separate single-priority entries (`search_mode`, `wedged_queue`, `orphaned_private_queue`, `google_oauth`, and `graph_signals_coverage`) so `gbrain doctor --priority p0` runs only P0 work without executing hygiene checks.
+- Extended `plainlyPrivate` matching for ignored `access` and `confidentiality` labels to catch compound spellings such as `topsecret`, `psychotherapy notes`, `privateNotes`, `mentalHealth`, `biomedical`, `strictlyConfidential`, and `eyesOnly` while continuing to reject negations and unrelated substrings.
+- Stopped `readHonorAliases` from silently masking database config read failures across callers while keeping remote read enforcement fail-closed (resetting any cached alias opt-out to honor aliases on error), so `privacy_label_ignored` and `derived_visibility` surface a bounded unknown instead of a false clean result.
+- Preserved and shell-quoted the requested `--priority`, `--tier`, `--only`, and `--alert` flags in the `doctor_tier_unavailable` suggestion and `fix.argv` returned to thin clients, and rejected invalid `--tier` values before building a handoff.
+- Surfaced non-zero P0 connection failures, warnings, and unknowns in the `Priority` summary line during `gbrain doctor --priority hygiene` runs so a database outage never reads as clean.
+- Aligned `put_page`, `import`, `sync`, and `privacy_label_ignored` doctor scans on `visibility.honor_aliases` off and on excluding `readable_by`, applied folder rules, and pending folder prefixes from remote-read exposure across PGLite, Postgres, and the Rust store, while `put_page` and doctor keep git-only warnings on git-backed sources for restricted pages whose labels can still reach git (evaluating canonical-git placement per page and preserving advisory notices if `put_page`'s bounded folder-restriction check times out).
+- Added a keyset-windowed, deadline-bounded SQL candidate scan (bounding examined rows per batch and matching Unicode whitespace as a strict superset of `plainlyPrivate`) when `privacy_label_ignored` hits its row or classification cap without a private match, letting large non-private brains resolve cleanly while preserving fail-safe unknown status on candidate overflow or deadline.
+- Replaced the 50-source repo check in `privacy_label_ignored` with a single sources query matching `getSourceStrictness` for repo-less, ordinary checkouts, and `canonical: git` bindings, omitting the git sentence on repo-less brains and describing recognized alias values as staying out of git only where the writer actually enforces `canonical: git`.
+
+- Canonicalized OpenClaw state, config, and managed plugin directory paths with nearest-ancestor `realpath` handling so symlinked `~/.openclaw`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_PROFILE` mounts pass canonical paths to `openclaw plugins install --link` even before the plugin folder exists.
+- Scoped `plugins.load.paths` cleanup and `plugins.installs` relinking to GBrain's managed plugins under a per-config lock, updating install records before pruning duplicate symlink aliases and verifying no matching load path remains before removing plugin files.
+- Preserved symlinked plugin directory targets on uninstall by unlinking only the symlink leaf, and matched existing OpenClaw instruction and skill-loading ledger rows across symlinked and canonical paths using the latest recorded decision.
+
+- Upgraded the skill resolver ranker and binary index to `RANKER_VERSION = 3` (keeping `INDEX_FORMAT = 1` so metadata-only readers stay compatible before automatic rebuild), replacing flat bag-of-words trigger and reference concatenation with disjunctive per-phrase scoring, per-file `references/*.md` child scoping, and per-candidate query-expansion deduplication.
+- Added IDF-weighted phrase coverage with multiple-testing and query-focus dampening on large hub skills (more than 16 unique phrases or more than 4 folded reference docs) while preserving leaf-skill recall, hub child-workflow recall, and `top_gate` calibration across Variant D and Variant T catalogs.
+- Fixed `parseReferenceDoc` so `## When to use` and `## Triggers` sections end on blank lines or trailing non-bullet paragraphs instead of leaking body prose into child triggers, and preserved each trigger bullet as its own phrase.
+
+- The Rust store now opens a brain that a newer Rust build already moved to data format 20. Older Rust builds refuse such a brain with a typed "format unknown" stop and change nothing.
+- While a brain moves between engines, the Rust store refuses writes from the side that does not own the brain, so a swap cannot lose a write.
+- Rust store writes now refuse a retained page version whose body does not match its storage form, and a secret record that names a page that does not exist, as Postgres does.
+- Rust page reads find a page stored under an older decomposed spelling when a composed twin also exists, and a retrieval weight that is not a number clamps to 1 as in Postgres.
+
+### Changed
+- Added a `priority` field (`p0` or `hygiene`) to each entry in `gbrain doctor --json`'s `top_issues` list.
+
 ## [0.60.794.0] - 2026-12-02
 
 **CI test-sharding timing weights are refreshed from the December 1 nightly runs so unit, serial, and end-to-end shards stay balanced.**
