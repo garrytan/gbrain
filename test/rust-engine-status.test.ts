@@ -59,6 +59,16 @@ describe('renderStatus', () => {
     expect(page).toContain('| first second | PR 2 | g | open |');
   });
 
+  test('keeps a part row whole when its state, commit or date holds a pipe', () => {
+    const page = renderStatus(facts, { ...inputs, parts: [{ part: '2', title: 'store', pr: 2, state: 'merged | under review', date: '2026|12', commit: 'a|b' }] });
+    expect(page).toContain('| 2 | #2 | merged \\| under review (a\\|b) | 2026\\|12 | store |');
+  });
+
+  test('marks a watched capability the engine does not know as unknown, not no', () => {
+    const page = renderStatus(facts, { ...inputs, watched: [{ capability: 'pagez', blocks: 'list' }] });
+    expect(page).toContain('| capability `pagez` | - | unknown | list |');
+  });
+
   test('marks each watched member and capability by what the tree serves', () => {
     const page = renderStatus(facts, inputs);
     expect(page).toContain('| `executeRaw` | raw_sql | no | remember |');

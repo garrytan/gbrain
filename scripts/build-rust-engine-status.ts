@@ -144,7 +144,8 @@ export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
         : facts.storeMembers.has(w.member) ? 'yes' : 'no';
       out.push(`| \`${w.member}\` | ${cls ?? 'not in table'} | ${served} | ${cell(w.blocks)} |`);
     } else {
-      out.push(`| capability \`${w.capability}\` | - | ${facts.reported.has(w.capability!) ? 'yes' : 'no'} | ${cell(w.blocks)} |`);
+      const served = !facts.allCapabilities.includes(w.capability!) ? 'unknown' : facts.reported.has(w.capability!) ? 'yes' : 'no';
+      out.push(`| capability \`${w.capability}\` | - | ${served} | ${cell(w.blocks)} |`);
     }
   }
   out.push('');
@@ -154,7 +155,7 @@ export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
   out.push('|---|---|---|---|---|');
   for (const p of inputs.parts) {
     const state = p.commit ? `${p.state} (${p.commit})` : p.state;
-    out.push(`| ${cell(p.part)} | #${p.pr} | ${state} | ${p.date ?? '-'} | ${cell(p.title)} |`);
+    out.push(`| ${cell(p.part)} | #${p.pr} | ${cell(state)} | ${cell(p.date ?? '-')} | ${cell(p.title)} |`);
   }
   out.push('');
   out.push('## Latest eval gate file');
