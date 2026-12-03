@@ -186,6 +186,8 @@ async function catalog(engine: PGLiteEngine): Promise<string> {
       ? trustGenerationTriggerSql(t.table, 'update', predicate)[1] : t.ddl);
     if (t.enabled !== 'O') statements.push(t.mode);
   }
+  await emit(`SELECT format('ANALYZE public.%I', relname) AS ddl FROM pg_class
+    WHERE relnamespace='public'::regnamespace AND relkind='r' AND reltuples >= 0 ORDER BY relname`);
 
   return statements.map(sql => sql.trimEnd().replace(/;$/, '') + ';').join('\n\n') + '\n';
 }

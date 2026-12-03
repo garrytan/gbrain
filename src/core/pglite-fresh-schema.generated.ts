@@ -7557,4 +7557,20 @@ CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.write_g
 
 CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON write_gate_receipts DEFERRABLE INITIALLY DEFERRED
       FOR EACH ROW WHEN ((OLD.verdict, OLD.reason_families, OLD.content_hash, OLD.target_table, OLD.target_id) IS DISTINCT FROM (NEW.verdict, NEW.reason_families, NEW.content_hash, NEW.target_table, NEW.target_id)) EXECUTE FUNCTION gbrain_bump_trust_generation();
+
+ANALYZE public.content_chunks;
+
+ANALYZE public.facts;
+
+ANALYZE public.ingest_log;
+
+ANALYZE public.op_checkpoints;
+
+ANALYZE public.open_loops;
+
+ANALYZE public.pages;
+
+ANALYZE public.persistence_requests;
+
+ANALYZE public.sources;
 `;

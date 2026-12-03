@@ -93,7 +93,8 @@ async function capture(engine: PGLiteEngine, dims: number) {
   for (const name of ['idx_chunks_embedding', 'idx_takes_embedding_hnsw']) expect(indexNames.has(name)).toBe(dims <= 2000);
   for (const name of ['idx_facts_embedding_hnsw', 'idx_query_cache_embedding_hnsw']) expect(indexNames.has(name)).toBe(dims <= 4000);
   const sequences = await q(`SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='S' ORDER BY relname`);
-  return { catalog, extra: {
+  const analyzed = (await q(`SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND reltuples >= 0 ORDER BY relname`)).map(r => String(r.relname));
+  return { catalog, analyzed, extra: {
     columns, tables: await q(`SELECT relname, reloptions, relacl::text FROM pg_class
       WHERE relnamespace='public'::regnamespace AND relkind='r' ORDER BY relname`),
     triggers: await q(`SELECT c.relname,tgname,tgenabled,pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid=tgrelid
@@ -120,6 +121,8 @@ for (const [dims, language] of [[1536, 'english'], [1024, 'english'], [3072, 'en
       const cold = await boot(true), fast = await boot(false);
       expect(diffCatalogSnapshots(cold.catalog, fast.catalog, { compareOrdinals: true })).toEqual([]);
       expect(fast.extra).toEqual(cold.extra);
+      const fastAnalyzed = new Set(fast.analyzed);
+      for (const relname of cold.analyzed) expect(fastAnalyzed.has(relname), `missing ANALYZE parity for ${relname}`).toBe(true);
     } finally { resetFtsLanguageCache(); }
   }), 60_000);
 }
