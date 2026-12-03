@@ -231,7 +231,7 @@ export interface EntityCardOpts {
    */
   includeReferences?: boolean;
   /** The serving surface ceiling; on `verbs` a continuation names the starter surface. */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** Receives the degraded notice when the card's references or records could not be read. */
   emitNotice?: (n: Notice) => void;
   /**

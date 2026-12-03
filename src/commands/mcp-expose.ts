@@ -54,7 +54,7 @@ import { EXPOSE_FRICTION_REASONS, hostedOptionLine, hostedOptionMuted, hostedOpt
 
 export const MCP_EXPOSE_HELP = `gbrain mcp expose — publish the MCP server on your Tailscale tailnet and keep it running
 
-gbrain mcp expose [--port N] [--funnel] [--surface verbs|starter|full] [--enable-dcr]
+gbrain mcp expose [--port N] [--funnel] [--surface verbs|core|starter|full] [--enable-dcr]
                   [--no-tailscale] [--no-service] [--no-install] [--force]
                   [--dry-run] [--yes] [--json]
 gbrain mcp expose --status [--json]
@@ -116,7 +116,7 @@ const STATUS_READ_TIMEOUT_MS = 15_000;
 /** After `open -a Tailscale` on a fresh brew install: poll `status --json` this many times, this far apart, until the app's daemon answers. */
 const APP_DAEMON_POLL_ATTEMPTS = 20;
 const APP_DAEMON_POLL_INTERVAL_MS = 1_000;
-const SURFACES = ['verbs', 'starter', 'full'] as const;
+const SURFACES = ['verbs', 'core', 'starter', 'full'] as const;
 type Surface = (typeof SURFACES)[number];
 
 // ---------------------------------------------------------------------------
@@ -287,7 +287,7 @@ export function parseExposeArgs(args: string[]): ExposeOptions {
     port = n;
   }
   const rawSurface = value('--surface');
-  if (rawSurface !== undefined && !(SURFACES as readonly string[]).includes(rawSurface)) throw new Error(`invalid --surface '${rawSurface}' — pass verbs, starter or full`);
+  if (rawSurface !== undefined && !(SURFACES as readonly string[]).includes(rawSurface)) throw new Error(`invalid --surface '${rawSurface}' — pass verbs, core, starter or full`);
   return {
     port,
     funnel: args.includes('--funnel'),

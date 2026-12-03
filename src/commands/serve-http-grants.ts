@@ -46,7 +46,7 @@ export function parseAdminGrantRequest(body: Record<string, unknown>, existing?:
     patch.readShared = body.read_shared as boolean;
   }
   if (body.surface !== undefined) {
-    if (body.surface !== null && !['verbs', 'starter', 'full'].includes(String(body.surface))) invalid('surface', 'verbs, starter, full, or null');
+    if (body.surface !== null && !['verbs', 'core', 'starter', 'full'].includes(String(body.surface))) invalid('surface', 'verbs, core, starter, full, or null');
     patch.surface = body.surface as GrantPatch['surface'];
     patch.surfaceSetBy = body.surface === null ? null : 'operator';
   }
@@ -198,10 +198,10 @@ export function mountAdminGrantEdits(app: Express, requireAdmin: RequestHandler,
       }
       // WP4: tri-state surface rescope — omitted = untouched, null = clear
       // (surface + surface_set_by both NULL), value = set + operator lock
-      // (mirrors the CLI's --surface verbs|starter|full|clear).
+      // (mirrors the CLI's --surface verbs|core|starter|full|clear).
       if (surface !== undefined && surface !== null &&
-          surface !== 'verbs' && surface !== 'starter' && surface !== 'full') {
-        res.status(400).json({ error: 'surface must be null or one of: verbs, starter, full' });
+          surface !== 'verbs' && surface !== 'core' && surface !== 'starter' && surface !== 'full') {
+        res.status(400).json({ error: 'surface must be null or one of: verbs, core, starter, full' });
         return;
       }
       mutationStarted = true;
