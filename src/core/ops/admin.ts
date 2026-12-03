@@ -109,9 +109,11 @@ const get_health: Operation = {
     // degrades the field, never the health call.
     let migrations: unknown;
     try {
-      const { declinedMigrations, migrationLedgerSummary } = await import('../migration-ledger.ts');
+      const { declinedMigrations, migrationLedgerSummary, upgradeLedgerApplies } = await import('../migration-ledger.ts');
       const { VERSION } = await import('../../version.ts');
-      migrations = migrationLedgerSummary(VERSION, await declinedMigrations(ctx.engine));
+      const summary = migrationLedgerSummary(VERSION, await declinedMigrations(ctx.engine));
+      // Same guard as doctor: an empty host ledger on a current-schema brain says nothing about what is pending.
+      migrations = upgradeLedgerApplies(ctx.engine) ? summary : { ...summary, pending: [] };
     } catch {
       migrations = { error: 'ledger_unreadable' };
     }
