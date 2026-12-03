@@ -5,10 +5,12 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a member's key (a member that is not the brain owner) calls the tools below with the owner's private page
  *    named in the text or the subjects. The call answers exactly as it does on PGLite and changes nothing on that page:
- *    no stub or rewrite of it. A record about a private child is placed as a child's.
+ *    no stub or rewrite of it. A record about a subject page the member cannot read is placed as a record about a
+ *    missing page (adults only, the kind's own folder), so its placement says nothing about the hidden page.
  *  - Regression: on a Rust brain a member's read of a page it cannot see answers "no page", so a tool that wrote when
  *    the read came back empty (extract_entities creating a stub over the private person) or that classified a subject
- *    from the read (household_add placing a record about a private child) acted on an absent page that was there.
+ *    from the read (household_add placing a record about a private child) acted on an absent page that was there; and a placement read
+ *    from the hidden page's stored role told the member that page existed and what role it had.
  *  - Why existing coverage misses it: member-writes-on-hidden-pages.test.ts drives the write tools named by slug; these
  *    are the tools that find their page by name or by subject.
  *  - Seam: pages and keys are written through typed members; every call goes through the real bearer check and the tool
@@ -21,7 +23,7 @@ import { FIXTURE_MEMBER } from './bound-key.ts';
 import { addGroup } from '../../src/core/access/members.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { startServeHttp } from '../helpers/live-mcp-servers.ts';
-import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held } from './member-hidden-fixture.ts';
+import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -48,23 +50,81 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     } finally { await live.close(); }
   });
 
-  parityTest('household_add about a private child subject, with no about_role, places the record as PGLite does', {
+  // A subject page the member cannot read classifies nothing for it, whatever role the page stores: the record goes to
+  // the adults in the kind's own folder, exactly as a record about a missing page does, so the placement says nothing
+  // about the hidden page.
+  parityTest('household_add about subject pages the member cannot read, with no about_role, places each record as a record about a missing page', {
     rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/kid-example';
+    const ADULT = 'people/adult-example';
     await put(engine, CHILD, { visibility: 'private', household_role: 'child' }, { title: 'Kid Example' });
+    await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
     await memberKey(engine);
     await addGroup(engine, 'household-adults', [FIXTURE_MEMBER]);
     const live = await startServeHttp(engine, { surface: 'full' });
     try {
-      const before = await held(engine, CHILD);
-      const reply = await rawCall(live.base, 'household_add', { kind: 'bill', title: 'Water example', due: '2026-12-10', about: [CHILD], request_id: randomUUID() });
-      expect(((await held(engine, CHILD)) as { page: unknown }).page).toEqual((before as { page: unknown }).page);
-      expect(reply.ok).toBe(true);
-      expect(reply.body?.slug).toBe('household/kids/bill/water-example');
-      const placed = await engine.getPage(reply.body!.slug as string);
-      expect(placed?.frontmatter?.household_audience).toBe('adults');
-      return { ok: reply.ok, slug: reply.body?.slug ?? null, audience: reply.body?.audience ?? null, basis: reply.body?.placement_basis ?? null, code: reply.code };
+      const before = [await held(engine, CHILD), await held(engine, ADULT)];
+      const placements = [];
+      for (const [subject, tail] of [[CHILD, 'crayons-example'], [ADULT, 'soap-example'], [MISSING, 'tape-example']] as const) {
+        const reply = await rawCall(live.base, 'household_add', { kind: 'supply', title: tail, cadence: '30d', about: [subject], request_id: randomUUID() });
+        expect({ subject, ok: reply.ok, code: reply.code, message: reply.message }).toMatchObject({ subject, ok: true });
+        expect({ subject, slug: reply.body?.slug, audience: reply.body?.audience, basis: reply.body?.placement_basis })
+          .toEqual({ subject, slug: `household/supplies/${tail}`, audience: 'adults', basis: 'unclassified_subject' });
+        const placed = await engine.getPage(reply.body!.slug as string);
+        expect(placed?.frontmatter?.household_audience).toBe('adults');
+        placements.push({ slug: reply.body?.slug ?? null, audience: reply.body?.audience ?? null, basis: reply.body?.placement_basis ?? null,
+          readers: placed?.frontmatter?.readable_by ?? null });
+      }
+      expect(placements.map(p => p.readers)).toEqual([placements[2]!.readers, placements[2]!.readers, placements[2]!.readers]);
+      expect([(await held(engine, CHILD) as { page: unknown }).page, (await held(engine, ADULT) as { page: unknown }).page])
+        .toEqual(before.map(b => (b as { page: unknown }).page));
+      return placements;
+    } finally { await live.close(); }
+  });
+
+  // A helper (not an adult) gets the same answer for a hidden adult subject as for a missing one: no shared record about
+  // a page it cannot read.
+  parityTest('household_add by a helper about an adult subject page it cannot read answers as about a missing page', {
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS], timeout: 120_000,
+  }, async (engine) => {
+    const ADULT = 'people/adult-example';
+    await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
+    await memberKey(engine);
+    await addGroup(engine, 'household-helpers', [FIXTURE_MEMBER]);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const before = await held(engine, ADULT);
+      const replies = [];
+      for (const [subject, tail] of [[ADULT, 'soap-example'], [MISSING, 'tape-example']] as const) {
+        const reply = await rawCall(live.base, 'household_add', { kind: 'supply', title: tail, cadence: '30d', about: [subject], request_id: randomUUID() });
+        replies.push({ ok: reply.ok, code: reply.code, text: normalized(reply.text, [subject, tail]) });
+      }
+      expect(replies[0]).toEqual(replies[1]!);
+      expect(((await held(engine, ADULT)) as { page: unknown }).page).toEqual((before as { page: unknown }).page);
+      return replies;
+    } finally { await live.close(); }
+  });
+
+  // With about_role, a member that is not the owner is refused the same way for a hidden subject as for a missing one.
+  parityTest('household_add with about_role by a member that is not the owner answers a hidden subject as a missing one', {
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS], timeout: 120_000,
+  }, async (engine) => {
+    const ADULT = 'people/adult-example';
+    await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
+    await memberKey(engine);
+    await addGroup(engine, 'household-adults', [FIXTURE_MEMBER]);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const before = await held(engine, ADULT);
+      const replies = [];
+      for (const [subject, tail] of [[ADULT, 'soap-example'], [MISSING, 'tape-example']] as const) {
+        const reply = await rawCall(live.base, 'household_add', { kind: 'supply', title: tail, cadence: '30d', about: [subject], about_role: 'adult', request_id: randomUUID() });
+        replies.push({ ok: reply.ok, code: reply.code, text: normalized(reply.text, [subject, tail]) });
+      }
+      expect(replies[0]).toEqual(replies[1]!);
+      expect(((await held(engine, ADULT)) as { page: unknown }).page).toEqual((before as { page: unknown }).page);
+      return replies;
     } finally { await live.close(); }
   });
 
