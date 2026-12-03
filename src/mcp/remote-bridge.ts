@@ -104,47 +104,50 @@ interface BridgePackDeps {
   timeoutMs: number;
   byName: Map<string, OperationMeta>;
   list: typeof listRemoteToolDefs;
-  forward: typeof forwardRemoteToolCall;
   revealedDefs: Map<string, Tool>;
   callableTools: (defs: RemoteToolDefs) => Tool[];
   relay: (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) => Promise<CallToolResult>;
 }
 
-/** Discover host-callable pack tools even when the remote host advertises a narrower surface (e.g. --advertise verbs). */
+/** Confirm host-callable pack tools on the host's effective surface (even under --advertise verbs) via relay, preserving audience admission. */
 async function resolveBridgePackTools(
+  pack: import('./packs.ts').ToolPackName,
   packSet: ReadonlySet<string>,
   defs: RemoteToolDefs,
-  deps: Pick<BridgePackDeps, 'cfg' | 'timeoutMs' | 'byName' | 'forward' | 'revealedDefs'>,
+  deps: Pick<BridgePackDeps, 'byName' | 'revealedDefs' | 'relay'>,
   meta: Record<string, unknown> | undefined,
   signal: AbortSignal | undefined,
-  dryRun: boolean,
-): Promise<Tool[]> {
-  const { cfg, timeoutMs, byName, forward, revealedDefs } = deps;
+): Promise<{ ok: true; tools: Tool[] } | { ok: false; refusal: CallToolResult }> {
+  const { byName, revealedDefs, relay } = deps;
   const found = new Map<string, Tool>();
   const remoteAllowed = (name: string) => packSet.has(name) && !byName.get(name)?.localOnly && !byName.get(name)?.cliOnly;
   for (const t of defs.tools) if (remoteAllowed(t.name)) found.set(t.name, t);
-  for (const [name, t] of revealedDefs) if (remoteAllowed(name) && !found.has(name)) found.set(name, t);
   const missing = [...packSet].filter(n => remoteAllowed(n) && !found.has(n));
   if (missing.length > 0) {
-    try {
-      const res = await forward(cfg, 'request_tools', { tools: missing }, {
-        clientName: BRIDGE_CLIENT_NAME, timeoutMs, ...(signal ? { signal } : {}), ...(meta ? { meta } : {}),
-      });
-      if (!res.isError) {
-        const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
-        const parsed = text ? JSON.parse(text) as { tools?: unknown } : null;
-        if (Array.isArray(parsed?.tools)) {
+    const res = await relay('request_tools', { pack }, meta, signal);
+    if (res.isError) {
+      const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
+      let errCode: string | undefined;
+      try { const j = text ? JSON.parse(text) as { code?: string; error?: string } : null; errCode = j?.code ?? j?.error; } catch {}
+      // Older hosts that do not recognize `pack` return invalid_params; fall back strictly to host tools/list.
+      if (errCode !== 'invalid_params') return { ok: false, refusal: res };
+    } else {
+      const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
+      try {
+        const parsed = text ? JSON.parse(text) as { enabled?: unknown; tools?: unknown } : null;
+        // Only accept tools the host confirmed are enabled on this client's effective surface (never ceiling-only descriptors).
+        if (parsed?.enabled === true && Array.isArray(parsed.tools)) {
           for (const t of parsed.tools as Tool[]) {
             if (typeof t?.name === 'string' && remoteAllowed(t.name) && isPlainObject(t.inputSchema)) {
               found.set(t.name, t);
-              if (!dryRun) revealedDefs.set(t.name, t);
+              revealedDefs.set(t.name, t);
             }
           }
         }
-      }
-    } catch { /* fall back to defs.tools already listed by host */ }
+      } catch { /* fall back to defs.tools */ }
+    }
   }
-  return [...found.values()];
+  return { ok: true, tools: [...found.values()] };
 }
 
 /** `request_tools {pack}` enables an opt-in pack for this bridge session only (never writes to the host). */
@@ -166,17 +169,17 @@ async function runBridgeEnablePack(
   let change: Record<string, unknown>;
   if (session.surface === 'full') {
     if (dryRun) {
-      change = { persisted: false, scope: 'session', dry_run: true, pack, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks] };
-    } else {
-      const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs });
-      const hostPackTools = await resolveBridgePackTools(packSet, defs, deps, meta, signal, false);
-      if (hostPackTools.length > 0) listing.reveal(hostPackTools.map(t => t.name));
-      const tools = callableTools(defs).filter(t => packSet.has(t.name));
-      change = { persisted: false, scope: 'session', pack, enabled: hostPackTools.length > 0, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools,
-        note: hostPackTools.length > 0
-          ? `This bridge session already serves 'full', which includes every host-granted tool in the '${pack}' pack.`
-          : `No tools from the '${pack}' pack are served by the remote brain host for this credential.` };
+      return { content: [{ type: 'text', text: JSON.stringify({ persisted: false, scope: 'session', dry_run: true, pack, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks] }, null, 2) }] };
     }
+    const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs });
+    const resolved = await resolveBridgePackTools(pack, packSet, defs, deps, meta, signal);
+    if (!resolved.ok) return resolved.refusal;
+    if (resolved.tools.length > 0) listing.reveal(resolved.tools.map(t => t.name));
+    const tools = callableTools(defs).filter(t => packSet.has(t.name));
+    change = { persisted: false, scope: 'session', pack, enabled: resolved.tools.length > 0, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools,
+      note: resolved.tools.length > 0
+        ? `This bridge session already serves 'full', which includes every host-granted tool in the '${pack}' pack.`
+        : `No tools from the '${pack}' pack are served by the remote brain host for this credential.` };
   } else {
     session.widenAllowed = await sessionWidenAllowed(null, cfg);
     if (!session.widenAllowed) {
@@ -189,16 +192,17 @@ async function runBridgeEnablePack(
       change = { persisted: false, scope: 'session', pack, enabled: false, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: [],
         note: `GBRAIN_MCP_FORCE_SURFACE caps this bridge at '${forced}', so opt-in pack '${pack}' cannot be enabled in this session.` };
     } else if (dryRun) {
-      change = { persisted: false, scope: 'session', dry_run: true, pack, surface: session.surface, enabled_packs: [...session.enabledPacks] };
+      return { content: [{ type: 'text', text: JSON.stringify({ persisted: false, scope: 'session', dry_run: true, pack, surface: session.surface, enabled_packs: [...session.enabledPacks] }, null, 2) }] };
     } else {
       const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs });
-      const hostPackTools = await resolveBridgePackTools(packSet, defs, deps, meta, signal, false);
-      if (hostPackTools.length === 0) {
+      const resolved = await resolveBridgePackTools(pack, packSet, defs, deps, meta, signal);
+      if (!resolved.ok) return resolved.refusal;
+      if (resolved.tools.length === 0) {
         change = { persisted: false, scope: 'session', pack, enabled: false, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: [],
           note: `No tools from the '${pack}' pack are served by the remote brain host for this credential.` };
       } else {
         session.enablePack(pack);
-        listing.reveal(hostPackTools.map(t => t.name));
+        listing.reveal(resolved.tools.map(t => t.name));
         const tools = callableTools(defs).filter(t => packSet.has(t.name));
         change = { persisted: false, scope: 'session', pack, enabled: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools,
           note: `Opt-in pack '${pack}' is now enabled for this session (tools/list_changed was sent). Call its tools by name now; their schemas are above. Only tools the brain host grants this client are added. ${persistent}` };
@@ -376,6 +380,9 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     }
     const target = clampSurface(requested);
     let change: Record<string, unknown>;
+    if (args.dry_run === true) {
+      return { content: [{ type: 'text', text: JSON.stringify({ persisted: false, scope: 'session', dry_run: true, surface: target, previous: session.surface, ...(args.pack !== undefined ? { pack: args.pack } : {}) }, null, 2) }] };
+    }
     if (!surfaceWiderThan(target, session.surface)) {
       change = { persisted: false, scope: 'session', surface: session.surface, widened: false,
         note: target !== requested ? `GBRAIN_MCP_FORCE_SURFACE caps this bridge at '${target}', so this session stays at '${session.surface}'.` : `This session already serves '${session.surface}', which includes everything in '${requested}'.` };
@@ -397,7 +404,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   };
 
   const enableBridgePack = (args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) =>
-    runBridgeEnablePack(args, meta, signal, { cfg, session, listing, render, timeoutMs, byName, list, forward, revealedDefs, callableTools, relay });
+    runBridgeEnablePack(args, meta, signal, { cfg, session, listing, render, timeoutMs, byName, list, revealedDefs, callableTools, relay });
 
   /** Rewrite a relayed request_tools answer for this session: its catalog note, and which described tools this session can call now. */
   const sessionRequestTools = (result: CallToolResult): CallToolResult => withBody(result, body => {
@@ -413,12 +420,13 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
         }
       }
     }
-    if (Array.isArray(body.tools)) {
+    const packUnavailable = body.pack !== undefined && body.enabled !== true;
+    if (!packUnavailable && Array.isArray(body.tools)) {
       const fresh = (body.tools as Tool[]).filter(t => typeof t?.name === 'string' && isPlainObject(t.inputSchema) && !hostNames.has(t.name) && !revealedDefs.has(t.name));
       for (const t of fresh) revealedDefs.set(t.name, t);
       if (fresh.length && !listingNarrowed()) notify();
     }
-    if (Array.isArray(body.tools) && body.tools.length && listingNarrowed()) {
+    if (!packUnavailable && Array.isArray(body.tools) && body.tools.length && listingNarrowed()) {
       const names = (body.tools as Array<{ name?: unknown }>).map(t => t.name).filter((n): n is string => typeof n === 'string');
       const reachable = names.filter(n => !session.allowedOps || session.allowedOps.has(n));
       const outside = names.filter(n => !reachable.includes(n));

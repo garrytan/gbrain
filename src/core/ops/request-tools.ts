@@ -338,7 +338,7 @@ const request_tools: Operation = {
       const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
       const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
       const effectiveSurface = ctx.surface ?? (ctx.remote === false ? 'full' : ceiling);
-      const alreadyAvailable = effectiveSurface === 'full' || ctx.remote === false || grantedPacksForAuth(ctx.auth, effectiveSurface).includes(pack);
+      const alreadyAvailable = effectiveSurface === 'full' || ctx.remote === false || grantedPacksForAuth(ctx.auth, effectiveSurface, ceiling).includes(pack);
       if (visiblePackOps.length === 0) {
         return {
           persisted: false, pack, enabled: false, surface: effectiveSurface, tools: [],

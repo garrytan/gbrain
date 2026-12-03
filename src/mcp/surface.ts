@@ -264,9 +264,14 @@ export function resolveStdioSurface(
 export function grantedPacksForAuth(
   auth: { scopes?: readonly string[]; allowedOperations?: readonly string[] | null } | undefined,
   surface: McpSurface,
+  ceiling?: McpSurface,
 ): readonly ToolPackName[] {
-  if (surface !== 'starter' || !auth?.scopes?.includes('skills_member_self')) return [];
-  if (auth.allowedOperations != null && !auth.allowedOperations.some(name => packOps('skills').has(name))) return [];
+  if (surface !== 'starter') return [];
+  if (ceiling !== undefined && ceiling !== 'full') return [];
+  const forced = readForceSurfaceEnv();
+  if (forced && forced !== 'full') return [];
+  if (!auth?.scopes?.includes('skills_member_self')) return [];
+  if (!Array.isArray(auth.allowedOperations) || !auth.allowedOperations.some(name => packOps('skills').has(name))) return [];
   return ['skills'];
 }
 

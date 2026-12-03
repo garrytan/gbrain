@@ -655,7 +655,7 @@ export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
   const surface = opts.surface ?? 'full';
   const enabledPacks = opts.stdioSurface?.enabledPacks.size
     ? opts.stdioSurface.enabledPacks
-    : grantedPacksForAuth(opts.auth, surface);
+    : grantedPacksForAuth(opts.auth, surface, opts.surfaceCeiling);
   const byName = new Map(operations.map(op => [op.name, op]));
   // A1: CLI fixes name the served brain and the request's source (ids only; the HTTP pass strips paths).
   const brain = servedBrainId();

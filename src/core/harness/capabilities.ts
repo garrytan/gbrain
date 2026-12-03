@@ -108,7 +108,7 @@ export async function grantOperationGaps(input: GrantGapInput): Promise<GrantGap
     && operationScopesAllowed([...input.scopes], op) && opAllowedForBoundClient(fence, op));
   const outside = (surface: GrantSurface | null): string[] => {
     if (!surface || surface === 'full') return [];
-    const packs = grantedPacksForAuth({ scopes: input.scopes, allowedOperations: input.allowedOperations }, surface);
+    const packs = grantedPacksForAuth({ scopes: input.scopes, allowedOperations: input.allowedOperations }, surface, input.serverSurface ?? undefined);
     const listed = new Set(filterOpsForSurface(eligible, surface, packs).map(op => op.name));
     return eligible.filter(op => !listed.has(op.name)).map(op => op.name);
   };
@@ -344,7 +344,7 @@ export async function resolveAuthCapabilities(auth: AuthInfo, engine: BrainEngin
   const selected = auth.effectiveSurface ?? auth.surface;
   const surface = isMcpSurface(selected) ? selected : 'full';
   const disabled = await disabledOpsForPublishGates(engine, config);
-  const visibleOperations = filterOpsForSurface(operations.filter(op => !op.localOnly), surface, grantedPacksForAuth(auth, surface)).filter(op =>
+  const visibleOperations = filterOpsForSurface(operations.filter(op => !op.localOnly), surface, grantedPacksForAuth(auth, surface, opts.surfaceCeiling)).filter(op =>
     operationScopesAllowed(auth.scopes, op)
     && opAllowedForBoundClient(auth, op) && !disabled.has(op.name)).map(op => op.name);
   // F2: config-plane readiness in the HTTP view (probed entries are host posture, never sent over HTTP).

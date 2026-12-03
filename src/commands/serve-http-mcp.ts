@@ -206,7 +206,7 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     // C1: gbrain's thin client keeps full rows. The header is unverified and
     // selects a row shape only; it never gates anything security-relevant.
     const resultRows = resultRowsForRequest(req.get(GBRAIN_CLIENT_HEADER), hostResultRows);
-    const grantedPacks = grantedPacksForAuth(authInfo, surface);
+    const grantedPacks = grantedPacksForAuth(authInfo, surface, surfaceCeiling);
     const mcpOperations = filterOpsForSurface(mcpOperationsBase, surface, grantedPacks)
       .filter(op => authInfo.allowedOperations == null || authInfo.allowedOperations.includes(op.name));
     authInfo.effectiveSurface = surface;
@@ -256,7 +256,7 @@ function createMcpRequestServer(
   // F1: the contract for THIS token's callable set + readiness tail, resolved at initialize.
   installInstructionsResolver(server, async () => resolveMcpInstructions(config, process.env, {
     writeback: writebackOpts,
-    tools: await httpInstructionTools(engine, config, { ops: mcpOperations, surface, auth: authInfo, allowedOps: surfaceAllowedOps, cache: ctx.readinessCache, advertise: ctx.advertise ?? null }),
+    tools: await httpInstructionTools(engine, config, { ops: mcpOperations, surface, surfaceCeiling, auth: authInfo, allowedOps: surfaceAllowedOps, cache: ctx.readinessCache, advertise: ctx.advertise ?? null }),
     ...await readInstructionContent(engine),
   }));
   installCapabilitiesResource(server, async () => {
@@ -318,7 +318,7 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   // GST-359 C1: under a valid x-qm-actor header from an attest credential, only the operations it may run as the person.
   const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
   const visibleOps = mcpOperations.filter(op =>
-    isCallable(op, { transport: 'http', surface, scopes: authInfo.scopes, publishGates, allowedOps: surfaceAllowedOps, enabledPacks: grantedPacksForAuth(authInfo, surface) })
+    isCallable(op, { transport: 'http', surface, scopes: authInfo.scopes, publishGates, allowedOps: surfaceAllowedOps, enabledPacks: grantedPacksForAuth(authInfo, surface, state.surfaceCeiling) })
     && opAllowedForBoundClient(authInfo, op) && (!attest || (attest.ops.includes(op.name) && attestableOp(op.name, op))),
   );
   // WP3 (amendment 14): ONE schema mapper — the inline map this handler

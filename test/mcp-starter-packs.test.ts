@@ -42,6 +42,8 @@ import {
 } from '../src/mcp/surface.ts';
 import { dispatchRenderContext, dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isCallable } from '../src/core/ops/callable.ts';
+import { httpInstructionTools } from '../src/mcp/initialize-context.ts';
+import { sharedSkillToolAccess } from '../src/core/shared-skills/tool-access.ts';
 import { hiddenToolHint } from '../src/mcp/hidden-tool-hint.ts';
 import { startRemoteStdioBridge } from '../src/mcp/remote-bridge.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
@@ -384,10 +386,22 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
     const followOps = ['list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset', 'join_brain', 'sync_brain_skills', 'leave_brain'];
     const followAuth: AuthInfo = { token: 't', clientId: 'deleg-1', scopes: ['read', 'write', 'agent', 'skills_member_self'], allowedOperations: [...STARTER_OPS, ...followOps] };
     const plainAuth: AuthInfo = { token: 't', clientId: 'plain-1', scopes: ['read', 'write'] };
-    expect(grantedPacksForAuth(followAuth, 'starter')).toEqual(['skills']);
-    expect(grantedPacksForAuth(plainAuth, 'starter')).toEqual([]);
-    expect(grantedPacksForAuth(followAuth, 'verbs')).toEqual([]);
-    expect(grantedPacksForAuth(followAuth, 'core')).toEqual([]);
+    expect(grantedPacksForAuth(followAuth, 'starter', 'full')).toEqual(['skills']);
+    expect(grantedPacksForAuth(followAuth, 'starter', 'starter')).toEqual([]);
+    expect(grantedPacksForAuth({ scopes: ['read', 'skills_member_self'], allowedOperations: null }, 'starter', 'full')).toEqual([]);
+    expect(grantedPacksForAuth({ scopes: ['read', 'skills_member_self'], allowedOperations: [...STARTER_OPS] }, 'starter', 'full')).toEqual([]);
+    await withEnv({ GBRAIN_MCP_FORCE_SURFACE: 'starter' }, () => {
+      expect(grantedPacksForAuth(followAuth, 'starter', 'full')).toEqual([]);
+    });
+    expect(grantedPacksForAuth(plainAuth, 'starter', 'full')).toEqual([]);
+    expect(grantedPacksForAuth(followAuth, 'verbs', 'full')).toEqual([]);
+    expect(grantedPacksForAuth(followAuth, 'core', 'full')).toEqual([]);
+    const inst = await httpInstructionTools(engine, { engine: 'pglite' } as GBrainConfig, {
+      ops: filterOpsForSurface(operations, 'starter', grantedPacksForAuth(followAuth, 'starter', 'full')),
+      surface: 'starter', surfaceCeiling: 'full', auth: followAuth, allowedOps: new Set([...STARTER_OPS, ...followOps]),
+    });
+    expect(inst.callable('get_skill')).toBe(true);
+    expect(inst.callable('put_skill')).toBe(false);
     const listSkillsOp = operations.find(o => o.name === 'list_skills')!;
     const putSkillOp = operations.find(o => o.name === 'put_skill')!;
     expect(isCallable(listSkillsOp, { transport: 'http', surface: 'starter', scopes: followAuth.scopes, publishGates: { 'mcp.publish_skills': true }, enabledPacks: grantedPacksForAuth(followAuth, 'starter') })).toBe(true);
@@ -408,6 +422,10 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
     const afterRender = dispatchRenderContext({ transport: 'stdio', remote: true, surface: s.session.surface, allowedOps: s.session.allowedOps, stdioSurface: s.session });
     expect(afterRender.isCallable('household_due')).toBe(true);
     expect(afterRender.isCallable('get_page', { slug: 'a', include_deleted: true })).toBe(false);
+    // sharedSkillToolAccess also derives stdioSurface.surface rather than defaulting to full
+    const stdioTools = await sharedSkillToolAccess({ engine, config: { engine: 'pglite' } as GBrainConfig, sourceId: 'default', remote: true, transport: 'stdio', dryRun: false, auth: { token: '', clientId: 'local-stdio', scopes: ['read', 'write'] }, stdioSurface: s.session, logger: { info() {}, warn() {}, error() {} } });
+    expect(stdioTools).toContain('household_due');
+    expect(stdioTools).not.toContain('policy_check');
   });
 
   test('stdio full surface with allow_session_widen=false returns already_available and still reveals tools for --advertise verbs', async () => {
@@ -463,10 +481,20 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
         forward: async (_c, name, rawArgs, opts) => {
           const args = rawArgs ?? {};
           seenForwardMeta.push({ name, args, meta: opts?.meta });
+          const metaOut = opts?.meta ? { access: { audience: (opts.meta as { on_behalf_of?: unknown }).on_behalf_of } } : undefined;
+          if (name === 'request_tools' && args.pack === 'household') {
+            const tools = ['household_due', 'at_risk'].map(t => ({ name: t, inputSchema: { type: 'object' as const } }));
+            return { content: [{ type: 'text', text: JSON.stringify({ enabled: true, already_available: true, pack: 'household', tools }) }], _meta: metaOut };
+          }
+          if (name === 'request_tools' && args.pack === 'skills') {
+            // Simulate a full-ceiling host whose client is pinned to starter (enabled: false even though ceiling descriptors exist)
+            const tools = ['list_skills', 'get_skill'].map(t => ({ name: t, inputSchema: { type: 'object' as const } }));
+            return { content: [{ type: 'text', text: JSON.stringify({ enabled: false, pack: 'skills', tools }) }], _meta: metaOut };
+          }
           if (name === 'request_tools' && Array.isArray(args.tools)) {
-            const tools = (args.tools as string[]).filter(t => ['household_due', 'at_risk', 'query'].includes(t))
+            const tools = (args.tools as string[]).filter(t => ['query'].includes(t))
               .map(t => ({ name: t, inputSchema: { type: 'object' as const } }));
-            return { content: [{ type: 'text', text: JSON.stringify({ tools }) }], _meta: opts?.meta ? { access: { audience: (opts.meta as { on_behalf_of?: unknown }).on_behalf_of } } : undefined };
+            return { content: [{ type: 'text', text: JSON.stringify({ tools }) }], _meta: metaOut };
           }
           return { content: [{ type: 'text', text: JSON.stringify({ ok: name }) }] };
         },
@@ -474,13 +502,23 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
       const client = new Client({ name: 'b2-bridge-meta', version: '1' }, { capabilities: {} });
       await client.connect(clientSide);
       try {
-        // 1. dry_run does not mutate session or list household_due
-        const dry = await client.callTool({ name: 'request_tools', arguments: { pack: 'household', dry_run: true } });
+        // 1. dry_run (single and combined {surface, pack} / {pack, tools}) does not mutate session or listing
+        const dry = await client.callTool({ name: 'request_tools', arguments: { pack: 'household', tools: ['query'], dry_run: true } });
         expect(dry.isError).toBeFalsy();
         expect(JSON.parse((dry.content as Array<{ text: string }>)[0]!.text).dry_run).toBe(true);
+        const dryWiden = await client.callTool({ name: 'request_tools', arguments: { surface: 'full', pack: 'household', dry_run: true } });
+        expect(dryWiden.isError).toBeFalsy();
+        expect(JSON.parse((dryWiden.content as Array<{ text: string }>)[0]!.text).dry_run).toBe(true);
         expect((await client.listTools()).tools.map(t => t.name)).not.toContain('household_due');
+        expect(seenForwardMeta.length).toBe(0);
 
-        // 2. Combined {pack, tools} discovers pack from --advertise verbs host AND forwards _meta
+        // 2. Host returning enabled:false for skills pack must NOT enable or cache uncallable tools
+        const skillsDenied = await client.callTool({ name: 'request_tools', arguments: { pack: 'skills' } });
+        expect(skillsDenied.isError).toBeFalsy();
+        expect(JSON.parse((skillsDenied.content as Array<{ text: string }>)[0]!.text).enabled).toBe(false);
+        expect((await client.listTools()).tools.map(t => t.name)).not.toContain('list_skills');
+
+        // 3. Combined {pack, tools} discovers pack from --advertise verbs host AND forwards _meta
         const combined = await client.callTool({ name: 'request_tools', arguments: { pack: 'household', tools: ['query'] }, _meta: { on_behalf_of: ['alice-example'] } } as never);
         expect(combined.isError).toBeFalsy();
         const body = JSON.parse((combined.content as Array<{ text: string }>)[0]!.text);
