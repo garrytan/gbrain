@@ -31,7 +31,7 @@ if (process.env.GBRAIN_TEST_REQUIRE_ALL_ENGINES === '1'
   throw new Error(`GBRAIN_TEST_REQUIRE_ALL_ENGINES=1 needs the PGLite, Postgres and Rust arms; this run has ${BACKENDS.join(', ')}${process.env.GBRAIN_TEST_RUST_ARM === '1' ? ', rust' : ''}`);
 }
 
-const { parityTest } = parityArms(BACKENDS);
+const { parityTest } = parityArms(testBackends());
 
 const DIMS = 1536;
 
