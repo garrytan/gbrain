@@ -91,6 +91,16 @@ export interface L1WindowOutput {
   session_cards: L1SessionCardDraft[];
   entities: L1EntityDraft[];
   claims: L1ClaimDraft[];
+  /** Sessions the writer model refused to read even alone; each keeps only a title card. */
+  declined_session_ids?: string[];
+}
+
+/** The writer model declined a window (Anthropic `stop_reason: refusal`); deterministic, so it is never retried as is. */
+export class L1WindowRefusal extends Error {
+  constructor(readonly window_index: number) {
+    super(`L1 extractor window ${window_index} was refused by the writer model (stop_reason refusal)`);
+    this.name = 'L1WindowRefusal';
+  }
 }
 
 export type L1WindowExtractor = (input: {
@@ -152,6 +162,8 @@ export interface L1BuildReceipt {
     claims_kept: number;
     claims_superseded: number;
   };
+  /** Sessions the writer refused even alone (L1WindowRefusal); each has only a title card. */
+  declined_sessions?: string[];
   l1_sha256: string;
   /** Strictly post-hoc diagnostic (never consulted during build). */
   post_hoc_gold_survival?: {
@@ -469,6 +481,7 @@ export function createAnthropicL1Extractor(opts: AnthropicL1ExtractorOptions = {
       }
 
       const data = JSON.parse(rawText) as {
+        stop_reason?: string;
         content?: Array<{ type?: string; name?: string; input?: Record<string, unknown> }>;
         usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
       };
@@ -483,6 +496,7 @@ export function createAnthropicL1Extractor(opts: AnthropicL1ExtractorOptions = {
         cache_write_tokens: Number(data.usage?.cache_creation_input_tokens ?? 0),
       });
 
+      if (data.stop_reason === 'refusal') throw new L1WindowRefusal(window_index);
       const toolBlock = (data.content ?? []).find(c => c.type === 'tool_use' && c.name === 'record_l1_window');
       if (!toolBlock || !toolBlock.input || typeof toolBlock.input !== 'object') {
         lastErr = new Error(`L1 extractor window ${window_index} returned no record_l1_window tool call`);
@@ -573,6 +587,39 @@ export function createAnthropicL1Extractor(opts: AnthropicL1ExtractorOptions = {
   };
 }
 
+/**
+ * One pass-1 window. A window the writer refuses is retried once per session; a session refused even alone keeps the
+ * same title card the extractor gives a session it omits, no entities or claims, and is listed in declined_session_ids.
+ */
+async function extractWindowOrSessions(extractor: L1WindowExtractor, window_index: number,
+  sessions: readonly BlmCanonicalSession[], running_entities: readonly L1RunningEntity[]): Promise<L1WindowOutput> {
+  try {
+    return await extractor({ window_index, sessions, running_entities });
+  } catch (e) {
+    if (!(e instanceof L1WindowRefusal)) throw e;
+  }
+  const merged: L1WindowOutput = { session_cards: [], entities: [], claims: [], declined_session_ids: [] };
+  for (const s of sessions) {
+    let part: L1WindowOutput | null = null;
+    if (sessions.length > 1) {
+      try {
+        part = await extractor({ window_index, sessions: [s], running_entities });
+      } catch (e) {
+        if (!(e instanceof L1WindowRefusal)) throw e;
+      }
+    }
+    if (part) {
+      merged.session_cards.push(...part.session_cards);
+      merged.entities.push(...part.entities);
+      merged.claims.push(...part.claims);
+      continue;
+    }
+    merged.declined_session_ids!.push(s.session_id);
+    merged.session_cards.push({ session_id: s.session_id, date: s.date, channel: s.channel, summary: capWords(`${s.date} ${s.channel}: ${s.title}`, 22), salience: 1.0 });
+  }
+  return merged;
+}
+
 export interface BuildL1Options {
   dbPath: string;
   receiptPath?: string;
@@ -621,6 +668,7 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
   const draftEntities: L1EntityDraft[] = [];
   const draftClaims: L1ClaimDraft[] = [];
   const runningByKey = new Map<string, L1RunningEntity>();
+  const declinedSessions: string[] = [];
   let windowsProcessed = 0;
 
   const checkpointPath = opts.paidMode ? join(dirname(opts.dbPath), 'l1-pass1-windows.jsonl') : null;
@@ -659,16 +707,13 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
       .slice(0, 32);
     let out = cachedWindows.get(winKey);
     if (!out) {
-      out = await extractor({
-        window_index: windowsProcessed,
-        sessions: windowSessions,
-        running_entities: snapshot,
-      });
+      out = await extractWindowOrSessions(extractor, windowsProcessed, windowSessions, snapshot);
       if (checkpointPath) {
         appendFileSync(checkpointPath, JSON.stringify({ key: winKey, window_index: windowsProcessed, out }) + '\n');
       }
     }
     windowsProcessed++;
+    declinedSessions.push(...(out.declined_session_ids ?? []));
     draftCards.push(...out.session_cards);
     draftEntities.push(...out.entities);
     draftClaims.push(...out.claims);
@@ -1088,6 +1133,7 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
       claims_kept: keptClaims.length,
       claims_superseded: keptClaims.filter(c => c.status === 'superseded').length,
     },
+    declined_sessions: declinedSessions,
     l1_sha256: l1Sha,
     ...(postHoc ? { post_hoc_gold_survival: postHoc } : {}),
   };

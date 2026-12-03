@@ -3053,3 +3053,32 @@ describe('F6 safety-declined pages are recorded, not fatal (gbrain v0.60.799.0 w
   });
 });
 
+
+describe('L1 writer refusals are retried per session and recorded (Opus 5.5 stop_reason refusal)', () => {
+  test('a refused window falls back to per-session calls and records the session refused alone', async () => {
+    const { buildL1Database, L1WindowRefusal, scriptedL1Extractor } = await import('../../eval/runner/blm/l1-builder.ts');
+    const sessions = generateBlmWorld({ worldId: 'blm-dev01' }).sessions.slice(0, 9);
+    const poison = sessions[4]!.session_id;
+    const calls: string[][] = [];
+    const dir = mkdtempSync(join(tmpdir(), 'blm-l1-refusal-'));
+    try {
+      const res = await buildL1Database({
+        sessions,
+        dbPath: join(dir, 'l1.db'),
+        budgetPct: 5,
+        writerModel: 'scripted',
+        extractor: async input => {
+          calls.push(input.sessions.map(s => s.session_id));
+          if (input.sessions.some(s => s.session_id === poison)) throw new L1WindowRefusal(input.window_index);
+          return scriptedL1Extractor(input);
+        },
+      });
+      expect(res.receipt.declined_sessions).toEqual([poison]);
+      expect(res.receipt.realized.windows_processed).toBe(3);
+      expect(calls.filter(c => c.length === 1)).toEqual(sessions.slice(3, 6).map(s => [s.session_id]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
