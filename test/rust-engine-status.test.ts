@@ -69,6 +69,16 @@ describe('renderStatus', () => {
     expect(page).toContain('| capability `pagez` | - | unknown | list |');
   });
 
+  test('keeps a cell with a backslash before a pipe or a bare carriage return inside its row', () => {
+    const page = renderStatus(facts, { ...inputs, must_fix: [{ item: 'one\\|two\rthree', source: 'PR 2', gate: 'g', state: 'open' }] });
+    expect(page).toContain('| one\\\\\\|two three | PR 2 | g | open |');
+  });
+
+  test('sorts capability rows by code point, not by locale', () => {
+    const page = renderStatus({ ...facts, members: { connect: 'implemented', a: 'apple', b: 'Banana' }, allCapabilities: ['apple', 'Banana'] }, inputs);
+    expect(page.indexOf('| Banana |')).toBeLessThan(page.indexOf('| apple |'));
+  });
+
   test('marks each watched member and capability by what the tree serves', () => {
     const page = renderStatus(facts, inputs);
     expect(page).toContain('| `executeRaw` | raw_sql | no | remember |');

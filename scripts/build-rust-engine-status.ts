@@ -41,7 +41,7 @@ export interface EngineFacts {
   allCapabilities: readonly string[];
 }
 
-const cell = (s: string) => s.replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|');
+const cell = (s: string) => s.replace(/\\/g, '\\\\').replace(/\s*[\r\n]+\s*/g, ' ').replace(/\|/g, '\\|');
 
 function pct(n: number, d: number): string {
   return d === 0 ? '0.0%' : `${((100 * n) / d).toFixed(1)}%`;
@@ -124,7 +124,7 @@ export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
   out.push('');
   out.push('| Capability | Served | Total | Reported |');
   out.push('|---|---:|---:|---|');
-  for (const [c, r] of [...byCap.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [c, r] of [...byCap.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     out.push(`| ${c} | ${r.served} | ${r.total} | ${facts.reported.has(c) ? 'yes' : 'no'} |`);
   }
   out.push('');
