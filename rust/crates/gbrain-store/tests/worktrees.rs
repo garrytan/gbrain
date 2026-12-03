@@ -691,3 +691,37 @@ fn the_binding_reads_name_orphans_every_worktree_and_foreign_owners() {
     assert_eq!(foreign[0]["source_ids"], json!(["gone", "stale", "work"]));
     assert!(store.list_owner_bindings(HOST_A).unwrap().is_empty());
 }
+
+#[test]
+fn a_worktree_named_twice_advances_its_generation_once() {
+    use gbrain_store::persistence::TopologyWrite;
+    let dir = TempDir::new("worktrees-advance-once");
+    let store = open(&dir);
+    let incarnation = source(&store, "work", json!({}));
+    seed(&store, "work", &incarnation);
+    let generation = |store: &Store| {
+        store
+            .get_worktree_binding("work", Some(HOST_A))
+            .unwrap()
+            .unwrap()["topology_generation"]
+            .clone()
+    };
+    assert_eq!(generation(&store), "3");
+    // The same id, in either case, and an id no worktree has.
+    let advance = |ids: Value| -> TopologyWrite {
+        serde_json::from_value(json!({ "kind": "advance_generation", "worktrees": ids })).unwrap()
+    };
+    store
+        .topology_write(&advance(json!([
+            WORKTREE,
+            WORKTREE.to_uppercase(),
+            WORKTREE,
+            OTHER_WORKTREE
+        ])))
+        .unwrap();
+    assert_eq!(generation(&store), "4");
+    store
+        .topology_write(&advance(json!([WORKTREE])))
+        .unwrap();
+    assert_eq!(generation(&store), "5");
+}

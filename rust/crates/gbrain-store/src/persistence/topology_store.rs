@@ -844,7 +844,10 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
     let now = env.now_micros();
     match what {
         TopologyWrite::AdvanceGeneration { worktrees } => {
-            let ids = uuids(worktrees)?;
+            // `WHERE id = ANY(...)` advances a worktree once however many times it is named.
+            let mut ids = uuids(worktrees)?;
+            ids.sort();
+            ids.dedup();
             for id in &ids {
                 if let Some(mut w) = read_worktree_record(&*tx, id)? {
                     w.topology_generation += 1;
