@@ -151,7 +151,7 @@ getPage	pages	yes	331	yes	yes	yes	serves
 readPageSnapshot	pages	yes	147	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	11	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1549	yes	yes	yes	serves
+putPage	pages	yes	1550	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
@@ -306,11 +306,11 @@ searchKeyword	search	yes	55	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	18	no	yes	yes	serves
 searchTitles	search	yes	22	yes	yes	yes	serves
-searchVector	search	yes	19	yes	yes	yes	serves
+searchVector	search	yes	20	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	1	no	yes	yes	serves
 searchKeywordChunks	search	yes	17	yes	yes	yes	serves
 filterPageIdsByFrontmatter	search	yes	3	no	yes	yes	serves
-cosinesByChunkIds	search_reads	yes	1	no	yes	yes	serves
+cosinesByChunkIds	search_reads	yes	2	no	yes	yes	serves
 hasSupersedeEdges	search_reads	yes	3	no	yes	yes	serves
 supersedingPageSlugs	search_reads	yes	14	no	yes	yes	serves
 aliasCanonicalRefs	search_reads	yes	11	no	yes	yes	serves
@@ -384,8 +384,8 @@ deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
 upsertChunks	chunks	yes	77	yes	yes	yes	serves
-sealChunks	chunks	yes	110	no	yes	yes	serves
-getChunks	chunks	yes	84	yes	yes	yes	serves
+sealChunks	chunks	yes	111	no	yes	yes	serves
+getChunks	chunks	yes	85	yes	yes	yes	serves
 getChunkPage	chunks	yes	14	no	yes	yes	serves
 getChunkWindows	chunks	yes	14	no	yes	yes	serves
 countStaleChunks	chunks	yes	9	no	yes	yes	serves

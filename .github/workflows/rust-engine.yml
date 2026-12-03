@@ -741,6 +741,23 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # Vector scores on all three engines: PGLite and Rust give the same float, and this runner's pgvector build (an
+      # FMA clone that sums 8 lanes) stays within 1e-6 of it; the log line says how many scores are equal. The parity
+      # job above has no database, so the Postgres arm runs here. Its own receipt lane, checked in the same step.
+      - name: Vector score floats on PGLite, PostgreSQL and Rust
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ARM: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_REQUIRE_ALL_ENGINES: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+        run: |
+          set -euo pipefail
+          bash scripts/run-with-receipt.sh rust-vector-score vector-score -- bun test --timeout=120000 test/engine-parity/vector-score-order.test.ts
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-vector-score
       # The PGLite files seed and follow a PGLite primary with the real addon; the PostgreSQL files do the same
       # against the service container. Two receipt lanes, so the PostgreSQL half cannot pass on the PGLite half's receipt.
       # The seed's PG17 file uses the postgres17 service. shadow-seed-pieces runs its pgbouncer arm through the pgbouncer service,

@@ -21,9 +21,10 @@
 //!   admitted chunk, so it reads pages in order of the best score each can reach and stops once
 //!   the result is settled (`bounded_scan`). The full scan (`full_scan`) reads every page and is
 //!   the reference both answer as.
-//! - The score is the cosine of the stored float32 vectors, summed in float64 and kept in
-//!   [-1, 1] as pgvector keeps it. A zero vector on either side gives NaN, which ranks above every
-//!   number (Postgres orders NaN as the largest value).
+//! - The score is the cosine of the stored float32 vectors, summed in float32 in index order as
+//!   PGLite's pgvector sums (`dot`), divided in float64 and kept in [-1, 1] as pgvector keeps it.
+//!   A zero vector on either side gives NaN, which ranks above every number (Postgres orders NaN
+//!   as the largest value).
 //! - A query vector PGLite cannot parse, and an offset its LIMIT/OFFSET cannot take, refuse with
 //!   `invalid_argument` and the PostgreSQL message.
 //!
@@ -253,24 +254,22 @@ fn load_index(read: &dyn KvRead, cache: Option<&VectorCache>) -> Result<Arc<Vect
 // ---------------------------------------------------------------------------------------------
 // Scoring.
 
-/// The float64 dot product of two float32 vectors of one length. Eight independent lanes let the
-/// compiler use SIMD registers; the lanes are added in a fixed order, so a result never depends on
-/// the machine.
+/// The dot product of two float32 vectors of one length, summed in float32 one element after
+/// another, as pgvector's `VectorCosineSimilarity` does in PGLite (the default engine and the
+/// parity reference), then widened to float64 for the divide. Each product rounds to float32
+/// before it is added: Rust never fuses a multiply and an add, so this is the same on every machine.
+///
+/// The summation order is the output: a score printed by the Rust engine equals PGLite's byte for
+/// byte only while this loop adds the elements in index order, in float32, with no fused
+/// multiply-add. A faster path (the SIMD vector slab) must keep exactly this order and these
+/// roundings, or prove its sums equal this loop's on the parity fixtures; lanes or float64
+/// accumulators change the last digits of printed scores.
 fn dot(a: &[f32], b: &[f32]) -> f64 {
-    const LANES: usize = 8;
-    let mut acc = [0f64; LANES];
-    let (a_body, a_tail) = a.as_chunks::<LANES>();
-    let (b_body, b_tail) = b.as_chunks::<LANES>();
-    for (x, y) in a_body.iter().zip(b_body) {
-        for lane in 0..LANES {
-            acc[lane] += f64::from(x[lane]) * f64::from(y[lane]);
-        }
+    let mut sum = 0f32;
+    for (x, y) in a.iter().zip(b) {
+        sum += x * y;
     }
-    let mut sum = acc.iter().sum::<f64>();
-    for (x, y) in a_tail.iter().zip(b_tail) {
-        sum += f64::from(*x) * f64::from(*y);
-    }
-    sum
+    f64::from(sum)
 }
 
 /// pgvector's cosine similarity: `dot / sqrt(|a|² |b|²)`, kept in [-1, 1]. A zero vector gives
@@ -284,7 +283,7 @@ fn cosine(query: &[f32], query_norm_sq: f64, stored: &IndexedVector) -> f64 {
     }
 }
 
-/// The squared length of a vector, summed in float64.
+/// The squared length of a vector, summed in float32 in index order as `dot` sums.
 pub(crate) fn norm_sq(vector: &[f32]) -> f64 {
     dot(vector, vector)
 }
@@ -2450,6 +2449,13 @@ mod tests {
         let a: Vec<f32> = (0..19).map(|i| i as f32 * 0.5).collect();
         let naive: f64 = a.iter().map(|x| f64::from(*x) * f64::from(*x)).sum();
         assert!((dot(&a, &a) - naive).abs() < 1e-9);
+        // Sums in float32 in index order, as PGLite's pgvector does: 1 + 2^-24 + 2^-24 is 1 in
+        // float32 when added left to right, and 1 + 2^-23 in float64 or in any other order.
+        let tiny = 2f32.powi(-12);
+        let (x, y) = ([1f32, tiny, tiny], [1f32, tiny, tiny]);
+        assert_eq!(dot(&x, &y), 1.0);
+        let (x, y) = ([tiny, tiny, 1f32], [tiny, tiny, 1f32]);
+        assert_eq!(dot(&x, &y), 1.0 + f64::from(2f32.powi(-23)));
         assert_eq!(js_number(101.5), "101.5");
         assert_eq!(js_number(1e-7), "1e-7");
         assert_eq!(js_number(1.5e21), "1.5e+21");
