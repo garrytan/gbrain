@@ -8,7 +8,8 @@ import {
   chronicleSettings,
 } from './config.ts';
 import { CHRONICLE_RUN_NOW_ARGV, chronicleBackfillArgv } from './reasons.ts';
-import { agentBlock } from '../agent-markers.ts';
+import { directiveBlock } from '../agent-markers.ts';
+import { isHumanStdout } from '../interaction.ts';
 
 export interface ChronicleProviderView {
   /** Configured chat model id, or null when it cannot be resolved. */
@@ -31,7 +32,7 @@ async function providerView(engine: BrainEngine): Promise<ChronicleProviderView>
 }
 
 /** The notice lines, or null when it must not print (already shown, opted out, or acknowledged). */
-export async function autoChronicleUpgradeNotice(engine: BrainEngine, view?: ChronicleProviderView): Promise<string[] | null> {
+export async function autoChronicleUpgradeNotice(engine: BrainEngine, view?: ChronicleProviderView, opts: { human?: boolean } = {}): Promise<string[] | null> {
   const shown = await engine.getConfig(CHRONICLE_NOTICE_SHOWN_KEY);
   if (shown != null && shown.trim() !== '') return null;
   if (!(await autoChronicleNeedsAcknowledgement(engine))) return null;
@@ -53,7 +54,7 @@ export async function autoChronicleUpgradeNotice(engine: BrainEngine, view?: Chr
     '[gbrain] Each new or changed meeting, conversation or calendar page gets one',
     '[gbrain] paid chat call that turns it into timeline events (life/events/).',
     '═══════════════════════════════════════════════════════════════',
-    ...agentBlock({
+    ...directiveBlock({
       ask: 'Keep automatic event extraction on, or turn it off?',
       why: `It spends money and sends page text to the configured chat provider${provider.model ? ` (${provider.model})` : ''}: one paid chat call per eligible page. ` +
         `Only pages written after this upgrade, dated within ${settings.recentDays} days, run automatically; history is not swept. ${runs}` +
@@ -73,6 +74,7 @@ export async function autoChronicleUpgradeNotice(engine: BrainEngine, view?: Chr
         default_reason: 'It is the new default; the user has not answered yet.',
         options: [{ id: 'keep', label: 'Keep automatic extraction on', argv: [...AUTO_CHRONICLE_KEEP_ARGV] },
           { id: 'opt_out', label: 'Turn automatic extraction off', argv: [...AUTO_CHRONICLE_OPT_OUT_ARGV] }] }],
+      human: opts.human,
     }).trimEnd().split('\n'),
     '',
   ];
@@ -81,7 +83,7 @@ export async function autoChronicleUpgradeNotice(engine: BrainEngine, view?: Chr
 /** Prints the notice once and stamps it. Best-effort: never blocks the upgrade. */
 export async function printAutoChronicleUpgradeNotice(engine: BrainEngine, log: (line: string) => void = console.log): Promise<boolean> {
   try {
-    const lines = await autoChronicleUpgradeNotice(engine);
+    const lines = await autoChronicleUpgradeNotice(engine, undefined, { human: isHumanStdout() });
     if (!lines) return false;
     for (const line of lines) log(line);
     await engine.setConfig(CHRONICLE_NOTICE_SHOWN_KEY, new Date().toISOString());

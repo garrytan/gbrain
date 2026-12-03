@@ -19,7 +19,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { promptLineStderr } from '../core/cli-util.ts';
-import { isInteractive } from '../core/interaction.ts';
+import { isHumanTerminal, isInteractive } from '../core/interaction.ts';
 import { isConsentRefusal, renderConsentRefusal, requireConsent } from '../core/consent.ts';
 import type { Effect } from '../core/agent-output.ts';
 import { gbrainPath, isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
@@ -513,7 +513,7 @@ async function confirmOrFinish(d: Resolved, s: Session, question: string, extra:
     s.check('consent', 'pending', declined ? 'declined' : 'not a TTY and --yes not passed');
     if (!declined && extra.nextAction) s.nextActions.push(extra.nextAction);
     const { status: _status, error: _error, message: _message, suggestion: _suggestion, ...payload } = e.consent;
-    if (!declined && !s.json) s.say(renderConsentRefusal(e.consent, { json: false }).stdout?.trimEnd() ?? '');
+    if (!declined && !s.json) s.say(renderConsentRefusal(e.consent, { json: false, human: isHumanTerminal({ streamIsTTY: process.stdout.isTTY === true, env: d.env }) }).stdout?.trimEnd() ?? '');
     return s.finish('pending', 2, {
       receipt: extra.receipt, reason: declined ? 'declined' : 'confirmation_required',
       message: declined ? 'Nothing changed: the confirmation was declined.' : extra.confirmationMessage, consent: payload,
