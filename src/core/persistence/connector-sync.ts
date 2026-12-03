@@ -481,13 +481,13 @@ export class ManagedConnectorSync {
   private waitCharged = 0;
   private outstandingCap = 90;
   private intentByteCap = 16 * 1024 ** 2;
-  private lastSaveCommitted = false;
+  private lastSaveCommitted = false; private lastSaveFresh = false;
   /** #9681: stamped on the cursor entries this run saves and on its page writes. */
   private readonly runId = randomUUID();
   /** #9681: cursor saves not yet published, oldest first, each with the page receipts that must commit before it may. */
   private staged: Array<{ state: unknown; fresh: boolean; newestContentAt?: string; receipts: string[] }> = [];
   /** #9681: the one staged cursor save admitted and not yet seen to commit. */
-  private inflight: { row: WriteRequest; next: unknown[]; entry: ConnectorPendingEntry } | null = null;
+  private inflight: { row: WriteRequest; next: unknown[]; entry: ConnectorPendingEntry; fresh?: boolean } | null = null;
   /** Page receipts of this run that ended without committing; a staged save that lists one never publishes. */
   private failedIds = new Set<string>();
   private stopped = false;
@@ -804,7 +804,7 @@ export class ManagedConnectorSync {
     await this.drainPending();
     // A targeted refresh must not move the cursor past a carried failure it did not revisit.
     const blocked = this.targeted && this.unreachedCarried().some(entry => entry.itemRef !== CHECKPOINT_SLUG);
-    this.lastSaveCommitted = false;
+    this.lastSaveCommitted = this.lastSaveFresh = false;
     if (this.failedPending.length || blocked) this.deferred = true;
     else this.staged.push({ state: structuredClone(state), fresh, ...(newestContentAt ? { newestContentAt } : {}), receipts: [...new Set([...this.receipts, ...this.pendingRows.keys()])] });
     await this.publishStaged();
@@ -827,7 +827,7 @@ export class ManagedConnectorSync {
     // A cursor resumed from an alias key is always saved once, so it moves to the stable key.
     if (digest(this.checkpoint) === digest(this.checkpointRow) && this.checkpoint.length && digest((this.checkpoint[0] as { state?: unknown }).state ?? null) === digest(stage.state ?? null)) {
       if (fresh) await this.stampFreshness(newestContentAt);
-      this.lastSaveCommitted = newest;
+      this.lastSaveCommitted = newest; this.lastSaveFresh = newest && stage.fresh;
       return;
     }
     const next = [{ generation: Number((this.checkpoint[0] as { generation?: number } | undefined)?.generation ?? 0) + 1, state: stage.state, run: this.runId }];
@@ -835,7 +835,7 @@ export class ManagedConnectorSync {
       { checkpointAfter: next, receipts: stage.receipts, fresh, ...(newestContentAt ? { newestContentAt } : {}) }, true);
     if (done.pending) { this.deferred = true; return; }
     this.checkpoint = this.checkpointRow = savedCursor(done.row!, next);
-    this.lastSaveCommitted = newest;
+    this.lastSaveCommitted = newest; this.lastSaveFresh = newest && stage.fresh;
   }
   /** #9681: whether no cursor publication of this run is still in flight; a committed one becomes the cursor, a failed one ends the run. */
   private async settleInflight(): Promise<boolean> {
@@ -843,11 +843,11 @@ export class ManagedConnectorSync {
     let row = await getWriteRequestById(this.engine, this.inflight.row.id) ?? this.inflight.row;
     if (!isTerminal(row) && this.remainingWait() > 0) row = await this.budgetedWait(row);
     if (!isTerminal(row)) { this.inflight.row = row; return false; }
-    const { next } = this.inflight;
+    const { next, fresh } = this.inflight;
     this.inflight = null;
     writeResponse(row);
     this.checkpoint = this.checkpointRow = next;
-    this.lastSaveCommitted = !this.staged.length && !this.failedPending.length;
+    this.lastSaveCommitted = !this.staged.length && !this.failedPending.length; this.lastSaveFresh = this.lastSaveCommitted && Boolean(fresh);
     return true;
   }
   /** Carried pending entries this run has not re-submitted, by request identity or by item. */
@@ -968,7 +968,7 @@ export class ManagedConnectorSync {
     // Only a complete --full sweep (which also reconciles deletions) proves that a failed item it never reached
     // was deleted upstream. Delta and targeted runs keep every unreached carried entry for its automatic retry.
     const unreached = this.unreachedCarried();
-    const dropUnreached = complete && this.fullSweep && !this.targeted;
+    const dropUnreached = complete && this.lastSaveFresh && this.fullSweep && !this.targeted;
     const unresolved = dropUnreached ? [] : unreached;
     if (dropUnreached) this.counts.dropped_upstream += unreached.filter(entry => entry.itemRef !== CHECKPOINT_SLUG).length;
     const released = await this.releasableHeldEntries([...unresolved, ...this.failedPending]).catch(() => new Set<string>());
@@ -1060,9 +1060,9 @@ export class ManagedConnectorSync {
    * loop recovery state) and is published with the holds.
    */
   async publishHolds(empty: Record<string, unknown>, holds: unknown, extra: Record<string, unknown> = {}): Promise<boolean> {
-    if (this.resetRequested || this.stopped) return false;
+    this.lastSaveCommitted = this.lastSaveFresh = false; if (this.resetRequested || this.stopped) return false;
     // #9681: holds build on the committed cursor, so the staged saves publish first; a cursor save in flight holds them for the next run.
-    try { await this.publishStaged(); } catch { return false; }
+    try { await this.publishStaged(); } catch { return false; } finally { this.lastSaveCommitted = this.lastSaveFresh = false; }
     if (this.inflight) return false;
     this.staged = [];
     const committed = (this.checkpoint[0] as { state?: Record<string, unknown> | null } | undefined)?.state ?? null;
@@ -1285,7 +1285,7 @@ export class ManagedConnectorSync {
         const entry = { itemRef: CHECKPOINT_SLUG, requestId: row.request_id, baseRequestId, admittedAt: new Date(row.created_at).toISOString() };
         // #9681: only this run's own save stays in flight; a replayed save another run admitted stops the sweep as before.
         const saved = savedCursor(row, extra.checkpointAfter!);
-        if (inflight && (saved[0] as { run?: unknown } | undefined)?.run === this.runId) { this.inflight = { row, next: saved, entry }; return { row, pending: true, created: false }; }
+        if (inflight && (saved[0] as { run?: unknown } | undefined)?.run === this.runId) { this.inflight = { row, next: saved, entry, fresh: extra.fresh }; return { row, pending: true, created: false }; }
         this.pendingCheckpoint = entry;
         this.stopped = true;
         throw new ConnectorWaitBudgetStop(row);

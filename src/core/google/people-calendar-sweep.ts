@@ -32,7 +32,7 @@ import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEv
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
-import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, unlinkGoogleContacts, type ContactLinkCounts } from './contact-identity.ts';
+import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
 // ── Contacts sweep ───────────────────────────────────────────────────────────
 
@@ -77,16 +77,19 @@ async function linkContactBatch(
     }
   }
   if (!await identityLinksOn(deps.engine)) return { aborted: false, held: false, counts: zero };
+  const newlyLinked: string[] = [];
   const counts = await linkGoogleContacts(deps.engine, deps.sourceId, {
     apply: true,
     slugs: batch,
     includeReviews: opts.includeReviews,
     skipSlugs: pendingSlugs,
     signal: deps.opts.signal,
+    stopIfOff: true,
     onProgress: (slug) => deps.tick(`contact-link ${slug}`),
+    onLinked: (slug) => newlyLinked.push(slug),
   });
-  if (counts.contacts > 0 && !await identityLinksOn(deps.engine)) {
-    await unlinkGoogleContacts(deps.engine, deps.sourceId);
+  if (newlyLinked.length > 0 && !await identityLinksOn(deps.engine)) {
+    for (const slug of newlyLinked) await unlinkGoogleContactPage(deps.engine, deps.sourceId, slug);
     return { aborted: false, held: false, counts: zero };
   }
   return { aborted: Boolean(counts.aborted || deps.opts.signal?.aborted), held, counts };
@@ -134,8 +137,12 @@ export async function sweepContacts(
     markPartial(summary, 'contacts identity linking deferred: contact writes still unsettled');
     deps.log('[google] contacts identity linking deferred: contact writes still unsettled; cursor held');
   } else {
-    commitCursor?.();
-    if (!deps.opts.signal?.aborted) {
+    const hasReviews = !deps.opts.signal?.aborted && (await readIdentityReviews(deps.engine, deps.sourceId)).length > 0;
+    if (commitCursor) {
+      commitCursor();
+      if (hasReviews && !deps.opts.signal?.aborted) await checkpoint();
+    }
+    if (hasReviews && !deps.opts.signal?.aborted) {
       const rev = await linkContactBatch(deps, [], { includeReviews: true });
       addCounts(rev.counts);
     }

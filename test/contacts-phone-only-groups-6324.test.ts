@@ -469,27 +469,45 @@ describe('sweepContacts cursor contract (#6324)', () => {
     expect(seenMembers).toEqual([]);
     expect(stateUnlinkRace.contacts_sync_token).toBe('after-unlink-tok');
 
-    // 6. Historical waiting-review backlog with an unrelated pending slug never stalls contacts_sync_token.
+    // 6. Historical waiting-review backlog (from op_checkpoints): checkpoints committed cursor BEFORE reviews so an abort mid-backlog keeps contacts_sync_token persisted.
     drainArgs.length = 0; seenMembers.length = 0;
-    pendingSet = new Set(['people/old-review']);
+    pendingSet = new Set();
     drainClears = false;
+    const acReviewAbort = new AbortController();
+    const persistedTokens: Array<string | null> = [];
     const reviewEngine = {
       ...makeEngine(),
       async executeRaw(sql: string) {
-        if (sql.includes('sync_status')) {
-          return [{ sync_status: { identity_reviews: [{ contact_id: 'people/old', slug: 'people/old-review', candidates: [] }] } }];
+        if (sql.includes('op_checkpoints')) {
+          return [{ reviews: [{ contact_id: 'people/old', slug: 'people/old-review', candidates: [] }] }];
         }
+        return [];
+      },
+      async listEntityKeyRows(opts: { members?: Array<{ slug: string }> }) {
+        const slugs = (opts.members ?? []).map(m => m.slug);
+        seenMembers.push(slugs);
+        if (slugs.includes('people/old-review')) acReviewAbort.abort();
         return [];
       },
     };
     const stateReviews = fullState('prev-token');
     const summaryReviews = emptySummary();
-    await sweepContacts(mkDeps(reviewEngine), peopleFake([], { delta: [BOB], token: 'advanced-past-backlog' }).people, stateReviews, undefined, summaryReviews, new Set());
+    await sweepContacts(
+      mkDeps(reviewEngine, acReviewAbort.signal),
+      peopleFake([], { delta: [BOB], token: 'advanced-past-backlog' }).people,
+      stateReviews,
+      undefined,
+      summaryReviews,
+      new Set(),
+      undefined,
+      async () => { persistedTokens.push(stateReviews.contacts_sync_token); },
+    );
     expect(stateReviews.contacts_sync_token).toBe('advanced-past-backlog');
-    expect(summaryReviews.status).toBe('synced');
+    expect(persistedTokens).toEqual(['advanced-past-backlog']);
+    expect(seenMembers.some(m => m.includes('people/old-review'))).toBe(true);
   });
 
-  test('ManagedConnectorSync pendingSlugs includes failedPending and drainPending skips deferred rows without burning wait budget', async () => {
+  test('ManagedConnectorSync pendingSlugs includes failedPending, drainPending skips deferred rows, and partial --full after checkpoint never drops unreached entries', async () => {
     const { ManagedConnectorSync } = await import('../src/core/persistence/connector-sync.ts');
     const deferredRow = { id: 'req-deferred', state: 'deferred' };
     let waitCalls = 0;
@@ -510,5 +528,42 @@ describe('sweepContacts cursor contract (#6324)', () => {
     await fakeSession.drainPending({ slugs: new Set(['people/deferred-example']) });
     expect(waitCalls).toBe(0);
     expect(fakeSession.waitCharged).toBe(0);
+
+    // Partial --full sweep: page 1 checkpoint committed (lastSaveCommitted=true, lastSaveFresh=false),
+    // page 2 hit a partial hold -> publishHolds runs -> finish() must NOT drop carried page 3 entry as dropped_upstream.
+    const carriedEntry = { itemRef: 'people/page-3-example', requestId: 'req-p3', baseRequestId: 'base-p3', admittedAt: '2026-01-01T00:00:00.000Z' };
+    const partialFull = Object.assign(Object.create(ManagedConnectorSync.prototype), {
+      pendingRows: new Map(),
+      failedPending: [],
+      carried: [carriedEntry],
+      reseen: new Set<string>(),
+      reseenItems: new Set<string>(),
+      staged: [],
+      inflight: null,
+      pendingCheckpoint: null,
+      stopped: false,
+      stoppedAtDeadline: false,
+      resetRequested: false,
+      fullSweep: true,
+      targeted: false,
+      lastSaveCommitted: true,
+      lastSaveFresh: false,
+      checkpoint: [{ state: { contacts_relist: { page_token: 'p2' } } }],
+      purged: [],
+      connectorState: { pending: [carriedEntry], upgrade_recovery: 'none' },
+      counts: { page_admissions: 1, skipped_unchanged: 0, checkpoint_admissions: 1, dropped_upstream: 0, purged_skipped: 0 },
+      async refreshPending() {},
+      async publishStaged() {},
+      async releasableHeldEntries() { return new Set<string>(); },
+      async writeState() {},
+    }) as unknown as {
+      publishHolds(empty: Record<string, unknown>, holds: unknown): Promise<boolean>;
+      finish(): Promise<void>;
+      connectorState: { pending: Array<{ itemRef: string }>; last_run?: { dropped_upstream: number } };
+    };
+    await partialFull.publishHolds({}, { version: 1, items: {} });
+    await partialFull.finish();
+    expect(partialFull.connectorState.last_run?.dropped_upstream).toBe(0);
+    expect(partialFull.connectorState.pending.map(e => e.itemRef)).toContain('people/page-3-example');
   });
 });

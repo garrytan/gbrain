@@ -231,4 +231,55 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     expect(progressed).toContain('people/c-nora');
     expect((await linkOf('people/c-nora', 'gc'))?.entity_id).toBe((await linkOf('people/nora-example', 'default'))?.entity_id);
   });
+
+  test('concurrent brain-wide --unlink on source A rolls back only newly linked contacts on source B without wiping B pre-existing links or reviews', async () => {
+    const { sweepContacts } = await import('../src/core/google/people-calendar-sweep.ts');
+    const { CONTACT_PERSON_FIELDS, PeopleClient } = await import('../src/core/google/google-clients.ts');
+    await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES('gc-b','gc-b','{"kind":"google"}'::jsonb) ON CONFLICT DO NOTHING`);
+    await page('people/omar-example', 'Omar Example', { email: 'omar@example.invalid' });
+    await page('people/priya-example', 'Priya Example', { email: 'priya@example.invalid' });
+    await page('people/quinn-a-example', 'Quinn Example', { email: 'quinn@example.invalid' });
+    await page('people/quinn-b-example', 'Quinn Example', { email: 'quinn@example.invalid' }, 'people-b');
+    await page('people/c-omar', 'Omar Example', { google_contact_id: 'people/c-omar', emails: ['omar@example.invalid'] }, 'gc-b');
+    await page('people/c-quinn', 'Quinn Example', { google_contact_id: 'people/c-quinn', emails: ['quinn@example.invalid'] }, 'gc-b');
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+    // Seed pre-existing link (Omar) and pre-existing waiting review (Quinn) on source gc-b.
+    const seeded = await linkGoogleContacts(engine, 'gc-b', { apply: true });
+    expect(seeded).toMatchObject({ linked: 1, waiting: 1 });
+    expect(await linkOf('people/c-omar', 'gc-b')).not.toBeNull();
+    expect((await readSyncStatus(engine, 'gc-b')).identity_reviews?.length).toBe(1);
+
+    // Now gc-b sweeps Priya; midway through linking Priya, source A runs --unlink (sets global config off).
+    await page('people/priya-contact', 'Priya Example', { google_contact_id: 'people/c-priya', emails: ['priya@example.invalid'] }, 'gc-b');
+    const people = new PeopleClient({ getAccessToken: async () => 'tok' } as never, async () => new Response(JSON.stringify({
+      connections: [{ resourceName: 'people/c-priya', names: [{ displayName: 'Priya Example' }], emailAddresses: [{ value: 'priya@example.invalid' }] }],
+      nextSyncToken: 'b-next',
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const state = {
+      gmail_history_id: null, gmail_backfill_floor_ms: null, gmail_backfill_done: false, gmail_newest_ms: null,
+      calendar_sync_token: null, contacts_sync_token: 'b-prev', contacts_person_fields: CONTACT_PERSON_FIELDS, last_full_at: null,
+    };
+    const summary = {
+      status: 'synced' as const, added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [],
+      threadsSeen: 0, attachmentInspection: {}, extractEligibility: {}, loopsWithheld: {}, failedFiles: 0,
+    };
+    const deps = {
+      managed: {
+        async page() { return null; },
+        async importMarkdown() { return { slug: 'people/priya-contact', chunks: 0, status: 'imported' as const, created: false }; },
+        async delete() { return false; },
+        pendingSlugs() { return new Set<string>(); },
+      },
+      engine, sourceId: 'gc-b', cfg: { dir: '/nonexistent/google', contactsDir: 'people', account: 'owner@example.invalid' },
+      opts: {}, entry: { meta: {} }, log: () => {},
+      tick: (m: string) => { if (m.startsWith('contact-link')) void engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'off'); },
+      exclusion: {}, extractCandidates: [], processedThreads: new Set(),
+    };
+    await sweepContacts(deps as never, people, state, undefined as never, summary, new Set());
+    // Priya (newly linked during the overlap) is rolled back, while Omar's pre-existing link and Quinn's review survive untouched.
+    expect(await linkOf('people/priya-contact', 'gc-b')).toBeNull();
+    expect(await linkOf('people/c-omar', 'gc-b')).not.toBeNull();
+    expect((await readSyncStatus(engine, 'gc-b')).identity_reviews?.length).toBe(1);
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+  });
 });
