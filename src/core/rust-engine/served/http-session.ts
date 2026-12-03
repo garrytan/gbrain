@@ -54,6 +54,10 @@ type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRu
 export async function withHttpPrincipalSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
   member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null): Promise<T> {
   const rust = engine as HttpEngine & { addon?: object };
+  // A front with no store of its own checks the owner and the key again when the call ends (served/post-call-recheck.ts).
+  const gated = fn;
+  fn = async session => (await import('./post-call-recheck.ts')).withheldIfMoved(await gated(session),
+    { engine: rust as never, bearer, member, grantRevision, storeless: () => !rust.openStoreIfOpen?.('serveHttp') && storelessFront(rust) !== null });
   // A process taking the brain over is already the owner but has no store yet, so neither a store nor a storeless front
   // would decide: wait for the open, then decide on the store. A store that fails to open refuses with its own error.
   if (rust.kind === 'rust' && rust.ownerRole === 'owner' && !rust.openStoreIfOpen?.('serveHttp') && rust.storeFor) {

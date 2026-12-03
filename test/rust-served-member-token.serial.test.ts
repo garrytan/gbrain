@@ -34,6 +34,10 @@ import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { authenticateToken } from '../src/core/rust-engine/served/auth.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
+import { ownerWholeOperations } from '../src/core/rust-engine/owner-ipc/owner-ops.ts';
+import { ownerRunOperations } from '../src/core/rust-engine/owner-ipc/forwarded-names.ts';
+import { servedServerOptionsFor } from '../src/core/rust-engine/served/serve-listen.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { connectServed, type ServedConnection } from '../src/core/rust-engine/served/client.ts';
 import { byteBudget, encodeLengthFrame, readLengthFrames } from '../src/core/rust-engine/served/framing.ts';
@@ -44,6 +48,7 @@ import { withMemberClaim } from '../src/core/member-claim.ts';
 import { addMember, bindCredential, removeMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
@@ -61,7 +66,9 @@ let dir = '';
 let owner: RustEngine;
 let listener: ServedListener;
 let wireOpen = false;
-const keys = { bob: '', bobLater: '', bobLaterId: '', stray: '', carol: '' };
+const keys = { bob: '', bobLater: '', bobLaterId: '', stray: '', carol: '', putOnly: '', fenced: '', adminPutOnly: '' };
+// The bearer check the served wire runs; a test narrows what it returns to prove a grant field the wire must honor.
+let verifyAs: ((token: string, info: Record<string, unknown>) => Record<string, unknown>) | null = null;
 const open: ServedConnection[] = [];
 
 type Failure = { code?: string; reason?: string; message?: string };
@@ -95,15 +102,18 @@ describeAddon('a member key on the protocol v3 wire', () => {
   beforeAll(async () => {
     process.env.GBRAIN_RUST_MULTIUSER = '1';
     dir = mkdtempSync(join(tmpdir(), 'gbrain-member-token-'));
-    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => wireOpen } } });
+    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => wireOpen, verify: async (e: BrainEngine, token: string) => {
+      const info = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).verifyAccessToken(token) as unknown as Record<string, unknown>;
+      return (verifyAs ? verifyAs(token, info) : info) as never;
+    } } } });
     await owner.connect({ engine: 'rust', database_path: dir } as never);
     const e = owner as unknown as BrainEngine;
     await addMember(e, OWNER);
     await setOwner(e, OWNER);
     await addMember(e, MEMBER);
     await addMember(e, GONE);
-    const mint = async (name: string, member: string | null) => {
-      const minted = await mintLegacyToken(e, { name, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
+    const mint = async (name: string, member: string | null, allowedOperations?: string[], scopes = ['read', 'write']) => {
+      const minted = await mintLegacyToken(e, { name, scopes, takesHolders: ['world'], sourceGrant: ['default'], ...(allowedOperations ? { allowedOperations } : {}) });
       if (member) await bindCredential(e, { kind: 'token', id: minted.id }, { member });
       return minted;
     };
@@ -113,6 +123,9 @@ describeAddon('a member key on the protocol v3 wire', () => {
     keys.bobLaterId = later.id;
     keys.stray = (await mint('stray-key', null)).token;
     keys.carol = (await mint('carol-key', GONE)).token;
+    keys.putOnly = (await mint('put-only-key', MEMBER, ['put_page'])).token;
+    keys.fenced = (await mint('fenced-key', MEMBER)).token;
+    keys.adminPutOnly = (await mint('admin-put-only-key', MEMBER, ['put_page'], ['read', 'write', 'admin'])).token;
     await removeMember(e, GONE);
     await createRustSource(owner, 'team', {});
     await owner.putPage('notes/bob-shared', NOTE('Shared.', { readable_by: [MEMBER] }));
@@ -208,6 +221,88 @@ describeAddon('a member key on the protocol v3 wire', () => {
     expect({ own, takenRan: taken === null, doctor: doctor?.reason }).toEqual({ own: null, takenRan: false, doctor: 'scope_missing' });
     expect({ fresh: await bodyOf('notes/bob-new'), alice: await bodyOf('notes/alice-only'), team: (await owner.getPage('notes/bob-new', { sourceId: 'team' } as never)) === null })
       .toEqual({ fresh: 'Fresh.', alice: 'Alice.', team: true });
+  });
+
+  test('a member key\'s whole operation is refused when its grant does not allow that operation, or the slug is outside its prefixes; an allowed one still runs', async () => {
+    wireOpen = true;
+    const c = await connect(keys.putOnly);
+    const run = (name: string, params: Record<string, unknown>) => failure(c.request('fn', OWNER_RUN_OPERATION, [name, params, { transport: 'http' }, { auth: { clientId: 'put-only-key' } }]));
+    const page = (slug: string, body: string) => ({ slug, content: `---\ntitle: Note\nreadable_by: [${MEMBER}]\n---\n${body}` });
+    const tagged = async () => (await owner.getTags('notes/bob-shared')).includes('sneaked');
+    const denied = await run('add_tag', { slug: 'notes/bob-shared', tag: 'sneaked' });
+    const a = await connect(keys.adminPutOnly);
+    const doctor = await failure(a.request('fn', OWNER_RUN_OPERATION, ['run_doctor', {}, { transport: 'http' }, { auth: { clientId: 'admin-put-only-key' } }]));
+    const allowed = await run('put_page', page('notes/bob-allowed', 'Allowed.'));
+    // An admin-scope key whose snapshot lists put_page alone is not run_doctor's caller: the scope holds, the grant does not.
+    expect({ denied: denied?.code, tagged: await tagged(), doctor: doctor?.code, allowed, body: await bodyOf('notes/bob-allowed') })
+      .toEqual({ denied: 'permission_denied', tagged: false, doctor: 'permission_denied', allowed: null, body: 'Allowed.' });
+    // A grant that holds slug prefixes: a write outside them is refused and nothing lands (the grant carries them as the HTTP server's does).
+    verifyAs = (token, info) => (token === keys.fenced ? { ...info, boundSlugPrefixes: ['notes/bob/'] } : info);
+    try {
+      const f = await connect(keys.fenced);
+      const put = (slug: string, body: string) => failure(f.request('fn', OWNER_RUN_OPERATION, ['put_page', page(slug, body), { transport: 'http' }, { auth: { clientId: 'fenced-key' } }]));
+      const outside = await put('notes/elsewhere', 'Outside.');
+      const inside = await put('notes/bob/inside', 'Inside.');
+      expect({ outside: outside?.code, written: await bodyOf('notes/elsewhere'), inside, body: await bodyOf('notes/bob/inside') })
+        .toEqual({ outside: 'permission_denied', written: null, inside: null, body: 'Inside.' });
+    } finally { verifyAs = null; }
+  });
+
+  // A member call that waited behind the owner was prepared under the grant its key had when it was sent; it must not
+  // run under one the key no longer has. A second server over the same brain has one permit, which a blocked read holds.
+  describe('a member call that waited behind a busy owner', () => {
+    let small: Awaited<ReturnType<typeof serveOwnerEngine>> = null;
+    let smallListener: ServedListener;
+    let gate: Promise<void> = Promise.resolve();
+    let free: () => void = () => {};
+    const realGetPage = (slug: string) => owner.getPage(slug);
+    beforeAll(async () => {
+      const store = (owner as unknown as { openStoreIfOpen(m: string): object | null }).openStoreIfOpen('queued')!;
+      const verify = { memberWire: () => true, verify: async (e: BrainEngine, token: string) => await new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).verifyAccessToken(token) as never };
+      small = await serveOwnerEngine(owner as unknown as BrainEngine, join(dir, 'small-owner.sock'), {
+        permits: 1, wholeOperations: ownerWholeOperations(), forwardedOperations: ownerRunOperations(true),
+        served: { ...servedServerOptionsFor(owner as never, store), verify },
+      });
+      smallListener = await listenServed(small!, { host: '127.0.0.1', port: 0 });
+      (owner as unknown as { getPage: unknown }).getPage = async (slug: string, ...rest: unknown[]) => {
+        if (slug === 'notes/block') await gate;
+        return (Object.getPrototypeOf(owner) as { getPage(...a: unknown[]): Promise<unknown> }).getPage.call(owner, slug, ...rest);
+      };
+    }, 60_000);
+    afterAll(async () => {
+      delete (owner as unknown as { getPage?: unknown }).getPage;
+      await smallListener?.close().catch(() => undefined);
+      await small?.close().catch(() => undefined);
+    });
+
+    for (const change of ['revoked', 'sources moved', 'takes holders moved', 'private pages granted'] as const) {
+      test(`is refused, and writes nothing, when its key's grant moved while it waited (${change})`, async () => {
+        const e = owner as unknown as BrainEngine;
+        const name = `queued-${change.replaceAll(' ', '-')}`;
+        const minted = await mintLegacyToken(e, { name, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default', 'team'] });
+        await bindCredential(e, { kind: 'token', id: minted.id }, { member: MEMBER });
+        const connectSmall = async (token: string) => { const c = await connectServed(`gbrain+tcp://127.0.0.1:${smallListener.port}`, { token }); open.push(c); return c; };
+        const blocker = await connectSmall(keys.bob);
+        const queued = await connectSmall(minted.token);
+        const slug = `notes/${name}`;
+        gate = new Promise<void>(resolve => { free = resolve; });
+        const holding = failure(blocker.request('call', 'getPage', ['notes/block', {}])); // takes the one permit
+        await Bun.sleep(300);
+        const pending = failure(queued.request('fn', OWNER_RUN_OPERATION, ['put_page', { slug, content: `---\ntitle: Note\nreadable_by: [${MEMBER}]\n---\nQueued.` }, { transport: 'http' }, { auth: { clientId: name } }]));
+        await Bun.sleep(400); // the write is admitted and waits for the permit
+        expect({ answered: await Promise.race([pending.then(() => true), Bun.sleep(1).then(() => false)]), written: await realGetPage(slug) }).toEqual({ answered: false, written: null });
+        if (change === 'revoked') await owner.revokeAccessToken(minted.id);
+        else await rescopeLegacyToken(e, parseRescopeTokenArgs([name, ...(change === 'sources moved' ? ['--sources', 'team'] : change === 'takes holders moved' ? ['--takes-holders', 'none'] : ['--private-pages', 'granted-sources'])]));
+        free();
+        await holding;
+        const refused = await pending;
+        // A revoked key and a moved source were already refused when the call ran (credential_revoked, the write authority);
+        // a moved takes-holder list or private-pages grant was not: the call ran under the grant it was sent with.
+        const stale = change === 'takes holders moved' || change === 'private pages granted';
+        expect({ code: refused?.code, written: textOf(await realGetPage(slug)), ...(stale ? { reason: refused?.reason } : {}) })
+          .toEqual({ code: 'permission_denied', written: 'null', ...(stale ? { reason: 'grant_moved' } : {}) });
+      }, 30_000);
+    }
   });
 
   test('a member\'s CLI on a served client sends its write whole, and it lands under the stored grant', async () => {

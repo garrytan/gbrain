@@ -28,10 +28,11 @@
  * write. One read crosses whole too, run_doctor: a retry of it with no request record runs it again
  * (replayableWholeRead), and only while its definition still says it writes nothing.
  */
-import { opError, type Operation, type OperationContext } from '../../ops/contract.ts';
+import { opError, type AuthInfo, type Operation, type OperationContext } from '../../ops/contract.ts';
 import type { McpSurface } from '../../../mcp/surface.ts';
 import type { GuestChannels } from '../../guests/admission.ts';
 import { operationScopesAllowed } from '../../scope.ts';
+import { enforceBoundClientOpAllowList } from '../../ops/context.ts';
 import { ownerIpcRefusal } from '../owner-ipc/routes.ts';
 import { OWNER_RUN_OPERATION } from '../owner-ipc/forwarded-names.ts';
 import { servedConnectionOf } from './store-returning.ts';
@@ -220,7 +221,7 @@ export async function finishRemoteWholeOperation(name: string, ctx: OperationCon
  * The context a remote whole operation runs with on the brain server: `auth` from the caller's grant (a narrowing claim
  * of the owner's floor, or a member key's stored grant, which served/session.ts puts in place of the claimed one), the plain context keys, a guest note's attribution
  * channels, and nothing else. Refuses an operation off the closed list, a claim that is not a grant, a grant whose scopes
- * do not allow the operation, and guest attribution in any shape but the header and _meta.guest.
+ * do not allow the operation, a grant whose operation list or slug-prefix binding does not allow it, and guest attribution in any shape but the header and _meta.guest.
  */
 export function remoteOperationContext(name: string, op: Operation, context: unknown, claim: unknown): Record<string, unknown> {
   if (!remoteWholeOperation(name)) throw ownerIpcRefusal(name, 'a remote caller\'s whole operation is not run by the brain owner');
@@ -241,6 +242,8 @@ export function remoteOperationContext(name: string, op: Operation, context: unk
     throw opError('permission_denied', `${name} needs the ${op.scope ?? 'read'} scope, which the caller's grant does not hold, so nothing ran.`,
       'Use a credential whose grant holds the scope the operation needs.', { reason: 'scope_missing', detail: `member=${name} via=served ran=false written=nothing` });
   }
+  // The grant's operation list and slug-prefix binding, as the HTTP server's dispatch applies them before a handler runs.
+  enforceBoundClientOpAllowList(auth as AuthInfo, op);
   return { ...contextKeys(context), ...guest, auth };
 }
 
