@@ -93,8 +93,8 @@ const ORIGIN = { sourceId: 's', slug: 'a', expectedRevision: null } as never;
 
 /** The engine the store-factory members run on (`this`); none of them reads it before the call. */
 const thisEngine = {} as RustEngine;
-/** A bound clone (inside a transaction): members that open their own transaction outside one run straight through. */
-const boundEngine = { _txScope: {} } as unknown as RustEngine;
+/** An engine whose transaction hands the body the given brain: the derived-link members run in `atomically` (engine.transaction, then openStore). */
+const txEngine = (brain: StoreBrain) => ({ transaction: (fn: (tx: unknown) => unknown) => fn({ openStore: () => ({ brain }) }) }) as unknown as RustEngine;
 
 /** An engine that serves managed mode: topologyStore refuses every call while the managed_persistence hold is on (managed-hold.ts). */
 const managedEngine = { capabilities: new Set(['managed_persistence']) } as unknown as RustEngine;
@@ -122,8 +122,8 @@ const CASES: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]>
   ['readPersistenceBrain', async brain => readPersistenceBrain(rustEngine(brain), { lock: 'update' })],
   ['readManagedMode.afterRead', async brain => readManagedMode(takenOverEngine(brain), { lock: 'update' })],
   ['readPersistenceBrain.afterRead', async brain => readPersistenceBrain(takenOverEngine(brain), { lock: 'update' })],
-  ['replaceDerivedLinks.wanted', brain => linkQueries.replaceDerivedLinks(brain, ORIGIN, [], WANTED)],
-  ['replaceDerivedLinksBatch.wanted', brain => linkQueries.replaceDerivedLinksBatch.call(boundEngine, brain, [{ origin: ORIGIN, links: [], opts: WANTED }] as never)],
+  ['replaceDerivedLinks.wanted', brain => linkQueries.replaceDerivedLinks.call(txEngine(brain), brain, ORIGIN, [], WANTED)],
+  ['replaceDerivedLinksBatch.wanted', brain => linkQueries.replaceDerivedLinksBatch.call(txEngine(brain), brain, [{ origin: ORIGIN, links: [], opts: WANTED }] as never)],
   ['readOAuthClientReceiptGrant', brain => accessGrants.readOAuthClientReceiptGrant(brain, 'c', { lock: true })],
   ['readAccessTokenReceiptGrant', brain => accessGrants.readAccessTokenReceiptGrant(brain, UUID, { lock: true })],
   ['readOAuthClientMemberGrant', brain => accessGrants.readOAuthClientMemberGrant(brain, 'c', { lock: true })],
@@ -217,7 +217,7 @@ const CASES: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]>
 const NO_LOCK: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]> = [
   ['readManagedMode', async brain => readManagedMode(rustEngine(brain))],
   ['readPersistenceBrain', async brain => readPersistenceBrain(rustEngine(brain))],
-  ['replaceDerivedLinks.wanted', brain => linkQueries.replaceDerivedLinks(brain, ORIGIN, [])],
+  ['replaceDerivedLinks.wanted', brain => linkQueries.replaceDerivedLinks.call(txEngine(brain), brain, ORIGIN, [])],
   ['writerRelease.configuredSources', async brain => (await writerRelease.writerReleaseStore.call(thisEngine, brain)).configuredSources(false)],
   ['readOAuthClientReceiptGrant', brain => accessGrants.readOAuthClientReceiptGrant(brain, 'c')],
   ['readAccessTokenReceiptGrant', brain => accessGrants.readAccessTokenReceiptGrant(brain, UUID, { lock: false })],
