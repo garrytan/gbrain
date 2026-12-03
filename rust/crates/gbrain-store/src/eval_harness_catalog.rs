@@ -534,11 +534,18 @@ fn not_text_field(key: &[u8], field: &str) -> bool {
 /// record stores, not from an `f64`. A JSON float parse can be one bit off, and `f64` printing can
 /// break a tie of two shortest forms the other way. The stored digits are the shortest form of the
 /// JavaScript number (serde_json writes it with ryu, as `JSON.stringify` does). So the text is that
-/// literal as `numeric` prints it, without the `.0` serde_json adds to a whole float.
+/// literal as `numeric` prints it, without the `.0` serde_json adds to a whole float. Digits the
+/// record kept from Postgres (`1.00`, `0.00`, never serde_json's spelling) print as stored, as
+/// `column::text` keeps the scale.
 fn number_text(parsed: Option<&Jsonb>, field: &str, value: &Value) -> String {
     match parsed.and_then(|record| record.get(field)) {
         Some(Jsonb::Number(text)) => match text.split_once('.') {
-            Some((whole, fraction)) if fraction.bytes().all(|b| b == b'0') => whole.to_string(),
+            Some((whole, fraction))
+                if fraction.bytes().all(|b| b == b'0')
+                    && crate::jsonb_exact::serde_spelling(text) =>
+            {
+                whole.to_string()
+            }
             _ => text.clone(),
         },
         _ => crate::cli_reads::pg_text::jsonb_text(value),
@@ -1069,6 +1076,12 @@ mod tests {
         // A top-level number keeps its stored trailing zero, as `data::text` prints it.
         let (cols, _) = text_columns("raw/raw", &raw, br#"{"data":1.50}"#);
         assert_eq!(cols[0].1, "1.50");
+        // Kept digits with an all-zero fraction keep their scale; serde_json never writes them.
+        for kept in ["1.00", "0.00", "-3.000", "4815162342.00"] {
+            let value = format!(r#"{{"data":{kept}}}"#);
+            let (cols, _) = text_columns("raw/raw", &raw, value.as_bytes());
+            assert_eq!(cols[0].1, kept);
+        }
         // A nested number keeps every digit the record stores, as `data::text` prints it; a
         // field that is not a jsonb column keeps the compact text of the parsed value.
         let (cols, _) = text_columns(
