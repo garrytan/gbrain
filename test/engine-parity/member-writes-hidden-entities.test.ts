@@ -21,7 +21,7 @@ import { FIXTURE_MEMBER } from './bound-key.ts';
 import { addGroup } from '../../src/core/access/members.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { startServeHttp } from '../helpers/live-mcp-servers.ts';
-import { HIDDEN, OPEN, SECRET_TEXT, put, memberKey, rawCall, held } from './member-hidden-fixture.ts';
+import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held } from './member-hidden-fixture.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -65,6 +65,34 @@ describe('a member\'s calls that find a private page by name or by subject', () 
       const placed = await engine.getPage(reply.body!.slug as string);
       expect(placed?.frontmatter?.household_audience).toBe('adults');
       return { ok: reply.ok, slug: reply.body?.slug ?? null, audience: reply.body?.audience ?? null, basis: reply.body?.placement_basis ?? null, code: reply.code };
+    } finally { await live.close(); }
+  });
+
+  // A deleted subject classifies nothing: a record about it stays with the adults, the way a record about a missing page does.
+  parityTest('household_add about deleted subject pages, with no about_role, places each record as a record about a missing page', {
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS, 'softDeletePage'], timeout: 120_000,
+  }, async (engine) => {
+    const ADULT = 'people/adult-example';
+    const CHILD = 'people/kid-example';
+    await put(engine, ADULT, { household_role: 'adult' }, { title: 'Adult Example' });
+    await put(engine, CHILD, { visibility: 'private', household_role: 'child' }, { title: 'Kid Example' });
+    await engine.softDeletePage(ADULT);
+    await engine.softDeletePage(CHILD);
+    await memberKey(engine);
+    await addGroup(engine, 'household-adults', [FIXTURE_MEMBER]);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const before = await held(engine, ADULT);
+      const placements = [];
+      for (const [subject, title] of [[ADULT, 'Soap example'], [CHILD, 'Crayons example'], [MISSING, 'Tape example']] as const) {
+        const reply = await rawCall(live.base, 'household_add', { kind: 'supply', title, cadence: '30d', about: [subject], request_id: randomUUID() });
+        expect({ subject, ok: reply.ok, code: reply.code, message: reply.message }).toMatchObject({ subject, ok: true });
+        expect(reply.body?.audience).toBe('adults');
+        expect(reply.body?.placement_basis).toBe('unclassified_subject');
+        placements.push({ slug: reply.body?.slug ?? null, audience: reply.body?.audience ?? null, basis: reply.body?.placement_basis ?? null });
+      }
+      expect(((await held(engine, ADULT)) as { page: unknown }).page).toEqual((before as { page: unknown }).page);
+      return placements;
     } finally { await live.close(); }
   });
 });
