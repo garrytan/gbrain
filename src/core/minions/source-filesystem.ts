@@ -70,8 +70,8 @@ async function registeredLockRoot(engine: BrainEngine, pathRoot: string): Promis
   }
   return root;
 }
-export async function withSourceFilesystemLock<T>(engine: BrainEngine, path: string, fn: () => Promise<T>, opts: { signal?: AbortSignal; waitMs?: number } = {}): Promise<T> {
-  await assertLegacyFilesystemWriter(engine, path);
+export async function withSourceFilesystemLock<T>(engine: BrainEngine, path: string, fn: () => Promise<T>, opts: { signal?: AbortSignal; waitMs?: number; allowForeignManagedRead?: boolean } = {}): Promise<T> {
+  await assertLegacyFilesystemWriter(engine, path, opts);
   assertSourceFilesystemActive();
   const pathRoot = await lockRootAsync(path);
   if (holdsLockOn(pathRoot)) return fn();

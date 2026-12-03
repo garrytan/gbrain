@@ -19,7 +19,7 @@ import { acquireShared, deferToLease, exclusiveAcquired, foreignWaiterAhead, joi
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot } from './physical-root.ts';
 import { assertPhysicalRootReservation, isNewDeviceDirectoryMessage, readPhysicalRootStamp, relocatedRootTransferFix } from './physical-root-record.ts';
-import { nativeFilesystemPath } from './root-registry.ts';
+import { checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { readGraduationRow } from './graduation-schema.ts';
 import { checkoutGitMissingError, ownerMarkerMissingError, ownershipReservationMissingError } from './owner-marker.ts';
@@ -113,8 +113,7 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
     throw new OperationError('storage_error', 'Configured canonical source root is unavailable or is not a directory.',
       'Restore access to the configured source directory before retrying.');
   }
-  let root = sourceRoot;
-  try { root = realpathSync(discoverGitRoot(root)); } catch { /* ordinary directory source */ }
+  let root = checkoutGitMetadata(sourceRoot) ? (() => { try { return realpathSync(discoverGitRoot(sourceRoot)); } catch { return sourceRoot; } })() : sourceRoot;
   // Probe the native capability before recording ownership. Stable lock lives
   // outside any source directory, so reclone cannot produce a second inode.
   // A wedged reservation is repaired in one claim-store transaction, so every engine reads its brain and worktree facts.

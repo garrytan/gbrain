@@ -546,7 +546,7 @@ export async function runImport(
       return await withSourceFilesystemLock(engine, dir, () => {
         entered = true;
         return runImport(engine, args, opts);
-      }, { signal });
+      }, { signal, allowForeignManagedRead: true });
     } catch (error) {
       // Root discovery is part of admission. Preserve the CLI/library's typed
       // preflight error contract without changing errors from an import in flight.

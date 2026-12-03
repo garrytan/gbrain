@@ -20,7 +20,7 @@ import { assertSourceFilesystemActive } from '../../core/minions/source-filesyst
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { underGitCheckout } from '../../core/git-remote.ts';
+import { belongsToGitCheckout } from '../../core/persistence/root-registry.ts';
 
 
 /**
@@ -43,7 +43,7 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
     if (!statSync(root).isDirectory()) return null;
     if (opts.repoPath && realpathSync(opts.repoPath) !== root) return null;
   } catch { return null; }
-  if (underGitCheckout(root)) return null;
+  if (belongsToGitCheckout(root)) return null;
   if (!managed && await isAnchorOwnedSyncPath(engine, opts, root)) return null;
   if (source.last_commit) throw opError('sync_not_applicable',
     `Sync refused for source ${sourceId}: it last synced from Git commit ${source.last_commit.slice(0, 12)}, but ${root} is no longer inside a Git checkout.`,

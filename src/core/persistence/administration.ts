@@ -1,7 +1,7 @@
 /** Trusted local administration, shared by direct CLI and its authenticated resident proxy. */
 import { isAbsolute, join } from 'node:path';
 import { claimedWorktreeRoot, inspectClaimedPhysicalRoot } from './topology-locks.ts';
-import { movedPhysicalRootRefusal } from './physical-root.ts';
+import { foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { UNSUPPORTED_MANAGED_BULK_WRITERS } from './maintenance.ts';
@@ -146,6 +146,8 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
   const expectedState = await requireWriterAdminIntent(engine, 'writer_claim', params);
   try { return { claimed: true, binding: await claimWorktree(engine, sourceId, root, undefined, expectedState), ...notice }; }
   catch (error) {
+    if (worktree && error instanceof OperationError && error.detail === 'foreign_ownership_marker' && !error.fix)
+      throw await foreignPhysicalRootRefusalFor(engine, worktree, { sourceId, operation: 'claim' }) ?? error;
     if (!(error instanceof OperationError) || error.detail !== 'physical_root_moved' || !worktree) throw error;
     throw await movedPhysicalRootRefusal(engine, worktree, { sourceId, operation: 'claim' }, existingHostIdFor(engine)) ?? error;
   }

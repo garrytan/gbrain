@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
-import { assertPhysicalRoot, movedPhysicalRootRefusal } from './physical-root.ts';
+import { assertPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
 import { inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
@@ -13,6 +13,7 @@ import { completeWrite, lockCounters } from './journal.ts';
 import { principalKey, requestPrincipal, type WriteRequest } from './model.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { discoverGitRoot } from '../sync-git.ts';
+import { checkoutGitMetadata } from './root-registry.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from './worktree-refresh-schema.ts';
 
 export type TopologyBinding=WorktreeBinding & { unbound?:boolean };
@@ -100,6 +101,7 @@ export async function inspectTopologyPhysicalRoot(engine: BrainEngine, sourceId:
 export function claimedWorktreeRoot(path: string): string | null {
   let root: string;
   try { root = realpathSync(path); } catch { return null; }
+  if (!checkoutGitMetadata(root)) return root;
   try { return realpathSync(discoverGitRoot(root)); } catch { return root; }
 }
 
@@ -109,9 +111,11 @@ export function claimedWorktreeRoot(path: string): string | null {
  * local binding encloses it (otherwise it reuses that worktree's root), so only then does this predict the refusal.
  */
 export async function inspectClaimedPhysicalRoot(engine: BrainEngine, sourceId: string, root: string, operation: 'add' | 'claim', hostId: string | null): Promise<void> {
-  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root)) return;
   const local = hostId ? await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM persistence_host_bindings WHERE host_id=$1::uuid', [hostId]) : [];
   if (local.some(row => row.local_path && containsPath(row.local_path, root))) return;
+  const foreign = await foreignPhysicalRootRefusalFor(engine, root, { sourceId, operation });
+  if (foreign) throw foreign;
+  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root)) return;
   throw await movedPhysicalRootRefusal(engine, root, { sourceId, operation }, hostId) ?? physicalRootError();
 }
 

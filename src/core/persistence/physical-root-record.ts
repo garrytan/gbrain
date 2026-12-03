@@ -294,6 +294,45 @@ export function physicalRootMovedError(): OperationError {
   return error;
 }
 const shellQuote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
+export interface ForeignPhysicalRoot {
+  root: string; markers: string[]; reservationPath: string | null; stampPath: string | null;
+  ownerBrainId: string; worktreeId: string; thisBrainId: string;
+}
+export function describeForeignPhysicalRoot(path: string, thisBrainId: string): ForeignPhysicalRoot | null {
+  const root = canonicalFilesystemPath(path);
+  try {
+    const reservation = readPhysicalRootReservation(root), stamp = readPhysicalRootStamp(root);
+    const owner = reservation ?? (stamp?.root === root ? stamp : null);
+    if (!owner || owner.brainId === thisBrainId) return null;
+    const reservationPath = reservation ? physicalRootReservationPath(root) : null;
+    const stampPath = stamp?.root === root && stamp.brainId === owner.brainId ? join(root, PHYSICAL_ROOT_MARKER) : null;
+    const markers = [reservationPath, stampPath].filter((marker): marker is string => marker !== null);
+    return { root, markers, reservationPath, stampPath, ownerBrainId: owner.brainId, worktreeId: owner.worktreeId, thisBrainId };
+  } catch (error) {
+    if (error instanceof OperationError && error.detail !== 'ownership_record_not_private') return null;
+    throw error;
+  }
+}
+export function foreignPhysicalRootError(): OperationError {
+  const error = physicalRootError('Another brain owns this directory.');
+  error.detail = 'foreign_ownership_marker';
+  error.docs = 'docs/guides/write-refusals.md#foreign-ownership-marker';
+  error.suggestion = 'Nothing changed. Run the source add or writer claim command with --dry-run on the brain host to identify the owner and see the recovery options.';
+  return error;
+}
+export function foreignPhysicalRootRefusal(foreign: ForeignPhysicalRoot, exit: { sourceId: string; operation: 'add' | 'claim' }): OperationError {
+  const error = foreignPhysicalRootError();
+  const root = shellQuote(foreign.root), markers = foreign.markers.map(shellQuote).join(' and ');
+  const command = exit.operation === 'add' ? 'gbrain sources add' : 'gbrain sources writer claim';
+  error.message = `The directory ${root} belongs to brain ${foreign.ownerBrainId}, not this brain (${foreign.thisBrainId}). Ownership is recorded in ${markers}.`;
+  error.suggestion = `Two managed brains cannot write the same directory. To import its files read-only into this brain without claiming write ownership, run gbrain import ${root} --no-embed. `
+    + 'To hand over a live directory, first preview deactivation in the owning brain\'s home with gbrain sources writer deactivate --dry-run and follow its instructions. '
+    + `Only if brain ${foreign.ownerBrainId} is permanently retired or deleted, remove ${markers} and rerun your ${command} ${shellQuote(exit.sourceId)} command.`;
+  error.fix = { ask_user: true, actor: 'user', consent: [], requires_exclusive: false, docs: error.docs,
+    why: 'Only the user can confirm whether the owning brain still uses this directory.',
+    user_message: `Brain ${foreign.ownerBrainId} owns ${root}. Do you want to import a read-only copy, transfer the live directory, or confirm the owning brain is permanently retired?` };
+  return error;
+}
 /**
  * #8625: the local CLI refusal for a moved checkout, with the exit built from existing verbs. A worktree that still has
  * sources: a symlink at the old path, `set-path` for each source (the #5914 relocation), then the symlink removed. One
