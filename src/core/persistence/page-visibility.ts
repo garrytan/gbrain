@@ -107,6 +107,21 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   throw pageNotVisibleError();
 }
 
+/**
+ * Whether a stored remote write's writer cannot read (source, slug): a live row its read policy fails, or a soft-deleted
+ * row that policy fails (readPageHiddenFromWriter). The owner is held to member access only, as its own page writes are.
+ * No row reads as not hidden.
+ */
+export async function storedWriterCannotRead(engine: VisibilityEngine, authority: WriteAuthority, sourceId: string, slug: string): Promise<boolean> {
+  if (!authority.remote) return false;
+  const policy = await readRemotePolicyNow(engine);
+  const hide = ((authority.excludePrivate ?? true) || !policy.privacyRelaxed) && !await storedOwnerWrite(engine, authority);
+  const writer = await writerReadPolicy(engine, authority, policy.restricted);
+  const [row] = await engine.readLinkTargetPages(sourceId, [slug], writer);
+  if (row) return !(row.readable && (!hide || row.visible));
+  return engine.readPageHiddenFromWriter(sourceId, slug, writer, hide);
+}
+
 /** The read policy a stored remote write's writer is held to, re-resolved live, as gathered inputs (renderWriterReadPolicy renders them): the writer's identities, folder access, owner record and labelled-only grant.
  * The member-access part always applies (an empty identity, the strictest reading, when the brain has no restrictions); no operator hatch relaxes it. */
 export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuthority, restricted?: boolean, ownerOnlyPresent?: boolean): Promise<WriterReadPolicy> {

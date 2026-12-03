@@ -463,7 +463,7 @@ const household_add: Operation = {
       fm.gift_for = Number((assessHouseholdRecord(check.record, day, { windowDays: 366 }).next_due ?? day).slice(0, 4));
     }
     const sourceId = pageMutationSource(ctx, p, 'household_add');
-    const stored = [...(await classifySubjects(ctx.engine, sourceId, about)).values()];
+    const stored = [...(await classifySubjects(ctx.engine, sourceId, about, { hidden: slug => remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug) })).values()];
     const subjectClasses: SubjectClass[] = role ? about.map(() => (role === 'child' ? 'child' : 'not_child')) : stored;
     if (role === 'child' && stored.includes('not_child')) fm.audience = 'adults';
     const decision = placeRecord({ kind, school: p.school === true, subjects: subjectClasses, requested: fm.audience, team });

@@ -98,11 +98,14 @@ export function placementFolderRules(owner: string | null, teams: readonly strin
  * The class of each subject slug, read from its live page in the record's own source (trusted internal read). A caller
  * with a restricted view (a member's key) can get no page back for a private subject on a Rust brain, so a subject that
  * reads as absent there is read again from its live stored row: a private child must still place the record as a
- * child's, and a deleted subject still classifies nothing.
+ * child's, and a deleted subject still classifies nothing. A write passes `hidden` for the subjects its writer cannot
+ * read: each of those classifies nothing, as a missing page does, so the placement says nothing about a hidden page.
  */
-export async function classifySubjects(engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'readLivePageFrontmatter'>>, sourceId: string, about: readonly string[]): Promise<Map<string, SubjectClass>> {
+export async function classifySubjects(engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'readLivePageFrontmatter'>>, sourceId: string, about: readonly string[],
+  opts: { hidden?: (slug: string) => Promise<boolean> } = {}): Promise<Map<string, SubjectClass>> {
   const restricted = currentCallerAccess().identity.length > 0 && typeof engine.readLivePageFrontmatter === 'function';
   const pages = await Promise.all(about.map(async slug => {
+    if (await opts.hidden?.(slug)) return null;
     const page = await engine.getPage(slug, { sourceId });
     if (page || !restricted) return page;
     const stored = await engine.readLivePageFrontmatter!(sourceId, slug);
@@ -227,14 +230,17 @@ export function assertHouseholdTransition(previous: { type?: string | null; fron
  */
 export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage' | 'listActiveAccessMembers'>, sourceId: string,
   frontmatter: Record<string, unknown>, tags: readonly string[], previous?: { slug?: string; type?: string | null; frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null,
-  body?: { compiled_truth?: string | null; timeline?: string | null }): Promise<PlacementDecision> {
+  body?: { compiled_truth?: string | null; timeline?: string | null }, subjectHidden?: (slug: string) => Promise<boolean>): Promise<PlacementDecision> {
   assertHouseholdTransition(previous, frontmatter, previous?.slug ?? 'this page');
   refuseAccountNumbers(recordAccountNumbers(frontmatter, body));
   const about = aboutOf(frontmatter.about);
   const sameTeam = !!previous?.frontmatter && !previous.deleted_at && teamOf(previous.frontmatter) === teamOf(frontmatter);
   const team = frontmatter.audience !== 'team' ? null : sameTeam ? teamOf(frontmatter) : await assertTeamPlacement(engine, frontmatter.team);
   if (team) frontmatter.team = team;
-  const classes = await classifySubjects(engine, sourceId, about);
+  // A subject the write adds to the record and its writer cannot read classifies nothing; one already in the stored
+  // record keeps its class, so an edit (household_mark) never moves a record because of a page its writer cannot read.
+  const storedAbout = previous?.type === HOUSEHOLD_TYPE && !previous.deleted_at ? aboutOf(previous.frontmatter?.about) : [];
+  const classes = await classifySubjects(engine, sourceId, about, { hidden: subjectHidden && (async slug => !storedAbout.includes(slug) && await subjectHidden(slug)) });
   const decision = placeRecord({ kind: frontmatter.kind, school: tags.map(t => t.toLowerCase()).includes('school'), subjects: [...classes.values()], requested: frontmatter.audience, team });
   frontmatter.household_audience = decision.audience;
   const owner = await ownerMemberId(engine);
@@ -333,7 +339,7 @@ export function nonOwnerRoleRefusal(subject: string, role: string) {
  */
 export async function householdWriteAdmission(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage' | 'listPages' | 'listActiveAccessMembers'>, sourceId: string, slug: string,
   parsed: { type: string; frontmatter: Record<string, unknown>; tags: readonly string[]; compiled_truth?: string | null; timeline?: string | null },
-  previous: StoredPage | null | undefined, remote: boolean, owner?: () => Promise<boolean>): Promise<void> {
+  previous: StoredPage | null | undefined, remote: boolean, owner?: () => Promise<boolean>, subjectHidden?: (slug: string) => Promise<boolean>): Promise<void> {
   const live = previous && !previous.deleted_at ? previous : null;
   if (live?.type === HOUSEHOLD_TYPE && parsed.type !== HOUSEHOLD_TYPE && remote) {
     throw reclassifyRefusal(`Only the brain's owner can change ${slug} from a household record to another type, since that would drop the readers the placement table gives it, so nothing was written.`,
@@ -342,7 +348,7 @@ export async function householdWriteAdmission(engine: Pick<BrainEngine, 'execute
   if (live?.frontmatter?.household_role !== undefined || parsed.frontmatter.household_role !== undefined) await subjectAdmission(engine, sourceId, slug, parsed, live, remote, owner);
   if (parsed.type !== HOUSEHOLD_TYPE) return;
   const record = live?.type === HOUSEHOLD_TYPE ? live : null;
-  const decision = await placeHouseholdFrontmatter(engine, sourceId, parsed.frontmatter, parsed.tags, previous, parsed);
+  const decision = await placeHouseholdFrontmatter(engine, sourceId, parsed.frontmatter, parsed.tags, previous, parsed, remote ? subjectHidden : undefined);
   if (!remote || !record) return;
   const widened = record.frontmatter?.household_audience === 'adults' && decision.audience !== 'adults';
   if (widened || await readersWiden(engine, readerList(parsed.frontmatter.readable_by), readerList(record.frontmatter?.readable_by))) {
