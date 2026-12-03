@@ -50,6 +50,7 @@ export const noLazyFetchEnv = (): NodeJS.ProcessEnv => lazyFetchOff ? NO_LAZY_FE
 
 const OPERATOR_CONFIG_TTL_MS = 30_000;
 let operatorConfig: { key: string; at: number; values: string[] } | null = null;
+let operatorSymlinksConfig: { key: string; at: number; value: boolean | null } | null = null;
 
 /**
  * #7584: the `safe.directory` entries in the operator's system and global Git config, in Git's order, read from `/` so no
@@ -86,7 +87,40 @@ function rememberOperatorConfig(key: string, stdout: Buffer | null): string[] {
   return values;
 }
 
-export function __resetOperatorGitConfigForTests(): void { operatorConfig = null; }
+/**
+ * The operator's global/system `core.symlinks` boolean for `repoDir` (global overrides system; `--global` and `--system`
+ * evaluate `includeIf.gitdir` for `repoDir` without reading repository-local `.git/config` or local includes).
+ * Returns `false` when operator config disables symlinks, `true` when enabled, or `null` when unset/unreadable.
+ */
+export function operatorConfigCoreSymlinks(repoDir = '/'): boolean | null {
+  const key = `${operatorConfigKey()}\0${repoDir}`;
+  if (operatorSymlinksConfig?.key === key && Date.now() - operatorSymlinksConfig.at < OPERATOR_CONFIG_TTL_MS) {
+    return operatorSymlinksConfig.value;
+  }
+  const parse = (scope: '--global' | '--system'): { ok: boolean; value: boolean | null } => {
+    const run = spawnSync('git', ['config', scope, '--includes', '--bool', '--get', 'core.symlinks'], {
+      ...operatorConfigOptions(), cwd: repoDir, env: { ...gitChildEnv(), LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (run.status === 0) {
+      const out = run.stdout.toString('utf8').trim();
+      return { ok: true, value: out === 'false' ? false : out === 'true' ? true : null };
+    }
+    return { ok: run.status === 1, value: null };
+  };
+  const globalRes = parse('--global');
+  const rawNoSystem = (gitChildEnv() as Record<string, string | undefined>).GIT_CONFIG_NOSYSTEM;
+  const noSystem = rawNoSystem !== undefined && (() => {
+    const p = spawnSync('git', ['-c', `gbrain.v=${rawNoSystem}`, 'config', '--no-includes', '--bool', '--get', 'gbrain.v'], {
+      ...operatorConfigOptions(), env: { ...gitChildEnv(), LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return p.status === 0 && p.stdout.toString('utf8').trim() === 'true';
+  })();
+  const value = globalRes.value !== null ? globalRes.value : (globalRes.ok && !noSystem) ? parse('--system').value : null;
+  operatorSymlinksConfig = { key, at: Date.now(), value };
+  return value;
+}
+
+export function __resetOperatorGitConfigForTests(): void { operatorConfig = null; operatorSymlinksConfig = null; }
 
 /**
  * System and global config stay off and every `GIT_*` variable is dropped, except the operator's `safe.directory` entries
@@ -139,6 +173,7 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['check-ignore', new Set(['-z', '--stdin'])],
   ['diff-index', new Set(['--cached', '--quiet'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
+  ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
 ]);
 
@@ -147,6 +182,7 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['hash-object', ['--no-filters']],
   ['diff-index', ['--cached']],
   ['diff-tree', ['-r', '-z', '--no-renames']],
+  ['config', ['--no-includes', '--bool', '--get']],
 ]);
 
 /**

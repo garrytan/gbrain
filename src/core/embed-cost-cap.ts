@@ -13,6 +13,13 @@ import { BudgetExhausted, BudgetTracker, type PricingOverrides } from './budget/
 import { withBudgetTracker } from './ai/gateway.ts';
 import { shellQuote } from './shell-quote.ts';
 
+/** Abort reason set by `embedCostCap` on exhaustion so install paths distinguish a cost-cap stop from operator/watchdog cancellation. */
+export const COST_CAP_ABORT_REASON = Symbol.for('gbrain.costCapAbort');
+
+export function isCostCapAbort(signal?: AbortSignal | null): boolean {
+  return Boolean(signal?.aborted && signal.reason === COST_CAP_ABORT_REASON);
+}
+
 export interface EmbedCostCap {
   readonly signal: AbortSignal;
   /** The cap's refusal once the run reached it; null while under it. */
@@ -28,6 +35,10 @@ export interface EmbedCostStopFields {
   budget_reason?: string;
   cap_usd?: number;
   spent_usd?: number;
+  /** A refused reservation: the worst-case cost of the request that did not fit, and what in-flight requests held. */
+  projected_usd?: number;
+  outstanding_usd?: number;
+  cap_source?: CapSource;
   resume_command?: string;
 }
 
@@ -42,11 +53,11 @@ export function embedCostCap(capUsd: number | null | undefined, capSource: CapSo
   const controller = new AbortController();
   let refusal: BudgetExhausted | null = null;
   // The refusal itself (cost, or a model with no price under a user cap) is kept for the verdict.
-  const reserve = tracker.reserve.bind(tracker);
-  tracker.reserve = estimate => {
-    try { return reserve(estimate); } catch (err) { if (err instanceof BudgetExhausted) refusal ??= err; throw err; }
-  };
-  tracker.onExhausted(() => controller.abort());
+  const keep = (err: unknown): never => { if (err instanceof BudgetExhausted) refusal ??= err; throw err; };
+  const reserve = tracker.reserve.bind(tracker), admit = tracker.admitReservation.bind(tracker);
+  tracker.reserve = estimate => { try { return reserve(estimate); } catch (err) { return keep(err); } };
+  tracker.admitReservation = (estimate, opts) => admit(estimate, opts).catch(keep);
+  tracker.onExhausted(() => controller.abort(COST_CAP_ABORT_REASON));
   return {
     signal: controller.signal,
     hit: () => refusal ?? (controller.signal.aborted
@@ -74,13 +85,22 @@ export function noteEmbedCostStop(result: EmbedCostStopFields, refusal: BudgetEx
   result.budget_reason = refusal.reason;
   result.cap_usd = refusal.cap;
   result.spent_usd = refusal.spent;
+  if (refusal.projected !== undefined) result.projected_usd = refusal.projected;
+  if (refusal.outstanding !== undefined) result.outstanding_usd = refusal.outstanding;
+  if (refusal.capSource) result.cap_source = refusal.capSource;
   result.resume_command = ['gbrain', 'embed', ...resume].map(shellQuote).join(' ');
 }
 
 /** The stdout verdict line for a cost-cap stop. */
 export function embedCostStopVerdict(result: EmbedCostStopFields, refusal?: BudgetExhausted | null): string {
+  // A stop below the cap is a refused reservation: say what was spent and what the next request would have held.
+  const shortfall = result.projected_usd !== undefined && (result.spent_usd ?? 0) < (result.cap_usd ?? 0);
+  const inFlight = (result.outstanding_usd ?? 0) > 0 ? `, with $${result.outstanding_usd!.toFixed(4)} in flight` : '';
   const why = result.budget_reason === 'no_pricing' && refusal
     ? refusal.message
+    : shortfall
+    ? `the run spent $${result.spent_usd?.toFixed(4)} of its approved $${result.cap_usd?.toFixed(2)}${result.cap_source === 'derived' ? ' derived' : ''} cost cap; `
+      + `reserving the next request (worst-case $${result.projected_usd!.toFixed(4)}${inFlight}) would exceed the cap`
     : `the run reached its approved $${result.cap_usd?.toFixed(2)} cost cap after spending $${result.spent_usd?.toFixed(4)}`;
   return `[embed] stopped (reason: cost_cap): ${why}; embeddings already written are kept. `
     + `Resume, after the user approves more spend: ${result.resume_command} --max-usd <usd>`;

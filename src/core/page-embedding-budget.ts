@@ -41,6 +41,7 @@ import { estimateCostFromChars } from './embedding-pricing.ts';
 import { reservationCostUsd, usageCostUsd } from './budget/reservation-cost.ts';
 import { BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from './ai/gateway.ts';
+import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { recordOnTracker } from './ai/budget-record.ts';
 import { RESERVATION_WINDOW_SQL, RESERVED_AT_SQL, reserveDerivationSpend, settleLedgerReservation, type PageSpendDecision, type PageSpendGrant,
   type PageSpendKind, type PageSpendSignature } from './page-spend.ts';
@@ -76,8 +77,8 @@ export interface PageEmbedGrant {
   /** Stale chunks left without a vector because the cap was reached. */
   deferred: number;
   capUsd: number;
-  /** Book the reservation as spent (`ok`) or release it (the provider call failed before billing). */
-  settle(outcome: { ok: boolean }): Promise<void>;
+  /** Book the reservation as spent (`ok`, optionally with a per-chunk `completed` mask) or release it (failed before billing). */
+  settle(outcome: { ok: boolean; completed?: ReadonlyArray<boolean> }): Promise<void>;
 }
 
 export type PageEmbedDecision =
@@ -188,11 +189,22 @@ export async function planPageEmbedding(engine: BrainEngine, page: BudgetPage,
   if (reservation.kind === 'needs_junk') throw new Error(`page ${page.id}: the embedding grant asked twice for a junk verdict`);
   if (reservation.kind !== 'grant') return reservation;
   const { chunkIndexes, reservedUsd, deferred, capUsd, window } = reservation;
+  const grantedSet = new Set(chunkIndexes);
+  const grantedCosts = input.chunks.filter(c => grantedSet.has(c.chunkIndex)).map(c => c.costUsd);
   const grant: PageEmbedGrant = {
-    chunkIndexes: new Set(chunkIndexes), reservedUsd, deferred, capUsd,
-    settle: ({ ok }) => engine.settlePageEmbeddingReservation(page.id, {
-      window, reservedUsd, bookedUsd: ok ? reservedUsd : 0, unpricedCalls: ok && !priced ? 1 : 0,
-    }),
+    chunkIndexes: grantedSet, reservedUsd, deferred, capUsd,
+    settle: ({ ok, completed }) => {
+      let bookedUsd = 0;
+      if (ok) {
+        if (!completed) bookedUsd = reservedUsd;
+        else if (completed.length === grantedCosts.length) {
+          bookedUsd = Math.min(reservedUsd, grantedCosts.reduce((sum, cost, i) => sum + (completed[i] ? cost : 0), 0));
+        } else {
+          bookedUsd = reservedUsd * (completed.filter(Boolean).length / Math.max(1, completed.length));
+        }
+      }
+      return engine.settlePageEmbeddingReservation(page.id, { window, reservedUsd, bookedUsd, unpricedCalls: ok && !priced ? 1 : 0 });
+    },
   };
   return { kind: 'grant', grant };
 }
@@ -282,6 +294,18 @@ class MeteredStepTracker extends BudgetTracker {
     return this.parent?.reserve(estimate);
   }
 
+  /** A step tracker carries no cap of its own, so the caller's cap is the one its calls run under. */
+  override get cap(): number | undefined { return super.cap ?? this.parent?.cap; }
+  override get capSource(): BudgetTracker['capSource'] { return super.capSource ?? this.parent?.capSource; }
+
+  override async admitReservation(estimate: Parameters<BudgetTracker['admitReservation']>[0], opts?: Parameters<BudgetTracker['admitReservation']>[1]): ReturnType<BudgetTracker['admitReservation']> {
+    if (!this.parent) return super.admitReservation(estimate, opts);
+    const decision = await this.parent.admitReservation(estimate, opts);
+    if (decision.kind === 'split') return decision;
+    try { super.reserve(estimate); } catch (error) { this.parent.release(decision.reservation); throw error; }
+    return decision;
+  }
+
   override release(reservation: ReturnType<BudgetTracker['reserve']>): void {
     this.parent?.release(reservation);
   }
@@ -357,15 +381,17 @@ export async function listBudgetLimitedPages(engine: Pick<BrainEngine, 'executeR
   return rows.map(row => ({ ...row, spent_usd: Number(row.spent_usd), cap_usd: row.cap_usd === null ? null : Number(row.cap_usd), pending_chunks: Number(row.pending_chunks), pending_chars: Number(row.pending_chars) }));
 }
 
-/** Run the provider call under a grant: booked as spent once it returns, released if it throws. */
+/** Run the provider call under a grant: booked as spent once it returns, settled proportionally on partial BudgetExhausted, released if nothing completed. */
 export async function spendGrant<T>(grant: Pick<PageEmbedGrant, 'settle'> | undefined, call: () => Promise<T>): Promise<T> {
   if (!grant) return call();
   try {
     const out = await call();
-    await grant.settle({ ok: true });
+    const partial = out && typeof out === 'object' && 'partial' in out ? (out as { partial?: PartialEmbedProgress }).partial : undefined;
+    await grant.settle(partial && partial.completed > 0 ? { ok: true, completed: partial.vectors.map(v => v !== null) } : { ok: true });
     return out;
   } catch (error) {
-    await grant.settle({ ok: false }).catch(() => {});
+    const partial = readPartialEmbedProgress(error);
+    await grant.settle(partial && partial.completed > 0 ? { ok: true, completed: partial.vectors.map(v => v !== null) } : { ok: false }).catch(() => {});
     throw error;
   }
 }
