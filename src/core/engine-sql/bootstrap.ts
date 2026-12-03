@@ -76,6 +76,15 @@ export interface ForwardReferenceBootstrapTarget {
   exec(sql: string): Promise<void>;
 }
 
+/** True when `public` holds no relations, user-defined functions, or user-defined types (extension objects excluded). */
+export const EMPTY_PUBLIC_SCHEMA_SQL = `SELECT
+  NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)
+  AND NOT EXISTS (SELECT FROM pg_proc p WHERE pronamespace='public'::regnamespace AND NOT EXISTS
+    (SELECT FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e'))
+  AND NOT EXISTS (SELECT FROM pg_type t WHERE typnamespace='public'::regnamespace
+    AND NOT EXISTS (SELECT FROM pg_type element WHERE element.typarray=t.oid) AND NOT EXISTS
+    (SELECT FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=t.oid AND d.deptype='e')) AS empty`;
+
 /** PGLite: `db.query` for the probe, `db.exec` for DDL batches (master's calls). */
 export function pgliteBootstrapTarget(db: Pick<PGlite, 'query' | 'exec'>): ForwardReferenceBootstrapTarget {
   return {

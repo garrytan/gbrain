@@ -9,7 +9,7 @@
  */
 import type { Notice } from '../agent-output.ts';
 import { writeCliNotices } from '../interop-notices.ts';
-import { isInteractive } from '../interaction.ts';
+import { isHumanStdout } from '../interaction.ts';
 import { mutedNoticeCodes } from '../notice-ledger.ts';
 
 export const HOSTED_URL = 'https://gbrain.io';
@@ -57,6 +57,6 @@ export function hostedOptionLine(where: HostedOptionWhere): string {
 export function writeHostedOption(where: HostedOptionWhere, muted: ReadonlySet<string>, opts: { tty?: boolean; mute?: string } = {}): void {
   const notice = hostedOptionNotice(where, muted, opts.mute);
   if (!notice) return;
-  if (!(opts.tty ?? isInteractive())) return writeCliNotices([notice]);
+  if (!(opts.tty ?? isHumanStdout())) return writeCliNotices([notice], { tty: false });
   process.stderr.write(`${hostedOptionLine(where)}\n`);
 }

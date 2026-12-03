@@ -1351,8 +1351,8 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         process.stdout.write(`Close matches still active: ${similar.candidates.map(c => `#${c.fact_id} (${c.similarity})`).join(', ')}\n`);
       }
       if (similar?.next) {
-        const { agentBlock } = await import('../core/agent-markers.ts');
-        process.stderr.write(agentBlock({ next: similar.next }));
+        const [{ directiveBlock }, { isHumanStderr }] = await Promise.all([import('../core/agent-markers.ts'), import('../core/interaction.ts')]);
+        process.stderr.write(directiveBlock({ next: similar.next }, { human: isHumanStderr() }));
       }
     }
   } catch (error) {

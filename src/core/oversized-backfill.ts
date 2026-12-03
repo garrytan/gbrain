@@ -239,8 +239,8 @@ export async function printOversizedBackfillUpgradeNotice(engine: BrainEngine): 
     const receipt = await runOversizedBackfill(engine, { deadlineMs: 120_000 });
     const lines = ['', ...formatOversizedBackfillReceipt(receipt)];
     if (receipt.embedding_enabled && receipt.held_for_approval > 0) {
-      const { agentBlock } = await import('./agent-markers.ts');
-      lines.push(...agentBlock({
+      const [{ directiveBlock }, { isHumanStdout }] = await Promise.all([import('./agent-markers.ts'), import('./interaction.ts')]);
+      lines.push(...directiveBlock({
         ask: `Embed the ${receipt.held_for_approval} large page(s) that are searchable by keyword now?`,
         why: 'Pages an older gbrain skipped for size are re-indexed and keyword-searchable. Embedding them adds semantic search and calls the paid embedding provider.',
         risk: `About $${(receipt.estimated_usd ?? 0).toFixed(2)} in total; each page is capped by embed.max_usd_per_page and the run by --max-usd (the lowest cap wins).`,
@@ -253,6 +253,7 @@ export async function printOversizedBackfillUpgradeNotice(engine: BrainEngine): 
       }, {
         showUser: `${receipt.held_for_approval} large page(s) that older gbrain skipped are searchable by keyword now. `
           + `Embedding them for semantic search costs about $${(receipt.estimated_usd ?? 0).toFixed(2)}. Embed them?`,
+        human: isHumanStdout(),
       }).trimEnd().split('\n'));
     }
     for (const line of lines) console.log(line);
