@@ -394,7 +394,7 @@ gbrain jobs supervisor start --detach --json
 
 # 3. Verify.
 gbrain jobs supervisor status --json
-gbrain doctor   # 'supervisor' check should report running=true
+gbrain doctor --only supervisor   # should report running=true
 ```
 
 ### Schema / migration hygiene
