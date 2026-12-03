@@ -30,15 +30,15 @@ afterAll(() => { for (const h of homes) rmSync(h, { recursive: true, force: true
 
 type Forward = (c: GBrainConfig, name: string, args: Record<string, unknown>, o: ForwardRemoteToolOptions & { meta?: Record<string, unknown> }) => Promise<CallToolResult>;
 
-async function startBridge(over: { forward?: Forward; list?: () => Promise<RemoteToolDefs>; transport?: RemoteBridgeOptions['transport']; advertise?: RemoteBridgeOptions['advertise']; eofDrainMs?: number } = {}) {
+async function startBridge(over: { cfg?: GBrainConfig; forward?: Forward; list?: () => Promise<RemoteToolDefs>; transport?: RemoteBridgeOptions['transport']; surface?: RemoteBridgeOptions['surface']; advertise?: RemoteBridgeOptions['advertise']; eofDrainMs?: number } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-bridge-unit-'));
   homes.push(home);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const logs: string[] = [];
   const exits: number[] = [];
   const stdin = Object.assign(new EventEmitter(), { isTTY: over.eofDrainMs === undefined });
-  await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(cfg, {
-    installFatalHandlers: false, mcpStdio: false, eofDrainMs: over.eofDrainMs ?? 0, ...(over.advertise ? { advertise: over.advertise } : {}),
+  await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(over.cfg ?? cfg, {
+    installFatalHandlers: false, mcpStdio: false, eofDrainMs: over.eofDrainMs ?? 0, ...(over.surface ? { surface: over.surface } : {}), ...(over.advertise ? { advertise: over.advertise } : {}),
     transport: over.transport ?? (() => serverSide),
     lifecycle: { stdin: stdin as never, signals: new EventEmitter() as never, log: (m: string) => { logs.push(m); }, exit: (c?: number) => { exits.push(c ?? 0); },
       getParentPid: () => 1, probeWatchdog: () => false },
@@ -268,4 +268,40 @@ describe('request_tools schemas the host describes enter the bridge tool list', 
       } finally { await b.close(); }
     });
   }
+
+  test('GST-4958: non-widenable narrow bridge filters both compact (string[]) and full ({name, one_line}[]) request_tools catalogs', async () => {
+    const lockedCfg = { ...cfg, mcp: { allow_session_widen: false } } as unknown as GBrainConfig;
+    const compactPayload = {
+      catalog: [
+        { area: 'pages', one_line: 'Pages.', tools: ['get_page', 'purge_deleted_pages'] },
+        { area: 'admin', one_line: 'Admin.', tools: ['get_health'] },
+      ],
+      total_tools: 3,
+      note: 'host note',
+    };
+    const fullPayload = {
+      catalog: [
+        { area: 'pages', one_line: 'Pages.', tools: [{ name: 'get_page', one_line: 'Read.' }, { name: 'purge_deleted_pages', one_line: 'Purge.' }] },
+        { area: 'admin', one_line: 'Admin.', tools: [{ name: 'get_health', one_line: 'Health.' }] },
+      ],
+      total_tools: 3,
+      note: 'host note',
+    };
+    const b = await startBridge({
+      cfg: lockedCfg,
+      surface: 'starter',
+      forward: async (_c, _n, args) => ({
+        content: [{ type: 'text', text: JSON.stringify(args.detail === 'full' ? fullPayload : compactPayload) }],
+      }),
+    });
+    try {
+      const compactRes = body(await b.client.callTool({ name: 'request_tools', arguments: {} }));
+      expect(compactRes.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: ['get_page'] }]);
+      expect(compactRes.total_tools).toBe(1);
+
+      const fullRes = body(await b.client.callTool({ name: 'request_tools', arguments: { detail: 'full' } }));
+      expect(fullRes.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: [{ name: 'get_page', one_line: 'Read.' }] }]);
+      expect(fullRes.total_tools).toBe(1);
+    } finally { await b.close(); }
+  });
 });

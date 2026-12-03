@@ -221,10 +221,14 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const sessionRequestTools = (result: CallToolResult): CallToolResult => withBody(result, body => {
     const out = { ...body };
     if (Array.isArray(body.catalog)) {
-      out.note = 'Call request_tools {tools: ["name", ...]} for full schemas, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).';
+      out.note = 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).';
       if (session.allowedOps && !session.widenAllowed) {
         const allowed = session.allowedOps;
-        out.catalog = (body.catalog as Array<{ area: string; tools: Array<{ name: string }> }>).map(g => ({ ...g, tools: g.tools.filter(t => allowed.has(t.name)) })).filter(g => g.tools.length);
+        const nameOf = (t: unknown): string | null =>
+          typeof t === 'string' ? t : t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string' ? (t as { name: string }).name : null;
+        out.catalog = (body.catalog as Array<{ area: string; tools: unknown[] }>)
+          .map(g => ({ ...g, tools: g.tools.filter(t => { const n = nameOf(t); return n !== null && allowed.has(n); }) }))
+          .filter(g => g.tools.length);
         out.total_tools = (out.catalog as Array<{ tools: unknown[] }>).reduce((n, g) => n + g.tools.length, 0);
       }
     }

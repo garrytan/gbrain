@@ -78,7 +78,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
 | `capabilities` | Which gbrain ops this installation serves and this connection can call now, listed or not, with the fix for each one that is not callable. | read |  |  |
-| `request_tools` | More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session). | read | yes |  |
+| `request_tools` | Tools: {} lists catalog; {tools} gets schemas; {surface} widens. | read | yes |  |
 
 ## entities
 
