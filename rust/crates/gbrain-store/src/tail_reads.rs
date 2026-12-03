@@ -124,6 +124,7 @@ impl Store {
     /// active takes with these ids that the page policy, the holder allow-list and the take floor
     /// admit. Under a policy with the owner-only test (`ownerOnlyTakeAllowedSql`) a take marked owner-only, or derived
     /// from an owner-only row, is left out for a caller who is not the owner, as `takes::private_take` judges it.
+    /// A take marked in `needs_rederive`, or on a page marked there, is left out (`projectionEligibleSql('takes')`).
     pub fn list_live_takes_by_ids(&self, input: &LiveTakesInput) -> Result<Vec<Value>> {
         TrustPolicy::parse(
             input.scope.min_trust.as_deref(),
@@ -157,6 +158,7 @@ impl Store {
                 || crate::takes::private_take(read, &take, page, &input.scope.exclude_private)?
                 || !floor.admits(read, "takes", take.id, take.trust.tier())?
                 || crate::generations::needs_rederive::is_marked(read, "takes", take.id)?
+                || crate::generations::needs_rederive::is_marked(read, "pages", page.id)?
             {
                 continue;
             }

@@ -141,6 +141,39 @@ fn live_takes_keep_active_rows_and_an_empty_holder_list_admits_none() {
 }
 
 #[test]
+fn live_takes_hide_every_take_on_a_page_that_awaits_rederive() {
+    let b = Brain::new("tail-reads-takes-page-rederive");
+    let held = b.page("people/alice-example", "default", json!({}));
+    let kept = b.page("people/charlie-example", "default", json!({}));
+    let rows: Vec<TakeInput> = [(held, "held claim"), (kept, "kept claim")]
+        .iter()
+        .map(|(page, claim)| {
+            de(json!({
+                "page_id": page, "row_num": 1, "claim": claim, "kind": "take",
+                "holder": "world", "weight": 0.5, "active": true,
+            }))
+        })
+        .collect();
+    b.store.add_takes_batch(&rows).unwrap();
+    let claims = || -> Vec<String> {
+        b.takes((1..50).collect(), Value::Null)
+            .iter()
+            .map(|r| r["claim"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(claims(), ["held claim", "kept claim"]);
+
+    // A purge marked the owning page, not the take: projectionEligibleSql('takes') still hides the take
+    // (owningPageRederiveHiddenSql in src/core/eligibility/sql.ts).
+    let mark: gbrain_store::generations::needs_rederive::MarkRederiveArgs = de(json!({
+        "table": "pages", "ids": [held.to_string()], "sourceId": "default",
+        "reason": "purged", "hiddenNow": [],
+    }));
+    b.store.mark_needs_rederive(&mark).unwrap();
+    assert_eq!(claims(), ["kept claim"]);
+}
+
+#[test]
 fn live_takes_hide_a_take_derived_from_an_owner_only_row_from_a_non_owner_caller() {
     let b = Brain::new("tail-reads-takes-owner-only");
     let vault: SourceInput =
