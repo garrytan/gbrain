@@ -21,6 +21,8 @@ export type ResultRowsMode = 'lean' | 'full';
 /** HTTP header gbrain's thin client sends on every request: `gbrain-remote-cli/<version>`. */
 export const GBRAIN_CLIENT_HEADER = 'X-Gbrain-Client';
 export const GBRAIN_THIN_CLIENT_NAME = 'gbrain-remote-cli';
+export const BRIDGE_STDIO_CLIENT_NAME = 'gbrain-stdio-bridge';
+export const COMPACT_CATALOG_CAP = 'compact-catalog';
 
 export function parseResultRowsMode(v: unknown): ResultRowsMode | null {
   return v === 'lean' || v === 'full' ? v : null;
@@ -30,6 +32,27 @@ export function parseResultRowsMode(v: unknown): ResultRowsMode | null {
 export function isGbrainThinClient(header: string | null | undefined): boolean {
   return typeof header === 'string'
     && (header === GBRAIN_THIN_CLIENT_NAME || header.startsWith(`${GBRAIN_THIN_CLIENT_NAME}/`));
+}
+
+/**
+ * GST-4958: true when `X-Gbrain-Client` identifies a pre-PR `gbrain-stdio-bridge`
+ * without `+compact-catalog`. Older bridges filter narrow catalogs via `t.name`,
+ * so default `request_tools {}` keeps `{name, one_line}[]` for them. Shape only, never authority.
+ */
+export function isLegacyBridgeCatalogClient(header: string | null | undefined): boolean {
+  if (typeof header !== 'string') return false;
+  if (header === BRIDGE_STDIO_CLIENT_NAME) return true;
+  if (!header.startsWith(`${BRIDGE_STDIO_CLIENT_NAME}/`)) return false;
+  const suffix = header.slice(BRIDGE_STDIO_CLIENT_NAME.length + 1);
+  return !suffix.split(/[+;,]/).includes(COMPACT_CATALOG_CAP);
+}
+
+/** Shape-only client hints parsed from `X-Gbrain-Client` (never authority). */
+export function clientShapeHints(header: string | null | undefined): { thinClient?: true; legacyBridgeCatalog?: true } {
+  return {
+    ...(isGbrainThinClient(header) ? { thinClient: true as const } : {}),
+    ...(isLegacyBridgeCatalogClient(header) ? { legacyBridgeCatalog: true as const } : {}),
+  };
 }
 
 /**

@@ -216,9 +216,15 @@ for (const backend of testBackends()) {
       await withEnv({ GBRAIN_HOME: freshHome(), GBRAIN_CHAT_FALLBACK_CHAIN: 'openai:gpt-5.6-luna', OPENAI_API_KEY: 'fake-openai' }, async () => {
         const a = await takeHttpBehaviorNotice(engine, 'client-a', { cfg: null, brainKey: 'http' });
         expect(a?.code).toBe('behavior_changes');
-        expect(a!.why).toContain('A chat fallback chain is configured on this brain host');
+        const chainItemMatch = a!.why.match(/v0\.60\.68\.0: \(1\) ([\s\S]+?) \(2\) On a managed brain/);
+        expect(chainItemMatch).not.toBeNull();
+        const chainItem = chainItemMatch![1]!;
+        expect(chainItem.length).toBeGreaterThan(0);
+        expect(chainItem).toContain('A chat fallback chain is configured on this brain host');
+        expect(chainItem.toLowerCase()).not.toContain('openai');
         expect(a!.why).not.toContain('gpt-5.6-luna');
-        expect(a!.why).not.toContain('openai');
+        expect(a!.why).not.toContain('openai:gpt-5.6-luna');
+        expect(a!.why).not.toContain('chat_fallback_chain is live');
         expect(a!.fix?.actor).toBe('host_admin');
         expect(await takeHttpBehaviorNotice(engine, 'client-a', { cfg: null, brainKey: 'http' })).toBeNull();
         expect(await takeHttpBehaviorNotice(engine, 'client-b', { cfg: null, brainKey: 'http' })).not.toBeNull();

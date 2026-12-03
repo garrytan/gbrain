@@ -474,7 +474,7 @@ export interface AuthInfo {
    */
   privateFacts?: { mode: 'granted_sources'; sources: string[] };
   /** Current transport ceiling applied to this authenticated request. */
-  effectiveSurface?: 'verbs' | 'starter' | 'full';
+  effectiveSurface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * WP4 (amendment 19) — who set `surface`: 'operator' (rescope CLI/admin
    * endpoint; request_tools persist may NOT override it), 'self'
@@ -577,9 +577,9 @@ export interface OperationContext {
    * (`detail: "ceiling=<surface>"`). Unset (local CLI / direct dispatch) is
    * treated as 'full'.
    */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** #9669: the tool surface MCP dispatch served this call on; a remote agent job records it. Unset for the local CLI. */
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * GBRA-218 local `--as <member>`: the member identity a trusted local read previews. Set only by the
    * CLI with `applyRemoteReadPolicy`; `remote` stays false, so upload confinement and write trust are unchanged.
@@ -697,6 +697,8 @@ export interface OperationContext {
    * or refused, never a window. Shape only, never authority.
    */
   thinClient?: boolean;
+  /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog (X-Gbrain-Client). Shape only, never authority. */
+  legacyBridgeCatalog?: boolean;
   /**
    * Whether this caller can call `opName` on its surface right now: the MCP
    * dispatch predicate (the stdio session's surface after any `request_tools`

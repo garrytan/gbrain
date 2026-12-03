@@ -9,7 +9,8 @@
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { dropHeldFenceRows, stampPageTrust } from '../eligibility/stamp.ts';
 import { worldOnlyFacts } from '../search/private-visibility.ts';
-import { pageTypesById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
+import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
+import { isOperatorMeetingRow } from '../search/operator-meetings.ts';
 import type { Operation } from './contract.ts';
 import { readPolicyOpts } from './context.ts';
 import { federatedSearchScope, parseSourceIdParam } from './context.ts';
@@ -79,10 +80,12 @@ const get_chunks: Operation = {
       .map(({ source_id: _source, slug: _slug, ...chunk }) => chunk) : page.chunks;
     const stamped = (await stampPageTrust(ctx.engine, kept.map(c => ({ ...c, slug: p.slug as string })), floor)).map(({ slug: _slug, ...chunk }) => chunk);
     // GST-687: an untrusted reader gets a chat page's chunks, or chunks below the owner's tier, quoted (tool calls summarized on a chat page).
-    const types = ctx.remote === false ? null : await pageTypesById(ctx.engine, stamped.map(c => c.page_id));
-    const chunks = types === null ? stamped : stamped.map(c => {
-      const type = types.get(c.page_id);
-      return quotesStored(type, (c as { trust_tier?: unknown }).trust_tier) ? { ...c, chunk_text: quotePageText(c.chunk_text, p.slug as string, type), quoted: 'transcript' as const } : c;
+    // GST-4961: a verified operator-authored meeting's chunks are not a chat page's.
+    const info = ctx.remote === false ? null : await pageQuoteInfoById(ctx.engine, stamped.map(c => c.page_id));
+    const chunks = info === null ? stamped : stamped.map(c => {
+      const type = info.types.get(c.page_id);
+      const own = isOperatorMeetingRow(info.operatorMeetings, { type, page_id: c.page_id, chunk_text: c.chunk_text, trust_tier: (c as { trust_tier?: unknown }).trust_tier });
+      return quotesStored(type, (c as { trust_tier?: unknown }).trust_tier, own) ? { ...c, chunk_text: quotePageText(c.chunk_text, p.slug as string, type, own), quoted: 'transcript' as const } : c;
     });
     const next = reportChunkPage(ctx, p, { fromIndex, limit, clampedFrom, returned: chunks.length, totalChunks: page.total_chunks, maxChunkIndex: page.max_chunk_index });
     if (next === undefined || chunks.length === 0) return chunks;
