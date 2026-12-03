@@ -134,6 +134,7 @@ on:
       - 'src/core/persistence/segmented-mirror-gate.ts'
       - 'src/core/persistence/semantic-pages.ts'
       - 'src/core/persistence/service.ts'
+      - 'src/core/persistence/terminal-failures.ts'
       - 'src/core/persistence/topology-recovery.ts'
       - 'src/core/persistence/unbound-source.ts'
       - 'src/core/persistence/valid-time-advisory.ts'
@@ -787,6 +788,7 @@ jobs:
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_REQUIRE_ALL_ENGINES: '1'
         run: bash scripts/run-with-receipt.sh rust-cli-writer-failures writer-failures -- bun test --timeout=300000 test/rust-writer-failures-source-check.serial.test.ts
       - name: Fail the shadow, put and writer-failures lanes when no test ran
         shell: bash
