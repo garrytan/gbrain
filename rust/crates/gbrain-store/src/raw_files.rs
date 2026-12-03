@@ -608,7 +608,8 @@ impl Store {
     /// `getRawData(slug, source?, { sourceId?, sourceIds?, includeDeleted?, excludePrivate? })`: the
     /// raw data of every page by that slug in scope (`sourceIds` when not empty, else `sourceId`
     /// when not empty, else every source), only `source` when one is given (not empty). Pages that
-    /// are soft deleted are skipped unless `includeDeleted`, and pages the page policy hides always. Rows come in SQL's
+    /// are soft deleted or marked in `needs_rederive` are skipped unless `includeDeleted` (a copy reads them), and pages
+    /// the page policy hides always. Rows come in SQL's
     /// order: page source, then raw-data source, both byte-wise (`COLLATE "C"`). `sourceIds` is a set: a repeated id
     /// returns its rows once.
     pub fn get_raw_data(
@@ -633,7 +634,10 @@ impl Store {
             let Some(page) = read_page(&*read, &id, slug)? else {
                 continue;
             };
-            if page.deleted_at_us.is_some() && !scope.include_deleted {
+            if !scope.include_deleted
+                && (page.deleted_at_us.is_some()
+                    || crate::generations::needs_rederive::page_marked(&*read, page.id)?)
+            {
                 continue;
             }
             if let Some(policy) = &scope.exclude_private

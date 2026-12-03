@@ -207,7 +207,8 @@ src/commands/jobs/work.ts	execute_raw	1
 src/commands/loops.ts	execute_raw	1
 src/commands/mcp-provision.ts	sql_template	4
 src/commands/migrate-embeddings.ts	execute_raw	6
-src/commands/migrate-engine.ts	execute_raw	26
+src/commands/migrate-engine.ts	execute_raw	27	#10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
+src/commands/migrate-needs-rederive.ts	execute_raw	6	#10924: copyMigrationNeedsRederive (2) + copyMigrationEventTimeline (4: read source event/prefixed rows, reconcile stale linked/plain rows, re-sync plain prefixed rows, batch upsert linked event rows), moved from migrate-engine.ts to keep that file under the 1500-line cap
 src/commands/migrations/v0_14_0.ts	execute_raw	2
 src/commands/migrations/v0_16_0.ts	execute_raw	1
 src/commands/migrations/v0_18_0-storage-backfill.ts	execute_raw	6
@@ -437,7 +438,7 @@ src/core/derived-links.ts	execute_raw	10
 src/core/destructive-guard.ts	execute_raw	17
 src/core/duplicate-import-check.ts	execute_raw	4	GST-4957: read-only pages.source_uri origin-directory and bounded duplicate-slug overlap queries without widening BrainEngine/Rust store-member surface
 src/core/eligibility/activation.ts	execute_raw	1
-src/core/eligibility/explain.ts	execute_raw	4
+src/core/eligibility/explain.ts	execute_raw	3
 src/core/eligibility/generation.ts	execute_raw	1
 src/core/eligibility/scan.ts	execute_raw	7
 src/core/eligibility/stamp.ts	execute_raw	1	came from master #9574 (held private restatements), which landed before this ratchet

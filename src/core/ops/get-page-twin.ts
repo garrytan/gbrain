@@ -21,6 +21,7 @@ import type { OperationContext } from './contract.ts';
 import { ALL_SOURCES } from '../source-resolver.ts';
 import { isPrivatePageForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { pageOriginUnderDir } from '../duplicate-import-check.ts';
 import { TWIN_OVERLAP, wordSet, overlap } from '../search/collapse.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -146,6 +147,7 @@ export async function resolvePreferredPageSnapshot(
       });
       if (!next?.page) continue;
       if (excludePrivate && isPrivatePageForCaller(next.page)) continue;
+      if (await isPageHiddenByRederive(ctx.engine, next.page, { includeDeleted })) continue;
       const readable = await pageTrustForRead(ctx, next.page, minTrust);
       if (!readable) continue;
       return next;

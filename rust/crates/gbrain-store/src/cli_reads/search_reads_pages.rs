@@ -3,13 +3,13 @@
 //! `src/core/engine-sql/search-reads.ts` (`slugsEndingIn`, `generatedPagesIn`, `livePageIdsAt`);
 //! these answer the same rows from the store's page records (rust/docs/store/cli-reads-search-pages.md).
 //!
-//! None of the three SQL statements has a privacy or visibility filter, so these have none either.
 //! `generatedPagesIn` has no `deleted_at` or source filter in SQL: it reads soft-deleted pages and
 //! pages of any source too.
 //!
 //! Keys: none of its own. It reads the page records (`P`) and the page id keys (`I`).
 
 use crate::error::{Result, StoreError};
+use crate::generations::page_marked;
 use crate::kv::scan_prefix;
 use crate::pages::{read_page, read_page_by_id};
 use crate::{Store, keys};
@@ -107,11 +107,16 @@ impl Store {
             return Err(e);
         }
         found.sort();
-        Ok(found
-            .into_iter()
-            .take(SLUGS_ENDING_IN_LIMIT)
-            .map(|(_, slug)| slug)
-            .collect())
+        let mut slugs = Vec::new();
+        for (id, slug) in found {
+            if !page_marked(&*read, id)? {
+                slugs.push(slug);
+                if slugs.len() == SLUGS_ENDING_IN_LIMIT {
+                    break;
+                }
+            }
+        }
+        Ok(slugs)
     }
 
     /// `generatedPagesIn(ids)`: the pages among `ids` that gbrain generated (frontmatter
@@ -124,7 +129,9 @@ impl Store {
             let Some(page) = read_page_by_id(&*read, id)? else {
                 continue;
             };
-            if says_dream_generated(&page.frontmatter) || page.page_type == "extract_receipt" {
+            if (says_dream_generated(&page.frontmatter) || page.page_type == "extract_receipt")
+                && !page_marked(&*read, page.id)?
+            {
                 out.push(GeneratedPageRow {
                     id: page.id,
                     compiled_truth: page.compiled_truth.as_deref().map(String::from),
@@ -143,6 +150,7 @@ impl Store {
         for r in refs {
             if let Some(page) = read_page(&*read, &r.source_id, &r.slug)?
                 && page.deleted_at_us.is_none()
+                && !page_marked(&*read, page.id)?
             {
                 ids.insert(page.id);
             }

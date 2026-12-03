@@ -20,7 +20,7 @@ import { HALFLIFE_DAYS } from '../facts/decay.ts';
 import { listOpenLoops, type OpenLoopRow } from '../loops/loops-store.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { privateFactFilterForCaller, privatePagesFilterForCaller, privateTimelineEventFilterForCaller, privateTimelineEventFilterFragment, remoteReadFloorSql } from '../search/private-visibility.ts';
-import { pageEligibleSql, projectionEligibleSql } from '../eligibility/sql.ts';
+import { pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { renderTrustedInline, trustFields } from '../eligibility/labels.ts';
 import { redactFindings } from '../secret-scan.ts';
@@ -202,7 +202,7 @@ async function entityPages(
   if (!slugs.length) return new Map();
   const rows = await engine.executeRaw<{ slug: string; title: string | null; type: string | null }>(
     `SELECT p.slug, p.title, p.type FROM pages p
-      WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL
+      WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
         ${opts.excludePrivate ? `AND ${opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}` : ''}
         AND ${pageEligibleSql('p', opts.eligibility)}`,
     [sourceId, slugs],
@@ -279,7 +279,7 @@ export async function upcomingMeetings(engine: BrainEngine, clock: BriefClock, e
   const rows = await engine.executeRaw<{ slug: string; source_id: string; start: string | null; attendees: unknown; account: string | null }>(
     `SELECT p.slug, p.source_id, p.frontmatter->>'start' AS start, p.frontmatter->'attendees' AS attendees, p.frontmatter->>'account' AS account
        FROM pages p
-      WHERE p.deleted_at IS NULL AND p.type = 'meeting' AND p.source_id = ANY($1::text[])
+      WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.type = 'meeting' AND p.source_id = ANY($1::text[])
         AND p.frontmatter->>'start' >= $2 AND p.frontmatter->>'start' <= $3
         AND ${remoteReadFloorSql('p')} AND ${pageEligibleSql('p', eligibility)}`,
     [fresh, lo, `${hi}~`],
@@ -307,11 +307,12 @@ function safeJson(s: string): unknown {
 async function counterpartyEmails(engine: BrainEngine, cp: BriefCounterparty): Promise<Set<string>> {
   const rows = await engine.executeRaw<{ v: unknown }>(
     `SELECT to_jsonb(a.alias_norm) AS v FROM page_aliases a
+       JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug AND ${rederiveHiddenSql('pages', 'p')}
       WHERE a.source_id = $1 AND a.slug = $2 AND a.alias_norm LIKE '%@%'
      UNION ALL
-     SELECT p.frontmatter->'email' FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL
+     SELECT p.frontmatter->'email' FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
      UNION ALL
-     SELECT p.frontmatter->'emails' FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`,
+     SELECT p.frontmatter->'emails' FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`,
     [cp.source_id, cp.slug],
   ).catch(() => []);
   const out = new Set<string>();
@@ -340,7 +341,7 @@ export async function meetingCounterparties(
   if (!emails.length) return [];
   const rows = await engine.executeRaw<{ alias_norm: string; slug: string; title: string | null; type: string | null }>(
     `SELECT a.alias_norm, p.slug, p.title, p.type FROM page_aliases a
-       JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug AND p.deleted_at IS NULL
+       JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
       WHERE a.source_id = $1 AND a.alias_norm = ANY($2::text[])
         AND ${remoteReadFloorSql('p')} AND ${pageEligibleSql('p', eligibility)}`,
     [sourceId, emails],
@@ -435,7 +436,7 @@ async function loopItems(engine: BrainEngine, cp: BriefCounterparty, clock: Brie
   async function evidenceAdmitted(e: BrainEngine, ls: OpenLoopRow[], o: ArmOpts): Promise<Map<number, string>> {
     const rows = await e.executeRaw<{ source_id: string; slug: string }>(
       `SELECT p.source_id, p.slug FROM pages p
-        WHERE p.deleted_at IS NULL AND (p.source_id, p.slug) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+        WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND (p.source_id, p.slug) IN (SELECT * FROM unnest($1::text[], $2::text[]))
           AND ${pageEligibleSql('p', o.eligibility)}`,
       [ls.map((l) => l.source_id), ls.map((l) => l.page_slug!)],
     );
@@ -483,7 +484,7 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
     `SELECT p.id, CASE WHEN octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) <= $3 THEN p.compiled_truth END AS compiled_truth,
             p.timeline, p.trust_tier, p.write_origin
        FROM pages p
-      WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL
+      WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
         AND ${opts.includePrivate ? 'TRUE' : opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}
         AND ${pageEligibleSql('p', opts.eligibility)}`,
     [cp.source_id, cp.slug, EDIT_MAX_PAGE_BYTES],
@@ -502,7 +503,8 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
     pg.compiled_truth === null ? Promise.resolve([]) : engine.executeRaw<{ id: number; compiled_truth: string | null; timeline: string | null; snapshot_at: string | Date; is_deleted: boolean }>(
       `SELECT v.id, CASE WHEN octet_length(v.compiled_truth) + octet_length(COALESCE(v.timeline, '')) <= $3 THEN v.compiled_truth END AS compiled_truth,
               v.timeline, v.snapshot_at, v.is_deleted
-         FROM page_versions v WHERE v.page_id = $1 AND v.snapshot_at >= $2::timestamptz
+         FROM page_versions v JOIN pages p ON p.id = v.page_id AND ${rederiveHiddenSql('pages', 'p')}
+        WHERE v.page_id = $1 AND v.snapshot_at >= $2::timestamptz
         ORDER BY v.id DESC LIMIT ${EDIT_MAX_VERSIONS}`,
       [pg.id, since, EDIT_MAX_PAGE_BYTES],
     ),

@@ -32,6 +32,7 @@ import { ALL_SOURCES } from '../source-id.ts';
 import { resolveEntitySlugWithSource, retiredPageSql } from '../entities/resolve.ts';
 import { buildHardExcludeClause, buildVisibilityClause } from './sql-ranking.ts';
 import { isHardExcludedSlug, resolveHardExcludes } from './source-boost.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
@@ -154,7 +155,7 @@ async function resolveSeedScoped(
     let r = await resolveEntitySlugWithSource(engine, sid, phrase);
     if (r?.source === 'fallback_slugify' && titleTypes.length) {
       const titled = await engine.executeRaw<{ slug: string }>(
-        `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND type = ANY($2::text[])
+        `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND type = ANY($2::text[])
            AND lower(title) = lower($3) AND NOT ${retiredPageSql('pages')} LIMIT 2`, [sid, titleTypes, phrase.trim()]);
       if (titled.length === 1) r = { slug: titled[0].slug, source: 'exact_page' };
     }
