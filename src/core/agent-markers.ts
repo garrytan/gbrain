@@ -53,9 +53,15 @@ export function humanBlock(fields: Partial<Record<AgentField, string>>, opts: { 
     lines.push(lines.length > 0 ? `  Why: ${why}` : why);
   }
   if (fields.risk) lines.push(`  Risk: ${inertText(fields.risk, MAX_FIELD)}`);
-  if (fields.consent && !/^none(?:\b|$)/i.test(fields.consent.trim())) {
-    const consentLabel = fields.next?.trim() === 'run' ? 'Cost/effects' : 'Requires approval';
-    lines.push(`  ${consentLabel}: ${inertText(fields.consent, MAX_FIELD)}`);
+  if (fields.consent) {
+    const trimmedConsent = fields.consent.trim();
+    const noneDetail = /^none\s*\((.+)\)$/i.exec(trimmedConsent);
+    if (noneDetail) {
+      lines.push(`  Cost/effects: ${inertText(noneDetail[1], MAX_FIELD)}`);
+    } else if (!/^none$/i.test(trimmedConsent)) {
+      const consentLabel = /^run(?::|$)/.test(fields.next?.trim() ?? '') ? 'Cost/effects' : 'Requires approval';
+      lines.push(`  ${consentLabel}: ${inertText(fields.consent, MAX_FIELD)}`);
+    }
   }
   if (fields.next) {
     const rawNext = inertText(fields.next, MAX_FIELD).trim();

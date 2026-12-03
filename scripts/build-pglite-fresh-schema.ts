@@ -75,8 +75,12 @@ async function catalog(engine: PGLiteEngine): Promise<string> {
   const tables = await rows<{ name: string; options: string; rls: boolean; force: boolean; acl: string | null }>(`
     SELECT relname AS name, array_to_string(reloptions, ', ') AS options, relrowsecurity AS rls, relforcerowsecurity AS force,
       relacl::text AS acl FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' ORDER BY relname`);
-  const columns = await rows<{ table: string; name: string; num: number; dropped: boolean; identity: string; ddl: string; owner: string }>(`
+  const columns = await rows<{ table: string; name: string; num: number; dropped: boolean; identity: string; storage_ddl: string | null; ddl: string; owner: string }>(`
     SELECT c.relname AS "table", a.attname AS name, a.attnum AS num, a.attisdropped AS dropped, a.attidentity AS identity,
+      CASE WHEN NOT a.attisdropped AND a.attstorage <> t.typstorage THEN
+        format('ALTER TABLE public.%I ALTER COLUMN %I SET STORAGE %s', c.relname, a.attname,
+          CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'x' THEN 'EXTENDED' WHEN 'm' THEN 'MAIN' END)
+      END AS storage_ddl,
       format('public.%I.%I',c.relname,a.attname) AS owner,
       format('%I %s',a.attname,format_type(a.atttypid,a.atttypmod))
         || CASE WHEN a.attcollation<>t.typcollation THEN ' COLLATE ' || a.attcollation::regcollation::text ELSE '' END
@@ -112,6 +116,7 @@ async function catalog(engine: PGLiteEngine): Promise<string> {
       }
       if (t.name === 'takes' && col.num > 24) alterations.push(`ALTER TABLE ${table} ADD COLUMN ${def}`);
       else definitions.push(def);
+      if (col.storage_ddl) alterations.push(col.storage_ddl);
     }
     statements.push(`CREATE TABLE ${table} (\n  ${definitions.join(',\n  ')}\n)${t.options ? ` WITH (${t.options})` : ''}`, ...alterations);
     if (t.rls) statements.push(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
@@ -186,6 +191,8 @@ async function catalog(engine: PGLiteEngine): Promise<string> {
       ? trustGenerationTriggerSql(t.table, 'update', predicate)[1] : t.ddl);
     if (t.enabled !== 'O') statements.push(t.mode);
   }
+  await emit(`SELECT pg_get_statisticsobjdef(oid) AS ddl FROM pg_statistic_ext
+    WHERE stxnamespace='public'::regnamespace ORDER BY stxname`);
   await emit(`SELECT format('ANALYZE public.%I', relname) AS ddl FROM pg_class
     WHERE relnamespace='public'::regnamespace AND relkind='r' AND reltuples >= 0 ORDER BY relname`);
 

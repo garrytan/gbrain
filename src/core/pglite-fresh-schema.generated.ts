@@ -3436,6 +3436,8 @@ CREATE TABLE public."minion_attachments" (
   created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
+ALTER TABLE public.minion_attachments ALTER COLUMN content SET STORAGE EXTERNAL;
+
 CREATE TABLE public."minion_budget_log" (
   id bigint DEFAULT nextval('minion_budget_log_id_seq'::regclass) NOT NULL,
   job_id bigint,
@@ -3975,6 +3977,8 @@ CREATE TABLE public."page_segment_texts" (
   body bytea NOT NULL,
   created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+
+ALTER TABLE public.page_segment_texts ALTER COLUMN body SET STORAGE EXTERNAL;
 
 CREATE TABLE public."page_versions" (
   id integer DEFAULT nextval('page_versions_id_seq'::regclass) NOT NULL,
@@ -7557,6 +7561,8 @@ CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.write_g
 
 CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON write_gate_receipts DEFERRABLE INITIALLY DEFERRED
       FOR EACH ROW WHEN ((OLD.verdict, OLD.reason_families, OLD.content_hash, OLD.target_table, OLD.target_id) IS DISTINCT FROM (NEW.verdict, NEW.reason_families, NEW.content_hash, NEW.target_table, NEW.target_id)) EXECUTE FUNCTION gbrain_bump_trust_generation();
+
+CREATE STATISTICS public.pages_text_projection_current_stats ON (text_projection_revision = knowledge_revision) FROM pages;
 
 ANALYZE public.content_chunks;
 

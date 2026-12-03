@@ -17,7 +17,7 @@
  *      behavior for `gbrain init --pglite --no-embedding` and `gbrain post-upgrade`.
  */
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentBlock, directiveBlock, humanBlock } from '../src/core/agent-markers.ts';
@@ -31,7 +31,9 @@ import { renderAdvisorReport, renderRecommendedSkills } from '../src/core/adviso
 import { personalSetupBlock } from '../src/commands/google.ts';
 import { headlessCredentialBlock } from '../src/commands/connectors/auth.ts';
 import { formatUrlClonePullBlock } from '../src/core/url-clone.ts';
+import { hermeticChildEnv } from './helpers/agent-harness.ts';
 import { launchTty, ptySupported } from './helpers/tty-harness.ts';
+import { projectionUpgradeNotice } from '../src/core/page-state/projection-upgrade-notice.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..');
@@ -127,11 +129,20 @@ describe('lossless human renderers', () => {
     expect(h).not.toMatch(AGENT_MARKER_RE);
 
     const freeNotice = humanBlock({ why: 'Reindex', consent: 'none (free: no model calls, no egress)' });
+    expect(freeNotice).toContain('Cost/effects: free: no model calls, no egress');
     expect(freeNotice).not.toContain('Requires approval:');
+
+    const bareNone = humanBlock({ why: 'Reindex', consent: 'none' });
+    expect(bareNone).not.toContain('Requires approval:');
+    expect(bareNone).not.toContain('Cost/effects:');
 
     const unattendedPaid = humanBlock({ why: 'Running under cap', consent: 'paid', next: 'run' });
     expect(unattendedPaid).toContain('Cost/effects: paid');
     expect(unattendedPaid).not.toContain('Requires approval:');
+
+    const runCmdPaid = humanBlock({ why: 'Running under cap', consent: 'paid', next: 'run: gbrain embed' });
+    expect(runCmdPaid).toContain('Cost/effects: paid');
+    expect(runCmdPaid).not.toContain('Requires approval:');
   });
 
   test('renderConsentRefusal keeps exit 3 and all fields without markers when human=true', () => {
@@ -228,31 +239,55 @@ describe('lossless human renderers', () => {
     expect(cloneHuman).not.toMatch(AGENT_MARKER_RE);
     expect(cloneHuman).toContain('gbrain repair url-clone --source notes');
   });
+
+  test('projectionUpgradeNotice preserves preview-before-draining consent without markers in human mode', async () => {
+    const fakeEngine = {
+      executeRaw: async () => [{ sealable: 2, reimport: 0, waiting: 2 }],
+    } as never;
+    const lines = await projectionUpgradeNotice(fakeEngine, { human: true });
+    expect(lines).not.toBeNull();
+    const rendered = lines!.join('\n');
+    expect(rendered).not.toMatch(AGENT_MARKER_RE);
+    expect(rendered).toContain('Requires approval: preview before draining');
+  });
+
+  test('piped child env is hermetic and strips ambient database and harness dirs', async () => {
+    await withEnv({
+      CLAUDE_CONFIG_DIR: '/tmp/ambient-claude',
+      DATABASE_URL: 'postgres://invalid.invalid/ambient',
+      GBRAIN_DATABASE_URL: 'postgres://invalid.invalid/ambient',
+    }, () => {
+      const env = buildPipedChildEnv('/tmp/fixture-home');
+      expect(env.HOME).toBe('/tmp/fixture-home');
+      expect(env.GBRAIN_HOME).toBe('/tmp/fixture-home');
+      expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+      expect(env.DATABASE_URL).toBeUndefined();
+      expect(env.GBRAIN_DATABASE_URL).toBeUndefined();
+    });
+  });
 });
 
 const describePty = ptySupported() ? describe : describe.skip;
 
 const normalizeLineEndings = (text: string) => text.replace(/\r/g, '');
 
-async function runPiped(args: string[], home: string, extraEnv: Record<string, string | undefined> = {}): Promise<{ code: number; out: string }> {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined) env[k] = v;
-  }
-  for (const k of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID', 'GBRAIN_AGENT_OUTPUT', 'GBRAIN_NON_INTERACTIVE', 'GBRAIN_INTERACTIVE']) {
-    delete env[k];
-  }
-  Object.assign(env, {
+function buildPipedChildEnv(home: string, extraEnv: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  const env = hermeticChildEnv({
     HOME: home,
     GBRAIN_HOME: home,
     GBRAIN_INIT_SKIP_FIRST_RUN: '1',
     GBRAIN_SKIP_STARTUP_HOOKS: '1',
     GBRAIN_NO_AUTOPILOT_INSTALL: '1',
+    ...extraEnv,
   });
   for (const [k, v] of Object.entries(extraEnv)) {
     if (v === undefined) delete env[k];
-    else env[k] = v;
   }
+  return env;
+}
+
+async function runPiped(args: string[], home: string, extraEnv: Record<string, string | undefined> = {}): Promise<{ code: number; out: string }> {
+  const env = buildPipedChildEnv(home, extraEnv);
   const proc = Bun.spawn(['bun', 'run', CLI_TS, ...args], { cwd: home, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -321,10 +356,17 @@ describePty('real PTY vs non-TTY [AGENT] suppression', () => {
       expect(pipedInit.out).toContain('[AGENT]');
       expect(pipedInit.out).toContain('[/AGENT]');
 
+      const cfgPath = join(homePiped, '.gbrain', 'config.json');
+      const pipedCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      if (pipedCfg.mcp) delete pipedCfg.mcp.publish_skills;
+      writeFileSync(cfgPath, JSON.stringify(pipedCfg, null, 2));
+
       const pipedUp = await runPiped(['post-upgrade', '--no-autopilot-install'], homePiped);
       expect(pipedUp.code).toBe(0);
       expect(pipedUp.out).toContain('[AGENT]');
       expect(pipedUp.out).toContain('[/AGENT]');
+      expect(pipedUp.out).toContain('next: ask_user');
+      expect(pipedUp.out).toContain('if_yes: gbrain config set mcp.publish_skills true');
 
       // 4. Agent running inside a PTY (CLAUDECODE=1): post-upgrade MUST preserve [AGENT] blocks
       const prepAgent = await runPiped(['init', '--pglite', '--no-embedding'], homeAgentPty);

@@ -8,6 +8,7 @@ import { resetFtsLanguageCache } from '../src/core/fts-language.ts';
 import { pgliteCatalogQuery } from './helpers/schema-catalog.ts';
 import { diffCatalogSnapshots, snapshotCatalog } from './helpers/schema-diff.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
+import { refreshProjectionStatistics } from '../src/core/search/projection-statistics.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { withColdPglite } from './helpers/with-snapshot.ts';
 
@@ -79,7 +80,7 @@ async function seeds(engine: PGLiteEngine) {
 async function capture(engine: PGLiteEngine, dims: number) {
   const q = pgliteCatalogQuery(engine);
   const columns = await q(`SELECT c.relname, a.attname, a.attnum, a.attidentity, a.attgenerated, a.attisdropped,
-    format_type(a.atttypid,a.atttypmod) AS type, pg_get_expr(d.adbin,d.adrelid) AS expression
+    a.attstorage, a.attoptions, format_type(a.atttypid,a.atttypmod) AS type, pg_get_expr(d.adbin,d.adrelid) AS expression
     FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
     WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' AND a.attnum>0 ORDER BY c.relname,a.attnum`);
   expect(Object.fromEntries(columns.filter(c => /^(?:halfvec|vector)\(/.test(String(c.type)))
@@ -99,6 +100,14 @@ async function capture(engine: PGLiteEngine, dims: number) {
       WHERE relnamespace='public'::regnamespace AND relkind='r' ORDER BY relname`),
     triggers: await q(`SELECT c.relname,tgname,tgenabled,pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid=tgrelid
       WHERE c.relnamespace='public'::regnamespace AND NOT tgisinternal ORDER BY c.relname,tgname`),
+    statsExt: await q(`SELECT stxname, pg_get_statisticsobjdef(oid) AS def FROM pg_statistic_ext
+      WHERE stxnamespace='public'::regnamespace ORDER BY stxname`),
+    relkinds: await q(`SELECT relkind, count(*)::int AS count FROM pg_class
+      WHERE relnamespace='public'::regnamespace GROUP BY relkind ORDER BY relkind`),
+    rules: await q(`SELECT c.relname, r.rulename, pg_get_ruledef(r.oid) AS def FROM pg_rewrite r
+      JOIN pg_class c ON c.oid=r.ev_class WHERE c.relnamespace='public'::regnamespace AND c.relkind <> 'v' ORDER BY c.relname, r.rulename`),
+    proacl: await q(`SELECT proname, pg_get_function_identity_arguments(oid) AS args, proacl::text FROM pg_proc
+      WHERE pronamespace='public'::regnamespace AND proacl IS NOT NULL ORDER BY proname, args`),
     sequenceState: await q(sequences.map(({ relname }) => `SELECT '${relname}' AS name, last_value, is_called FROM public."${relname}"`).join(' UNION ALL ') + ' ORDER BY name'),
     seeds: (await seeds(engine)).records,
   }};
@@ -200,4 +209,7 @@ test('fresh schema supports page writes, keyword retrieval and remembering a fac
   expect((await engine.insertFact({ fact: 'The notebook is amber', kind: 'fact', entity_slug: slug, source: 'test' },
     { source_id: 'default' })).status).toBe('inserted');
   expect((await engine.getPage(slug))?.compiled_truth).toBe(text);
+  expect(await refreshProjectionStatistics(engine)).toBe(true);
+  const pgStats = await engine.db.query<{ c: number }>("SELECT count(*)::int AS c FROM pg_stats WHERE schemaname = 'public' AND tablename = 'pages'");
+  expect(pgStats.rows[0]?.c ?? 0).toBeGreaterThan(0);
 }));
