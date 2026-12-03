@@ -25,7 +25,7 @@ instrument, not the score.
 ## Running
 
 ```bash
-# Live (123 calls on anthropic:claude-haiku-4-5, about $0.10-0.25; needs a chat-capable key):
+# Live (123 calls on the utility tier default, needs a chat-capable key):
 bun evals/takes-bootstrap/harness.mjs --out results.jsonl [--model <provider:model>] [--max-usd 1]
 
 # Re-score a saved run ($0):
