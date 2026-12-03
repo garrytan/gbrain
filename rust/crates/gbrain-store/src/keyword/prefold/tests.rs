@@ -1696,7 +1696,10 @@ fn a_process_killed_mid_import_reopens_with_no_stale_key() {
             let expected = (k <= newest).then(|| saved_body(k));
             let got = body(&format!("notes/n{k}"));
             if k == next {
-                assert!(got.is_none() || got == Some(saved_body(k)), "run {run}: n{k}");
+                assert!(
+                    got.is_none() || got == Some(saved_body(k)),
+                    "run {run}: n{k}"
+                );
             } else {
                 assert_eq!(got, expected, "run {run}: notes/n{k}");
             }
