@@ -709,7 +709,7 @@ describe('rustMultiuserStop: a case pinned to the multi-user refusal of an unbou
       expect([multiuserStopArmed(pin, 'env', true), multiuserStopArmed(pin, 'config', true), multiuserStopArmed(pin, 'ambient', true)]).toEqual([true, true, true]);
       expect([multiuserStopArmed(pin, 'env', false), multiuserStopArmed(pin, 'off', true), multiuserStopArmed(pin, 'off', false)]).toEqual([false, false, false]);
       expect([multiuserStopArmed(UNBOUND_KEY_STOP(), 'env', false), multiuserStopArmed(UNBOUND_KEY_STOP(), 'off', true)]).toEqual([true, false]);
-      expect(pin).toMatchObject({ code: 'engine_capability_missing', owner: 'L4 per-user remote writes', due: '2026-12-02', served: true });
+      expect(pin).toMatchObject({ code: 'engine_capability_missing', owner: 'L4 per-user remote writes', due: '2026-12-09', served: true });
       expect(pin.message).toContain(REMOTE_WRITE_REFUSALS.member.message);
       expect(pin.message).toContain('capability=pages');
       expect(REMOTE_WRITE_STOP('operation').message).toContain('capability=raw_sql');

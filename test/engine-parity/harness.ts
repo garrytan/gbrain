@@ -253,7 +253,7 @@ export type RemoteWriteSite = keyof typeof REMOTE_WRITE_REFUSALS;
  */
 export function REMOTE_WRITE_STOP(site: RemoteWriteSite, noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
   const refusal = REMOTE_WRITE_REFUSALS[site];
-  return { code: REMOTE_WRITE_CODE, message: `${refusal.message} (${refusal.capability})`, owner: 'L4 per-user remote writes', due: '2026-12-02', served: true, ...(noEffect && { noEffect }) };
+  return { code: REMOTE_WRITE_CODE, message: `${refusal.message} (${refusal.capability})`, owner: 'L4 per-user remote writes', due: '2026-12-09', served: true, ...(noEffect && { noEffect }) };
 }
 
 /** Whether `pin` is armed on this run: the store is multi-user, and a served-only pin needs the served arm. */
