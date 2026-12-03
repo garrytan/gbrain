@@ -1,10 +1,12 @@
 /**
  * scripts/ci-rust-addon-lane-verdict.ts decides whether one lane of the rust-addon-required check passed.
  *
- * 1. Protects: a lane passes only on its own finished Bun run (exit 0, a complete JUnit report for that file, no
- *    failure, at least one test run) and, for a parity lane, only with proof that the Rust arm ran.
+ * 1. Protects: a lane passes only on its own finished Bun run (exit 0, a complete JUnit report for that file whose
+ *    counts match its testcases, no failure, at least one test run), an addon lane only with no skipped test, and a
+ *    parity lane only with proof that the Rust arm ran.
  * 2. Fails when: the verdict trusts a "N pass" line a nested Bun process printed, accepts a run that ended before its
- *    report, or passes a parity lane whose Rust arm was skipped or never opened.
+ *    report, trusts a JUnit counter with no testcase behind it, passes an addon lane with a skipped test, or passes a
+ *    parity lane whose Rust arm was skipped or never opened.
  * 3. Existing coverage: none. The workflow's shell parsed the last "N pass" line of the log, and no test ran it.
  * 4. Seam: none. The workflow calls the same file.
  */
@@ -14,11 +16,20 @@ import { laneVerdict, type LaneInput } from '../../scripts/ci-rust-addon-lane-ve
 
 const FILE = 'test/engine-parity/example.test.ts';
 
-function junit(file: string, tests: number, failures: number, skipped: number, inner = ''): string {
+const cases = (n: number, skipped = 0, failed = 0, at = 'case') =>
+  Array.from({ length: n }, (_, i) =>
+    i < skipped ? `    <testcase name="${at} ${i}">\n      <skipped />\n    </testcase>\n`
+    : i < skipped + failed ? `    <testcase name="${at} ${i}">\n      <failure type="AssertionError" />\n    </testcase>\n`
+    : `    <testcase name="${at} ${i}" />\n`).join('');
+
+/** A Bun-shaped report for one file; `inner` is extra nested suites, counted into the totals. */
+function junit(file: string, tests: number, failures: number, skipped: number, inner = '', innerCounts = [0, 0, 0]): string {
+  const [it, is, ifl] = innerCounts;
+  const t = tests + it, s = skipped + is, f = failures + ifl;
   return `<?xml version="1.0" encoding="UTF-8"?>
-<testsuites name="bun test" tests="${tests}" assertions="1" failures="${failures}" skipped="${skipped}" time="1">
-  <testsuite name="${file}" file="${file}" tests="${tests}" failures="${failures}" skipped="${skipped}">
-${inner}  </testsuite>
+<testsuites name="bun test" tests="${t}" assertions="1" failures="${f}" skipped="${s}" time="1">
+  <testsuite name="${file}" file="${file}" tests="${t}" failures="${f}" skipped="${s}">
+${cases(tests, skipped, failures)}${inner}  </testsuite>
 </testsuites>
 `;
 }
@@ -46,6 +57,7 @@ describe('a lane passes only on its own finished run', () => {
       [{ junit: junit('child.test.ts', 3, 0, 0) }, `the JUnit report covers child.test.ts, not ${FILE}`],
       [{ junit: junit(FILE, 2, 1, 0) }, '1 failed'],
       [{ junit: junit(FILE, 2, 0, 2) }, 'no test ran'],
+      [{ junit: junit(FILE, 2, 0, 0).replace(/ {4}<testcase[^\n]*\n/g, '') }, 'the JUnit counts of "bun test" do not match its testcases (tests 2, skipped 0, failures 0; testcases 0, skipped 0, failed 0)'],
       [{ exitCode: 1 }, 'exit 1'],
     ];
     for (const [over, reason] of cases) expect(laneVerdict(lane(over))).toMatchObject({ ok: false, reason });
@@ -61,16 +73,32 @@ describe('a parity lane must prove the Rust arm ran', () => {
   });
 
   test('a suite proof fails when the Rust-arm block was skipped and passes when it ran', () => {
-    const block = (skipped: number) => `    <testsuite name="vectors and embeddings (rust)" file="${FILE}" tests="3" failures="0" skipped="${skipped}">\n    </testsuite>\n`;
+    const block = (skipped: number) =>
+      `    <testsuite name="vectors and embeddings (rust)" file="${FILE}" tests="3" failures="0" skipped="${skipped}">\n${cases(3, skipped)}    </testsuite>\n`;
     const proof = 'suite:vectors and embeddings (rust)';
-    expect(laneVerdict(lane({ proof, log: '', junit: junit(FILE, 5, 0, 3, block(3)) })).reason).toBe('the Rust-arm block "vectors and embeddings (rust)" ran no test');
-    expect(laneVerdict(lane({ proof, log: '', junit: junit(FILE, 5, 0, 0, block(0)) })).ok).toBe(true);
+    expect(laneVerdict(lane({ proof, log: '', junit: junit(FILE, 2, 0, 0, block(3), [3, 3, 0]) })).reason).toBe('the Rust-arm block "vectors and embeddings (rust)" ran no test');
+    expect(laneVerdict(lane({ proof, log: '', junit: junit(FILE, 2, 0, 0, block(0), [3, 0, 0]) })).ok).toBe(true);
+  });
+
+  test('a suite proof does not trust a block counter that has no testcases behind it', () => {
+    const empty = `    <testsuite name="rust" file="${FILE}" tests="3" failures="0" skipped="0">\n    </testsuite>\n`;
+    expect(laneVerdict(lane({ proof: 'suite:rust', log: '', junit: junit(FILE, 2, 0, 0, empty) })).ok).toBe(false);
+  });
+
+  test('an addon lane fails when any test was skipped, as when a filter leaves only the mock case', () => {
+    expect(laneVerdict(lane({ proof: 'all', log: '', junit: junit(FILE, 4, 0, 3) })).reason).toBe('3 test(s) were skipped, so not every addon test ran');
+    expect(laneVerdict(lane({ proof: 'all', log: '', junit: junit(FILE, 4, 0, 0) })).ok).toBe(true);
+  });
+
+  test('a test proof needs that named addon test to have run, not only to be listed', () => {
+    expect(laneVerdict(lane({ proof: 'test:case 0', log: '', junit: junit(FILE, 2, 0, 1) })).reason).toBe('the addon test "case 0" did not run');
+    expect(laneVerdict(lane({ proof: 'test:case 1', log: '', junit: junit(FILE, 2, 0, 1) })).ok).toBe(true);
   });
 
   test('the block name matches after XML decoding', () => {
     const name = "the Rust members: master's reads";
-    const inner = `    <testsuite name="the Rust members: master&apos;s reads" file="${FILE}" tests="1" failures="0" skipped="0"></testsuite>\n`;
-    expect(laneVerdict(lane({ proof: `suite:${name}`, log: '', junit: junit(FILE, 1, 0, 0, inner) })).ok).toBe(true);
+    const inner = `    <testsuite name="the Rust members: master&apos;s reads" file="${FILE}" tests="1" failures="0" skipped="0">\n${cases(1)}    </testsuite>\n`;
+    expect(laneVerdict(lane({ proof: `suite:${name}`, log: '', junit: junit(FILE, 0, 0, 0, inner, [1, 0, 0]) })).ok).toBe(true);
   });
 });
 

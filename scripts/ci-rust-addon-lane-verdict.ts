@@ -8,12 +8,16 @@
  *  - the JUnit report exists and is complete. Bun writes it once, when the run it was given finishes. A nested Bun
  *    process started by a test does not write it, and a run that ends early (process.exit, a crash, a timeout) leaves
  *    none, so a summary line printed by a nested process can never count;
- *  - the report's one file is the lane's file, with no failure and at least one test that ran;
+ *  - every count in the report (tests, skipped, failures, on the root and on each suite) matches the <testcase>
+ *    elements under it, so a counter with no test result behind it cannot pass;
+ *  - the report's one file is the lane's file, with no failed testcase and at least one testcase that ran;
  *  - the Rust proof the lane names is present:
- *      none          no proof (a file that is not a parity lane);
+ *      none          no proof (only the parity suite's coverage.test.ts, which opens no engine);
+ *      all           no test in the file was skipped, so every addon test ran (most addon lanes);
+ *      test:<name>   a test <name>, which needs the addon, ran (an addon lane whose file skips other tests by design);
  *      harness       the parity harness's own line for this file, `[rust arm] <file>: A equal to PGLite, B stopped on a
  *                    typed refusal, C expected divergences`, with A + B + C > 0. Only a Rust arm prints it;
- *      suite:<name>  the describe block <name>, which runs only on the Rust arm, ran at least one test.
+ *      suite:<name>  a describe block <name>, which runs only on the Rust arm, ran at least one testcase.
  *
  * Usage: bun scripts/ci-rust-addon-lane-verdict.ts <file> <exit code> <junit path> <log path> <proof>
  * Prints one line; exits 0 when the lane passed and 1 when it did not.
@@ -31,7 +35,10 @@ export interface LaneInput {
 
 export interface LaneVerdict { ok: boolean; ran: number; reason: string }
 
-interface Suite { attrs: Record<string, string>; depth: number }
+/** Results counted from the <testcase> elements under one node. */
+interface Cases { cases: number; skipped: number; failed: number }
+interface Suite { attrs: Record<string, string>; depth: number; counted: Cases }
+interface Testcase { name: string; skipped: boolean; failed: boolean }
 
 const ENTITIES: Record<string, string> = { quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' };
 
@@ -46,57 +53,110 @@ function attributes(tag: string): Record<string, string> {
   return out;
 }
 
-/** The root <testsuites> attributes and every <testsuite> with its nesting depth (1 = a file). */
-function parseJunit(xml: string): { root: Record<string, string>; suites: Suite[] } | null {
-  const root = /<testsuites\b([^>]*)>/.exec(xml);
-  if (!root || !/<\/testsuites>\s*$/.test(xml)) return null;
+const count = (attrs: Record<string, string>, key: string) => Number(attrs[key] ?? 'NaN');
+const ran = (c: Cases) => c.cases - c.skipped;
+
+/**
+ * The root <testsuites> and every <testsuite> with its nesting depth (1 = a file), each with the results counted from
+ * the <testcase> elements under it. Returns a reason string when the report is incomplete, or when a node's tests,
+ * skipped or failures attribute does not match the testcases under it (a counter with no results behind it).
+ */
+function parseJunit(xml: string): { root: Suite; suites: Suite[]; testcases: Testcase[] } | string {
+  const body = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->/g, '');
+  if (!/<\/testsuites>\s*$/.test(body)) return 'the JUnit report is incomplete';
+  let root: Suite | null = null;
   const suites: Suite[] = [];
-  let depth = 0;
-  for (const m of xml.matchAll(/<(\/?)testsuite\b([^>]*?)(\/?)>/g)) {
-    if (m[1]) { depth--; continue; }
-    suites.push({ attrs: attributes(m[2]), depth: depth + 1 });
-    if (!m[3]) depth++;
+  const testcases: Testcase[] = [];
+  const open: Array<{ tag: string; suite?: Suite; testcase?: Testcase }> = [];
+  const tally = (c: Testcase) => {
+    testcases.push(c);
+    for (const { suite: s } of open) {
+      if (!s) continue;
+      s.counted.cases++; if (c.skipped) s.counted.skipped++; if (c.failed) s.counted.failed++;
+    }
+  };
+  for (const m of body.matchAll(/<(\/?)(testsuites|testsuite|testcase|skipped|failure|error)\b([^>]*?)(\/?)>/g)) {
+    const [, closing, tag, attrText, selfClosing] = m;
+    if (closing) {
+      const top = open.pop();
+      if (!top || top.tag !== tag) return 'the JUnit report is incomplete';
+      if (top.testcase) tally(top.testcase);
+      continue;
+    }
+    const parentCase = open.at(-1)?.testcase;
+    if (tag === 'skipped' || tag === 'failure' || tag === 'error') {
+      if (!parentCase) return `the JUnit report has a <${tag}> outside a testcase`;
+      if (tag === 'skipped') parentCase.skipped = true; else parentCase.failed = true;
+      if (!selfClosing) open.push({ tag });
+      continue;
+    }
+    if (tag === 'testcase') {
+      const testcase: Testcase = { name: attributes(attrText).name ?? '', skipped: false, failed: false };
+      if (selfClosing) tally(testcase); else open.push({ tag, testcase });
+      continue;
+    }
+    const suite: Suite = { attrs: attributes(attrText), depth: open.length, counted: { cases: 0, skipped: 0, failed: 0 } };
+    if (tag === 'testsuites') {
+      if (root || open.length) return 'the JUnit report is incomplete';
+      root = suite;
+    } else {
+      if (!root) return 'the JUnit report is incomplete';
+      suites.push(suite);
+    }
+    if (!selfClosing) open.push({ tag, suite });
   }
-  return depth === 0 ? { root: attributes(root[1]), suites } : null;
+  if (!root || open.length) return 'the JUnit report is incomplete';
+  for (const s of [root, ...suites]) {
+    const { cases, skipped, failed } = s.counted;
+    if (count(s.attrs, 'tests') !== cases || count(s.attrs, 'skipped') !== skipped || count(s.attrs, 'failures') !== failed) {
+      return `the JUnit counts of "${s.attrs.name ?? 'the report'}" do not match its testcases (tests ${s.attrs.tests}, skipped ${s.attrs.skipped}, failures ${s.attrs.failures}; testcases ${cases}, skipped ${skipped}, failed ${failed})`;
+    }
+  }
+  return { root, suites, testcases };
 }
 
-const count = (attrs: Record<string, string>, key: string) => Number(attrs[key] ?? 'NaN');
-
-function rustProof(input: LaneInput, suites: Suite[]): string | null {
-  const { proof, file, log } = input;
+function rustProof(input: LaneInput, file: Suite, suites: Suite[], testcases: Testcase[]): string | null {
+  const { proof, log } = input;
   if (proof === 'none') return null;
+  if (proof === 'all') {
+    return file.counted.skipped === 0 ? null : `${file.counted.skipped} test(s) were skipped, so not every addon test ran`;
+  }
   if (proof === 'harness') {
-    const marker = new RegExp(`^\\[rust arm\\] ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: (\\d+) equal to PGLite, (\\d+) stopped on a typed refusal, (\\d+) expected divergences$`, 'gm');
+    const name = input.file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const marker = new RegExp(`^\\[rust arm\\] ${name}: (\\d+) equal to PGLite, (\\d+) stopped on a typed refusal, (\\d+) expected divergences$`, 'gm');
     const lines = [...log.matchAll(marker)];
-    if (lines.length !== 1) return `expected one "[rust arm] ${file}:" line from the parity harness, found ${lines.length}`;
+    if (lines.length !== 1) return `expected one "[rust arm] ${input.file}:" line from the parity harness, found ${lines.length}`;
     const cases = Number(lines[0][1]) + Number(lines[0][2]) + Number(lines[0][3]);
     return cases > 0 ? null : 'the parity harness ran no case on the Rust arm';
   }
   if (proof.startsWith('suite:')) {
     const name = proof.slice('suite:'.length);
-    const ran = suites.filter((s) => s.attrs.name === name).reduce((n, s) => n + count(s.attrs, 'tests') - count(s.attrs, 'skipped'), 0);
-    return ran > 0 ? null : `the Rust-arm block "${name}" ran no test`;
+    const n = suites.filter((s) => s.depth > 1 && s.attrs.name === name).reduce((sum, s) => sum + ran(s.counted), 0);
+    return n > 0 ? null : `the Rust-arm block "${name}" ran no test`;
+  }
+  if (proof.startsWith('test:')) {
+    const name = proof.slice('test:'.length);
+    return testcases.some((t) => t.name === name && !t.skipped) ? null : `the addon test "${name}" did not run`;
   }
   return `unknown proof "${proof}"`;
 }
 
 export function laneVerdict(input: LaneInput): LaneVerdict {
-  const fail = (reason: string, ran = 0): LaneVerdict => ({ ok: false, ran, reason });
+  const fail = (reason: string, n = 0): LaneVerdict => ({ ok: false, ran: n, reason });
   if (input.exitCode !== 0) return fail(`exit ${input.exitCode}`);
   if (input.junit === null) return fail('no JUnit report, so the run did not finish');
   const parsed = parseJunit(input.junit);
-  if (!parsed) return fail('the JUnit report is incomplete');
+  if (typeof parsed === 'string') return fail(parsed);
   const files = parsed.suites.filter((s) => s.depth === 1);
   if (files.length !== 1 || files[0].attrs.file !== input.file) {
     return fail(`the JUnit report covers ${files.map((s) => s.attrs.file).join(', ') || 'no file'}, not ${input.file}`);
   }
-  const tests = count(parsed.root, 'tests');
-  const failures = count(parsed.root, 'failures');
-  const ran = tests - count(parsed.root, 'skipped');
-  if (!(failures === 0)) return fail(`${parsed.root.failures ?? 'unknown'} failed`, ran);
-  if (!(ran > 0)) return fail('no test ran', 0);
-  const missing = rustProof(input, parsed.suites);
-  return missing ? fail(missing, ran) : { ok: true, ran, reason: `${ran} passed` };
+  const { counted } = parsed.root;
+  if (counted.cases !== files[0].counted.cases) return fail(`the JUnit report has testcases outside ${input.file}`);
+  if (counted.failed !== 0) return fail(`${counted.failed} failed`, ran(counted));
+  if (!(ran(counted) > 0)) return fail('no test ran', 0);
+  const missing = rustProof(input, files[0], parsed.suites, parsed.testcases);
+  return missing ? fail(missing, ran(counted)) : { ok: true, ran: ran(counted), reason: `${ran(counted)} passed` };
 }
 
 if (import.meta.main) {

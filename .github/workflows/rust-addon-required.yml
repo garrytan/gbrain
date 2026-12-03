@@ -7,8 +7,9 @@ name: Rust addon required
 #     files run against the service container below;
 #   - every test/engine-parity/*.test.ts file with the Rust arm added (GBRAIN_TEST_RUST_ARM=1).
 # A missing addon fails the job instead of skipping: GBRAIN_TEST_RUST_ADDON_REQUIRED and
-# GBRAIN_TEST_REQUIRE_RUST_ADDON are set, and a step checks the .node file before any test runs. A file fails when
-# its process exits non-zero, when any test fails, or when no test passed.
+# GBRAIN_TEST_REQUIRE_RUST_ADDON are set, and a step checks the .node file before any test runs. A file passes only
+# when its own run exits 0 and leaves a complete JUnit report whose counts match its tests, with no failure, at least
+# one test run, and proof that its addon or Rust-arm tests ran (scripts/ci-rust-addon-lane-verdict.ts).
 #
 # Event parity (docs/ci-event-parity.md): named exception. This workflow has no path filter, unlike
 # rust-engine.yml, so it runs on every pull request and every push to master (about 4 to 5 minutes on an addon cache hit,
@@ -180,8 +181,10 @@ jobs:
           mkdir -p "$pool"
           : > "$pool/order.txt"
           # lane <name> <Rust proof> <test file> <command before the file>. A lane is a numbered set of files (<id>.name,
-          # .file, .proof, .cmd); only the digit ids pass through xargs. The proof is none, harness (the parity harness's
-          # "[rust arm] <file>:" line counts at least one case) or suite:<describe block that runs only on the Rust arm>.
+          # .file, .proof, .cmd); only the digit ids pass through xargs. The proof (scripts/ci-rust-addon-lane-verdict.ts)
+          # is all (no test skipped), test:<an addon test that ran> (a file that skips other tests by engine kind),
+          # suite:<a describe block that runs only on the Rust arm, with a test run>, harness (the parity harness's
+          # "[rust arm] <file>:" line counts at least one case) or none (coverage.test.ts only).
           lanes=0
           lane() {
             lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
@@ -192,22 +195,25 @@ jobs:
           t='timeout 900 bun test --timeout=240000'
           pg="env DATABASE_URL=$(printf '%q' "$PG_URL") GBRAIN_TEST_ALLOW_DATABASE_URL=1"
           # Files that load the addon and that no other workflow runs, longest first (measured).
-          lane shadow-seed-pieces none test/shadow-seed-pieces.test.ts "$t"
-          lane shadow-replay none test/shadow-replay.serial.test.ts "$t"
-          lane e2e-shadow-follow-no-delay none test/e2e/shadow-follow-no-delay.test.ts "$pg $t"
-          lane shadow-follow-no-delay none test/shadow-follow-no-delay.test.ts "$t"
-          lane rust-engine-shadow none test/rust-engine-shadow.test.ts "$t"
-          lane e2e-shadow-seed-state none test/e2e/shadow-seed-state.test.ts "$pg $t"
-          lane backup-rust-restore-interrupt none test/backup-rust-restore-interrupt.test.ts "$t"
-          lane shadow-seed-state none test/shadow-seed-state.test.ts "$t"
-          lane backup-restore-brain-id none test/backup-restore-brain-id.test.ts "$t"
-          lane backup-restore-brain-id-postgres none test/backup-restore-brain-id.test.ts "$pg $t"
-          lane rust-engine-restore-safety none test/rust-engine-restore-safety.test.ts "$t"
-          lane engine-status none test/engine-status.test.ts "$t"
-          lane whoami-shared-owner-change none test/whoami-shared-owner-change.test.ts "$t"
-          lane backup-rust-preflight none test/backup-rust-preflight.test.ts "$t"
-          lane rust-engine-addon-loader none test/rust-engine-addon-loader.test.ts "$t"
-          lane backup-rust-cli none test/backup-rust-cli.serial.test.ts "$t"
+          lane shadow-seed-pieces all test/shadow-seed-pieces.test.ts "$t"
+          lane shadow-replay all test/shadow-replay.serial.test.ts "$t"
+          lane e2e-shadow-follow-no-delay 'test:with the real follower, the Rust copy agrees with the primary after reconcile' \
+            test/e2e/shadow-follow-no-delay.test.ts "$pg $t"
+          lane shadow-follow-no-delay 'test:with the real follower, the Rust copy agrees with the primary after reconcile' \
+            test/shadow-follow-no-delay.test.ts "$t"
+          lane rust-engine-shadow all test/rust-engine-shadow.test.ts "$t"
+          lane e2e-shadow-seed-state all test/e2e/shadow-seed-state.test.ts "$pg $t"
+          lane backup-rust-restore-interrupt all test/backup-rust-restore-interrupt.test.ts "$t"
+          lane shadow-seed-state all test/shadow-seed-state.test.ts "$t"
+          lane backup-restore-brain-id all test/backup-restore-brain-id.test.ts "$t"
+          lane backup-restore-brain-id-postgres all test/backup-restore-brain-id.test.ts "$pg $t"
+          lane rust-engine-restore-safety all test/rust-engine-restore-safety.test.ts "$t"
+          lane engine-status all test/engine-status.test.ts "$t"
+          lane whoami-shared-owner-change 'suite:whoami shared on a real rust brain while the owner changes' \
+            test/whoami-shared-owner-change.test.ts "$t"
+          lane backup-rust-preflight all test/backup-rust-preflight.test.ts "$t"
+          lane rust-engine-addon-loader all test/rust-engine-addon-loader.test.ts "$t"
+          lane backup-rust-cli all test/backup-rust-cli.serial.test.ts "$t"
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
