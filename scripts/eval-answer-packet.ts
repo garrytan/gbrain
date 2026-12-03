@@ -13,9 +13,8 @@ import { runJudge } from '../src/eval/shared/judge-runner.ts';
 import { configureEvalGateway } from '../src/eval/shared/gateway-bootstrap.ts';
 import { bootstrapMeanCi } from '../src/eval/shared/bootstrap.ts';
 import { redactSecrets, sha256Hex, stableStringify } from '../src/eval/longmemeval/run-config.ts';
-import { TIER_DEFAULTS } from '../src/core/model-config.ts';
 
-export const READER = TIER_DEFAULTS.reasoning;
+export const READER = 'anthropic:claude-sonnet-4-6';
 export const VARIANTS = { v1: { anchorRounds: 2, adjacentRounds: 1 }, v2: { anchorRounds: 4, adjacentRounds: 2 } } as const;
 const DATA_SHA = 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442';
 const RECEIPT_SHA = '65ffeaa8299586e5a1dd6a9e10f269bab33462ab5470a95e329fbf189a703140';
