@@ -1997,6 +1997,12 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
     writeFileSync(receipt, JSON.stringify(r));
     const rebuilt = await doctor();
     expect(rebuilt.details.openclaw.agents[0].deadline_ms).toBe(LARGE_CATALOG_DEADLINE_MS);
+    // Pre-v16 running gateway (v15) still enforces the legacy 500-skill threshold, so a 201..500 catalog reports 50 ms until upgraded.
+    const savedBeforeV15 = readFileSync(file, 'utf8');
+    writeFileSync(file, savedBeforeV15 + JSON.stringify({ at: new Date(Date.now() + 1000).toISOString(), plugin: OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1, agent: 'main', outcome: 'no_match', ms: 2 }) + '\n');
+    const preUpgrade = await doctor();
+    expect(preUpgrade.details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
+    writeFileSync(file, savedBeforeV15);
     expect(rebuilt.message).toContain('missed the 50 ms deadline');
     for (let i = 0; i < 10; i++) write(LARGE_CATALOG_DEADLINE_MS, 'error', { code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
     const large = await doctor();
@@ -2935,6 +2941,50 @@ process.exit(0);
     expect(toRow).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', rank_ms: null, cold: true });
     expect(typeof toRow.worker_wait_ms).toBe('number');
     expect(toRow.worker_wait_ms).toBeGreaterThanOrEqual(0);
+
+    // Mid-resolve catalog mutation (rebuild completing while a turn awaits) must not mark the new generation warm; next turn still logs cold: true.
+    const mutateLib = 'import { readFileSync, writeFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\nlet mutated = false;\n'
+      + 'export function openCatalog() { return { async resolve(input) { if (!mutated && !input?.shadow) { mutated = true; const p = ' + JSON.stringify(receipt) + '; writeFileSync(p, readFileSync(p, "utf8") + " "); } return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }, close() {} }; }\n'
+      + 'export async function resolveSkills() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const mutSha = createHash('sha256').update(mutateLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', mutSha + '.mjs'), mutateLib, { mode: 0o644 });
+    st.library_sha256 = mutSha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const beforeMut = logLines(b).length;
+    drive(b, [
+      ['turn', { text: 'triage email turn one', session: 'agent:main:s-mut-1' }],
+      ['turn', { text: 'triage email turn two', session: 'agent:main:s-mut-2' }],
+      ['turn', { text: 'triage email turn three', session: 'agent:main:s-mut-3' }],
+    ], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '2000', DRIVE_LOG_LINES: String(beforeMut + 3) });
+    const mutRows = logLines(b).slice(beforeMut).filter((l) => l.session_class !== undefined);
+    expect(mutRows.map((row) => row.cold)).toEqual([true, true, false]);
+
+    // Live worker handle cache is LRU-bounded to 16 catalogs and closes evicted handles so agent churn cannot leak file descriptors.
+    const lruMarker = join(b.root, 'lru-events.jsonl');
+    const lruLib = 'import { appendFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\n'
+      + 'export function openCatalog(catalogs) { const cat = catalogs[0]; appendFileSync(' + JSON.stringify(lruMarker) + ', JSON.stringify({ op: "open", cat }) + "\\n"); return { async resolve() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }, close() { appendFileSync(' + JSON.stringify(lruMarker) + ', JSON.stringify({ op: "close", cat }) + "\\n"); } }; }\n'
+      + 'export async function resolveSkills() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const lruSha = createHash('sha256').update(lruLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', lruSha + '.mjs'), lruLib, { mode: 0o644 });
+    const lruState = readState(b);
+    lruState.library_sha256 = lruSha;
+    for (let i = 0; i < 18; i++) {
+      lruState.agents['a' + i] = { ...lruState.agents.main, catalog: 'openclaw-a' + i };
+    }
+    writeFileSync(statePath(b), JSON.stringify(lruState));
+    const beforeLru = logLines(b).length;
+    const lruSteps: Array<[string, Record<string, unknown>]> = [];
+    for (let i = 0; i < 18; i++) lruSteps.push(['turn', { text: 'check workflow ' + i, session: 'agent:a' + i + ':s1', ctx: { agentId: 'a' + i } }]);
+    lruSteps.push(['turn', { text: 'recheck evicted catalog', session: 'agent:a0:s2', ctx: { agentId: 'a0' } }]);
+    drive(b, lruSteps, undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '2000', DRIVE_LOG_LINES: String(beforeLru + 19) });
+    const lruEvents = readFileSync(lruMarker, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { op: string; cat: string });
+    const closedCats = lruEvents.filter((e) => e.op === 'close').map((e) => e.cat);
+    expect(closedCats.length).toBeGreaterThanOrEqual(2);
+    expect(closedCats).toContain('openclaw-a0');
+    const lruRows = logLines(b).slice(beforeLru).filter((l) => l.session_class !== undefined);
+    expect(lruRows.at(-1)?.cold).toBe(true);
   });
 
   test('register() triggers non-blocking background boot warm-up of worker and active catalogs, and survives warm-up errors cleanly', async () => {

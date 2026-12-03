@@ -98,9 +98,29 @@ function extractJsonObjects(text: string): { text: string; end: number }[] {
 const EMPTY_ARRAY_PREFIX_RE = /^\[\s*\](?:$|[\s.,;:!\-\u2013\u2014(])/;
 const BARE_NONE_RE = /^none(?:$|[.,;:!]+$|\s*[\-\u2013\u2014:(])/i;
 const SKILL_ABSTAIN_RE = /^(?:no\s+(?:(?:relevant|matching|specific|suitable|applicable)\s+)?skills?|none\s+(?:needed|apply|applies|match|matches|are\s+needed)|none\s+of\s+(?:the|these)\s+(?:(?:listed|available)\s+)?skills?)(?:$|[\s.,;:!\-\u2013\u2014(])/i;
+const HEDGE_RE = /\b(?:but|however|though|although|except|unless|maybe|perhaps|possibly|probably|might|could|should|instead|actually|wait|try|consider|closest|similar|related)\b/i;
 const CONVERSATIONAL_ABSTAIN_MAX_CHARS = 240;
+const ID_CONT_RE = /[\p{L}\p{N}_/-]/u;
+const ALNUM_RE = /[\p{L}\p{N}]/u;
+
+function hasWholeId(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  let from = 0;
+  while (from <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, from);
+    if (idx < 0) return false;
+    const prev = idx > 0 ? haystack[idx - 1] : '';
+    const next = haystack[idx + needle.length] ?? '';
+    const leftOk = !prev || (!ID_CONT_RE.test(prev) && !((prev === '.' || prev === ':') && ALNUM_RE.test(haystack[idx - 2] ?? '')));
+    const rightOk = !next || (!ID_CONT_RE.test(next) && !((next === '.' || next === ':') && ALNUM_RE.test(haystack[idx + needle.length + 1] ?? '')));
+    if (leftOk && rightOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
 
 function mentionsKnownSkill(text: string, known: ReadonlySet<string>): boolean {
+  const haystack = text.toLowerCase();
   const ids = new Set<string>();
   for (const id of known) {
     const low = id.toLowerCase();
@@ -108,11 +128,8 @@ function mentionsKnownSkill(text: string, known: ReadonlySet<string>): boolean {
     const colon = low.lastIndexOf(':');
     if (colon >= 0 && colon + 1 < low.length) ids.add(low.slice(colon + 1));
   }
-  const tokens = text.toLowerCase().match(/[a-z0-9][a-z0-9_.:-]*/g);
-  if (!tokens) return false;
-  for (const raw of tokens) {
-    const tok = raw.replace(/[.:]+$/, '');
-    if (tok && ids.has(tok)) return true;
+  for (const id of ids) {
+    if (hasWholeId(haystack, id)) return true;
   }
   return false;
 }
@@ -182,6 +199,7 @@ export function parsePickerReply(text: string, known: ReadonlySet<string>): { ne
     && trimmed.length <= CONVERSATIONAL_ABSTAIN_MAX_CHARS
     && !/[{}[]/.test(trimmed)
     && (BARE_NONE_RE.test(plain) || SKILL_ABSTAIN_RE.test(plain))
+    && !HEDGE_RE.test(plain)
     && !mentionsKnownSkill(trimmed, known)
   ) {
     return { needed: false, ids: [] };

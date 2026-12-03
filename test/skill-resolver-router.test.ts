@@ -131,6 +131,13 @@ describe('parsePickerReply', () => {
     expect(parsePickerReply('```\n[]\n```\nWait, {"needed": true, "skills": ["calendar-sync"', realistic)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('```\nNo skill needed.\n```\nActually try something else.', realistic)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('```\nNo skill needed.\n```\nMore text\n```\nDone\n```', realistic)).toEqual({ code: 'parse_failed' });
+    // Slash and non-ASCII skill IDs in JSON catalogs must still be caught by mentionsKnownSkill, and hedged prose must fall back.
+    const slashIds = new Set(['ops/calendar', 'café/résumé']);
+    expect(parsePickerReply('No skills except ops/calendar apply.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill needed: ops/calendar.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skills needed for café/résumé.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill is strictly needed, but the assistant could prep for the meeting.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the skills fit exactly; maybe the calendar one.', realistic)).toEqual({ code: 'parse_failed' });
   });
 });
 
