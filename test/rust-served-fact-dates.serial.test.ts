@@ -1,5 +1,5 @@
 /**
- * Served fact-date reads for a remote caller (multi-user trunk follow-up B; coordinator ruling EMBER-mu-sync-go:0507-PST).
+ * Served fact-date reads for a remote caller (multi-user trunk follow-up B; coordinator ruling EMBER-mu-order:0715-PST).
  * memory_recall (ops/qm-memory.ts) dates the facts it read with `readFactWrittenDates` and flags the caller's own member-page
  * facts with `readOwnMemberFactIds`. Both members take fact ids the client chose and neither statement filters by privacy, so
  * over the served wire the brain server checks the ids first (served/remote-fact-guard.ts).
@@ -9,13 +9,15 @@
  * engine.rust.multiuser = true before the owner opens.
  *
  * 1. Protects (both served call paths: an ordinary call frame and a call in a transaction the caller holds):
- *    - a remote caller gets the written date of a fact it may read: a world fact on an open page and a fact on its own
- *      member page, private or world;
+ *    - a remote caller gets the written date of a fact it may read: a world fact on an open page, a fact on its own
+ *      member page, private or world, a low-tier world fact while trust.read_policy is `label`, and an expired world fact
+ *      (recall include_expired already reads it remotely);
  *    - one fact id it may not read refuses the whole call with permission_denied/read_out_of_scope, and nothing is read:
  *      another member's private member-page fact, a private fact off any member page, a world fact on a private page, a
- *      world fact on a page whose readers leave the caller out, a world fact on a page whose readers name the caller while
- *      access.members_read_lineage is off (the in-process read leaves it out too), a fact in a source outside the caller's grant, and an id
- *      that names no fact;
+ *      world fact on a page whose readers leave the caller out, an audit row, a world fact on a page whose readers name
+ *      the caller while access.members_read_lineage is off (the in-process read leaves it out too), a fact in a source
+ *      outside the caller's grant, an id that names no fact, and, under trust.read_policy=filter, a fact below the floor;
+ *    - more than MAX_FACT_IDS ids refuse before any read (invalid_params/too_many_ids);
  *    - the own-page read answers only the caller's own private member-page facts, and refuses the same ids the date read does;
  *    - a local caller's call over the same served client runs with the ids it sent.
  * 2. Fails on: a server that refuses either member to a remote caller (memory_recall on a served Rust brain refused with
@@ -40,6 +42,11 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { TERMINAL_AUDIT_SOURCE } from '../src/core/facts/audit-sources.ts';
+import { READ_POLICY_KEY } from '../src/core/eligibility/policy.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
+/** served/remote-fact-guard.ts MAX_FACT_IDS, written out so the file loads on a tree without the guard (the fail-first run). */
+const MAX_FACT_IDS = 1000;
 import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -83,11 +90,20 @@ const FACTS: ReadonlyArray<[string, string, string, 'world' | 'private', string]
   ['hush-page', 'default', 'notes/hush', 'world', '2026-03-09T10:00:00Z'],
   ['bob-page', 'default', 'notes/bob', 'world', '2026-03-10T10:00:00Z'],
   ['team', 'team', 'notes/team', 'world', '2026-03-11T10:00:00Z'],
+  ['audit', 'default', 'notes/open', 'world', '2026-03-12T10:00:00Z'],
+  ['low-trust', 'default', 'notes/open', 'world', '2026-03-13T10:00:00Z'],
+  ['expired', 'default', 'notes/open', 'world', '2026-03-14T10:00:00Z'],
 ];
-const READABLE = ['open', 'own-private', 'own-world'];
+/** Per-fact writer and trust tier where they differ from the default (`test`, the store's default tier). */
+const WRITER: Readonly<Record<string, string>> = { audit: TERMINAL_AUDIT_SOURCE };
+const TIER: Readonly<Record<string, string>> = { 'low-trust': 'external_untrusted' };
+// `low-trust` is readable while trust.read_policy is `label` (the default) and refused under `filter`; `expired` stays
+// readable: a remote caller already reads expired world facts and their dates through recall include_expired.
+const READABLE = ['open', 'own-private', 'own-world', 'low-trust', 'expired'];
 // `alice-page` sits on a page whose readers name alice-example: an ordinary member reads it only with
 // access.members_read_lineage on (off here), as in process (engine-parity/memory-recall-dates.test.ts).
-const UNREADABLE = ['alice-page', 'bob-private', 'plain-private', 'hush-page', 'bob-page', 'team', 'missing'];
+// `audit` is an audit row (facts/audit-sources.ts): no recall arm returns it.
+const UNREADABLE = ['alice-page', 'bob-private', 'plain-private', 'hush-page', 'bob-page', 'team', 'audit', 'missing'];
 const day = (name: string) => FACTS.find(f => f[0] === name)![4].slice(0, 10);
 
 for (const route of ['env', 'config'] as const) describeAddon(`served fact-date reads for a remote caller (${route} route)`, () => {
@@ -136,10 +152,12 @@ for (const route of ['env', 'config'] as const) describeAddon(`served fact-date 
     for (const [sourceId, slug, frontmatter] of PAGES) await owner.putPage(slug, NOTE(slug, frontmatter), { sourceId });
     for (const [i, [name, sourceId, slug, visibility, validFrom]] of FACTS.entries()) {
       const out = await owner.insertFacts([{
-        fact: `fact ${name}`, kind: 'fact', visibility, source: 'test', entity_slug: null, source_markdown_slug: slug, row_num: i + 1, valid_from: new Date(validFrom),
+        fact: `fact ${name}`, kind: 'fact', visibility, source: WRITER[name] ?? 'test', entity_slug: null, source_markdown_slug: slug, row_num: i + 1, valid_from: new Date(validFrom),
       }] as never, { source_id: sourceId });
       id[name] = Number(out.ids[0]);
+      if (TIER[name]) await setRowTier(owner, { table: 'facts', id: id[name]!, sourceId, tier: TIER[name] as never });
     }
+    expect(await owner.expireFact(id.expired!)).toBe(true);
     await addMember(owner, 'dana-member');
     await setOwner(owner, 'dana-member');
     await addMember(owner, ALICE);
@@ -186,6 +204,27 @@ for (const route of ['env', 'config'] as const) describeAddon(`served fact-date 
       got[name] = { frame: namesOf(out.frame), txn: namesOf(out.txn) };
     }
     expect(got).toEqual({ readable: both(['own-private']), ...Object.fromEntries(UNREADABLE.map(n => [n, both(REFUSED)])) });
+  });
+
+  test('under trust.read_policy=filter a fact below the floor refuses the whole read, as the caller\'s own fact reads leave it out', async () => {
+    await owner.setConfig(READ_POLICY_KEY, 'filter');
+    try {
+      const low = await sendMember('readFactWrittenDates', [[id.open!, id['low-trust']!]]);
+      const open = await sendMember('readFactWrittenDates', [[id.open!]]);
+      expect({ low: { frame: datesOf(low.frame), txn: datesOf(low.txn) }, open: { frame: datesOf(open.frame), txn: datesOf(open.txn) } })
+        .toEqual({ low: both(REFUSED), open: both({ open: day('open') }) });
+    } finally { await owner.setConfig(READ_POLICY_KEY, 'label'); }
+  });
+
+  test('more ids than the bound refuse before any read', async () => {
+    const many = Array.from({ length: MAX_FACT_IDS + 1 }, () => id.open!);
+    const dates = await sendMember('readFactWrittenDates', [many]);
+    const own = await sendMember('readOwnMemberFactIds', ['default', many]);
+    const at = Array.from({ length: MAX_FACT_IDS }, () => id.open!);
+    const bound = await sendMember('readFactWrittenDates', [at]);
+    const got: unknown = { dates: { frame: datesOf(dates.frame), txn: datesOf(dates.txn) }, own: { frame: namesOf(own.frame), txn: namesOf(own.txn) },
+      bound: { frame: datesOf(bound.frame), txn: datesOf(bound.txn) } };
+    expect(got).toEqual({ dates: both('invalid_params:too_many_ids'), own: both('invalid_params:too_many_ids'), bound: both({ open: day('open') }) });
   });
 
   test('a local caller\'s call over the served client runs with the ids it sent', async () => {
