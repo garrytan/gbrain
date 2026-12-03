@@ -9,7 +9,6 @@
  * and subtree overlap checks the actual file paths inside the requested directory.
  */
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { BrainEngine } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { realpathOrResolve } from './path-confine.ts';
@@ -67,44 +66,54 @@ export function dirIsUnderOrEqual(childDir: string, parentDir: string): boolean 
   return pairUnderOrEqual(cRes, pRes) || pairUnderOrEqual(cReal, pReal) || pairUnderOrEqual(cRes, pReal) || pairUnderOrEqual(cReal, pRes);
 }
 
-/** Decode a stored importer `file://...` URI into a local path, or null if non-file/relative. */
+function decodeRawFileUri(raw: string, allowBareDrive: boolean): string | null {
+  let path = raw.replace(/^localhost(?=\/)/i, '');
+  if (!path || path.includes('\0')) return null;
+  path = path.replace(/(?:%[0-9A-Fa-f]{2})+/g, seq => {
+    try { return decodeURIComponent(seq); } catch { return seq; }
+  });
+  if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1);
+  if (!path || path.includes('\0')) return null;
+  const winDrive = allowBareDrive ? /^[A-Za-z]:(?:[\\/]|$)/ : /^[A-Za-z]:[\\/]/;
+  if (!isAbsolute(path) && !winDrive.test(path)) return null;
+  return path;
+}
+
+/**
+ * Decode a stored importer `file://...` URI into a local path without truncating
+ * literal `#` or `?` characters in legacy unencoded URIs (percent-decodes `%XX`
+ * sequences only).
+ */
 export function filePathFromSourceUri(sourceUri: string | null | undefined): string | null {
   if (!sourceUri || !sourceUri.startsWith(FILE_URI_PREFIX)) return null;
-  try {
-    const decoded = fileURLToPath(sourceUri);
-    if (decoded && !decoded.includes('\0')) return decoded;
-  } catch { /* legacy unencoded file:// URI from import-identity.ts */ }
-  const raw = sourceUri.slice(FILE_URI_PREFIX.length);
-  if (!raw || raw.includes('\0')) return null;
-  if (!isAbsolute(raw) && !/^[A-Za-z]:[\\/]/.test(raw)) return null;
-  return raw;
+  return decodeRawFileUri(sourceUri.slice(FILE_URI_PREFIX.length), false);
 }
 
 function dirPathFromDirUri(dirUri: string | null | undefined): string | null {
   if (!dirUri || !dirUri.startsWith(FILE_URI_PREFIX)) return null;
   if (dirUri === FILE_URI_PREFIX) return '/';
-  try {
-    const decoded = fileURLToPath(dirUri);
-    if (decoded && !decoded.includes('\0')) return decoded;
-  } catch { /* legacy unencoded file:// URI */ }
-  const raw = dirUri.slice(FILE_URI_PREFIX.length);
-  if (!raw || raw.includes('\0')) return null;
-  if (!isAbsolute(raw) && !/^[A-Za-z]:(?:[\\/]|$)/.test(raw)) return null;
-  return raw;
+  return decodeRawFileUri(dirUri.slice(FILE_URI_PREFIX.length), true);
 }
 
 /**
- * Synchronous page-level provenance check: true iff `sourceUri` is an importer
- * `file://...` URI whose file lives inside `dirPath` (symlink-aware).
+ * Exact page-level file identity check: true iff the unsynced page's importer
+ * `file://...` URI points to the exact same canonical file on disk as
+ * `resolve(syncedLocalPath, syncedSourcePath)` (symlink-aware, confined under
+ * `syncedLocalPath`). Unrelated files in the same directory or subdirectories
+ * return false.
  */
-export function pageOriginUnderDir(
-  sourceUri: string | null | undefined,
-  dirPath: string | null | undefined,
+export function sameImportedFile(
+  unsyncedSourceUri: string | null | undefined,
+  syncedLocalPath: string | null | undefined,
+  syncedSourcePath: string | null | undefined,
 ): boolean {
-  if (!dirPath) return false;
-  const filePath = filePathFromSourceUri(sourceUri);
-  if (!filePath) return false;
-  return dirIsUnderOrEqual(dirname(filePath), dirPath);
+  const originFile = filePathFromSourceUri(unsyncedSourceUri);
+  if (!originFile || !syncedLocalPath || !syncedSourcePath) return false;
+  const syncedFile = resolve(syncedLocalPath, syncedSourcePath);
+  if (!dirIsUnderOrEqual(dirname(syncedFile), syncedLocalPath)) return false;
+  const [oRes, oReal] = canonicalForms(originFile);
+  const [sRes, sReal] = canonicalForms(syncedFile);
+  return oRes === sRes || oReal === sReal || oRes === sReal || oReal === sRes;
 }
 
 function isMissingTableStubError(err: unknown): boolean {
@@ -337,12 +346,11 @@ export function duplicateImportErrorText(
       `(do not run 'gbrain delete' on "${lead.source_id}" while sync.repo_path points here, because write-through would remove files on disk).`
     );
   }
-  const exampleSlug = lead.sample_slugs[0] ?? 'people/example';
   return (
     `path "${dirPath}" was already imported into ${detail}. ` +
     `Adding "${targetSourceId}" on the same directory creates duplicate copies on sync. ` +
-    `Either rerun with '--force' to register "${targetSourceId}" alongside "${lead.source_id}", ` +
-    `or confirm "${lead.source_id}" has no write-through root on "${dirPath}" before deleting its database copies (e.g. 'gbrain delete ${exampleSlug} --source ${lead.source_id}').`
+    `Inspect "${lead.source_id}" with 'gbrain list --source ${lead.source_id}', or rerun with '--force' to register "${targetSourceId}" alongside "${lead.source_id}". ` +
+    `Do not delete copies from "${lead.source_id}" until "${targetSourceId}" is synced and verified to hold the latest versions (and confirm "${lead.source_id}" has no write-through root on "${dirPath}").`
   );
 }
 
@@ -354,7 +362,7 @@ export function duplicateImportRefusal(
   const lead = matches[0]!;
   const suggestion = lead.shares_write_root
     ? `Nothing was registered. Source '${lead.source_id}' already tracks '${dirPath}' via sync.repo_path (${lead.live_page_count} live page(s): ${summarizeSamples(lead)}). Run 'gbrain sync' instead of adding a duplicate source, or rerun 'gbrain sources add ${targetSourceId} --path ${dirPath} --force' to keep both sources intentionally. Do not run 'gbrain delete' while sync.repo_path points at '${dirPath}', because write-through would delete files on disk.`
-    : `Nothing was registered. Either rerun 'gbrain sources add ${targetSourceId} --path ${dirPath} --force' to register '${targetSourceId}' alongside '${lead.source_id}', or inspect the ${lead.live_page_count} previously imported page(s) in '${lead.source_id}' (${summarizeSamples(lead)}) and confirm '${lead.source_id}' has no write-through root on '${dirPath}' before removing database copies with 'gbrain delete ${lead.sample_slugs[0] ?? 'people/example'} --source ${lead.source_id}'.`;
+    : `Nothing was registered. Inspect the ${lead.live_page_count} previously imported page(s) in '${lead.source_id}' (${summarizeSamples(lead)}) with 'gbrain list --source ${lead.source_id}', or rerun 'gbrain sources add ${targetSourceId} --path ${dirPath} --force' to register '${targetSourceId}' alongside '${lead.source_id}'. Sync and verify '${targetSourceId}' holds the latest copies before deleting stale database copies from '${lead.source_id}' (and confirm '${lead.source_id}' has no write-through root on '${dirPath}').`;
   return opError(
     'overlapping_path',
     duplicateImportErrorText(targetSourceId, dirPath, matches),
@@ -376,12 +384,12 @@ export function formatDuplicateImportWarning(
   for (const m of matches) {
     if (m.shares_write_root) {
       lines.push(
-        `${prefix} Warning: ${m.live_page_count} page(s) from this directory already exist in source '${m.source_id}' (${summarizeSamples(m)}), which also points here via sync.repo_path. Reads prefer '${targetSourceId}'; unset sync.repo_path (or set sync.write_through false) before removing database copies from '${m.source_id}' so files on disk are not deleted.`,
+        `${prefix} Warning: ${m.live_page_count} page(s) from this directory already exist in source '${m.source_id}' (${summarizeSamples(m)}), which also points here via sync.repo_path. After syncing '${targetSourceId}', reads prefer '${targetSourceId}'; unset sync.repo_path (or set sync.write_through false) before removing any confirmed duplicate from '${m.source_id}' so files on disk are not deleted.`,
       );
     } else {
       const exampleSlug = m.sample_slugs[0] ?? 'people/example';
       lines.push(
-        `${prefix} Warning: ${m.live_page_count} page(s) from this directory already exist in source '${m.source_id}' (${summarizeSamples(m)}). Reads prefer '${targetSourceId}'; after confirming '${m.source_id}' has no write-through root on this directory, remove stale database copies with: gbrain delete ${exampleSlug} --source ${m.source_id}`,
+        `${prefix} Warning: ${m.live_page_count} page(s) from this directory already exist in source '${m.source_id}' (${summarizeSamples(m)}). After syncing '${targetSourceId}', reads prefer '${targetSourceId}'; compare both sources ('gbrain list --source ${m.source_id}' and 'gbrain get ${exampleSlug} --source ${targetSourceId}') to confirm '${targetSourceId}' holds the latest copies before removing stale database copies from '${m.source_id}' (and confirm '${m.source_id}' has no write-through root on this directory).`,
       );
     }
   }

@@ -6,6 +6,7 @@ import { enforceClientSlugFence, enforceSubagentSlugFence, validatePageSlug } fr
 import { pageMutationSource, submitPageMutation } from '../persistence/page-mutations.ts';
 import { PAGE_MUTATION_PARAMS, REASON_PARAM, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { EDIT_PAGE_MAX_EDITS, parseEditWithin, parsePageEdits } from '../persistence/page-edit.ts';
+import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
 
 const edit_page: Operation = {
   name: 'edit_page',
@@ -43,7 +44,7 @@ const edit_page: Operation = {
   scope: 'write',
   area: 'pages',
   handler: async (ctx, p) => {
-    pageMutationSource(ctx, p, 'edit_page');
+    const sourceId = pageMutationSource(ctx, p, 'edit_page');
     parsePageEdits(p.edits);
     parseEditWithin(p.within);
     if (ctx.dryRun) {
@@ -54,7 +55,7 @@ const edit_page: Operation = {
       }
       return { dry_run: true, action: 'edit_page', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'edit_page', params: p });
+    return submitPageMutation(ctx, { operation: 'edit_page', params: p }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
   },
 };
 

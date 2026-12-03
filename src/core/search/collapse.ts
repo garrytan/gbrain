@@ -36,7 +36,7 @@ import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
-import { pageOriginUnderDir } from '../duplicate-import-check.ts';
+import { sameImportedFile } from '../duplicate-import-check.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 
 export type CollapseReason = 'twin' | 'redirect' | 'family';
@@ -223,6 +223,7 @@ interface TwinMeta {
   id: number;
   source_id: string;
   updated_at: Date | string | null;
+  source_path: string | null;
   source_uri: string | null;
   local_path: string | null;
   last_sync_at: Date | string | null;
@@ -243,7 +244,7 @@ async function readTwinMeta(engine: BrainEngine, ids: number[]): Promise<Map<num
   if (ids.length === 0 || typeof engine.executeRaw !== 'function') return out;
   try {
     const rows = await engine.executeRaw<TwinMeta>(
-      `SELECT p.id, p.source_id, p.updated_at, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
+      `SELECT p.id, p.source_id, p.updated_at, p.source_path, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
          FROM pages p
          LEFT JOIN sources s ON s.id = p.source_id
         WHERE p.id = ANY($1::int[])`,
@@ -354,8 +355,8 @@ export async function collapseResults(
     const ma = twinMeta.get(a.page_id);
     const mb = twinMeta.get(b.page_id);
     const importedPair =
-      (!isTwinSynced(ma) && isTwinSynced(mb) && pageOriginUnderDir(ma?.source_uri, mb?.local_path)) ||
-      (!isTwinSynced(mb) && isTwinSynced(ma) && pageOriginUnderDir(mb?.source_uri, ma?.local_path));
+      (!isTwinSynced(ma) && isTwinSynced(mb) && sameImportedFile(ma?.source_uri, mb?.local_path, mb?.source_path)) ||
+      (!isTwinSynced(mb) && isTwinSynced(ma) && sameImportedFile(mb?.source_uri, ma?.local_path, ma?.source_path));
     if (!copies(a, b, TWIN_OVERLAP) && !importedPair) continue;
     if (preferSecondTwin(a, b)) {
       order.set(k, Math.min(order.get(k)!, order.get(twin)! - 0.5));

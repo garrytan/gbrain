@@ -430,12 +430,16 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
     `  federated: ${fed}${fed ? ' — appears in cross-source default search' : ' — only searched when explicitly named via --source'}`,
   );
   const notices = await reportAddOutcome({ id, chosen: ghKind || gKind ? true : federated, federated: fed, path: finalRemoteUrl || ghKind || gKind ? null : created.local_path, json, say });
-  const duplicateImport = force && created.local_path && !finalRemoteUrl && !ghKind && !gKind
-    ? await (await import('../core/duplicate-import-check.ts')).findPriorDirectoryImport(engine, created.local_path, id)
-    : [];
-  if (duplicateImport.length > 0) {
-    const { formatDuplicateImportWarning } = await import('../core/duplicate-import-check.ts');
-    say(formatDuplicateImportWarning(id, duplicateImport));
+  let duplicateImport: import('../core/duplicate-import-check.ts').PriorDirectoryImport[] = [];
+  if (force && created.local_path && !finalRemoteUrl && !ghKind && !gKind) {
+    try {
+      const dupMod = await import('../core/duplicate-import-check.ts');
+      duplicateImport = await dupMod.findPriorDirectoryImport(engine, created.local_path, id);
+      if (duplicateImport.length > 0) say(dupMod.formatDuplicateImportWarning(id, duplicateImport));
+    } catch (err) {
+      (await import('../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
+      console.error(`[gbrain] Warning: could not check for prior duplicate imports: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   const next = !fed && federated === null ? await noGrantFloorNext(engine, id).catch(() => null) : null;
   if (next) say(`  next: ${next.command} — ${next.why}`);

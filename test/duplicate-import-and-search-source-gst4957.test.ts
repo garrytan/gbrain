@@ -33,7 +33,7 @@ import { runImport } from '../src/commands/import.ts';
 import { addSource, SourceOpError } from '../src/core/sources-ops.ts';
 import { managedSourceAddInput } from '../src/core/persistence/managed-sources.ts';
 import { runManagedSourceLifecycle, topologyIntent } from '../src/core/persistence/source-lifecycle.ts';
-import { boundDuplicateImportReceipt, findPriorDirectoryImport, formatDuplicateImportWarning } from '../src/core/duplicate-import-check.ts';
+import { boundDuplicateImportReceipt, duplicateImportRefusal, filePathFromSourceUri, findPriorDirectoryImport, formatDuplicateImportWarning, sameImportedFile } from '../src/core/duplicate-import-check.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { operationsByName } from '../src/core/operations.ts';
 const executeOperation = (name: string, params: Record<string, unknown>, ctx: OperationContext) => operationsByName[name]!.handler(ctx, params);
@@ -253,7 +253,8 @@ describe.each(backends.map(url => [engineName(url), url] as const))('GST-4957 du
       }
       expect(warnLines.join('')).toContain("[gbrain sync] Warning:");
       expect(warnLines.join('')).toContain("source 'default'");
-      expect(warnLines.join('')).toContain("gbrain delete companies/acme-example --source default");
+      expect(warnLines.join('')).toContain("gbrain get companies/acme-example --source notes");
+      expect(warnLines.join('')).not.toContain("gbrain delete");
 
       // collapseResults keeps scores monotonic when a lower-scored synced twin supersedes a higher-scored stale default twin
       const [defRow] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/alice-example'");
@@ -676,10 +677,211 @@ describe('GST-4957 Pass 1 review hardening regressions', () => {
     expect(bounded.truncated_sources).toBe(15);
     expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThan(6000);
 
-    // 4. maybeDuplicateImportNotice is a no-op on up_to_date sync status
+    // 4. maybeDuplicateImportNotice is a no-op on up_to_date and incremental synced status (runs on first_sync)
     let queries = 0;
     const spyEngine = { executeRaw: async () => { queries++; return []; } } as unknown as BrainEngine;
     await maybeDuplicateImportNotice(spyEngine, 'notes', 'up_to_date');
+    await maybeDuplicateImportNotice(spyEngine, 'notes', 'synced');
     expect(queries).toBe(0);
   });
+});
+
+describe('GST-4957 Pass 2 review hardening regressions', () => {
+  test('remote get_page redacts local file: source_uri while preserving non-file URIs and local reads', () =>
+    managedBrain(async ({ engine, root }) => {
+      const notesDir = makeNotesDir(join(root, '..'), 'redact-notes');
+      writeFileSync(
+        join(notesDir, 'people', 'alice-example.md'),
+        personDoc('Alice Example', 'World bio for redaction check.', 'visibility: world\n'),
+      );
+      await runImport(engine, [notesDir, '--no-embed']);
+
+      const localCtx = await makeCtx(engine, false);
+      const remoteCtx = await makeCtx(engine, true);
+
+      const localPage = await executeOperation('get_page', { slug: 'people/alice-example' }, localCtx) as { source_uri?: string | null };
+      expect(localPage.source_uri).toMatch(/^file:\/\//);
+
+      const remotePage = await executeOperation('get_page', { slug: 'people/alice-example' }, remoteCtx) as { source_uri?: string | null };
+      expect(remotePage.source_uri).toBeNull();
+
+      // Non-file source_uri (e.g. https URL) remains visible on remote get_page
+      await engine.executeRaw(
+        `UPDATE pages SET source_uri = 'https://example.com/alice' WHERE source_id = 'default' AND slug = 'people/alice-example'`,
+      );
+      const remoteHttp = await executeOperation('get_page', { slug: 'people/alice-example' }, remoteCtx) as { source_uri?: string | null };
+      expect(remoteHttp.source_uri).toBe('https://example.com/alice');
+    }));
+
+  test('edit_page, append_page, and delete_page name the twin source_id on revision mismatch without leaking private sources', () =>
+    managedBrain(async ({ engine, root }) => {
+      const notesDir = makeNotesDir(join(root, '..'), 'edit-loop-notes');
+      writeFileSync(
+        join(notesDir, 'people', 'alice-example.md'),
+        personDoc('Alice Example', 'Original tier1 text.', 'visibility: world\n'),
+      );
+      await runImport(engine, [notesDir, '--no-embed']);
+      await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'notes', localPath: notesDir, federated: true, force: true }));
+      await performSync(engine, { sourceId: 'notes', noPull: true, noEmbed: true });
+      await new Promise(r => setTimeout(r, 25));
+      writeFileSync(
+        join(notesDir, 'people', 'alice-example.md'),
+        personDoc('Alice Example', 'Updated tier2 text in notes.', 'visibility: world\n'),
+      );
+      await performSync(engine, { sourceId: 'notes', noPull: true, noEmbed: true });
+
+      const ctx = await makeCtx(engine, false);
+      const got = await executeOperation('get_page', { slug: 'people/alice-example', include_content: true }, ctx) as { source_id: string; revision: string };
+      expect(got.source_id).toBe('notes');
+
+      // edit_page without source_id targets default, refuses with revision_conflict naming source notes
+      let editErr: unknown;
+      try {
+        await executeOperation('edit_page', {
+          slug: 'people/alice-example',
+          expected_revision: got.revision,
+          edits: [{ old_text: 'Updated tier2 text in notes.', new_text: 'Edited text.' }],
+        }, ctx);
+      } catch (e) { editErr = e; }
+      expect((editErr as { code?: string })?.code).toBe('revision_conflict');
+      expect((editErr as { suggestion?: string })?.suggestion).toContain('source notes');
+      expect((editErr as { fix?: { mcp?: { arguments?: Record<string, unknown> } } })?.fix?.mcp?.arguments).toMatchObject({
+        slug: 'people/alice-example',
+        source_id: 'notes',
+      });
+
+      // append_page without source_id refuses with revision_changed naming source notes
+      let appendErr: unknown;
+      try {
+        await executeOperation('append_page', {
+          slug: 'people/alice-example',
+          expected_revision: got.revision,
+          request_id: '00000000-0000-4000-8000-000000004957',
+          text: 'Appended note.',
+        }, ctx);
+      } catch (e) { appendErr = e; }
+      expect((appendErr as { code?: string })?.code).toBe('revision_changed');
+      expect((appendErr as { suggestion?: string })?.suggestion).toContain('source notes');
+
+      // delete_page without source_id refuses with revision_conflict naming source notes (does not delete default)
+      let delErr: unknown;
+      try {
+        await executeOperation('delete_page', {
+          slug: 'people/alice-example',
+          expected_revision: got.revision,
+        }, ctx);
+      } catch (e) { delErr = e; }
+      expect((delErr as { code?: string })?.code).toBe('revision_conflict');
+      expect((delErr as { suggestion?: string })?.suggestion).toContain('source notes');
+      expect((await engine.getPage('people/alice-example', { sourceId: 'default' }))?.deleted_at ?? null).toBeNull();
+
+      // Private twin in notes must NEVER be named to a remote caller on revision mismatch
+      await new Promise(r => setTimeout(r, 25));
+      writeFileSync(
+        join(notesDir, 'people', 'alice-example.md'),
+        personDoc('Alice Example', 'Private secret body.', 'visibility: private\n'),
+      );
+      await performSync(engine, { sourceId: 'notes', noPull: true, noEmbed: true });
+      const privNotesSnap = await engine.readPageSnapshot('people/alice-example', { sourceId: 'notes' });
+      const remoteCtx = await makeCtx(engine, true);
+      let remoteEditErr: unknown;
+      try {
+        await executeOperation('edit_page', {
+          slug: 'people/alice-example',
+          expected_revision: privNotesSnap!.revision,
+          edits: [{ old_text: 'Original tier1 text.', new_text: 'Probe.' }],
+        }, remoteCtx);
+      } catch (e) { remoteEditErr = e; }
+      expect((remoteEditErr as { code?: string })?.code).toBe('revision_conflict');
+      expect((remoteEditErr as { suggestion?: string })?.suggestion ?? '').not.toContain('source notes');
+    }));
+
+  test('exact file identity prevents sibling/subdir hijack, symmetric sourceIds honors newer default edit, and code imports record provenance', () =>
+    managedBrain(async ({ engine, root }) => {
+      const parent = join(root, '..');
+      const vaultDir = join(parent, 'vault-exact');
+      mkdirSync(join(vaultDir, 'archive', 'projects'), { recursive: true });
+      mkdirSync(join(vaultDir, 'projects'), { recursive: true });
+      // Two distinct files in the same directory tree that naturally share slug projects/overview
+      writeFileSync(
+        join(vaultDir, 'archive', 'projects', 'overview.md'),
+        personDoc('Archive Overview', 'Historical quarterly retrospective budget archive ledger.'),
+      );
+      // Import only vault-exact/archive/ into default -> source_uri points at vault-exact/archive/projects/overview.md
+      await runImport(engine, [join(vaultDir, 'archive'), '--no-embed']);
+      // Remove archive/ and place a completely distinct projects/overview.md at vault-exact/projects/overview.md
+      rmSync(join(vaultDir, 'archive'), { recursive: true, force: true });
+      writeFileSync(
+        join(vaultDir, 'projects', 'overview.md'),
+        personDoc('Current Overview', 'Active Kubernetes deployment rollout cluster operations.'),
+      );
+      await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'vault', localPath: vaultDir, federated: true, force: true }));
+      await performSync(engine, { sourceId: 'vault', noPull: true, noEmbed: true });
+
+      await engine.executeRaw(`UPDATE pages SET updated_at = now() - interval '2 hours' WHERE source_id = 'default' AND slug = 'projects/overview'`);
+      await engine.executeRaw(`UPDATE pages SET updated_at = now() WHERE source_id = 'vault' AND slug = 'projects/overview'`);
+
+      // Exact file check rejects archive/projects/overview.md vs projects/overview.md
+      expect(sameImportedFile(`file://${join(vaultDir, 'archive', 'projects', 'overview.md')}`, vaultDir, 'projects/overview.md')).toBe(false);
+      expect(sameImportedFile(`file://${join(vaultDir, 'projects', 'overview.md')}`, vaultDir, 'projects/overview.md')).toBe(true);
+      expect(sameImportedFile(`file://${join(vaultDir, 'projects', 'overview.md')}`, vaultDir, '../../etc/passwd')).toBe(false);
+
+      const ctx = await makeCtx(engine, false);
+      // Unqualified get_page must NOT hijack default:projects/overview to vault:projects/overview
+      const got = await executeOperation('get_page', { slug: 'projects/overview' }, ctx) as { source_id: string; compiled_truth: string };
+      expect(got.source_id).toBe('default');
+      expect(got.compiled_truth).toContain('Historical quarterly retrospective');
+
+      // Search must keep both distinct pages
+      const hits = await executeOperation('search', { query: 'overview', limit: 10 }, ctx) as SearchResult[];
+      expect(hits.filter(h => h.slug === 'projects/overview').map(h => h.source_id).sort()).toEqual(['default', 'vault']);
+
+      // Symmetric sourceIds order: when synced source is listed BEFORE default, a strictly newer default edit still wins get_page
+      const symDir = makeNotesDir(parent, 'sym-notes');
+      await runImport(engine, [symDir, '--no-embed']);
+      await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'sym', localPath: symDir, federated: true, force: true }));
+      await performSync(engine, { sourceId: 'sym', noPull: true, noEmbed: true });
+      await engine.executeRaw(`UPDATE pages SET updated_at = now() - interval '1 hour' WHERE source_id = 'sym' AND slug = 'people/alice-example'`);
+      await engine.executeRaw(`UPDATE pages SET updated_at = now() WHERE source_id = 'default' AND slug = 'people/alice-example'`);
+      const symFirstCtx: OperationContext = { ...ctx, localFederatedSourceIds: ['sym', 'default'] };
+      const symGot = await executeOperation('get_page', { slug: 'people/alice-example' }, symFirstCtx) as { source_id: string };
+      expect(symGot.source_id).toBe('default');
+
+      // Code file imported into default stamps source_uri so registering that dir refuses with overlapping_path
+      const codeDir = join(parent, 'code-only-dir');
+      mkdirSync(codeDir, { recursive: true });
+      writeFileSync(join(codeDir, 'helper.ts'), 'export function addNumbers(a: number, b: number): number { return a + b; }\n');
+      await runImport(engine, [codeDir, '--no-embed'], { strategy: 'code' });
+      let codeErr: unknown;
+      try {
+        await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'code-src', localPath: codeDir }));
+      } catch (e) { codeErr = e; }
+      expect((codeErr as { code?: string })?.code).toBe('overlapping_path');
+    }));
+
+  test('legacy raw file:// URIs with #, ?, and % decode without truncation and refusal/warning never recommend blind gbrain delete', () =>
+    managedBrain(async ({ engine, root }) => {
+      expect(filePathFromSourceUri('file:///vault/C#/notes.md')).toBe('/vault/C#/notes.md');
+      expect(filePathFromSourceUri('file:///vault/what?/notes.md')).toBe('/vault/what?/notes.md');
+      expect(filePathFromSourceUri('file:///vault/my%20notes/C%23/a.md')).toBe('/vault/my notes/C#/a.md');
+      expect(filePathFromSourceUri('file:///vault/100% done/a.md')).toBe('/vault/100% done/a.md');
+      expect(filePathFromSourceUri('file:///C:/Users/notes/a.md')).toBe('C:/Users/notes/a.md');
+      expect(filePathFromSourceUri('file://evil.example/etc/passwd')).toBeNull();
+
+      // End-to-end directory containing literal '#' in its path is detected and blocked on sources add
+      const hashDir = makeNotesDir(join(root, '..'), 'notes#v2');
+      await runImport(engine, [hashDir, '--no-embed']);
+      let hashErr: unknown;
+      try {
+        await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'hash-notes', localPath: hashDir }));
+      } catch (e) { hashErr = e; }
+      expect((hashErr as { code?: string })?.code).toBe('overlapping_path');
+
+      // Refusal and warning wording never instruct running gbrain delete before syncing/verifying destination
+      const sampleMatch = [{ source_id: 'default', source_ref: hashDir, live_page_count: 2, sample_slugs: ['people/alice-example'] }];
+      const refusal = duplicateImportRefusal('hash-notes', hashDir, sampleMatch);
+      expect(refusal.message).not.toContain('gbrain delete');
+      expect(refusal.suggestion ?? '').not.toContain('gbrain delete');
+      expect(formatDuplicateImportWarning('hash-notes', sampleMatch)).not.toContain('gbrain delete');
+    }));
 });

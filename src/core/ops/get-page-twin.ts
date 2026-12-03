@@ -1,14 +1,14 @@
 /**
- * GST-4957: When an unqualified federated `get_page` lands on an unsynced
- * copy (for example, a page imported into `default` before adding a synced
- * source on the same folder), prefer a fresher actively synced twin within
- * the caller's visible source scope.
+ * GST-4957: When an unqualified federated `get_page` resolves a duplicated
+ * slug across an unsynced source and an actively synced source, select the
+ * fresher twin symmetrically regardless of `sourceIds` order (synced wins on
+ * newer or tied `updated_at`; unsynced wins when strictly newer).
  *
  * Requires page-level copy evidence (matching `collapse.ts`): either the
- * unsynced page's importer `source_uri` (`file://...`) lives inside the
- * synced source's `local_path`, or the two pages share normalized body hash
- * or word overlap >= `TWIN_OVERLAP`. Unrelated pages that merely share a slug
- * stay untouched on their primary source.
+ * unsynced page's importer `source_uri` (`file://...`) matches the synced
+ * page's exact file `resolve(local_path, source_path)`, or the two pages share
+ * normalized body hash or word overlap >= `TWIN_OVERLAP`. Unrelated pages
+ * that merely share a slug stay untouched on their primary source.
  *
  * Preserves:
  * - Explicit `--source` pins (never switches when caller named a source).
@@ -22,7 +22,7 @@ import { ALL_SOURCES } from '../source-resolver.ts';
 import { isPrivatePageForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
-import { pageOriginUnderDir } from '../duplicate-import-check.ts';
+import { sameImportedFile } from '../duplicate-import-check.ts';
 import { TWIN_OVERLAP, wordSet, overlap } from '../search/collapse.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
@@ -30,6 +30,7 @@ interface TwinCandidateRow {
   id: number;
   source_id: string;
   updated_at: Date | string | null;
+  source_path: string | null;
   source_uri: string | null;
   local_path: string | null;
   last_sync_at: Date | string | null;
@@ -72,7 +73,7 @@ export async function resolvePreferredPageSnapshot(
     const scopeClause = sourceOpts.sourceIds ? ' AND p.source_id = ANY($2::text[])' : '';
     const params: unknown[] = sourceOpts.sourceIds ? [slug, sourceOpts.sourceIds] : [slug];
     candidates = await ctx.engine.executeRaw<TwinCandidateRow>(
-      `SELECT p.id, p.source_id, p.updated_at, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
+      `SELECT p.id, p.source_id, p.updated_at, p.source_path, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
          FROM pages p
          JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
         WHERE p.slug = $1${scopeClause}
@@ -87,18 +88,24 @@ export async function resolvePreferredPageSnapshot(
 
   const currentSource = snapshot.page.source_id ?? 'default';
   const current = candidates.find(c => c.source_id === currentSource);
-  if (!current || isSynced(current)) return snapshot;
+  if (!current) return snapshot;
 
+  const currentSynced = isSynced(current);
   const currentMs = toMs(current.updated_at);
-  const fresherSynced = candidates.filter(
-    c => c.source_id !== currentSource && isSynced(c) && toMs(c.updated_at) >= currentMs,
-  );
-  if (!fresherSynced.length) return snapshot;
+  const betterCandidates = candidates.filter(c => {
+    if (c.source_id === currentSource || isSynced(c) === currentSynced) return false;
+    const candMs = toMs(c.updated_at);
+    return currentSynced ? candMs > currentMs : candMs >= currentMs;
+  });
+  if (!betterCandidates.length) return snapshot;
 
   const qualifying: TwinCandidateRow[] = [];
   const needBodyCheck: TwinCandidateRow[] = [];
-  for (const cand of fresherSynced) {
-    if (pageOriginUnderDir(current.source_uri, cand.local_path)) {
+  for (const cand of betterCandidates) {
+    const sameFile = currentSynced
+      ? sameImportedFile(cand.source_uri, current.local_path, current.source_path)
+      : sameImportedFile(current.source_uri, cand.local_path, cand.source_path);
+    if (sameFile) {
       qualifying.push(cand);
     } else {
       needBodyCheck.push(cand);

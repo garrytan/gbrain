@@ -12,6 +12,7 @@ import { decideImportIdentity, collidingSlugOwner, fileOriginUri } from './impor
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname, resolve } from 'path';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
@@ -1051,7 +1052,7 @@ export async function importFromFile(
   if (isCodeFilePath(relativePath)) {
     return importCodeFile(engine, relativePath, content, {
       noEmbed: opts.noEmbed,
-      sourceId: opts.sourceId, history: opts.history,
+      sourceId: opts.sourceId, history: opts.history, source_uri: pathToFileURL(resolve(filePath)).href,
     });
   }
 
@@ -1207,7 +1208,7 @@ export async function importCodeFile(
   engine: BrainEngine,
   relativePath: string,
   content: string,
-  opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: import('./page-state/versions.ts').VersionHistory;
+  opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; source_uri?: string; history?: import('./page-state/versions.ts').VersionHistory;
     prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult> } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
@@ -1361,6 +1362,7 @@ export async function importCodeFile(
       // putPage COALESCEs, so a NULL here would never overwrite a good value
       // but would also never backfill a row imported before this line existed.
       source_path: relativePath,
+      ...(opts.source_uri && (!existing?.source_uri || existing.source_uri.startsWith('file:')) ? { source_uri: opts.source_uri } : {}),
       // `content` is authoritative source text (disk file, or the row's own
       // body via reindex-code): an emptied file is a deliberate clear.
     }, { ...txOpts, allowEmptyOverwrite: true });
@@ -1827,6 +1829,7 @@ export interface ImportImageOptions {
    * with sourceId would TS-error on the importImageFile branch.
    */
   sourceId?: string;
+  source_uri?: string;
 }
 
 /** Module-level limiter so concurrent imports across files share the budget. */
@@ -1999,6 +2002,7 @@ export async function importImageFile(
       frontmatter,
       content_hash: hash,
       source_path: relativePath,
+      ...((opts.source_uri ?? (!opts.prepare ? pathToFileURL(resolve(filePath)).href : undefined)) && (!existing?.source_uri || existing.source_uri.startsWith('file:')) ? { source_uri: opts.source_uri ?? pathToFileURL(resolve(filePath)).href } : {}),
     },
     // The image bytes are the source of truth and the body is OCR-derived:
     // a changed image whose OCR yields nothing legitimately blanks the body.

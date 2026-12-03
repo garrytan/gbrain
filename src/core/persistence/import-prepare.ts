@@ -268,9 +268,9 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ? pathToFileURL(realpathOrResolve(p.inputPath)).href
     : undefined;
   const result = image
-    ? await importImageFile(engine, p.inputPath, p.sourcePath, { ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare })
+    ? await importImageFile(engine, p.inputPath, p.sourcePath, { ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare, ...(externalOriginUri ? { source_uri: externalOriginUri } : {}) })
     : code
-    ? await importCodeFile(engine, p.sourcePath, content, { ...source, noEmbed: true, prepare })
+    ? await importCodeFile(engine, p.sourcePath, content, { ...source, noEmbed: true, prepare, ...(externalOriginUri ? { source_uri: externalOriginUri } : {}) })
     : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
