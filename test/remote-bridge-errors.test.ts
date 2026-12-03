@@ -358,4 +358,128 @@ describe('core surface bridge enforces parameter narrowing and omits request_too
       expect(getPageProps).toEqual(['slug']);
     } finally { await b.close(); }
   });
+
+  test('preserves strict-host passthrough fields (_meta, dry_run, room) while stripping full-only and prototype keys', async () => {
+    const strictHost: RemoteToolDefs = {
+      server: HOST,
+      tools: [
+        {
+          name: 'put_page',
+          description: 'Write page',
+          inputSchema: {
+            type: 'object' as const,
+            properties: {
+              slug: { type: 'string' },
+              content: { type: 'string' },
+              drop_timeline: { type: 'boolean' },
+              _meta: { type: 'object' },
+              dry_run: { type: 'boolean' },
+              room: { type: 'array' },
+              constructor: { type: 'string' },
+              toString: { type: 'string' },
+            },
+            required: ['slug', 'content', 'constructor'],
+            additionalProperties: false,
+          } as RemoteToolDefs['tools'][number]['inputSchema'],
+        },
+      ],
+    };
+    const b = await startBridge({ surface: 'core', list: async () => strictHost });
+    try {
+      const listed = (await b.client.listTools()).tools;
+      expect(listed.map(t => t.name)).toEqual(['put_page']);
+      const schema = listed[0]!.inputSchema as { properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
+      expect(Object.keys(schema.properties ?? {}).sort()).toEqual(['_meta', 'content', 'dry_run', 'room', 'slug']);
+      expect(schema.required).toEqual(['slug', 'content']);
+      expect(schema.additionalProperties).toBe(false);
+    } finally { await b.close(); }
+  });
+
+  test('retries core discovery on the next tools/list after a transient timeout, error, or malformed payload and logs a warning', async () => {
+    const verbsHost: RemoteToolDefs = {
+      server: HOST,
+      tools: [
+        { name: 'recall', description: 'Recall', inputSchema: { type: 'object' as const, properties: { query: { type: 'string' } } } },
+        { name: 'request_tools', description: 'Discover', inputSchema: { type: 'object' as const } },
+      ],
+    };
+    let attempt = 0;
+    const b = await startBridge({
+      surface: 'core',
+      list: async () => verbsHost,
+      forward: async (_c, name) => {
+        if (name === 'request_tools') {
+          attempt++;
+          if (attempt === 1) throw new Error('ETIMEDOUT');
+          if (attempt === 2) return { isError: true, content: [{ type: 'text', text: '{"code":"timeout"}' }] };
+          if (attempt === 3) return { content: [{ type: 'text', text: 'not-json' }] };
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                tools: [{ name: 'search', description: 'Search', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }],
+              }),
+            }],
+          };
+        }
+        return { content: [{ type: 'text', text: '{}' }] };
+      },
+    });
+    try {
+      expect((await b.client.listTools()).tools.map(t => t.name)).toEqual(['recall']);
+      expect((await b.client.listTools()).tools.map(t => t.name)).toEqual(['recall']);
+      expect((await b.client.listTools()).tools.map(t => t.name)).toEqual(['recall']);
+      expect(b.logs.filter(l => l.includes('core tool discovery')).length).toBe(3);
+
+      const recovered = (await b.client.listTools()).tools;
+      expect(recovered.map(t => t.name).sort()).toEqual(['recall', 'search']);
+      expect(attempt).toBe(4);
+
+      const cached = (await b.client.listTools()).tools;
+      expect(cached.map(t => t.name).sort()).toEqual(['recall', 'search']);
+      expect(attempt).toBe(4);
+    } finally { await b.close(); }
+  });
+
+  test('shares one in-flight core discovery request across concurrent tools/list calls', async () => {
+    const verbsHost: RemoteToolDefs = {
+      server: HOST,
+      tools: [
+        { name: 'recall', description: 'Recall', inputSchema: { type: 'object' as const, properties: { query: { type: 'string' } } } },
+        { name: 'request_tools', description: 'Discover', inputSchema: { type: 'object' as const } },
+      ],
+    };
+    let forwardCalls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const b = await startBridge({
+      surface: 'core',
+      list: async () => verbsHost,
+      forward: async (_c, name) => {
+        if (name === 'request_tools') {
+          forwardCalls++;
+          await gate;
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                tools: [{ name: 'search', description: 'Search', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }],
+              }),
+            }],
+          };
+        }
+        return { content: [{ type: 'text', text: '{}' }] };
+      },
+    });
+    try {
+      const p1 = b.client.listTools();
+      const p2 = b.client.listTools();
+      await new Promise(r => setTimeout(r, 25));
+      release();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(forwardCalls).toBe(1);
+      expect(r1.tools.map(t => t.name).sort()).toEqual(['recall', 'search']);
+      expect(r2.tools.map(t => t.name).sort()).toEqual(['recall', 'search']);
+    } finally { await b.close(); }
+  });
 });

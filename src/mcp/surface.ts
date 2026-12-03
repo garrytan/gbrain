@@ -37,7 +37,7 @@ import type { Notice } from '../core/agent-output.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
-import { isMcpSurface, type McpSurface } from './surface-names.ts';
+import { isMcpSurface, type McpSurface } from '../core/mcp-surface-names.ts';
 export { isMcpSurface, type McpSurface };
 import { opError } from '../core/ops/contract.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../core/minions/tools/brain-tool-allowlist.ts';

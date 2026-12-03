@@ -1,5 +1,5 @@
 import type { GBrainConfig } from '../../core/config.ts';
-import { isMcpSurface } from '../../mcp/surface-names.ts';
+import { isMcpSurface } from '../../core/mcp-surface-names.ts';
 
 /**
  * File-plane setter for `mcp_surface` (read by `gbrain serve` via `loadConfig()`).

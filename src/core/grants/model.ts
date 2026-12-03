@@ -1,7 +1,7 @@
 import { assertAllowedScopes, hasScope, parseScopeString } from '../scope.ts';
 import { coerceLegacyPermissions, normalizeTokenScopes, parseLegacyOperationGrant, parseLegacyTokenScope, parseTakesHoldersAllowList } from '../legacy-token-scope.ts';
 import { NO_SOURCES, isValidSourceId } from '../source-id.ts';
-import { isMcpSurface } from '../../mcp/surface-names.ts';
+import { isMcpSurface } from '../mcp-surface-names.ts';
 import { pgArray } from './encoding.ts';
 
 export const GRANT_PROFILES = ['memory-reader', 'memory-writer', 'coding-agent', 'operator', 'delegating-agent', 'full'] as const;

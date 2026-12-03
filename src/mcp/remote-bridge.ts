@@ -96,6 +96,51 @@ export async function startRemoteStdioBridge(cfg: GBrainConfig, opts: RemoteBrid
   }
 }
 
+const STRICT_PASSTHROUGH_KEYS = new Set(['_meta', 'dry_run', 'room']);
+
+/** Intersect a host tool schema's properties/required with the core surface params (keeping strict-host passthrough keys). */
+function narrowCoreToolSchema(tool: Tool, op: OperationMeta | undefined, surface: McpSurface): Tool {
+  if (surface !== 'core' || !op) return tool;
+  const listed = filterOpsForSurface([op], surface)[0];
+  const schema = tool.inputSchema as { properties?: Record<string, unknown>; required?: unknown[] } | undefined;
+  if (!listed || !schema || typeof schema !== 'object' || !schema.properties || typeof schema.properties !== 'object') return tool;
+  const allowed = listed.params;
+  const properties = Object.fromEntries(Object.entries(schema.properties).filter(([k]) => Object.hasOwn(allowed, k) || STRICT_PASSTHROUGH_KEYS.has(k)));
+  const required = Array.isArray(schema.required) ? schema.required.filter((k): k is string => typeof k === 'string' && Object.hasOwn(allowed, k)) : undefined;
+  return { ...tool, inputSchema: { ...schema, properties, ...(required !== undefined ? { required } : {}) } as Tool['inputSchema'] };
+}
+
+/** Discover core tools hidden behind a host's narrowed advertise list via request_tools; returns true once resolved. */
+async function discoverCoreTools(
+  cfg: GBrainConfig,
+  forward: typeof forwardRemoteToolCall,
+  missing: string[],
+  timeoutMs: number,
+  revealedDefs: Map<string, Tool>,
+  log: (line: string) => void,
+): Promise<boolean> {
+  try {
+    const res = await forward(cfg, 'request_tools', { tools: missing }, { clientName: BRIDGE_CLIENT_NAME, timeoutMs: Math.min(timeoutMs, 15_000) });
+    if (res.isError) {
+      log(`${BRIDGE_LOG_PREFIX} core tool discovery returned error; keeping host-advertised tools and retrying on next tools/list`);
+      return false;
+    }
+    const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
+    const parsed = text ? JSON.parse(text) as { tools?: unknown } : null;
+    if (!Array.isArray(parsed?.tools)) {
+      log(`${BRIDGE_LOG_PREFIX} core tool discovery returned unexpected payload; retrying on next tools/list`);
+      return false;
+    }
+    for (const t of parsed.tools as Tool[]) {
+      if (typeof t?.name === 'string' && CORE_OPS.has(t.name) && isPlainObject(t.inputSchema)) revealedDefs.set(t.name, t);
+    }
+    return true;
+  } catch (err) {
+    log(`${BRIDGE_LOG_PREFIX} core tool discovery failed (${err instanceof Error ? err.message : String(err)}); retrying on next tools/list`);
+    return false;
+  }
+}
+
 async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: StdioLifecycleDeps, log: (line: string) => void, home: string): Promise<void> {
   const remote = cfg.remote_mcp;
   const mcpUrl = remote?.mcp_url ?? '';
@@ -133,18 +178,6 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     log(`${BRIDGE_LOG_PREFIX} --source-guard: write routing follows this client's source grant on the brain host; the bridge enforces nothing locally`);
   }
 
-  /** Intersect a host tool schema's properties/required with the core surface params. */
-  const narrowToolSchema = (tool: Tool, op: OperationMeta | undefined): Tool => {
-    if (session.surface !== 'core' || !op) return tool;
-    const listed = filterOpsForSurface([op], session.surface)[0];
-    const schema = tool.inputSchema as { properties?: Record<string, unknown>; required?: unknown[] } | undefined;
-    if (!listed || !schema || typeof schema !== 'object' || !schema.properties || typeof schema.properties !== 'object') return tool;
-    const allowed = listed.params;
-    const properties = Object.fromEntries(Object.entries(schema.properties).filter(([k]) => k in allowed));
-    const required = Array.isArray(schema.required) ? schema.required.filter((k): k is string => typeof k === 'string' && k in allowed) : undefined;
-    return { ...tool, inputSchema: { ...schema, properties, ...(required !== undefined ? { required } : {}) } as Tool['inputSchema'] };
-  };
-
   /** The host's tools for this token that this session may call, before the advertise listing. */
   const callableTools = (defs: RemoteToolDefs): Tool[] => {
     const all = [...defs.tools, ...[...revealedDefs.values()].filter(r => !defs.tools.some(t => t.name === r.name))];
@@ -159,24 +192,20 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     }
     return hostTools
       .filter(t => byName.has(t.name) && (!session.allowedOps || session.allowedOps.has(t.name)))
-      .map(t => narrowToolSchema(t, byName.get(t.name)));
+      .map(t => narrowCoreToolSchema(t, byName.get(t.name), session.surface));
   };
-  let coreDiscoveryAttempted = false;
+  let coreDiscoveryDone = false;
+  let coreDiscoveryInFlight: Promise<void> | null = null;
   const listedTools = async (defs: RemoteToolDefs): Promise<Tool[]> => {
-    if (session.surface === 'core' && !coreDiscoveryAttempted && defs.tools.some(t => t.name === 'request_tools')) {
+    if (session.surface === 'core' && !coreDiscoveryDone && defs.tools.some(t => t.name === 'request_tools')) {
       const missing = [...CORE_OPS].filter(n => !defs.tools.some(t => t.name === n) && !revealedDefs.has(n));
-      if (missing.length > 0) {
-        coreDiscoveryAttempted = true;
-        try {
-          const res = await forward(cfg, 'request_tools', { tools: missing }, { clientName: BRIDGE_CLIENT_NAME, timeoutMs: Math.min(timeoutMs, 15_000) });
-          const text = !res.isError ? (res.content?.[0] as { type?: string; text?: string } | undefined)?.text : undefined;
-          const parsed = text ? JSON.parse(text) as { tools?: unknown } : null;
-          if (Array.isArray(parsed?.tools)) {
-            for (const t of parsed.tools as Tool[]) {
-              if (typeof t?.name === 'string' && CORE_OPS.has(t.name) && isPlainObject(t.inputSchema)) revealedDefs.set(t.name, t);
-            }
-          }
-        } catch { /* best-effort: keep whatever the host already listed */ }
+      if (missing.length === 0) {
+        coreDiscoveryDone = true;
+      } else {
+        coreDiscoveryInFlight ??= discoverCoreTools(cfg, forward, missing, timeoutMs, revealedDefs, log)
+          .then(ok => { if (ok) coreDiscoveryDone = true; })
+          .finally(() => { coreDiscoveryInFlight = null; });
+        await coreDiscoveryInFlight;
       }
     }
     const callable = callableTools(defs);

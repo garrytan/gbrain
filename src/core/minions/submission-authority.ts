@@ -14,7 +14,7 @@ import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { parseStoredActor } from '../access/actor-model.ts';
 import { discoverGitRoot } from '../sync-git.ts';
-import { isMcpSurface } from '../../mcp/surface-names.ts';
+import { isMcpSurface } from '../mcp-surface-names.ts';
 import type { MinionJob } from './types.ts';
 
 export const REMOTE_JOB_NAMES = ['sync', 'import', 'lint', 'lint-fix'] as const;
