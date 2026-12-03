@@ -196,11 +196,9 @@ counter is `M next_facts_id`.
 | `F 0x0F source visibility subject fact_hash` | `PurgeRecord` (JSON: `request_id`, `actor`, `reason`, `purged_at_us`) | One `fact_purges` row (primary key `(source_id, visibility, subject, fact_hash)`); `facts/purge_ledger.rs`. |
 | `F 0x10 source subject claim_hash` | `TakePurgeRecord` (JSON: `request_id`, `purged_at_us`) | One `take_purges` row (primary key `(source_id, subject, claim_hash)`); `facts/take_purges.rs`. Stays at `0x10`. |
 | `F 0x11 source kind value` | `SuppressionRecord` (JSON: `id`, `created_at_us`) | One `loop_suppressions` row (unique `(source_id, kind, value)`); `facts/loops/mutes.rs`. Its counter is `M next_loop_suppressions_id`. Store formats 6 and older kept these rows at `F 0x10`, the take purge ledger's prefix, so every take purge read scanned the mutes; format 7 moved them (see "Sub-tags" below). |
-
-| `F 0x12 kind source_id day` | `RollupRecord` (JSON: the counts, `cost_usd`, `halt_reasons`, `updated_at_us`) | One `extract_rollup_7d` row (primary key `(kind, source_id, day)`, `day` as `YYYY-MM-DD`); `facts/extract_rollup.rs`. |
 Sub-tags: each record kind has its own byte after `F`, assigned in the module that writes it. `0x0E`
-is retired (the v0.60.766.0 addon's inline generation ledger) and must not be reused; `0x13` is the
-next free byte. `crates/gbrain-store/tests/key_registry.rs` scans the store source for every
+is retired (the v0.60.766.0 addon's inline generation ledger) and must not be reused; `0x12` is the
+next free byte (an earlier draft gave it to the extract rollup, which lives under `A 0x0A` instead; see below). `crates/gbrain-store/tests/key_registry.rs` scans the store source for every
 `(family, sub-tag)` a module declares and fails when two record kinds share one, so a new kind takes
 a free byte or the build fails. Format 7 split `F 0x10`: take purges kept it and the loop mutes moved
 to `0x11` (the loop mutes were the smaller set to move; a brain's mutes are a handful, its take
@@ -1643,26 +1641,35 @@ It holds every line of rust-5a's copy (`5801031e37`), so either merge keeps one 
 The native fact writer applies the purge-ledger guard and stamps write attribution. Inputs whose PGLite outcome the store cannot
 reproduce refuse in the member with `engine_capability_missing`.
 
-## Extract rollup (`facts/extract_rollup.rs`, family `extract_rollup`)
+## Extract rollup (`extract_bookkeeping.rs`, family `extract_bookkeeping`)
 
-Served on Rust: `upsertExtractRollup` (src/core/engine-sql/extract-bookkeeping.ts). The family also serves the two
-doctor reads of the rollup, `brain.readExtractRollup7d({ withExpected })` and `brain.listRecordedHaltReasons7d()`, for
-the `readExtractRollup7d` and `listRecordedHaltReasons7d` members (doctor's `extract_health` check).
+The rollup is not a facts record and has no `F` key. Its rows are `A 0x0A <kind> 0x00 <source_id> 0x00 <day YYYY-MM-DD>`
+(`keys::TAKE`, sub-tag `ROLLUP_DAY`), one `extract_rollup_7d` row each, in `crates/gbrain-store/src/extract_bookkeeping.rs`.
+The full contract is [extract-bookkeeping.md](extract-bookkeeping.md). The addon exports two rollup methods, in
+`crates/gbrain-napi/src/families/extract_bookkeeping.rs`:
+
+- `upsertExtractRollupDay(delta)`: the write below. `delta` is `{ kind, sourceId, day, costUsd, haltCount, evalFailCount,
+  evalPassCount, roundCompletedCount, expectedLimitCount, rollupWriteFailures, haltReason? }`.
+- `listExtractRollupDays(since)`: the stored rows of days on or after `since`, in key order.
+
+The store has no native `upsertExtractRollup`, `readExtractRollup7d` or `listRecordedHaltReasons7d`. The 7-day windowing
+(`CURRENT_DATE - 7`), the per-kind sums, `last_halt_age_days` and the halt-reason list are TypeScript aggregation over
+`listExtractRollupDays`, not store behavior. The rules below that describe a read (the window, the per-kind sums, the
+byte-order sort) are what that aggregation is to do, not something the addon returns.
 
 - The writer is the SQL's insert-or-add. A new `(kind, source_id, day)` row takes the event's values; an existing row
   adds them. `halt_reasons` starts as `{}` with no reason and `{reason: halts}` with one; on conflict a reason adds
   `halts` to its bucket. `updated_at` is the write time.
-- `form: 'pre_v141'` is the statement of a brain behind migration v141: it adds the expected-limit stops to
-  `halt_count` and leaves `expected_limit_count` and `halt_reasons` alone.
+- The store has no pre-v141 form: its rows always carry `expected_limit_count`, and the TypeScript member refuses `preV141`.
 - `cost_usd` is a `REAL`, kept and added as a 4-byte float. A value that does not fit refuses with `invalid_argument`,
   as Postgres's `value out of range` does. Postgres keeps `NaN` and `Infinity` in a `REAL`; the store refuses them.
 - The counts are `INT`: a sum past 2^31 - 1 refuses with `invalid_argument`, as `integer out of range` does. A day that
   is not a date refuses as the `::date` cast does.
-- The reads take the rows with `day >= CURRENT_DATE - 7`; `CURRENT_DATE` is the UTC date, as the writer's default day
-  is. `readExtractRollup7d` resolves one row per kind: the `REAL` sum as a 4-byte float, the `INT` sums,
+- The 7-day reads, in TypeScript over `listExtractRollupDays`, take the rows with `day >= CURRENT_DATE - 7` (the UTC
+  date). `readExtractRollup7d` is to resolve one row per kind: the `REAL` sum as a 4-byte float, the `INT` sums,
   `expected_limit_count` (0 when `withExpected` is false), `last_updated_at` as ISO text, and `last_halt_age_days`
-  (days since the newest day with a halt; null without one). `listRecordedHaltReasons7d` resolves `{ kind, reason, n }`
-  in (kind, reason) order.
-- Kinds and reasons sort in byte order. Postgres sorts them by the database collation, which can differ for kinds
+  (days since the newest day with a halt; null without one). `listRecordedHaltReasons7d` is to resolve `{ kind, reason, n }`
+  in (kind, reason) order. The store itself only returns the rows, each with `updated_at_us`.
+- Kinds and reasons sort in byte order (the keys do). Postgres sorts them by the database collation, which can differ for kinds
   that hold punctuation.
 - The table has no foreign key, so deleting a source keeps its rollup rows, as in Postgres.
