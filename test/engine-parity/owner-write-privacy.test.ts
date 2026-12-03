@@ -130,7 +130,7 @@ describe('engine parity: the brain owner\'s own remote put_page', () => {
         const input = (frontmatter: Record<string, unknown>) => ({ type: 'note' as const, title: 'Note', compiled_truth: 'First.', timeline: '', frontmatter });
         await engine.putPage('notes/open', input({}), { sourceId: SRC });
         await engine.putPage('notes/shared', input({ readable_by: ['bob-example'] }), { sourceId: SRC });
-        const rewrite = async (slug: string, readers = '') => ownerPut(engine, slug, `---\ntitle: Note\n${readers}---\nSecond.`, (await engine.getPage(slug, { sourceId: SRC }))?.knowledge_revision, 'bob-example', 'operation');
+        const rewrite = async (slug: string, readers = '') => ownerPut(engine, slug, `---\ntitle: Note\n${readers}---\nSecond.`, (await engine.getPage(slug, { sourceId: SRC }))?.knowledge_revision, 'bob-example');
         expect({ backend: arm.backend, open: await rewrite('notes/open'), shared: await rewrite('notes/shared', 'readable_by: [bob-example]\n') })
           .toEqual({ backend: arm.backend, open: 'written', shared: 'written' });
       }
@@ -163,7 +163,7 @@ describe('engine parity: the brain owner\'s own remote put_page', () => {
           engine[member] = function (this: unknown, ...args: unknown[]) { if (++calls !== from) return original.apply(this, args); thrown++; return Promise.reject(new Error('injected read failure')); };
           return () => { if (own) Object.defineProperty(engine, member, own); else delete engine[member]; };
         });
-        const out = await ownerPut(arm.engine, `notes/${slug}`, `---\ntitle: ${slug}\n${slug === 'vault' ? `readable_by: [${OWNER}, bob-example]\n` : ''}---\nSecond.`, before.page?.[2] as string, writer, 'operation').finally(() => { for (const undo of restore) undo(); });
+        const out = await ownerPut(arm.engine, `notes/${slug}`, `---\ntitle: ${slug}\n${slug === 'vault' ? `readable_by: [${OWNER}, bob-example]\n` : ''}---\nSecond.`, before.page?.[2] as string, writer).finally(() => { for (const undo of restore) undo(); });
         expect({ backend: arm.backend, site, fired: thrown > 0, failed: ['internal_error', 'storage_error'].includes(out), after: await snapshot() }).toEqual({ backend: arm.backend, site, fired: true, failed: true, after: before });
         void unchanged;
       }
