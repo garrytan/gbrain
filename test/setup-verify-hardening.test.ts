@@ -557,8 +557,9 @@ describe('gbrain setup verify hardening (R147 review blockers)', () => {
     const slugs = [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG];
     const files = new Map<string, string>();
     const interrupted = withMethods({
-      executeRaw: async (sql: string, params?: unknown[]) =>
-        sql.startsWith('DELETE FROM pages ') ? [] : eng.executeRaw(sql, params),
+      // The interrupted run's guarded probe delete never lands (master's version stubbed the raw conditional DELETE).
+      deletePage: async (slug: string, opts?: { sourceId?: string; ifUnchanged?: unknown }) =>
+        opts?.ifUnchanged ? undefined : eng.deletePage(slug, opts as { sourceId?: string }),
       getLinks: async (...args: any[]) => {
         for (const slug of slugs) files.set(slug, readFileSync(probeFile(slug), 'utf8'));
         return (eng.getLinks as (...a: any[]) => unknown)(...args);
