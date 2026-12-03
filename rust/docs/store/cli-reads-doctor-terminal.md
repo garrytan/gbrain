@@ -29,15 +29,20 @@ Differences from the SQL a caller can see on a Rust brain:
   tests (`cargo test -p gbrain-store cli_reads_doctor_terminal`) cover recovery and the archived-source window; the parity case
   seeds every other column.
 
-## Members with no writer on a Rust brain (answer empty)
+## Members the TypeScript side answers empty
 
 `persistence_source_bindings` and the managed-sync pass row are written only through `executeRaw`, which a Rust brain refuses, so
-no open pass exists there. These answer `[]` in TypeScript with no store call, which is what the same read finds on a PGLite brain
-nothing has written to:
+no open managed-sync pass exists there. `listOpenPassCheckpointBlockers` answers `[]` in TypeScript with no store call, which is
+what the same read finds on a PGLite brain nothing has written to.
+
+`listWorktreeBlockerRequests` also answers `[]` with no store call, but that is a gap, not a guarantee: native requests can name a
+worktree (see "Checkpoint validation" in [persistence.md](persistence.md)), and a worktree's recovery records or pending sync
+requests are not listed by this member. The store side that does see them is `readIncompleteSyncReceipt`,
+`readIncompleteSyncReceiptRows` and `readOpenPassWork`.
 
 | JS | Resolves | Reads |
 | --- | --- | --- |
 | `brain.listOpenPassCheckpointBlockers(passOp, sourceIds)` | `[]` | the open managed-sync pass checkpoints, for `readCheckpointBlockerMap` |
-| `brain.listWorktreeBlockerRequests(worktreeId, checkpoint)` | `[]` | the requests that hold one worktree checkpoint |
+| `brain.listWorktreeBlockerRequests(worktreeId, checkpoint)` | `[]` (not read from the store) | the requests that hold one worktree checkpoint |
 
 `test/engine-parity/doctor-terminal.test.ts` runs all four members on PGLite, Postgres and Rust and compares them.
