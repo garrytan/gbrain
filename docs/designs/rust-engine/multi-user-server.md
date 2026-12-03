@@ -765,6 +765,14 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     caller's own credential or the principal of such a request; any other id refuses the whole call
     `permission_denied`/`read_out_of_scope` before the member runs, so no name of an unprovable id is sent. A call with no
     claim and any id is refused; a call with no id gets empty lists.
+  - The brain owner's credential (bound to the member in `access.owner_member`) with a grant reads all three as in
+    process, with no loss: any readers it names, every reader a rule shows, any member by id with its email, and the
+    names behind any request or principal id (a non-UUID request id and a call with no grant are still refused). The
+    owner already holds every member and credential of the brain; the proof is the owner-bound case of each member in
+    `test/rust-served-a1-g4-rules.serial.test.ts` and `served-remote-access-control.test.ts` / `served-remote-g1-household-members.test.ts`.
+  - Two named differences in `docs/research/served-remote-proof-overrides.tsv` (served and in-process answer differently by
+    ruling, each asserted exactly on the served arm): a caller with no member claim reads no member by id (D3) and no folder
+    rule (the reader pin); a bound caller reads a rule showing only the readers it holds.
   - Losses, each failing closed: an on-behalf-of or attested caller (an audience) gets fewer satisfied folder rules
     through a served client, and a `local` claim (a stdio process on the owner socket) reads as nobody, because the
     server knows neither the audience nor the `--stdio-member`; a member named by more than 201 pages, most of them hidden

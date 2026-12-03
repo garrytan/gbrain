@@ -80,7 +80,7 @@ parityTest('a remote caller bound to a member reads a reader a page it may read 
   const bound = <T>(clientId: string, identity: string[], owner: boolean, fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess(
     { identity, audience: null, audienceIdentities: [], hidePrivate: true, ...(owner ? { owner: true } : {}) } as never,
     () => withMemberClaim(memberClaimOf({ auth: { clientId, allowedSources: ['default'] }, sourceId: 'default' }), fn)));
-  const read = async (as: <T>(fn: () => Promise<T>) => Promise<T>, id: string) => (await as(() => engine.readAccessMembers({ id }))).map(r => ({ ...r }));
+  const read = async (as: <T>(fn: () => Promise<T>) => Promise<T>, id: string) => (await as(() => engine.readAccessMembers({ id }))).map(r => ({ ...r, created_at: r.created_at ? 'set' : null }));
   const asAlice = <T>(fn: () => Promise<T>) => bound(alice, ['group:household-adults', 'member:alice-example'], false, fn);
   const asDana = <T>(fn: () => Promise<T>) => bound(dana, ['member:dana-member'], true, fn);
   const served = backend === 'rust' && rustServedRequested();

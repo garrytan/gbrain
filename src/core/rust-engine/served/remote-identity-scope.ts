@@ -21,6 +21,8 @@
  *    request of a page the caller may read (its source granted and its page readable). A principal id must be the caller's own
  *    credential or the principal of such a request. Any other id refuses the call (`read_out_of_scope`) and names none of them;
  *    nothing is read for a call with no claim and any id. Only the checked ids go to the member.
+ * The brain owner's credential (bound to config access.owner_member) with a grant is not guarded by these scopes beyond the grant: it
+ * reads any readers' rules whole, any member by id with the email, and the names behind any request or principal id, as in process.
  * The losses, each failing closed: a `local` claim (a stdio process on the owner socket) is bound to nobody here, because its
  * `--stdio-member` is not known to the server; an audience (`on_behalf_of`) or attested caller gets fewer satisfied rules; a
  * member named by more than 201 pages (most of them hidden or outside the grant) may hide its readable page; a reader that is
@@ -29,6 +31,7 @@
  */
 import { currentMemberClaim } from '../../member-claim.ts';
 import { memberIdentityFor } from '../../access/caller.ts';
+import { readOwnerMemberId } from '../../access/owner.ts';
 import { ACCESS_ID_RE } from '../../access/principals.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import type { BrainEngine } from '../../engine.ts';
@@ -56,6 +59,17 @@ async function bound(engine: BrainEngine): Promise<string[]> {
   return token!.length > 0 && client!.length > 0 ? token!.filter(p => client!.includes(p)) : token!.length > 0 ? token! : client!;
 }
 
+/**
+ * Whether the bound identity is the brain owner's (config access.owner_member): the owner's credential with a grant reads these
+ * three members as in process, with no reader pin, no email cut and no proof per id, because the owner already holds every
+ * member and every credential of the brain. A fault reading the owner is thrown, never read as "not the owner".
+ */
+async function ownerBound(engine: BrainEngine, identity: readonly string[]): Promise<boolean> {
+  if (identity.length === 0) return false;
+  const owner = await readOwnerMemberId(engine);
+  return owner !== null && identity.includes(`member:${owner}`);
+}
+
 /** The three scopes, built over the helpers of remote-arg-scope.ts. */
 export function identityScopes(kit: ScopeKit): Record<'readFolderAccess' | 'readAccessMembers' | 'readWriteAttributionNames', ArgScope> {
   const { obj, strings, stringList, refusedForm, readableRefKeys, run, empty } = kit;
@@ -63,12 +77,13 @@ export function identityScopes(kit: ScopeKit): Record<'readFolderAccess' | 'read
   const folderAccess: ArgScope = async (engine, grant, [readers, ...rest]) => {
     if (grant.size === 0) return empty({ rules: [], coverage: [UNREADABLE] });
     const identity = await bound(engine);
-    const pinned = [...new Set(strings(readers).filter(reader => identity.includes(reader)))];
+    const owner = await ownerBound(engine, identity);
+    const pinned = [...new Set(strings(readers).filter(reader => owner || identity.includes(reader)))];
     return { ...run(pinned, ...rest), mapAnswer: answer => {
       const { rules, coverage } = obj(answer) as { rules?: unknown; coverage?: unknown };
       const keep = (row: unknown) => typeof (row as Raw | null)?.source_id === 'string' && grant.has((row as Raw).source_id as string);
       return {
-        rules: (Array.isArray(rules) ? rules : []).filter(keep).map(row => ({ ...(row as Raw), readable_by: strings((row as Raw).readable_by).filter(reader => pinned.includes(reader)) })),
+        rules: (Array.isArray(rules) ? rules : []).filter(keep).map(row => ({ ...(row as Raw), readable_by: strings((row as Raw).readable_by).filter(reader => owner || pinned.includes(reader)) })),
         coverage: (Array.isArray(coverage) ? coverage : []).filter(row => keep(row) || (row as Raw | null)?.source_id === UNREADABLE.source_id),
       };
     } };
@@ -82,7 +97,8 @@ export function identityScopes(kit: ScopeKit): Record<'readFolderAccess' | 'read
     }
     const id = asked.id as string;
     if (grant.size === 0 || !ACCESS_ID_RE.test(id)) return empty([]);
-    if ((await bound(engine)).includes(`member:${id}`)) return run({ id });
+    const identity = await bound(engine);
+    if (identity.includes(`member:${id}`) || await ownerBound(engine, identity)) return run({ id });
     const pages = (await engine.listPagesNamingReader(`member:${id}`, { live: true })).filter(page => grant.has(page.source_id));
     const readable = await readableRefKeys(engine, grant, pages);
     if (readable.size === 0) return empty([]);
@@ -103,8 +119,9 @@ export function identityScopes(kit: ScopeKit): Record<'readFolderAccess' | 'read
     const refuse = () => refusedForm('readWriteAttributionNames', what, 'read_out_of_scope',
       'an id names no request of a page the caller may read and no principal of one, and is not the caller\'s own credential');
     if (grant.size === 0 || requestIds.some(id => !UUID_RE.test(id))) throw refuse();
-    // The requests, each read by its id (a cancelled call stops before its next chunk), kept when their page is readable.
     const wanted = [...new Set(requestIds.map(id => id.toLowerCase()))];
+    if (await ownerBound(engine, await bound(engine))) return run({ requestIds: wanted, oauthClientIds, legacyTokenIds, localWriterIds });
+    // The requests, each read by its id (a cancelled call stops before its next chunk), kept when their page is readable.
     const requests: Array<{ principal_kind: string; principal_id: string; source_id: string; slug: string }> = [];
     for (let at = 0; at < wanted.length; at += REQUEST_CHUNK) {
       throwIfRequestAborted();
