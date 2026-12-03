@@ -21,7 +21,7 @@
  *
  * Hermetic in-memory PGLite + isolated temp-HOME CLI spawn; no API keys needed.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +32,11 @@ import { withEnv } from './helpers/with-env.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { runImport } from '../src/commands/import.ts';
 import { checkLinksExtractionLag } from '../src/commands/doctor.ts';
+import { extractImportLinks, importLinksJsonFields, importLinksSummaryLines } from '../src/commands/import-links.ts';
+import { extractStaleFromDB } from '../src/commands/extract.ts';
+import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
+import { PersistenceConsumer } from '../src/core/persistence/consumer.ts';
+import { effectiveLinkExtractorWatermark } from '../src/core/link-extraction-watermark.ts';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 
@@ -332,4 +337,186 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
     expect(rows.some(l => l.from_slug === 'people/alice-example' && l.link_source === 'markdown')).toBe(true);
     expect(rows.some(l => l.from_slug === 'people/alice-example' && l.link_source === 'frontmatter')).toBe(true);
   }, 180_000);
+
+  test('managed opts.slugs stamps exact Postgres microsecond updated_at without ms truncation or future overshoot', () =>
+    managedBrain(async ({ engine: managed }) => {
+      const notes = makeTempDir('gbrain-managed-micros-');
+      seedFixtureNotes(notes);
+      await runImport(managed, [notes, '--no-embed', '--json'], { noExtract: true });
+
+      // Pin updated_at to a timestamp with both non-zero milliseconds (.876) and microseconds (543)
+      // above LINK_EXTRACTOR_VERSION_TS, then extract via opts.slugs (no pre-populated stamp).
+      await managed.executeRaw(
+        "UPDATE pages SET updated_at = '2026-12-03T03:51:35.876543Z'::timestamptz, links_extracted_at = NULL WHERE slug = 'people/alice-example'",
+      );
+      const res = await extractManagedStaleLinks(managed, {
+        sourceId: 'default',
+        slugs: ['people/alice-example'],
+        backlog: false,
+        mentions: false,
+      });
+      expect(res.pages).toBe(1);
+
+      const [row] = await managed.executeRaw<{ equal: boolean; extracted_iso: string; updated_iso: string }>(
+        `SELECT links_extracted_at = updated_at AS equal,
+          to_char(links_extracted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS extracted_iso,
+          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_iso
+         FROM pages WHERE slug = 'people/alice-example'`,
+      );
+      expect(row?.updated_iso).toBe('2026-12-03T03:51:35.876543Z');
+      expect(row?.extracted_iso).toBe('2026-12-03T03:51:35.876543Z');
+      expect(row?.equal).toBe(true);
+
+      // A subsequent edit 100 microseconds later must immediately show up as stale (no +1ms/Date.now overshoot).
+      await managed.executeRaw(
+        "UPDATE pages SET updated_at = updated_at + interval '100 microseconds' WHERE slug = 'people/alice-example'",
+      );
+      const versionTs = await effectiveLinkExtractorWatermark(managed);
+      const staleAfterEdit = await managed.executeRaw<{ stale: boolean }>(
+        "SELECT (links_extracted_at IS NULL OR links_extracted_at < GREATEST(updated_at, $1::timestamptz)) AS stale FROM pages WHERE slug = 'people/alice-example'",
+        [versionTs],
+      );
+      expect(staleAfterEdit[0]?.stale).toBe(true);
+    }), 120_000);
+
+  test('managed extractStaleFromDB forwards mentions: false to skip mention pass', () =>
+    managedBrain(async ({ engine: managed }) => {
+      const notes = makeTempDir('gbrain-managed-mentions-');
+      seedFixtureNotes(notes);
+      await runImport(managed, [notes, '--no-embed', '--json'], { noExtract: true });
+
+      const res = await extractStaleFromDB(managed, {
+        dryRun: false,
+        jsonMode: false,
+        quiet: true,
+        catchUp: false,
+        sourceIdFilter: 'default',
+        mentions: false,
+      });
+      expect(res.pagesProcessed).toBe(3);
+      expect(res.mentions).toBeUndefined();
+      expect(res.staleRemaining).toBe(0);
+    }), 120_000);
+
+  test('unmanaged extractImportLinks prioritizes importedSlugs ahead of older stale backlog under maxPages', async () => {
+    for (let i = 1; i <= 5; i++) {
+      await engine.putPage(`notes/old-${i}`, {
+        type: 'note',
+        title: `Old Note ${i}`,
+        compiled_truth: `Legacy note ${i} without links.`,
+      });
+    }
+    const notes = makeTempDir('gbrain-imp-priority-');
+    mkdirSync(join(notes, 'companies'), { recursive: true });
+    mkdirSync(join(notes, 'people'), { recursive: true });
+    writeFileSync(join(notes, 'companies', 'acme-example.md'), ACME_MD);
+    writeFileSync(join(notes, 'people', 'alice-example.md'), ALICE_MD);
+
+    const home = makeTempDir('gbrain-imp-priority-home-');
+    await withEnv({ GBRAIN_HOME: home }, () => runImport(engine, [notes, '--no-embed', '--json'], { noExtract: true }));
+
+    const summary = await extractImportLinks(engine, {
+      sourceId: 'default',
+      managed: false,
+      importedSlugs: ['companies/acme-example', 'people/alice-example'],
+      maxPages: 2,
+    });
+    expect(summary).not.toBeNull();
+    expect(summary!.pagesProcessed).toBe(2);
+    expect(summary!.linksCreated).toBeGreaterThanOrEqual(2);
+    expect(summary!.staleRemaining).toBe(5);
+
+    const backlinks = await engine.getBacklinks('companies/acme-example');
+    expect(backlinks.some(l => l.from_slug === 'people/alice-example')).toBe(true);
+    const oldStamps = await engine.executeRaw<{ links_extracted_at: string | null }>(
+      "SELECT links_extracted_at FROM pages WHERE slug LIKE 'notes/old-%'",
+    );
+    expect(oldStamps.every(r => r.links_extracted_at === null)).toBe(true);
+  }, 60_000);
+
+  test('withBackgroundEffectsPaused hides queued persistence_effects from hasWork() until resumed', () =>
+    managedBrain(async ({ engine: managed }) => {
+      const notes = makeTempDir('gbrain-managed-pause-');
+      seedFixtureNotes(notes);
+      await runImport(managed, [notes, '--no-embed', '--json']);
+      const [req] = await managed.executeRaw<{ id: string }>('SELECT id FROM persistence_requests ORDER BY created_at DESC LIMIT 1');
+      expect(req?.id).toBeDefined();
+      await managed.transaction(async (tx) => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_effects (request_id, kind, state, data, next_attempt_at)
+           VALUES ($1::uuid, 'links', 'queued', '{}'::jsonb, now() - interval '1 second')
+           ON CONFLICT (request_id, kind) DO UPDATE SET state = 'queued', next_attempt_at = now() - interval '1 second'`,
+          [req!.id],
+        );
+      });
+      const consumer = new PersistenceConsumer(managed, {} as never, async () => { throw new Error('unused'); });
+      const probe = consumer as unknown as { hasWork(): Promise<boolean> };
+      try {
+        expect(await probe.hasWork()).toBe(true);
+        const inside = await consumer.withBackgroundEffectsPaused(() => probe.hasWork());
+        expect(inside).toBe(false);
+        expect(await probe.hasWork()).toBe(true);
+      } finally {
+        await consumer.stop();
+      }
+    }), 120_000);
+
+  test('extractImportLinks handles non-fatal errors, capability refusals, aborts, and staleRemaining formatting', async () => {
+    // 1. Pre-aborted signal returns null silently without calling extractor
+    const ac = new AbortController();
+    ac.abort();
+    const listSpy = spyOn(engine, 'countStalePagesForExtraction');
+    try {
+      expect(await extractImportLinks(engine, {
+        sourceId: 'default',
+        managed: false,
+        importedSlugs: ['people/alice-example'],
+        signal: ac.signal,
+      })).toBeNull();
+      expect(listSpy).not.toHaveBeenCalled();
+    } finally {
+      listSpy.mockRestore();
+    }
+
+    // 2. Non-fatal error warns to stderr and returns null without failing import
+    const warnLines: string[] = [];
+    const errSpy = spyOn(console, 'error').mockImplementation((...a: unknown[]) => { warnLines.push(a.map(String).join(' ')); });
+    const failSpy = spyOn(engine, 'countStalePagesForExtraction').mockImplementation(async () => { throw new Error('simulated db hiccup'); });
+    try {
+      const res = await extractImportLinks(engine, {
+        sourceId: 'default',
+        managed: false,
+        importedSlugs: ['people/alice-example'],
+      });
+      expect(res).toBeNull();
+      expect(warnLines.some(line => line.includes('post-import link extraction did not finish') && line.includes('simulated db hiccup'))).toBe(true);
+    } finally {
+      failSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+
+    // 3. Engine capability refusal rethrows instead of being swallowed
+    const capSpy = spyOn(engine, 'countStalePagesForExtraction').mockImplementation(async () => {
+      throw Object.assign(new Error('missing capability'), { code: 'engine_capability_missing' });
+    });
+    try {
+      await expect(extractImportLinks(engine, {
+        sourceId: 'default',
+        managed: false,
+        importedSlugs: ['people/alice-example'],
+      })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    } finally {
+      capSpy.mockRestore();
+    }
+
+    // 4. staleRemaining > 0 emits links_stale_remaining in JSON and follow-up CLI hint in summary lines
+    const partial = { linksCreated: 4, pagesProcessed: 2, staleRemaining: 7 };
+    expect(importLinksJsonFields(partial)).toEqual({ links_created: 4, links_stale_remaining: 7 });
+    expect(importLinksSummaryLines(partial, 'notes')).toEqual([
+      '  4 links extracted (2 pages)',
+      "  7 page(s) still pending link extraction — run 'gbrain extract --stale --source-id notes' to finish",
+    ]);
+    expect(importLinksJsonFields({ linksCreated: 4, pagesProcessed: 2, staleRemaining: 0 })).toEqual({ links_created: 4 });
+  }, 60_000);
 });

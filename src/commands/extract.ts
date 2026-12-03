@@ -2140,7 +2140,7 @@ export async function extractStaleFromDB(
      */
     timeBudgetMs?: number;
     /** GBRA-130 A-1 (managed brains): clear held link-extraction failures first. */ retryHeld?: boolean;
-    /** GBRA-438: an abort (idle upkeep's budget, or a tool call) stops the sweep between batches, like timeBudgetMs. */ signal?: AbortSignal; mentions?: boolean;
+    /** GBRA-438: an abort (idle upkeep's budget, or a tool call) stops the sweep between batches, like timeBudgetMs. */ signal?: AbortSignal; mentions?: boolean; slugs?: readonly string[]; maxPages?: number;
   },
 ): Promise<{ linksCreated: number; timelineCreated: number; pagesProcessed: number; staleRemaining: number; skippedMissingTarget?: number; skippedCrossSource?: number; skippedAttendanceIncomplete?: number; skippedChanged?: number; skippedConcurrentWrite?: number; skippedUnknownSource?: number; mentions?: MentionPassResult;
   linkFailed?: number; linkFailures?: LinkExtractionFailure[]; linkSystemic?: LinkExtractionSystemic[] }> {
@@ -2168,7 +2168,7 @@ export async function extractStaleFromDB(
   // (the mention pass runs inside it).
   if (managed) {
     const { runManagedStaleExtraction, formatManagedStaleExtraction } = await import('../core/persistence/links-maintenance.ts');
-    const r = await runManagedStaleExtraction(engine, { sourceId: sourceIdFilter, catchUp, timeBudgetMs, counts: !opts.quiet, retryHeld: opts.retryHeld, signal: opts.signal });
+    const r = await runManagedStaleExtraction(engine, { sourceId: sourceIdFilter, catchUp, timeBudgetMs, maxPages: opts.maxPages, counts: !opts.quiet, retryHeld: opts.retryHeld, signal: opts.signal, mentions: opts.mentions, slugs: opts.slugs });
     if (!jsonMode) log(formatManagedStaleExtraction(r, false, false));
     else if (!opts.quiet) process.stdout.write(formatManagedStaleExtraction(r, false, true) + '\n');
     return { linksCreated: r.created, timelineCreated: r.timeline, pagesProcessed: r.pages, staleRemaining: r.remaining + (r.mentions?.remaining ?? 0),
@@ -2236,15 +2236,17 @@ export async function extractStaleFromDB(
   const unknownSource: UnknownSourceSkip[] = [];
   const contentFailures: string[] = [];
 
-  const wantedEnabled = await isWantedPagesEnabled(engine);
-  const plannerTick = await plannerStatsForLinkDrain(engine, async () => totalStale);
+  const wantedEnabled = await isWantedPagesEnabled(engine), slugFilter = opts.slugs ? new Set(opts.slugs) : null, maxPages = opts.maxPages;
+  let matchedSlugs = 0; const plannerTick = await plannerStatsForLinkDrain(engine, async () => totalStale);
   for (;;) {
+    if (slugFilter?.size === 0 || (maxPages !== undefined && pagesProcessed >= maxPages)) break;
     await plannerTick(pagesProcessed);
-    const rows = await engine.listStalePagesForExtraction({
-      batchSize: STALE_BATCH_SIZE, afterPageId, sourceId: sourceIdFilter, versionTs, wantedProducers,
-    });
+    const rows = await engine.listStalePagesForExtraction({ batchSize: STALE_BATCH_SIZE, afterPageId, sourceId: sourceIdFilter, versionTs, wantedProducers });
     if (rows.length === 0) break;
-    await loadSourceLinkPacks(engine, rows.map(page => page.source_id), packs);
+    afterPageId = rows[rows.length - 1]!.id;
+    const filtered = slugFilter ? rows.filter(p => slugFilter.has(p.slug)) : rows, batch = maxPages !== undefined ? filtered.slice(0, Math.max(0, maxPages - pagesProcessed)) : filtered;
+    if (batch.length === 0) { if (Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; } continue; }
+    await loadSourceLinkPacks(engine, batch.map(page => page.source_id), packs);
 
     const timelineRows: TimelineBatchInput[] = [];
     const processedRefs: Array<{ slug: string; source_id: string; extractedAt: string }> = [];
@@ -2260,7 +2262,7 @@ export async function extractStaleFromDB(
     };
 
     try {
-      for (const page of rows) {
+      for (const page of batch) {
         const pack = packs.get(page.source_id);
         if (!pack) {
           if (sourceIdFilter) throw new Error('Cannot extract links: active schema pack is unavailable.');
@@ -2360,10 +2362,8 @@ export async function extractStaleFromDB(
     }
     await flushBatch();
 
-    pagesProcessed += processedRefs.length;
-    progress.tick(processedRefs.length);
-    afterPageId = rows[rows.length - 1]!.id;
-
+    pagesProcessed += processedRefs.length; matchedSlugs += batch.length; progress.tick(processedRefs.length);
+    if ((sourceIdFilter && slugFilter && matchedSlugs >= slugFilter.size) || (maxPages !== undefined && pagesProcessed >= maxPages)) { if (maxPages !== undefined && pagesProcessed >= maxPages) budgetHit = true; break; }
     if (Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
   }
 

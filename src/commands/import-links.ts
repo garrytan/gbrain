@@ -7,6 +7,8 @@ import { extractStaleFromDB } from './extract.ts';
 
 /** Bounded post-import link-extraction budget (matches managed sync's tail budget). */
 export const IMPORT_LINKS_BUDGET_MS = 5 * 60_000;
+/** Bounded post-import backlog cap per run (matches SYNC_TAIL_MAX_PAGES). */
+export const IMPORT_LINKS_MAX_PAGES = 1000;
 
 export interface ImportLinkExtractionSummary {
   linksCreated: number;
@@ -20,6 +22,8 @@ export interface ImportLinkExtractionSummary {
  * Extract wikilink and frontmatter graph edges (plus canonical timeline rows and
  * `links_extracted_at` watermarks) for pages imported by `gbrain import`, using the
  * same deterministic DB extractors as `sync` / `extract --stale` (zero LLM keys).
+ * Imported slugs always run first; any remaining stale backlog (such as earlier
+ * `wanted_links` origins unblocked by this import) drains within the same cap.
  */
 export async function extractImportLinks(
   engine: BrainEngine,
@@ -31,16 +35,20 @@ export async function extractImportLinks(
     company?: boolean;
     signal?: AbortSignal;
     timeBudgetMs?: number;
+    maxPages?: number;
   },
 ): Promise<ImportLinkExtractionSummary | null> {
   if (opts.noExtract || opts.company || opts.importedSlugs.length === 0) return null;
   if (opts.signal?.aborted || requestSignal()?.aborted) return null;
   const timeBudgetMs = opts.timeBudgetMs ?? IMPORT_LINKS_BUDGET_MS;
+  const maxPages = opts.maxPages ?? Math.max(IMPORT_LINKS_MAX_PAGES, opts.importedSlugs.length);
+  const startMs = Date.now();
   try {
     if (opts.managed) {
       const r = await withNonResidentEffectsPaused(engine, () => extractManagedStaleLinks(engine, {
         sourceId: opts.sourceId,
         slugs: opts.importedSlugs,
+        maxPages,
         timeBudgetMs,
         signal: opts.signal,
         mentions: false,
@@ -54,24 +62,39 @@ export async function extractImportLinks(
         ...(r.failed ? { failed: r.failed } : {}),
       };
     }
-    const r = await extractStaleFromDB(engine, {
+    const baseOpts = {
       dryRun: false,
       jsonMode: false,
       quiet: true,
       includeFrontmatter: true,
       sourceIdFilter: opts.sourceId,
       catchUp: false,
-      timeBudgetMs,
       signal: opts.signal,
       mentions: false,
-    });
-    const attendanceSkipped = r.skippedAttendanceIncomplete ?? 0;
+    };
+    const r1 = await extractStaleFromDB(engine, { ...baseOpts, slugs: opts.importedSlugs, maxPages, timeBudgetMs });
+    let linksCreated = r1.linksCreated;
+    let pagesProcessed = r1.pagesProcessed;
+    let attendanceSkipped = r1.skippedAttendanceIncomplete ?? 0;
+    let failed = r1.linkFailed ?? 0;
+    let staleRemaining = Math.max(0, r1.staleRemaining - attendanceSkipped);
+    const remainingPages = maxPages - pagesProcessed;
+    const remainingMs = timeBudgetMs - (Date.now() - startMs);
+    if (staleRemaining > 0 && remainingPages > 0 && remainingMs > 0 && !opts.signal?.aborted && !requestSignal()?.aborted) {
+      const r2 = await extractStaleFromDB(engine, { ...baseOpts, maxPages: remainingPages, timeBudgetMs: remainingMs });
+      linksCreated += r2.linksCreated;
+      pagesProcessed += r2.pagesProcessed;
+      const att2 = r2.skippedAttendanceIncomplete ?? 0;
+      attendanceSkipped += att2;
+      failed += r2.linkFailed ?? 0;
+      staleRemaining = Math.max(0, r2.staleRemaining - att2);
+    }
     return {
-      linksCreated: r.linksCreated,
-      pagesProcessed: r.pagesProcessed,
-      staleRemaining: Math.max(0, r.staleRemaining - attendanceSkipped),
+      linksCreated,
+      pagesProcessed,
+      staleRemaining,
       ...(attendanceSkipped ? { skippedAttendanceIncomplete: attendanceSkipped } : {}),
-      ...(r.linkFailed ? { failed: r.linkFailed } : {}),
+      ...(failed ? { failed } : {}),
     };
   } catch (e) {
     if (isEngineCapabilityRefusal(e)) throw e;
