@@ -608,6 +608,18 @@ fn text_columns(
                 match v {
                     Value::String(_) if not_text_field(key, field) => {}
                     Value::String(s) => out.push((field.clone(), s.clone(), "text")),
+                    // A jsonb field is read from the record's own JSON text, where a number keeps
+                    // every digit; the parsed `Value` holds an `f64` and prints it rounded.
+                    Value::Object(_) | Value::Array(_) if jsonb_field(key, field) => {
+                        let record = parsed.get_or_insert_with(|| {
+                            std::str::from_utf8(value).ok().and_then(pg_jsonb::parse)
+                        });
+                        let text = record
+                            .as_ref()
+                            .and_then(|record| record.get(field))
+                            .map_or_else(|| v.to_string(), Jsonb::text);
+                        out.push((field.clone(), text, "jsonb"))
+                    }
                     Value::Object(_) | Value::Array(_) => {
                         out.push((field.clone(), v.to_string(), "jsonb"))
                     }
@@ -986,6 +998,17 @@ mod tests {
         }
         let (cols, _) = text_columns("raw/raw", &raw, br#"{"data":1.5}"#);
         assert_eq!(cols[0].1, "1.5");
+        // A nested number keeps every digit the record stores, as `data::text` prints it; a
+        // field that is not a jsonb column keeps the compact text of the parsed value.
+        let (cols, _) = text_columns(
+            "raw/raw",
+            &raw,
+            br#"{"data":{"id":98765432109876543210,"rows":[1.50,{"n":2}]}}"#,
+        );
+        assert_eq!(
+            cols[0].1,
+            r#"{"id": 98765432109876543210, "rows": [1.50, {"n": 2}]}"#
+        );
         let (cols, _) = text_columns("x", b"x", br#"{"data":true}"#);
         assert!(cols.is_empty());
         // A generation record's completeness is a jsonb column, a whole number included.
