@@ -117,10 +117,6 @@ A change made any other way, for example by editing the page file, shows as `cha
 
 The limit: this is tamper-evident against agents writing through gbrain. It is not protection against someone with direct access to the database or the brain host.
 
-## The brain-first line
-
-`gbrain setup` can add one line to the brain-first block in your agent instructions, telling the agent to call `policy_check` before an outside action. It is off by default. `gbrain config set brain_first.policy_line on` adds it at the next setup or upgrade, and `off` removes it. The line appears only where `policy_check` is reachable: the CLI, the full MCP surface, or the starter surface (through `request_tools`).
-
 ## Which tools can my agent call?
 
 The `capabilities` tool answers, for each op name: whether this gbrain build serves it, whether this connection lists it and can call it, and the fix when it cannot. A tool that is callable but not in the tool list says so, with how to call it; it never asks for a new grant.
@@ -157,7 +153,7 @@ The change was not applied because this process could not confirm as you: it car
 
 ### policy_approval_reserved
 
-A reserved setting (`policy.approved.<scope>`, or `brain_first.policy_line` from an agent session) was not changed. Use `gbrain policy` commands, or run `gbrain config set` yourself in your own terminal.
+A reserved setting (`policy.approved.<scope>`) was not changed. Use `gbrain policy` commands in your own terminal.
 
 ### policy_owner_only
 
