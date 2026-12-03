@@ -21,6 +21,7 @@ import { brainServes } from '../access/serves.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { opError } from '../ops/contract.ts';
 import { memberIdentity } from '../access/members.ts';
+import { currentCallerAccess } from '../search/private-visibility.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { assertTeamPlacement } from './team.ts';
 import { accountNumberFields, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_STATUSES, HOUSEHOLD_TRANSITIONS, HOUSEHOLD_TYPE, looksLikeAccountNumber, type HouseholdKind, type HouseholdRecord, type HouseholdStatus } from './record.ts';
@@ -93,9 +94,19 @@ export function placementFolderRules(owner: string | null, teams: readonly strin
   return rules.sort((a, b) => a.prefix.localeCompare(b.prefix));
 }
 
-/** The class of each subject slug, read from its live page in the record's own source (trusted internal read). */
-export async function classifySubjects(engine: Pick<BrainEngine, 'getPage'>, sourceId: string, about: readonly string[]): Promise<Map<string, SubjectClass>> {
-  const pages = await Promise.all(about.map(slug => engine.getPage(slug, { sourceId })));
+/**
+ * The class of each subject slug, read from its live page in the record's own source (trusted internal read). A caller
+ * with a restricted view (a member's key) can get no page back for a private subject on a Rust brain, so a subject that
+ * reads as absent there is read again from the stored row: a private child must still place the record as a child's.
+ */
+export async function classifySubjects(engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'readStoredPageLabels'>>, sourceId: string, about: readonly string[]): Promise<Map<string, SubjectClass>> {
+  const restricted = currentCallerAccess().identity.length > 0 && typeof engine.readStoredPageLabels === 'function';
+  const pages = await Promise.all(about.map(async slug => {
+    const page = await engine.getPage(slug, { sourceId });
+    if (page || !restricted) return page;
+    const stored = await engine.readStoredPageLabels!(sourceId, slug);
+    return stored && { type: stored.type, frontmatter: typeof stored.frontmatter === 'string' ? JSON.parse(stored.frontmatter) as Record<string, unknown> : stored.frontmatter as Record<string, unknown> | null };
+  }));
   return new Map(about.map((slug, i) => [slug, subjectClass(pages[i])]));
 }
 

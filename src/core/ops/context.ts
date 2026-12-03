@@ -1118,16 +1118,20 @@ export async function requireWritablePage(
   // GBRA-218 / GBRA-431: a page the remote caller cannot read answers exactly as a missing slug. A delegated subagent
   // write keeps its own privacy refusal below.
   const hidden = (!!writable || allowCreate) && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, ctx.viaSubagent === true);
+  const outsideDelegatedVisibility = () => opError('permission_denied', `${operation}: this page is outside your write visibility.`,
+    'The page is private and this delegated write cannot see it; choose a different slug, or report the refusal to the user.');
   if (writable && !hidden) {
     if (ctx.viaSubagent === true && ctx.auth && isPrivatePage(writable)
       && await resolveExcludePrivatePages(ctx.engine, ctx.remote)) {
-      throw opError('permission_denied', `${operation}: this page is outside your write visibility.`,
-        'The page is private and this delegated write cannot see it; choose a different slug, or report the refusal to the user.');
+      throw outsideDelegatedVisibility();
     }
     return;
   }
   if (allowCreate) {
     if (hidden) throw pageNotVisibleError();
+    // A delegated write judged by member access alone cannot see a page hidden only by privacy (a Rust brain's member
+    // read answers no page for it), so it must not take that page for a create.
+    if (ctx.viaSubagent === true && !writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug)) throw outsideDelegatedVisibility();
     return;
   }
 
