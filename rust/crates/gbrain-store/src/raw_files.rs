@@ -870,7 +870,7 @@ pub(crate) fn probe_files(read: &dyn KvRead, f: EachRow) -> Result<()> {
                 ("storage_path", ProbeCell::text(&file.storage_path)),
                 ("mime_type", ProbeCell::opt_text(file.mime_type.as_deref())),
                 ("content_hash", ProbeCell::text(&file.content_hash)),
-                ("metadata", ProbeCell::jsonb(&file.metadata)),
+                ("metadata", ProbeCell::exact(&file.metadata)),
             ],
         })
     })
