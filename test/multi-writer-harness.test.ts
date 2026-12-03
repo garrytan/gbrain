@@ -712,8 +712,11 @@ describe('rustMultiuserStop: a case pinned to a refusal the multi-user store giv
       const served = withDetail(OAUTH_TOKEN_SERVED_DETAIL);
       expect(OAUTH_TOKEN_SERVED_DETAIL).toBe('front=served owner_member=set credential_kind=oauth_client');
       expect(() => stopOnOauthTokenRefusal(host, ['a page body'], 'env')).toThrow(MultiuserStopError);
-      expect(() => stopOnOauthTokenRefusal(served, ['a page body'], 'config')).toThrow(MultiuserStopError);
-      expect(() => stopOnOauthTokenRefusal(served, [], 'off')).not.toThrow();
+      expect(() => stopOnOauthTokenRefusal(served, ['a page body'], 'config', true)).toThrow(MultiuserStopError);
+      expect(() => stopOnOauthTokenRefusal(served, [], 'off', true)).not.toThrow();
+      // Each arm takes only its own gate's refusal, so a refusal from the wrong gate fails the case.
+      expect(() => stopOnOauthTokenRefusal(host, [], 'env', true)).not.toThrow();
+      expect(() => stopOnOauthTokenRefusal(served, [], 'env', false)).not.toThrow();
       expect(() => stopOnMemberKeyRefusal(served, [], 'env')).not.toThrow(); // an OAuth refusal is never taken as a member key's stop
       expect(() => stopOnOauthTokenRefusal(host, [], 'off')).not.toThrow();
       expect(() => stopOnOauthTokenRefusal(refusalText, [], 'env')).not.toThrow(); // the served front's member refusal is another stop
