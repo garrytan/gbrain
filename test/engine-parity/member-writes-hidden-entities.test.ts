@@ -18,7 +18,7 @@
  */
 import { describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { MEMBER_KEY_SERVED_STOP, parityArms } from './harness.ts';
+import { MEMBER_KEY_SERVED_STOP, MultiuserStopError, parityArms, rustArmMultiuser } from './harness.ts';
 import { FIXTURE_MEMBER, FIXTURE_OWNER, bindKey } from './bound-key.ts';
 import { addGroup, bindCredential, legacyTokenByName } from '../../src/core/access/members.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -29,6 +29,9 @@ import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, norm
 const { parityTest } = parityArms(testBackends());
 
 const METHODS = ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity'] as const;
+/** A multi-user session's refusal of a request that names an audience (src/mcp/session-dispatch.ts), by design: such a session runs each call as its own key's member. */
+const AUDIENCE_HEADER_STOP = { code: 'permission_denied', owner: 'multi-user sessions: audience headers',
+  message: "A multi-user session on this brain runs each call as its own key's member only, so a request that names another person, audience, guest or room is refused.", due: '2026-12-31' };
 const noEffect = async (engine: import('../../src/core/engine.ts').BrainEngine) => { expect((await engine.getPage(HIDDEN))?.compiled_truth).toBe(SECRET_TEXT); };
 
 describe('a member\'s calls that find a private page by name or by subject', () => {
@@ -137,8 +140,11 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   });
 
   // The owner speaking for itself through a one-member audience reads its private subject page when household_add places
-  // the record, and the stored record carries the placement the reply named.
+  // the record, and the stored record carries the placement the reply named. A multi-user Rust session runs each call as its
+  // own key's member and refuses an on-behalf-of header by design (session-dispatch.ts, reason=session_identity_header), so
+  // on that run the case ends on that refusal with nothing written (AUDIENCE_HEADER_STOP).
   parityTest('household_add by the owner on behalf of itself stores the placement its reply names', {
+    rustMultiuserStop: { ...AUDIENCE_HEADER_STOP, noEffect: async (engine) => { expect(await engine.getPage('household/supplies/soap-example')).toBeNull(); } },
     methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, async (engine) => {
     const ADULT = 'people/adult-example';
@@ -153,7 +159,11 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     try {
       const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'supply', title: 'soap-example', cadence: '30d', about: [ADULT], request_id: randomUUID(),
         _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
-      const body = JSON.parse(result.content[0]?.text ?? '{}');
+      const text = result.content[0]?.text ?? '';
+      if (result.isError && rustArmMultiuser() !== 'off' && text.includes('reason=session_identity_header')) {
+        throw new MultiuserStopError(AUDIENCE_HEADER_STOP.code, AUDIENCE_HEADER_STOP.message);
+      }
+      const body = JSON.parse(text || '{}');
       expect({ isError: result.isError ?? false, slug: body.slug }).toEqual({ isError: false, slug: 'household/supplies/soap-example' });
       const stored = await engine.getPage(body.slug as string);
       expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: 'shared', stored: 'shared' });
