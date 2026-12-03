@@ -421,9 +421,12 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
       degraded: [{ stage: 'embed_unavailable', reason: 'provider_error' }, { stage: 'keyword_zero' }],
     });
 
-    // 4. token_budget kept when truncated === true even with dropped === 0.
+    // 4. token_budget (truncated === true) and bounded-vector incompleteness (vector_pool_underfilled) stay in lean _meta.retrieval.
     expect(leanRetrievalMeta({ token_budget: { budget: 100, used: 100, dropped: 0, kept: 1, truncated: true } })).toEqual({
       token_budget: { budget: 100, used: 100, dropped: 0, kept: 1, truncated: true },
+    });
+    expect(leanRetrievalMeta({ vector_pool_underfilled: { escalations: 3, innerLimit: 1600, candidatePool: 0, incomplete: true } })).toEqual({
+      vector_pool_underfilled: { escalations: 3, innerLimit: 1600, candidatePool: 0, incomplete: true },
     });
 
     // 5. Response-only _meta keys and empty _meta: {} canonicalize identically before handlers compute write requestIntent while _meta.session_id stays.
