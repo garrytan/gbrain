@@ -10069,7 +10069,7 @@
         "kind": "function",
         "name": "capEvidenceToBudget",
         "signature": [
-          "<T extends SearchResult & { delivered?: DeliveredEvidence; }>(results: T[], delivery: DeliveryMeta, quote?: boolean, untrusted?: boolean) => T[]"
+          "<T extends SearchResult & { delivered?: DeliveredEvidence; }>(results: T[], delivery: DeliveryMeta, quote?: boolean, untrusted?: boolean, operatorMeetings?: OperatorMeetingSet) => T[]"
         ]
       },
       {
@@ -11189,7 +11189,7 @@
         "kind": "function",
         "name": "composeExtractiveFallback",
         "signature": [
-          "(pages: SearchResult[], question: string, untrusted?: boolean) => ExtractiveFallback | null"
+          "(pages: SearchResult[], question: string, untrusted?: boolean, operatorMeetings?: OperatorMeetingSet) => ExtractiveFallback | null"
         ]
       },
       {
