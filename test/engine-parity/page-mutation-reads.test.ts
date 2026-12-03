@@ -16,7 +16,9 @@
  *    trusted `capture` of a local file outside any source root commits as `cli-file`; (4) a revert_version on an
  *    unclaimed rooted source whose current revision has no file is judged by the version's file: file-backed, it
  *    claims the source and commits on PGLite (Postgres refuses owner_unavailable until a writer claims it, as
- *    bench-save-repro case 1); SQL arms only, since no typed member clears a page's file.
+ *    bench-save-repro case 1); the Rust arm claims and commits as PGLite does (RUST_ENGINE.md conflict row 64); (5) the
+ *    claim follows the page's database-only reads (row 61): a refusal later in preparation (file drift) keeps the
+ *    automatic claim on PGLite and Rust alike, and Postgres claims nothing by itself.
  *  - Regression: the three reads were `executeRaw` calls in page-mutations.ts; the Rust engine refuses raw SQL, so a
  *    quoted put_page, a capture of a file and a revert on an unclaimed rooted source failed there before admission.
  *  - Why existing coverage misses it: test/search-transcript-quote-*.test.ts and test/capture-*.test.ts run on PGLite
@@ -51,12 +53,9 @@ const run = async (engine: BrainEngine, name: string, params: Record<string, unk
     return { ok: true, state: r.state ?? null, status: r.status ?? null };
   } catch (error) {
     const out = { ok: false, code: (error as { code?: string }).code ?? String(error), detail: (error as { detail?: string }).detail ?? null };
-    thrown.set(out, error);
     return out;
   }
 };
-/** The error each refused `run` caught, kept off the compared value. */
-const thrown = new WeakMap<object, unknown>();
 /**
  * A re-put of an existing page versions it with the `preimage` option, which the Rust createVersion member does not
  * serve yet (bench-save-repro case 2, another lane). Until it does, the Rust arm ends on that typed refusal, which
@@ -133,6 +132,44 @@ describe('the reads a page write makes before admission', () => {
     } finally { await disposePersistenceConsumer(engine); }
   });
 
+  parityTest('a first write on an unclaimed rooted source refused by file drift keeps its automatic claim', {
+    methods: ['putPage', 'getWorktreeBinding'],
+    requires: 'managed_persistence',
+    timeout: 60_000,
+  }, async (engine, backend) => {
+    // The rule row 61 keeps on every engine that claims an unclaimed rooted source by itself (PGLite and Rust): the
+    // claim follows the page's database-only reads, and a refusal later in preparation (here the file changed outside
+    // gbrain) does not undo it. Postgres claims nothing by itself (#6608).
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-page-mutation-drift-')));
+    try {
+      return await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        const root = join(home, 'vault');
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        execFileSync('git', ['-C', root, 'init', '-q']);
+        // The committed file holds an edit the database never saw, so the write is refused as drift.
+        writeFileSync(join(root, 'notes', 'drift-example.md'), '---\ntitle: Drift example\ntype: note\n---\nAn edit made outside gbrain.\n');
+        execFileSync('git', ['-C', root, 'add', '.']);
+        execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'notes']);
+        await createSource(engine, backend, 'vault', {}, root);
+        const slug = 'notes/drift-example';
+        await engine.putPage(slug, { type: 'note', title: 'Drift example', compiled_truth: 'The stored body.', timeline: '',
+          frontmatter: {}, source_path: 'notes/drift-example.md' }, { sourceId: 'vault' });
+        try {
+          const current = await engine.readPageSnapshot(slug, { sourceId: 'vault' });
+          const written = await run(engine, 'put_page', { slug, content: '---\ntitle: Drift example\ntype: note\n---\nA new body.\n',
+            expected_revision: current?.revision }, 'vault');
+          const seen = { written: written.ok ? { ok: true } : { ok: false, code: (written as { code?: string }).code },
+            claimed: (await getWorktreeBinding(engine, 'vault')) !== null };
+          expect(seen).toEqual(backend === 'postgres' ? { written: { ok: false, code: 'owner_unavailable' }, claimed: false }
+            : { written: { ok: false, code: 'source_changed' }, claimed: true });
+          return { followedItsEngineRule: true };
+        } finally { await disposePersistenceConsumer(engine); }
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   parityTest('a revert_version on an unclaimed rooted source is judged by the version file', {
     methods: ['readVersionSourcePath', 'putPage', 'createVersion', 'detachPageOrigin', 'getWorktreeBinding'],
     requires: 'managed_persistence',
@@ -162,22 +199,9 @@ describe('the reads a page write makes before admission', () => {
         try {
           const current = await engine.readPageSnapshot(slug, { sourceId: 'vault' });
           const reverted = await run(engine, 'revert_version', { slug, version_id: Number(version.id), expected_revision: current?.revision }, 'vault');
-          if (backend === 'rust') {
-            // A multi-user-trunk Rust arm serves managed_persistence (lane LM slices 1-3; arm-capabilities.ts), so the plain
-            // arm runs as main's managed mode (GBRAIN_TEST_RUST_MANAGED=1) does: the revert claims the unclaimed
-            // rooted source at admission, then its preparation stops on the raw read of the read-only mirror check
-            // (persistence/mirror-read-only.ts isMirrorOnlyPage, executeRaw: raw_sql). The claim is DURABLE: the refusal ends
-            // the write request but does not release the source's writer binding, so the source stays claimed with no
-            // write. Named known loss, RUST_ENGINE.md row 64 (owner: lane LM). Assert the stop and the kept claim, then
-            // rethrow, so the Rust arm counts the case as stopped.
-            const refusal = thrown.get(reverted as object) as { detail?: unknown } | undefined;
-            expect({ reverted, rawSql: String(refusal?.detail ?? '').includes('member=executeRaw capability=raw_sql'),
-              claimedAfterRefusal: (await getWorktreeBinding(engine, 'vault')) !== null })
-              .toEqual({ reverted: expect.objectContaining({ ok: false, code: 'engine_capability_missing' }), rawSql: true, claimedAfterRefusal: true });
-            throw refusal;
-          }
           // File-backed by its version, the revert claims the unclaimed rooted source and writes the file; a revert judged
-          // database-only would leave the source unclaimed. Postgres is a multi-process engine: an unclaimed rooted
+          // database-only would leave the source unclaimed. Rust follows the PGLite rule (row 64: its database-only checks
+          // are typed reads, no raw SQL). Postgres is a multi-process engine: an unclaimed rooted
           // source refuses until a writer claims it (#6608), and its revert is judged the same way first.
           const seen = { reverted: reverted.ok ? { ok: true, state: (reverted as { state?: unknown }).state } : { ok: false, code: (reverted as { code?: string }).code },
             claimed: (await getWorktreeBinding(engine, 'vault')) !== null };

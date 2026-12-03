@@ -38,6 +38,23 @@ describe('the swap source gate', () => {
     expect(swapSourceKind({ database_url: 'postgresql://u@h/db' } as never)).toBe('postgres');
     expect(swapSourceKind({ engine: 'rust', database_path: '/store' } as never)).toBe('rust');
   });
+
+  test('a config with only a database_url (no engine) is recorded as Postgres, so a resume and a restore reopen Postgres', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'gbrain-swap-url-only-'));
+    try {
+      mkdirSync(join(h, '.gbrain'), { recursive: true });
+      const cfg = join(h, '.gbrain', 'config.json');
+      const fake = 'postgresql://example@127.0.0.1:1/url_only_example';
+      writeFileSync(cfg, JSON.stringify({ database_url: fake }), { mode: 0o600 });
+      const saved = { runDir: join(h, '.gbrain', 'engine-swap', 'k'), runId: 'r-url-only' };
+      await withEnv({ GBRAIN_HOME: h, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        const previous = switchAuthority(join(h, 'store'), saved);
+        expect(previous).toEqual({ engine: 'postgres', database_path: '', database_url_saved: true });
+        restoreAuthority(previous, saved);
+        expect(JSON.parse(readFileSync(cfg, 'utf8'))).toEqual({ engine: 'postgres', database_url: fake });
+      });
+    } finally { rmSync(h, { recursive: true, force: true }); }
+  });
 });
 
 d('a Postgres swap source', () => {

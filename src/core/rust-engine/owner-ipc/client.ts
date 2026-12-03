@@ -29,6 +29,7 @@ import net, { type Socket } from 'node:net';
 import { lstatSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { engineKey } from '../../engine-key.ts';
+import { setMemberRefusal } from '../../member-refusal.ts';
 import { requestSignal } from '../../request-signal.ts';
 import { OperationError } from '../../ops/contract.ts';
 import { readDeadline } from '../../read-deadline.ts';
@@ -53,11 +54,12 @@ import {
 } from './routes.ts';
 import { rustMultiuserOfOwner } from '../multiuser-switch.ts';
 import { ownerEngineCapabilities, remoteFrameMark } from './remote-check.ts';
+import { currentMemberClaim } from '../../member-claim.ts';
 import { HELD_ROW_HOOK, HELD_ROW_MEMBERS, HELD_ROW_TAG, withHeldRowHook } from './held-row.ts';
 import { setDeadlineTimer, type DeadlineTimer } from './timer.ts';
 
 /** How long past `deadline_at` the client waits for the owner's own timeout before it ends the call itself. */
-const CLIENT_DEADLINE_GRACE_MS = 2_000;
+export const CLIENT_DEADLINE_GRACE_MS = 2_000;
 
 export interface OwnerConnection {
   readonly hello: OwnerHello;
@@ -376,10 +378,14 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
       // The caller's access record (who it is, what it may read) goes with the call, so the owner reads as this caller.
       const record = callerAccessRecord();
       const access = record ? encodeValue(record) : undefined;
+      // A remote call also names its caller's claim (member-claim.ts), as on the served wire: the owner narrows a remote
+      // read's sources to it (served/remote-arg-scope.ts) and checks a remote side write against it.
+      const mark = remoteFrameMark(callerIsRemote(), hello.capabilities);
+      const claim = mark.remote ? currentMemberClaim() : null;
       const line = frameLine({ t: kind, id, [kind === 'fn' ? 'name' : 'member']: member, args: wireArgs,
         ...(deadlineAt !== undefined ? { deadline_at: deadlineAt } : {}),
         ...(readDeadlineAt !== undefined ? { read_deadline_at: readDeadlineAt } : {}),
-        ...(access ? { access } : {}), ...remoteFrameMark(callerIsRemote(), hello.capabilities) });
+        ...(access ? { access } : {}), ...mark, ...(claim ? { claim } : {}) });
       if (line === null) return Promise.reject(ownerIpcRefusal(member, `its arguments are larger than ${OWNER_IPC_MAX_FRAME_BYTES} bytes, the most the owner socket carries`));
       return new Promise((resolveCall, rejectCall) => {
         let grace: DeadlineTimer | undefined;
@@ -548,7 +554,10 @@ export function installOwnerClient(engine: object, connection: OwnerConnection, 
   const key = engineKey(engine);
   connections.set(key, connection);
   if (rejoin) rejoins.set(connection, rejoin);
+  // A remote caller's member outside OWNER_IPC_REMOTE_READS is refused before it is sent (both connections check it).
+  const unsetRefusal = setMemberRefusal(engine, member => !OWNER_IPC_REMOTE_READS.has(member) && callerIsRemote());
   return () => {
+    unsetRefusal();
     for (const member of installed) delete record[member];
     if (capabilities instanceof Set) { capabilities.clear(); for (const c of own) capabilities.add(c); }
     if (connections.get(key) === connection) connections.delete(key);

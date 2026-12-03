@@ -11,7 +11,7 @@ same members. Only `readLiveAccessToken` (the member-key setup compares it to th
 store never logs one. The member binding columns (`member_id`, `may_act_for`, the four attest columns and
 `reads_unscoped`) are read and written by the credential binding members below. The grant edits of `gbrain auth rescope
 --token` (`--sources`, `--operations`, `--takes-holders`, `--private-*`), `--attest-sources` and `--migrate-legacy` use the grant write and binding members
-below, so `gbrain auth rescope --token` marks the source on a Rust brain as on PGLite and Postgres (the bare-name form still stops on raw SQL in `resolveRescopeTarget`).
+below, so `gbrain auth rescope --token` marks the source on a Rust brain as on PGLite and Postgres, for the bare-name form too (`resolveRescopeTarget` reads through `readAccessCredentials` and `readLiveOauthClients`).
 
 | Member | Returns |
 | --- | --- |
@@ -63,6 +63,7 @@ engine by `src/commands/serve-http.ts`) and `validateToken` in `src/mcp/http-tra
 `runRescope` (`src/commands/auth.ts`) awaits `rescopeLegacyToken`, then separately calls `bindCredential` for `--member`
 and `--attest-*`. The active-source check uses `filterUnarchivedSourceIds`; the scope-source check reads the token's own
 `attest_sources` through `readCredentialBindingForUpdate`. `migrateLegacyTokens` (`auth rescope --migrate-legacy`) calls `lockLegacyAccessTokens`.
+The bare-name form's target lookup (`resolveRescopeTarget`) calls `readAccessCredentials` (the token's id and name only, so it also answers on a brain older than v282, which has no `access_tokens.member_id`) and `readLiveOauthClients`.
 
 ## Member binding
 
@@ -79,6 +80,7 @@ write a token's binding are served from these records (gbrain-store `jobs::crede
 | `readLiveMember('legacy_token', id)`, `readMayActFor('legacy_token', id)` | `brain.readLiveCredential`: the member and may_act_for of the token not revoked whose id text is exactly `id`, or null |
 | `readAccessTokenAttest(id)`, `readOauthClientAttest(clientId, { lock? })` | `brain.readCredentialAttest(kind, id)`: the attest columns and `member_id` of the token whose id text is exactly `id` with its `revoked_at`, or of the client with its `client_id`, `deleted_at`, `grant_types` and `confidential` (a secret hash is stored); a revoked token and a deleted client are read too, and `null` for no row | `attestRightOf` (access/actor.ts) reads a stored principal's right with them and leaves out a revoked or deleted row itself. The lock has nothing to wait for: the store runs one write at a time. |
 | `readAccessCredentials({ tokenName })`, `readAccessCredentials({ memberId })` | `brain.readAccessCredentials`: the active tokens with that name, oldest first (a tie by id); or the active tokens bound to the member by name in byte order (a tie by id), then the live clients by client id in byte order. The SQL sorts with `COLLATE "C"` and the same tie-break, so an `en_US` Postgres gives the same order |
+| `hasNonOwnerAccessHolder(ownerMemberId)` | `brain.hasNonOwnerAccessHolder`: whoami's `shared`; besides an enabled member other than the owner ([access-members.md](access-members.md)), a token not revoked bound to a member other than the owner counts, and so does a client not deleted ([oauth-clients.md](oauth-clients.md)); expiry plays no part |
 | `listOwnerCredentialRows(memberId)` | `brain.listOwnerCredentialRows`: `[{ kind, id, name, row }]`, the tokens not revoked and the clients not deleted bound to the member, a token's row its grant columns and `min_trust` (as `jsonb_build_object` builds them), a client's row the whole row less `client_secret_hash` (as `to_jsonb(c) - 'client_secret_hash'` prints it), by kind, name and id in byte order (`COLLATE "C"` in the SQL) |
 | `readAccessTokenWriteGrant(id)` | `brain.readAccessTokenWriteGrant`: the grant columns and `revoked_at` of the token with this id, revoked or not, or null; the write re-check refuses a revoked token with PGLite's text ([journal.md](journal.md)) |
 

@@ -197,8 +197,26 @@ fn version_of(key: &[u8]) -> Option<i32> {
     keys::be4(tail).map(|v| v as i32)
 }
 
+/// A hard page delete: every ledger row of the page under any source id (`page_id` is a foreign key that
+/// cascades; the row's own `source_id` only has to name a stored source, so it may differ from the page's).
 pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Result<()> {
-    remove_prefix(tx, &page_prefix(&page.source_id, page.id as i64))
+    let prefix = row_prefix();
+    let page_id = page.id.to_be_bytes();
+    let mut found = Vec::new();
+    scan_prefix(&*tx, &prefix, false, &mut |k, _| {
+        // `source \0 page_id BE8 ...` follows the row prefix.
+        let rest = &k[prefix.len()..];
+        if let Some(nul) = rest.iter().position(|b| *b == 0)
+            && rest.get(nul + 1..nul + 9) == Some(page_id.as_slice())
+        {
+            found.push(k.to_vec());
+        }
+        true
+    })?;
+    for k in found {
+        tx.delete(&k)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
@@ -444,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             row.next_attempt_at.as_deref(),
-            Some("2026-11-20T12:00:00.000Z")
+            Some("2026-11-20T12:00:00.000000Z")
         );
         assert_eq!(
             (

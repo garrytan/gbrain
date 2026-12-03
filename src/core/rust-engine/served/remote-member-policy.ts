@@ -10,18 +10,21 @@
  *
  * The stamp feeds ranking and sampling (search stale-bias, brainstorm sampling, volunteered context), so a forged stamp
  * could move what other callers see. The brain server therefore stamps only page ids the caller may read: it resolves each
- * id to its page and checks it against the caller's read scope (persistence/page-visibility.ts remotePageAccess, under the
+ * id to its page and checks it against the caller's read scope: its page must be in the source grant of the call's member claim
+ * (remote-arg-scope.ts pageIdRefsInGrant) and readable to the caller (persistence/page-visibility.ts remotePageAccess, under the
  * caller's access record and remote mark, which the served session set for this call). One id that names no page the
  * caller may read refuses the whole call with `permission_denied`, and nothing is stamped. The same page-id pre-check guards
- * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`.
+ * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`, and the reads keyed by fact
+ * ids the client chose (served/remote-fact-guard.ts) check each id against the facts the caller may read the same way. The guest marks read
+ * also admits a soft-deleted page the caller may read (coordinator ruling EMBER-L3-g1-cap:1313-PST, note 3a).
  *
  * Two members answer by their output or their lookup form, not by page ids: `nextLivePageAfter` (served/remote-scan-guard.ts) steps
  * past pages the caller may not read, and `readAccessMembers` answers one member by id and refuses the list and email forms, which
  * would hand a remote caller the member directory.
  *
- * The reflex reads take their page privacy from the client's scope (ARG_NARROWINGS): a remote caller that sends `none`
- * (no page policy) is served `caller` (the caller's own page policy, which itself relaxes only when an operator relaxed
- * privacy for remote reads); `caller` and `floor` pass as sent. Their `sourceIds` stay as the client chose them.
+ * The members whose page privacy, fact visibility, sources or row locks come from arguments the client chose
+ * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g3 guard) run with the
+ * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
  * A local caller's call, and every member off the table, runs unchanged.
  */
@@ -30,6 +33,8 @@ import { isRemoteCaller } from '../../remote-caller.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
+import { pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
+import { remoteFactIdGuard } from './remote-fact-guard.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -39,7 +44,7 @@ type PageIds = (args: readonly unknown[]) => unknown;
  * The page-id pre-check: every page id the call names must name a page the caller may read, else the whole call is
  * refused with `permission_denied` and nothing runs. An empty id list runs the member (its own empty answer).
  */
-interface PageIdGuard { ids: PageIds; reason: string; what: string }
+interface PageIdGuard { ids: PageIds; reason: string; what: string; deleted?: true }
 
 const one: PageIds = args => [args[0]];
 const list: PageIds = args => args[0];
@@ -55,34 +60,26 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
   readSegmentedVersionBodyBytes: read('The segmented body size read', one),
   readBodyManifestMeta: read('The body manifest read', one),
   readBodyManifestRows: read('The body manifest read', one),
-  readGuestMarks: read('The guest marks read', list),
+  // A guest mark rides on a soft-deleted page the caller may read too, as get_page include_deleted reads it.
+  readGuestMarks: { ...read('The guest marks read', list), deleted: true },
   readOldestVersionAttribution: read('The first-writer attribution read', one),
 };
 
-/** A remote caller's arguments for a member, narrowed before it runs; a shape it does not recognise passes as sent (the member refuses it). */
-type Narrowing = (args: readonly unknown[]) => unknown[];
-
-const callerPrivacy: Narrowing = args => {
-  const scope = args[0];
-  if (typeof scope !== 'object' || scope === null || (scope as { privacy?: unknown }).privacy !== 'none') return [...args];
-  return [{ ...scope, privacy: 'caller' }, ...args.slice(1)];
-};
-
-/** The closed narrowing table: members a remote caller reaches whose scope carries a privacy the client chose. */
-const ARG_NARROWINGS: Readonly<Record<string, Narrowing>> = {
-  readReflexPages: callerPrivacy,
-  readReflexLiveKeys: callerPrivacy,
-};
-
-/** The owner's call target for `member` on `engine` (the engine or a transaction handle): the remote caller's check first, else the member itself. */
-export function remoteMemberPolicy(engine: object, member: string, method: Member): Member {
+/**
+ * The owner's call target for `member` on `engine` (the engine or a transaction handle): the remote caller's check first,
+ * else the member itself. `route` is how the call came (the served wire unless the owner socket says otherwise).
+ */
+export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served'): Member {
   const plain: Member = (...args) => method.apply(engine, args);
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
-  const narrow = Object.hasOwn(ARG_NARROWINGS, member) ? ARG_NARROWINGS[member]! : undefined;
-  if (narrow) return (...args) => (isRemoteCaller() ? plain(...narrow(args)) : plain(...args));
+  const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
+  if (scoped) return scoped;
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.
   if (member === 'nextLivePageAfter') return (...args) => (isRemoteCaller() ? nextReadablePage(engine, plain)(...args) : plain(...args));
   if (member === 'readAccessMembers') return async (...args) => (isRemoteCaller() && !byMemberId(args[0]) ? Promise.reject(directoryRefused()) : plain(...args));
+  // The fact-id pre-check (served/remote-fact-guard.ts): memory_recall's date and own-page reads name fact ids the client chose.
+  const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
+  if (factGuarded) return factGuarded;
   const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
   if (!guard) return plain;
   return async (...args) => {
@@ -92,15 +89,29 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
     if (!ids.every(id => typeof id === 'number' && Number.isSafeInteger(id))) throw refused(member, guard, ids.length, 'an id is not a page id');
     if (ids.length === 0) return plain(...args);
     const typed = engine as BrainEngine;
-    const refs = await typed.listPageRefsByIds([...new Set(ids as number[])]);
+    // A page outside the claim's grant is refused even when the page policy lets the caller read it (pageIdRefsInGrant:
+    // only the default core block counts too, for a caller with no allowlist; a call with no claim reads no page).
+    const refs = await pageIdRefsInGrant(typed, await typed.listPageRefsByIds([...new Set(ids as number[])]));
     const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
     const { readable } = await remotePageAccess(typed, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
-    const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => r.id));
+    const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
+    if (guard.deleted) for (const id of await readableDeleted(typed, (ids as number[]).filter(id => !allowed.has(id)))) allowed.add(id);
     const outside = (ids as number[]).filter(id => !allowed.has(id)).length;
     if (outside > 0) throw refused(member, guard, ids.length, `${outside} of the ids name no page the caller may read`);
     if (member === 'readBriefPageVersions') return readableVersions(typed, refs[0]!, await plain(...args));
     return plain(...args);
   };
+}
+
+/**
+ * The ids among `ids` (each outside the live read check) whose page, live or soft-deleted, the caller may read: the
+ * guest ref pages read under its server scope (remote-arg-scope.ts: the claim's grant, the caller's remote read policy
+ * and own page check), the rule a guest stamp reads in process (guests/stamp-readable.ts).
+ */
+async function readableDeleted(engine: BrainEngine, ids: number[]): Promise<number[]> {
+  if (ids.length === 0) return [];
+  const scoped = remoteArgScope(engine, 'readGuestRefPages', (...args) => engine.readGuestRefPages(...(args as Parameters<BrainEngine['readGuestRefPages']>)), () => true)!;
+  return ((await scoped([...new Set(ids)], [], false)) as Array<{ id: number | string }>).map(r => Number(r.id));
 }
 
 /**

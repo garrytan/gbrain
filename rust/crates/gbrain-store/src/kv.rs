@@ -11,6 +11,10 @@
 
 use crate::error::Result;
 use std::fmt::Debug;
+use std::sync::Arc;
+
+/// Asked by an admission wait (`KvWrite::set_key_wait_guard`): true means stop waiting.
+pub type KeyWaitGuard = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Read access to one consistent state.
 pub trait KvRead {
@@ -69,6 +73,13 @@ pub trait KvWrite: KvRead + Send {
         Ok(first)
     }
 
+    /// Takes out the id ranges this write handed out through `allocate`, oldest first, so a caller
+    /// that ends it without a commit decides what becomes of them (`Kv::give_back_ids`). The write
+    /// then gives nothing back by itself. A store that cannot give ids back keeps none.
+    fn take_id_ranges(&mut self) -> Vec<IdRange> {
+        Vec::new()
+    }
+
     /// Raises the id sequence under `key` (8-byte big-endian) to at least `value` without
     /// reading it, so it never conflicts. A transaction that rolls back writes its sequences
     /// forward with this, so no id it handed out is handed out again.
@@ -92,6 +103,44 @@ pub trait KvWrite: KvRead + Send {
         self.put(key, &value.to_le_bytes())
     }
 
+    /// Adds `delta` to the counter under `key` (8-byte big-endian u64, 0 when absent) without
+    /// reading it, so concurrent adds never conflict: [`KvWrite::add_i64`] for a big-endian record
+    /// (the vector generation, `embeddings.rs`). A concurrent store applies it to the latest
+    /// committed value at commit and logs the value it wrote.
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<()> {
+        let value = match self.get(key)? {
+            None => 0,
+            Some(bytes) => crate::keys::be8(&bytes).ok_or_else(|| {
+                crate::error::StoreError::new(crate::error::STORE_CORRUPT, "bad counter record")
+            })?,
+        };
+        self.put(key, &value.wrapping_add(delta).to_be_bytes())
+    }
+
+    /// [`KvWrite::add_i64`], then removes the record when the sum is zero or less, without reading
+    /// it (the keyword pending count, `keyword/pending.rs`: no pending record, no count record). A
+    /// concurrent store decides at commit, against the latest committed value, and logs the put or
+    /// delete it made.
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
+        let value = decode_i64(self.get(key)?)?.wrapping_add(delta);
+        if value > 0 {
+            self.put(key, &value.to_le_bytes())
+        } else {
+            self.delete(key)
+        }
+    }
+
+    /// From now on an admission (`counter_below`, `counter_check`) that waits for a key a retried
+    /// transaction holds asks `give_up` before and during the wait, and ends `write_conflict` as
+    /// soon as it answers true. An optimistic explicit transaction sets it on its base
+    /// (`transactions.rs`): it may hold page keys, and `give_up` answers true once another
+    /// transaction waits for one of them, so a wait never closes a cycle. `deadline` is the
+    /// transaction's own deadline: the wait also ends at it (or at the call's, whichever is
+    /// first). A store that holds its writer never waits, so the default does nothing.
+    fn set_key_wait_guard(&mut self, give_up: KeyWaitGuard, deadline: Option<std::time::Instant>) {
+        let _ = (give_up, deadline);
+    }
+
     /// Admission check on a counter: `None` when the counter is below `cap` (and the write may
     /// go on), else `Some(value)`. A concurrent store re-checks the condition at commit instead
     /// of conflicting on every change to the counter.
@@ -100,18 +149,20 @@ pub trait KvWrite: KvRead + Send {
         Ok((value >= cap).then_some(value))
     }
 
-    /// [`KvWrite::counter_below`] without keeping the commit-time check: a refusal is a recorded read, as
-    /// there; an admission returns the bound the latest committed value must stay at or under for it to
-    /// hold, and the caller hands that bound back with [`KvWrite::add_guard`] when the admission is kept.
-    /// Only an optimistic explicit transaction's statement layers use it (`transactions.rs`): a layer that
-    /// is dropped must leave no check behind. A store that holds its writer needs no check, so the default
-    /// bound is `i64::MAX`.
-    fn counter_check(&mut self, key: &[u8], cap: i64) -> Result<CounterCheck> {
+    /// [`KvWrite::counter_below`] on the value this write leaves on `key` with `then` applied after
+    /// it (a caller's own pending counter updates), without keeping the commit-time check: a refusal
+    /// is a recorded read, as there, and gives that value; an admission returns the check the latest
+    /// committed value must pass for it to hold, and the caller hands it back with
+    /// [`KvWrite::add_guard`] when the admission is kept. Only an optimistic explicit transaction's
+    /// statement layers use it (`transactions.rs`): a layer that is dropped must leave no check
+    /// behind. A store that holds its writer needs no check, so the default keeps none.
+    fn counter_check(&mut self, key: &[u8], then: &CounterOp, cap: i64) -> Result<CounterCheck> {
         let value = decode_i64(self.get(key)?)?;
-        Ok(if value >= cap {
-            CounterCheck::Refused(value)
+        let after = then.apply(value).unwrap_or(0);
+        Ok(if after >= cap {
+            CounterCheck::Refused(after)
         } else {
-            CounterCheck::Admitted { bound: i64::MAX }
+            CounterCheck::Admitted { guard: None }
         })
     }
 
@@ -135,20 +186,40 @@ pub trait KvWrite: KvRead + Send {
     }
 
     /// Keeps a commit-time check from [`KvWrite::counter_check`]: the commit fails with `write_conflict`
-    /// when the latest committed value of `key` is above `bound`. A store that holds its writer ignores it.
-    fn add_guard(&mut self, key: &[u8], bound: i64) -> Result<()> {
-        let _ = (key, bound);
+    /// unless the latest committed value of `key` passes `guard`. A store that holds its writer ignores it.
+    fn add_guard(&mut self, key: &[u8], guard: CounterGuard) -> Result<()> {
+        let _ = (key, guard);
         Ok(())
     }
 }
 
+pub use crate::counter_op::CounterOp;
+
 /// What [`KvWrite::counter_check`] decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CounterCheck {
-    /// The counter is at or over the cap; the value seen.
+    /// The counter is at or over the cap; the value it was decided on.
     Refused(i64),
-    /// Under the cap; the commit-time bound to keep with [`KvWrite::add_guard`].
-    Admitted { bound: i64 },
+    /// Under the cap; the commit-time check to keep with [`KvWrite::add_guard`] (`None`: the
+    /// decision cannot go stale).
+    Admitted { guard: Option<CounterGuard> },
+}
+
+/// The commit-time check of a kept admission: the commit fails with `write_conflict` unless the
+/// counter's latest committed value (earlier writes of the same batch included), with `op`
+/// applied, is still below `cap`. `op` is the admitted write's own counter updates at the time of
+/// the admission, so the check is exact for every value, wrapping adds included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterGuard {
+    pub(crate) op: CounterOp,
+    pub(crate) cap: i64,
+}
+
+impl CounterGuard {
+    /// True when the admission still holds on `value`.
+    pub(crate) fn holds(&self, value: i64) -> bool {
+        self.op.apply(value).unwrap_or(0) < self.cap
+    }
 }
 
 /// The counter under `key` (8-byte little-endian i64, 0 when absent).
@@ -163,6 +234,14 @@ fn decode_i64(value: Option<Vec<u8>>) -> Result<i64> {
             |_| crate::error::StoreError::new(crate::error::STORE_CORRUPT, "bad counter record"),
         )?)),
     }
+}
+
+/// Ids one `allocate` call handed out: `first..end` from the sequence under `key`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdRange {
+    pub key: Vec<u8>,
+    pub first: u64,
+    pub end: u64,
 }
 
 pub trait Kv: Send + Sync {
@@ -201,6 +280,16 @@ pub trait Kv: Send + Sync {
     /// touches anything, without beginning a write.
     fn is_read_only(&self) -> bool {
         false
+    }
+    /// The `serialized_transactions` capability: true while a write begun with
+    /// [`Kv::begin_write_exclusive`] holds the whole writer until it ends, so an explicit
+    /// transaction never overlaps another commit. Every lock skip relies on it
+    /// ([`crate::Store::assert_serialized_transactions`]). True for the single-writer stores and
+    /// for the concurrent store, whose exclusive write still stops every other commit. A store
+    /// whose explicit transactions stop holding the whole writer (optimistic explicit
+    /// transactions, a second commit pipeline) must answer false.
+    fn serializes_explicit_transactions(&self) -> bool {
+        true
     }
     /// The commit sequence of the latest commit (0 on a database nothing was committed to).
     fn version(&self) -> Result<u64>;
@@ -247,9 +336,79 @@ pub trait Kv: Send + Sync {
     fn commit_log_enabled(&self) -> bool {
         false
     }
+    /// Gives back ids a write took and will never commit because the store refused it with a
+    /// `write_conflict` (`occ_kv.rs`, "Id sequences"): a range goes back only while it is still the
+    /// last one its sequence handed out, newest first. Returns the keys whose every range went
+    /// back; a caller must not write those forward. A store that cannot give ids back returns none.
+    fn give_back_ids(&self, ranges: &[IdRange]) -> std::collections::BTreeSet<Vec<u8>> {
+        let _ = ranges;
+        std::collections::BTreeSet::new()
+    }
     /// What a store with concurrent writers did since open; `None` for a single-writer store.
     fn occ_stats(&self) -> Option<crate::occ_kv::OccStatsSnapshot> {
         None
+    }
+}
+
+/// A record store that answers every call through `inner` but reports no `serialized_transactions`
+/// ([`Kv::serializes_explicit_transactions`] is false). `OpenOptions::withhold_serialized_transactions`
+/// opens a brain over it, so every lock skip refuses as it will on a store whose explicit transactions
+/// stop holding the whole writer. A test seam: nothing in production turns it on.
+pub struct Unserialized(pub std::sync::Arc<dyn Kv>);
+
+impl Kv for Unserialized {
+    fn snapshot(&self) -> Result<Box<dyn KvRead>> {
+        self.0.snapshot()
+    }
+    fn versioned_snapshot(&self) -> Result<(Box<dyn KvRead + Send>, u64)> {
+        self.0.versioned_snapshot()
+    }
+    fn begin_write(&self) -> Result<Box<dyn KvWrite>> {
+        self.0.begin_write()
+    }
+    fn begin_write_locked(
+        &self,
+        keys: &std::collections::BTreeSet<Vec<u8>>,
+    ) -> Result<Box<dyn KvWrite>> {
+        self.0.begin_write_locked(keys)
+    }
+    fn begin_write_locked_until(
+        &self,
+        keys: &std::collections::BTreeSet<Vec<u8>>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Box<dyn KvWrite>> {
+        self.0.begin_write_locked_until(keys, deadline)
+    }
+    fn begin_write_exclusive(&self) -> Result<Box<dyn KvWrite>> {
+        self.0.begin_write_exclusive()
+    }
+    fn serializes_explicit_transactions(&self) -> bool {
+        false
+    }
+    fn enable_commit_log(&self, settings: crate::commit_log::LogSettings) -> Result<()> {
+        self.0.enable_commit_log(settings)
+    }
+    fn set_commit_clock(
+        &self,
+        clock: std::sync::Arc<dyn crate::env::Env>,
+        hook: Option<crate::commit_log::AcceptHook>,
+    ) -> Result<()> {
+        self.0.set_commit_clock(clock, hook)
+    }
+    fn clear_commit_clock(&self) {
+        self.0.clear_commit_clock()
+    }
+    fn last_commit_time(&self) -> Result<Option<i64>> {
+        self.0.last_commit_time()
+    }
+    fn commit_log_enabled(&self) -> bool {
+        self.0.commit_log_enabled()
+    }
+    fn version(&self) -> Result<u64> {
+        self.0.version()
+    }
+    fn occ_stats(&self) -> Option<crate::occ_kv::OccStatsSnapshot> {
+        self.0.occ_stats()
     }
 }
 

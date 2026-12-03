@@ -5,11 +5,13 @@
 import type { Capability } from '../../engine-capabilities.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { RetryAbortError } from '../../retry.ts';
-import { capabilityMissing } from '../errors.ts';
+import { capabilityMissing, nameRefusal, type NamedRefusal } from '../errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../members.ts';
 import { mapStoreError, type StoreErrorContext } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
+import { provenUnderMultiuser } from '../lock-skip-guarantees.ts';
+import { normalizeSlug } from '../../utils.ts';
 
 /** A member implemented on the store: `brain` first, then the arguments of the BrainEngine member it serves. */
 export type StoreMember<Args extends unknown[], R> = (brain: StoreBrain, ...args: Args) => Promise<R>;
@@ -38,7 +40,6 @@ export function takeOptions(member: string, opts: object | undefined, supported:
   return out;
 }
 
-/** Refuses a member whose arguments need something the store does not have. */
 /** The text search configurations the store ports (keyword/stem.rs, keyword/stem_german.rs). */
 const STORE_FTS_CONFIGS = ['english', 'german'] as const;
 
@@ -52,8 +53,42 @@ export function storeFtsConfig(member: string, what = 'the text search configura
   return refuseMember(member, `no Snowball port for ${what} ${config}`);
 }
 
-export function refuseMember(member: string, what: string): never {
-  throw capabilityMissing(memberCapability(member), `${member} (${what})`);
+/** Refuses a member whose arguments need something the store does not have; `refusal` names the case for the swap report. */
+export function refuseMember(member: string, what: string, refusal?: NamedRefusal): never {
+  const error = capabilityMissing(memberCapability(member), `${member} (${what})`);
+  throw refusal ? nameRefusal(error, refusal) : error;
+}
+
+/**
+ * Refuses a page write by a slug spelling the store would turn into another page's key. The store keys a page by its
+ * normal slug (lowercase, then NFC) and every write member looks the slug up that way, so a write by the spelling of a
+ * page stored under an older one (decomposed accents, or capitals) lands on a composed twin, creates one, or misses the
+ * page; the TypeScript engines write the row held under the exact spelling (`withStoredSlug`). One exact-key read
+ * finds out whether such a row is held; if so the write is refused by name and nothing is written. A slug already in
+ * normal form costs no read, and a spelling no row holds goes on as before (the store writes the normal slug).
+ */
+export async function refuseLegacySpelling(brain: StoreBrain, member: string, slug: string, sourceId: string | undefined): Promise<void> {
+  if (slug === normalizeSlug(slug)) return;
+  const held = await storeCall({ member, slug, sourceId }, () =>
+    brain.readPageSnapshot(slug, { sourceId: sourceId ?? 'default', includeDeleted: true, exactSlug: true }));
+  if (held !== null) refuseMember(member, 'a page stored under an older decomposed or capitalised spelling of its slug');
+}
+
+/**
+ * The assertion of a lock skip in a store member (`assertSerializedTransactions` in rust-engine/errors.ts, read from the
+ * store itself): the member skips a lock PGLite and Postgres take, which is safe only while explicit transactions hold the
+ * store's writer (`serialized_transactions`). A store that answers anything but true refuses `engine_capability_missing`
+ * naming `member`, before any store call; a closed handle (null) refuses `engine_closed`, since a skip that makes no
+ * later store call would otherwise acknowledge a lock on a transaction that already ended.
+ * Every call site is counted by test/serialized-transactions-guard.test.ts.
+ */
+export function assertStoreSerializedTransactions(brain: Pick<StoreBrain, 'serializedTransactions'> & { readonly multiuser?: boolean }, member: string): void {
+  const serialized = brain.serializedTransactions;
+  if (serialized === null) throw mapStoreError({ code: 'store_closed' }, { member });
+  if (serialized === true) return;
+  // Multi-user mode: optimistic explicit transactions; only a skip with a proven guarantee runs (lock-skip-guarantees.ts).
+  if (brain.multiuser === true && provenUnderMultiuser(member)) return;
+  throw capabilityMissing('serialized_transactions', member);
 }
 
 /** Runs one store call and maps a rejection. `ctx` names the page and source for the errors that need them. */

@@ -5,18 +5,19 @@
 //! Frontmatter values are read as PostgreSQL's `->>` reads them (see [`arrow_text`]).
 
 use crate::Store;
+use crate::access_rules::{pending_covers, stamped};
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
 use crate::cli_reads::pg_text::{pg_lower, regex_char_matches};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
-use crate::facts::{PrivacyPolicy, like, page_hidden};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy, like, page_hidden};
 use crate::kv::KvRead;
 use crate::link_queries::ranks;
 use crate::links::out_links;
-use crate::pages::{PageRecord, all_pages, read_page_by_id};
+use crate::pages::{PageRecord, all_pages, pages_of_source, read_page_by_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The frontmatter keys whose values gbrain reads as privacy labels (`PRIVACY_LABEL_KEYS`).
 const PRIVACY_LABEL_KEYS: &[&str] = &["access", "confidentiality"];
@@ -51,6 +52,9 @@ pub struct MentionDueSinceQuery {
     /// The extractor version a page's state must hold to count as scanned.
     #[serde(default)]
     pub mention_version: i64,
+    /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`); null counts every page.
+    #[serde(default)]
+    pub exclude_private: Option<PrivacyPolicy>,
 }
 
 /// `recountMentionIndexStatus(sourceId, recount)`.
@@ -61,6 +65,17 @@ pub struct MentionIndexRecount {
     pub pending: i64,
     pub fingerprint: String,
     pub expected_fingerprint: Option<String>,
+    /// The ISO time (microseconds) of the clock reading taken with the `pending` count; saved less
+    /// `MENTION_COUNT_MARGIN_US`. Unset: the write's own time less the margin.
+    #[serde(default)]
+    pub counted_at: Option<String>,
+}
+
+/// `countPagesDueForMentionsAt(q)`: the due count and the clock reading taken with it (ISO, microseconds).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MentionDueCount {
+    pub n: u64,
+    pub counted_at: String,
 }
 
 /// `countPagesDueForMentions(q)`.
@@ -75,6 +90,9 @@ pub struct MentionDueQuery {
     /// Also count pages of these types whose derived aliases are behind their content or `version`.
     #[serde(default)]
     pub aliases: Option<MentionDueAliases>,
+    /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`); null counts every page.
+    #[serde(default)]
+    pub exclude_private: Option<PrivacyPolicy>,
 }
 
 /// `MentionDueQuery.aliases`.
@@ -344,7 +362,8 @@ impl Store {
     /// `countMentionDueSince(sourceId, since, mentionVersion)`: the source's live pages with
     /// `updated_at >= since` and no mention state at the page's content and `mention_version`.
     /// `-infinity` has no bound; `infinity` matches nothing; other text must be the ISO time
-    /// coverage passes (`toIso`), or the read is refused.
+    /// coverage passes (`toIso`), or the read is refused. `exclude_private` leaves out the pages
+    /// the page policy hides.
     pub fn count_mention_due_since(&self, q: &MentionDueSinceQuery) -> Result<u64> {
         let since = match q.since.trim() {
             "-infinity" => i64::MIN,
@@ -356,9 +375,15 @@ impl Store {
             })?,
         };
         let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
         let mut n = 0u64;
         for p in all_pages(&*read)? {
             if p.deleted_at_us.is_some() || p.source_id != q.source_id || p.updated_at_us < since {
+                continue;
+            }
+            if let Some(policy) = &q.exclude_private
+                && owner_only.page_hidden(&*read, &p, policy)?
+            {
                 continue;
             }
             let state = crate::mention_state::read_page_state(&*read, p.id)?;
@@ -373,8 +398,17 @@ impl Store {
     /// row (pending, counted_at, the fingerprint; `complete` becomes `pending` above 0) while its
     /// fingerprint is still `expected_fingerprint`; a source with no row is untouched.
     pub fn recount_mention_index_status(&self, q: &MentionIndexRecount) -> Result<()> {
+        let counted = match q.counted_at.as_deref() {
+            None => None,
+            Some(t) => Some(parse_iso(t).ok_or_else(|| {
+                StoreError::invalid(format!(
+                    "recountMentionIndexStatus: countedAt is not an ISO time: {t:?}"
+                ))
+            })?),
+        };
         let now = crate::env::transaction_clock::transaction_now()
             .unwrap_or_else(|| self.env.now_micros());
+        let counted_at_us = counted.unwrap_or(now) - crate::mention_state::MENTION_COUNT_MARGIN_US;
         self.write(|tx| {
             let Some(mut row) = crate::mention_state::read_status(&*tx, &q.source_id)? else {
                 return Ok(());
@@ -383,7 +417,7 @@ impl Store {
                 return Ok(());
             }
             row.pending = q.pending;
-            row.counted_at_us = Some(now);
+            row.counted_at_us = Some(counted_at_us);
             row.policy_fingerprint = Some(q.fingerprint.clone());
             row.updated_at_us = now;
             if row.state == "complete" && q.pending > 0 {
@@ -395,12 +429,31 @@ impl Store {
 
     /// `countPagesDueForMentions(q)`: the live pages in the scope (every page when `source_id` is
     /// `None`) with no mention state or state behind the page's content or `mention_version`; with
-    /// `aliases`, also the pages of its types whose derived aliases are behind.
+    /// `aliases`, also the pages of its types whose derived aliases are behind; `exclude_private`
+    /// leaves out the pages the page policy hides.
     pub fn count_pages_due_for_mentions(&self, q: &MentionDueQuery) -> Result<u64> {
+        Ok(self.count_pages_due_for_mentions_at(q)?.n)
+    }
+
+    /// `countPagesDueForMentionsAt(q)`: the count of `count_pages_due_for_mentions` and the clock
+    /// reading taken just before the read it counts in. A status write that saves the count passes the
+    /// reading as `counted_at`, so a page written after the count is never older than the saved bound.
+    /// The reading is `Env::clock_micros`, the time of the statement as Postgres's
+    /// `statement_timestamp()` is: inside a transaction-bound store `now_micros` is the transaction's
+    /// start, which can be long before the count.
+    // READ COMMITTED only: under REPEATABLE READ the saved cutoff can be newer than the snapshot.
+    pub fn count_pages_due_for_mentions_at(&self, q: &MentionDueQuery) -> Result<MentionDueCount> {
+        let counted_at = self.env.clock_micros();
         let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
         let mut n = 0u64;
         for p in all_pages(&*read)? {
             if p.deleted_at_us.is_some() || q.source_id.as_deref().is_some_and(|s| p.source_id != s)
+            {
+                continue;
+            }
+            if let Some(policy) = &q.exclude_private
+                && owner_only.page_hidden(&*read, &p, policy)?
             {
                 continue;
             }
@@ -414,7 +467,10 @@ impl Store {
                 n += 1;
             }
         }
-        Ok(n)
+        Ok(MentionDueCount {
+            n,
+            counted_at: iso(counted_at),
+        })
     }
 
     /// `readIdentitySiblingCandidates(sourceId, q)`: live pages of the source whose type is one of
@@ -445,7 +501,7 @@ impl Store {
                 continue;
             }
             rows.push(SiblingCandidateRow {
-                identity: p.frontmatter.get("identity").and_then(arrow_text),
+                identity: p.frontmatter.field_text("identity"),
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
@@ -612,7 +668,8 @@ impl Store {
     }
 
     /// `readIgnoredPrivacyLabelPages(sourceId, scope)`: the live pages of the source in the scope
-    /// that carry a privacy label key and no `readable_by`. The caller applies the label rule
+    /// that carry a privacy label key, no `readable_by` and no folder rule or pending folder prefix
+    /// (`NOT folderRestrictedSql(p)`, [`stamped`], [`pending_covers`]). The caller applies the label rule
     /// (`ignoredPrivacyLabels`) and the limit.
     pub fn read_ignored_privacy_label_pages(
         &self,
@@ -634,7 +691,8 @@ impl Store {
             }
         };
         let read = self.read()?;
-        Ok(all_pages(&*read)?
+        let mut rows = Vec::new();
+        for p in all_pages(&*read)?
             .into_iter()
             .filter(|p| p.source_id == source_id && p.deleted_at_us.is_none() && in_scope(p))
             .filter(|p| !p.frontmatter.contains_key("readable_by"))
@@ -643,11 +701,19 @@ impl Store {
                     .iter()
                     .any(|k| p.frontmatter.contains_key(*k))
             })
-            .map(|p| LabelPageRow {
+        {
+            // `NOT folderRestrictedSql(p)`: a page a folder rule or pending folder prefix covers is not an unprotected label.
+            if stamped(&*read, &p.source_id, &p.slug)?
+                || pending_covers(&*read, &p.source_id, &p.slug)?
+            {
+                continue;
+            }
+            rows.push(LabelPageRow {
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
-            })
-            .collect())
+                frontmatter: p.frontmatter.into_inner(),
+            });
+        }
+        Ok(rows)
     }
 
     /// `listUnretiredPagesBySlugPattern(sourceId, patterns, limit)`: the live, unretired pages of the
@@ -702,7 +768,7 @@ impl Store {
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
                 probe_hits: hits,
             })
             .collect())
@@ -755,7 +821,7 @@ impl Store {
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             });
         }
         Ok(rows)
@@ -808,25 +874,49 @@ impl Store {
             .find(|p| p.source_id == source_id && p.slug == slug && p.deleted_at_us.is_none())
             .map(|p| LabelPageRow {
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             }))
     }
 
-    /// `readEntityAnchoredPages(sourceId, entitySlug)`: the live entity page at the slug, then up to
-    /// ten other live pages of the source (no question, synthesis or pinned-question page) whose
-    /// compiled truth names the entity as a word (`~* '\m(name|...)\M'`, see [`names_as_word`]) or
-    /// that link to the entity page by a ranking link, by `COALESCE(effective_date, updated_at)`
-    /// newest first, then by id descending.
+    /// `readEntityAnchoredPages(sourceId, entitySlug, policy)`: the live entity page at the slug,
+    /// then up to ten other live pages of the source (no question, synthesis or pinned-question
+    /// page) whose compiled truth names the entity as a word (`~* '\m(name|...)\M'`, see
+    /// [`names_as_word`]) or that link to the entity page by a ranking link, by
+    /// `COALESCE(effective_date, updated_at)` newest first, then by id descending. Under a page
+    /// policy an entity page the policy hides is no entity (no entity, no pages; a missing entity answers the same), and a hidden page
+    /// is dropped before the order and the limit, so it never takes one of the ten places. Under a policy a ranking link
+    /// anchors a page only when the page that authored it (its origin), if it has one, is live, not hidden by the policy and, when
+    /// `granted_sources` is given, in one of those sources (the engine statement does the same; neither reads the grant without a
+    /// policy).
     pub fn read_entity_anchored_pages(
         &self,
         source_id: &str,
         entity_slug: &str,
+        policy: Option<&PrivacyPolicy>,
+        granted_sources: Option<&[String]>,
     ) -> Result<EntityAnchoredPages> {
         let read = self.read()?;
-        let pages = all_pages(&*read)?;
-        let entity = pages.iter().find(|p| {
-            p.source_id == source_id && p.slug == entity_slug && p.deleted_at_us.is_none()
-        });
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut origin_ok: BTreeMap<u64, bool> = BTreeMap::new();
+        // The entity is one key lookup, and a hidden or missing entity under a policy answers before any other page is read; only
+        // the pages of this source are read after that, never the pages of every source.
+        let entity_page =
+            crate::get_json::<PageRecord>(&*read, &crate::keys::page(source_id, entity_slug))?
+                .filter(|p| p.deleted_at_us.is_none());
+        let mut entity = entity_page.as_ref();
+        if let (Some(e), Some(policy)) = (entity, policy)
+            && owner_only.page_hidden(&*read, e, policy)?
+        {
+            entity = None;
+        }
+        // Under a policy the read names pages only for an entity the policy admits, so a hidden
+        // entity and a missing one answer the same.
+        if policy.is_some() && entity.is_none() {
+            return Ok(EntityAnchoredPages {
+                entity: None,
+                pages: Vec::new(),
+            });
+        }
         let mut names: Vec<Vec<char>> = Vec::new();
         let tail = entity_slug.rsplit('/').next().unwrap_or(entity_slug);
         let title = entity.map(|e| e.title.as_str()).filter(|t| !t.is_empty());
@@ -836,6 +926,7 @@ impl Store {
                 names.push(chars);
             }
         }
+        let pages = pages_of_source(&*read, source_id)?;
         let mut hits: Vec<&PageRecord> = Vec::new();
         for p in &pages {
             if p.source_id != source_id
@@ -851,13 +942,46 @@ impl Store {
                 .compiled_truth
                 .as_deref()
                 .is_some_and(|text| names_as_word(text, &names));
-            let linked = match entity {
-                Some(e) if !named => out_links(&*read, p.id)?
-                    .iter()
-                    .any(|l| l.to_page_id == e.id && ranks(l)),
-                _ => false,
-            };
+            let mut linked = false;
+            if let (Some(e), false) = (entity, named) {
+                for l in out_links(&*read, p.id)? {
+                    if l.to_page_id != e.id || !ranks(&l) {
+                        continue;
+                    }
+                    // A link whose origin the caller may not read is evidence it may not see.
+                    let admitted = match (policy, l.origin_page_id) {
+                        (Some(policy), Some(origin)) => {
+                            if let Some(known) = origin_ok.get(&origin) {
+                                *known
+                            } else {
+                                let known = match read_page_by_id(&*read, origin)? {
+                                    Some(o)
+                                        if o.deleted_at_us.is_none()
+                                            && granted_sources
+                                                .is_none_or(|s| s.contains(&o.source_id)) =>
+                                    {
+                                        !owner_only.page_hidden(&*read, &o, policy)?
+                                    }
+                                    _ => false,
+                                };
+                                origin_ok.insert(origin, known);
+                                known
+                            }
+                        }
+                        _ => true,
+                    };
+                    if admitted {
+                        linked = true;
+                        break;
+                    }
+                }
+            }
             if named || linked {
+                if let Some(policy) = policy
+                    && owner_only.page_hidden(&*read, p, policy)?
+                {
+                    continue;
+                }
                 hits.push(p);
             }
         }
@@ -953,7 +1077,7 @@ impl Store {
         prefix: &str,
     ) -> Result<Vec<AnchoredPageRow>> {
         let read = self.read()?;
-        let mut hits: Vec<PageRecord> = all_pages(&*read)?
+        let mut hits: Vec<PageRecord> = pages_of_source(&*read, source_id)?
             .into_iter()
             .filter(|p| {
                 p.source_id == source_id
@@ -978,33 +1102,120 @@ impl Store {
             .collect())
     }
 
-    /// `readTextMentionPages(sourceIds, slugs)`: each live page whose source is among `source_ids`
-    /// and whose slug is among `slugs`, with `COALESCE(effective_date, updated_at)` as `date`, in
-    /// store scan order (the SQL sets no order).
+    /// `readTextMentionPages(sourceIds, slugs, { excludePrivate })`: each live page whose source is
+    /// among `source_ids` and whose slug is among `slugs`, with `COALESCE(effective_date,
+    /// updated_at)` as `date`, in store scan order (the SQL sets no order). `exclude_private` leaves
+    /// out the pages the page policy hides before the byte bound counts them, so a page the caller
+    /// may not read adds no byte and can neither flip the bound nor be told from an absent page.
     pub fn read_text_mention_pages(
         &self,
         source_ids: &[String],
         slugs: &[String],
+        exclude_private: Option<&PrivacyPolicy>,
     ) -> Result<Vec<TextMentionPageRow>> {
         let read = self.read()?;
-        Ok(all_pages(&*read)?
-            .into_iter()
-            .filter(|p| {
-                p.deleted_at_us.is_none()
-                    && source_ids.contains(&p.source_id)
-                    && slugs.contains(&p.slug)
-            })
-            .map(|p| TextMentionPageRow {
+        // Sets, so a repeated source or slug is read once, in the order the page keys (`P source \0 slug`) are stored: the
+        // answer keeps the store scan order. Only the pages asked for are read: a short list is one key lookup for every
+        // (source, slug) pair; a long one scans only the listed sources, never the whole store.
+        let source_ids: BTreeSet<&String> = source_ids.iter().collect();
+        let slugs: BTreeSet<&String> = slugs.iter().collect();
+        // Each page is projected the moment it is read and its body dropped with the record, so a read holds the rows asked for
+        // and never a page body (a page body may be hundreds of kilobytes, and the list may name thousands of pages). Only the
+        // frontmatter keys the callers read are kept (`TEXT_MENTION_FRONTMATTER_KEYS`), and the bytes the rows add up to are
+        // bounded: a read that passes `TEXT_MENTION_MAX_BYTES` returns nothing and refuses.
+        let mut bytes = 0usize;
+        let mut project = |p: PageRecord| -> Result<Option<TextMentionPageRow>> {
+            if let Some(policy) = exclude_private
+                && page_hidden(&*read, &p, policy)?
+            {
+                return Ok(None);
+            }
+            let mut frontmatter = Map::new();
+            for key in TEXT_MENTION_FRONTMATTER_KEYS {
+                if let Some(value) = p.frontmatter.get(*key) {
+                    frontmatter.insert((*key).to_owned(), value.clone());
+                }
+            }
+            let kept = serde_json::to_string(&frontmatter).map_or(0, |text| text.len());
+            bytes = bytes
+                .saturating_add(p.slug.len())
+                .saturating_add(p.source_id.len())
+                .saturating_add(p.title.len())
+                .saturating_add(p.page_type.len())
+                .saturating_add(kept);
+            if bytes > TEXT_MENTION_MAX_BYTES {
+                return Err(StoreError::new(
+                    crate::error::PROBE_TOO_LARGE,
+                    format!(
+                        "the pages the probe lists hold more than {TEXT_MENTION_MAX_BYTES} bytes of slugs, titles and frontmatter: list fewer pages"
+                    ),
+                ));
+            }
+            Ok(Some(TextMentionPageRow {
                 date: iso(p.effective_date_us.unwrap_or(p.updated_at_us)),
                 slug: p.slug,
                 source_id: p.source_id,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
-            })
-            .collect())
+                frontmatter,
+            }))
+        };
+        let wanted = |p: &PageRecord| {
+            p.deleted_at_us.is_none()
+                && source_ids.contains(&p.source_id)
+                && slugs.contains(&p.slug)
+        };
+        let mut pages = Vec::new();
+        if source_ids.len().saturating_mul(slugs.len()) <= TEXT_MENTION_LOOKUPS {
+            for source in &source_ids {
+                for slug in &slugs {
+                    if let Some(page) =
+                        crate::get_json::<PageRecord>(&*read, &crate::keys::page(source, slug))?
+                        && wanted(&page)
+                    {
+                        pages.extend(project(page)?);
+                    }
+                }
+            }
+        } else {
+            for source in &source_ids {
+                let mut failure = None;
+                crate::kv::scan_prefix(
+                    &*read,
+                    &crate::keys::page(source, ""),
+                    false,
+                    &mut |_, v| {
+                        match serde_json::from_slice::<PageRecord>(v) {
+                            // Only a live page of a listed slug is kept, and only its projection.
+                            Ok(page) if wanted(&page) => match project(page) {
+                                Ok(row) => pages.extend(row),
+                                Err(e) => failure = Some(e),
+                            },
+                            Ok(_) => {}
+                            Err(e) => failure = Some(StoreError::from(e)),
+                        }
+                        failure.is_none()
+                    },
+                )?;
+                if let Some(e) = failure {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(pages)
     }
 }
+
+/// The frontmatter keys a text-mention caller reads: `account` (the loops) and `quarantine` (the entity text-mention verb). Every other
+/// key is dropped in the store, so a page's frontmatter never reaches the caller's memory.
+const TEXT_MENTION_FRONTMATTER_KEYS: &[&str] = &["account", "quarantine"];
+
+/// The most bytes (slugs, source ids, titles, types and projected frontmatter) the rows of one `readTextMentionPages` may add up to
+/// (the 16 MiB of `MAX_LISTED_SLUG_BYTES` in src/core/ops/remote-arg-scope.ts); a read that passes it refuses with `probe_too_large`.
+const TEXT_MENTION_MAX_BYTES: usize = 16 << 20;
+
+/// At most this many (source, slug) pairs are read by key lookup in `readTextMentionPages`; a longer list scans the listed sources.
+const TEXT_MENTION_LOOKUPS: usize = 4096;
 
 /// `text LIKE ANY(patterns)` (`ILIKE ANY` when `fold`).
 fn any_like(text: &str, patterns: &[String], fold: bool) -> Result<bool> {
@@ -1174,7 +1385,7 @@ fn card_row(read: &dyn KvRead, p: PageRecord) -> Result<EntityCardRow> {
         compiled_truth: bounded_body_prefix(read, &p)?,
         updated_at: iso(p.updated_at_us),
         last_retrieved_at: crate::page_ops::retrievals::last_retrieved_us(read, p.id)?.map(iso),
-        frontmatter: Value::Object(p.frontmatter),
+        frontmatter: Value::Object(p.frontmatter.into_inner()),
         slug: p.slug,
         source_id: p.source_id,
         title: p.title,

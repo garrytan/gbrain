@@ -46,9 +46,14 @@ async function scopeSources(ctx: OperationContext, policy: PageReadPolicy): Prom
   return ctx.engine.listSourceIds();
 }
 
-/** The entity page's source: the first source in scope holding a live page with this slug. */
-async function targetSource(ctx: OperationContext, slug: string, sources: string[]): Promise<string | null> {
-  const found = new Set(await ctx.engine.listReferrerTargetSources(slug, sources));
+/**
+ * The entity page's source: the first source in scope holding a live page with this slug that the caller may read.
+ * A page the caller cannot read resolves like a missing one, so every later step (the type check, its refusal) answers
+ * the same for both. Where the read policy excludes private pages the typed member applies the caller's private-page filter
+ * (`privatePagesFilterForCaller`; the Rust store serves the same page policy).
+ */
+async function targetSource(ctx: OperationContext, slug: string, sources: string[], excludePrivate: boolean): Promise<string | null> {
+  const found = new Set(await ctx.engine.listReferrerTargetSources(slug, sources, { excludePrivate }));
   return sources.find(s => found.has(s)) ?? null;
 }
 
@@ -56,10 +61,10 @@ async function referrerScope(ctx: OperationContext, slug: string, policy: PageRe
   // Only the page read policy reaches the reads, never the wider options object.
   const read = readPolicyOf(policy) ?? {};
   const sources = await scopeSources(ctx, read);
-  const sourceId = await targetSource(ctx, slug, sources);
+  const excludePrivate = read.excludePrivate === true;
+  const sourceId = await targetSource(ctx, slug, sources, excludePrivate);
   if (!sourceId) return null;
   const pack = await loadSourcePack(ctx.engine, sourceId);
-  const excludePrivate = read.excludePrivate === true;
   return { sources, scope: { slug, sourceId, referrerSources: sources, excludePrivate, pack, keepVisibility: excludePrivate ? ['world'] : ['private', 'world'] } };
 }
 
@@ -91,7 +96,7 @@ async function assertKnownType(ctx: OperationContext, scope: ReferrerScope, type
 
 /**
  * `group: "page"`: one page of referring pages. A slug with no live page in
- * scope answers like an empty read (no rows, total 0).
+ * scope, or only pages the caller cannot read, answers like an empty read (no rows, total 0).
  */
 export async function readBacklinkPage(ctx: OperationContext, p: Record<string, unknown>, policy: PageReadPolicy): Promise<BacklinkPage> {
   if (p.group !== 'page') {
@@ -103,7 +108,7 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
     throw opError('invalid_params', 'get_backlinks: cursor is not one this tool returned.', 'Pass the cursor from the previous get_backlinks response unchanged, or omit it to start from the newest page.');
   }
   const resolved = await referrerScope(ctx, String(p.slug), policy);
-  const coverage = await readMentionCoverage(ctx.engine, resolved?.sources ?? await scopeSources(ctx, policy));
+  const coverage = await readMentionCoverage(ctx.engine, resolved?.sources ?? await scopeSources(ctx, policy), { excludePrivate: readPolicyOf(policy)?.excludePrivate === true });
   const notice = mentionCoverageNotice(coverage);
   if (notice) ctx.emitNotice?.(notice);
   if (!resolved) return { rows: [], total: 0, truncated: false, cursor: null, coverage };
@@ -146,7 +151,11 @@ export async function backlinkTypeFilter(ctx: OperationContext, p: Record<string
   if (resolved) await assertKnownType(ctx, resolved.scope, type);
   const aliasSources: string[] = [];
   const aliases: string[] = [];
-  for (const id of await ctx.engine.listSourceIds()) {
+  // A remote read's link rows come only from referrers in its read scope (the all-endpoints branch of getBacklinks), so
+  // only those sources' aliases can match: they are read instead of every source of the brain, which a brain server
+  // does not list to a remote caller. A trusted local read may span sources and keeps the whole list.
+  const aliasScope = ctx.remote !== false && policy.sourceIds?.length ? policy.sourceIds : await ctx.engine.listSourceIds();
+  for (const id of aliasScope) {
     const pairs = typeAliasPairs(await loadSourcePack(ctx.engine, id));
     pairs.stored.forEach((stored, i) => {
       if (pairs.canonical[i] !== type) return;

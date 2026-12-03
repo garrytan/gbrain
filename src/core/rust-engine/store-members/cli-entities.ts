@@ -6,7 +6,7 @@
  * refuses for a caller whose members, grants or lineage change it. `readRetirementHop` applies the hop's page policy
  * the same way (retirementHopPolicy).
  */
-import type { EntityAnchoredPages, TextMentionPageRow, EntityCardMatch, EntityCardRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TrigramCandidateQuery, TrigramCandidateRow, FuzzyEntityCandidateRow, NameVariantCardCandidateRow, VariantPageRow } from '../../engine-sql/entity-reads.ts';
+import type { CoverageCountOpts, EntityAnchoredPages, TextMentionPageRow, EntityCardMatch, EntityCardRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueCountAt, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TrigramCandidateQuery, TrigramCandidateRow, FuzzyEntityCandidateRow, NameVariantCardCandidateRow, VariantPageRow } from '../../engine-sql/entity-reads.ts';
 import { ignoredPrivacyLabels, SCAN_CAP } from '../../search/ignored-privacy-labels.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
@@ -18,25 +18,49 @@ export const readMentionLastPass: StoreMember<[sourceId?: string | null], string
 export const readMentionIndexStatus: StoreMember<[sourceIds: readonly string[]], MentionIndexStatusRow[]> = (brain, sourceIds) =>
   storeCall({ member: 'readMentionIndexStatus' }, () => brain.readMentionIndexStatus({ sourceIds: [...sourceIds] }));
 
-/** The source's live pages: the due count at a version no page state holds (-1), so every live page is due whatever the pass has scanned. */
-export const countLivePagesInSource: StoreMember<[sourceId: string], number> = async (brain, sourceId) =>
-  Number(await storeCall({ member: 'countLivePagesInSource', sourceId }, () => brain.countPagesDueForMentions({ sourceId, mentionVersion: -1 })));
+/**
+ * The source's live pages: the due count at a version no page state holds (-1), so every live page is due whatever the
+ * pass has scanned. `excludePrivate` leaves out the pages the caller may not read (the store page policy).
+ */
+export const countLivePagesInSource: StoreMember<[sourceId: string, opts?: CoverageCountOpts], number> = async (brain, sourceId, opts) => {
+  const taken = takeOptions('countLivePagesInSource', opts, ['excludePrivate']);
+  const excludePrivate = storePagePolicy('countLivePagesInSource', taken.excludePrivate, { callerReaders: true });
+  return Number(await storeCall({ member: 'countLivePagesInSource', sourceId }, () =>
+    brain.countPagesDueForMentions({ sourceId, mentionVersion: -1, excludePrivate: excludePrivate ?? null })));
+};
 
-/** The source's live pages written at or after `since` that have no mention state at their content and `mentionVersion`. */
-export const countMentionDueSince: StoreMember<[sourceId: string, since: string, mentionVersion: number], number> = async (brain, sourceId, since, mentionVersion) =>
-  Number(await storeCall({ member: 'countMentionDueSince', sourceId }, () => brain.countMentionDueSince({ sourceId, since, mentionVersion })));
+/** The source's live pages written at or after `since` that have no mention state at their content and `mentionVersion`; `excludePrivate` as above. */
+export const countMentionDueSince: StoreMember<[sourceId: string, since: string, mentionVersion: number, opts?: CoverageCountOpts], number> = async (brain, sourceId, since, mentionVersion, opts) => {
+  const taken = takeOptions('countMentionDueSince', opts, ['excludePrivate']);
+  const excludePrivate = storePagePolicy('countMentionDueSince', taken.excludePrivate, { callerReaders: true });
+  return Number(await storeCall({ member: 'countMentionDueSince', sourceId }, () =>
+    brain.countMentionDueSince({ sourceId, since, mentionVersion, excludePrivate: excludePrivate ?? null })));
+};
 
 /** The compare-and-set on the source's status row's fingerprint; a source with no row is untouched. */
 export const recountMentionIndexStatus: StoreMember<[sourceId: string, recount: MentionIndexRecount], void> = async (brain, sourceId, recount) => {
-  const r = takeOptions('recountMentionIndexStatus', recount, ['pending', 'fingerprint', 'expectedFingerprint']);
+  const r = takeOptions('recountMentionIndexStatus', recount, ['pending', 'fingerprint', 'expectedFingerprint', 'countedAt']);
   await storeCall({ member: 'recountMentionIndexStatus', sourceId }, () =>
-    brain.recountMentionIndexStatus({ sourceId, pending: r.pending, fingerprint: r.fingerprint, expectedFingerprint: r.expectedFingerprint ?? null }));
+    brain.recountMentionIndexStatus({ sourceId, pending: r.pending, fingerprint: r.fingerprint, expectedFingerprint: r.expectedFingerprint ?? null,
+      countedAt: r.countedAt ?? null }));
 };
 
 export const countPagesDueForMentions: StoreMember<[q: MentionDueQuery], number> = async (brain, q) => {
-  const opts = takeOptions('countPagesDueForMentions', q, ['sourceId', 'mentionVersion', 'aliases']);
+  const opts = takeOptions('countPagesDueForMentions', q, ['sourceId', 'mentionVersion', 'aliases', 'excludePrivate']);
+  const excludePrivate = storePagePolicy('countPagesDueForMentions', opts.excludePrivate, { callerReaders: true });
   return Number(await storeCall({ member: 'countPagesDueForMentions', sourceId: q.sourceId ?? undefined }, () =>
-    brain.countPagesDueForMentions({ sourceId: opts.sourceId ?? null, mentionVersion: opts.mentionVersion, aliases: opts.aliases ?? null })));
+    brain.countPagesDueForMentions({ sourceId: opts.sourceId ?? null, mentionVersion: opts.mentionVersion, aliases: opts.aliases ?? null,
+      excludePrivate: excludePrivate ?? null })));
+};
+
+/** The due count and the store's clock reading taken with it (ISO, microseconds), for the status write's `countedAt`. */
+export const countPagesDueForMentionsAt: StoreMember<[q: MentionDueQuery], MentionDueCountAt> = async (brain, q) => {
+  const opts = takeOptions('countPagesDueForMentionsAt', q, ['sourceId', 'mentionVersion', 'aliases', 'excludePrivate']);
+  const excludePrivate = storePagePolicy('countPagesDueForMentionsAt', opts.excludePrivate, { callerReaders: true });
+  const r = await storeCall({ member: 'countPagesDueForMentionsAt', sourceId: q.sourceId ?? undefined }, () =>
+    brain.countPagesDueForMentionsAt({ sourceId: opts.sourceId ?? null, mentionVersion: opts.mentionVersion, aliases: opts.aliases ?? null,
+      excludePrivate: excludePrivate ?? null })) as { n: number | string; counted_at: string };
+  return { n: Number(r.n), countedAt: String(r.counted_at) };
 };
 
 export const readIdentitySiblingCandidates: StoreMember<[sourceId: string, q: SiblingCandidateQuery], SiblingCandidateRow[]> = (brain, sourceId, q) => {
@@ -78,8 +102,10 @@ export const readLivePageTypes: StoreMember<[sourceId: string, slugs: readonly s
   };
 
 /** entities/resolve.ts: the prefix pages titled the bare name, ignoring case, at most three. */
-export const readPrefixTitleMatches: StoreMember<[sourceId: string, patterns: readonly string[], title: string], PrefixTitleRow[]> = (brain, sourceId, patterns, title) =>
-  storeCall({ member: 'readPrefixTitleMatches', sourceId }, () => brain.readPrefixTitleMatches(sourceId, [...patterns], title)) as Promise<PrefixTitleRow[]>;
+export const readPrefixTitleMatches: StoreMember<[sourceId: string, patterns: readonly string[], title: string, privacy?: ResolverPrivacy], PrefixTitleRow[]> = (brain, sourceId, patterns, title, privacy = 'none') => {
+  const policy = retirementHopPolicy(privacy, 'readPrefixTitleMatches');
+  return storeCall({ member: 'readPrefixTitleMatches', sourceId }, () => brain.readPrefixTitleMatches(sourceId, [...patterns], title, policy ?? null)) as Promise<PrefixTitleRow[]>;
+};
 
 /** entities/resolve.ts: the named live, non-retired pages entityReferenceCandidates offers, by slug, at most five. */
 export const readNamedEntitySlugs: StoreMember<[sourceId: string, slugs: readonly string[], privacy: ResolverPrivacy], string[]> =
@@ -88,18 +114,22 @@ export const readNamedEntitySlugs: StoreMember<[sourceId: string, slugs: readonl
     return storeCall({ member: 'readNamedEntitySlugs', sourceId }, () => brain.readNamedEntitySlugs(sourceId, [...slugs], policy ?? null)) as Promise<string[]>;
   };
 
-/** entities/resolve.ts: the distinct entity directories of the prefix pages, at most two. */
-export const readPrefixDirs: StoreMember<[sourceId: string, patterns: readonly string[]], string[]> = (brain, sourceId, patterns) =>
-  storeCall({ member: 'readPrefixDirs', sourceId }, () => brain.readPrefixDirs(sourceId, [...patterns])) as Promise<string[]>;
+/** entities/resolve.ts: the distinct entity directories of the prefix pages the resolver privacy admits, at most two. */
+export const readPrefixDirs: StoreMember<[sourceId: string, patterns: readonly string[], privacy?: ResolverPrivacy], string[]> = (brain, sourceId, patterns, privacy = 'none') => {
+  const policy = retirementHopPolicy(privacy, 'readPrefixDirs');
+  return storeCall({ member: 'readPrefixDirs', sourceId }, () => brain.readPrefixDirs(sourceId, [...patterns], policy ?? null)) as Promise<string[]>;
+};
 
 /** entities/resolve.ts: the prefix candidates with their connection counts; one pattern caps at five, a list at ten. */
 export const readPrefixCandidates: StoreMember<[sourceId: string, q: PrefixCandidateQuery], PrefixCandidateRow[]> = (brain, sourceId, q) => {
-  const taken = takeOptions('readPrefixCandidates', q, ['patterns', 'pattern']);
+  const taken = takeOptions('readPrefixCandidates', q, ['patterns', 'pattern', 'privacy', 'countSources']);
   const patterns = 'patterns' in taken ? [...(taken.patterns as readonly string[])] : [taken.pattern as string];
   const limit = 'patterns' in taken ? 10 : 5;
   if (('patterns' in taken) === ('pattern' in taken)) refuseMember('readPrefixCandidates', 'one of pattern or patterns');
+  const policy = retirementHopPolicy((taken.privacy as ResolverPrivacy | undefined) ?? 'none', 'readPrefixCandidates');
+  const countSources = taken.countSources === undefined ? null : [...(taken.countSources as readonly string[])];
   return storeCall({ member: 'readPrefixCandidates', sourceId }, () =>
-    brain.readPrefixCandidates(sourceId, patterns, limit)) as Promise<PrefixCandidateRow[]>;
+    brain.readPrefixCandidates(sourceId, patterns, limit, policy ?? null, countSources)) as Promise<PrefixCandidateRow[]>;
 };
 
 /** entities/resolve.ts: the title-similarity candidates of one resolver arm, under its privacy (retirementHopPolicy). */
@@ -137,9 +167,12 @@ export const readLivePageFrontmatter: StoreMember<[sourceId: string, slug: strin
   };
 
 /** The live entity page and the pages that name or link to it; the store matches the word pattern itself. */
-export const readEntityAnchoredPages: StoreMember<[sourceId: string, entitySlug: string], EntityAnchoredPages> =
-  (brain, sourceId, entitySlug) =>
-    storeCall({ member: 'readEntityAnchoredPages', sourceId }, () => brain.readEntityAnchoredPages(sourceId, entitySlug)) as Promise<EntityAnchoredPages>;
+export const readEntityAnchoredPages: StoreMember<[sourceId: string, entitySlug: string, privacy?: ResolverPrivacy, grantedSources?: readonly string[]], EntityAnchoredPages> =
+  (brain, sourceId, entitySlug, privacy = 'none', grantedSources) => {
+    const policy = retirementHopPolicy(privacy, 'readEntityAnchoredPages');
+    const granted = grantedSources === undefined ? null : [...grantedSources];
+    return storeCall({ member: 'readEntityAnchoredPages', sourceId }, () => brain.readEntityAnchoredPages(sourceId, entitySlug, policy ?? null, granted)) as Promise<EntityAnchoredPages>;
+  };
 
 /** The title of each page id, deleted or not. */
 export const readPageTitlesById: StoreMember<[ids: readonly number[]], Array<{ id: number; title: string }>> =
@@ -162,20 +195,23 @@ export const readPrefixAnchoredPages: StoreMember<[sourceId: string, prefix: str
     storeCall({ member: 'readPrefixAnchoredPages', sourceId }, () => brain.readPrefixAnchoredPages(sourceId, prefix)) as Promise<Array<{ id: number; slug: string }>>;
 
 /** The live pages at the slugs in the sources; the store's ISO date string becomes the Date both SQL engines return. */
-export const readTextMentionPages: StoreMember<[sourceIds: readonly string[], slugs: readonly string[]], TextMentionPageRow[]> =
-  async (brain, sourceIds, slugs) => {
-    const rows = await storeCall({ member: 'readTextMentionPages' }, () => brain.readTextMentionPages([...sourceIds], [...slugs])) as TextMentionPageRow[];
+export const readTextMentionPages: StoreMember<[sourceIds: readonly string[], slugs: readonly string[], opts?: { excludePrivate?: boolean }], TextMentionPageRow[]> =
+  async (brain, sourceIds, slugs, opts) => {
+    const taken = takeOptions('readTextMentionPages', opts, ['excludePrivate']);
+    const excludePrivate = storePagePolicy('readTextMentionPages', taken.excludePrivate, { callerReaders: true });
+    const rows = await storeCall({ member: 'readTextMentionPages' }, () => brain.readTextMentionPages([...sourceIds], [...slugs], excludePrivate ?? null)) as TextMentionPageRow[];
     return rows.map(r => ({ ...r, date: r.date === null ? null : new Date(r.date) }));
   };
 
 /** The store returns every live labelled page with no visibility key; the label rule itself is the TypeScript twin of the SQL. */
 export const readIgnoredPrivacyLabelPages: StoreMember<[sourceId: string, scope: { slugs: readonly string[] } | { since: string },
-  opts?: { limit?: number; timeoutMs?: number }], IgnoredLabelPageRow[]> = async (brain, sourceId, scope, opts) => {
-  const taken = takeOptions('readIgnoredPrivacyLabelPages', opts, ['limit'], ['timeoutMs']);
+  opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }], IgnoredLabelPageRow[]> = async (brain, sourceId, scope, opts) => {
+  const taken = takeOptions('readIgnoredPrivacyLabelPages', opts, ['limit', 'honorAliases'], ['timeoutMs']);
   const limit = Math.max(0, Math.floor(typeof taken.limit === 'number' ? taken.limit : SCAN_CAP));
+  const honorAliases = typeof taken.honorAliases === 'boolean' ? taken.honorAliases : true;
   const rows = await storeCall({ member: 'readIgnoredPrivacyLabelPages', sourceId }, () => brain.readIgnoredPrivacyLabelPages(sourceId,
     'slugs' in scope ? { slugs: [...new Set(scope.slugs)] } : { since: scope.since })) as IgnoredLabelPageRow[];
-  return rows.filter(row => ignoredPrivacyLabels(row).length > 0).slice(0, limit);
+  return rows.filter(row => ignoredPrivacyLabels(row, { honorAliases }).length > 0).slice(0, limit);
 };
 
 export const listUnretiredPagesBySlugPattern: StoreMember<[sourceId: string, patterns: readonly string[], limit: number], SlugPatternPageRow[]> =

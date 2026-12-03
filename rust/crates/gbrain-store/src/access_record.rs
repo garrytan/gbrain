@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::access_derive::{access_id_ok, normalize_principal};
 use crate::access_members::AccessMemberLookup;
+use crate::scope::AuthenticatedPrincipal;
 use crate::{Result, Store};
 
 const REMOTE_PRIVATE_PAGES_KEY: &str = "search.remote_private_pages";
@@ -106,16 +107,24 @@ fn is_live(row: &Value) -> bool {
         && row.get("tombstoned_at").is_none_or(Value::is_null)
 }
 
-/// `liveIdentity(engine, 'legacy_token', tokenId)`: the token's live member and its groups, sorted.
-fn live_identity(store: &Store, token_id: &str) -> Result<Vec<String>> {
-    let Some(live) = store.read_live_credential("legacy_token", token_id)? else {
-        return Ok(vec![]);
-    };
-    let Some(member) = live
-        .get("member_id")
+/// `liveIdentity(engine, 'legacy_token', tokenId)`: the token's live member and its groups, sorted. With `expect`
+/// (a session's principal), the binding this one read finds must be the member the session was admitted for, or the
+/// call refuses: a rebind committed after the session's last check never becomes the reader.
+fn live_identity(
+    store: &Store,
+    token_id: &str,
+    expect: Option<Option<&str>>,
+) -> Result<Vec<String>> {
+    let live = store.read_live_credential("legacy_token", token_id)?;
+    let bound = live
+        .as_ref()
+        .and_then(|l| l.get("member_id"))
         .and_then(Value::as_str)
-        .map(str::to_string)
-    else {
+        .map(str::to_string);
+    if expect.is_some_and(|want| want != bound.as_deref()) {
+        return Err(crate::scope::refused());
+    }
+    let Some(member) = bound else {
         return Ok(vec![]);
     };
     let rows = member_rows(
@@ -244,12 +253,34 @@ impl Store {
     /// The caller record of the live token `token_id` (`remoteCallerAccess` with no audience), as `CallerAccess`
     /// JSON. A token with no live member reads with the empty identity, as an unbound credential does.
     pub fn token_caller_record(&self, token_id: &str, inputs: &RecordInputs) -> Result<Value> {
+        self.caller_record(token_id, None, inputs)
+    }
+
+    /// The caller record of a session's principal: [`Store::token_caller_record`] for its token, built from one read of
+    /// the token's binding that must still name the principal's member, else `permission_denied`.
+    pub fn scope_caller_record(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        inputs: &RecordInputs,
+    ) -> Result<Value> {
+        self.caller_record(principal.token_id(), Some(principal.member_id()), inputs)
+    }
+
+    fn caller_record(
+        &self,
+        token_id: &str,
+        expect: Option<Option<&str>>,
+        inputs: &RecordInputs,
+    ) -> Result<Value> {
         let policy = remote_policy(self, inputs.process_privacy_relaxed)?;
         let restricted = policy["restricted"] == json!(true);
         let owner_member = policy["ownerMember"].as_str().map(str::to_string);
         let identity = if restricted || owner_member.is_some() {
-            live_identity(self, token_id)?
+            live_identity(self, token_id, expect)?
         } else {
+            if expect.is_some() {
+                live_identity(self, token_id, expect)?; // the binding check only; this policy reads no identity
+            }
             vec![]
         };
         let owner = owner_member

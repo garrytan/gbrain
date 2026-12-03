@@ -121,6 +121,52 @@ pub(crate) fn store_on_file(file: &FlakyFile) -> Store {
     Store::open_kv(Arc::new(kv), Arc::new(SystemEnv), OpenOptions::default()).unwrap()
 }
 
+/// An in-memory file that records which 4 KB pages each write touched, so a test can count the
+/// distinct pages one commit writes (the pages its disk sync must make durable). Clones share the
+/// bytes and the record.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CountingFile {
+    file: Arc<MemFile>,
+    pages: Arc<Mutex<std::collections::BTreeSet<u64>>>,
+}
+
+impl CountingFile {
+    /// The distinct 4 KB pages written since the last call, and forgets them.
+    pub(crate) fn take_pages(&self) -> usize {
+        std::mem::take(&mut *self.pages.lock().unwrap()).len()
+    }
+}
+
+impl FileBackend for CountingFile {
+    fn size(&self) -> std::io::Result<u64> {
+        self.file.size()
+    }
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+        self.file.read_at(offset, out)
+    }
+    fn write_at(&self, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+        if !bytes.is_empty() {
+            let mut pages = self.pages.lock().unwrap();
+            for page in offset / 4096..=(offset + bytes.len() as u64 - 1) / 4096 {
+                pages.insert(page);
+            }
+        }
+        self.file.write_at(offset, bytes)
+    }
+    fn set_len(&self, len: u64) -> std::io::Result<()> {
+        self.file.set_len(len)
+    }
+    fn sync(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A brain on `file`: created on first open, opened again on the same bytes after that.
+pub(crate) fn store_on_counting_file(file: &CountingFile) -> Store {
+    let kv = RedbKv::open_backend(Box::new(file.clone())).unwrap();
+    Store::open_kv(Arc::new(kv), Arc::new(SystemEnv), OpenOptions::default()).unwrap()
+}
+
 /// The calls of a write transaction `FaultyKv` can fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FaultOp {
@@ -132,6 +178,9 @@ pub(crate) enum FaultOp {
     Put,
     /// `delete`, with the key deleted.
     Delete,
+    /// `commit`, of a transaction that put a key `fail_on` accepts (the commit fails and the
+    /// transaction is dropped, so nothing it wrote is kept).
+    Commit,
 }
 
 /// A record store whose write transactions fail the way a failing disk does: a call in `ops`
@@ -150,10 +199,12 @@ struct FaultyWrite {
     code: &'static str,
     ops: &'static [FaultOp],
     fail_on: fn(&[u8]) -> bool,
+    /// Whether this transaction put a key `fail_on` accepts (what a `Commit` fault waits for).
+    wrote_match: bool,
 }
 
 impl FaultyWrite {
-    fn check(&self, op: FaultOp, key: &[u8]) -> crate::Result<()> {
+    fn check(&self, op: FaultOp, key: &[u8]) -> crate::error::Result<()> {
         if self.ops.contains(&op) && (self.fail_on)(key) {
             return Err(crate::StoreError::new(
                 self.code,
@@ -184,13 +235,20 @@ impl crate::kv::KvRead for FaultyWrite {
 impl crate::kv::KvWrite for FaultyWrite {
     fn put(&mut self, key: &[u8], value: &[u8]) -> crate::Result<()> {
         self.check(FaultOp::Put, key)?;
+        self.wrote_match |= (self.fail_on)(key);
         self.inner.put(key, value)
     }
-    fn delete(&mut self, key: &[u8]) -> crate::Result<()> {
+    fn delete(&mut self, key: &[u8]) -> crate::error::Result<()> {
         self.check(FaultOp::Delete, key)?;
         self.inner.delete(key)
     }
     fn commit(self: Box<Self>) -> crate::Result<u64> {
+        if self.ops.contains(&FaultOp::Commit) && self.wrote_match {
+            return Err(crate::StoreError::new(
+                self.code,
+                "injected storage failure",
+            ));
+        }
         self.inner.commit()
     }
 }
@@ -211,10 +269,14 @@ impl crate::kv::Kv for FaultyKv {
             code: self.code,
             ops: self.ops,
             fail_on: self.fail_on,
+            wrote_match: false,
         }))
     }
     fn version(&self) -> crate::Result<u64> {
         self.inner.version()
+    }
+    fn serializes_explicit_transactions(&self) -> bool {
+        self.inner.serializes_explicit_transactions()
     }
 }
 
@@ -229,6 +291,22 @@ pub(crate) fn mu_store() -> Store {
 pub(crate) fn mu_store_on_file(file: &FlakyFile) -> Store {
     let kv = RedbKv::open_backend(Box::new(file.clone())).unwrap();
     mu_store_over(kv)
+}
+
+/// [`mu_store`], and the concurrent store under it, so a test can see its key waits.
+pub(crate) fn mu_store_and_kv() -> (Store, Arc<crate::occ_kv::OccKv>) {
+    let kv = RedbKv::open_backend(Box::<MemFile>::default()).unwrap();
+    let occ = Arc::new(crate::occ_kv::OccKv::new(kv).unwrap());
+    let store = Store::open_kv(
+        occ.clone(),
+        Arc::new(SystemEnv),
+        OpenOptions {
+            multiuser: true,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    (store, occ)
 }
 
 fn mu_store_over(kv: RedbKv) -> Store {
@@ -262,4 +340,47 @@ pub(crate) fn mu_logged_store(env: Arc<dyn Env>) -> Store {
         },
     )
     .unwrap()
+}
+
+/// One counter call, for checking a writer's combined counter operations against the calls made
+/// one after the other (`counter_reference`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CounterCall {
+    Add(i64),
+    AddOrRemove(i64),
+}
+
+impl CounterCall {
+    /// Every `Add` and `AddOrRemove` of -2, 0 and 1.
+    pub(crate) const ALL: [CounterCall; 6] = [
+        CounterCall::Add(-2),
+        CounterCall::Add(0),
+        CounterCall::Add(1),
+        CounterCall::AddOrRemove(-2),
+        CounterCall::AddOrRemove(0),
+        CounterCall::AddOrRemove(1),
+    ];
+
+    pub(crate) fn run(
+        self,
+        w: &mut dyn crate::kv::KvWrite,
+        key: &[u8],
+    ) -> crate::error::Result<()> {
+        match self {
+            CounterCall::Add(d) => w.add_i64(key, d),
+            CounterCall::AddOrRemove(d) => w.add_i64_or_remove(key, d),
+        }
+    }
+}
+
+/// The counter after `calls` run one at a time on `start` (`None`: no record); adds wrap, as the
+/// store's do.
+pub(crate) fn counter_reference(start: Option<i64>, calls: &[CounterCall]) -> Option<i64> {
+    calls.iter().fold(start, |value, call| {
+        let before = value.unwrap_or(0);
+        match *call {
+            CounterCall::Add(d) => Some(before.wrapping_add(d)),
+            CounterCall::AddOrRemove(d) => Some(before.wrapping_add(d)).filter(|v| *v > 0),
+        }
+    })
 }

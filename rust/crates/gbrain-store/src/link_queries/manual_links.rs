@@ -12,7 +12,8 @@
 //! unless the list is empty); a fenced edge is projected by this page's fence.
 
 use super::link_temporal::{
-    TransitionRecord, all_transitions, delete_transition, insert_transition,
+    TransitionRecord, all_transitions, check_no_nul, check_transition, delete_transition,
+    insert_transition,
 };
 use crate::error::{Result, StoreError};
 use crate::kv::{KvRead, KvWrite};
@@ -359,6 +360,11 @@ fn manual_link_write_in(tx: &mut dyn KvWrite, now: i64, what: &ManualLinkWrite) 
             origin_field,
             rows,
         } => {
+            // `from_page_id` and `origin_page_id` are both `$1`: a new row needs that page to exist (in any
+            // deletion state), as `links_from_page_id_fkey` requires.
+            if !rows.is_empty() && read_page_by_id(&*tx, *page_id)?.is_none() {
+                return Err(crate::takes::fk_failed("links", "links_from_page_id_fkey"));
+            }
             for r in rows {
                 let existing = out_links(&*tx, *page_id)?.into_iter().find(|l| {
                     l.to_page_id == r.to_page_id
@@ -415,6 +421,29 @@ fn manual_link_write_in(tx: &mut dyn KvWrite, now: i64, what: &ManualLinkWrite) 
             page_id,
             rows,
         } => {
+            // The table's constraints, checked on every row before any is written, so a bad row refuses the
+            // whole statement: CHECKs on `kind` and `occurred_on`, and the foreign keys of the from/origin
+            // page (`$2`) and of each target.
+            for r in rows {
+                check_no_nul("link_type", &r.link_type)?;
+                check_transition(&r.kind, &r.occurred_on, "day", "manual")?;
+            }
+            if !rows.is_empty() {
+                if read_page_by_id(&*tx, *page_id)?.is_none() {
+                    return Err(crate::takes::fk_failed(
+                        "link_transitions",
+                        "link_transitions_from_page_id_fkey",
+                    ));
+                }
+                for r in rows {
+                    if read_page_by_id(&*tx, r.to_page_id)?.is_none() {
+                        return Err(crate::takes::fk_failed(
+                            "link_transitions",
+                            "link_transitions_to_page_id_fkey",
+                        ));
+                    }
+                }
+            }
             for r in rows {
                 insert_transition(
                     tx,

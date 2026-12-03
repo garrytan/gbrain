@@ -8,11 +8,11 @@
 //! (`topology.rs`).
 //!
 //! Locks. The statements' row locks (`FOR UPDATE`, `FOR SHARE`) are no reads here; the TypeScript
-//! member does not call them at all. Their guarantee holds another way: an explicit transaction is
-//! Serialized (it holds the store's writer, so no other commit interleaves with what it read), and
-//! under optimistic transactions every record read below is in the transaction's read set, so a
-//! racing change aborts the commit with `write_conflict` instead of being missed. No file lock, no
-//! process-wide mutex and no busy error is added.
+//! members (`store-members/topology-store.ts`, sites `topologyStore.<member>`) skip them while explicit
+//! transactions hold the writer (`serialized_transactions`) and assert that first. In multi-user mode
+//! (optimistic transactions) they pass only with a proof (`MULTIUSER_PROVEN`): every record read below
+//! is in the transaction's read set, so a racing change aborts the commit with `write_conflict`
+//! instead of being missed. No file lock, no process-wide mutex and no busy error is added.
 
 use super::effect_worker::pg_uuid;
 use super::effects::all_effects;
@@ -337,7 +337,7 @@ fn source_row(r: &SourceRecord) -> Value {
         "incarnation": r.incarnation,
         "archived": r.archived,
         "local_path": r.local_path,
-        "config": Value::Object(r.config.clone()),
+        "config": Value::Object((*r.config).clone()),
         "name": r.name,
         "last_commit": r.last_commit,
     })
@@ -803,6 +803,31 @@ fn no_delta() -> CounterDelta {
     }
 }
 
+/// `gbrain_owner_only_source_changed` (`BEFORE INSERT OR UPDATE OF config`): a source stored with an
+/// owner-only config holds the brain, even if the next write clears the flag again.
+fn hold_for_owner_only(
+    tx: &mut dyn KvWrite,
+    config: &serde_json::Map<String, Value>,
+) -> Result<()> {
+    if crate::owner_only::owner_only_config(config) {
+        crate::owner_only_marks::hold(tx)?;
+    }
+    Ok(())
+}
+
+/// [`hold_for_owner_only`] for a config replace of source `id`: nothing is written (so nothing holds) when the
+/// source is not stored.
+fn hold_for_config(
+    tx: &mut dyn KvWrite,
+    id: &str,
+    config: &serde_json::Map<String, Value>,
+) -> Result<()> {
+    if read_source(&*tx, id)?.is_some() {
+        hold_for_owner_only(tx, config)?;
+    }
+    Ok(())
+}
+
 fn with_source(
     tx: &mut dyn KvWrite,
     id: &str,
@@ -933,12 +958,14 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
             config,
         } => {
             let config = object(config, "config")?;
+            crate::guest_sources::refuse_local_path_on_guest(&*tx, id)?;
+            hold_for_config(tx, id, &config)?;
             with_source(tx, id, |s| {
                 s.local_path = Some(local_path.clone());
                 if let Some(name) = name {
                     s.name = Some(name.clone());
                 }
-                s.config = config;
+                s.config = config.into();
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -968,7 +995,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                 name: Some(name.clone()),
                 local_path: local_path.clone(),
                 last_sync_at_us: None,
-                config: object(config, "config")?,
+                config: object(config, "config")?.into(),
                 incarnation: pg_uuid(incarnation)?,
                 archived: false,
                 created_at_us: now,
@@ -982,33 +1009,37 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                 newest_content_at_us: None,
                 purge_epoch: 0,
             };
+            hold_for_owner_only(tx, &record.config)?;
             put_json(tx, &source_key(id), &record)?;
             Ok(Value::Null)
         }
         TopologyWrite::ArchiveSource { id, config } => {
             let config = object(config, "config")?;
+            hold_for_config(tx, id, &config)?;
             with_source(tx, id, |s| {
                 s.archived = true;
                 s.archived_at_us = Some(s.archived_at_us.unwrap_or(now));
                 s.archive_expires_at_us =
                     Some(s.archive_expires_at_us.unwrap_or(now + ARCHIVE_WINDOW_US));
-                s.config = config;
+                s.config = config.into();
                 Ok(())
             })?;
             Ok(Value::Null)
         }
         TopologyWrite::RestoreSource { id, config } => {
             let config = object(config, "config")?;
+            hold_for_config(tx, id, &config)?;
             with_source(tx, id, |s| {
                 s.archived = false;
                 s.archived_at_us = None;
                 s.archive_expires_at_us = None;
-                s.config = config;
+                s.config = config.into();
                 Ok(())
             })?;
             Ok(Value::Null)
         }
         TopologyWrite::SetSourceLocalPath { id, local_path } => {
+            crate::guest_sources::refuse_local_path_on_guest(&*tx, id)?;
             with_source(tx, id, |s| {
                 s.local_path = Some(local_path.clone());
                 Ok(())

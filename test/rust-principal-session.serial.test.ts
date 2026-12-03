@@ -1,7 +1,7 @@
 /**
  * Multi-user lane L4 (principal-session.ts, rust/crates/gbrain-store/src/scope.rs, napi families/access_scope.rs): a
- * session for one authenticated connection on a real Rust store. Fail closed: only the owner's own key opens one; a
- * read-only key cannot run a write member; a change committed after the session opened refuses its next call; with
+ * session for one authenticated connection on a real Rust store. Fail closed: only a live key bound to an enabled member
+ * opens one (the owner's or another member's; ruling A1 taken 2026-11-28); a read-only key cannot run a write member; a change committed after the session opened refuses its next call; with
  * multi-user mode off no session opens at all. The mode is the store's own answer, fixed when the store opens
  * (I-0.v2, store.ts `openRustStore`): the cases open the brain with GBRAIN_RUST_MULTIUSER=1 set, and a store opened
  * without it refuses sessions even when the switch is set afterwards.
@@ -9,7 +9,7 @@
  * Needs the addon `bun run rust:build` writes (or GBRAIN_TEST_RUST_ENGINE_ADDON).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
@@ -21,6 +21,8 @@ import { selfChecked } from '../src/core/rust-engine/access-self-check.ts';
 import { engineScopeStore } from '../src/core/engine-scope-store.ts';
 import { noteSchemaVersion, schemaVersionSeen } from '../src/core/migrate-pending.ts';
 import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
+
+if (!existsSync(rustArmAddonPath()) && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
 
 const SWITCHES = ['GBRAIN_RUST_MULTIUSER'] as const;
 const saved: Record<string, string | undefined> = {};
@@ -102,10 +104,35 @@ describe('a multi-user session on a Rust store', () => {
     expect(await code(session.admit('getConfig'))).toBe('permission_denied');
   });
 
-  test('every other credential is refused with one message', async () => {
-    const msgs = await Promise.all(['secret-alice', 'secret-unbound', 'no-such-key', ''].map(k => message(openPrincipalSession(store(), k))));
+  test('another enabled member\'s key opens a session as that member', async () => {
+    const session = await openPrincipalSession(store(), 'secret-alice');
+    expect(session.grant.scopes).toContain('write');
+    // The store builds the caller record for the token's own member: alice's identity, not the owner's.
+    const record = await store().brain.scopeCallerRecord(session.handle, { readOnly: true, privateReadableSources: [], privateFactSources: [] }) as { identity?: string[]; owner?: boolean };
+    expect({ alice: record.identity?.includes('member:alice-example'), owner: record.owner }).toEqual({ alice: true, owner: false });
+    expect(await code(session.admit('getConfig'))).toBe('ok');
+    expect(await code(session.admit('get_page'))).toBe('ok');
+    session.release();
+  });
+
+  test('every other credential is refused with one message that names no case', async () => {
+    await engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person' as never, groups: [], bindTokenId: null });
+    await token('bob-key', 'secret-bob', 'bob-example', ['read', 'write']);
+    await engine.setAccessMemberDisabled('bob-example', true);
+    const msgs = await Promise.all(['secret-bob', 'secret-unbound', 'no-such-key', ''].map(k => message(openPrincipalSession(store(), k))));
     expect(new Set(msgs).size).toBe(1);
-    expect(msgs[0]).toContain('only the brain owner');
+    expect(msgs[0]).toContain('cannot open a multi-user session on this brain');
+    expect(msgs[0]).not.toContain('owner');
+  });
+
+  test('disabling a member refuses the next call of its open session', async () => {
+    const session = await openPrincipalSession(store(), 'secret-alice');
+    expect(await code(session.admit('getConfig'))).toBe('ok');
+    await engine.setAccessMemberDisabled('alice-example', true);
+    try {
+      expect(await code(session.admit('getConfig'))).toBe('permission_denied');
+      expect(await code(openPrincipalSession(store(), 'secret-alice'))).toBe('permission_denied');
+    } finally { await engine.setAccessMemberDisabled('alice-example', false); }
   });
 
   test('an owner key without the write scope runs reads only; an unknown member counts as a write', async () => {

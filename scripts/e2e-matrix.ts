@@ -26,7 +26,7 @@ export function exclusionNotice(file: string): string {
   if (BACKEND_MATRIX_OWNED.has(file)) return `excluded: ${file} (owned by the Tier 1 backend matrix, scripts/e2e-backend-matrix.txt)`;
   return `excluded (named-job / live-key lane): ${file}`;
 }
-export const MAX_E2E_WORKERS = 14;
+export const MAX_E2E_WORKERS = 32;
 export const E2E_EXCLUSIONS = new Set([
   'test/e2e/op-checkpoint-jsonb-parity.test.ts',
   'test/e2e/jsonb-roundtrip.test.ts',

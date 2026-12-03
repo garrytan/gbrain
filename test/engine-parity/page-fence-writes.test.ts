@@ -165,6 +165,23 @@ describe('engine parity: put_page with a facts and a takes fence', () => {
       body: body && { compiled_truth: body.compiled_truth, timeline: body.timeline, body_storage: body.body_storage }, none: await engine.readPageInlineBody(999_999) };
   });
 
+  parityTest('a fence refresh dates an undated row from its cell and keeps a dated row\'s sub-second instant', {
+    methods: ['insertFacts', 'refreshFenceFactFields', 'listFactsForPage'],
+  }, async (engine) => {
+    // An undated row stores valid_from NULL (Rust: i64::MIN), so `date_trunc('second', NULL) = cell` is not true and the cell wins; a dated
+    // row whose cell states the same second keeps its stored microseconds (#10055).
+    await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: 'A synthetic person.', timeline: '' }, { sourceId: 'default' });
+    const row = (fact: string, n: number, validFrom?: Date) =>
+      ({ fact, kind: 'fact', entity_slug: SLUG, visibility: 'private', source: 'fence', context: null, row_num: n, source_markdown_slug: SLUG, ...(validFrom ? { valid_from: validFrom } : {}) });
+    await engine.insertFacts([row('Undated', 1), row('Dated', 2, new Date('2026-03-01T10:00:00.123Z'))] as never, { source_id: 'default' });
+    const cell = (n: number, validFrom: string) => ({ row_num: n, kind: 'fact', notability: 'medium', context: null, valid_from: validFrom, valid_until: null, expired_at: null,
+      source: 'fence', confidence: 1, claim_metric: null, claim_value: null, claim_unit: null, claim_period: null, attributed_to: null });
+    await engine.refreshFenceFactFields('default', SLUG, JSON.stringify([cell(1, '2026-02-01T00:00:00.000Z'), cell(2, '2026-03-01T10:00:00.000Z')]));
+    const from = (await engine.listFactsForPage('default', SLUG)).sort((a, b) => Number(a.row_num) - Number(b.row_num)).map(r => new Date(r.valid_from as never).toISOString());
+    expect(from).toEqual(['2026-02-01T00:00:00.000Z', '2026-03-01T10:00:00.123Z']);
+    return { from };
+  });
+
   parityTest('the fence projection take, hold and alias members answer and write the same rows on every arm', {
     methods: ['addTakesBatch', 'listQuotedTakeRows', 'listPageTakeRowNums', 'writeFenceTakeResolutions', 'clearChangedTakeResolutions', 'hasFenceAbsentHold',
       'readLiveSlugAliases', 'updateSlug'],

@@ -2,7 +2,7 @@
  * The deletes and reads of a page purge's sweep, its segment storage and its slug stores (BrainEngine deletePurgedPageTrustProposals, deletePurgedPageHolds,
  * deletePurgedPageGateReceipts, deletePurgedPageFacts, deletePurgedPageFiles, listPageTimelineReceipts, listPageSegmentShas,
  * countPageManifestRows, deletePageStagings, deletePageSegmentTexts, sweepPageTextsForClaims, listPageChangeReasons,
- * listRequestsRecordingReasons, deletePurgedSlugStoreRows and listPageSecretOccurrences; SQL in engine-sql/page-purge-sweep.ts,
+ * listRequestsRecordingReasons, deletePurgedSlugStoreRows, deletePurgedSlugHolds and listPageSecretOccurrences; SQL in engine-sql/page-purge-sweep.ts,
  * facts-purge.ts and purge-slug-stores.ts), served from the store's decide, trust, write-gate, fact, file, journal, version,
  * page-body, take-proposal, loop and alias records (gbrain-store `eval_capture/decide_proposals/purge.rs`,
  * `trust/proposals/purge.rs`, `trust/write_gate/purge.rs`, `facts/page_purge_sweep.rs`, `facts/page_purge_journal.rs`,
@@ -13,10 +13,11 @@
  * (`byText`, `byId`). The deletes take no row lock: the store admits one write transaction at a time, so the transaction a
  * purge opens already serializes its writers.
  *
- * Answered here, without a store call, because the store keeps no such rows:
- * - `listPageSecretOccurrences`: the store keeps no secret store, so a page holds no occurrence.
- * `deletePurgedSlugStoreRows` answers `core_edit_notices: 0` (the store keeps no core edit notices) and `secretStore: false`, so
- * the purge has no secret store to scrub (persistence/purge-slug-stores.ts).
+ * Answered here, without a store call:
+ * - `listPageSecretOccurrences`: the Rust store reads the occurrences of the purged pages itself, in `deletePurgedSlugStoreRows`.
+ * `deletePurgedSlugStoreRows` answers `core_edit_notices: 0` (the store keeps no core edit notices). The store keeps a secret store and
+ * scrubs it in the same write (its occurrences and sealed originals, counted in `removed` when any went), so it answers `secretStore: false`
+ * and the purge runs no SQL scrub on top (persistence/purge-slug-stores.ts).
  */
 import type { BrainEngine } from '../../engine.ts';
 import { byId } from '../../engine-sql/page-purge-sweep.ts';
@@ -27,6 +28,9 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 
 export const deletePurgedPageTrustProposals: Member<'deletePurgedPageTrustProposals'> = (brain, sourceId, pageId, factIds, takeIds) =>
   storeCall({ member: 'deletePurgedPageTrustProposals', sourceId }, () => brain.deletePurgedPageTrustProposals(sourceId, pageId, [...factIds], [...takeIds]));
+
+/** #9820: the Rust store has no batch ledger (the batch route needs raw SQL, which a Rust brain refuses), so no page has a batch answer to discard: no store call. */
+export const discardPurgedPageBatchItems: Member<'discardPurgedPageBatchItems'> = async () => 0;
 
 export const deletePurgedPageHolds: Member<'deletePurgedPageHolds'> = async (brain, sourceId, slug) =>
   ((await storeCall({ member: 'deletePurgedPageHolds', sourceId }, () => brain.deletePurgedPageHolds(sourceId, slug))) as string[]).sort(byId);
@@ -73,6 +77,13 @@ export const listRequestsRecordingReasons: Member<'listRequestsRecordingReasons'
 /** `ifPresent` changes nothing here: every store the scrub names exists, and the ones the store does not keep answer 0. */
 export const deletePurgedSlugStoreRows: Member<'deletePurgedSlugStoreRows'> = (brain, sourceId, slugs) =>
   storeCall({ member: 'deletePurgedSlugStoreRows', sourceId }, () => brain.deletePurgedSlugStoreRows(sourceId, [...slugs]));
+
+/**
+ * The holds of the pages' slugs (up to each page's `deletedAt`) and their receipts. The store keeps a hold by source and slug
+ * alone, so the page id the SQL engines bind holds by is not sent (rust/docs/store/facts.md).
+ */
+export const deletePurgedSlugHolds: Member<'deletePurgedSlugHolds'> = (brain, sourceId, pages) =>
+  storeCall({ member: 'deletePurgedSlugHolds', sourceId }, () => brain.deletePurgedSlugHolds(sourceId, pages.map(p => ({ slug: p.slug, deletedAt: p.deletedAt ?? null }))));
 
 /** The store keeps no secret store, so no page holds a secret occurrence. */
 export const listPageSecretOccurrences: Member<'listPageSecretOccurrences'> = async () => [];

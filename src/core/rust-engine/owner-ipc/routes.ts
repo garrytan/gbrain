@@ -24,6 +24,7 @@
 import type { Capability } from '../../engine-capabilities.ts';
 import { OperationError, opError } from '../../ops/contract.ts';
 import { CODES } from '../../error-registry.ts';
+import { MAX_CLAIM_SOURCES, parseMemberClaim, type MemberClaim } from '../../member-claim.ts';
 import { RUST_ENGINE_MEMBERS, type RustEngineMember } from '../members.ts';
 import {
   OWNER_IPC_CONFIRMING_NOTES, OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS, OWNER_IPC_WHOLE_OP_CONFIRMING_READS,
@@ -63,35 +64,33 @@ export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
  * until it is added. A local caller sends every forwarded member as before.
  */
 export const OWNER_IPC_REMOTE_HAND_READS: ReadonlySet<string> = new Set([
-  'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent',
-  'countEmbeddingHeldPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy',
-  'countPendingProjectionPages', 'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction',
-  'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions', 'findAnomalies', 'findByTitleFuzzy',
-  'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages',
-  'findPages', 'findPagesByTitles', 'findTrajectory', 'generatedPagesIn', 'getAdjacencyBoosts', 'getAllConfig',
-  'getAllSlugs', 'getBacklinkCounts', 'getBacklinks', 'getCalibrationCurve', 'getCalleesOf', 'getCallersOf',
-  'getChunkPage', 'getChunkReuseRows', 'getChunkWindows', 'getChunks', 'getChunksWithEmbeddings', 'getConfig',
-  'getConfigValues', 'getContentFlagsByPageIds', 'getContradictionCacheEntry', 'getDreamVerdict', 'getEdgesByChunk',
-  'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getFile', 'getHealth', 'getIngestLog',
-  'getLastSeen', 'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps',
-  'getRawData', 'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource',
-  'getSourceStrictness', 'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate',
-  'getUnverifiedExtractionPageIds', 'getVersions', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages',
-  'isFolderRestricted', 'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources',
-  'listChunklessPagesWithContent', 'listConfigKeys', 'listCorpusSample', 'listEmbeddingStateRows',
-  'listEnrichCandidates', 'listEntityKeyRows', 'listEvalCandidates', 'listEvalCaptureFailures', 'listFactsByEntity',
-  'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFilesForPage', 'listIdentityDecisions',
-  'listLinkSources', 'listPages', 'listPrefixSampledPages', 'listRestrictedIdentityMembers', 'listSourceLocalPaths',
-  'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction', 'listStaleTakes',
-  'listSupersessions', 'listTakes', 'livePageIdsAt', 'loadContradictionsTrend', 'pageCollapseFacts',
-  'pagesLinkingTo', 'projectionRebuildProgress', 'readCycleLocks', 'readEmbeddingStateCounts',
-  'readHeldCoverageRows', 'readLedgerSource', 'readLocalWriterRow', 'readManagedModeRows', 'readManifest',
-  'readPageSnapshot', 'readPageSnapshotsBatch', 'readPersistenceBrainId', 'readProjectionReadiness',
-  'readProjectionReadinessGeneration', 'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings',
-  'relationalChainHop', 'relationalFanout', 'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias',
-  'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks',
-  'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn',
-  'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',
+  'aliasCanonicalRefs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countEmbeddingHeldPages',
+  'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countPendingProjectionPages', 'countStaleChunks',
+  'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction', 'countStaleTakes', 'countUnconsolidatedFacts',
+  'discoverOntologyDimensions', 'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage',
+  'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findPagesByTitles',
+  'findTrajectory', 'generatedPagesIn', 'getAdjacencyBoosts', 'getAllSlugs', 'getBacklinkCounts', 'getBacklinks',
+  'getCalibrationCurve', 'getCalleesOf', 'getCallersOf', 'getChunkPage', 'getChunkWindows', 'getChunks',
+  'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'getContentFlagsByPageIds', 'getEdgesByChunk',
+  'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getHealth', 'getIngestLog', 'getLastSeen',
+  'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getRawData',
+  'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource', 'getSourceStrictness',
+  'getStats', 'getTags', 'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds',
+  'getVersions', 'hasNonOwnerAccessHolder', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages', 'isFolderRestricted',
+  'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources', 'listChunklessPagesWithContent', 'listConfigKeys',
+  'listCorpusSample', 'listEmbeddingStateRows', 'listEnrichCandidates', 'listEntityKeyRows',
+  'listEvalCaptureFailures', 'listFactsByEntity', 'listFactsBySession', 'listFactsKeyset', 'listFactsSince',
+  'listFilesForPage', 'listIdentityDecisions', 'listKnownNames', 'listLinkSources', 'listPages', 'listPrefixSampledPages',
+  'listRestrictedIdentityMembers', 'listSourceLocalPaths', 'listStaleChunks', 'listStaleFrontmatterKeyPages',
+  'listSupersessions', 'listTakes', 'livePageIdsAt', 'loadContradictionsTrend', 'pageCollapseFacts', 'pagesLinkingTo',
+  'projectionRebuildProgress', 'readCycleLocks', 'readEmbeddingStateCounts', 'readHeldCoverageRows',
+  'readLedgerSource', 'readLocalWriterRow', 'readManagedModeRows', 'readManifest', 'readPageSnapshot',
+  'readPageSnapshotsBatch', 'readPersistenceBrainId', 'readProjectionReadiness', 'readProjectionReadinessGeneration',
+  'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
+  'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias',
+  'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordPages', 'searchTakes',
+  'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn', 'supersedingPageSlugs', 'traverseGraph',
+  'traversePaths', 'traversePathsDetailed',
 ]);
 
 /**
@@ -148,6 +147,13 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // remote-member-policy.ts) and live keys and its usage counts.
   'readReflexPages', 'readReflexLiveKeys', 'readVolunteerUsage', 'readTrustGeneration',
   'readReferrerGroupRows', 'readReferrerRecordCandidates', 'readReferrerRecordPages', 'readTextMentionPages',
+  // backlinks-hidden-target, count-pages-untrusted, mention-coverage-private (served, both routes): a remote get_backlinks
+  // with an unknown type names its referrers' observed types, and its coverage counts the pages due since the last mention
+  // count. The server sets both reads' scope (served/remote-arg-scope.ts): granted sources only, the caller's page policy on.
+  'readReferrerTypes', 'countMentionDueSince',
+  // guest-promote (served, both routes): a remote get_page of a guest note stamps it after reading which of the pages it
+  // names the caller may read; the server sets that read's scope (served/remote-arg-scope.ts).
+  'readGuestRefPages',
   // S4 (retrieval), served-remote-segmented: a remote get_page and get_versions of a segmented page read its head and its
   // version body sizes (page-id guarded, remote-member-policy.ts); search reads the regions of a page with more than two
   // hits; search_exact scans a batch of pages for a phrase.
@@ -169,6 +175,11 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'matchHeadStems',
   // ... and a remote recall naming an entity checks the pool's entity pairs for namesakes before it ranks.
   'listPoolEntityPairs',
+  // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read).
+  'listPooledFactRows',
+  // follow-up B (EMBER-mu-order:0715-PST): a remote memory_recall dates the facts it read and flags its own member-page facts;
+  // served/remote-fact-guard.ts refuses the call unless every fact id names a fact the caller may read (memory-recall-dates).
+  'readFactWrittenDates', 'readOwnMemberFactIds',
   // ... and a remote query that matches facts dates their evidence under its read policy (readAdmittedPageDateFields).
   'readAdmittedPageDateFields',
   // ... and stamps the claims its matched facts supersede by reading the typed claim facts held on its result pages.
@@ -184,7 +195,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readBeliefHistoryRows', 'listVisibleBeliefLifetimes', 'readBeliefCoverageEvents',
   // served-remote-g1-link-notes: a remote entity card notes the relationships a page ended (a private target or origin is left out under
   // excludePrivate), and a record continuation of get_backlinks reads its referrers' amends and supersedes links and page status.
-  // Both operations also need members no group serves yet (readReferrerGroupRows, readReferrerTypes), so the proof calls the loaders.
+  // Both operations also needed members no group served yet (readReferrerGroupRows, readReferrerTypes), so the proof calls the loaders.
   'listRelationshipNoteRows', 'listRecordMetadataRows',
   // served-remote-g1-household-members: a remote household_due reads the member each stored reader names (readAccessMembers by id only;
   // served/remote-member-policy.ts refuses the list and email forms). The operation also needs listActiveAccessMembers (brainServes),
@@ -193,17 +204,19 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // served-arg-reads-entity, served-arg-reads-facts, served-arg-reads-search, served-arg-reads-relaxed (served, both routes):
   // the reads whose scope comes from arguments the client chose: the entity card and identity list, the fact recall and
   // dedup reads, the exact-phrase rescan, the relational name lookups, open loops, pinned questions and the page-lead
-  // overlay's global purges. Each answers at in-process parity; none is server-guarded yet (test/fixtures/served-member-lists/a1-arg-guards.tsv).
+  // overlay's global purges. A server guard sets the scope of the group-A reads (served/remote-arg-scope.ts ARG_SCOPES);
+  // each other read answers at in-process parity with no server guard (test/fixtures/served-member-lists/a1-arg-guards.tsv).
   'countInboundLinks', 'countUncomparableFacts', 'countWorldFacts', 'findExactBasenameCandidates', 'listCallOffCueFacts',
   'listCorePageRows', 'listEntityIdentityRows', 'listExactRescanChunks', 'listFactHoldingRefs', 'listFactSourcePages',
   'listGlobalPurgeWithdrawals', 'listLivePageTitles', 'listNameVariantCandidates', 'listNearestFacts', 'listOpenLoops',
   'listPageAliasNames', 'listPendingCoreEditNotices', 'listPinnedQuestions',
   // served-remote-search-reads, served-remote-context-reads (both routes): the reads a remote search, query, exact search,
   // context pack, write attribution, recall, guest read and household mark make. readPageDateFieldsByIds and
-  // readGuestMarks also pass the page-id guard (served/remote-member-policy.ts).
+  // readGuestMarks also pass the page-id guard (served/remote-member-policy.ts). readGuestRefPages (served,
+  // test/rust-served-guest-refs.serial.test.ts) runs under its server guard (served/remote-arg-scope.ts ARG_SCOPES).
   'readEntityAnchoredPages', 'readEntityIdentityIdsForPages', 'readEntityInboundEdges',
   'readEntityNewestFacts', 'readExactSnippetChunks', 'readFactCacheWatermark', 'readFactsEmbeddingColumn',
-  'readFolderAccess', 'readGuestMarks', 'readHeldHitRows', 'readLiveSlugs', 'readLongPageSizes',
+  'readFolderAccess', 'readGuestMarks', 'readGuestRefPages', 'readHeldHitRows', 'readLiveSlugs', 'readLongPageSizes',
   'readNotifierStatusRows', 'readPageAliasRows', 'readPageDateFieldsByIds', 'readPageHiddenFromCaller',
   'readPageReferenceDate', 'readPageRevisionAttribution', 'readPageSynopses',
   // served-remote-write-requests, served-remote-watches (both routes): the reads behind a remote get_write_request (the
@@ -251,8 +264,8 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   readSharedSourceRows: 'every live source\'s config, guest flag and owner list across all callers; the remote grant and personal-source checks need a server-side scoped form',
   listSourceRecords: 'every source\'s local_path and config across all callers, with no caller filter; sources_list filters its listing in the client after the whole registry crossed, and the remote rank_entities coverage read takes every source id; a caller-scoped listing must exist before this is served',
   // Lane L3 slice S4, args-scoped and unscoped reads that carry no privacy argument at all: the server cannot narrow them to what the caller may read.
-  countMentionDueSince: 'counts the pages changed since the last mention count over the whole source, private pages included, with no privacy predicate',
   countPagesDueForMentions: 'counts every live page due for mention scanning, private pages included, with no privacy predicate',
+  countPagesDueForMentionsAt: 'counts every live page due for mention scanning and reads the store clock with it, private pages included, with no privacy predicate (its caller saves the count on the status row)',
   countSourcePages: 'the page count of a source includes the private pages of an allowed source, so it reveals how many exist',
   findFuzzyEntityCandidates: 'returns the five live pages of a source nearest a title, private ones included, with no privacy argument',
   getJob: 'returns the whole job row, the private queue owner token included, before the owner fence and the redaction',
@@ -264,6 +277,25 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   readLiveOauthClients: 'client_secret_hash of every live OAuth client; only client registration and grant writes, which run on the owner, read it',
   readSharedSkillDeliveryBatch: 'a lock read keyed by a delivery token; only sync_brain, which a remote caller cannot send, reads it',
   readSharedSkillMember: 'a FOR UPDATE read of a whole membership row; only join_brain and sync_brain, which a remote caller cannot send, read it',
+  // Lane L3 slice h0 (ruling EMBER-L3-a1-hand): hand reads that read the whole brain with no scope a server can narrow.
+  getAllConfig: 'the whole config table of the brain, across every caller; a remote read\'s config snapshot falls back to per-key reads when it is refused (config-snapshot.ts)',
+  // Hand reads that read across every caller with no scope a server can narrow, and that no remote operation reaches
+  // (lane L3 slice h0: the call graph from every remote-reachable operation, without name fallbacks, and the served flow trace).
+  batchLoadEmotionalInputs: 'emotional-weight inputs of any page the client names, private pages included, with no privacy or source filter',
+  getChunkReuseRows: 'the chunk reuse rows of an import, an internal of the import path; no remote operation reads them',
+  getContradictionCacheEntry: 'a cached contradiction verdict over two chunks, keyed by hashes, with no page binding; no remote operation reads it',
+  getDreamVerdict: 'a dream-cycle verdict for a host file path; no remote operation reads it',
+  getFile: 'a stored file row by host storage path, with no page-policy check; no remote operation reads it',
+  listEvalCandidates: 'the captured queries of every caller; no remote operation reads them',
+  listStalePagesForExtraction: 'the extraction backlog across every page, private ones included; no remote operation reads it',
+  listStaleTakes: 'the stale takes across every page, private ones included; no remote operation reads them',
+  sumStaleChunkChars: 'a maintenance sum over every stale chunk, private pages included; no remote operation reads it',
+  // Hand reads that no src file outside the engine implementations calls, so no remote operation reaches them (ruling
+  // EMBER-L3-excl-candidates: the served proof inventory's exclusion candidates). Refused by name instead of guarded.
+  getPageTimestamps: 'the timestamps of any slug the client names, with no source or privacy filter; no remote operation reads them',
+  getTakeEmbeddings: 'the embeddings of any take id the client names, with no page binding; no remote operation reads them',
+  resolveSlugWithAliasDetailed: 'resolves any slug or alias, private pages included unless the client asks otherwise; no remote operation reads it',
+  searchKeywordChunks: 'a chunk keyword search whose privacy and sources come from the client; only the shadow compare names it, and no remote operation reads it',
 };
 
 /**
@@ -433,7 +465,7 @@ export function ownerResponseTooLarge(member: string, maxBytes: number): Operati
     { detail: `member=${member} via=owner_ipc max_bytes=${maxBytes}` });
 }
 
-export type OwnerIpcProtocolReason = 'version_mismatch' | 'hello_missing' | 'duplicate_id' | 'args_not_array' | 'result_undecodable';
+export type OwnerIpcProtocolReason = 'version_mismatch' | 'hello_missing' | 'duplicate_id' | 'args_not_array' | 'result_undecodable' | 'claim_invalid';
 
 /**
  * A frame broke the owner protocol (`owner_ipc_protocol`). `member` is the call it refused, or null for the
@@ -447,6 +479,7 @@ export function ownerIpcProtocol(reason: OwnerIpcProtocolReason, member: string 
     hello_missing: `${what} came before the connection's hello, so the owner did not run it.`,
     duplicate_id: `${what} reused the id of a call still running on this connection, so the owner did not run it.`,
     args_not_array: `${what} sent arguments that are not a list, so the owner did not run it.`,
+    claim_invalid: `${what} carried a member claim the owner cannot read (not the claim shape, or more than ${MAX_CLAIM_SOURCES} sources), so the owner did not run it.`,
     result_undecodable: `The brain owner's answer to ${what} could not be read in this process; the owner may have run it.`,
   };
   return opError('owner_ipc_protocol', messages[reason],
@@ -454,9 +487,26 @@ export function ownerIpcProtocol(reason: OwnerIpcProtocolReason, member: string 
       ? 'Run the same gbrain version in every process on this brain: upgrade, then restart the older process or gbrain serve.'
       : reason === 'result_undecodable'
         ? 'Read the data again before you retry a write, and report this as a gbrain bug with the code, reason and detail.'
+        : reason === 'claim_invalid'
+          ? `Narrow the caller's source grant to at most ${MAX_CLAIM_SOURCES} sources and run it again; for any other claim, report this as a gbrain bug with the code, reason and detail.`
         : 'Report this as a gbrain bug with the code, reason and detail; the call did not run.',
     { reason, retryable: false, fix: CODES.owner_ipc_protocol.fix,
       detail: `${member === null ? '' : `member=${member} `}via=owner_ipc reason=${reason} ${detail}`.trim() });
+}
+
+/**
+ * The member claim (member-claim.ts) a call frame carries, or null when it carries none. A claim `parseMemberClaim`
+ * does not read (not the claim shape, or more than MAX_CLAIM_SOURCES sources) throws `claim_invalid`, so the call is
+ * refused by name before it runs: read as no claim, every guarded read would answer empty and the caller would lose
+ * its data with no error.
+ */
+export function frameMemberClaim(member: string, raw: unknown): MemberClaim | null {
+  if (raw === undefined || raw === null) return null;
+  const claim = parseMemberClaim(raw);
+  if (claim) return claim;
+  const sources = typeof raw === 'object' ? (raw as { allowedSources?: unknown }).allowedSources : undefined;
+  const detail = Array.isArray(sources) && sources.length > MAX_CLAIM_SOURCES ? `sources=${sources.length} max=${MAX_CLAIM_SOURCES}` : 'shape=invalid';
+  throw ownerIpcProtocol('claim_invalid', member, detail);
 }
 
 export type OwnerBusyReason = 'queue_full' | 'inflight_bytes' | 'connections';

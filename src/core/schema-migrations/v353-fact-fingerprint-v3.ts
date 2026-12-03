@@ -1,7 +1,6 @@
 import type { Migration } from './types.ts';
-import { FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_SPACE_CLASS, FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, factFingerprintV2Sql } from '../facts/withdrawal-schema.ts';
-import { FACT_INSERT_GUARD_FUNCTION_SQL } from '../facts/insert-guard-schema.ts';
-import { REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL } from '../facts/purge-schema.ts';
+import { FACT_FINGERPRINT_FUNCTION_STATEMENTS, FACT_SPACE_CLASS, factFingerprintV2Sql } from '../facts/withdrawal-schema.ts';
+import { failClosedLedgerGuards } from '../guard-ledger-checks.ts';
 
 // Applied by src/core/migrate.ts on the next initSchema(); see docs/ENGINES.md
 // ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
@@ -26,11 +25,14 @@ import { REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_TAKE_FUNCTION_SQL } from
 // server_encoding is not UTF8 is skipped: it has no such characters to repair and chr() above 255 raises there.
 // Only the guard functions are replaced: their triggers already call them. PGLite folds the same list, so there the
 // block finds no differing character and reads no row.
+//
+// The four guards (preserve withdrawal, inserted facts, purged fact, purged take) are re-created through
+// failClosedLedgerGuards, as v318 and v321 do: CREATE OR REPLACE FUNCTION needs the owner, so a guard another role owns
+// is left and named on stderr, never an abort, and every later migration run re-creates it once a role that owns it runs
+// (each guard's markers include FACT_SPACE_CLASS, guard-ledger-checks.ts). They are re-created after the repair block:
+// its stamping UPDATE runs the preserve guard from before, which already matches gbrain_fact_fingerprint (the new fold
+// once the functions above are replaced), and the twin rows carry the earliest withdrawn_at, so the stamp is the same.
 export const FACT_FINGERPRINT_V3_SQL = `${FACT_FINGERPRINT_FUNCTION_STATEMENTS.join(';\n')};
-${FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL};
-${FACT_INSERT_GUARD_FUNCTION_SQL};
-${REFUSE_PURGED_FACT_FUNCTION_SQL};
-${REFUSE_PURGED_TAKE_FUNCTION_SQL};
 DO $fp_v3$
 DECLARE differing text[];
 BEGIN
@@ -95,4 +97,10 @@ export const v353: Migration = {
   name: 'fact_fingerprint_v3',
   idempotent: true,
   sql: FACT_FINGERPRINT_V3_SQL,
+  handler: async engine => {
+    const { left, role } = await failClosedLedgerGuards(engine);
+    if (left.length === 0) return;
+    process.stderr.write(`  guards: ${left.length} purge or withdrawal guard(s) keep their fingerprint match from before v353 (${left.join(', ')}): `
+      + `CREATE OR REPLACE FUNCTION needs the owner. As that role run ALTER FUNCTION public.<name>() OWNER TO ${role}, or connect gbrain as it; the next migration run re-creates them (docs/ENGINES.md#purge-and-withdrawal-guards).\n`);
+  },
 };

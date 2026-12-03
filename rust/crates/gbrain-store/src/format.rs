@@ -40,16 +40,116 @@ use std::path::Path;
 ///   access member links, whose scans started on it (`access_key_split.rs`). The upgrade moves the
 ///   one record in the one transaction, or refuses a record under `x 0x04` it cannot classify with
 ///   `shadow_reseed_required`. A build that keeps both kinds at `x 0x04` refuses a format-8 brain.
-pub const FORMAT_VERSION: u32 = 8;
-/// Every format version this build can open. Addon exports list these as `formatVersions`.
-pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, FORMAT_VERSION];
+/// - 9: the store keeps keyed lookups (`keyed_index.rs`): entries derived from page, chunk and link
+///   records that every write keeps in step, so the chunk-id, exact-title, unserved-page, supersedes,
+///   duplicate-page and transition-origin reads look rows up instead of reading every record. The upgrade builds every
+///   entry in the one transaction. A build without the lookups refuses a format-9 brain, as its
+///   writes would leave them stale.
+/// - 12 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): the keyed lookups gain the updated-order entry (`keyed_index::UPDATED`), so `listPages`
+///   sorted by `updated_at` reads only the pages it returns. The upgrade rebuilds every keyed entry
+///   in its one write transaction. A build that stops at format 9 refuses a format-12 brain.
+/// - 13 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): a write keeps one pending record per document it changed instead of rewriting that
+///   document's keyword postings, and a later write folds the pending records into the postings
+///   (`keyword/pending.rs`); every keyword read applies the pending records. The upgrade writes no
+///   record: a format-8, 9 or 12 brain has no pending record (an 8 or 9 brain still gets its keyed
+///   lookups built, as above). A build that stops at format 12 would read the postings without the
+///   pending records, so it refuses a format-13 brain.
+/// - 14 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): the legacy word postings under `T` are gone. Chunk writes no longer keep them, and the
+///   upgrade deletes every one in its one write transaction (`legacy_postings.rs`); a format-13
+///   brain keeps its pending keyword records, which live under `R`, not `T`. The addon's
+///   `searchKeyword` answers as `searchKeywordArm` (`search.rs`). A build that stops at format 13
+///   refuses a format-14 brain.
+/// - 20 (formats 15 and 17 are held by other lanes, 16 is void and none is opened by this build; 18 is
+///   the commit log format, opened only with the log on, see `LOG_FORMAT_VERSION`; 19 is the
+///   seeded-store number, `SEEDED_FORMAT_VERSION`, off the native line, used by master's shadow
+///   privacy follow-up, PR 10905): on a store
+///   with one writer, each write that stages keyword postings moves a slice of the pending records
+///   into the postings (`keyword/prefold.rs`), so a pending document's posting keys may hold terms
+///   its forward record does not list. Every keyword read still takes the pending record. The
+///   upgrade writes no record: a format-14 brain has no pre-folded key. A build that stops at
+///   format 14 would leave a dropped term's pre-folded key behind on its next edit, so it refuses
+///   a format-20 brain. Format 19 is the seeded-store number (`SEEDED_FORMAT_VERSION`, master's shadow privacy
+///   follow-up uses it, so it is not free), so this
+///   change takes the next free number above the census maximum when it was pushed; the
+///   trunk may renumber it at merge by landing order: change this constant only; every test and
+///   the upgrade read it.
+pub const FORMAT_VERSION: u32 = 20;
+
+/// The format number of a store a shadow seed made (a record `M shadow_seed` is in it). Reserved for seeded stores:
+/// it is not a step in the native line above, no upgrade leads to it, and no native format bump may take it (the
+/// native line skips it: formats 15 to 17 are held by other branches or void, and 18 is the commit log format; `rust/docs/store/format.md` registers 19 as
+/// `seeded`). Never add 19 to a native `FORMAT_VERSIONS` list: a build of the native line that listed it would open a
+/// seeded store and read it without its row marks. A seeded store holds the records of the native format, `FORMAT_VERSION`: the open runs
+/// the native upgrade and moves the number in that one write transaction (`upgrade_format_to` in `lib.rs`), so a native format bump that
+/// changes the records must also upgrade a seeded store.
+///
+/// Why a number of its own: a seeded store carries the owner-only marks of rows (`owner_only_marks.rs`), and a build
+/// before them reads a store whose marker `M owner_only_mirror` exists without judging the marks, so after a
+/// rollback it could serve a marked fact. The one thing such a build refuses on open is the format number, so a
+/// seeded store is written at a number that build does not know (no build of the native line opens 19), and a native
+/// store stays at `FORMAT_VERSION`, where every build of that format still opens it. A reseed makes a new seeded store.
+///
+/// The seed writes it in the transaction that claims the store (`seed::claim`); an existing store at a native
+/// format whose seed record is stored is moved to it by the next writable open (`seed::mark_seeded_at_open`).
+pub const SEEDED_FORMAT_VERSION: u32 = 19;
+
+/// Every format version this build can open, ascending: the native line (1 to 9, then 12, 13, 14 and
+/// `FORMAT_VERSION`), with the seeded-store number in its place below `FORMAT_VERSION`. Addon exports list these as
+/// `formatVersions`.
+pub const FORMAT_VERSIONS: &[u32] = &[
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    12,
+    13,
+    14,
+    SEEDED_FORMAT_VERSION,
+    FORMAT_VERSION,
+];
+
+/// Whether `version` is the number of a seeded store (`SEEDED_FORMAT_VERSION`).
+pub fn is_seeded(version: u32) -> bool {
+    version == SEEDED_FORMAT_VERSION
+}
+
+/// Whether a store at `version` is a native store older than this build's format, which the open upgrades in place
+/// (`upgrade_format`). A seeded store is never one: it is not upgraded, rewritten to the native number or refused.
+pub fn needs_native_upgrade(version: u32) -> bool {
+    !is_seeded(version) && version < FORMAT_VERSION
+}
+
 /// The commit log format (`commit_log.rs`, registry row `opt-in`): a brain opened with the commit
 /// log on (`GBRAIN_RUST_MULTIUSER=1`). Its records are a base format's shapes; the format record
 /// keeps that base as `log.base_format`. A new brain never starts here, `FORMAT_VERSIONS` does not
 /// list it, and a build without the log refuses it as newer.
 pub const LOG_FORMAT_VERSION: u32 = 18;
-/// Every format this build opens: the base formats and the commit log format.
-pub const OPENED_FORMATS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, FORMAT_VERSION, LOG_FORMAT_VERSION];
+/// Every format this build opens: the base formats (the seeded-store number among them) and the commit log format.
+pub const OPENED_FORMATS: &[u32] = &[
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    12,
+    13,
+    14,
+    SEEDED_FORMAT_VERSION,
+    FORMAT_VERSION,
+    LOG_FORMAT_VERSION,
+];
 
 pub const FORMAT_FILE: &str = "FORMAT";
 pub const RECORDS_FILE: &str = "records.redb";
@@ -94,8 +194,16 @@ pub(crate) fn check_version_in(version: u32, known: &[u32]) -> Result<()> {
         .copied()
         .filter(|v| *v != LOG_FORMAT_VERSION)
         .collect();
-    let newest = known.last().copied().unwrap_or(0);
-    let why = if version > newest { "newer" } else { "older" };
+    // Only a number below the first known one is "older": `known` has gaps (a seeded store's number follows the native
+    // line), so a number inside the span, such as 8 or 18, is not an older format but one this build does not know.
+    // The commit log format counts as newer whatever its number: a build without the log refuses it as a format it
+    // has no way to read.
+    let oldest = known.first().copied().unwrap_or(0);
+    let why = if version < oldest && version != LOG_FORMAT_VERSION {
+        "older"
+    } else {
+        "newer"
+    };
     Err(StoreError::new(
         FORMAT_UNKNOWN,
         format!(

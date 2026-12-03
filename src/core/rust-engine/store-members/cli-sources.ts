@@ -16,9 +16,9 @@
  * sources.rs).
  */
 import type { SourceRecordRow } from '../../engine.ts';
-import type { DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, PlainSyncSourceRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourcesNotReadableOpts, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourcePathPageRow, SourceRoutingRow, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, PlainSyncSourceRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourcesNotReadableOpts, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourcePathPageRow, SourceRoutingRow, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { assertStoreSerializedTransactions, storeCall, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
 import { isOwnerOnlySourceConfig } from '../../access/owner-only.ts';
 import { remoteReadFloorSql } from '../../search/private-visibility.ts';
@@ -83,8 +83,13 @@ export const readFirstSourceId: StoreMember<[], string | null> = async (brain) =
   return ids.includes('default') ? 'default' : ids.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))[0] ?? null;
 };
 
-/** Takes no lock: the store's source records do not lock rows (like lockSourceRow). */
-export const lockAllSourceRows: StoreMember<[mode: 'update' | 'share'], void> = async () => {};
+/** Takes no row lock while explicit transactions hold the writer (`serialized_transactions`); it asserts that. */
+export const lockAllSourceRows: StoreMember<[mode: 'update' | 'share'], void> = async brain => {
+  assertStoreSerializedTransactions(brain, 'lockAllSourceRows');
+  // Multi-user mode (optimistic transactions): the lock becomes a read of every source row, so a source written before
+  // the commit refuses it and the transaction runs again. Single-user mode reads nothing, as before.
+  if (brain.multiuser === true) await storeCall({ member: 'lockAllSourceRows' }, () => brain.listSourceRecords());
+};
 
 async function sourceCheckRow(brain: StoreBrain, member: string, sourceId: string): Promise<SourceCheckRow | null> {
   const rows = (await storeCall({ member, sourceId }, () => brain.listSourceRecords())) as SourceRecordRow[];
@@ -95,16 +100,29 @@ async function sourceCheckRow(brain: StoreBrain, member: string, sourceId: strin
 export const readSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = (brain, sourceId) =>
   sourceCheckRow(brain, 'readSourceRow', sourceId);
 
-/** The store serializes its writes and the Rust engine runs no SQL transaction, so there is no row lock to take. */
-export const lockSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = (brain, sourceId) =>
-  sourceCheckRow(brain, 'lockSourceRow', sourceId);
+/** The active sources with their raw config, from the store's source records (it keeps no separate statement for them). */
+export const listActiveSourceConfigs: StoreMember<[], ActiveSourceConfigRow[]> = async (brain) => {
+  const rows = (await storeCall({ member: 'listActiveSourceConfigs' }, () => brain.listSourceRecords())) as SourceRecordRow[];
+  return rows.filter(row => row.archived !== true).map(({ id, config }) => ({ id, config, archived: false }));
+};
+
+/** Takes no row lock while explicit transactions hold the writer (`serialized_transactions`); it asserts that. */
+export const lockSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = async (brain, sourceId) => {
+  assertStoreSerializedTransactions(brain, 'lockSourceRow');
+  return sourceCheckRow(brain, 'lockSourceRow', sourceId);
+};
 
 /**
  * The publication transaction's exclusive source lock (`lockSourceForUpdate`, engine-sql/sources.ts). It takes no row lock and
- * calls no store function: the store admits one write transaction at a time, as `lockSourceRow` notes, so the publication
- * transaction already holds the source against every other writer.
+ * calls no store function: the lock is skipped while explicit transactions hold the writer (`serialized_transactions`),
+ * and the member asserts that, as `lockSourceRow` does.
  */
-export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = async () => {};
+export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = async (brain, sourceId) => {
+  assertStoreSerializedTransactions(brain, 'lockSourceForUpdate');
+  // Multi-user mode: the lock becomes a read of the source's row (an unknown source reads as absent, so a source added
+  // before the commit refuses it). Single-user mode reads nothing, as before.
+  if (brain.multiuser === true) await storeCall({ member: 'lockSourceForUpdate', sourceId }, () => brain.readSourceWriteRow(sourceId));
+};
 
 export const countSourcePages: StoreMember<[sourceId: string, opts?: { includeDeleted?: boolean }], number> = async (brain, sourceId, opts) =>
   Number(await storeCall({ member: 'countSourcePages', sourceId }, () => brain.countSourcePages(sourceId, opts?.includeDeleted === true)));

@@ -63,6 +63,7 @@ import { takesOperations } from './ops/takes.ts';
 import { tagsOperations } from './ops/tags.ts';
 import { linksOperations } from './ops/links.ts';
 import { timelineOperations } from './ops/timeline.ts';
+import { viewsOperations } from './ops/views.ts';
 
 // MANAGED_LINK_SOURCES moved to ops/links.ts with the add_link op; re-exported
 // so every existing importer of operations.ts is unchanged.
@@ -86,6 +87,7 @@ import { syncStatusOperations } from './ops/sync-status.ts';
 import { rawDataOperations } from './ops/raw-data.ts';
 import { chunksOperations } from './ops/chunks.ts';
 import { whoisOperations } from './ops/whois.ts';
+import { knownNamesOperations } from './ops/known-names.ts';
 import { ingestLogOperations } from './ops/ingest-log.ts';
 import { usageOperations } from './ops/usage.ts';
 import { filesOperations } from './ops/files.ts';
@@ -174,6 +176,7 @@ export const operations: Operation[] = [
   ...linksOperations,
   // Timeline (add_timeline_entry, get_timeline) — ops/timeline.ts
   ...timelineOperations,
+  ...viewsOperations,
   // Admin (get_stats, get_health, run_doctor, get_versions, revert_version
   // + get_brain_identity) — ops/admin.ts; get_write_attribution — ops/attribution.ts; confirm_memory — ops/trust.ts
   ...adminOperations, ...attributionOperations, ...trustOperations,
@@ -186,7 +189,7 @@ export const operations: Operation[] = [
   // Raw data (put_raw_data, get_raw_data) — ops/raw-data.ts
   ...rawDataOperations,
   // Resolution & chunks (resolve_slugs, get_chunks) — ops/chunks.ts; whois — ops/whois.ts
-  ...chunksOperations, ...whoisOperations,
+  ...chunksOperations, ...whoisOperations, ...knownNamesOperations,
   // Ingest log (log_ingest, get_ingest_log) — ops/ingest-log.ts
   ...ingestLogOperations,
   // Usage accounting (get_usage, #4218) — ops/usage.ts

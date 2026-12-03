@@ -8,8 +8,11 @@
 //! - the multi-writer part, `cNN_<name>_multi_writer`: the same rule with writers that are independent explicit
 //!   transactions or hosts, on a store opened with multi-user mode on (asserted at every open). It calls the
 //!   frozen interfaces I-1 to I-5 through `common::mu`. A part whose owning lane has not landed its member stays
-//!   `#[ignore = "multi_writer"]` and fails loudly, naming the lane, when run with
-//!   `cargo test -p gbrain-store --test multi_writer_conformance -- --ignored multi_writer`.
+//!   ignored and fails loudly, naming the lane, when run with
+//!   `cargo test -p gbrain-store --test multi_writer_conformance -- --ignored multi_writer`. Its ignore reason is
+//!   `multi_writer: owner <lane>; waits on <what>; due <date>` when an owner and a due date are agreed (the matrix row in
+//!   test/engine-parity/multi-writer-cases.ts carries the same owner and date in `storeTests.waits`), and plain
+//!   `multi_writer` while no owner is named.
 //!
 //! Un-pending a case is a one-line edit: the owning lane replaces its stub in `common/mu.rs`, and the
 //! twin starts passing. `mu_adapter_stubs_are_still_pending` lists the stubs so that edit is visible.
@@ -22,7 +25,7 @@ mod common;
 mod memory_env;
 
 use common::mu::{
-    self, CommitPosition, L2_LOG, L3_SERVER, LEASE_LOST, LeaseToken, LostReason, MuStore, MuTxn,
+    self, CommitPosition, L3_SERVER, LEASE_LOST, LeaseToken, LostReason, MuStore, MuTxn,
     SingleFlightKey, TxnMode, TxnOptions, WriteOrigin,
 };
 use common::{StoreMode, TempDir, clock, open, open_in};
@@ -511,9 +514,10 @@ fn c03_two_claimers_of_one_write_never_both_claim() {
     assert_eq!(won.iter().flatten().count(), 1, "{won:?}");
     let renewing: Vec<usize> = (0..8)
         .filter(|&i| {
+            let token = format!("c0000000-0000-4000-8000-{i:012}");
             let stamp = ClaimStamp {
                 id: id.clone(),
-                token: token(i),
+                token,
                 lease_ms: 1000.0,
                 phase_json: None,
                 fence: None,
@@ -551,9 +555,10 @@ fn c03_two_claimers_of_one_write_never_both_claim_multi_writer() {
             ..ClaimableSpec::default()
         };
         let row = tx.store().select_claimable_write(&spec).unwrap()?;
+        let token = format!("c0000000-0000-4000-8000-{i:012}");
         let stamp = ClaimStamp {
             id: row["id"].as_str().unwrap().into(),
-            token: format!("c0000000-0000-4000-8000-{i:012}"),
+            token,
             lease_ms: 60_000.0,
             phase_json: None,
             fence: Some(f[i].clone()),
@@ -783,6 +788,72 @@ fn assert_lost(e: &StoreError, reason: LostReason, what: &str) {
         Some(reason.as_str()),
         "{what}: {e}"
     );
+}
+
+/// C06 twin, the managed write guard's lease fence when explicit transactions do not hold the writer
+/// (a multi-user brain, whose explicit transactions run optimistically): a transaction that passed its
+/// drain lease fence and then paused past the lease's expiry commits nothing, on a cursor-only write
+/// path as on a guarded page write. Its statements read the time at the transaction's start, as
+/// Postgres reads `now()`, so only the commit sees the pause: the commit reads every recorded fence
+/// again at the current clock. (While an explicit transaction holds the writer, `serialized_transactions`,
+/// no takeover can commit while it is open, as Postgres's `FOR KEY SHARE` row lock keeps the lock.)
+#[test]
+fn c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer() {
+    let b = memory_env::brain_mu("c06-fence");
+    b.set_brain_enabled(true).unwrap();
+    let holder = "00000000-0000-4000-8000-0000000000c6";
+    let fenced = |write: &dyn Fn(&Store) -> gbrain_store::error::Result<Value>| {
+        b.acquire_cycle_lock("drain", &lock(1, holder, 1.0))
+            .unwrap()
+            .expect("the drain lease");
+        // An optimistic transaction (I-1), the explicit transaction multi-user mode runs: it does not hold the writer.
+        let tx = b.begin_bound(host_options(1)).unwrap();
+        assert!(
+            tx.transaction_optimistic(),
+            "the transaction holds the writer"
+        );
+        let passed = tx
+            .sync_store_rows("lease_fence", &[json!("drain"), json!(holder)])
+            .unwrap();
+        assert_eq!(passed.as_array().map(Vec::len), Some(1), "the fence holds");
+        // The holder pauses past the one-minute lease; nobody renews it.
+        b.clock.advance(120_000_000);
+        let outcome = write(&tx).and_then(|_| tx.commit_transaction());
+        if outcome.is_err() {
+            let _ = tx.rollback_transaction();
+        }
+        outcome
+    };
+    // A cursor-only write: no guarded row changes, only the checkpoint.
+    let cursor = fenced(&|tx| {
+        tx.sync_store_write(
+            "cursor_insert",
+            &[json!("sync"), json!("k1"), json!("[{}]")],
+        )
+    });
+    assert_eq!(cursor.unwrap_err().code, LEASE_LOST);
+    let fresh = b
+        .sync_store_write(
+            "cursor_insert",
+            &[json!("sync"), json!("k1"), json!("[{}]")],
+        )
+        .unwrap();
+    assert_eq!(
+        fresh,
+        json!([{ "fingerprint": "k1" }]),
+        "the stale cursor committed"
+    );
+    // A guarded page write in scope.
+    let page_write = fenced(&|tx| {
+        tx.apply_write_trust(&["gbrain.write_sources".into()], &[r#"["default"]"#.into()])?;
+        tx.put_page(
+            "protected",
+            &page("from the paused holder"),
+            &PutPageOptions::default(),
+        )
+    });
+    assert_eq!(page_write.unwrap_err().code, LEASE_LOST);
+    assert!(!exists(&b, "protected"));
 }
 
 /// C06, the token-fenced cycle lock (today's `acquire_lease`): after a takeover the old holder cannot refresh the lock, release it, or write
@@ -2013,7 +2084,7 @@ fn c16_format_upgrade_runs_once_under_concurrent_openers() {
 /// `rust-mu`, both routes): five engines open an older brain at once, one owns and upgrades it, four are clients, and its commit log
 /// start and newest commit equal those of a brain a lone opener upgraded.
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn c16_format_upgrade_runs_once_under_concurrent_openers_multi_writer() {
     mu::pending_member::<()>(
         L3_SERVER,
@@ -2085,7 +2156,7 @@ fn c17_a_second_raw_opener_is_refused_with_a_typed_store_locked() {
 /// engine C17 (test/engine-parity/multi-writer-conformance.test.ts, `rust-mu`): the second opener is a client of the owner, and 48
 /// calls in flight when the owner exits all succeed (plain Rust ends them `owner_unavailable`).
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn c17_second_opener_becomes_a_client_never_an_error_multi_writer() {
     mu::pending_member::<()>(
         L3_SERVER,
@@ -2136,7 +2207,7 @@ fn c18_sixty_four_writers_no_busy_error() {
 /// that are owner-socket clients), and its Rust cell is pending: a client process's `admitJob` is refused `engine_capability_missing`
 /// (capability `minion_queue`), because its policy argument carries functions that do not cross the owner socket.
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn c18_sixty_four_writers_no_busy_error_multi_writer() {
     mu::pending_member::<()>(
         L3_SERVER,
@@ -2201,21 +2272,31 @@ fn c19_child_writer() {
                     // writer's. A line the kill cuts in half has no newline and is dropped by the parent.
                     let outcome: std::result::Result<Value, String> = if explicit {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            // Optimistic needs multi-user mode on the concurrent store; any other brain runs the
-                            // explicit transaction serialized (optimistic mode is refused there, never faked).
-                            let tx = if logged && optimistic {
-                                begin_host(store, w)
-                            } else {
-                                store
-                                    .begin_with(TxnOptions {
-                                        origin: Some(origin(w)),
-                                        ..TxnOptions::default()
-                                    })
-                                    .unwrap_or_else(|e| panic!("{e}"))
-                            };
-                            let receipt = tx.store().submit_page_mutation(&m, None).unwrap();
-                            commit_host(store, tx);
-                            receipt
+                            // A typed write_conflict is the retryable answer of an optimistic transaction: writers on
+                            // disjoint pages still meet on the keyword pending count when it reaches its fold threshold
+                            // (keyword/pending.rs FOLD_AT), so a conflicted writer begins again. Only an acknowledged
+                            // commit is reported, and any other refusal still fails the writer.
+                            for _attempt in 0..1000 {
+                                // Optimistic needs multi-user mode on the concurrent store; any other brain runs the
+                                // explicit transaction serialized (optimistic mode is refused there, never faked).
+                                let tx = if logged && optimistic {
+                                    begin_host(store, w)
+                                } else {
+                                    store
+                                        .begin_with(TxnOptions {
+                                            origin: Some(origin(w)),
+                                            ..TxnOptions::default()
+                                        })
+                                        .unwrap_or_else(|e| panic!("{e}"))
+                                };
+                                let receipt = tx.store().submit_page_mutation(&m, None).unwrap();
+                                match store.commit_position(tx) {
+                                    Ok(_) => return receipt,
+                                    Err(e) if is_conflict(&e) => continue,
+                                    Err(e) => panic!("{e}"),
+                                }
+                            }
+                            panic!("a writer kept conflicting after 1000 attempts")
                         }))
                         .map_err(|_| "a panic in the explicit transaction".to_string())
                     } else {
@@ -2812,7 +2893,7 @@ fn c21_read_your_writes_token_on_a_second_connection() {
 /// C21, commit position as a token: a write acknowledged on one connection is seen by another given the token, which is the
 /// commit position as `cp1:<sequence>.<index>`; the commit log reaches it.
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn c21_read_your_writes_token_on_a_second_connection_multi_writer() {
     let dir = TempDir::new("c21m");
     let store = Arc::new(open_optimistic(&dir));
@@ -3075,16 +3156,14 @@ fn page_created_us(s: &Store, slug: &str) -> i64 {
     gbrain_store::env::parse_iso(snap["page"]["created_at"].as_str().unwrap()).unwrap()
 }
 
-/// PENDING ON L5 hosts (the follower row-time floor is the hosts lane's: the ruling is that the promoted primary's clock floor and
-/// its fence arrive with the host lane) and on a public follower-apply member (`apply_log` stays a stub: L2 has only
-/// `commit_log::apply_record` over a raw write handle). Not a C22 failure.
 /// C22, log replay by a follower (I-4.v2, I-4.v2.1): the log's commit times strictly rise in position order and the newest equals
 /// `last_commit_time()`. The primary reopens on a clock BELOW its persisted floor and every row time it then writes is at or above
 /// that floor. A follower is given the log's actual records (not just its newest position), on a clock below the applied floor, and
-/// is promoted: its floor is `max(its M\0ctime, the last applied commit_time)` and every row time it writes is at or above it. Row
-/// times are compared with the floor only, never with each other as commit order.
+/// is promoted: its floor is `max(its M\0ctime, the last applied commit_time)`, its first commit time is above it, and every row time
+/// it writes is at or above it. Row times are compared with the floor only, never with each other as commit order. The follower is
+/// the commit-log lane's real one (`gbrain_store::follower`, through `mu::follow`, `mu::apply_log` and `mu::promote_from_log`): seeded
+/// with a snapshot of the primary before its commits, it applies the primary's own log page.
 #[test]
-#[ignore = "multi_writer"]
 fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_multi_writer() {
     use memory_env::{Clock, T0};
     const PRIMARY_HOST: &str = "a0000000-0000-4000-8000-0000000000a1";
@@ -3099,9 +3178,7 @@ fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_m
     // already exists keeps its old `created_at`, which would say nothing about the clock at this open.
     let open_at = |dir: &Path, clock: Arc<Clock>, host: &str| -> Store {
         std::fs::create_dir_all(dir).unwrap();
-        mu::open_logged(&dir.join("records.redb"), true, clock, host)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .store
+        mu::open_dir_logged_on(dir, true, clock, host).unwrap_or_else(|e| panic!("{e}"))
     };
     let write_fresh = |s: &Store, prefix: &str| -> Vec<i64> {
         for n in 0..4 {
@@ -3116,6 +3193,8 @@ fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_m
     let primary = open_at(&primary_at, Clock::at(T0), PRIMARY_HOST);
     primary
         .read_commit_log(None, 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let follower = mu::follow(&primary, &follower_at, &follower_dir.path().join("snap"))
         .unwrap_or_else(|e| panic!("{e}"));
     for i in 0..8 {
         let tx = begin_host(&primary, i);
@@ -3143,21 +3222,30 @@ fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_m
     clock::row_times_at_or_above_floor(floor, &write_fresh(&reopened, "primary-after-open"))
         .unwrap_or_else(|e| panic!("{e}"));
 
-    // The follower: its clock reads far below the applied floor. It is given every record, applies them in order, and is promoted.
-    let follower = open_at(&follower_at, Clock::at(floor - 10_000_000), FOLLOWER_HOST);
-    let applied = follower
-        .apply_log(&log.records)
-        .unwrap_or_else(|e| panic!("{e}"));
+    // The follower is given the primary's log page, applies it in order, and is promoted on a clock far below the applied floor.
+    let applied = mu::apply_log(&follower, &log).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         applied, log.newest,
         "the follower did not apply the whole log"
     );
-    let own = follower
-        .last_commit_time()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let promoted_floor = follower
-        .promote_from_log(applied)
-        .unwrap_or_else(|e| panic!("{e}"))
+    let own = Some(
+        follower
+            .last_commit_time()
+            .unwrap_or_else(|e| panic!("{e}")),
+    );
+    drop(reopened);
+    let promoted = mu::promote_from_log(
+        follower,
+        log.records.last(),
+        true,
+        Clock::at(floor - 10_000_000),
+        FOLLOWER_HOST,
+        "test: the primary was closed before the promotion",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let follower = promoted.store;
+    let promoted_floor = promoted
+        .floor
         .expect("a floor after a promotion from a non-empty log");
     assert_eq!(
         Some(promoted_floor),
@@ -3167,6 +3255,18 @@ fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_m
     assert!(
         promoted_floor >= floor,
         "the promoted floor is below the applied commit time"
+    );
+    let first = follower
+        .read_commit_log(applied, 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        first
+            .records
+            .first()
+            .expect("the promotion's first commit")
+            .commit_time
+            > promoted_floor,
+        "the promoted follower's first commit time is not above its floor"
     );
     clock::row_times_at_or_above_floor(promoted_floor, &write_fresh(&follower, "promoted"))
         .unwrap_or_else(|e| panic!("{e}"));
@@ -3364,14 +3464,30 @@ fn mu_adapter_stubs_are_still_pending() {
     let store = open(&dir);
     // Landed members (I-1 `begin_with`, `single_flight`, `Transaction::commit`) are asserted in
     // `mu_adapter_landed_members_behave` below; this test lists only the stubs.
+    // Landed with the commit-log lane, so no longer stubs: the follower's apply and promotion (`mu::apply_log`,
+    // `mu::promote_from_log`, over `gbrain_store::follower::Follower`). An empty follower refuses a log page with the
+    // follower's own `snapshot_required`, never a pending error.
+    let empty = mu::Follower::open(&dir.path().join("follower")).unwrap();
+    let no_brain = mu::apply_log(
+        &empty,
+        &mu::LogPage {
+            records: Vec::new(),
+            oldest_retained: None,
+            newest: None,
+            snapshot_required: false,
+            lineage: Vec::new(),
+            brain_id: "no-brain".into(),
+        },
+    )
+    .unwrap_err();
     assert_eq!(
-        owner("apply_log", store.apply_log(&[])),
-        L2_LOG,
-        "no Store member applies commit records: a public follower-apply path is still missing"
+        no_brain.code,
+        gbrain_store::follower::SNAPSHOT_REQUIRED,
+        "{no_brain}"
     );
-    assert_eq!(
-        owner("promote_from_log", store.promote_from_log(None)),
-        L2_LOG
+    assert!(
+        mu::pending_owner(&no_brain).is_none(),
+        "apply_log is real: {no_brain}"
     );
     // Landed with the commit-log lane, so no longer stubs: on a store with the switch off, the clock floor is unset and the
     // log read is refused as a brain that keeps no log (never a pending error).

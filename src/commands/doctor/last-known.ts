@@ -95,9 +95,9 @@ function ageText(ms: number): string {
 /** One check from a last known result, with its age; its status is the one it had then. */
 export function lastKnownCheck(check: Check, measuredAt: string, reason: 'not_in_tier' | 'budget', now = Date.now()): Check {
   const age = Math.max(0, now - Date.parse(measuredAt));
-  const why = reason === 'budget' ? 'not finished within this run\'s budget' : 'not run by the quick tier';
+  const why = reason === 'budget' ? 'not finished within this run\'s budget; counts may be stale' : 'not run by the quick tier';
   return { ...check, message: `Last known, ${ageText(age)} ago (${why}): ${check.message}`,
-    details: { ...check.details, last_known: { measured_at: measuredAt, age_ms: age, reason } } };
+    details: { ...check.details, exact: false, last_known: { measured_at: measuredAt, age_ms: age, reason } } };
 }
 
 /**
@@ -158,9 +158,10 @@ export async function queueRefresh(engine: BrainEngine, now = Date.now()): Promi
 }
 
 /** Whether this run reads or writes the last known results (only a brain-wide local run, never `--only`). */
-export function lastKnownMode(ctx: Pick<DoctorContext, 'only' | 'sourceIds' | 'orphanRatioSourceId' | 'doFix' | 'tier' | 'lastKnown'>): LastKnownMode | null {
+export function lastKnownMode(ctx: Pick<DoctorContext, 'only' | 'sourceIds' | 'orphanRatioSourceId' | 'doFix' | 'tier' | 'lastKnown' | 'priority'>): LastKnownMode | null {
   if (!ctx.lastKnown || ctx.only || ctx.sourceIds || ctx.orphanRatioSourceId || ctx.doFix || ctx.tier === 'ops') return null;
-  return { serve: true, record: ctx.tier === 'standard' || ctx.tier === 'deep', refresh: ctx.lastKnown === 'cli' };
+  const fullRun = (ctx.priority ?? 'all') === 'all';
+  return { serve: true, record: fullRun && (ctx.tier === 'standard' || ctx.tier === 'deep'), refresh: ctx.lastKnown === 'cli' };
 }
 
 /**

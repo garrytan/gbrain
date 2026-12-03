@@ -5,12 +5,13 @@
  * Mode: the brain is created and seeded with the switch off (members, the owner member, tokens), then reopened with
  * GBRAIN_RUST_MULTIUSER=1 set in-run, and the test asserts its store reports `multiuser: true`.
  *
- * 1. Protects: `gbrain serve --http` starts (no raw SQL at startup); the brain owner's own key gets in over /mcp, each
- *    call in a principal session the store opened from the request's bearer token, released after it; every other key
- *    (another member's, an unbound one, an unknown one, none) is refused before any tool runs; the owner's page reads
- *    refuse typed (fail closed) until lane L4 models member lineage on a Rust brain.
- * 2. Fails on: a startup that needs raw SQL; an owner call refused for the missing access_control capability; a
- *    non-owner key that reads; a session left open; an owner read that comes back wider than the store models.
+ * 1. Protects: `gbrain serve --http` starts (no raw SQL at startup); a key bound to an enabled member (the brain owner's
+ *    or another member's) gets in over /mcp, each call in a principal session the store opened from the request's bearer
+ *    token, released after it; another member reads the owner's public page and not the owner's private one, which
+ *    answers as a page that does not exist; every other key (an unbound one, an unknown one, none) is refused before any
+ *    tool runs.
+ * 2. Fails on: a startup that needs raw SQL; an owner call refused for the missing access_control capability; a member
+ *    key refused, or reading the owner's private page; an unbound key that reads; a session left open.
  * 3. Existing coverage: rust-principal-session.serial.test.ts covers the store session alone; nothing served it.
  * 4. Seam: none below HTTP: the real app (buildServeHttpApp), the real bearer check, the real store session.
  */
@@ -24,7 +25,48 @@ import { randomUUID } from 'node:crypto';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { hashToken } from '../src/core/utils.ts';
+import { countSessions, sessionDelta, sessionMark, type SessionCounter } from './helpers/store-session-counter.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+
+/**
+ * Read a child's stderr until `pattern` matches, the stream ends, `alive()` turns false, or the time limit passes.
+ * Polls every 500 ms so the time limit holds while the child is quiet. A read the timer beat stays pending and is
+ * awaited again: a new read would let the next chunk go to the abandoned one and drop the banner.
+ */
+async function readUntil(
+  reader: ReadableStreamDefaultReader<Uint8Array>, pattern: RegExp, limitMs: number, alive: () => boolean = () => true,
+): Promise<string> {
+  let out = '';
+  const decoder = new TextDecoder();
+  const deadline = Date.now() + limitMs;
+  let pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']> | undefined;
+  while (Date.now() < deadline && !pattern.test(out) && alive()) {
+    pending ??= reader.read();
+    const next = await Promise.race([pending, Bun.sleep(500).then(() => null)]);
+    if (next === null) continue;
+    pending = undefined;
+    if (next.done) break;
+    out += decoder.decode(next.value, { stream: true });
+  }
+  // A read still pending at the time limit rejects when the caller kills the child; ignore it.
+  pending?.catch(() => {});
+  return out;
+}
+
+describe('readUntil', () => {
+  test('keeps a banner that arrives after a quiet second', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        await Bun.sleep(1500);
+        controller.enqueue(new TextEncoder().encode('  GBrain MCP Server (HTTP)\n'));
+        await Bun.sleep(1500);
+        controller.close();
+      },
+    });
+    const out = await readUntil(stream.getReader(), /GBrain MCP Server/, 10_000);
+    expect(out).toContain('GBrain MCP Server');
+  }, 20_000);
+});
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
@@ -35,8 +77,7 @@ let dir = '';
 let engine: RustEngine;
 let http: Server;
 let port = 0;
-let releases = 0;
-let opens = 0;
+let sessions: SessionCounter;
 
 async function token(name: string, secret: string, member: string | null, scopes: string[]): Promise<void> {
   const row = { name, token_hash: hashToken(secret), scopes, permissions: {}, member_id: member };
@@ -75,11 +116,8 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
     await engine.disconnect();
     process.env.GBRAIN_RUST_MULTIUSER = '1';
     await engine.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
-    // Count every session opened and released, through the store's own handle methods.
-    const brain = engine.openStore('serve-http-test').brain as Record<string, (...a: unknown[]) => unknown>;
-    const mint = brain.mintScope!.bind(brain); const release = brain.releaseScope!.bind(brain);
-    brain.mintScope = async (...a: unknown[]) => { const out = await mint(...a); opens++; return out; };
-    brain.releaseScope = (...a: unknown[]) => { releases++; return release(...a); };
+    // Count every session opened and released, on the read-lane handle and the write-lane handle apart.
+    sessions = countSessions(engine.openStore('serve-http-test'));
     const app = express();
     http = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
     port = (http.address() as { port: number }).port;
@@ -99,11 +137,12 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
   });
 
   test('the owner\'s own key gets in: its call runs in a session the store opened, released after the call', async () => {
-    const before = { opens, releases };
+    const before = sessionMark(sessions);
     const r = await callMcp('secret-owner', 'whoami', {});
     expect({ status: r.status, isError: r.isError }).toEqual({ status: 200, isError: false });
     expect(r.text).toContain('"token_name":"owner-key"');
-    expect({ opened: opens - before.opens, released: releases - before.releases }).toEqual({ opened: 1, released: 1 });
+    // One session on the read lane, opened and released; none on the write lane; none left in the shared table.
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 1, released: 1 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
   });
 
   test('the owner\'s page reads serve in a principal session, member lineage included (lane L4 bd19577dde)', async () => {
@@ -127,15 +166,27 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
     expect({ body: page?.compiled_truth, visibility: page?.frontmatter.visibility ?? null }).toEqual({ body: 'Second entry.', visibility: 'private' });
   });
 
-  test('another member\'s key and an unbound key are refused before any tool runs; a session never lingers', async () => {
-    const before = { opens, releases };
-    for (const bearer of ['secret-alice', 'secret-unbound']) {
-      const r = await callMcp(bearer, 'get_page', { slug: 'notes/hello' });
-      expect({ bearer, isError: r.isError, code: r.code }).toEqual({ bearer, isError: true, code: 'permission_denied' });
-      expect(r.text).not.toContain('Hello from the owner.');
-    }
+  test('another member\'s key gets in as that member: the public page reads, the owner\'s private page answers as a missing one', async () => {
+    const before = sessionMark(sessions);
+    const hello = await callMcp('secret-alice', 'get_page', { slug: 'notes/hello' });
+    expect({ isError: hello.isError, code: hello.code }).toEqual({ isError: false, code: undefined });
+    expect(hello.text).toContain('Hello from the owner.');
+    const diary = await callMcp('secret-alice', 'get_page', { slug: 'notes/diary' });
+    const missing = await callMcp('secret-alice', 'get_page', { slug: 'notes/no-such-page' });
+    expect({ isError: diary.isError, code: diary.code }).toEqual({ isError: missing.isError, code: missing.code });
+    expect(missing.isError).toBe(true);
+    expect(diary.text).not.toContain('entry.');
+    // One session per call on the read lane, each released.
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 3, released: 3 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
+  });
+
+  test('an unbound key is refused before any tool runs; a session never lingers', async () => {
+    const before = sessionMark(sessions);
+    const r = await callMcp('secret-unbound', 'get_page', { slug: 'notes/hello' });
+    expect({ isError: r.isError, code: r.code }).toEqual({ isError: true, code: 'permission_denied' });
+    expect(r.text).not.toContain('Hello from the owner.');
     // Refused at the store's gate: no session was opened, so none is left open.
-    expect({ opened: opens - before.opens, released: releases - before.releases }).toEqual({ opened: 0, released: 0 });
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
   });
 
   test('no token and an unknown token get 401', async () => {
@@ -154,15 +205,8 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
       Object.assign(env, { HOME: home, GBRAIN_HOME: home, GBRAIN_SELF_UPGRADE_MODE: 'off', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_SWEEP: '0',
         GBRAIN_RUST_MULTIUSER: '1', GBRAIN_RUST_ENGINE_ADDON: rustArmAddonPath() });
       const proc = Bun.spawn(['bun', 'run', join(import.meta.dir, '..', 'src', 'cli.ts'), 'serve', '--http', '--port', '0'], { env, stdout: 'pipe', stderr: 'pipe' });
-      let stderr = '';
       const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
-      const decoder = new TextDecoder();
-      const deadline = Date.now() + 60_000;
-      while (Date.now() < deadline && !/GBrain MCP Server/.test(stderr) && proc.exitCode === null) {
-        const next = await Promise.race([reader.read(), Bun.sleep(500).then(() => null)]);
-        if (next && !next.done) stderr += decoder.decode(next.value);
-        if (next?.done) break;
-      }
+      const stderr = await readUntil(reader, /GBrain MCP Server/, 60_000, () => proc.exitCode === null);
       proc.kill();
       await proc.exited;
       expect({ started: /GBrain MCP Server/.test(stderr), rawSql: /executeRaw/.test(stderr) }).toEqual({ started: true, rawSql: false });

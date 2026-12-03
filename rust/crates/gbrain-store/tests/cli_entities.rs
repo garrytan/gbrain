@@ -5,6 +5,7 @@ mod common;
 
 use common::{TempDir, open};
 use gbrain_store::Store;
+use gbrain_store::access_rules::{AccessRuleRecord, PendingCoverageRecord};
 use gbrain_store::cli_reads::entities::{
     MentionDueQuery, MentionDueSinceQuery, MentionIndexRecount, MentionIndexStatusQuery,
     NameVariantCandidateQuery, SiblingCandidateQuery,
@@ -134,6 +135,7 @@ fn with_no_pass_run_every_live_page_is_due() {
                 source_id: source.map(String::from),
                 mention_version: 7,
                 aliases: None,
+                exclude_private: None,
             })
             .unwrap()
     };
@@ -161,6 +163,7 @@ fn mention_coverage_reads_see_no_status_rows_before_a_pass_ran() {
             source_id: source.into(),
             since: since.into(),
             mention_version: 0,
+            exclude_private: None,
         })
     };
     assert_eq!(since("default", "-infinity").unwrap(), 11);
@@ -177,9 +180,69 @@ fn mention_coverage_reads_see_no_status_rows_before_a_pass_ran() {
             pending: 4,
             fingerprint: "h;v".into(),
             expected_fingerprint: None,
+            counted_at: None,
         })
         .unwrap();
     assert!(status(&["default"]).is_empty());
+}
+
+#[test]
+fn mention_coverage_counts_skip_private_pages_under_the_policy() {
+    let dir = TempDir::new("cli-mention-coverage-private");
+    let store = open(&dir);
+    let page = |fm: Value| json!({"type": "note", "title": "N", "compiled_truth": "body", "frontmatter": fm});
+    put(&store, "default", "notes/a", page(json!({})));
+    put(
+        &store,
+        "default",
+        "notes/b",
+        page(json!({"visibility": "world"})),
+    );
+    put(
+        &store,
+        "default",
+        "notes/private",
+        page(json!({"visibility": "private"})),
+    );
+    put(
+        &store,
+        "default",
+        "notes/restricted",
+        page(json!({"access": "restricted"})),
+    );
+    let policy = |honor_aliases: bool| PrivacyPolicy {
+        honor_aliases,
+        entity_privacy: true,
+        ..Default::default()
+    };
+    let due = |exclude_private: Option<PrivacyPolicy>| {
+        store
+            .count_pages_due_for_mentions(&MentionDueQuery {
+                source_id: Some("default".into()),
+                mention_version: 7,
+                aliases: None,
+                exclude_private,
+            })
+            .unwrap()
+    };
+    let since = |exclude_private: Option<PrivacyPolicy>| {
+        store
+            .count_mention_due_since(&MentionDueSinceQuery {
+                source_id: "default".into(),
+                since: "-infinity".into(),
+                mention_version: 7,
+                exclude_private,
+            })
+            .unwrap()
+    };
+    // No policy counts every live page; the policy leaves out the pages it hides, and only those.
+    assert_eq!((due(None), since(None)), (4, 4));
+    assert_eq!((due(Some(policy(true))), since(Some(policy(true)))), (2, 2));
+    // Without honor_aliases a private `access` value does not hide the page.
+    assert_eq!(
+        (due(Some(policy(false))), since(Some(policy(false)))),
+        (3, 3)
+    );
 }
 
 #[test]
@@ -336,6 +399,78 @@ fn label_pages_carry_a_label_key_and_no_readers() {
 }
 
 #[test]
+fn label_pages_leave_out_a_page_a_folder_rule_covers() {
+    let dir = TempDir::new("cli-labels-folder");
+    let store = seeded(&dir);
+    let label = |title: &str| json!({"type": "note", "title": title, "compiled_truth": "body", "frontmatter": {"access": "team-only"}});
+    store.put_access_policy_state("default").unwrap();
+    store
+        .put_access_rule(AccessRuleRecord {
+            source_id: "default".into(),
+            rule_id: "r1".into(),
+            prefix: "secret/".into(),
+            readable_by: vec!["member:alice-example".into()],
+            revision: 1,
+            covers_derived: false,
+            created_by: None,
+        })
+        .unwrap();
+    put(&store, "default", "secret/label", label("covered"));
+    // A rule on another source does not cover this source's page.
+    put(&store, "other", "secret/label", label("other source"));
+    let scope = |v: Value| serde_json::from_value(v).unwrap();
+    let by_slug = store
+        .read_ignored_privacy_label_pages(
+            "default",
+            &scope(json!({"slugs": ["notes/label", "secret/label"]})),
+        )
+        .unwrap();
+    assert_eq!(
+        by_slug.len(),
+        1,
+        "the page under secret/ is covered by a folder rule"
+    );
+    let since = store
+        .read_ignored_privacy_label_pages(
+            "default",
+            &scope(json!({"since": "2000-01-01T00:00:00Z"})),
+        )
+        .unwrap();
+    assert_eq!(since.len(), 1);
+    let elsewhere = store
+        .read_ignored_privacy_label_pages("other", &scope(json!({"slugs": ["secret/label"]})))
+        .unwrap();
+    assert_eq!(
+        elsewhere.len(),
+        1,
+        "a source with no access state has no stamped pages"
+    );
+
+    // A pending folder prefix (folder_rule_ids NULL until apply finishes) hides the page too.
+    store
+        .put_access_pending_coverage(PendingCoverageRecord {
+            source_id: "default".into(),
+            prefix: "pending/".into(),
+            reason: "pending".into(),
+            revision: Some(1),
+            detail: None,
+        })
+        .unwrap();
+    put(&store, "default", "pending/label", label("pending-covered"));
+    let pending_check = store
+        .read_ignored_privacy_label_pages(
+            "default",
+            &scope(json!({"slugs": ["notes/label", "pending/label"]})),
+        )
+        .unwrap();
+    assert_eq!(
+        pending_check.len(),
+        1,
+        "the page under pending/ is covered by a pending folder prefix"
+    );
+}
+
+#[test]
 fn live_page_frontmatter_reads_the_stored_page_or_none() {
     let dir = TempDir::new("cli-live-frontmatter");
     let store = seeded(&dir);
@@ -451,7 +586,7 @@ fn entity_anchored_pages_name_or_link_the_entity_newest_first() {
     link("notes/linked", "works_at");
     link("notes/amends", "amends");
     let anchored = store
-        .read_entity_anchored_pages("default", "people/nova-example")
+        .read_entity_anchored_pages("default", "people/nova-example", None, None)
         .unwrap();
     let entity = anchored.entity.unwrap();
     assert_eq!(entity.title, "Nova Example");
@@ -459,7 +594,7 @@ fn entity_anchored_pages_name_or_link_the_entity_newest_first() {
     assert_eq!(slugs, ["notes/linked", "notes/tail", "notes/title"]);
     // No live entity page: only the slug tail names it, and no link counts.
     let missing = store
-        .read_entity_anchored_pages("default", "people/missing")
+        .read_entity_anchored_pages("default", "people/missing", None, None)
         .unwrap();
     assert!(missing.entity.is_none() && missing.pages.is_empty());
     // Titles read each page id once; an id outside integer is refused.
@@ -625,6 +760,7 @@ fn text_mention_pages_read_live_pages_at_the_slugs_in_the_sources() {
         .read_text_mention_pages(
             &["default".into(), "other".into()],
             &["notes/a".into(), "notes/gone".into(), "notes/never".into()],
+            None,
         )
         .unwrap();
     let got: Vec<(&str, &str, &str)> = rows
@@ -640,10 +776,28 @@ fn text_mention_pages_read_live_pages_at_the_slugs_in_the_sources() {
     assert_eq!(rows[0].frontmatter.get("quarantine"), Some(&json!(false)));
     assert!(
         store
-            .read_text_mention_pages(&[], &["notes/a".into()])
+            .read_text_mention_pages(&[], &["notes/a".into()], None)
             .unwrap()
             .is_empty()
     );
+    // A list too long for key lookups scans only the listed sources and answers the same rows in the same order, and a
+    // repeated source or slug is read once.
+    let long: Vec<String> = (0..2100)
+        .map(|n| format!("notes/pad-{n}"))
+        .chain(["notes/gone".into(), "notes/a".into(), "notes/a".into()])
+        .collect();
+    let scanned = store
+        .read_text_mention_pages(
+            &["other".into(), "default".into(), "default".into()],
+            &long,
+            None,
+        )
+        .unwrap();
+    let scanned: Vec<(&str, &str)> = scanned
+        .iter()
+        .map(|r| (r.source_id.as_str(), r.slug.as_str()))
+        .collect();
+    assert_eq!(scanned, vec![("default", "notes/a"), ("other", "notes/a")]);
 }
 
 #[test]
@@ -980,4 +1134,78 @@ fn name_variant_card_candidates_are_the_visible_candidates_as_card_rows() {
     assert_eq!(row["probe_hits"], json!(1));
     assert_eq!(row["slug"], json!("people/ada"));
     assert_eq!(row["type"], json!("person"));
+}
+
+/// A clock the test sets by hand: every reading returns the time last set.
+struct SetClock(std::sync::atomic::AtomicI64, std::sync::atomic::AtomicU64);
+
+impl gbrain_store::env::Env for SetClock {
+    fn now_micros(&self) -> i64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn new_uuid(&self) -> String {
+        let n = self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        format!("00000000-0000-4000-8000-{n:012}")
+    }
+}
+
+/// The status row's `counted_at` keeps its microseconds, so coverage's "written since the
+/// count" read counts a page written 0.4 ms before the count once (in the saved count), not
+/// twice. Cutting the bound to whole milliseconds counts it again.
+#[test]
+fn a_page_written_in_the_counts_millisecond_is_due_only_from_the_ms_cut_bound() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+    const T0: i64 = 1_800_000_000_000_000; // on a millisecond boundary
+    let dir = TempDir::new("cli-mention-same-ms");
+    let clock = Arc::new(SetClock(AtomicI64::new(T0), AtomicU64::new(1)));
+    let kv = gbrain_store::redb_kv::RedbKv::open_path(&dir.path().join("records.redb")).unwrap();
+    let store = Store::open_kv(
+        Arc::new(kv),
+        clock.clone(),
+        gbrain_store::OpenOptions::default(),
+    )
+    .unwrap();
+    clock.0.store(T0 + 500, Ordering::SeqCst);
+    put(
+        &store,
+        "default",
+        "notes/late",
+        json!({"type": "note", "title": "Late", "compiled_truth": "body", "frontmatter": {}}),
+    );
+    clock.0.store(T0 + 900, Ordering::SeqCst);
+    // The row saves its count's time less the margin, so this count is taken one margin after the
+    // instants below: the saved `counted_at` is still `T0 + 900`.
+    let patch: gbrain_store::mention_state::MentionStatusPatch = serde_json::from_value(json!({
+        "state": "pending",
+        "pending": 1,
+        "countedAt": gbrain_store::env::iso(
+            T0 + 900 + gbrain_store::mention_state::MENTION_COUNT_MARGIN_US
+        ),
+    }))
+    .unwrap();
+    store.write_mention_index_status("default", &patch).unwrap();
+    let rows = store
+        .read_mention_index_status(&MentionIndexStatusQuery {
+            source_ids: vec!["default".into()],
+        })
+        .unwrap();
+    let counted_at = rows[0].counted_at.clone().unwrap();
+    assert_eq!(counted_at, gbrain_store::env::iso(T0 + 900));
+    assert!(counted_at.ends_with(".000900Z"), "{counted_at}");
+    let since = |since: &str| {
+        store
+            .count_mention_due_since(&MentionDueSinceQuery {
+                source_id: "default".into(),
+                since: since.into(),
+                mention_version: 0,
+                exclude_private: None,
+            })
+            .unwrap()
+    };
+    assert_eq!(since(&counted_at), 0);
+    assert_eq!(since(&gbrain_store::env::iso(T0 + 500)), 1);
+    let ms_cut = format!("{}Z", &counted_at[..23]);
+    assert_eq!(ms_cut, "2027-01-15T08:00:00.000Z");
+    assert_eq!(since(&ms_cut), 1);
 }

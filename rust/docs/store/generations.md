@@ -26,7 +26,7 @@ The key layout is in the module header of `rust/crates/gbrain-store/src/generati
 | `brain.markGenerationActivated(activationId, generationId)` | `null`. Sets every row of the activation to `activated` and points it at the generation; a generation that does not exist is `constraint_violation` (`derived_generation_activations_generation_id_fkey`) | `markGenerationActivated` |
 | `brain.readGenerationActivationState(activationId, slug, sourceId)` | `{ state, generation_state, pending }` of the member row (`generation_state` and `pending` are `null` without a generation, `pending` the owned item's flag), or `null` | `readGenerationActivationState` |
 | `brain.settleGenerationMember(activationId, slug)` | `null`. Clears the `pending` flag of item `slug` in the activation's generation | `settleGenerationMember` |
-| `brain.listPendingGenerationMembers(sourceIds, kind)` | `[{ source_id, kind, owner_key, generation_id, activation_id, slug, item_action, identity }]` for the activated members whose live generation still marks the item pending, one kind when `kind` is not `null`, in byte order of source, kind, owner and slug | `listPendingGenerationMembers` |
+| `brain.listPendingGenerationMembers(sourceIds, kind)` | `[{ source_id, kind, owner_key, generation_id, activation_id, slug, item_action, identity }]` for the activated members whose live generation still marks the item pending, one kind when `kind` is not `null`, in byte order of source, kind and owner, then retired items after the rest of an owner (#10922), then slug | `listPendingGenerationMembers` |
 | `brain.listGenerationOrphanCandidates(sourceIds, kind)` | `[{ source_id, kind, owner_key, activation_id, slug, created_at }]` for the pending members whose page is live, whose activation no unfinished write request names, and whose page no live generation of the same kind owns (a retired item does not count) | `listGenerationOrphanCandidates` |
 | `brain.readGenerationItemsByIds(ids)` | `[{ generation_id, item_key, identity_hash, action, preimage }]`, every ledger item of those generations, in id and item key order (Postgres sends no ORDER BY) | `readGenerationItemsByIds` |
 | `brain.listUnmatchedGenerationRows(sourceIds, kind, filter)` | `[{ id, source_id, owner_key, activation_id, unmatched }]` for the live rows whose `completeness.unmatched` is an array, in id order | `listUnmatchedGenerationRows` |
@@ -62,11 +62,15 @@ window). An unknown source is `source_not_found` for a new attempt or valve row;
 `int4` range, and a fractional `retired`, are `invalid_argument`.
 
 The scrub reads the jsonb text Postgres prints and lowers it as Postgres `lower()` does in a UTF-8 database with the
-C.UTF-8 ctype. A ledger row keeps that text for `held_context`, `proposal` and `completeness->'fence'` beside the value
-(`held_context_text`, `proposal_text`, `fence_text`), read from the written JSON text by `cli_reads::pg_jsonb`: a number
+C.UTF-8 ctype. A ledger row keeps that text for `completeness`, `held_context`, `proposal` and `completeness->'fence'`
+beside the value (`completeness_text`, `held_context_text`, `proposal_text`, `fence_text`; a fence drop re-derives
+`completeness_text` without the `fence` key, and the eval text scan reads these fields in place of the values), read from the written JSON text by `cli_reads::pg_jsonb`: a number
 keeps the digits and scale `numeric` keeps (`1.0`, `1.50`, `100e-2` reads `1.00`, `1e2` reads `100`, `-0.0` reads
 `0.0`), and a JSON `null` stays a value apart from SQL NULL (`proposal IS NOT NULL` holds, `jsonb_array_length` of it
-is a scalar error). A row written before these fields renders its text from the value. A number past the double range
+is a scalar error). A number past `numeric`'s range, which Postgres refuses with "value overflows numeric format"
+(more than 16383 fraction digits, more than 131072 digits before the point, or an exponent past 1073741823), is
+`invalid_argument`; a zero takes any exponent up to that bound and keeps only its scale. A row written before these
+fields renders its text from the value. A ledger item's `preimage` keeps its digits the same way, so the scrub reads the number text the seed copied. A number past the double range
 (`1e400`, which `numeric` takes) never reaches the store: every engine's member refuses it first
 (`engine-sql/derived-generations.ts` `checkGenerationJsonNumbers`), and the store's own parse refuses it with
 `invalid_argument` as a backstop.

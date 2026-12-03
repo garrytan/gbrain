@@ -34,10 +34,10 @@ export function openCatalog(catalogs: string[], opts: CatalogHandleOptions = {})
   let settings: { key: string; value?: ResolverSettings; error?: unknown } | null = null;
   const drop = (name: string) => { kept.get(name)?.c.ix.close(); kept.delete(name); };
   const source: TurnSource = {
-    settings(home, env) {
-      const key = `${home}|${fileId(join(home, 'config.json'))}|${(env ?? process.env).GBRAIN_SKILLS_NO_AUTOREBUILD}`;
+    settings(home, env, harness) {
+      const key = `${home}|${fileId(join(home, 'config.json'))}|${(env ?? process.env).GBRAIN_SKILLS_NO_AUTOREBUILD}|${harness ?? ''}`;
       if (settings?.key !== key) {
-        try { settings = { key, value: readResolverSettings(home, env) }; } catch (error) { settings = { key, error }; }
+        try { settings = { key, value: readResolverSettings(home, env, harness) }; } catch (error) { settings = { key, error }; }
       }
       if (settings.error !== undefined) throw settings.error;
       return settings.value!;

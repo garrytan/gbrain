@@ -100,7 +100,7 @@ impl PinRecord {
             "watermark_generation": self.watermark_generation,
             "watermark_fact_id": self.watermark_fact_id,
             "watermark_at": t(self.watermark_at),
-            "lease_token": self.lease_token,
+            "lease_token": self.lease_token.as_deref(),
             "lease_owner": self.lease_owner,
             "lease_expires_at": t(self.lease_expires_at),
             "refresh_attempts": self.refresh_attempts,

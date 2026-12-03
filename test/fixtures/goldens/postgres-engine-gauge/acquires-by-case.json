@@ -246,6 +246,9 @@
     "isSourceClaimed#default": {
       "raw": 1
     },
+    "listActiveSourceConfigs#default": {
+      "raw": 1
+    },
     "listActiveTakesForPages#allowList": {},
     "listActiveTakesForPages#default": {},
     "listAllPageRefs#default": {},
@@ -281,6 +284,8 @@
     "listFiles#default": {},
     "listFiles#page_slug": {},
     "listFilesForPage#default": {},
+    "listKnownNames#person": {},
+    "listKnownNames#remote": {},
     "listLinkSources#default": {},
     "listLinkSources#sourceId": {},
     "listLinkSources#sourceIds": {},

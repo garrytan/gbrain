@@ -200,7 +200,7 @@ fn sources_are_copied_verbatim_and_retries_skip() {
     ]);
     let r = import(&s, "sources", vec![wiki.clone(), default.clone()]);
     assert_eq!((r.imported, r.skipped), (2, 0));
-    assert_eq!(r.unmapped_columns, vec!["last_commit".to_string()]);
+    assert!(r.unmapped_columns.is_empty(), "{:?}", r.unmapped_columns);
 
     let read = s.read().unwrap();
     let got = read_source(&*read, "wiki").unwrap().unwrap();
@@ -210,6 +210,13 @@ fn sources_are_copied_verbatim_and_retries_skip() {
     assert_eq!(got.config.get("federated"), Some(&json!(false)));
     assert_eq!(got.incarnation, INCARNATION);
     assert_eq!(got.created_at_us, us("2025-12-31T23:59:59Z"));
+    // The commit a source's last git sync reached comes across, and a source without one keeps none.
+    assert_eq!(got.last_commit.as_deref(), Some("deadbeef"));
+    assert_eq!(
+        s.read_source_last_commit("wiki").unwrap().as_deref(),
+        Some("deadbeef")
+    );
+    assert_eq!(s.read_source_last_commit("default").unwrap(), None);
     let default_source = read_source(&*read, "default").unwrap().unwrap();
     assert_eq!(default_source.incarnation, REV);
     assert_eq!(default_source.created_at_us, us("2025-01-01T00:00:00Z"));
@@ -633,6 +640,27 @@ fn facts_keep_ids_tiers_and_embeddings() {
     assert_eq!(import(&s, "facts", vec![fact]).skipped, 1);
 }
 
+#[test]
+fn an_undated_fact_seeds_undated_as_postgres_keeps_it() {
+    let s = seeded_pages();
+    let mut fact = row(&[
+        ("id", "502"),
+        ("source_id", "default"),
+        ("fact", "Alice likes tea"),
+        ("source", "mcp:remember"),
+        ("created_at", "2026-01-01 12:00:00+00"),
+    ]);
+    fact.insert("valid_from".into(), None);
+    let r = import(&s, "facts", vec![fact]);
+    assert_eq!(r.imported, 1);
+    assert_eq!(r.losses.get("fact_unknown_event_date"), None);
+    let read = s.read().unwrap();
+    let got = read_fact(&*read, 502).unwrap().unwrap();
+    assert_eq!(got.valid_from(), None, "valid_from stays NULL");
+    assert_eq!(got.valid_from_us, crate::facts::UNDATED_US);
+    assert_eq!(got.created_at_us, us("2026-01-01T12:00:00Z"));
+}
+
 fn take_row(id: &str, row_num: &str, claim: &str) -> SeedRow {
     row(&[
         ("id", id),
@@ -972,6 +1000,7 @@ fn the_not_copied_list_is_pinned_sorted_and_disjoint_from_the_relations() {
             "extract_rollup_7d",
             "file_migration_ledger",
             "gbrain_cycle_locks",
+            "git_canonical_brain",
             "ingest_log",
             "mcp_request_log",
             "mention_gazetteer_entries",
@@ -997,6 +1026,7 @@ fn the_not_copied_list_is_pinned_sorted_and_disjoint_from_the_relations() {
             "page_segment_derivations",
             "page_segment_texts",
             "page_view_digests",
+            "page_write_guards",
             "persistence_brain",
             "persistence_consumers",
             "persistence_counters",
@@ -1019,6 +1049,7 @@ fn the_not_copied_list_is_pinned_sorted_and_disjoint_from_the_relations() {
             "retrieval_events",
             "search_telemetry",
             "session_context_state",
+            "shared_skill_state",
             "subagent_messages",
             "subagent_rate_leases",
             "subagent_tool_executions",
@@ -1046,6 +1077,20 @@ fn the_not_copied_list_is_pinned_sorted_and_disjoint_from_the_relations() {
     }
 }
 
+/// `page_write_guards` rows exist only to be locked (`src/core/page-state/guards.ts`: insert, then `SELECT ... FOR UPDATE`), so
+/// the table is left behind as a lock anchor and holds no gap rows: the store holds the same lock on the page key.
+#[test]
+fn page_write_guards_are_a_lock_anchor_with_no_gap_rows() {
+    let entry = NOT_COPIED
+        .iter()
+        .find(|n| n.table == "page_write_guards")
+        .unwrap();
+    assert_eq!(entry.kind, LossKind::LockAnchor);
+    assert_eq!(entry.gap_rows, None);
+    assert!(entry.read.starts_with("none:"), "{}", entry.read);
+    assert_eq!(serde_json::to_value(entry.kind).unwrap(), "lock_anchor");
+}
+
 /// `op_checkpoints` rows of the sync identity downgrade op are brain state, not machine state: the
 /// purge of deleted pages holds the old page of such a record, and the rename repair reads them. The seed does not
 /// copy them yet, so they are counted as gap rows (`sync_identity_downgrades`) and block a swap.
@@ -1071,6 +1116,40 @@ fn identity_downgrade_checkpoints_are_gap_rows_inside_a_not_copied_table() {
         .map(|n| n.table)
         .collect();
     assert_eq!(with_gap_rows, ["op_checkpoints"]);
+}
+
+/// Two singletons every brain gets at schema install are left behind on purpose, so a fresh brain
+/// has no gap: `git_canonical_brain` is a counter only the Postgres writer guard reads, and the
+/// store makes its own `shared_skill_state` (token secret on first use, serving epoch from the
+/// brain id). The other shared-skill tables hold catalog data the store does not copy yet, so a
+/// brain that uses shared skills still counts them as gaps and a swap stays refused.
+#[test]
+fn the_install_singletons_are_losses_and_the_shared_skill_catalog_stays_a_gap() {
+    let kind = |table: &str| NOT_COPIED.iter().find(|n| n.table == table).map(|n| n.kind);
+    assert_eq!(kind("git_canonical_brain"), Some(LossKind::Cache));
+    assert_eq!(kind("shared_skill_state"), Some(LossKind::MachineLocal));
+    let state = NOT_COPIED
+        .iter()
+        .find(|n| n.table == "shared_skill_state")
+        .unwrap();
+    assert!(state.read.contains("stop working once"), "{}", state.read);
+    assert_eq!(state.gap_rows, None);
+    let plan = plan();
+    let relations: Vec<_> = plan.relations.iter().map(|p| p.relation).collect();
+    for table in [
+        "shared_skill_delivery_batches",
+        "shared_skill_heads",
+        "shared_skill_members",
+        "shared_skill_packs",
+        "shared_skill_policies",
+        "shared_skill_policy_audit",
+        "shared_skill_revision_leases",
+        "shared_skill_revisions",
+    ] {
+        assert_eq!(kind(table), None, "{table} must stay a gap");
+        assert!(!relations.contains(&table), "{table} must stay a gap");
+        assert!(plan.carried.iter().all(|(t, _)| *t != table), "{table}");
+    }
 }
 
 /// The columns a copied row may hold that the store cannot keep yet: counted as gaps, never

@@ -6,8 +6,8 @@
 //! retry read) and `loopFactDrift` (the loop-fact retirement scan), SQL in
 //! src/core/engine-sql/facts-repair.ts, and `readLoopFactState` and `expireSourceFactNow` (the
 //! loop-fact retirement publication, SQL in src/core/engine-sql/repair-bookkeeping.ts). Mutes, the
-//! thread auto-close and the mute re-check live in [`mutes`]. The staleness pass still runs
-//! through `executeRaw` and refuses on this engine.
+//! thread auto-close and the mute re-check live in [`mutes`]. The staleness pass (`markStaleLoops`,
+//! the managed connector statement `stale_extracted_loops`) is [`mark_stale_extracted`].
 //!
 //! Keys (after `keys::FACT`; a text part ends with a NUL byte, and no text column may hold one):
 //! - `F 0x08 id -> LoopRecord`: one row, the `id` primary key (8 big-endian bytes).
@@ -62,8 +62,7 @@ pub(crate) struct LoopRecord {
     pub(crate) counterparty_source_id: Option<String>,
     pub(crate) counterparty_email: Option<String>,
     pub(crate) summary: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub(crate) evidence: Value,
+    pub(crate) evidence: crate::jsonb_exact::Exact<Value>,
     pub(crate) thread_id: Option<String>,
     pub(crate) page_slug: Option<String>,
     pub(crate) due_at_us: Option<i64>,
@@ -389,7 +388,7 @@ impl Store {
                     counterparty_source_id: input.counterparty_source_id.clone(),
                     counterparty_email: input.counterparty_email.clone(),
                     summary: input.summary.clone(),
-                    evidence: jsonb::order(input.evidence.clone()),
+                    evidence: jsonb::order(input.evidence.clone()).into(),
                     thread_id: input.thread_id.clone(),
                     page_slug: input.page_slug.clone(),
                     due_at_us,
@@ -443,7 +442,7 @@ impl Store {
             r.counterparty_slug = input.counterparty_slug.clone().or(r.counterparty_slug);
             r.counterparty_email = input.counterparty_email.clone().or(r.counterparty_email);
             r.summary = input.summary.clone();
-            r.evidence = jsonb::order(input.evidence.clone());
+            r.evidence = jsonb::order(input.evidence.clone()).into();
             r.page_slug = input.page_slug.clone().or(r.page_slug);
             r.due_at_us = due_at_us.or(r.due_at_us);
             r.confidence = confidence;
@@ -839,6 +838,43 @@ pub(crate) fn remove_open_loop(tx: &mut dyn KvWrite, id: u64) -> Result<bool> {
     }
     tx.delete(&row_key(id))?;
     Ok(true)
+}
+
+/// Fourteen days in microseconds (`interval '14 days'`; the store keeps UTC times).
+const STALE_OVERDUE_US: i64 = 14 * 86_400_000_000;
+/// Ninety days in microseconds (`interval '90 days'`).
+const STALE_QUIET_US: i64 = 90 * 86_400_000_000;
+
+/// `markStaleLoops` (src/core/loops/loops-store.ts): every open `llm_extract` loop of `source_id`
+/// that is overdue by more than 14 days and quiet for more than 14 days, or quiet for more than 90
+/// days, becomes `stale`, closed by `staleness` at `now`. Returns the ids it closed in id order (the
+/// `RETURNING id` rows). The status is not part of any key, so only the row changes.
+pub(crate) fn mark_stale_extracted(
+    tx: &mut dyn KvWrite,
+    source_id: &str,
+    now: i64,
+) -> Result<Vec<u64>> {
+    let (overdue, quiet) = (now - STALE_OVERDUE_US, now - STALE_QUIET_US);
+    let mut closed = Vec::new();
+    for (id, mut r) in all_rows(&*tx, "markStaleLoops")? {
+        let stale = r.source_id == source_id
+            && r.status == "open"
+            && r.detector == "llm_extract"
+            && (r
+                .due_at_us
+                .is_some_and(|due| due < overdue && r.last_activity_at_us < overdue)
+                || r.last_activity_at_us < quiet);
+        if !stale {
+            continue;
+        }
+        r.status = "stale".into();
+        r.closed_at_us = Some(now);
+        r.closed_by = Some("staleness".into());
+        r.updated_at_us = now;
+        put_json(tx, &row_key(id), &r)?;
+        closed.push(id);
+    }
+    Ok(closed)
 }
 
 #[cfg(test)]

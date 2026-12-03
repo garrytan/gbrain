@@ -39,6 +39,14 @@ const each = <T>(rows: readonly T[] | undefined, f: (row: T) => Target[]): Targe
 
 const linkSide = (from: string, to: string, fromSource?: string | null, toSource?: string | null, del = false): Target =>
   ({ relation: 'links', sel: { from_page_id: ref(from, fromSource), to_page_id: ref(to, toSource) }, del });
+/**
+ * The relationship state a link write refreshes inside the engine (`refreshRelationships`, which runs on the engine itself and
+ * not on the wrapper): the rows of the link's pair, which the refresh can write or remove.
+ */
+const pairState = (from: string, to: string, fromSource?: string | null, toSource?: string | null): Target =>
+  ({ relation: 'link_relationships', sel: { from_page_id: ref(from, fromSource), to_page_id: ref(to, toSource) }, del: true });
+/** Link writes whose pairs the arguments do not name (derived links by origin, links by link source): the whole state is re-read. */
+const LINK_STATE: Target[] = whole('link_relationships', 'link_transitions');
 const originLinks = (slug: string, source: string, del: boolean, extra: Record<string, string> = {}): Target[] => [
   { relation: 'links', sel: { origin_page_id: ref(slug, source), ...extra }, del },
   { relation: 'links', sel: { from_page_id: ref(slug, source), ...extra }, del },
@@ -113,19 +121,49 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   stageSegmentChunks: { tables: ['content_chunks'], plan: (a) => [childById('content_chunks', a[0])] },
   sweepSegments: { tables: ['content_chunks'] },
   // Links
-  addLink: { tables: ['links'], plan: (a) => [linkSide(a[0], a[1], a[7]?.fromSourceId, a[7]?.toSourceId)] },
-  removeLink: { tables: ['links'], plan: (a) => [linkSide(a[0], a[1], a[4]?.fromSourceId, a[4]?.toSourceId, true)] },
+  addLink: { tables: ['links', 'link_relationships'], plan: (a) => [linkSide(a[0], a[1], a[7]?.fromSourceId, a[7]?.toSourceId), pairState(a[0], a[1], a[7]?.fromSourceId, a[7]?.toSourceId)] },
+  removeLink: { tables: ['links', 'link_relationships'], plan: (a) => [linkSide(a[0], a[1], a[4]?.fromSourceId, a[4]?.toSourceId, true), pairState(a[0], a[1], a[4]?.fromSourceId, a[4]?.toSourceId)] },
   removeLinksByPagesAndSource: {
-    tables: ['links'],
-    plan: (a) => each<any>(a[0], (p) => originLinks(p.slug, p.source_id, true, { link_source: a[1]?.linkSource })),
+    tables: ['links', 'link_relationships'],
+    plan: (a) => [...each<any>(a[0], (p) => originLinks(p.slug, p.source_id, true, { link_source: a[1]?.linkSource })), ...whole('link_relationships')],
   },
   addLinksBatch: {
-    tables: ['links'],
-    plan: (a) => each<any>(a[0], (l) => [{ relation: 'links', sel: { from_page_id: ref(l.from_slug, l.from_source_id) } }]),
+    tables: ['links', 'link_relationships'],
+    plan: (a) => each<any>(a[0], (l) => [
+      { relation: 'links', sel: { from_page_id: ref(l.from_slug, l.from_source_id) } },
+      pairState(l.from_slug, l.to_slug, l.from_source_id, l.to_source_id),
+    ]),
   },
-  replaceDerivedLinks: { tables: ['links', 'wanted_links', 'pages'], plan: (a) => derivedLinks(a[0]) },
-  replaceDerivedLinksBatch: { tables: ['links', 'wanted_links', 'pages'], plan: (a) => each<any>(a[0], (item) => derivedLinks(item.origin)) },
+  replaceDerivedLinks: { tables: ['links', 'wanted_links', 'pages', 'link_relationships', 'link_transitions'], plan: (a) => [...derivedLinks(a[0]), ...LINK_STATE] },
+  replaceDerivedLinksBatch: { tables: ['links', 'wanted_links', 'pages', 'link_relationships', 'link_transitions'], plan: (a) => [...each<any>(a[0], (item) => derivedLinks(item.origin)), ...LINK_STATE] },
   replaceWantedLinkRows: { tables: ['wanted_links'], plan: (a) => [{ relation: 'wanted_links', sel: { origin_page_id: id(a[0]?.pageId) }, del: true }] },
+  // The link temporal rows a link write keeps (engine-sql/link-temporal.ts): the relation-level answer for the tables each one writes. They were raw
+  // statements the wrapper judged by the tables they wrote; as unmapped members they would publish `invalid` and count as another writer.
+  // link_transitions comes first so the swap report counts these writes on its other line (writeFamily), not as a named pages/links loss.
+  applyLinkTemporalRows: { tables: ['link_transitions', 'links'] },
+  writeManualLinkTransitions: { tables: ['link_transitions'] },
+  writeLinkRelationshipState: { tables: ['link_relationships'] },
+  // remove_link's manual dated statements of the removed relationship (link-temporal-apply.ts removeManualTransitions): link_transitions only, which the
+  // write comparison does not read. It was the raw DELETE the SQL parser mapped to this relation; unmapped, every remove_link published `invalid`, which
+  // counted as another writer's page or link write and marked its own removeLink sample moved.
+  removeManualLinkTransitions: { tables: ['link_transitions'] },
+  // Process bookkeeping the serve and the persistence consumer write on their own: the consumer row and its worktree
+  // heartbeats (persistence/consumer-heartbeat.ts), the notifier lease (notifier/store.ts), MCP session state
+  // (session_context_state), stale write claims and the receipt true-up (persistence_requests, persistence_counters).
+  // The seed copies none of these tables (seed/not_copied.rs). They were raw statements the follower judged by their
+  // table; as typed members outside the map each published `invalid`, so a serve's consumer shutdown after the
+  // follower closed was a lost write (no seal, the watermark invalid) and a true-up during a read-back marked the
+  // sample moved. test/shadow-process-bookkeeping-map.test.ts pins each entry's tables to the statements its member sends.
+  renewConsumerRow: { tables: ['persistence_consumers'] },
+  deleteConsumerRow: { tables: ['persistence_consumers'] },
+  stampWorktreeHeartbeats: { tables: ['persistence_worktrees'] },
+  claimNotifierLease: { tables: ['sync_notifier_leases'] },
+  releaseNotifierLease: { tables: ['sync_notifier_leases'] },
+  ageOutSessionState: { tables: ['session_context_state'] },
+  capSessionStatePerClient: { tables: ['session_context_state'] },
+  expireStaleWriteClaims: { tables: ['persistence_requests'] },
+  // The true-up also counts a clamp in config (copied): the follower re-reads that relation, as it did for the raw statement.
+  trueUpReservations: { tables: ['persistence_requests', 'persistence_counters', 'config'] },
   // Timeline
   addTimelineEntry: { tables: ['timeline_entries'], plan: (a) => [child('timeline_entries', a[0], a[2]?.sourceId)] },
   addTimelineEntriesBatch: { tables: ['timeline_entries'], plan: (a) => each<any>(a[0], (e) => [child('timeline_entries', e.slug, e.source_id)]) },
@@ -136,6 +174,10 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   closeOpenLoop: { tables: ['open_loops'], plan: (a) => [{ relation: 'open_loops', sel: { id: id(a[1]) } }] },
   attachSourcePath: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
   updateTimelineDetails: { tables: ['timeline_entries'], plan: (a) => [childById('timeline_entries', a[0])] },
+  insertCanonicalTimelineRows: { tables: ['timeline_entries'], plan: (a) => [childById('timeline_entries', a[0])] },
+  // A tracked read's retrieval stamp: the raw statement it replaced (last-retrieved.ts BUMP_LAST_RETRIEVED_SQL) wrote only
+  // page_retrievals, a table the follower does not copy, so a read never invalidates the follower's coverage.
+  bumpPageRetrievals: { tables: ['page_retrievals'] },
   // Facts
   insertFact: {
     tables: ['facts'], late: true,
@@ -186,6 +228,9 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   updateSourceConfig: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
   upsertGuestSource: { tables: ['guest_sources'], plan: (a) => [{ relation: 'guest_sources', sel: { source_id: a[0] } }] },
   insertGuestMark: { tables: ['guest_marks'], plan: (a) => [child('guest_marks', a[0]?.slug, a[0]?.sourceId)] },
+  linkGuestPromotion: { tables: ['guest_promotions'], plan: (a) => [childById('guest_promotions', a[0]?.guestPageId, false, 'guest_page_id')] },
+  // The folder import's last-sync stamp on the source row: the row changes, and the sources trigger may rewrite the owner-only marks.
+  markSourceSynced: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
   createVersion: { tables: ['page_versions'], plan: (a) => [child('page_versions', a[0], a[1]?.sourceId, true)] },
   // The owner's allow rules (trust/allow-rules.ts): an add writes one row the reply names (a new one, or the active one
   // already holding its key, which it leaves unchanged); a remove marks the rule `id` removed, keeping the row.
@@ -224,6 +269,8 @@ export const SCHEMA_MEMBERS: ReadonlySet<string> = new Set(['runMigration']);
 export const IGNORED_MEMBERS: ReadonlySet<string> = new Set([
   // Connection lifecycle and plumbing (initSchema runs at startup; a migration it applies is runMigration's concern).
   'connect', 'connectForRestore', 'connectWithHeldLock', 'disconnect', 'reconnect', 'initSchema', 'registerBeforeDisconnect',
+  // Registers a pool checkout listener (PostgresEngine only; the persistence consumer's gauge): no statement at all.
+  'onCheckout',
   'closeRetainingLock', 'holdsDatastoreLock', 'batchRetry', 'applyTransactionSettings', 'applyForwardReferenceBootstrap',
   'lockPageKeys', 'lockRegisteredSourceIds', 'keywordBoundedRead', 'rewriteLinks', 'matchTakeRows',
   // Reads a guest source's writers and sets gbrain.guest_note for the transaction; it writes no row.
@@ -307,16 +354,22 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'purgeSubjectPageLive', 'rankEntities', 'recentWriterVersions', 'scanExactBatch', 'scanUnfencedFactRows',
   'selectClaimableEffect', 'selectClaimableLaneHead', 'selectClaimableWrite', 'selectProjectionWindowJobs', 'sourceIdExists',
   'staleLinkRelationshipKeys', 'wordLexemes',
+  // The pinned-question publication's FOR SHARE rereads (engine-sql/question-reads.ts), SELECTs only.
+  'lockQuestionEvidenceRows',
   // The member handover preview reads (engine-sql/handover-reads.ts) whose names carry no read prefix.
   'countMemberPage', 'countMemberPageFacts', 'countMemberBoundCredentials',
   // Lane 15 reads whose names carry no read prefix: the schema-pack retype probe and the explain-target probe.
   'probeRetypeRows', 'probeTargetRows',
+  // The multi-source drift probe (engine-sql/doctor-pages.ts probeSlugSources, doctor multi_source_drift): SELECT only.
+  'probeSlugSources',
   // Batch 12: row-lock and existence reads (SELECTs only) of the persistence, repair and secret-store lanes.
   'filterPageIdsByFrontmatter', 'lockEffectRow', 'secretEntryExists',
   // Lane 15 reads whose names carry no read prefix: the schema-pack sync probe and the who-read tally.
   'probeUntypedPathPrefix', 'tallyAccessReadsOfPages',
   // Lane 17: the git-gap census marks its transaction read-only and writes nothing (engine-sql/git-gap-census.ts).
   'markTransactionReadOnly',
+  // Doctor's multi-source slug drift probe (engine-sql/doctor-pages.ts, 1997d34c87): one SELECT over pages, no write and not a mirrored read.
+  'probeSlugSources',
 ]);
 
 /**
@@ -330,20 +383,22 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'abortPurgedStagings', 'acknowledgeSharedSkillDeliveryBatch', 'activateGenerationRows', 'addAccessGroupMembers',
   'addJobTokens', 'addLoopSuppression', 'addPersistenceCounters', 'addWakeCron', 'adjustGitHoldSummary', 'admitJob',
   'adoptFactIntoFence', 'advanceEffectRow', 'advanceSourceCommit', 'advanceSourcePurgeEpoch', 'advanceSyncCheckpoint',
-  'ageOutSessionState', 'appendFactForgetReason', 'appendOpCheckpointPaths', 'applyAccessRuleChanges',
-  'applyGazetteerEntryChanges', 'applyLinkTemporalRows', 'applyManagedSyncRetireLimits', 'approveAccessPolicyRevision',
+  'appendFactForgetReason', 'appendOpCheckpointPaths', 'applyAccessRuleChanges',
+  'applyGazetteerEntryChanges', 'applyManagedSyncRetireLimits', 'approveAccessPolicyRevision',
   'archiveSource', 'assertCycleLease', 'attachWantedMarkerJob', 'backfillSearchVectors', 'beginSnapshotRead',
-  'bindPageOrigin', 'blankPurgeCoreEditNotices', 'bumpGenerationValve', 'bumpPageKnowledgeRevision', 'bumpPageRetrievals',
-  'bumpSourcePurgeEpoch', 'bumpWithdrawnPageRevisions', 'cancelJobs', 'cancelWriteRow', 'capSessionStatePerClient',
-  'chargeTransientInterruption', 'claimCoalescedGitEffects', 'claimEffectRecovery', 'claimFilePage', 'claimHousekeepingTurn', 'claimNextJob', 'claimNotifierLease', 'claimSegmentedProjection',
+  'bindPageOrigin', 'blankPurgeCoreEditNotices', 'bumpGenerationValve', 'bumpPageKnowledgeRevision',
+  'bumpSourcePurgeEpoch', 'bumpWithdrawnPageRevisions', 'cancelJobs', 'cancelWriteRow',
+  'chargeTransientInterruption', 'claimCoalescedGitEffects', 'claimEffectRecovery', 'claimFilePage', 'claimHousekeepingTurn', 'claimNextJob', 'claimSegmentedProjection',
   'claimWakeForgets', 'claimWakeWatch', 'clearChunkVectors', 'clearConversationPageFacts', 'clearFenceCandidateParts',
   'clearFenceHoldRows', 'clearGenerationAttempts', 'clearImageSealVectors', 'clearMentionSourceIndex',
   'clearOntologySlots', 'clearPageChildOrphans', 'clearTieHeldGenerationRows', 'clearUnkeptChunkVectors',
   'clearWantedMarker', 'closeMutedLoops', 'closeThreadLoops', 'coalesceOnIdempotencyKey', 'compactTerminalIntent',
   'completeEffectRow', 'completeHousekeepingTurn', 'completeJob', 'completeSubagentToolExecution', 'completeSyncedRefresh',
   'completeWriteRow', 'convertLegacyAccessTokenGrant', 'deactivateDerivedTakes', 'decideWriteGateHold',
+  // A purged page's model batch items (master v346, engine-sql page-purge-sweep.ts): model_batch_items only, not a compared table.
+  'discardPurgedPageBatchItems',
   'declarePersistence', 'declareSyncImportPageCursor', 'deferClaimForQuietHours', 'deferProjectionJob', 'delayActiveJob', 'deleteAccessGroup',
-  'deleteAccessMemberLink', 'deleteChunksForPages', 'deleteConsumerRow', 'deleteConversationOutcomeRows',
+  'deleteAccessMemberLink', 'deleteChunksForPages', 'deleteConversationOutcomeRows',
   'deleteDerivedAliasesForSlugs', 'deleteEventProjections', 'deleteExpiredOauthCredentials', 'deleteFactRelinkMemos',
   'deleteGitHoldRow', 'deleteJobAttachment', 'deleteLinksById', 'deleteManagedSyncFailureObservation', 'deleteManagedSyncFailureRow', 'deleteManagedSyncManifest',
   'deleteOAuthClient', 'deleteOauthClientCodes', 'deleteOauthClientRow', 'deleteOauthClientTokens', 'deleteOauthCode',
@@ -360,11 +415,11 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'ensureFactsKeywordIndex', 'expireAllOauthCredentials', 'expireAndDetachFact', 'expireCapturedFacts',
   'expireDerivedFacts', 'expireFactAtDate', 'expireFactInPlace', 'expireFactRows', 'expireFactSuperseded',
   'expireFactWithNote', 'expireFactsByIds', 'expireFactsByWithdrawal', 'expireFactsOfGonePages', 'expirePageFactsBySource',
-  'expireSourceFactNow', 'expireSpendReservations', 'expireStaleWriteClaims', 'expireSupersededFact', 'failEffectRow',
+  'expireSourceFactNow', 'expireSpendReservations', 'expireSupersededFact', 'failEffectRow',
   'failJob', 'failParentJob', 'failSubagentToolExecution', 'fetchSyncImportPageCursor', 'finishAccessRestamp',
   'forgetWakeCredential', 'forgetWakeMember', 'gitDurabilityStore', 'gitEffectStore', 'groupPublishStore', 'holdPageEmbedding', 'insertAccessMember', 'insertAccessMemberLink',
   'insertAccessMigration', 'insertAccessPolicyRevision', 'insertAccessReadLogRows', 'insertAccessToken', 'insertBeliefEvents',
-  'insertBeliefRedaction', 'insertCalibrationProfile', 'insertCanonicalTimelineRows', 'insertDerivedAliasRows',
+  'insertBeliefRedaction', 'insertCalibrationProfile', 'insertDerivedAliasRows',
   'insertFactPurge', 'insertFactWithdrawal', 'insertHoldingPagePurges', 'insertJobAttachment', 'insertLeasePressure',
   'insertOauthClient', 'insertOauthClientGrant', 'insertOauthCode', 'insertOauthGrantAudit', 'insertOauthToken',
   'insertPublicationEffects', 'insertPurgeEffects', 'insertReasonPurgeTombstones', 'insertSource', 'insertSpendLog',
@@ -378,10 +433,11 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'lockSourceRow', 'lockSourceShared', 'lockWriteRequest', 'lockWriteRequestsById', 'logChatUsage', 'logMcpRequest',
   'lowerTrustTier', 'manualLinkStore', 'markAccessRevisionsApplied', 'markBeliefCommits', 'markEdgeProposalStale', 'markEdgeProposalUndone',
   'markGenerationActivated', 'markJobWatchdogSuspect', 'markNeedsRederive', 'markProjectionRebuildFailed',
-  'markRevertedEdgeProposals', 'markSourceSynced', 'markSpendUsageUnknown', 'mintBeliefLifetime',
+  'markRevertedEdgeProposals', 'markSpendUsageUnknown', 'mintBeliefLifetime',
   'moveConversationSourceWindows', 'moveFactToPage', 'moveFactWithdrawalSubject', 'moveKeptFactRows',
+  'narrowConversationExpiredCopies',
   'openPageEmbeddingHold', 'openWakeWatch', 'parkEffectRow', 'patchOauthClient', 'pauseJob', 'persistOauthClientGrant',
-  'placeRelinkedFact', 'postInboxMessage', 'promoteDelayedJobs', 'pruneAccessReadLog', 'pruneHoldingPageVersions', 'pruneJobs',
+  'placeRelinkedFact', 'postInboxMessage', 'promoteDelayedJobs', 'pruneAccessReadLog', 'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'pruneJobs',
   'persistenceUpkeepStore', 'pruneMcpRequestLogBatch', 'pruneSatisfiedWantedMarkers', 'publicationJournalStore', 'purgeCalibrationProfilesByWave',
   'purgeStaleCheckpoints', 'queuePageProjectionJob', 'queueWakeForget', 'queueWithdrawalReview', 'rearmLinksEffects',
   'reattributeSessionFacts', 'rebindSharedSkillMember', 'reclaimReleasedWrite', 'reclaimStalledJobs', 'recordAccessMigrationPhase',
@@ -390,10 +446,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'recordSubagentToolExecutions', 'recordTokenSetupReads', 'recordWakeCronRun', 'recordWakeTermsAcceptance',
   'recountMentionIndexStatus', 'redactVersionChangeReasons', 'refreshConsolidatedTakeSource', 'refreshDrainLeaseHolder', 'refreshStore',
   'registerFileRow', 'registerPurgeRedaction', 'rehomeEntityFacts', 'rejectOpenEdgeProposal', 'rekeyProjectionJob',
-  'releaseBeliefRedactions', 'releaseDeferredReplacementClaim', 'releaseDrainLeaseHolder', 'releaseNotifierLease',
+  'releaseBeliefRedactions', 'releaseDeferredReplacementClaim', 'releaseDrainLeaseHolder',
   'releasePageEmbeddingLease', 'releasePurgeRedactionsForField', 'releaseSegmentedProjectionClaim',
   'releaseClaimForPause', 'releaseUnpublishedClaim', 'releaseWatchdogClaim', 'removeAccessGroupMembers', 'removeLoopSuppression',
-  'removeManualLinkTransitions', 'removePageFrontmatterKeys', 'removeWakeCron', 'renameBeliefLifetime', 'renewConsumerRow',
+  'removePageFrontmatterKeys', 'removeWakeCron', 'renameBeliefLifetime',
   'renewDeferredReplacementClaim', 'renewEffectClaim', 'renewJobLease', 'renewPageEmbeddingLease',
   'renewPrivateQueueLease', 'renewSegmentedProjectionClaim', 'renewWriteClaim', 'replaceAccessInvalidCoverage',
   'replaceGitHoldRow', 'replaceSearchVectorTriggerFunction', 'replaceSourceConfig', 'replaceVersionChangeReasons',
@@ -414,10 +470,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'settleMuteRecheck', 'settleNoopEmbeddingRows', 'settlePageEmbeddingReservation', 'settleSpendReservation',
   'settleSpendWithLog', 'settleWakeForget', 'settleWakeWatch', 'shareLockWriteCredential', 'softDeleteDerivedPages',
   'softDeleteOauthClient', 'stampConversationSourceWindows', 'stampDeferredProjectionJob', 'stampDreamPageProvenance',
-  'stampEffectClaim', 'stampLaneHeadClaim', 'stampPageFrontmatter', 'stampPageIngest', 'stampVersionChangeReason', 'stampWorktreeHeartbeats',
+  'stampEffectClaim', 'stampLaneHeadClaim', 'stampPageFrontmatter', 'stampPageIngest', 'stampVersionChangeReason',
   'stampWriteClaim', 'startSubagentToolExecution', 'storeSegmentDerivationsIfLive', 'swapFactsFtsIndex',
   'switchAccessMigration', 'takePageEmbeddingLease', 'tombstoneAccessMember', 'topologyStore', 'touchAccessTokenLastUsed',
-  'touchUnclaimedProjectionJob', 'transitionTrustProposal', 'trueUpReservations', 'unlinkEntityIdentityRow',
+  'touchUnclaimedProjectionJob', 'transitionTrustProposal', 'unlinkEntityIdentityRow',
   'updateFenceFactCells', 'updateJobProgress', 'updateOauthClientBudget', 'updatePageBodyForPurge',
   'updatePendingTrustProposalAfter', 'upsertCliFileRow', 'upsertFactRelinkAttempt', 'upsertFenceCandidatePart',
   'upsertOpFileRow', 'upsertPageAliasState', 'upsertPageMentionState', 'upsertPagePurges', 'upsertPageWriteGateReceipt',
@@ -425,7 +481,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'upsertWriteGateReceipt', 'vacuumPurgedTables', 'worktreeClaimStore', 'writeAccessStoreConfig', 'writeAccessTokenGrant',
   'writeAccessTokenPrivateGrant', 'writeCheckpointManifest', 'writeCredentialBinding', 'writeCredentialReadsUnscoped',
   'writeDoctorLastKnown', 'writeDrainLeaseHolder', 'writeDreamMapConfigRow', 'writeFenceScanRecord', 'writeGitHoldRow',
-  'writeLinkRelationshipState', 'writeManualLinkTransitions', 'writeMentionIndexStatus', 'writeNotifierCoverage',
+  'writeMentionIndexStatus', 'writeNotifierCoverage',
   'writeNotifierState', 'writeOpCheckpointKeys', 'writeOpCheckpointRecord', 'writeOpCheckpointRecords',
   'writeReasonPurgeTombstones', 'writeSharedSkillPolicy', 'writeSharedSkillRevision', 'writeSourceSyncHeartbeat',
   'writeSourceUpstreamObservation', 'writeSyncAdmissionStamp', 'writeSyncPassRow', 'writeTrustScanCursor',

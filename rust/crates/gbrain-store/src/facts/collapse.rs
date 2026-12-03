@@ -49,7 +49,7 @@ fn btrim(text: &str) -> &str {
 
 /// `NULLIF(btrim(frontmatter ->> key), '')`.
 fn field(page: &PageRecord, key: &str) -> Option<String> {
-    let text = page.frontmatter.get(key).and_then(jsonb_field_text)?;
+    let text = page.frontmatter.field_text(key)?;
     let trimmed = btrim(&text);
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }

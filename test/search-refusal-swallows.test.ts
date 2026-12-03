@@ -26,13 +26,16 @@ import type { SearchResult } from '../src/core/types.ts';
 const refusal = () => Object.assign(new OperationError('engine_capability_missing', 'This brain\'s engine does not support executeRaw yet'), { code: 'engine_capability_missing' });
 const ordinary = () => Object.assign(new Error('relation "query_cache" does not exist'), { code: '42P01' });
 
-/** An engine whose every read throws `fail()`. */
+/**
+ * An engine whose every read throws `fail()`. Every member is the throwing read, not a fixed list: a site that moves
+ * to a new typed member (two-pass.ts's near-symbol lookup moved from executeRaw to listSymbolChunkIds) would otherwise
+ * hit a missing member, whose TypeError is an ordinary failure, and the refusal case would pass the wrong error.
+ */
 function failing(fail: () => Error): never {
   const throwIt = async () => { throw fail(); };
-  return {
-    kind: 'pglite', executeRaw: throwIt, readSegmentRegions: throwIt, keywordBoundedRead: throwIt, hasChunkImageVectors: throwIt,
-    clearQueryCache: throwIt, getEdgesByChunk: throwIt, getConfigValues: throwIt,
-  } as never;
+  return new Proxy({ kind: 'pglite' } as Record<string | symbol, unknown>, {
+    get: (target, key) => (key in target || key === 'then' || typeof key === 'symbol' ? target[key] : throwIt),
+  }) as never;
 }
 
 /** Five hits on one page, so the region read runs (more than MAX_PER_PAGE hits on a page). */

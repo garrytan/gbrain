@@ -19,7 +19,7 @@ use super::{DAY_US, FactRecord, bigint, text_key, time_bytes};
 use crate::Store;
 use crate::error::{Result, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
-use crate::links::no_nul;
+use crate::links::{no_nul, origin_page_links, out_links};
 use crate::pages::read_page;
 use crate::{get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,8 @@ const BY_TARGET: u8 = 0x0B;
 const CONVERSATION_UNRESOLVED: &str = "conversation_unresolved";
 /// `PAID_REEXTRACT` of facts/conversation-memo.ts: the tier of a paid re-extraction memo.
 const PAID_REEXTRACT: &str = "paid_reextract";
+/// `AUTHORED_LINK_SOURCES` of facts/conversation-entity-hints.ts: the link sources a page's author wrote.
+const AUTHORED_LINK_SOURCES: [&str; 4] = ["markdown", "frontmatter", "wikilink-resolved", "manual"];
 /// The relink outcome that says a fact has no subject (`countUnlinkedFactStats` and
 /// `countFactRelinkOutcomes`).
 const NO_SUBJECT: &str = "no_subject";
@@ -169,7 +171,9 @@ fn target_ids(read: &dyn KvRead, source_id: &str, tier: &str, slug: &str) -> Res
 
 /// The tried and paid memos the doctor's unlinked-fact reads take from the attempts, read through
 /// one snapshot. `rearmed` is `REARMED` of facts/conversation-memo.ts: the reasons a newer page
-/// re-arms.
+/// re-arms. The link sources whose arrival on the row's page re-arms a miss whatever its reason are
+/// `AUTHORED_LINK_SOURCES` (facts/conversation-entity-hints.ts), fixed here; the callers still pass the list
+/// they were given (`authored_link_sources` of the doctor and relink queries), which this ignores.
 pub(super) struct Memos<'a> {
     read: &'a dyn KvRead,
     rearmed: BTreeSet<&'a str>,
@@ -178,7 +182,11 @@ pub(super) struct Memos<'a> {
 }
 
 impl<'a> Memos<'a> {
-    pub(super) fn new(read: &'a dyn KvRead, rearmed: &'a [String]) -> Self {
+    pub(super) fn new(
+        read: &'a dyn KvRead,
+        rearmed: &'a [String],
+        _authored: &'a [String],
+    ) -> Self {
         Memos {
             read,
             rearmed: rearmed.iter().map(String::as_str).collect(),
@@ -220,10 +228,10 @@ impl<'a> Memos<'a> {
         Ok(newest)
     }
 
-    /// `conversationTriedSql`: the row's attempt has outcome `conversation_unresolved`, and it is
+    /// `conversationTriedSql`: the row's attempt has outcome `conversation_unresolved`, it is
     /// not the case that its reason is a re-armed one and a live page of the source was created
     /// at or after the attempt (`>=`: a page in the attempt's clock tick re-arms it, as on the SQL
-    /// engines). A NULL reason makes `reason IN (...)` NULL, so a newer page leaves the
+    /// engines), and (#10588) its page gained no authored link since (`gained_authored_link`). A NULL reason makes `reason IN (...)` NULL, so a newer page leaves the
     /// `NOT (...)` NULL (not tried) and no newer page leaves it true (tried).
     pub(super) fn tried(&mut self, row: &FactRecord) -> Result<bool> {
         let Some(a) = self.attempt(row)? else {
@@ -236,7 +244,34 @@ impl<'a> Memos<'a> {
             .newest_live_page(&row.source_id)?
             .is_some_and(|at| at >= a.attempted_at_us);
         let rearmed = a.reason.as_deref().map(|r| self.rearmed.contains(r));
-        Ok(!(newer && rearmed != Some(false)))
+        if newer && rearmed != Some(false) {
+            return Ok(false);
+        }
+        Ok(!self.gained_authored_link(row, a.attempted_at_us)?)
+    }
+
+    /// #10588: the row's page (`source_markdown_slug`, live or not) gained an authored link after the attempt, which hands
+    /// the relink new hints for any miss: a link that leaves it with an authored `link_source`, or a `frontmatter` link
+    /// it is the origin of, created strictly after `attempted_at`.
+    fn gained_authored_link(&self, row: &FactRecord, attempted_at_us: i64) -> Result<bool> {
+        let Some(slug) = row.source_markdown_slug.as_deref() else {
+            return Ok(false);
+        };
+        let Some(page) = read_page(self.read, &row.source_id, slug)? else {
+            return Ok(false);
+        };
+        let authored = |link_source: &Option<String>| {
+            link_source
+                .as_deref()
+                .is_some_and(|s| AUTHORED_LINK_SOURCES.contains(&s))
+        };
+        let leaving = out_links(self.read, page.id)?
+            .iter()
+            .any(|l| authored(&l.link_source) && l.created_at_us > attempted_at_us);
+        Ok(leaving
+            || origin_page_links(self.read, page.id)?.iter().any(|l| {
+                l.link_source.as_deref() == Some("frontmatter") && l.created_at_us > attempted_at_us
+            }))
     }
 
     /// `conversationPaidSql`: some attempt of the source with tier `paid_reextract` names the

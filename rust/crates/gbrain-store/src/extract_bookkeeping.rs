@@ -112,17 +112,17 @@ impl Store {
         }))
     }
 
-    /// `readExtractReceiptSeal(sourceId, slug)`: `chunker_version >= safe AND
+    /// `readExtractReceiptSeal(sourceId, slug, safeVersion)`: `chunker_version >= safe AND
     /// text_projection_revision = knowledge_revision` with SQL's three-valued AND (null when no page
-    /// or the answer is NULL).
+    /// or the answer is NULL). The SQL casts the version `$3::int`, so it is compared as an `i32`.
     pub fn read_extract_receipt_seal(
         &self,
         source_id: &str,
         slug: &str,
-        safe_version: i16,
+        safe_version: i32,
     ) -> Result<Option<bool>> {
         Ok(read_page(&*self.read()?, source_id, slug)?.and_then(|p| {
-            let fenced = p.chunker_version.map(|v| v >= safe_version);
+            let fenced = p.chunker_version.map(|v| i32::from(v) >= safe_version);
             let sealed = p
                 .text_projection_revision
                 .map(|t| t == p.knowledge_revision);
@@ -173,6 +173,11 @@ impl Store {
                 },
                 Some(mut row) => {
                     row.cost_usd += cost;
+                    if row.cost_usd.is_infinite() {
+                        return Err(StoreError::invalid(format!(
+                            "{OP}: value out of range: overflow"
+                        )));
+                    }
                     row.halt_count = add(row.halt_count, d.halt_count)?;
                     row.eval_fail_count = add(row.eval_fail_count, d.eval_fail_count)?;
                     row.eval_pass_count = add(row.eval_pass_count, d.eval_pass_count)?;
@@ -238,7 +243,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::{PageInput, PutPageOptions};
+    use crate::pages::{PageInput, PutPageOptions, write_page};
     use crate::test_support::store as open_store;
 
     fn delta(kind: &str, day: &str, halts: i32, reason: Option<&str>, cost: f64) -> RollupDelta {
@@ -376,5 +381,41 @@ mod tests {
                 .unwrap(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn a_safe_version_beyond_16_bits_compares_as_the_int_the_sql_casts_it_to() {
+        let store = open_store();
+        let input = PageInput {
+            page_type: "extract_receipt".into(),
+            title: "r".into(),
+            compiled_truth: "body".into(),
+            ..PageInput::default()
+        };
+        let opts = PutPageOptions {
+            index: Some(false),
+            ..PutPageOptions::default()
+        };
+        store.put_page("extracts/r", &input, &opts).unwrap();
+        // A page sealed at the largest 16-bit chunker version: the stamp matches the revision.
+        store
+            .write(|tx| {
+                let mut rec = read_page(&*tx, "default", "extracts/r")?.unwrap();
+                rec.chunker_version = Some(i16::MAX);
+                rec.text_projection_revision = Some(rec.knowledge_revision.clone());
+                write_page(tx, &rec)
+            })
+            .unwrap();
+        let seal = |v: i32| {
+            store
+                .read_extract_receipt_seal("default", "extracts/r", v)
+                .unwrap()
+        };
+        assert_eq!(seal(32_767), Some(true));
+        // The SQL reads `$3::int`: 32768 is above every smallint, so the page does not reach it.
+        assert_eq!(seal(32_768), Some(false));
+        assert_eq!(seal(i32::MAX), Some(false));
+        assert_eq!(seal(-32_769), Some(true));
+        assert_eq!(seal(i32::MIN), Some(true));
     }
 }

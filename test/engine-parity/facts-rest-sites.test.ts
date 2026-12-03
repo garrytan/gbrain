@@ -3,7 +3,7 @@
  * engine-sql/facts-recall.ts, called from facts/*.ts, search/fact-relevance.ts and ops/facts.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: readPendingWriteReceipt, lockSourceShared, lockAgentWritebackSetting, listOversizedStaleFacts, listLivePersonTitles,
+ *  - Contract: readPendingWriteReceipt, lockSourceShared, lockAgentWritebackSetting, listOversizedStaleFacts, listLivePersonTitles, listLiveEntityPages,
  *    readLiveFactEntityPage, listFactsToRetireFromPage, listContestedProposalPairs, listFactProvenance, recordDerivationEdges,
  *    listDerivedRows, expireDerivedFacts, deactivateDerivedTakes, softDeleteDerivedPages, markNeedsRederive,
  *    readMemberPageWithdrawal, readClaimWithdrawal, readFactVisibility, readReplacementTarget, readPairFactRow, expireSupersededFact,
@@ -144,6 +144,32 @@ describe('engine parity: facts write-path and recall statements that left execut
     expect(out.scoped.map(r => r.fact)).toEqual(['stale unembedded', 'stale other']);
     expect(out.all.map(r => r.fact)).toEqual(['stale unembedded', 'stale other', 'in other']);
     expect(out.tight).toEqual([]);
+    return out;
+  });
+
+  parityTest('listLiveEntityPages lists the live, non-retired pages of any type named, and marks a private page as not world-readable', {
+    methods: ['listLiveEntityPages', 'putPage', 'softDeletePage'],
+  }, async (engine) => {
+    await engine.putPage('people/alice-example', note('Alice Example', {}, 'person'));
+    await engine.putPage('people/bob-example', note('Bob Example', {}, 'person'));
+    await engine.putPage('people/carol-example', note('Carol Example', { visibility: 'private' }, 'person'));
+    await engine.putPage('companies/acme-example', note('Acme Example', {}, 'company'));
+    await engine.putPage('people/old-example', note('Old Example', { merged_into: 'people/alice-example' }, 'person'));
+    await engine.softDeletePage('people/bob-example');
+    const slugs = ['people/alice-example', 'people/bob-example', 'people/carol-example', 'companies/acme-example', 'people/old-example', 'people/missing'];
+    const bySlug = <T extends { slug: string }>(rows: T[]): T[] => [...rows].sort((a, b) => a.slug.localeCompare(b.slug));
+    const out = {
+      pages: bySlug(await engine.listLiveEntityPages(SRC, slugs)),
+      noSlugs: await engine.listLiveEntityPages(SRC, []),
+      otherSource: await engine.listLiveEntityPages('other', slugs),
+    };
+    expect(out.pages.map(p => [p.slug, p.type, p.world_readable])).toEqual([
+      ['companies/acme-example', 'company', true],
+      ['people/alice-example', 'person', true],
+      ['people/carol-example', 'person', false],
+    ]);
+    expect(out.noSlugs).toEqual([]);
+    expect(out.otherSource).toEqual([]);
     return out;
   });
 
@@ -675,6 +701,50 @@ describe('engine parity: facts write-path and recall statements that left execut
       memberAliceAtom: null, memberBobAtom: null, memberAliceLineage: null, memberPrivateOpen: null,
       ownerAliceAtom: { subject: 'people/a', visibility: 'world' }, ownerBobAtom: null,
       ownerAliceLineage: { subject: '*', visibility: 'world' }, ownerPrivateOpen: { subject: 'people/a', visibility: 'private' },
+    });
+    return out;
+  });
+
+  parityTest('readMemberPageWithdrawal for the brain owner counts a withdrawn row of any visibility, and judges a derived page by the owner read of its origins', {
+    methods: ['readMemberPageWithdrawal', 'insertFacts', 'expireFact', 'insertFactWithdrawal', 'putPage'],
+  }, async (engine) => {
+    const PAGE = 'memory/members/alice-example';
+    await engine.putPage(PAGE, note('Alice', { readable_by: ['alice-example'] }));
+    await engine.putPage('notes/alice-origin', note('Alice origin', { readable_by: ['alice-example'] }));
+    await engine.putPage('notes/bob-origin', note('Bob origin', { readable_by: ['bob-example'] }));
+    await engine.putPage('notes/from-alice', note('From Alice', { derived_from: ['notes/alice-origin'] }));
+    await engine.putPage('notes/from-bob', note('From Bob', { derived_from: ['notes/bob-origin.md'] }));
+    await engine.putPage('notes/open', note('Open'));
+    const ids = await fenced(engine, [
+      { fact: 'private claim on open page', entity_slug: 'people/a', source_markdown_slug: 'notes/open', visibility: 'private' },
+      { fact: 'claim from alice origin', entity_slug: 'people/a', source_markdown_slug: 'notes/from-alice' },
+      { fact: 'claim from bob origin', entity_slug: 'people/a', source_markdown_slug: 'notes/from-bob' },
+    ]);
+    for (const id of ids.values()) await engine.expireFact(id);
+    const T = '2026-06-01T00:00:00Z';
+    await engine.insertFactWithdrawal(SRC, 'private', 'private claim on open page', 'people/a', T);
+    await engine.insertFactWithdrawal(SRC, 'world', 'claim from alice origin', 'people/a', T);
+    await engine.insertFactWithdrawal(SRC, 'world', 'claim from bob origin', '*', T);
+    const ask = async (fact: string, visibility: string, owner: boolean) => {
+      const row = await engine.readMemberPageWithdrawal({
+        sourceId: SRC, visibility, fact, entitySlug: 'people/a', page: PAGE, owner, identity: ['member:alice-example'], satisfied: [],
+      });
+      if (row !== null) expect(row.withdrawn_at).toMatch(PG_TEXT);
+      return row && { subject: row.subject, visibility: row.visibility };
+    };
+    const out = {
+      privateAsOwner: await ask('private claim on open page', 'private', true),
+      privateAsMember: await ask('private claim on open page', 'private', false),
+      aliceOriginAsOwner: await ask('claim from alice origin', 'world', true),
+      aliceOriginAsMember: await ask('claim from alice origin', 'world', false),
+      bobOriginAsOwner: await ask('claim from bob origin', 'world', true),
+    };
+    expect(out).toEqual({
+      privateAsOwner: { subject: 'people/a', visibility: 'private' },
+      privateAsMember: null,
+      aliceOriginAsOwner: { subject: 'people/a', visibility: 'world' },
+      aliceOriginAsMember: null,
+      bobOriginAsOwner: null,
     });
     return out;
   });

@@ -13,7 +13,7 @@
  * Each client message is decoded from the wire format: Parse and Query carry their SQL text, Bind carries its parameters.
  *
  * A Bun onLoad hook, installed before anything else is imported, lists every .ts file this process loads, so the parent
- * can see whether src/shadow/{attach,wrapper,follow,follower,invalidations}.ts were ever loaded. (Bun's require.cache
+ * can see whether src/shadow/{attach,wrapper,follow,follower,invalidations,reconcile}.ts were ever loaded. (Bun's require.cache
  * does not list statically imported modules, so it cannot answer that question.)
  */
 import net from 'node:net';

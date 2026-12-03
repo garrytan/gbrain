@@ -211,7 +211,9 @@ share permits, queues, bounds and the confirming-read holds.
 - Transports: TCP with TLS, or plain TCP on loopback, with `u32 BE` length frames and an optional binary tail for
   large byte and float arrays; the Unix owner socket keeps JSON lines and needs no token (the kernel proved the peer).
 - `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`, and `claim` when the caller set one
-  (`src/core/member-claim.ts`: client id, source, allowed sources; no token); results carry `position`
+  (`src/core/member-claim.ts`: client id, source, allowed sources; no token; every remote operation sets its caller's,
+  `src/core/operation-load.ts`, with the sources it may read in process: its token grant, else its source plus its
+  federated or bound sources; the owner socket's remote frames carry it too); results carry `position`
   for writes and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
   without stacks or causes.
 - `cbcall` / `cbresult`: a function argument that returns a value (for example a job admission policy) runs on the
@@ -232,14 +234,49 @@ share permits, queues, bounds and the confirming-read holds.
 Only an owner server token: a legacy access token minted with `--rust-server-owner` (its id is in the brain config
 key `rust_server.owner_token_ids`) that verifies through the HTTP server's bearer check with full scopes and no
 operation list, source grant, slug fence, takes-holder list, member or act-for binding, attest right or trust floor.
-OAuth clients and every narrower token refuse `permission_denied` (`token_not_owner`) before any call runs. The
+OAuth clients and every narrower token refuse `permission_denied` (`token_not_owner`) before any call runs, except an
+access-token key (no act-for binding) bound to an enabled member of a multi-user brain, which refuses `member_wire_closed` (see
+Member keys). The
 token is re-verified every 2 s while a connection lives, and its expiry at every admission: a revoked or expired
 token stops new work within about 2 s, and so does a recheck that has not answered within 30 s; transaction
 begin and commit and callback answers pass the same check (a commit after revocation rolls back). Work already
 started is not undone. Such a connection runs with the owner's
 trusted local view (`Scope::trusted_local`, I-6). A frame's caller access record and `remote: true` only narrow it:
 a remote caller reads through the remote read allow-list and sends no writes or whole operations, on both sides.
-`remote: false` refuses for a principal whose floor is remote (none exists before M2).
+`remote: false` refuses for a principal whose floor is remote.
+
+### Member keys (M2, built; off until the server pins land)
+
+A live access-token key bound to an enabled member of a brain in multi-user mode is a member
+principal (`served/auth.ts`). An OAuth client's key is not a member key on this path: it refuses `token_not_owner`, as before. Ruling A1 (2026-12-01) keeps member keys off the wire until the server pins for the rows
+of `a1-arg-guards.tsv` land: until then the hello refuses a member key `permission_denied` (`member_wire_closed`), and
+the message names the brain host's `gbrain serve --http`, which serves members with the same key. An unbound key
+refuses `token_not_owner`; a key bound to a disabled or removed member fails the bearer check (`token_invalid`).
+When the wire opens (`MEMBER_KEYS_ON_SERVED_WIRE`), a member principal works like this:
+
+- Its floor is remote. The hello answer carries `floor: 'remote'`, so the client runs every call as a remote caller's
+  (a local CLI's too) and sends its writes as whole operations. A frame with `remote: false` refuses `remote_mismatch`.
+- The client sends no access record and no member claim. The server applies the record it builds from the stored
+  grant (`remoteCallerAccess`, the one the HTTP server's dispatch builds) and the member claim of that grant; a frame
+  that sends a different record refuses `access_mismatch` (B3).
+- A whole operation runs under the stored grant: the server puts it in place of the claimed one, takes the source and
+  takes-holder list from it, and drops the client's federated source list; `verifyRemoteClaim` checks the result.
+- The record and grant are rebuilt at every recheck (2 s); a revoked key stops new work as for an owner token.
+- Not on this path yet: act-for bindings (refused `token_not_owner`), private-page grant reads and lineage (the record
+  is built with no private sources and not read-only), and the protocol v3 follower.
+
+The mint writes the token row and the owner list in one transaction, so two mints at once never drop each other's
+id. A second process on a served brain cannot open a transaction over the owner socket: there the mint writes step
+by step, reads the list again, and revokes and fails a token whose id is missing (create it again). Known loss: a
+second mint that rewrites the list after that read can still drop the first token's id; that token is then refused
+`token_not_owner` until it is created again. An expiring owner token is minted only where a transaction runs.
+
+One narrower token gets in: the engine swap's probe token, a legacy token with only the `read` scope and none of the
+restrictions above, listed with its expiry in `rust_server.probe_token_ids` (principal `probe_token`). It may send the
+hello and calls to one member, `readPersistenceBrainId`, with no caller access record and no transaction; every other call,
+whole operation and transaction begin refuses `permission_denied` (`probe_only`) before it runs. It is rechecked like
+an owner token and stops at the earlier of its own expiry and the listed one. A server older than this rule refuses it
+`token_not_owner`.
 
 ### Request ids, positions and busy owners
 
@@ -330,7 +367,7 @@ How one crosses:
   the one audience principal of the caller's access record.
 - K (owner-ipc/remote-check.ts) lets a remote whole operation through only on the served wire and only when it is on the
   list; on the owner socket (v2) every remote whole operation is still refused. The served session refuses it for any
-  principal other than the brain owner's floor (until ruling A1 lifts, that is every other principal).
+  principal other than the brain owner's floor or a member key; a member key's runs under its stored grant (above).
 - The server runs the operation's own handler with `ctx.remote` true and the remote caller mark on, under the access record
   B3 proved for the connection (for the owner's floor: the client's narrowing claim). The claimed grant is a narrowing claim
   too: the server checks the operation's scope against it again and refuses `permission_denied` before anything runs.
@@ -439,9 +476,9 @@ engine, so a replay means no second write of its own, not zero commits.
 A replayed run_doctor moves the fence census times (watermark, fresh_at, checked_at) forward, as any second doctor run
 does; the census content is the same.
 `test/rust-served-remote-doctor.serial.test.ts` proves the one frame, the equal report, the scope refusal and the replay.
-On the Rust arm a doctor run catches the raw-SQL refusal of four check files (timeline-dedup-repair, report-remote,
-schema-pack-checks, calibration), pinned in `test/rust-stop-pins/l3-served-doctor.tsv`. The sites are on the main trunk
-too, so the pins belong to lane 2b (main trunk) and stay until main removes the sites.
+On the Rust arm a doctor run catches no raw-SQL refusal. The four check files once pinned in
+`test/rust-stop-pins/l3-served-doctor.tsv` (timeline-dedup-repair, report-remote, schema-pack-checks, calibration) now
+use typed members or a catalog skip from the main trunk, so the file keeps only its header.
 
 **A remote think runs on the client.** `think` is not on `REMOTE_WHOLE_OPERATIONS`. 20 engine reads that no other remote
 read reaches are reached from think only through its save and take paths (`persistSynthesis`, `persistTakeFromSynthesis`),
@@ -477,7 +514,8 @@ served row with an A1 row or a deny with its reason. S6 (pages, entities, status
     and the detail names no page. A snapshot keeps its own privacy: `readBriefPageVersions` answers only the newest
     snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
     a private draft of a page made public later does not cross.
-  - `ARG_NARROWINGS`: `readReflexPages` and `readReflexLiveKeys` serve a remote `privacy: none` as `caller`.
+  - `ARG_SCOPES` (served/remote-arg-scope.ts): the members whose page policy, sources or row locks come from arguments
+    the client chose run with the server's page policy and the claim's source grant (slices g0, g1, g2 and g3, below).
   - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
     deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
     refuses the list and email forms (`member_directory_out_of_scope`).
@@ -485,14 +523,12 @@ served row with an A1 row or a deny with its reason. S6 (pages, entities, status
   (for example `excludePrivate`, `sourceIds`, page or fact ids). Each such member is a row of
   `test/fixtures/served-member-lists/a1-arg-guards.tsv` with its hazard in one line.
 - Denied: an entry of `OWNER_IPC_REMOTE_DENY` with a one-line reason (a member that reads across all callers with no
-  scope argument, for example `listSourceRecords`, `readSharedSourceRows`, `getJob`, `readOauthClient`). Two denies are
-  caught on the way of an answer:
-  - `readOwnerOnlySourcesPresent`: the caller counts the refusal as an owner-only source, so it fails closed. On a served
-    route a remote caller on a relaxed brain then takes the caller-scoped reads (no pinned-question list, caller-scoped
-    name variants).
-  - `findFuzzyEntityCandidates`: the refusal ends the remote entity resolution that reached the fuzzy step, so a
-    relational question skips its seed by title.
-  Their cases, whose answers stay the same, are pinned in `test/rust-stop-pins/l3-served-denies.tsv`; the harness checks
+  scope argument, for example `listSourceRecords`, `readSharedSourceRows`, `getJob`, `readOauthClient`). One deny is
+  caught on the way of an answer: `readOwnerOnlySourcesPresent`. The caller counts the refusal as an owner-only source,
+  so it fails closed. On a served route a remote caller on a relaxed brain then takes the caller-scoped reads (no
+  pinned-question list, caller-scoped name variants). `findFuzzyEntityCandidates` is never sent for a remote caller:
+  entity resolution sees the refusal first and skips its fuzzy step, as on a brain with no fuzzy index.
+  Caught denies, whose answers stay the same, are pinned in `test/rust-stop-pins/l3-served-denies.tsv`; the harness checks
   a remote-deny pin on served routes only, and a case lists in `servedSkips` the members its pinned refusal skips there.
   A remote `open_loops` reads its Google source freshness through `listAllSources`, which is served. Its withheld senders
   and held coverage still read `listSourceRecords`, `readSourceIncarnation` and the managed connector cursor, which stay
@@ -508,6 +544,270 @@ owner-only text and the store's owner gate must stay. A row leaves the file only
 The lock test has its own list of open paths that are not served typed reads and hold the lock too: the bearer check's
 archived-source read (`filterUnarchivedSourceIds`, grants/read-shared.ts), which is not marked as a remote call yet. A row
 leaves that list only in the commit that closes its path (the lock-token row left with the `publicJob` redaction). S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
+
+Slice g0 (coordinator ruling EMBER-L3-a1-guards) took 26 of the 27 group-A rows out with a server guard for each
+(served/remote-arg-scope.ts, `test/rust-served-arg-scope.serial.test.ts` on both served routes). For a remote caller the
+server sets each member's page privacy flag to true (the caller's own page policy), a fact read's visibility to what an
+in-process remote caller sends, an inbound-link read's origin rule to same-source (as a remote entity card sends in
+process), and a brief read's page policy `none` to `caller`. An inbound-link read of a target the caller may not read
+answers nothing. It narrows the sources to the claim's
+grant, leaves out a source, ref or target outside the grant, and drops a page id or relationship-note subject the caller
+may not read. A call that names no granted source, or no ref or id that is left, answers the member's empty answer (not
+an error) and reads nothing: that answer is the value the store gives for a scope that reads no page, so a member never
+runs with an empty source list, which some members read as every source. The core-page read (`listCorePageRows`)
+also adds the `default` source when the claim names no source allowlist (a caller bound to one source), as
+`sessionCoreSources` does in process; private core pages stay out. A core page that a withdrawal (forget) covers
+crosses with no stored text, as its stored body is the text before the withdrawal and only the caller's snapshot read
+applies it (core-memory.ts `listCorePages`; `test/rust-served-arg-scope.serial.test.ts`). That snapshot read
+(`readPageSnapshot`) keeps its row in `a1-arg-guards.tsv`. A core-page read with no claim, or with an empty
+source list, reads nothing. Residual, fail-closed: a claim whose allowlist comes from federation or a connection binding
+looks like a token grant, so a list without `default` leaves the default core block out, where in process it is in. The one exception is the link-target list of a
+record read (`referrerSources`): both stores read an empty list as no source, so its readable pages still answer their
+status. The page check and the member's own read are two reads: a page whose readers change between them is answered as
+the check saw it. `listRelationshipNoteRows` has no row: the server keeps only granted and readable subjects, sets
+the page policy and gives the read the caller's target sources and origin sources (the client's own lists narrowed to the grant, or the grant), so a
+granted subject's relationship to a page in another source is not named, and a second assertion of the same relationship from a page outside the grant (or from one the caller may not read) adds no row: the row count never depends on a page the caller cannot read (review pass 12). A remote caller's read of these rows (chosen by the remote-caller flag alone, whatever `excludePrivate` the call carries, so a relaxed-privacy brain, which forwards false, is the same read; the Rust member sends `remote`) returns no date at all and does not read the stored relationship projection: a link is admitted by its target and its origin page alone, both live, readable under the caller's page policy (none on a relaxed brain; never the no-caller policy and never the stored `origin_public`) and inside the granted sources, and every temporal column of the row (ranges, first and last end, disputed, undated past, recorded and retired time) is empty, in both stores. So no row exists because of stored state, and no date moves with a page the caller may not read (review passes 13 and 14). Named loss: a remote caller gets no ended-relationship or stale-summary warning in a relationship note, and a link of any type is admitted, because the stored state is what names a state relationship. An in-process read, including an in-process world-scope read (the ambient context and a compiled view), is unchanged. Residual, named: the other readers of the stored `world` projection (the liveness filter of link reads and graph walks, the entity card's inbound edges, and the `since` of an amendment) still take their dates from it, so until the next relationship refresh they can count a page that became hidden after it was counted. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
+reads, these members answer less than `get_page` does (they keep the caller's own page policy); and a read limited by its rows and filtered by its output can return fewer rows than its limit (no group-A member is one; group D's six limited reads take the policy inside the read, so none is). `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`) and
+answers hidden for a source outside the grant; within the grant it still tells its caller whether a page it may not read
+exists, as it does in process.
+
+Slice g1 took the 9 group-B rows out the same way (`test/rust-served-arg-scope-b.serial.test.ts` on both served
+routes). A source list left out (or null) reads the grant, not every source. `listOpenLoops`, `readVolunteerUsage` and
+the reflex reads narrow their sources; a reflex read's page policy is `caller` unless the client sent `floor`.
+`readNotifierStatusRows` hides the owner's pid and trace path and shows the fixed host id `remote-host` (as
+`readNotifierBlock` shows a remote caller), so a remote freshness check still sees a live owner.
+`readScopeSourceConfigs` answers only a source's scope mark (`{ qm_scope: true }` or `{}`) and refuses its locked forms
+`permission_denied` (`scope_source_lock_refused`): a remote caller takes no row lock on the brain. `listPinnedQuestions`
+is refused (`question_owner_only`) while the brain hides private pages from remote callers, unless the caller's
+credential is bound to the brain owner, as in process (questions/service.ts `requireOwnerCapable`). A caller it admits
+lists only the pins of granted sources, whatever sources the filter names; the owner read's question-page filter runs
+in the caller's process (`test/rust-served-pinned-sources.serial.test.ts`, both routes).
+`readBeliefCoverageEvents` answers a granted source's coverage marks, as in process (a remote delta places its window
+with them), and nothing for a source outside the grant. `readFactCacheWatermark` answers the empty watermark for a
+source outside the grant. Residuals: the server cannot see a slug fence or a delegation, which also refuse pinned
+questions in process; a granted source's watermark digest still covers the access rules of every source; the volunteer
+counts include pages the caller may not read in a granted source (no slug crosses); a granted source's coverage
+completion lists the slugs its run could not key or baseline (`unkeyable_slugs`, `unbaselined_slugs`), as in process;
+and a scope source outside the read grant reads as unmarked, so a remote `memory_write` to it is refused
+`source_not_attested`.
+
+Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1-cap:1313-PST):
+- The claim bound. A member claim names at most 4096 sources (`MAX_CLAIM_SOURCES`, member-claim.ts). A source id is at
+  most 32 characters (`SOURCE_ID_RE`), so the widest claim is about 143 KB of JSON, far under the 128 MiB frame cap. The
+  claim rides on each call frame, not on the hello. Measured on one machine with the env route: a claim of 4096 ids
+  of 32 characters is 143,426 bytes (4096 `wide-N` ids: 48,101 bytes), the hello takes about 1.3 ms whatever the claim
+  size, and a `listOpenLoops` call takes a median of 3.1 ms under 4096 sources against 0.5 ms under 2. A claim over
+  the bound, or not the claim shape, is refused `owner_ipc_protocol` (reason `claim_invalid`) and never read as no
+  claim. `test/rust-served-claim-sources.serial.test.ts` pins 4096 and 4097 on both served routes.
+- Guest notes. `readGuestMarks` admits a soft-deleted page the caller may read (the guest-promote path reads the marks
+  of a page it is about to restore). `readGuestRefPages` is served for a remote caller with the caller's page policy
+  forced and the claim's grant applied to its ids and refs (`ARG_SCOPES`), so another member's private page and a page
+  labelled for another reader do not cross (`test/rust-served-guest-refs.serial.test.ts`, both routes). A page awaiting
+  re-derivation (a purge hid it, or marked it) does not cross either, and its guest marks are refused, as get_page
+  answers it as missing even with include_deleted. The server reads the marks one page at a time after the read, then
+  reads the pages again, so a page deleted while the read runs does not cross. A guest marks
+  read the brain refuses to the caller (`permission_denied`) now fails `loadGuestMarks` instead of answering no marks,
+  so guest words never read unmarked (`test/guest-marks-refused-read.test.ts`).
+- `readGuestMarks` stays unscoped in process: the engine member reads the marks of the ids it is given. Its callers
+  (eligibility/stamp.ts, eligibility/activation.ts) pass only ids of rows they already read under the caller's policy,
+  and on a served route a page id the caller may not read refuses the whole call, which now fails loudly.
+- Fuzzy entity resolution. `findFuzzyEntityCandidates` stays denied for remote callers; a remote entity resolution
+  checks the refusal before it reaches the fuzzy step (`refusesMember`, entities/resolve.ts), so a fact read never
+  names a private page's title through a fuzzy match (`test/entity-resolve-fuzzy-refused.test.ts`).
+- Open loop evidence. A served `listOpenLoops` for a remote caller answers each loop with empty evidence, no mail
+  thread id and a blank dedup key (a mail loop's key carries the thread id), as the remote `open_loops` op shows none
+  of them (ops/loops.ts keeps the quote and the deep link for a trusted local caller), so a loop's verbatim quote,
+  message id and thread id do not cross (`test/rust-served-arg-scope-b.serial.test.ts`, both routes).
+- Typed reads of the remote write path (coordinator rulings EMBER-L3-a1-hazards:1722-PST and
+  EMBER-L3-g1-split:1727-PST). For a remote caller, `ARG_SCOPES` now guards nine reads that named a source or a
+  principal the client chose. `getWorktreeBinding`, `readAdmissionSource` and `readSourceMembership` answer null for a
+  source outside the claim's grant. `listSharedSkillPackRoots` keeps only the packs of granted sources.
+  `readOwnerOnlySourceConfig` refuses a source outside the grant (`source_not_granted`; access/owner-only.ts
+  `sourceIsOwnerOnly` reads the refusal as owner-only, so it fails closed) and answers only the owner-only mark for a
+  granted source. `readAccessTokenWriteGrant`, `readOAuthClientWriteGrant`, `readWriterSlugFence` and
+  `readWriteRequestsByRequestIds` refuse any principal but the caller's own remote credential (`principal_not_caller`).
+  One exception holds on the owner socket only: a stdio MCP process, whose claim names no credential (client id
+  `local`), reads its own write receipts as a `local_stdio` principal whose id is a live stdio registration of the
+  brain, checked before and after the read so a registration revoked during the read gets no answer. `put_pages`
+  batch reads and receipt polls keep working there
+  (`test/rust-owner-socket-write-receipts.serial.test.ts`). The served wire refuses every local principal, and the
+  other three reads refuse one on both routes. A call with no claim reads nothing (`test/rust-served-a1-hazards.serial.test.ts`, both routes). `readSourcesNotReadable`
+  was already pinned to the grant (`test/rust-served-arg-scope.serial.test.ts`). Each of the ten keeps its
+  a1-arg-guards.tsv row by ruling.
+- `readJournalLimitRows` needs no row: it takes no argument, and its one brain-wide number (the largest segmented page)
+  is always null on the Rust store, which keeps no segmented pages.
+- Six typed reads of the identity and write paths have server guards (served/remote-arg-scope.ts, both routes;
+  `test/rust-served-a1-pending.serial.test.ts`). `listExactIdentityCandidates` reads only granted sources under the
+  caller's page policy, and `listNameVariantCardCandidates` answers nothing outside the grant and reads under that
+  policy. `listReferrerTargetSources` answers only granted sources whose target page the caller may read. It refuses a
+  slug of more than 4096 bytes (`slug_too_long`), checks each granted source once, and reads the pages at most 1024
+  refs and 1 MiB of slugs at a time, stopping when the call is cancelled.
+  `listVersionReasonWriters` answers no writer, because no member maps a version id to its page: the caller then quotes
+  every remote `replaced_because`, which is stricter than in process. `readPrivateOnlySlugs` names every slug it was given
+  when no granted source is left (nothing is readable), and otherwise adds each slug that has no page the caller may read in a granted source (a private page in the
+  trash answers as a missing slug), so get_page suggests no such slug. Before any read it refuses a list of more than 64 slugs (`too_many_slugs`; in process the
+  list is get_page's few fuzzy candidates) and a slug of more than 4096 bytes (`slug_too_long`). It checks the (source,
+  slug) pairs at most 1024 pairs and 1 MiB of slugs at a time, so a wide grant never makes the owner build every pair
+  at once or copy one long slug across a whole batch. A source named twice is read once (each narrowed source list
+  names a source once), a probe whose pairs pass 64 MiB of slugs in all is refused (`probe_too_large`), and a cancelled
+  call stops before its next batch. A call in a transaction the client holds runs under its own request signal
+  (served/session-calls.ts), which a cancel frame, the call's deadline and the connection's close abort, as on an
+  ordinary call frame. The signal is registered before the server resolves the call's store, so a cancel that arrives
+  meanwhile ends the call before it runs, and its deadline timer keeps a delay past 2^31 - 1 ms (owner-ipc/timer.ts).
+  A deadline that passed while the store resolved is caught on the clock before the call starts. A frame that reuses
+  the id of a running held-transaction call (a call in a held transaction or on an ordinary frame, a replay of a stored
+  request, or a transaction frame) is refused (`duplicate_id`) before any answer by that id, so the running call keeps
+  its cancel, its abort and its own answer. A call frame holds its id from arrival until its preparation ends, so a
+  transaction frame sent after it in the same write is refused too; a transaction frame runs at arrival and never waits
+  behind a call's position wait, so a commit or a rollback releases the writer when the client asks. A call in a held
+  transaction or a transaction frame that reuses the id of a running ordinary call is refused too.
+  `readWriteVisibilityProbe` refuses a source outside the grant (`source_not_granted`) and answers its two brain-wide
+  bits (`any_labelled`, `owner_only_any`) as true, so the write path runs its full page check. Residuals: the identity
+  candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
+  forced bits make the write path run extra page lookups over the wire. No pending row is left; the lock machinery in
+  `test/rust-served-a1-lock.test.ts` still refuses one if it comes back.
+- Slice g2 (coordinator rulings EMBER-L3-noclaim and EMBER-L3-served-findings) sets four rules for every member of
+  `ARG_SCOPES` (`test/rust-served-a1-g2-rules.serial.test.ts`, both routes):
+  - The closed answer. A call with no member claim, or whose argument ∩ grant is empty, reads nothing and gets the
+    answer of a scope with no readable source, which never says a page exists or is readable. `readSourcesNotReadable`
+    answers true ("nothing readable") with no read, `getPage` no page, `readPageHiddenFromCaller` hidden, and the other
+    members no rows, a zero count or every probe false. The principal reads, the write visibility probe and the
+    owner-only source config refuse instead.
+  - Argument ∩ grant. The grant narrows the sources the caller named and never replaces them. An empty source list
+    stays empty (the closed answer), and only a list left out (or null) is the grant. `readSourcesNotReadable` judges
+    the caller's readable sources ∩ grant. The store reads an empty open-loop source list as every source; the
+    `open_loops` op never sends one, and a served caller that does reads no loop.
+  - Page ids in the grant. `PAGE_ID_GUARDS` also refuse a page outside the claim's source grant
+    (served/remote-arg-scope.ts `pageIdRefsInGrant`), even when the page policy lets the caller read it. A claim with
+    no allowlist also reads the default core pages (`always_load`, the pages its core block lists, as core-memory.ts
+    sessionCoreSources does in process), and no other page of the default source. The check reads only the named pages
+    (`filterPageIdsByFrontmatter`), never the core list, so its cost follows the call and a readable core page after
+    many private ones still reads; the caller's page check then applies. A frontmatter `always_load: [true]` list
+    counts too, which the core list does not. A call with no claim reads no page id.
+  - The brain's remote read policy. A member's page privacy flag is true when the client sent true, else
+    `resolveExcludePrivatePages(engine, true)` for the caller, resolved once per call. A call is never looser than the
+    brain's policy or the client's own flag. On a brain whose operator relaxed privacy for remote reads (and that holds
+    no member-access restriction), a private page reads as in process, not less.
+  - The claim on a brain with federated sources. A caller with no source grant claims its source plus the federated
+    set its unqualified reads span; a caller with an empty grant claims its own source only, even when the transport
+    threads the federated set. Each claim admits exactly the sources the caller's operations read in process
+    (`federatedSearchScope`), and the served `get_page` and `list_pages` answers equal the in-process ones
+    (`test/rust-served-federated-claims.serial.test.ts`, both routes). No code change was needed.
+  - Residual: the guest ref pages' re-derive marks and the second page read run after the member's read, as a check,
+    not in one store snapshot with it.
+- Slice g3 (group D, sixteen rows of a1-arg-guards.tsv; `test/rust-served-a1-g3-rules.serial.test.ts`, both routes and
+  both call paths) guards the reads that answer by a slug, a prefix, a title or a page list the client named. A remote
+  caller reads only pages it may read, in the sources of its claim's grant; a source outside the grant, or no claim,
+  gets the closed answer (no rows, null, or no entity). By kind:
+  - Check the slugs first, for the two limited reads (`findExactBasenameCandidates`, `readLiveSlugs`; the store stops at
+    two slugs): the slugs the caller may read go to the read, so a private page never takes one of the two places. They
+    take at most 64 slugs of at most 4096 bytes (`too_many_slugs`, `slug_too_long`), and the pages are checked in the
+    bounded batches of `readableRefKeys` (a cancelled call stops before the next batch).
+  - Take the caller's page policy inside the read, for six members: `readPrefixCandidates`, `readPrefixTitleMatches`
+    (limit 3), `readSeedTitleSlugs` (limit 2), `readEntityAnchoredPages` (limit 10), `readPageTitle` and
+    `readPageReferenceDate`. Each has a new trailing page-policy argument that the engine SQL and the Rust store both
+    apply, before the ranking and the limit and in the one snapshot that reads the page, so a hidden page takes no
+    place and no check can pass before a read of a changed page. The server runs them under `caller` and sets that
+    argument itself. `readPrefixCandidates` also takes a `countSources` list (the grant): a ranking link adds to
+    `connection_count` only when its other page, and the page that authored it (its origin) when it has one, are live, in a
+    granted source and readable, so a link to or from a hidden page, a link a hidden page authored, or a page outside
+    the grant moves neither a count nor the order. For `readEntityAnchoredPages` an
+    entity the caller may not read answers `{ entity: null, pages: [] }`, exactly like a missing one (a design
+    choice: no entity, no pages), and a link anchors a page only when the page that authored it (its origin) is
+    absent, or is live, readable and in the granted sources (a new trailing `grantedSources` argument that the
+    server sets from the claim), so a link a hidden page authored does not bring its page into the answer. The local default (`none`) keeps its statements.
+  - Filter the rows after the read, for `listLivePageTitles`, `listPageAliasNames`, `readEntityIdentityIdsForPages`,
+    `readPageAliasRows` and `readTextMentionPages`: a row whose page the caller may not read is dropped. None has a
+    limit, so a dropped row never displaces a readable one. `readPageAliasRows` and `readTextMentionPages` take a source list and a slug
+    list and the store reads once for every (source, slug) pair, so the distinct sources of the grant times the distinct slugs
+    may not pass 16384: a longer pair list is refused (`probe_too_large`) before any read. The rows `readTextMentionPages` answers are bounded too (review pass 11): each row keeps only the frontmatter keys its callers read (`account` and `quarantine`), in both stores, and a read whose rows (slug, source id, title, type and projected frontmatter) pass 16 MiB in all answers no row and fails with `probe_too_large`; before, each row kept a page's whole frontmatter, so one in-bound call could hold gigabytes. The caller's page policy is applied inside the store read, ahead of that byte total (review pass 12): a page the caller may not read adds no byte, so the total, the refusal and the answer are the same for a guessed slug that holds such a page and for one that holds none. The server sets `excludePrivate` on this read itself, whatever the client sent, and keeps the readable-row filter as a second layer. On a brain whose operator relaxed privacy for remote reads this read keeps the stricter policy, a fail-closed loss. The TypeScript store counts the text form of each value in SQL, so its count and the Rust store's differ by a few bytes. The store also copies a slug for every
+    pair, so every client slug of these two reads, of `listLivePageTitles`, `listPageAliasNames` and `readEntityIdentityIdsForPages`
+    (the identity read lists every source with every slug too, so it takes the same pair bound) is at most 4096 bytes
+    (`slug_too_long`), and the number of sources the store reads times the bytes of the distinct slugs is at most 16 MiB
+    (`probe_too_large`). A refused list makes no native read.
+  - Every list a remote call sends to a member of the argument scope (slugs, refs, patterns, page types, keys, hashes, ids) is bounded
+    before any scope reads for the call: at most 16384 distinct entries in a list (a repeated entry counts once; an object entry counts
+    each time), no string in a list over 4096 bytes (`slug_too_long`), and the strings of all the lists together at most 16 MiB, each
+    entry of an object list counting one byte too (`probe_too_large`). A prefix read (`readPrefixCandidates`, `readPrefixDirs`,
+    `readPrefixTitleMatches`) takes at most 64 patterns and `readSeedTitleSlugs` at most 64 types (`too_many_patterns`,
+    `too_many_types`), because the read compares every pattern with every page and the resolver names two patterns for each
+    directory; a lone `pattern` of `readPrefixCandidates` is at most 4096 bytes (`pattern_too_long`). A text outside a list (a phrase,
+    a title) is at most 64 KiB (`argument_too_long`) and all such texts of a call at most 16 MiB. A decoded binary value is one value:
+    its bytes count in the 16 MiB and none of it is walked; a call holds at most 262144 values in all (array entries, object keys,
+    map and set members; `probe_too_large`). The walk runs on every call, with a grant or without one. A list argument must be a list
+    of strings: a text, a binary value, a map or an object where a list is expected, or an entry that is not a string, is refused
+    (`invalid_argument`) before any read, and only the checked copy (the distinct slugs, the two fields of a page row, the named
+    fields of a name-variant or belief-history query) goes on to the store. The name-variant reads take at most 64 types, slug
+    patterns and probes (`too_many_types`, `too_many_patterns`). A query argument (the prefix candidate query, the name-variant
+    query, the belief history query) must be a plain record, as a decoded frame holds it: a binary view, a list, a map or an
+    instance of another class is refused (`invalid_argument`) before it is copied, because a spread of a view over bytes makes one
+    property for each byte. The source list of the alias and text-mention reads follows the same rule: omitted or null it is the
+    whole grant, and a text, a binary value, a map, an object, a number or an entry that is not a text is refused
+    (`invalid_argument`) and never widens to the grant.
+  - `readEntityIdentityIdsForPages` sends no stored group id. The id of an automatic group is `dedupe-auto/` plus 16 hex digits of an
+    unsalted SHA-256 over every member's source and slug, and `person-` ids hold the same kind of hash, so a caller that saw one next
+    to a readable member could hash candidate pairs offline and confirm a member it may not read (a page of a source outside the
+    grant, or a private page). The only consumers of the id (`identityIdsForPages`: federated recall's namesake check and the dedupe
+    command) compare ids within one answer, so each remote row carries an id of the answer's own (`g1`, `g2`, ... in order of first
+    appearance; the same token for readable members of one group). An automatic group keeps its `dedupe-auto/` prefix, which the dedupe
+    command reads, and which names no member. A local caller sees the stored ids.
+  - Run the member under the caller's page policy, for `readPrefixDirs` (a `privacy` argument that the engine SQL
+    applies; the server now runs it under `caller` whatever the client sent, `floor` included) and
+    `listNameVariantCandidates` (answered by `listVisibleNameVariantCandidates` under the page policy of the call).
+  - `readBeliefHistoryRows` (store-side visibility): the store judges each event in the read itself, before the limit and
+    the cursor apply (`remote` and `takesHolders` on the query, in engine-sql/trust-tier-reads.ts and the Rust store's
+    `read_belief_history_rows`), by the rule the caller's own reader applies (`remoteVisibleBeliefRows` in
+    belief/history.ts): remote belief history returns page and link events only. Every fact, take, ontology, hold, claim and
+    coverage event is hidden, and a page or link event is returned only when its own recorded visibility is world, its page is
+    readable and granted now, any slug it carries in a value or cause field is the current slug of the lifetime it names, and
+    every page a link key names (each endpoint and the origin) is open with a visible page in a source of the caller's grant (the
+    server sends it as `grantedSources`; a page named by slug, with no lifetime, must lie in the incarnation of a granted source,
+    and a page that exists there must pass the floor too). `takesHolders` is accepted and has no effect. An event of a page of an
+    ungranted source is hidden, so that page's lifetime id, source and slug never cross. The pages an event names are
+    read by the grammar its writers use (see "The pages a belief event names" below), never by scanning its text: a slug ref
+    parses to exactly one slug, whatever the slug holds (a quote, a backslash, a colon) and however long it is, and an event
+    that does not parse is hidden. A private page named `notes/a"b` hides the event even when no page `notes/a` exists. A hidden
+    event takes no place under the limit, moves no cursor and leaves no marker, so a subject key, key list, time
+    window or cursor that holds only hidden events answers `[]`, exactly as one that matches nothing does, however many
+    hidden events lead the history (`test/engine-parity/belief-history-remote-read.test.ts` on all eight arms, and the
+    600-event case of the g3 rules test). The server forces both arguments on a client's call and keeps the same rule
+    over the rows it gets back as defence in depth. A page event is sent without the `counts` of its value (totals over every subject of the page, private ones
+    included; `remoteVisibleBeliefRows` drops them for the server and for the in-process remote reader alike). Nothing in a sent row commits to what it lacks: a page event's value hash is the hash of the value as sent (the original hashed the totals, so a caller could test guesses at them), a page event's prior hash (the previous page event's original value hash) is not sent, and no row sends its page state hash (a hash over every subject of the page, private ones included; the empty string). A slug of a page the caller may not read, or outside the grant,
+    answers `[]` as a missing page does, and so does a soft-deleted page. What stays disclosed: the gaps between the ids
+    of the readable rows, and the time the read takes. A link key that is no JSON list names no lifetime to check and hides its
+    event. The first version of this member scanned raw rows on the server and ended a long run of hidden ones with a
+    continuation marker; the marker told a hidden-only subject or window from an absent one, so the row stayed in
+    a1-arg-guards.tsv until the store applied visibility before pagination.
+  - Two losses fail closed (never wider than in process). First, on a brain whose operator relaxed privacy for remote
+    reads, the six natively filtered members and `readPrefixDirs` keep the caller's own page policy, which the relaxed
+    brain does not lift, so they answer less than `get_page` does (a private page's title answers null there); the
+    take rows of a caller whose takes allow-list is wider than `world` are also fewer. Second, under a page policy a
+    link to a soft-deleted page no longer counts toward `connection_count`. The earlier loss, a limited read that
+    answers fewer rows than its limit when private pages took places, no longer exists for the six natively filtered
+    members.
+  - Accepted snapshot residual: a member that checks first and reads after is answered as the check saw it when a
+    page's readers change between the two. These stay under it: `findExactBasenameCandidates` and `readLiveSlugs` (the
+    slug check), the unlimited reads filtered after the read (`listLivePageTitles`, `listPageAliasNames`,
+    `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) and the belief history slug check.
+    The six natively filtered members are not under it.
+
+The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
+arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
+- `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's remote read policy (or
+  stricter when the client asks) and the sources the caller named ∩ the source grant of the call's claim (its allowlist,
+  else its scalar source; a call with no claim reads nothing) (served/remote-arg-scope.ts).
+- `denied`: the member left the hand list for `OWNER_IPC_REMOTE_DENY`. `getAllConfig` (the whole config table, owner
+  token keys included) and thirteen other hand reads that no remote operation reaches are denied, among them
+  `getPageTimestamps`, `getTakeEmbeddings`, `resolveSlugWithAliasDetailed` and `searchKeywordChunks`
+  (`test/rust-served-hand-reads.serial.test.ts`). A local caller still treats all fourteen as reads
+  (`OWNER_IPC_LOCAL_ONLY_READS`, `test/rust-owner-ipc-local-only-reads.test.ts`). A remote
+  request's config snapshot on a client of the owner then reads config per key (`src/core/member-refusal.ts`), and its
+  decide readers take the decide keys in one keyed read (`loadDecideSnapshot` and `readDecideKeys`, `src/core/ai/decide/config.ts`).
+- `store-guarded`: a test reads the member with `excludePrivate: false` and the store still applies the caller's
+  policy. No member has this class yet: the store applies page privacy only when the flag asks for it.
+- `a1 row`: the member is a row of a1-arg-guards.tsv, which keeps the lock on.
+  `listKnownNames` has this class: the client names the sources and passes the read policy as an argument, and
+  the policy `none` reads every person page, so it keeps its a1-arg-guards.tsv row until a server guard sets both.
 
 **Claims for a member credential (A1 follow-up).** The owner's floor may serve callers that are not the owner: an HTTP MCP
 server of the owner sends, with each remote whole operation, the grant (`auth`, with its `principal`) and the access record
@@ -530,6 +830,109 @@ it may not see, a source its grant does not name) and its `request_tools` persis
 `test/rust-served-nonowner-claims.serial.test.ts` drives each refusal with raw frames. No operation joined
 `REMOTE_WHOLE_OPERATIONS`. A connection whose own principal is not the owner (A1 at the connection, L4's gate) stays
 refused; once it lifts, the same check bounds its claims, next to the record the session proved for it (frame-access.ts).
+
+### The pages a belief event names
+
+The remote belief history read (`readBeliefHistoryRows`) decides what an event names by the grammar its writers use
+(`src/core/belief/keys.ts`, `subjects.ts`, `ledger.ts`), in both stores (`src/core/engine-sql/belief-history-refs.ts`,
+`rust/crates/gbrain-store/src/trust/belief_history/refs.rs`). It never scans the text of an event for a slug. Each
+reference is parsed from the one string that holds it, so it yields exactly one page whatever the slug holds, the work for
+an event is linear in its size, and no length cut applies.
+
+- A page reference is `L:<uuid>` (a page lifetime) or `S:<incarnation>:<slug>` (a page with no lifetime). The incarnation is
+  a uuid of 36 characters, then a colon, then the rest of the string is the slug whole. The slug may be empty, may hold a
+  quote, a colon or a backslash, and has no length limit.
+- A subject key is a JSON array, read by its first element. A remote read parses three: `["p", ref]` names one page,
+  `["l", from, to, type, source|null, origin|null]` names its two endpoints and its origin (when not null), and
+  `["lt", <an "l" array>, kind, occurred, producer]` is a transition of a link and names what its inner link names (the inner one
+  must be `l`; a transition does not nest). The key of a fact, a take, an ontology fact, a hold or coverage (`f`, `t`, `o`, `h`,
+  `coverage`) parses as nothing, so its event is hidden.
+- A value is an object or null, and a cause is an object or null. Which fields each may carry, and what each field is, is the
+  table below, one row per kind of event (its subject kind and event type).
+- An event whose key, value or cause does not parse by this grammar is hidden (the read fails closed). Free text (a fact's
+  text, a cause `context`, a cause `note`, and any field the table does not list for the kind) is never read: an event that carries
+  such a field is hidden whole, so a private slug typed into free text is not a reference and does not reach a remote caller.
+- A lifetime reference must be an open page lifetime in a source of the caller's grant with a page that passes the floor.
+  A slug reference must lie in the incarnation of a granted source and must name no page the caller may not read.
+  Deliberately, a slug reference of a page that does not exist hides nothing, so a link to a name with no page stays
+  readable. A label pair names a source, which must be in the grant, and the slug the page its link key names at that place holds now.
+- **Remote belief history returns page and link events only.** Every fact, take, ontology, hold and claim event is hidden
+  before the limit and the cursor apply, whatever it carries. The earlier rule judged a fact's own subject by the labels the event
+  carried, and an event that carried none (a restore replay's purge, an absent reconcile, a retier with no inputs), a group's
+  label that named the first member only, and a world fact stamped from a private snapshot all passed. No label can say what
+  an event does not carry, so the stores no longer try. A page or link event is returned only when its own recorded visibility is
+  world, the pages it lies on and names are readable and granted now, and any slug it carries in a value or cause field (a
+  rename's `old_slug` and `new_slug`, a link label's source and slug pairs, the slug the event was recorded under) is the current
+  slug of the lifetime it names, on every read, whether the request names slugs or reads the whole source. A page's earlier events,
+  recorded under a slug it has since left, are therefore hidden. Every summary or aggregate event is hidden, counts are stripped from
+  the events that remain, and their hashes are recomputed over the value as sent.
+
+#### The allowlist table
+
+The rule is an allowlist by event kind, in one table (`src/core/engine-sql/belief-event-table.ts`, the text the Rust store
+parses from `rust/crates/gbrain-store/src/trust/belief_history/table.rs`; `test/belief-event-table-parity.test.ts` pins the
+two texts equal). Each row lists, for one subject kind and one or more event types, every field of the value and of the cause
+the writers put there, and a class for it. A field with no class is refused when the table is read, and there is no default:
+plain content of the subject is written `own`. The classes are: plain content (`own`), a page lifetime (`lifetime`), a
+`[source, slug]` pair that must be the source and slug of the page its link key names at that place (`pair`), an aggregate (`agg`),
+and `foreign`. A `foreign` field names another subject (a key or a hash of a key), copies the id or the time of another event of the
+stream (a reconcile's `prior_event` and `uncertified_from`, review pass 13: the newest event before a reconcile can be a private fact's),
+or is a bound or a count the writer reached by reading rows the caller may not (a purge's `derived_walk`, review pass 15: the walk over
+every descendant of the purged claim counts with no caller filter, so hidden descendants could flip the bit on a readable page's
+rewrite): an event that carries one is never read by a remote caller. A remote caller therefore no longer reads a readable page's
+purge rewrite, or a page's `derived.hidden` or `page.purged` event, when the purge's walk was cut short (a named loss).
+
+Every field still classed `own` was asked, in review pass 15, "can its value depend on a row the caller cannot read (a count, a bound,
+a truncation flag, a maximum, or a timestamp or id copied from elsewhere)?" There is no `bound` class left. The answers:
+
+| Field (kinds) | What it is | Depends on a row the caller cannot read? |
+|---|---|---|
+| `op`, `action`, `refused`, `guard` (batch cause; `op`, `run` on baseline and reconcile) | an operation, action or guard name the writer sets as a constant, and a backfill run label | no |
+| `request`, `purge_request` (batch cause), `request_id`, `cause` (`page.purged`) | the id of the write request or publication that made this event, and the constant name of its cause (`restore_replay`) | no row content; `request` is a random publication uuid (the persistence request's id for a journaled write, a uuid made for the batch otherwise), `purge_request` is the id of the purge's persistence request, and `request_id` is the uuid the caller chose for the request, or a random one (see the ids note) |
+| `outcome` (`page.purged`) | `complete` or `partial`, which the restore replay computes from the claims, whether the page is walkable and whether the unfiltered walk over its descendants was truncated, and copies into the cause | the value, yes; it is never returned, because the page-scope replay deletes the page before the event is appended and a remote read of the history requires a live matching page |
+| `proposal` (`tp<id>`), `hold` (`wh<id>`) | the id of the trust proposal or hold behind this event | no row content; the same counter note |
+| `owner_decision.tier`, `.via`, `.action`, `.by` | the owner's own decision as typed | no |
+| `revision_before`, `revision_after`, `snapshot`, `deleted`, `hard`, `materialized`, `visible` (page events) | the page's own revision and flags; `snapshot` is whether the page's own text was small enough to keep | no, the event's own page, which must be readable |
+| `from`, `to` (`trust.retiered`) | the page's own tier before and after; an event that names its inputs is hidden (`foreign`) | no |
+| `full_set`, `drift`, `absent` (reconcile) | constants the writer sets (`true`) | the value, no; whether a first reconcile event exists follows drift in the whole stream of the page, private rows included (named residual: the event, not a field, carries it) |
+| `version`, `at_coverage_start` (backfill) | `version` is the id of a retained snapshot row of the page (the closing version's id for the final body), or null; `at_coverage_start` is a flag | no row content; the id is minted from a counter the whole brain shares (the same counter note) |
+| `origin_field`, `link_kind`, `resolution_type`, `assertion_tense`, `context` (link) | the link's own columns and its own text on the origin page, which the label already requires readable | no |
+| `date_precision`, `line_hash` (transition) | the transition's own precision and the hash of its own line on its origin page, which is the stream page the event is judged at | no |
+| `row` (`derived.hidden`) | `pages:<id>`, the row id of the event's own page (the fact and take forms are never read) | no |
+
+The ids note: an event id, a proposal or hold id, and a snapshot `version` id are minted from counters that the whole brain shares, so their
+gaps tell a remote caller how many rows were made, readable or not. The event's own `id` is returned by every read and has the same property,
+so classing the other ids would not close that; they stay `own` and are a named residual. `request` is a random publication uuid: it equals the
+id of the persistence request for a journaled write, and a batch that has no persistence request (a tier change by `setRowTier`, a
+repair, an expiry) makes its own. `purge_request` is the random id of the purge's persistence request, and `request_id` is the uuid the
+caller chose for the request (random when it sent none). None of the three carries a count.
+A rename is no longer read at all (review pass 11): its old slug is by definition not the slug its lifetime holds now,
+so a check that a slug names a live readable page cannot tell the page that was renamed from another page that took the slug later,
+and a rename recorded `world` after a private page moved to a public slug would tie the formerly private old slug to that other
+page. The `page page.renamed` row is `!`, and the class that judged a rename's slugs (`live`) is gone. The `lifetime` class stays for
+`link.transferred`'s `from_lifetime`, which must be open with a live page the caller may read.
+An aggregate field (a page event's
+totals) counts rows the caller may not read, so a remote read removes it and sends hashes over the value without it.
+
+A row marked `!` in its value cell is a kind that is never read remotely, and carries no field. The `!` rows are the whole of the
+fact, take and coverage kinds, the rename of a page (`page page.renamed`), the backfill summary of a page (`page backfill`, which counts every retained version, private
+snapshots included), a bulk retier summary (`page trust.retiered#summary`), and every `redaction.released` event.
+`test/belief-event-table-classes.test.ts` pins that every field has a class, that the fields that name another subject are `foreign`,
+and that exactly these kinds are marked `!`.
+
+These are named losses (accepted, fail closed). A remote caller sees no fact, take, ontology, hold, claim or coverage history. The
+remote weekly diff and the `delta` operation with beliefs lose the fact and take entries they built from that history. A page's
+backfill summary, a bulk retier summary and a release are hidden. A page that was renamed shows none of its earlier events (they
+record the old slug) and no rename event is shown at all: a remote caller does not see renames. A page event whose cause
+carries inputs naming other subjects is hidden. `takesHolders` has no effect on history.
+
+- A kind the table does not list is hidden. A field the table does not list for its kind hides the event.
+- A writer that emits a new kind of event, or a new field of the value or the cause, adds it to the table, with its class,
+  before it writes it, and the Rust table follows from the same edit (copy the text between the quotes). A field that names a page is given the class that checks it; a field of free text is left out, or given the plain
+  class when a remote caller may read it as it is.
+- `test/belief-event-writers-guard.test.ts` finds the files that build belief events, drives each writer against a real
+  brain, and fails on a writer file it does not know, an event type a writer names that no row lists, and any event a driven
+  writer appended that has a field the table lacks. The kinds it cannot drive are named in the test, each with why.
 
 ### Client file limits
 
@@ -592,6 +995,7 @@ included), and nothing more until the hello is answered; at most 32 connections 
 | Code | Reason | When | Next step |
 |---|---|---|---|
 | `permission_denied` | `token_missing`, `token_invalid`, `token_not_owner`, `token_expired`, `remote_mismatch` | the hello or a call's credential | mint an owner server token on the server host; nothing ran |
+| `permission_denied` | `member_wire_closed` | a member key's hello, until the server pins land | connect through the brain host's `gbrain serve --http`; nothing ran |
 | `owner_ipc_protocol` | `hello_timeout`, `hello_too_large`, `frame_malformed`, `budget_exhausted` | a connection broke a v3 rule | upgrade the client; `budget_exhausted` is retryable |
 | `owner_unavailable` | `server_unreachable`, `tls_untrusted` | the client could not reach or trust the server | check `rust_server.url` and `ca_file`; no token was sent |
 | `owner_unavailable` | `outcome_unknown` | a retried write the server has no record of | run the confirming read the error names |
@@ -614,10 +1018,20 @@ store resolves both at open (`RustStore.multiuser`). Every site that runs after 
 brain on through its config row alone behaves as one on through the environment: the owner and the next owner it
 elects run multi-user, a brain server listens (`GBRAIN_RUST_SERVER_LISTEN`), and a client on the owner socket takes the
 owner's answer from its hello (`remote_check` is listed exactly when the owner's store is multi-user;
-`rustMultiuserOfOwner`, `RustEngine.brainMultiuser`). Its own environment switch still counts. The sites that run before
-any store exists read the environment only, each named with its reason in `test/rust-multiuser-switch-callers.test.ts`:
-a client host of a brain server (`rust_server.url`) still needs `GBRAIN_RUST_MULTIUSER=1`, because the config row lives
-in the server's store, and an engine swap reads the switch because the destination store is not open before the cutover.
+`rustMultiuserOfOwner`, `RustEngine.brainMultiuser`). Its own environment switch still counts.
+
+An engine swap gives the same answer before its destination store opens. The destination is the shadow store, which no
+process opens before the cutover. The shadow replays the source brain's `config` rows into it, so the swap reads the
+switch as the environment OR the source brain's own row, through the engine the brain runs on now
+(`rustMultiuserOfBrain`). The plan (`gbrain engine swap --to rust --plan`), the config-only destination and the managed
+storage check all take that one answer. A row the shadow has not replayed yet is fail-safe: the swap run checks the
+live server after its switch and restores the old engine when it does not answer as multi-user. With neither half on,
+the plan and its hash are as they were. The store open sends the environment half and adds its own row
+(`Store::open_dir_in`).
+
+The sites that still read the environment only are each named with their reason in
+`test/rust-multiuser-switch-callers.test.ts`. For example, a client host of a brain server (`rust_server.url`) still
+needs `GBRAIN_RUST_MULTIUSER=1`, because the config row lives in the server's store.
 
 ## M2: per-user access
 
@@ -636,8 +1050,10 @@ the client as trusted as the CLI. A multi-user server cannot trust that field.
 - Every store entry point takes the `Scope`. Visibility filters run inside the index scans, never
   after top-k (the plan's "Privacy and visibility" rule and the prior-art RLS pitfalls).
 - "Not found" and "not yours" return the same error.
-- **Pre-conditions for non-owner sessions (ruled 2026-11-25).** Until all three hold, the server opens sessions only
-  for the brain owner's keys and refuses every other key with `permission_denied`:
+- **Pre-conditions for non-owner sessions (ruled 2026-11-25).** Until all three hold, the served wire and every front
+  with no store of its own admit only the brain owner's keys and refuse every other key with `permission_denied`. The
+  brain host's own `gbrain serve --http` opens sessions for member keys (ruling A1, 2026-11-28; see Member keys and
+  HTTP fronts):
   1. The access self-check (`GBRAIN_RUST_ACCESS_SELF_CHECK`) runs in CI over the whole parity suite on the Rust arm
      and passes.
   2. No read path lets a caller tell a page or claim it cannot see from one that does not exist: the same answer,
@@ -987,10 +1403,13 @@ store side: `Store::authenticate_bearer`, `Scope::from_principal` and `Scope::re
 1. **Hello.** Pass the hello's `auth.token` to `openPrincipalSession(store, token)`. The store hashes it and looks it up
    in its own `access_tokens` records; nothing else the client sent reaches the session. The session exists only on a
    store in multi-user mode (I-0.v2); with the mode off it refuses.
-2. **Owner gate (fail closed).** A session opens only for a live token bound to the enabled member named by config
-   `access.owner_member`. Every other credential (unknown, revoked, empty, unbound, another member's, or any token on a
-   brain with no owner member) refuses with one `permission_denied` and one message, so the refusal does not say which
-   case it hit. The gate stays until both conditions under M2 hold (the design owner's ruling A1, 2026-11-25).
+2. **Member gate (fail closed).** A session opens only for a live token bound to an enabled member of a brain whose
+   config `access.owner_member` names a live member. Every other credential (unknown, revoked, empty, unbound, a
+   disabled or removed member's, or any token on a brain with no owner member) refuses with one `permission_denied` and
+   one message, so the refusal does not say which case it hit. Only the brain host's own server opens sessions for
+   members other than the owner; the served wire and fronts with no store keep the owner gate until all three
+   pre-conditions under M2 hold (ruling A1, 2026-11-25, narrowed 2026-11-28; the 2026-12-01 ruling keeps member keys
+   off the served wire).
 3. **Handle.** The session holds a store-minted handle (a decimal string). There is no call that builds a scope from
    parts. A handle is tied to the store that minted it: after a close or a reopen every older handle refuses. One
    `Brain` handle keeps at most 4096 sessions; a mint past that refuses.
@@ -1014,9 +1433,27 @@ store side: `Store::authenticate_bearer`, `Scope::from_principal` and `Scope::re
    The owner-only form (audit row A12) is the store's too: the schema version that picks it (closed before v320, the
    lineage function since) is the one in the record the store built, never the version the TypeScript engine scope
    recorded.
+   The store builds that record from the member the session opened for, not from the token's binding as it reads at
+   that moment. When the token is bound to another member by then (a rebind writes the binding, not the grant, so the
+   revision check in step 4 does not see it), the record build refuses `permission_denied` and nothing is read as the
+   new member (`Store::scope_caller_record`). A call refused there gives its session's handle back to the store at
+   once, so refused calls never use up the 4096 sessions of step 3.
 
-What the session does not do yet: admit keys other than the owner's (ruling A1), and carry a session across a
-reconnect (a reconnect opens a new session). An owner's read-only call carries member lineage, which the store serves
+**HTTP fronts.** `gbrain serve --http` gates every request on a multi-user brain whatever process holds the
+store (`withHttpPrincipalSession`, `src/core/rust-engine/served/http-session.ts`): the owning process opens a principal session
+per request, which admits a key bound to any enabled member (step 2). It refuses a call whose key was rescoped or
+rebound to another member after the request's bearer check (`permission_denied`, `grant_moved`), and refuses a
+request that names another person, audience, guest or room in a header (an empty one included), its arguments or its
+request `_meta` (`session_identity_header`, `session_identity_argument`). A member's read is
+logged for `gbrain access who-read`; the owner's is not. A served client and an owner client on the brain host (a second server that reaches the owning process)
+admit only a key bound to `access.owner_member` (read through `readOwnerMemberId`; a fault reading it refuses with that
+fault) and refuse every other key with `permission_denied` before the operation runs. An owner client gates only when
+the owner's hello says its store is multi-user (`RustEngine.ownerStoreMultiuser`), never on its own environment switch. A request that arrives while the owning process takes the brain over
+waits for the store, then takes the same gate. On an owner client the owner's identity, audience and room headers are
+applied as the owner's own narrowing; the owning process refuses them.
+
+The session does not yet admit member keys on the served wire or on a front with no store (ruling A1), and does not
+carry a session across a reconnect (a reconnect opens a new session). An owner's read-only call carries member lineage, which the store serves
 as the owner read rule (the opt-in `access.owner_reads_restricted` off, no audience members); with the opt-in on, or
 with audience members, it still refuses typed (fail closed).
 
@@ -1114,7 +1551,7 @@ true, and what is cheap to do before more code depends on it.
 
 | # | Where | What it assumes | Cost to undo later | Cheap fix now |
 |---|---|---|---|---|
-| A1 | Lock skips in 57 places on trunk (32 TypeScript, 25 Rust; list in "Appendix: lock skips that rely on one writer"), plus `src/commands/agent-register.ts:546` on the unmerged branch `rust-engine/client-grant-write-rust` (`9725bb8c89`), which skips the per-name advisory lock on Rust, guarded by a two-register pin (`test/engine-parity/oauth-clients.test.ts:457` on that branch) | A Postgres or PGLite lock (`FOR UPDATE`, `FOR SHARE`, an advisory lock, `SKIP LOCKED`) is a no-op on Rust because an explicit transaction holds the store's whole writer (`transactions.rs:571` -> `occ_kv.rs:646-661`). This stays true with `GBRAIN_RUST_CONCURRENT_WRITES=1`, because explicit transactions stay exclusive there too. It stops being true the day explicit transactions become optimistic (M3) or a second pipeline exists. The skips are silent: nothing fails if the assumption goes. | L. Each site needs its own typed guarantee from the D20 table (compare-and-set, `single_flight`, a read-set entry). The count grows with every branch that serves a locking member. | One engine capability, `serialized_transactions`, that Rust reports today. Every skip checks it instead of `lacksRawSql` or nothing, so an engine mode without it refuses `engine_capability_missing` instead of racing. Same branch taken today, so parity holds (groundwork item G1). |
+| A1 | Lock skips in 58 places on trunk (33 TypeScript, 25 Rust; list in "Appendix: lock skips that rely on one writer"), plus `src/commands/agent-register.ts:546` on the unmerged branch `rust-engine/client-grant-write-rust` (`9725bb8c89`), which skips the per-name advisory lock on Rust, guarded by a two-register pin (`test/engine-parity/oauth-clients.test.ts:457` on that branch) | A Postgres or PGLite lock (`FOR UPDATE`, `FOR SHARE`, an advisory lock, `SKIP LOCKED`) is a no-op on Rust because an explicit transaction holds the store's whole writer (`transactions.rs:571` -> `occ_kv.rs:646-661`). This stays true with `GBRAIN_RUST_CONCURRENT_WRITES=1`, because explicit transactions stay exclusive there too. It stops being true the day explicit transactions become optimistic (M3) or a second pipeline exists. The skips are silent: nothing fails if the assumption goes. | L. Each site needs its own typed guarantee from the D20 table (compare-and-set, `single_flight`, a read-set entry). The count grows with every branch that serves a locking member. | One engine capability, `serialized_transactions`, that Rust reports today. Every skip checks it instead of `lacksRawSql` or nothing, so an engine mode without it refuses `engine_capability_missing` instead of racing. Same branch taken today, so parity holds (groundwork item G1). |
 | A2 | `transactions.rs:564-588` (`begin_transaction` takes `begin_write_exclusive`), `occ_kv.rs:31-36`, `:645-675`; no deadline anywhere in `transactions.rs` | An explicit transaction stops every other commit in the brain until it ends, and a stuck caller stops the brain. | M. Optimistic explicit transactions need savepoint layers that record read sets, and callers that can take a typed conflict. | A wrapper deadline that rolls a stuck transaction back (bounded wait, as D20 requires). Behind a flag until measured (G10). |
 | A3 | `transactions.rs:32-37` (page-key locks held in memory), `pages.rs:1626` (`lockPageKeys`: "one process owns the brain") | `lockPageKeys` holds keys only in this process and is safe only because the transaction holds the writer. | M. Becomes `single_flight(keys)` plus compare-and-set on the row revision. | None now; the `w` tag is already reserved for a lock queue that outlives a transaction. |
 | A4 | `occ_kv.rs:347`, `:928-960`, `:477-493` (id sequences cached in memory, folded back at commit) | One allocator per record file. Two processes opening one file would hand out the same ids. Today the redb file lock stops a second opener. | M. Every row carries these ids. A second allocator needs id ranges leased per process or ids drawn inside the commit. | None now. Record it as a dependency on A5, not as safe. In M1 to M3 all writers go through one server, so one allocator stays correct. In multi-user mode the record file now keeps a durable id reservation per sequence (`id_reservations` in `redb_kv.rs`), so ids handed out before a crash are never handed out again. That reservation is per file, not a lease per process. |
@@ -1381,6 +1818,7 @@ Found by searching trunk `3e79ea5896` for comments that name the single writer (
 - `src/core/engine-sql/writer-admin.ts:27`
 - `src/core/output/writer.ts:159`
 - `src/core/persistence/managed-mode.ts:70`
+- `src/core/persistence/skill-activation.ts:37` (the reviewed shared-skill activation: its `--expected-state` re-check and the activation write share one explicit transaction)
 - `src/core/rust-engine/store-members/access-grants.ts:23`
 - `src/core/rust-engine/store-members/access-members.ts:174`
 - `src/core/rust-engine/store-members/access-policy.ts:23`
@@ -1448,11 +1886,11 @@ optimistically without that proof: they are an open gap of the lane, not a guara
 | R11 | `jobs.rs:55` (TS `jobs.ts:84` `admitJob`) | job claim and admission | read-set | FOR UPDATE SKIP LOCKED claim of a waiting job, so two claims never take the same row. |
 | R12 | `jobs/access_tokens.rs:440` (appendix cited `:410`; `lock_active_access_tokens` is at 440) | `lock_active_access_tokens` (TS `jobs-access-tokens.ts:64`) | read-set | Token rows that `auth rescope` edits (SELECT FOR UPDATE). |
 | R13 | `jobs/credential_binding.rs:14` (member `read_credential_binding` `:64`) | credential binding read (TS `access-members.ts:176`) | read-set | Token or client row locked before a binding write. |
-| R14 | `mention_state.rs:13` | mention pass advisory locks (TS `mention-pass.ts:18`, `:32`) | needs-review | Advisory locks serialize the mention pass per source and per entry. |
-| R15 | `page_body/derivation_sweep.rs:21` (TS `page-purge-sweep.ts:13`) | derivation sweep batches | needs-review | Deletes of derivation rows during purge. |
+| R14 | `mention_state.rs:13` | mention pass advisory locks (TS `mention-pass.ts:18`, `:32`) | read-set (proven, L0: `lockMentionSources` reads the status rows and `lockMentionEntries` the gazetteer keys in multi-user mode; `test/multiuser-lock-skips.serial.test.ts` mention cases, two overlapping disables lose no generation; `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `two_mention_passes_of_one_source_never_both_apply_their_diff`) | Advisory locks serialize the mention pass per source and per entry. |
+| R15 | `page_body/derivation_sweep.rs:21` (TS `page-purge-sweep.ts:13`) | derivation sweep batches | read-set (proven, L0: `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `a_derivation_sweep_refuses_when_the_rows_it_walked_change`; no marked site, the sweep's walk is in its read set) | Deletes of derivation rows during purge. |
 | R16 | `pages.rs:1632` (doc `:1628-1631` says nothing is held; this is wrong) | `lock_page_keys` (TS `transactions.ts:256`, `writer.ts:172`) | single_flight | Exact (source, slug) page keys held until the transaction ends (TOCTOU for slug creation). |
 | R17 | `persistence.rs:45` (TS `persistence.ts:46`, `:50` `readLocalWriterRow` lock, `:167` `shareLockWriteCredential` no-op) | request, writer and credential reads with `lock` | read-set | FOR SHARE so a revocation waits; FOR UPDATE on a write request claimed by a purge. |
-| R18 | `persistence/noop_settle.rs:7` (TS `noop-settle.ts:19`, `lockNoopEmbeddingWindow`) | noop embedding settle window | needs-review | FOR UPDATE SKIP LOCKED window of unattempted effects; FOR SHARE on pages. |
+| R18 | `persistence/noop_settle.rs:7` (TS `noop-settle.ts:19`, `lockNoopEmbeddingWindow`) | noop embedding settle window | read-set (proven, L0: `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `lock_noop_embedding_window_never_hands_one_effect_to_two_settlers`; `readNoopEmbeddingCandidates` in `test/multiuser-lock-skips.serial.test.ts`) | FOR UPDATE SKIP LOCKED window of unattempted effects; FOR SHARE on pages. |
 | R19 | `takes/held.rs:9` | held takes read (`FOR UPDATE` on take rows) | read-set | Take rows read for held-row decisions. |
 | R20 | `timeline/held.rs:9` | held timeline read | read-set | Timeline rows read for held decisions. |
 | R21 | `transactions.rs:32` (module doc; the store's writer gate itself) | explicit transaction and page-key hold | single_flight | Writer gate for the whole transaction; the page-key hold queue in memory (`hold_page_keys`, `:704`). |
@@ -1491,27 +1929,27 @@ optimistically without that proof: they are an open gap of the lane, not a guara
 | T29 | `src/core/rust-engine/store-members/worktree-claim.ts:8` | worktree claim (`assertAdminUnlocked`, admin state) | read-set | Brain and source row locks (change nothing on Rust). |
 | T30 | `src/core/rust-engine/store-members/write-guards.ts:55` (`readLiveStoredBody` `:62`) | same as R5 | read-set | Body read for a later write. |
 | T31 | `src/core/rust-engine/store-members/write-misc.ts:27` (`readSourceState` `:30`) | same as R25 | read-set | Source state read with FOR SHARE option. |
-| T32 | `src/core/rust-engine/store-members/writer-release.ts:9` | `lockWorktreesAndSources`, `lockCycleLocks`, `shareWorktree` (no-ops) | needs-review | Writer release: worktrees, sources and cycle locks held so no writer changes topology during release. |
-| E1 | `src/core/engine-sql/chronicle-ledger.ts:76` (Rust: `store-members/chronicle-ledger.ts:60-62`, store `chronicle_ledger.rs:328`) | `reserveChronicleJudgeSlot` | needs-review | Global daily cap on judge reservations (advisory lock on the SQL side). |
-| E2 | `src/core/minions/budget-meter.ts:49`; `src/core/minions/rate-leases.ts:81` (advisory per client) | budget check-and-reserve; rate lease | needs-review | Check-and-reserve of a client budget or rate. |
-| E3 | `src/core/engine-sql/spend-log.ts:83`, `:171` (advisory per client and budget key) | spend admission | needs-review | Same family as E2. |
-| E4 | `src/core/engine-sql/jobs.ts:401`, `:554`, `:589`, `:605` (SKIP LOCKED); `:191`, `:207`, `:217` (advisory) | job claim, reclaim, admission locks | needs-review | Minion claim and admission (coalesce key, quota, max waiting). `:554` reclaims a job whose `lock_until` has passed. |
-| E5 | `src/core/engine-sql/persistence-claims.ts:114`, `:263`; `persistence-effect-scans.ts:68`; `src/core/persistence/journal.ts:839` (`claimNextWrite`) | write and effect claims | needs-review | FIFO claim of the next write request or effect (SKIP LOCKED). |
-| E6 | `src/core/engine-sql/page-body.ts:213` (advisory per page id), `:530` (SKIP LOCKED) | page-body chunk rewrite | needs-review | Per-page chunk rewrite mutex; SKIP LOCKED for the chunk sweep. |
-| E7 | `src/core/engine-sql/telemetry.ts:184`, `:204` (SKIP LOCKED prune) | operation and MCP log prune | needs-review | Each prune takes different rows. |
-| E8 | `src/core/engine-sql/files-ops.ts:242` (FOR SHARE in INSERT ... SELECT) | files insert with page id | needs-review | Page slug read as the insert value. |
-| E9 | `src/core/persistence/git-door.ts:65` (`sourceCanonicalGit`, FOR SHARE with `lock`) | strict-source check inside publication | needs-review | Source canonical flag stays put during publication. |
-| E10 | `src/core/persistence/git-conversion.ts:1125-1127` (raw `SELECT ... FOR UPDATE`, then raw `UPDATE`) | parked-effect reclassify | needs-review | Parked effect and page declared class change together. |
-| E11 | `src/core/rust-engine/store-members/cli-sources.ts:107` (`lockSourceForUpdate`, no-op) | publication transaction source lock | needs-review | Publication holds the source against other writers. |
+| T32 | `src/core/rust-engine/store-members/writer-release.ts:9` | `lockWorktreesAndSources`, `lockCycleLocks`, `shareWorktree` (no-ops) | read-set for `shareBrain`, `lockWorktreesAndSources`, `shareWorktree`, `configuredSources` (proven, L0, `test/multiuser-lock-skips.serial.test.ts`); `lockCycleLocks` too (proven, L0: it reads every cycle-lock row in multi-user mode; a cycle lock taken under a host lease before the commit reruns it, `test/multiuser-lock-skips.serial.test.ts`, with L5's fenced writer) | Writer release: worktrees, sources and cycle locks held so no writer changes topology during release. |
+| E1 | `src/core/engine-sql/chronicle-ledger.ts:76` (Rust: `store-members/chronicle-ledger.ts:60-62`, store `chronicle_ledger.rs:328`) | `reserveChronicleJudgeSlot` | counter (holds, L0: four overlapping reservations at a cap of 2 reserve exactly 2, `test/multiuser-lock-skips.serial.test.ts`); one store write, not a skip site | Global daily cap on judge reservations (advisory lock on the SQL side). |
+| E2 | `src/core/minions/budget-meter.ts:49`; `src/core/minions/rate-leases.ts:81` (advisory per client) | budget check-and-reserve; rate lease | counter (holds, L0: overlapping client and group reservations never over-admit, `test/multiuser-lock-skips.serial.test.ts`); the advisory-lock meter and `acquireLease` use raw SQL and refuse on Rust | Check-and-reserve of a client budget or rate. |
+| E3 | `src/core/engine-sql/spend-log.ts:83`, `:171` (advisory per client and budget key) | spend admission | counter (holds, L0: same cases as E2, `test/multiuser-lock-skips.serial.test.ts`) | Same family as E2. |
+| E4 | `src/core/engine-sql/jobs.ts:401`, `:554`, `:589`, `:605` (SKIP LOCKED); `:191`, `:207`, `:217` (advisory) | job claim, reclaim, admission locks | read-set for admission (proven, L0: `admitJob` two overlapping delegated admissions at a cap of one never both insert, `test/multiuser-lock-skips.serial.test.ts`); claim and reclaim are one store write each and need the host's lease fence in multi-user mode (L5) | Minion claim and admission (coalesce key, quota, max waiting). `:554` reclaims a job whose `lock_until` has passed. |
+| E5 | `src/core/engine-sql/persistence-claims.ts:114`, `:263`; `persistence-effect-scans.ts:68`; `src/core/persistence/journal.ts:839` (`claimNextWrite`) | write and effect claims | read-set (proven, L0: `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `select_claimable_write_never_hands_one_request_to_two_claimants`, `select_claimable_effect_never_hands_one_effect_to_two_claimants`); the claim stamps need the host's lease fence (L5) | FIFO claim of the next write request or effect (SKIP LOCKED). |
+| E6 | `src/core/engine-sql/page-body.ts:213` (advisory per page id), `:530` (SKIP LOCKED) | page-body chunk rewrite | read-set (proven, L0: the only marked site is `lockBodyStagingState`, `rust/crates/gbrain-store/tests/multiuser_lock_skips.rs` `lock_body_staging_state_refuses_when_the_staging_moved`) | Per-page chunk rewrite mutex; SKIP LOCKED for the chunk sweep. |
+| E7 | `src/core/engine-sql/telemetry.ts:184`, `:204` (SKIP LOCKED prune) | operation and MCP log prune | read-set (holds, L0: two overlapping prunes delete each old row once, `test/multiuser-lock-skips.serial.test.ts`); one store write, not a skip site | Each prune takes different rows. |
+| E8 | `src/core/engine-sql/files-ops.ts:242` (FOR SHARE in INSERT ... SELECT) | files insert with page id | read-set (holds, L0: a page rewrite between the file insert and the commit reruns it, `test/multiuser-lock-skips.serial.test.ts`) | Page slug read as the insert value. |
+| E9 | `src/core/persistence/git-door.ts:65` (`sourceCanonicalGit`, FOR SHARE with `lock`) | strict-source check inside publication | not on Rust (raw SQL refuses); no multi-user path | Source canonical flag stays put during publication. |
+| E10 | `src/core/persistence/git-conversion.ts:1125-1127` (raw `SELECT ... FOR UPDATE`, then raw `UPDATE`) | parked-effect reclassify | not on Rust (raw SQL refuses); no multi-user path | Parked effect and page declared class change together. |
+| E11 | `src/core/rust-engine/store-members/cli-sources.ts:107` (`lockSourceForUpdate`, no-op) | publication transaction source lock | read-set (proven, L0: `lockSourceForUpdate` reads the source row in multi-user mode, `test/multiuser-lock-skips.serial.test.ts`); the publication's own reads are what the commit validates | Publication holds the source against other writers. |
 | E12 | `src/core/rust-engine/store-members/segmented-writes.ts:88` (`lockSegmentedGenerationPage`) | segmented generation page row | read-set | Generation page row read under lock. |
 | E13 | `src/core/rust-engine/store-members/embedding-install.ts:30` (`lockEmbeddingSwitch`, no-op) | embedding install and switch | read-set | Switch cannot flip inside the install write. |
 | E14 | `src/core/rust-engine/store-members/effect-scans.ts:62` (`lockEffectRow`) | effect row for settle | read-set | Effect row locked before settle. |
 | E15 | `src/core/rust-engine/store-members/facts-conversation.ts:120` (`lockPageById`) | page lock for conversation relink | read-set | Page row locked for relink. |
-| E16 | `src/core/rust-engine/store-members/managed-sync-orphans.ts:330` (`retireManagedSyncPassSlugMode`, reads cycle locks at `:333-335`) | managed sync slug-mode retire | needs-review | Obligation removed only while no pass holds the drain lease. |
+| E16 | `src/core/rust-engine/store-members/managed-sync-orphans.ts:330` (`retireManagedSyncPassSlugMode`, reads cycle locks at `:333-335`) | managed sync slug-mode retire | read-set (proven, L0: the cycle-lock row read reruns on a lock taken under a host lease, `test/multiuser-lock-skips.serial.test.ts`, with L5's fenced writer) | Obligation removed only while no pass holds the drain lease. |
 | E17 | `src/core/rust-engine/store-members/write-misc.ts:35` (`readScopeSourceConfigs` with `lock`) | scope source check | read-set | Source configs in id order, FOR SHARE or FOR UPDATE. |
 | E18 | `src/core/rust-engine/store-members/persistence.ts:167` (`shareLockWriteCredential`, no-op) | credential share lock for revocation | read-set | Revocation waits for the credential read. |
 
-Counts: cas 3, needs-review 16, read-set 52, single_flight 4 (75 sites). Callbacks with an effect outside the store are a separate audit (a rerun repeats them); its fixes are listed in the lane L1 report.
+Counts: cas 3, needs-review 0 (L0: 16 proven or shown to hold, 2 not on Rust; every marked skip, 111 of 111, has a proof row), read-set 52, single_flight 4 (75 sites). L0's tables `rust/crates/gbrain-store/src/lock_skips.rs` (32 Rust sites) and `src/core/rust-engine/lock-skip-guarantees.ts` (79 TypeScript sites) are the source of truth: a skip passes in multi-user mode only with a row there. Callbacks with an effect outside the store are a separate audit (a rerun repeats them); its fixes are listed in the lane L1 report.
 
 ## Appendix: transaction callback audit under multi-user mode (lane L1)
 
@@ -1530,6 +1968,15 @@ owner page repair file (the lost run's file is put back first), publish redactio
 access restamp count (counted after the commit), unmanaged belief point report (reset per run). Tests that fail without
 the fix: `test/optimistic-callback-rerun.test.ts` (restamp, backup restore, connector cleanup) and
 `test/provenance-drift-7891.test.ts` (owner page repair). The other fixes have no rerun test yet.
+
+L0 (Nov 25): the 44 scan-flagged callbacks were read by hand again: 31 safe, 13 hazards (5 on paths Rust runs today:
+publish redaction audit line, access restamp count, owner page repair, the two links effects; 8 not on Rust yet: facts
+insert warnings, MCP grant handoff file, derivation sweep flags, company-brain approval receipt, effective-date backfill
+counts, sync-pass marker and dangling-link counts, reconcile backup unlink, connector retry admission). Each hazard has a
+rerun test that failed before its fix (`test/optimistic-callback-rerun-l0.test.ts`); all 13 are fixed, including the
+owner page repair case where the concurrent writer moved the page (the lost run's file is now put back). The MCP grant
+handoff file is removed per run rather than written after the commit, which would lose the only copy of the secret on a
+crash; a rerun that runs out of retries can still leave one file, as before.
 
 Not safe until audited when their members are served on Rust (the callback keeps state across a run today):
 `src/commands/sources-git-gap.ts` (cursor, census), `src/core/persistence/rows-behind.ts` (cursor, ids), `src/core/mentions/pass.ts`

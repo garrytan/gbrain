@@ -10,7 +10,8 @@
 //! - `B 'c' <page id> <chunk index>` -> a chunk vector (the vector value below).
 //! - `B 't' <take id>` -> a take vector (the vector value below).
 //! - `B 'g'` -> the vector generation, u64 BE. It goes up by one in the transaction of every
-//!   vector write or delete, so a reader can tell that its cached vectors are out of date.
+//!   vector write or delete, so a reader can tell that its cached vectors are out of date. The raise
+//!   reads nothing (`KvWrite::add_u64_be`), so writers of different pages never conflict on it.
 //! - `B 's' <page id>` -> the page's embedding signature (PGLite's `pages.embedding_signature`),
 //!   UTF-8.
 //! - `B 'b' <page id>` -> the page's embedding ledger row (`page_embedding_budget`).
@@ -323,10 +324,12 @@ pub fn vector_generation(read: &dyn KvRead) -> Result<u64> {
     }
 }
 
-/// Raises the vector generation by one, in `tx`.
+/// Raises the vector generation by one, in `tx`. The raise reads nothing (`KvWrite::add_u64_be`), so
+/// writers of vectors for different pages never conflict on the generation: in multi-user mode the
+/// add applies to the latest committed value at commit, so every committed vector change still
+/// gives the generation a value no other committed state had.
 fn bump_generation(tx: &mut dyn KvWrite) -> Result<()> {
-    let next = vector_generation(&*tx)? + 1;
-    tx.put(&generation_key(), &next.to_be_bytes())
+    tx.add_u64_be(&generation_key(), 1)
 }
 
 /// Writes a chunk vector and raises the generation.
@@ -606,19 +609,35 @@ fn applying_holds(read: &dyn KvRead) -> Result<Vec<ApplyingHold>> {
 fn page_contexts(read: &dyn KvRead) -> Result<Vec<PageCtx>> {
     let mut pages = all_pages(read)?;
     pages.sort_by_key(|p| p.id);
-    let mut out = Vec::with_capacity(pages.len());
-    for page in pages {
-        let chunks = read_chunks(read, page.id)?;
-        let view = read_segment_view(read, page.id)?;
-        let signature = read_signature(read, page.id)?;
-        out.push(PageCtx {
-            page,
-            signature,
-            chunks,
-            view,
-        });
+    pages
+        .into_iter()
+        .map(|page| page_context(read, page))
+        .collect()
+}
+
+/// [`page_contexts`] for only the pages that hold a chunk record with one of `chunk_ids`, found
+/// by their keyed entries (`keyed_index.rs`): the same contexts, in the same order, that a
+/// chunk-id read keeps from the full list.
+fn page_contexts_holding(read: &dyn KvRead, chunk_ids: &HashSet<u64>) -> Result<Vec<PageCtx>> {
+    let mut out = Vec::new();
+    for id in crate::keyed_index::pages_holding_chunks(read, chunk_ids)? {
+        if let Some(page) = crate::pages::read_page_by_id(read, id)? {
+            out.push(page_context(read, page)?);
+        }
     }
     Ok(out)
+}
+
+fn page_context(read: &dyn KvRead, page: PageRecord) -> Result<PageCtx> {
+    let chunks = read_chunks(read, page.id)?;
+    let view = read_segment_view(read, page.id)?;
+    let signature = read_signature(read, page.id)?;
+    Ok(PageCtx {
+        page,
+        signature,
+        chunks,
+        view,
+    })
 }
 
 pub(crate) fn read_signature(read: &dyn KvRead, page_id: u64) -> Result<Option<String>> {
@@ -1156,7 +1175,7 @@ impl Store {
         let wanted: HashSet<u64> = ids.iter().copied().collect();
         let read = self.read()?;
         let mut out = Vec::new();
-        for ctx in page_contexts(&*read)? {
+        for ctx in page_contexts_holding(&*read, &wanted)? {
             if !ctx.sealed() {
                 continue;
             }
@@ -1186,7 +1205,7 @@ impl Store {
         let wanted: HashSet<u64> = ids.iter().copied().collect();
         let read = self.read()?;
         let mut out = Vec::new();
-        for ctx in page_contexts(&*read)? {
+        for ctx in page_contexts_holding(&*read, &wanted)? {
             if !ctx.sealed() {
                 continue;
             }

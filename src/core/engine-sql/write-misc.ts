@@ -2,7 +2,8 @@
  * The statements a page write ran through `executeRaw` that belong to no other storage domain
  * (docs/research/rust-put-write-path.md): the source-state reads of admission, publication and effect recovery, the
  * shared-skillpack screen, the writer-binding read of ownership, the chronicle retire check, the access-member
- * read of `brainServes`, memory-proposal upkeep and the path attach of `sources add`. Each function keeps the statement text its call site ran, so PGLite
+ * read of `brainServes`, the credential-holder read of whoami's `shared`, memory-proposal upkeep and the path attach of
+ * `sources add`. Each function keeps the statement text its call site ran, so PGLite
  * and Postgres answer exactly as before; a Rust brain answers from its store
  * (rust/crates/gbrain-store/src/write_misc.rs, rust/docs/store/write_misc.md).
  */
@@ -162,6 +163,38 @@ export function listSharedSkillPackRoots(exec: LegacyUnscopedRead, hostId: strin
       LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid`, [hostId]);
 }
 
+/** Whether source incarnation `incarnation` of `sourceId` holds a shared skillpack row (ghost-pages.ts, #6910). */
+export async function hasSharedSkillPack(exec: LegacyUnscopedRead, sourceId: string, incarnation: string): Promise<boolean> {
+  const rows = await exec.executeRaw('SELECT 1 FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [sourceId, incarnation]);
+  return rows.length > 0;
+}
+
+/**
+ * #6910 (shared-skills/knowledge-guard.ts sharedPackMember): whether one of `paths` (source-relative, `/`-separated) is a
+ * file of a live skill head's current revision of the source incarnation, or lies under a live skill's `skills/<name>/`.
+ */
+export async function isSharedSkillPackMember(exec: LegacyUnscopedRead, sourceId: string, incarnation: string, paths: string[]): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ member: boolean }>(`SELECT EXISTS (SELECT 1 FROM shared_skill_heads h
+      JOIN shared_skill_revisions r ON r.source_id=h.source_id AND r.source_incarnation=h.source_incarnation AND r.pack_id=h.pack_id AND r.name=h.name AND r.revision=h.revision
+      WHERE h.source_id=$1 AND h.source_incarnation=$2::uuid AND NOT h.deleted AND (
+        EXISTS (SELECT 1 FROM jsonb_array_elements(r.files) f WHERE f->>'path' = ANY($3::text[]))
+        OR EXISTS (SELECT 1 FROM unnest($3::text[]) p WHERE starts_with(p, 'skills/' || h.name || '/')))) AS member`, [sourceId, incarnation, paths]);
+  return row?.member === true;
+}
+
+/** The recorded file aliases of page `slug` of `sourceId`, soft-deleted or live (the knowledge guard's screen, #6910). */
+export function readPageFileAliases(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<Array<{ source_path: string | null; source_uri: string | null }>> {
+  return exec.executeRaw<{ source_path: string | null; source_uri: string | null }>(
+    'SELECT source_path,source_uri FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
+}
+
+/** Page `slug` of `sourceId` when it is a tombstone (soft-deleted), with its recorded source path; null otherwise (#7345). */
+export async function readPageTombstoneSourcePath(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<{ source_path: string | null } | null> {
+  const [row] = await exec.executeRaw<{ source_path: string | null }>(
+    'SELECT source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NOT NULL', [sourceId, slug]);
+  return row ?? null;
+}
+
 /** A source's #5182 per-host Git-durability opt-in: null until an operator records one. */
 export type GitDurabilitySetting = 'enabled' | 'disabled' | null;
 
@@ -264,6 +297,20 @@ export async function listActiveAccessMembers(exec: LegacyUnscopedRead): Promise
  */
 export async function hasLabelledOnlyMember(exec: LegacyUnscopedRead): Promise<boolean> {
   return (await exec.executeRaw('SELECT 1 FROM access_members WHERE labelled_only LIMIT 1')).length > 0;
+}
+
+/**
+ * whoami's `shared` read (access/serves.ts brainShared): one row when an enabled member other than the owner exists, or a
+ * live (unrevoked) token or live (undeleted) OAuth client bound to a member other than the owner. `deleted_at` is read
+ * through to_jsonb so a schema without the column reads as no deletion.
+ */
+const NON_OWNER_ACCESS_HOLDER_SQL = `SELECT 1 AS n FROM access_members WHERE disabled_at IS NULL AND tombstoned_at IS NULL AND id <> $1
+      UNION ALL SELECT 1 FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL AND member_id <> $1
+      UNION ALL SELECT 1 FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL AND member_id IS NOT NULL AND member_id <> $1 LIMIT 1`;
+
+/** Whether anyone besides `ownerMemberId` holds access here (an empty owner counts every enabled member). */
+export async function hasNonOwnerAccessHolder(exec: LegacyUnscopedRead, ownerMemberId: string): Promise<boolean> {
+  return (await exec.executeRaw(NON_OWNER_ACCESS_HOLDER_SQL, [ownerMemberId])).length > 0;
 }
 
 /**

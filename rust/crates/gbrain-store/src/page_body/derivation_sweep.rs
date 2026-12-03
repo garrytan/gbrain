@@ -441,6 +441,42 @@ mod tests {
     }
 
     #[test]
+    fn hiding_derived_pages_notes_each_page_on_the_sweeps_of_its_source() {
+        let store = crate::test_support::store();
+        let meta: SegmentedPageMeta = args(json!({ "type": "note", "title": "a" }));
+        let shell = |slug: &str| {
+            store
+                .create_segmented_page_shell(slug, &meta, &args(json!({ "sourceId": "default" })))
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap()
+        };
+        let (live, hidden) = (shell("notes/live"), shell("notes/hidden"));
+        store
+            .record_derivation_purge_row(&args(json!({ "requestId": "d0000000-0000-4000-8000-0000000000d1", "sourceId": "default",
+                "needles": [" alice likes tea "], "patterns": ["%alice%likes%tea%"], "pageIds": [] })))
+            .unwrap();
+        store
+            .soft_delete_page("notes/hidden", Some("default"))
+            .unwrap();
+        let noted = |store: &Store| {
+            records_of_source(&*store.read().unwrap(), "default").unwrap()[0]
+                .noted
+                .clone()
+        };
+        assert_eq!(noted(&store), vec![hidden as u64]);
+        // `softDeleteDerivedPages` hides the page the same way, so the sweep checks it again too; a page it finds
+        // hidden already is not newly in scope.
+        let hide = |ids: &[i64]| {
+            store
+                .soft_delete_derived_pages(&args(json!({ "ids": ids, "sourceId": "default" })))
+                .unwrap()
+        };
+        assert_eq!(hide(&[live, hidden]).len(), 2);
+        assert_eq!(noted(&store), vec![hidden as u64, live as u64]);
+    }
+
+    #[test]
     fn a_record_kept_before_the_source_index_existed_is_found_after_the_repair_at_open() {
         use crate::OpenOptions;
         use crate::env::SystemEnv;

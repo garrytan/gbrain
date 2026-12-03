@@ -365,13 +365,14 @@ export async function loadSyncEligibility(engine: BrainEngine, context: Pick<Man
     .split(/[\n,]/).map(v => v.trim()).filter(Boolean)].map(v => v.endsWith('/') ? `${v}**` : v))];
   // GBRA-150: a typed nested metafile is a page, judged at its depth below the source root by the bytes the import reads.
   const metafileHeads = gitMetafileHeads(context.gitRoot, metafileRead.commits ?? [context.source.last_commit]);
+  const scopeRel = (path: string) => scope && path.startsWith(`${scope}/`) ? path.slice(scope.length + 1) : path;
   const metafilePage = metafilePagePredicate(await readMetafilePagesMode(engine),
     metafileRead.working ? firstMetafileHead(diskMetafileHeads(nativeGitRoot), metafileHeads.read) : metafileHeads.read,
-    path => scope && path.startsWith(`${scope}/`) ? path.slice(scope.length + 1) : path);
+    scopeRel);
   // Reserved skillpack paths belong to the shared skill publisher; the managed importer always refuses them.
   const eligible = (path: string) => (!scope || path.startsWith(`${scope}/`)) &&
     !matchesAnyGlob(scope ? path.slice(scope.length + 1) : path, exclude) && !isReservedSkillBundlePath(sourcePath(path)) &&
-    isSyncable(path, { strategy: strategy as 'markdown', includeHidden, metafilePage });
+    isSyncable(path, { strategy: strategy as 'markdown', includeHidden, metafilePage, ...(scope ? { scopeRel } : {}) });
   return { scope, slugMode, nativeRoot, nativeGitRoot, eligible, sourcePath, metafileHeads };
 }
 /** The cursor bound: entries and serialized bytes one frozen manifest may hold. */

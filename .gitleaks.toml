@@ -47,6 +47,14 @@ regexTarget = "secret"
 regexes = ['''^[0-9a-f]{64}$''']
 
 [[allowlists]]
+description = "Generated shadow adapter table: one sha256 digest per adapter file, keyed by file path"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/shadow/adapter-digests\.generated\.ts$''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']
+
+[[allowlists]]
 description = "Generated admin curl example reads the secret from an environment variable"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -71,9 +79,17 @@ regexTarget = "secret"
 regexes = ['''^sb_publishable_[A-Za-z0-9_-]+$''']
 
 [[allowlists]]
+description = "gbrain telemetry's copy of the same public Supabase publishable key (calls two edge functions; reads and writes no table)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/core/telemetry/endpoint\.ts$''']
+regexTarget = "secret"
+regexes = ['''^sb_publishable_[A-Za-z0-9_-]+$''']
+
+[[allowlists]]
 description = "The skill resolver's tokenizer id, a version label named TOKENIZER_ID"
 targetRules = ["generic-api-key"]
 condition = "AND"
-paths = ['''^src/core/skills/resolver/tokenize\.ts$''']
+paths = ['''^src/core/skills/resolver/tokenize\.ts$''', '''^test/fixtures/skill-resolver/tokenizer-vectors\.json$''', '''^test/skill-resolver\.test\.ts$''', '''^test/skill-resolver-hook-lane\.test\.ts$''']
 regexTarget = "secret"
-regexes = ['''^gbrain-skill-lex-v1$''']
+regexes = ['''^gbrain-skill-lex-v[12]$''']

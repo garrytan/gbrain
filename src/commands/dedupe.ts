@@ -108,8 +108,8 @@ classes             count the pairs of person pages by class and by what would h
                     shared ids, emails and phones (C1 to C7), your email pages (E1, E3, E4) and chat pages (M1 to M3);
                     changes nothing
   --exa             also search the web (Exa) for pairs that would otherwise wait: needs EXA_API_KEY and
-                    ${EXA_SWITCH_KEY} on; sends only a name plus one company or job title, never for a private,
-                    family or minor page; cached, and capped per run and in total
+                    ${EXA_SWITCH_KEY} on; sends only a name plus one work clue (company, job title or company-site
+                    label), never for a private, family or minor page; cached, and capped per run and in total
   --dry-run         with --exa: count the queries a run would send and their cost; sends nothing
 sample              a seeded random sample of one class's pairs with their evidence, for labelling; changes nothing
   --class <class>   ${PAIR_CLASSES.join(', ')}
@@ -122,7 +122,7 @@ auto                list the pairs of person pages joined automatically, in the 
                     sources, is linked; C7, two pages in one source with the same name and a shared id, is collapsed
                     (the newer page gets merged_into the older one, which gains its name as an alias; only
                     frontmatter changes, in one commit on a source with a repository); a pair with a family, minor or
-                    non-person page, names that disagree unless one is a handle, a contradiction, a page in two such
+                    non-person page, names that disagree unless one is a handle, transliteration or recorded former name, a contradiction, a page in two such
                     pairs (in any source), or a page already in an identity group is set aside; changes nothing
   --apply           do it: one "same" decision per C2 pair (decided_by dedupe:auto:<class>) and one write per
                     collapse, each printed with the gbrain dedupe undo command that takes it back (a later --apply

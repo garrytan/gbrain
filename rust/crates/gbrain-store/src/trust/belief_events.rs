@@ -15,7 +15,7 @@
 //!   [`super::belief_coverage`]). No Rust brain could hold a baseline event before this index was
 //!   written (enabling the ledger refused on Rust until then), so it needs no format bump.
 //! - `t 0x0b source \0 claim_fp \0 id` -> the event's incarnation: the `belief_events_claim_fp`
-//!   index (the `later_private` read), for an event with a claim fingerprint.
+//!   index, for an event with a claim fingerprint (written with the event; the belief history read no longer reads it).
 //!
 //! Ids come from the `belief_events` counter and start at 1. A row whose event key is already
 //! recorded still takes an id, as the `BIGSERIAL` default does before `ON CONFLICT DO NOTHING`

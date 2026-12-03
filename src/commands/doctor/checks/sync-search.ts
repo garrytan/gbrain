@@ -136,7 +136,7 @@ export const linksExtractionLagEntry: DoctorEntry = {
 };
 
 async function runSearchMode(ctx: DoctorContext): Promise<Check[]> {
-  const { doFix, dryRun, progress } = ctx;
+  const { progress } = ctx;
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
 
@@ -161,15 +161,67 @@ async function runSearchMode(ctx: DoctorContext): Promise<Check[]> {
     // surfacing via the batch-retry audit JSONL. Codex H-9 thresholds.
     progress.heartbeat('batch_retry_health');
     checks.push(await checkBatchRetryHealth(engine));
+  }
+  return checks;
+}
+
+export const searchModeEntry: DoctorEntry = {
+  name: 'search_mode',
+  emits: [
+    'search_mode',
+    'synopsis_tier_coverage',
+    'hidden_by_search_policy',
+    'eval_drift',
+    'reranker_health',
+    'batch_retry_health',
+  ],
+  run: runSearchMode,
+};
+
+async function runWedgedQueue(ctx: DoctorContext): Promise<Check[]> {
+  const { progress } = ctx;
+  const engine = connectedEngine(ctx);
+  const checks: Check[] = [];
+  if (engine !== null) {
     // issue #1801 wedged_queue — alive-but-wedged worker (claimable work
     // waiting, zero live-lock active, stale completions) as a health error.
     progress.heartbeat('wedged_queue');
     checks.push(await computeWedgedQueueCheck(engine));
+  }
+  return checks;
+}
+
+export const wedgedQueueEntry: DoctorEntry = {
+  name: 'wedged_queue',
+  emits: ['wedged_queue'],
+  run: runWedgedQueue,
+};
+
+async function runOrphanedPrivateQueue(ctx: DoctorContext): Promise<Check[]> {
+  const { progress } = ctx;
+  const engine = connectedEngine(ctx);
+  const checks: Check[] = [];
+  if (engine !== null) {
     progress.heartbeat('orphaned_private_queue');
     checks.push(await computeOrphanedPrivateQueueCheck(engine));
     // #2194 fix #5 — autopilot fan-out vs worker concurrency mismatch.
     progress.heartbeat('autopilot_fanout_concurrency');
     checks.push(await computeAutopilotFanoutConcurrencyCheck(engine));
+  }
+  return checks;
+}
+
+export const orphanedPrivateQueueEntry: DoctorEntry = {
+  name: 'orphaned_private_queue',
+  emits: ['orphaned_private_queue', 'autopilot_fanout_concurrency'],
+  run: runOrphanedPrivateQueue,
+};
+
+async function runGoogleOauth(ctx: DoctorContext): Promise<Check[]> {
+  const { progress } = ctx;
+  const engine = connectedEngine(ctx);
+  const checks: Check[] = [];
+  if (engine !== null) {
     // v0.47 google connector: credential-vault health incl. the day-6
     // Testing-mode expiry warning (zero-network; live probes live in
     // `gbrain google status`).
@@ -178,6 +230,21 @@ async function runSearchMode(ctx: DoctorContext): Promise<Check[]> {
       const { computeGoogleOauthCheck } = await import('./google-oauth.ts');
       checks.push(await computeGoogleOauthCheck());
     }
+  }
+  return checks;
+}
+
+export const googleOauthEntry: DoctorEntry = {
+  name: 'google_oauth',
+  emits: ['google_oauth'],
+  run: runGoogleOauth,
+};
+
+async function runGraphSignalsCoverage(ctx: DoctorContext): Promise<Check[]> {
+  const { doFix, dryRun, progress } = ctx;
+  const engine = connectedEngine(ctx);
+  const checks: Check[] = [];
+  if (engine !== null) {
     // v0.40.4 graph_signals_coverage — global inbound-link density when
     // graph_signals is enabled in the active mode bundle.
     progress.heartbeat('graph_signals_coverage');
@@ -236,19 +303,9 @@ async function runSearchMode(ctx: DoctorContext): Promise<Check[]> {
   return checks;
 }
 
-export const searchModeEntry: DoctorEntry = {
-  name: 'search_mode',
+export const graphSignalsCoverageEntry: DoctorEntry = {
+  name: 'graph_signals_coverage',
   emits: [
-    'search_mode',
-    'synopsis_tier_coverage',
-    'hidden_by_search_policy',
-    'eval_drift',
-    'reranker_health',
-    'batch_retry_health',
-    'wedged_queue',
-    'orphaned_private_queue',
-    'autopilot_fanout_concurrency',
-    'google_oauth',
     'graph_signals_coverage',
     'junk_entity_hubs',
     'brainstorm_health',
@@ -269,5 +326,5 @@ export const searchModeEntry: DoctorEntry = {
     'type_proliferation',
     'dangling_aliases',
   ],
-  run: runSearchMode,
+  run: runGraphSignalsCoverage,
 };

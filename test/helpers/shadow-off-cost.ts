@@ -25,8 +25,8 @@ export interface ProbeResult {
   wire: string[];
 }
 
-/** The shadow modules that hold the follow hook and the wrapper that carries it. state.ts is the factory's own off-switch check and is allowed. */
-export const HOOK_MODULES = ['attach.ts', 'wrapper.ts', 'follow.ts', 'follower.ts', 'invalidations.ts'] as const;
+/** The shadow modules that hold the follow hook, the wrapper that carries it and the reconciler (its exit step runs at disconnect). state.ts is the factory's own off-switch check and is allowed. */
+export const HOOK_MODULES = ['attach.ts', 'wrapper.ts', 'follow.ts', 'follower.ts', 'invalidations.ts', 'reconcile.ts'] as const;
 
 const PROBE = join(import.meta.dir, 'shadow-off-cost-probe.ts');
 

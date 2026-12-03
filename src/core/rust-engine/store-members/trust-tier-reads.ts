@@ -16,8 +16,8 @@
  *  - `readBeliefHistoryRows` and `listVisibleBeliefLifetimes` for a caller whose remote read floor is not the page
  *    policy of no readers (a labelled-only caller);
  *  - `listValidTimeIdentities` under `excludePrivate`, and `pickValidTimeEdition` always, for a caller whose page or
- *    snapshot policy is neither the no-caller one nor the canonical one for its reader identity and private-readable
- *    sources (a labelled-only, owner, audience or lineage caller; the pick reports every row's visibility);
+ *    snapshot policy is neither the no-caller one, the canonical one for its reader identity and private-readable
+ *    sources, nor a labelled-only caller's (an owner, audience or lineage caller; the pick reports every row's visibility);
  *  - `pickValidTimeEdition` on a date that is not `YYYY-MM-DD`, rather than guess at Postgres's text order, and over
  *    a history PGLite would have pruned (more large inline versions than it keeps, a segmented version, a long
  *    holding page): the store never prunes, so its answer would count editions PGLite no longer has and miss the gap
@@ -152,7 +152,7 @@ export const readBeliefHistoryRows: Member<'readBeliefHistoryRows'> = async (bra
   const rows: Array<Record<string, unknown>> = await storeCall({ member }, () => brain.readBeliefHistoryRows({
     sourceId: q.sourceId, slug: q.slug, subjectKey: q.subjectKey, afterId: q.afterId, limit: q.limit,
     recordedAfter: q.recordedAfter, recordedUntil: q.recordedUntil, subjectKeys: q.subjectKeys ? [...q.subjectKeys] : null,
-    beforeId: q.beforeId, descending: q.descending, floor,
+    beforeId: q.beforeId, descending: q.descending, remote: q.remote === true, takesHolders: q.takesHolders ? [...q.takesHolders] : null, grantedSources: q.grantedSources ? [...q.grantedSources] : null, floor,
   }));
   // PGLite answers timestamptz columns as dates.
   return rows.map(r => ({ ...r, recorded_at: asDate(r.recorded_at), source_time: asDate(r.source_time) }));

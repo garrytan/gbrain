@@ -1,9 +1,14 @@
 # Rust engine (experimental)
 
-This folder holds an optional Rust engine for gbrain. Nothing in gbrain uses it yet. Today it is a
-small Node-API addon that proves the pieces a Rust engine needs: that Bun can load it, call it,
-cancel its work, survive its panics and shut it down cleanly. You do not need Rust to build, test
-or run gbrain.
+This folder holds an optional Rust engine for gbrain: a Node-API addon (`crates/gbrain-napi`) over a brain
+store (`crates/gbrain-store`, see "The brain store"). A brain whose config sets `engine: 'rust'` and an absolute
+`database_path` opens it through `src/core/engine-construct.ts` (the `rust` case), which loads only a verified
+cached addon or the development override (`src/core/rust-engine/addon-loader.ts`); no other engine loads it. The
+TypeScript engine (`src/core/rust-engine.ts`) serves the BrainEngine members listed in
+`src/core/rust-engine/store-members/index.ts` from the store and refuses every other member with
+`engine_capability_missing` (`src/core/rust-engine/members.ts`). The store has more native methods than those
+members call. The smoke scripts here prove that Bun can load the addon, call it, cancel its work, survive its panics
+and shut it down cleanly. You do not need Rust to build, test or run gbrain.
 
 ## What you need
 
@@ -118,7 +123,7 @@ Rules for every method:
 - One process owns a brain. A second `open`, from this process or another, rejects `store_locked`
   while the first is open; nothing is waited for.
 - `FORMAT` is read before the records are opened. A `format_version` this build does not read
-  (`addon.formatVersions` lists them) rejects `format_unknown` and nothing is written. A missing
+  (`addon.formatVersions` lists them: the native line, with the one number 19, which only a seeded shadow store carries, below its newest) rejects `format_unknown` and nothing is written. A missing
   `FORMAT` is rebuilt from the records. Every format number, its upgrade and what an older build
   does with a newer brain are in [`docs/store/format.md`](docs/store/format.md).
 - Multi-user mode (off by default) adds commit positions, an optional commit log written with the
@@ -129,19 +134,22 @@ Rules for every method:
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `new Brain(pool)` | the handle, closed | `PGLiteEngine` constructor |
-| `brain.open(path, options?)` | `{ brain_id, format_version, schema_version, created }` | `connect` and `initSchema` |
+| `brain.open(path, options?)` | `{ brain_id, format_version, schema_version, created, serialized_transactions }` | `connect` and `initSchema` |
 | `brain.close()` | `undefined`; a closed handle is a no-op | `disconnect` |
 | `brain.info()` | the same record as `open` | `readBrainIdentity` (`persistence/identity.ts`) |
 | `brain.isOpen` | `boolean` (a getter, not a promise) | none |
+| `brain.serializedTransactions` | `boolean`, or `null` while closed (a getter, not a promise): the store's `serialized_transactions` capability, true while explicit transactions hold the writer | none |
 
 `options` is `{ schemaVersion?: number, createdBy?: string, concurrentWrites?: boolean,
 embeddingModel?: string, embeddingDimensions?: number, chunkStrategy?: string,
-writeGateDetectorVersion?: number }`. `schemaVersion` is what a fresh brain stores as config
+writeGateDetectorVersion?: number, withholdSerializedTransactions?: boolean, keepSeedFormat?: boolean }`. `schemaVersion` is what a fresh brain stores as config
 `version`; pass `LATEST_SCHEMA_VERSION`. `embeddingModel`, `embeddingDimensions` and `chunkStrategy`
 are config entries a fresh brain records ([docs/store/config.md](docs/store/config.md));
 `writeGateDetectorVersion` is the detector version of the write gate's scan baseline;
 `concurrentWrites` lets many write transactions run at once (off unless true or
-`GBRAIN_RUST_CONCURRENT_WRITES=1`). `close` waits for calls already running, then gives up the lock.
+`GBRAIN_RUST_CONCURRENT_WRITES=1`). `withholdSerializedTransactions` is a test seam: the store opens without promising
+`serialized_transactions`, so every lock skip refuses (off unless true). `keepSeedFormat` leaves a store that holds a seed record at its format number
+instead of moving it to 19 on open; only the shadow seed's resume uses it ([docs/store/format.md](docs/store/format.md)). `close` waits for calls already running, then gives up the lock.
 
 ### Methods by family
 
@@ -158,7 +166,7 @@ chunks, version, admit, finish, link, batch link, unlink, walk, backlinks, timel
 batch, timeline read), the clock and ids the store sees, and where the disk crashes, tears
 a write, fails an fsync or lies about one. After a reboot the recovered records must equal the
 replay of a prefix of the acknowledged commits (nothing lost, the batch in flight all or nothing),
-and the store's own invariants must hold: id index, chunks against postings, index totals, journal
+and the store's own invariants must hold: id index, chunk records (and no legacy word posting, which store format 14 dropped), index totals, journal
 index and outstanding counters, each link against its three index keys and its pages, and each
 timeline entry against its dedup key, its page and the page's newest-entry time. A control run (every fsync lies, the checker is told the disk was
 honest) must report violations, or the harness is blind.
@@ -204,20 +212,26 @@ Errors from the addon are real `Error` objects with a `code`:
 | `store_missing` | `open` with `createMissing: false` found no brain in the directory (no `FORMAT`, no record file). Nothing was created. The TypeScript wrapper maps it to `brain_missing`. |
 | `format_unknown` | `FORMAT` or the format record is not a version this build reads. Nothing was written. |
 | `store_closed` | The brain is not open on this handle. |
+| `engine_swap_write_fenced` | An engine swap run fences the store until its route probe passes (`gbrain_store::swap_fence`, [docs/store/swap-fence.md](docs/store/swap-fence.md)). Nothing was written. The message names the run; the TypeScript wrapper maps it to the typed `engine_swap_write_fenced` refusal. |
 | `store_io` | The file system or the storage engine failed; the write did not commit. |
 | `store_corrupt` | The records fail their integrity check, or `FORMAT` names another brain. A restore rotates the brain id in the format record first and `FORMAT` after; a `FORMAT` that still names the id the record says it rotated from is stale, not another brain, and the next open rebuilds it. Restores run one at a time in a process, and a restore first brings a stale `FORMAT` up to the id the record holds before it commits another rotation, so `FORMAT` is never more than one rotation behind; if that write fails it refuses with `store_io` and changes nothing. |
 | `invalid_state` | The call does not fit the handle's state (`open` on an open handle; `restoreQuarantine` inside a transaction, or with a restore id already applied), or `finishWrite` met a request that already ended. |
 | `lease_lost` | Multi-user mode: a lease fence failed (`leases.rs`). The message is JSON `{ reason, name, epoch, current_epoch }`; `reason` is `not_found`, `epoch_moved`, `released`, `expired`, `fence_missing` or `claim_epoch_mismatch`. Nothing was written. |
 | `snapshot_cancelled` | `snapshotTo` was cancelled with `snapshotCancel`. It removed what it wrote and released its read before it rejected. |
+| `probe_too_large` | `readTextMentionPages` listed pages whose slugs, titles and projected frontmatter add up to more than 16 MiB. Nothing is returned; list fewer pages. |
 | `read_only_transaction` | A write inside a read-only transaction (Postgres SQLSTATE `25006`). Nothing was written. `restoreQuarantine` on a handle that was opened read-only raises it first, before it repairs `FORMAT` or touches anything else. |
+| `managed_writer_guard` | A write to a guarded row of a managed brain that the writer's scope (`gbrain.write_sources`, `gbrain.git_protocol`, `gbrain.topology_change`) does not cover. The message is JSON `{message, table, constraint, detail}`; the TypeScript wrapper turns it into the error the `managed_writer_guard` trigger raises on Postgres. Nothing was written. |
+| `lease_lost` | A write in a transaction that passed a drain lease fence, after the lock expired, was released or was taken by another holder. The message is the lock id; the wrapper turns it into `LockStolenError`. Nothing was written. |
+| `shadow_reseed_required` | A non-owner read of a shadow copy that was seeded by code that did not copy the owner-only marks of facts, takes and timeline entries (its `owner_only_mirror` marker is absent or `1`, this build needs `2`), or a store the v0.60.766.0 addon wrote that holds a record this build cannot carry over (`seed/format_5.rs`). Nothing was read or changed. The message names the marker and points to [the refusals](docs/store/seed.md#shadow_reseed_required): ask the brain owner to confirm an authoritative primary and approve replacing the shadow copy, then follow the documented shadow reseed steps. |
 | `restore_refused` | `restoreQuarantine` changed nothing: the store holds unfinished write work, a recovery record, a live OAuth client or local writer registration (nothing revokes them yet), activated shared-skill publication, a shared-skill member, delivery batch or policy, or `mcp.publish_skills` on (nothing switches them off yet), or a record of a kind this build has not classified. The message is `<reason>: <count>`, with the kinds named in parentheses for `unclassified_state` (for example `access tokens (jobs 0x2b)`, `OAuth tokens (jobs 0x2c)` or `OAuth codes (jobs 0x2d)`) the ids for `archived_authority` and the names for `shared_skill_state`; the reasons are `pending_requests`, `recovery_required`, `archived_authority`, `shared_skill_state` and `unclassified_state`. (`purge_replay` comes only from `restoreCensus`, for the purge ids the caller passes it; `restoreQuarantine` passes none.) `gbrain backup restore` is to map the census blockers and this error to `restore_step_unsupported`; that command does not call the restore step yet. |
 | `timeout` | Multi-user mode only: a transaction or a key wait passed its caller's deadline. The message starts with the reason (`transaction_deadline: `, `key_wait: `). Nothing was committed. |
 | `unmodeled_input` | An input written in a form the store does not read the way Postgres does (a resolved date with a zone followed by an offset such as `PST+1`, or a date after 2037 in a zone with daylight saving time). Nothing was written; the engine refuses the call as `engine_capability_missing`, naming the member and the input. |
+| `engine_capability_missing` | The store cannot give a guarantee the call relies on; today only `serialized_transactions`, which every lock skip asserts (`Store::assert_serialized_transactions`). The message is `serialized_transactions: <site> ...`. Nothing was read or written; the engine refuses the call as `engine_capability_missing` with that capability. |
 | `invalid_argument` | A malformed argument. `restoreQuarantine` also refuses, changing nothing, a plan whose sources or settings do not match the store, whose settings list leaves one out or names one twice. |
 | `invalid_slug` | The slug failed `validateSlug`. |
 | `source_not_found` | A page write named a source that does not exist. |
 | `page_not_found` | `addTag`, `addPageTagsById`, `createVersion`, `addLink` or `addTimelineEntry` named a page that does not exist. |
-| `page_ambiguous` | `readPageSnapshot` under `requireUnambiguous` found more than one readable page for the identifier. The addon rejects with this code. The TypeScript wrapper converts it to `PageSnapshotAmbiguousError` in `src/core/rust-engine/store-errors.ts` where that mapping exists; master's wrapper does not have it yet, so there the code stays on the error. |
+| `page_ambiguous` | `readPageSnapshot` under `requireUnambiguous` found more than one readable page for the identifier. The addon rejects with this code. The TypeScript wrapper converts it to `PageSnapshotAmbiguousError` in `src/core/rust-engine/store-errors.ts`. |
 | `constraint_violation` | A write breaks a table constraint PGLite enforces: a `linkSource` outside its CHECK, or a `deletePage` whose origin clear collides with another link. |
 | `revision_conflict` | `expectedRevision` does not match the page. |
 | `revision_required` | The page exists and the caller sent `force: false` without `expectedRevision`. |
@@ -244,6 +258,10 @@ can reach.
   prints the result). Call `pool.shutdown(waitMs)` or `process.exit()` to leave early.
 - `new Pool(workers)` starts 1 to 256 threads. If the system refuses a thread, it throws
   `internal_error` and stops the threads it started.
+- `new Pool(workers, readWorkers)` adds 0 to 8 threads that take only calls made through a
+  `brain.withReadLane()` handle. Those calls wait in their own queue, so a read does not wait behind
+  writes that hold every general thread. A general thread takes a waiting general call before a
+  waiting read. The store opens `new Pool(4, 2)` and sends only calls that write nothing there.
 - The callback queue (`Sink`) holds 4 values. That size is fixed at compile time by napi-rs.
 - `rust/bench/` is a separate workspace and is not part of this one.
 - gbrain's addon loader (`src/core/rust-engine/addon-loader.ts`) uses `GBRAIN_RUST_ENGINE_ADDON`

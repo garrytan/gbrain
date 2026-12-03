@@ -27,6 +27,7 @@ import { encodeLengthFrame, readLengthFrames, byteBudget } from '../src/core/rus
 import { OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 import { decodeError, decodeValue, encodeValue, type Wire } from '../src/core/rust-engine/owner-ipc/codec.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import { withMemberClaim } from '../src/core/member-claim.ts';
 import type { ServedServerOptions } from '../src/core/rust-engine/served/session.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -91,6 +92,8 @@ beforeAll(async () => {
     wholeOperations: {
       importFromContent: async () => { ran.push('fn:importFromContent'); return { ok: true }; },
       importFromFile: async () => { ran.push('fn:importFromFile'); return { ok: true }; },
+      engineSwapFence: async () => { ran.push('fn:engineSwapFence'); return null; },
+      engineSwapProbeToken: async () => { ran.push('fn:engineSwapProbeToken'); return null; },
     },
   }))!;
   listener = await listenServed(server, { host: '127.0.0.1', port: 0 });
@@ -262,7 +265,10 @@ describe('positions', () => {
 describe('remote mark and locality', () => {
   test('a remote caller reads, but its write and whole operations are refused on both sides', async () => {
     const c = await client();
-    expect(await withRemoteCaller(true, () => c.request('call', 'getPage', ['r']))).toEqual({ slug: 'r', title: 'T' });
+    // A remote read names its caller's claim (member-claim.ts); with none, the server's source scope reads nothing.
+    const claim = { clientId: 'remote-client', sourceId: 'default', allowedSources: null };
+    expect(await withRemoteCaller(true, () => withMemberClaim(claim, () => c.request('call', 'getPage', ['r'])))).toEqual({ slug: 'r', title: 'T' });
+    expect(await withRemoteCaller(true, () => c.request('call', 'getPage', ['r']))).toBeNull();
     const write = await withRemoteCaller(true, () => c.request('call', 'putPage', ['w'])).then(() => null, (e: unknown) => e as { code?: string });
     expect(write?.code).toBe('engine_capability_missing');
     // A forged frame: remote true with a write still refuses on the server.
@@ -324,6 +330,21 @@ describe('callbacks and transactions over the wire', () => {
 });
 
 describe('the Unix owner socket', () => {
+  test('the engine swap fence and probe token run for a process on the owner socket only, never a network client', async () => {
+    // An owner-token network client that claims to be the trusted local caller is still refused: the swap is local.
+    const c = await client();
+    for (const member of ['engineSwapFence', 'engineSwapProbeToken']) {
+      const refused = await c.request('fn', member, ['read', 'run-n']).then(() => null, (e: unknown) => e as { code?: string });
+      expect(refused?.code).toBe('engine_capability_missing');
+    }
+    expect(ran).toEqual([]);
+    const local = await connectServed(`gbrain+unix://${server.socketPath}`);
+    open.push(local);
+    expect(await local.request('fn', 'engineSwapFence', ['read', 'run-n'])).toBeNull();
+    expect(await local.request('fn', 'engineSwapProbeToken', ['remove', 'run-n'])).toBeNull();
+    expect(ran).toEqual(['fn:engineSwapFence', 'fn:engineSwapProbeToken']);
+  });
+
   test('a v3 hello on the owner socket is served without a token (the kernel proved the peer); v2 stays v2', async () => {
     const c = await connectServed(`gbrain+unix://${server.socketPath}`);
     open.push(c);

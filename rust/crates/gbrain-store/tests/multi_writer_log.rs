@@ -8,9 +8,9 @@
 //! itself runs today against hand-built images, and `the_write_path_check_passes_an_exact_replay_and_fails_each_unlogged_change` shows
 //! it fails a write that bypasses the log, a doctored after-image, and a rollback that left a change.
 //!
-//! `second_host_promotion_keeps_clock_floor_and_positions_multi_writer` moves the primary from host A to host B through the log.
-//! The log applies in process; reasons: `L2 commit log` (apply and promote), `L5 hosts` (fencing the old primary), `L3 server` (the
-//! handover over the wire).
+//! `second_host_promotion_keeps_clock_floor_and_positions_multi_writer` moves the primary from host A to host B through the log, in
+//! process, on the commit-log lane's real follower. Still pending: `L5 hosts` (fencing the old primary) and `L3 server` (the handover
+//! over the wire), in `second_host_promotion_fences_the_old_primary_and_runs_over_the_wire_multi_writer`.
 
 mod common;
 mod memory_env;
@@ -24,6 +24,7 @@ use gbrain_store::Store;
 use gbrain_store::StoreError;
 use gbrain_store::journal::{PageMutation, Principal};
 use gbrain_store::pages::{PageInput, PutPageOptions, ReadScope};
+use gbrain_store::redb_kv::RedbKv;
 use memory_env::{Clock, T0};
 use serde_json::json;
 use std::sync::Arc;
@@ -784,62 +785,52 @@ fn assert_lost(e: &StoreError, reason: LostReason, what: &str) {
     );
 }
 
-/// The primary moves from host A to host B through the log. A commits N transactions; B, a store of its own with its own clock set below
-/// A's last commit time, applies A's records in order and is promoted; B then commits more. Every new position is above A's last, the
-/// commit times keep strictly rising across the move, B's floor is `max(its own M\0ctime, A's last commit_time)`, every row time after
-/// the promotion is at or above it, every key A's records touched holds A's value on B, and A's write after the move is refused.
-/// PENDING: `apply_log` and `promote_from_log` have no `Store` member in the commit-log lane (L2: `commit_log::apply_record` takes a raw
-/// write handle), the old primary's fence is L5 hosts, and the wire handover is L3 server.
+/// The primary moves from host A to host B through the log, in process. A commits N transactions; B, a follower in its own directory
+/// (the commit-log lane's real one, `gbrain_store::follower`, seeded with a snapshot of A before those commits), applies A's log page
+/// in order and is promoted on its own clock, set below A's last commit time. B then commits more. Every new position is above A's
+/// last, the commit times keep strictly rising across the move, B's floor is `max(its own M\0ctime, A's last commit_time)` and its
+/// first commit time is above it, every row time after the promotion is at or above it, and every key A's records touched holds A's
+/// value on B at the handover. The old primary's fence and the handover over the wire are
+/// `second_host_promotion_fences_the_old_primary_and_runs_over_the_wire_multi_writer`, still pending.
 #[test]
-#[ignore = "multi_writer"]
 fn second_host_promotion_keeps_clock_floor_and_positions_multi_writer() {
     for optimistic in MODES {
         let (a_dir, b_dir) = (TempDir::new("promo-a"), TempDir::new("promo-b"));
-        let (a_path, b_path) = (
-            a_dir.path().join("records.redb"),
-            b_dir.path().join("records.redb"),
-        );
-        let a = mu::open_logged(&a_path, optimistic, Clock::at(T0), HOST_A)
+        let a_brain = a_dir.path().join("brain");
+        let a = mu::open_dir_logged_on(&a_brain, optimistic, Clock::at(T0), HOST_A)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let b = mu::follow(&a, &b_dir.path().join("brain"), &b_dir.path().join("snap"))
             .unwrap_or_else(|e| panic!("{e}"));
         for i in 0..6 {
-            let tx = begin_host_in(&a.store, i, optimistic);
+            let tx = begin_host_in(&a, i, optimistic);
             put(tx.store(), &format!("hand/{i}"), "committed on host A");
-            commit_host(&a.store, tx);
+            commit_host(&a, tx);
         }
-        let (a_records, a_last) = log_since(&a.store, None);
+        let a_page = a
+            .read_commit_log(None, usize::MAX)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!a_page.snapshot_required, "the log asked for a snapshot");
+        let (a_records, a_last) = (a_page.records.clone(), a_page.newest);
         let a_last = a_last.expect("A's log has a newest position");
         let a_time = a_records.last().expect("A committed").commit_time;
         clock::replay_clock_checks(
             &a_records,
-            a.store.last_commit_time().unwrap_or_else(|e| panic!("{e}")),
+            a.last_commit_time().unwrap_or_else(|e| panic!("{e}")),
             None,
             &[],
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        let a_image = mu::image_of(&*a.kv);
-
-        // Host B: its own store and its own clock, 10 s below A's last commit time.
-        let b = mu::open_logged(&b_path, optimistic, Clock::at(a_time - 10_000_000), HOST_B)
-            .unwrap_or_else(|e| panic!("{e}"));
-        let applied = b
-            .store
-            .apply_log(&a_records)
-            .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(applied, Some(a_last), "B did not apply A's whole log");
-        let own = b.store.last_commit_time().unwrap_or_else(|e| panic!("{e}"));
-        let floor = b
-            .store
-            .promote_from_log(applied)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .expect("a floor after the promotion");
-        assert_eq!(
-            Some(floor),
-            clock::floor_of(own, a_records.last()),
-            "the floor is not max(own M\\0ctime, last applied commit_time)"
+        // A stops before the handover: its records are read back from its record file.
+        drop(a);
+        let a_image = mu::image_of(
+            &RedbKv::open_existing_path(&a_brain.join("records.redb"))
+                .unwrap_or_else(|e| panic!("{e}")),
         );
-        assert!(floor >= a_time);
-        // Every key A's records touched holds A's value on B at the handover position.
-        let b_image = mu::image_of(&*b.kv);
+
+        // Host B applies A's log; at the handover position every key A's records touched holds A's value.
+        let applied = mu::apply_log(&b, &a_page).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(applied, Some(a_last), "B did not apply A's whole log");
+        let b_image = mu::image_of(b.records());
         for key in a_records.iter().flat_map(|r| r.ops.iter().map(|(k, _)| k)) {
             assert_eq!(
                 b_image.get(key),
@@ -847,32 +838,80 @@ fn second_host_promotion_keeps_clock_floor_and_positions_multi_writer() {
                 "key {key:?} differs at the handover"
             );
         }
+        let own = Some(b.last_commit_time().unwrap_or_else(|e| panic!("{e}")));
+
+        // B is promoted on its own clock, 10 s below A's last commit time.
+        let promoted = mu::promote_from_log(
+            b,
+            a_records.last(),
+            optimistic,
+            Clock::at(a_time - 10_000_000),
+            HOST_B,
+            "test: host A was closed before the promotion",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let b_store = promoted.store;
+        let floor = promoted.floor.expect("a floor after the promotion");
+        assert_eq!(
+            Some(floor),
+            clock::floor_of(own, a_records.last()),
+            "the floor is not max(own M\\0ctime, last applied commit_time)"
+        );
+        assert!(floor >= a_time);
 
         // B commits more: positions above A's last, commit times rising across the move, row times at or above the floor.
         let mut positions = Vec::new();
         for i in 0..4 {
-            let tx = begin_host_in(&b.store, 10 + i, optimistic);
+            let tx = begin_host_in(&b_store, 10 + i, optimistic);
             put(tx.store(), &format!("after/{i}"), "committed on host B");
-            positions.push(commit_host(&b.store, tx));
+            positions.push(commit_host(&b_store, tx));
         }
         assert!(
             positions.iter().all(|p| *p > a_last) && positions.windows(2).all(|w| w[0] < w[1]),
             "a position did not rise above A's last {a_last:?}: {positions:?}"
         );
-        let (b_records, _) = log_since(&b.store, Some(a_last));
-        assert_eq!(b_records.len(), positions.len());
+        // After A's last record: the promotion's own records (its note, and any open-time upkeep), then exactly B's commits.
+        let (b_records, _) = log_since(&b_store, Some(a_last));
+        let promotion = b_records.len() - positions.len();
+        assert!(promotion >= 1, "the promotion wrote no record of its own");
+        assert_eq!(
+            b_records[promotion..]
+                .iter()
+                .map(|r| r.position)
+                .collect::<Vec<_>>(),
+            positions,
+            "the log after the promotion is not B's commits"
+        );
         let mut across = a_records.clone();
         across.extend(b_records.clone());
         clock::commit_times_rise(&across).unwrap_or_else(|e| panic!("across the move: {e}"));
         assert!(
-            b_records[0].commit_time >= floor,
-            "the first commit after the move is below the floor"
+            b_records[0].commit_time > floor,
+            "the first commit after the move is not above the floor"
         );
         let times: Vec<i64> = (0..4)
-            .map(|i| page_created_us(&b.store, &format!("after/{i}")))
+            .map(|i| page_created_us(&b_store, &format!("after/{i}")))
             .collect();
         clock::row_times_at_or_above_floor(floor, &times).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
 
+/// The rest of the host move, still pending: once host B is promoted from A's log
+/// (`second_host_promotion_keeps_clock_floor_and_positions_multi_writer`), host A's late write is refused because its lease epoch
+/// moved (L5 hosts: the old primary is fenced), and the same handover runs with the log records in the server's wire frame
+/// (L3 server).
+#[test]
+#[ignore = "multi_writer: owners L5 hosts (the old primary's EpochMoved fence) and L3 server (the wire frame); due 2026-12-09"]
+fn second_host_promotion_fences_the_old_primary_and_runs_over_the_wire_multi_writer() {
+    for optimistic in MODES {
+        let a_dir = TempDir::new("promo-fence-a");
+        let a = mu::open_logged(
+            &a_dir.path().join("records.redb"),
+            optimistic,
+            Clock::at(T0),
+            HOST_A,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         // The old primary is fenced: its write after the move is refused.
         mu::pending_member::<()>(
             L5_HOSTS,

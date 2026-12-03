@@ -19,14 +19,14 @@ The by-alias key is empty. The by-page key of a derived row (origin `declared` o
 `setPageAliases` writes them. Unit tests write rows through `Store::set_page_aliases` and
 `Store::replace_derived_aliases` and read them back here, so a layout change in `aliases.rs` fails them. A row this
 reader does not know refuses with `store_corrupt`, and the read does not drop what the row holds: a by-alias key with a
-value, a by-page value that is not `{ c, t? }`, or a by-alias key with no by-page key. The title read walks the page
-records ([pages.md](pages.md)).
+value, a by-page value that is not `{ c, t? }`, or a by-alias key with no by-page key. The title read finds its pages by the keyed title entries
+([keyed-index.md](keyed-index.md)) and reads their records ([pages.md](pages.md)).
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.findPagesByTitles({ title_norms, source_ids, types, exclude_private })` | `{ slug, source_id, t }` rows, by source then slug in byte order: the pages of a listed source that are not soft-deleted, whose type is listed and whose lower-cased title (`t`) is a listed title. `exclude_private` is the page policy of `excludePrivate` (`page_hidden`, [facts.md](facts.md)); null keeps every page. Quarantined pages and archived sources still answer, as the SQL does not filter them | `findPagesByTitles` |
 | `brain.resolveCaseSensitiveAliases(aliasNorms, sourceIds)` | `{ slug, alias_norm, alias_text }` rows of each listed alias in each listed source whose `case_sensitive` is true, by source, slug, alias in byte order. The read scans the by-alias keys and reads each row's value from its by-page key. One alias under two origins (`declared` and `subject`) answers twice, as the SQL has no `DISTINCT`; the SQL leaves the order of those two open, and the store puts them in origin byte order. A `frontmatter` row is never case-sensitive | `resolveCaseSensitiveAliases` |
-| `brain.readPageTitle(sourceId, slug)` | the title of the page at `(sourceId, slug)`, soft-deleted pages included; null with no page | `readPageTitle` |
+| `brain.readPageTitle(sourceId, slug, policy)` | the title of the page at `(sourceId, slug)`, soft-deleted pages included; null with no page. Under a page policy (when not `null`) only a live page the policy does not hide has a title, and the check and the read are one snapshot | `readPageTitle` |
 | `brain.readPageAliasRows(sourceIds, slugs)` | `{ slug, source_id, alias_norm, alias_text, origin }` rows of each listed slug in each listed source, by source, slug, alias, then origin in byte order. `alias_text` is the derived row's text, or null for a `frontmatter` row. A listed slug twice reads once | `readPageAliasRows` |
 
 Text that holds a NUL byte is `invalid_argument` in every member, as Postgres refuses a NUL in a text parameter. The

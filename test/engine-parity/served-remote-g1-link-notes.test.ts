@@ -14,6 +14,8 @@
  *    its note (the loader fails open) and the record continuation failed with a typed engine_capability_missing refusal.
  *  - Why existing coverage misses it: link-temporal.test.ts calls the members and the loaders on the arm's own engine with a scope the
  *    test builds; no case marked the caller remote, so the served wire never carried either.
+ *  - The caller carries the member claim a remote operation sends (operation-load.ts): on the served arm the brain server
+ *    narrows these members to the claim's sources, and a call with no claim reads nothing.
  *  - Seam: none. Pages, links and transitions are written with putPage, addLink and writeManualLinkTransitions. The whole entity and
  *    get_backlinks operations are not the proof: on the served arm they also need members no served group owns (readReferrerGroupRows,
  *    readReferrerTypes, readReferrerTargetCounts), so the loaders are called directly under a remote world-only caller.
@@ -24,17 +26,22 @@ import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { withMemberClaim } from '../../src/core/member-claim.ts';
 import { loadRelationshipNotes, relationshipNoteKey } from '../../src/core/link-relationship-notes.ts';
 import { readRecordMetadata } from '../../src/core/mentions/referrers.ts';
 import { writeManualTransitions } from '../../src/core/link-temporal-apply.ts';
+import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 
 const { parityTest } = parityArms(testBackends());
 
 const page = (title: string, type: string, frontmatter: Record<string, unknown> = {}) => ({ type: type as never, title, compiled_truth: `${title}.`, timeline: '', frontmatter });
 
-const worldOnly = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: [], audience: null, audienceIdentities: [] }, fn));
+/** A remote world-only caller in the source `default`, with the member claim a remote operation carries (operation-load.ts). */
+const CLAIM = { clientId: 'link-notes-client', sourceId: 'default', allowedSources: null };
+const worldOnly = <T>(fn: () => Promise<T>) =>
+  withRemoteCaller(true, () => withCallerAccess({ identity: [], audience: null, audienceIdentities: [] }, () => withMemberClaim(CLAIM, fn)));
 
-parityTest('a remote world-only read of the relationship note that names the company a person left, never a private one', {
+parityTest('a remote world-only read of the relationship note names no dated relationship, and its rows name the readable company only', {
   methods: ['putPage', 'addLink', 'writeManualLinkTransitions', 'listRelationshipNoteRows'], timeout: 240_000,
 }, async (engine: BrainEngine) => {
   await engine.putPage('people/notemark-alice', page('Notemark Alice', 'person'));
@@ -44,11 +51,14 @@ parityTest('a remote world-only read of the relationship note that names the com
     await engine.addLink('people/notemark-alice', to, 'works at', 'works_at', 'manual');
     await writeManualTransitions(engine, { from: 'people/notemark-alice', to, linkType: 'works_at', sourceId: 'default' }, { validFrom: '2020-01-01', validUntil: '2022-06-30' });
   }
-  const notes = await worldOnly(() => loadRelationshipNotes(engine, [{ slug: 'people/notemark-alice', source_id: 'default', summary: 'Alice summary.' }], { excludePrivate: true }));
-  const note = notes.get(relationshipNoteKey('default', 'people/notemark-alice')) ?? '';
-  expect(note).toContain('notemark-open-co');
-  expect(note).not.toContain('notemark-hidden-co');
-  return { note };
+  const subjects = [{ slug: 'people/notemark-alice', source_id: 'default', summary: 'Alice summary.' }];
+  const notes = await worldOnly(() => loadRelationshipNotes(engine, subjects, { excludePrivate: true }));
+  // A remote row carries no date, so the note has no ended relationship to name (and no stale-summary warning): it reads nothing.
+  expect(notes.get(relationshipNoteKey('default', 'people/notemark-alice'))).toBeUndefined();
+  const rows = await worldOnly(() => engine.listRelationshipNoteRows(subjects, { excludePrivate: true }));
+  expect(rows.map(r => r.to_slug)).toEqual(['companies/notemark-open-co']);
+  expect(JSON.stringify(rows)).not.toMatch(/notemark-hidden-co|2020-01-01|2022-06-30/);
+  return { notes: [...notes.entries()], rows: rows.map(r => r.to_slug) };
 });
 
 parityTest('a remote world-only read of the record metadata carries the amends link to a readable record, never one to a private page or from a private referrer', {
@@ -68,8 +78,13 @@ parityTest('a remote world-only read of the record metadata carries the amends l
   const ids = new Map<string, number>();
   for (const slug of ['contracts/recmark-msa', 'contracts/recmark-amend', 'contracts/recmark-private-amend']) ids.set(slug, Number((await engine.getPage(slug))!.id));
   const meta = await worldOnly(() => readRecordMetadata(engine, [...ids.values()], { referrerSources: ['default'], excludePrivate: true }));
-  const view = [...ids].map(([slug, id]) => ({ slug, amends: meta.get(id)?.amends?.map(a => a.slug) ?? null }));
+  // The private referrer's own row is not compared: the brain server drops a page id the caller may not read
+  // (served/remote-arg-scope.ts), while a store in process answers it; in process no caller sends one, because
+  // get_backlinks reads the referrers under the caller's policy first.
+  const view = [...ids].filter(([slug]) => slug !== 'contracts/recmark-private-amend').map(([slug, id]) => ({ slug, amends: meta.get(id)?.amends?.map(a => a.slug) ?? null }));
   expect(view.find(r => r.slug === 'contracts/recmark-amend')?.amends).toEqual(['contracts/recmark-msa']);
   expect(JSON.stringify(view)).not.toContain('recmark-hidden-original');
+  // On the served arm the brain server answers nothing for the private referrer: no status and no link.
+  if (servedConnectionOf(engine)) expect(meta.has(ids.get('contracts/recmark-private-amend')!)).toBe(false);
   return view;
 });

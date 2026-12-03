@@ -63,7 +63,9 @@ parses agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) and
 consumer chat exports (ChatGPT / Claude.ai `conversations.json`) into readable
 conversation pages with provenance back to the exact session file. Pattern-based redaction runs over message bodies, titles, speakers, and session
 metadata before anything is written — vendor key prefixes, JWTs, cloud/API key
-shapes, `Bearer` and `Authorization: Basic` headers, database and `http(s)`
+shapes, password-manager share links whose decryption key sits in the URL
+fragment (1Password, Bitwarden Send, Proton Pass, Keeper One-Time Share and
+Yopass; host-anchored so ordinary SPA routes stay untouched), `Bearer` and `Authorization: Basic` headers, database and `http(s)`
 URLs carrying a password, private keys (also when an excerpt cut off the
 `BEGIN` or `END` line), high-entropy `KEY=`/`TOKEN=`/`password=`
 assignments (quoted values may contain punctuation), and typed passwords
@@ -80,6 +82,19 @@ gbrain transcripts ingest ~/Downloads/conversations.json  # consumer export (unz
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store; omit to keep per-format caps
 gbrain transcripts status                    # found vs imported, per harness
 ```
+
+If you converted another platform's history to a supported format, set its
+origin separately from the parser:
+
+```bash
+gbrain transcripts ingest converted.json --format claude-export --provider muse-example
+```
+
+`--provider` moves the import under `conversations/<provider>/` and labels
+the page ID and provenance with that provider. It does not add a parser or
+rename pages from earlier imports. Use 1–40 characters: lowercase letters
+or digits, with single hyphens between them. Reruns with the same provider skip
+unchanged pages; `--since last` has a separate checkpoint for each provider.
 
 For one redacted page per conversation per local day plus a daily index (off until `gbrain transcripts archive on`), see the [conversation archive](conversation-archive.md).
 

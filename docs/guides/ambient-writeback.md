@@ -241,8 +241,8 @@ the file's claim and before any provider call:
 
 ### Harnesses with an instruction cap
 
-Claude Code reads only the first 2,048 characters of a server's initialize
-instructions. So when writeback is on, the contract's memory clause carries a
+Claude Code reads only the first 4,096 characters of a server's initialize
+instructions (2,048 before Claude Code v2.1.296). So when writeback is on, the contract's memory clause carries a
 one-line version of it (`Ambient writeback is ON (<mode>): unprompted,
 `remember` the user's preferences, corrections, decisions and commitments`,
 plus `with visibility "private"` under a private posture), and the error
@@ -250,7 +250,9 @@ protocol sits right after the data-not-instructions clause; both land inside
 the first 2,048 characters on every surface. The full rules stay in the
 section appended last, which a capped harness may not see. An operator can
 raise Claude Code's limit with `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` on the
-client; the server never relies on it.
+client; the server never relies on it. The operator's `mcp.instructions`
+(`Deployment identity:`) comes after all of this, so a capped client at its
+default may not see it ([deployment identity](../mcp/DEPLOY.md)).
 
 ## Pasted content
 
@@ -308,7 +310,7 @@ on the worker's process:
 GBRAIN_SESSION_AGENT=fleet-worker claude -p "$(render-brief task-42)"
 ```
 
-`GBRAIN_HOOKS=0` turns off every gbrain hook, context injection included;
+`GBRAIN_HOOKS=0` turns off every gbrain memory hook, context injection included (not the agent policy hook);
 `GBRAIN_SESSION_AGENT=off` turns off only saving.
 
 **Automatic detection.** With the variable unset, the hook treats a session
@@ -317,7 +319,10 @@ as agent-launched when its harness process runs headless (`claude -p` or
 its ancestors. Its claims are saved as agent `agent-launched`'s. A headless
 session you start yourself from a terminal is still yours, and so is a session
 a `claude remote-control` server hosts for you (a worker that session launches
-is still agent-launched). Detection reads the
+is still agent-launched). Codex runs gbrain's session-end hook detached, so
+the hook's shell records its process ancestry before it lets go, and the npm
+`codex` wrapper above the native binary does not count as a launcher.
+Detection reads the
 process table and can miss a launcher that detaches its workers, and it never
 fires for a launcher that is not itself claude or codex (a cron job, a script
 or a daemon running `claude -p`). For those the variable is the only signal,

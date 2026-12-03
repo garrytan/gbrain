@@ -12,9 +12,10 @@
 //! projection's statements".
 
 use super::fence::{cells, in_play, opened};
+use super::withdrawal_guard::preserve_withdrawal;
 use super::{
-    FactRecord, FenceContext, bigint, check_row, entity_rows, invalid, page_rows, read_fact,
-    write_fact,
+    FactRecord, FenceContext, UNDATED_US, bigint, check_row, entity_rows, invalid, page_rows,
+    read_fact, write_fact,
 };
 use crate::Store;
 use crate::dream::int4;
@@ -69,9 +70,32 @@ struct FieldRow {
     until_cell: Option<bool>,
 }
 
-/// `date_trunc('second', t)` in microseconds (toward the earlier second).
-pub(super) fn whole_second(us: i64) -> i64 {
-    us.div_euclid(1_000_000) * 1_000_000
+/// Postgres's lowest timestamp, 4714-11-24 BC (`MIN_TIMESTAMP`), in microseconds since the Unix epoch (Postgres
+/// counts from 2000-01-01); an earlier finite time is out of range. Postgres's end (294277-01-01) lies past
+/// `i64::MAX` of this Unix count, so no finite value is out of range above.
+const PG_MIN_TIMESTAMP_US: i64 = -210_866_803_200_000_000;
+
+/// `date_trunc('second', t)` in microseconds (toward the earlier second), as Postgres answers it.
+/// `-infinity` and `infinity`, which Postgres stores as `i64::MIN` and `i64::MAX`, come back unchanged. A finite
+/// value outside the timestamp range is refused (`timestamp out of range`), never saturated or wrapped.
+/// A stored SQL NULL date is not a timestamp at all ([`UNDATED_US`] shares `i64::MIN`): a caller asks
+/// [`stored_second_is`], which treats it as `date_trunc` of NULL.
+pub(super) fn whole_second(us: i64) -> Result<i64> {
+    if us == i64::MIN || us == i64::MAX {
+        return Ok(us);
+    }
+    if us < PG_MIN_TIMESTAMP_US {
+        return Err(invalid("date_trunc: timestamp out of range".to_string()));
+    }
+    us.div_euclid(1_000_000)
+        .checked_mul(1_000_000)
+        .ok_or_else(|| invalid("date_trunc: timestamp out of range".to_string()))
+}
+
+/// `date_trunc('second', stored) = cell` for a stored `valid_from`: NULL (an undated row) is not equal to
+/// anything, so the caller takes the cell, as the SQL's `CASE` does.
+pub(super) fn stored_second_is(stored: i64, cell: i64) -> Result<bool> {
+    Ok(stored != UNDATED_US && whole_second(stored)? == cell)
 }
 
 /// `context ~* '^superseded by #[0-9]+$'`: the marker a superseded row's fence cell renders.
@@ -264,13 +288,15 @@ impl Store {
                     r.context.clone()
                 };
                 new.valid_from_us = match f.valid_from {
-                    Some(from) if whole_second(old.valid_from_us) != from => from,
+                    Some(from) if !stored_second_is(old.valid_from_us, from)? => from,
                     _ => old.valid_from_us,
                 };
                 // `NOT r.until_cell OR date_trunc('second', f.valid_until) = r.valid_until`, NULL
                 // (a missing cell flag, a NULL side) counting as not true.
-                let until_unchanged = matches!((old.valid_until_us, f.valid_until),
-                    (Some(stored), Some(cell)) if whole_second(stored) == cell);
+                let until_unchanged = match (old.valid_until_us, f.valid_until) {
+                    (Some(stored), Some(cell)) => whole_second(stored)? == cell,
+                    _ => false,
+                };
                 new.valid_until_us = if retired && (r.until_cell == Some(false) || until_unchanged)
                 {
                     old.valid_until_us
@@ -315,6 +341,9 @@ impl Store {
                     continue;
                 }
                 check_row(OP, &new)?;
+                // `SET` names a column the withdrawal guard watches, so the trigger runs on the row even when its
+                // value stays the same (`write_fact` runs the guard only for a changed one).
+                preserve_withdrawal(&*tx, &mut new)?;
                 write_fact(tx, trust, Some(&old), &new)?;
             }
             Ok(())
@@ -394,6 +423,9 @@ impl Store {
                     .clone()
                     .ok_or_else(|| super::not_null("visibility"))?;
                 check_row(OP, &new)?;
+                // `SET` names a column the withdrawal guard watches, so the trigger runs on the row even when its
+                // value stays the same (`write_fact` runs the guard only for a changed one).
+                preserve_withdrawal(&*tx, &mut new)?;
                 write_fact(tx, trust, Some(&old), &new)?;
             }
             Ok(())
@@ -533,6 +565,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cycle_fence::FenceCellsArgs;
     use super::super::{InsertFactsArgs, NewFactInput};
     use super::*;
     use crate::test_support::store;
@@ -659,5 +692,129 @@ mod tests {
                 .is_err(),
             "a document that is not an array is refused"
         );
+    }
+
+    /// One undated row (`valid_from` NULL, stored as [`UNDATED_US`]) at fence row 1 of the page.
+    fn insert_undated(store: &Store) -> u64 {
+        let out = store
+            .insert_facts(&InsertFactsArgs {
+                rows: vec![NewFactInput {
+                    fact: Some("Undated".into()),
+                    source: Some("fence".into()),
+                    visibility: Some("private".into()),
+                    entity_slug: Some(SLUG.into()),
+                    row_num: Some(1.0),
+                    source_markdown_slug: Some(SLUG.into()),
+                    ..NewFactInput::default()
+                }],
+                source_id: "default".into(),
+                delete_for_page_first: None,
+            })
+            .unwrap();
+        serde_json::from_value::<Vec<u64>>(out["ids"].clone()).unwrap()[0]
+    }
+
+    const FENCE_CELL: &str = "2026-02-01T00:00:00.000Z";
+
+    #[test]
+    fn a_fence_refresh_gives_an_undated_row_the_date_its_cell_states() {
+        // `date_trunc('second', NULL) = cell` is NULL, so the SQL takes the cell. The stored NULL
+        // is `i64::MIN`, which must not reach the second-rounding arithmetic.
+        let store = store();
+        let id = insert_undated(&store);
+        let record = format!(
+            r#"[{{"row_num":1,"kind":"fact","notability":"medium","source":"fence","confidence":1,"valid_from":"{FENCE_CELL}"}}]"#
+        );
+        store
+            .refresh_fence_fact_fields("default", SLUG, &record)
+            .unwrap();
+        let read = store.read().unwrap();
+        assert_eq!(
+            read_fact(&*read, id).unwrap().unwrap().valid_from_us,
+            crate::env::parse_iso(FENCE_CELL).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_fence_cell_update_gives_an_undated_row_the_date_its_cell_states() {
+        let store = store();
+        let id = insert_undated(&store);
+        store
+            .update_fence_fact_cells(&FenceCellsArgs {
+                source_id: "default".into(),
+                id: id as f64,
+                kind: "fact".into(),
+                visibility: "private".into(),
+                notability: "medium".into(),
+                valid_from: Some(FENCE_CELL.into()),
+                source: "fence".into(),
+                confidence: 1.0,
+                ..FenceCellsArgs::default()
+            })
+            .unwrap();
+        let read = store.read().unwrap();
+        assert_eq!(
+            read_fact(&*read, id).unwrap().unwrap().valid_from_us,
+            crate::env::parse_iso(FENCE_CELL).unwrap()
+        );
+    }
+
+    #[test]
+    fn whole_second_rounds_toward_the_earlier_second() {
+        assert_eq!(whole_second(-1).unwrap(), -1_000_000);
+        assert_eq!(whole_second(0).unwrap(), 0);
+        assert_eq!(whole_second(1_999_999).unwrap(), 1_000_000);
+        assert_eq!(whole_second(-1_000_000).unwrap(), -1_000_000);
+        assert_eq!(whole_second(-1_000_001).unwrap(), -2_000_000);
+    }
+
+    #[test]
+    fn whole_second_passes_minus_infinity_through() {
+        // date_trunc('second', '-infinity') is -infinity (Postgres 17.10 and PGLite 17.5), stored as i64::MIN.
+        assert_eq!(whole_second(i64::MIN).unwrap(), i64::MIN);
+    }
+
+    #[test]
+    fn whole_second_passes_infinity_through() {
+        assert_eq!(whole_second(i64::MAX).unwrap(), i64::MAX);
+    }
+
+    #[test]
+    fn whole_second_refuses_a_finite_time_before_the_timestamp_range() {
+        use crate::env::days_from_civil;
+        // 4714-11-24 BC is Postgres's lowest timestamp (checked on Postgres 17.10 and PGLite 17.5: it is
+        // accepted, 4714-11-23 BC is "timestamp out of range"); one microsecond before it is out.
+        assert_eq!(
+            PG_MIN_TIMESTAMP_US,
+            days_from_civil(-4713, 11, 24) * 86_400_000_000
+        );
+        assert_eq!(
+            whole_second(PG_MIN_TIMESTAMP_US).unwrap(),
+            PG_MIN_TIMESTAMP_US
+        );
+        for out in [PG_MIN_TIMESTAMP_US - 1, i64::MIN + 1] {
+            let err = whole_second(out).unwrap_err();
+            assert!(
+                err.to_string().contains("timestamp out of range"),
+                "{out}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn whole_second_truncates_the_largest_finite_time_without_overflow() {
+        // The last whole second at or below i64::MAX - 1 (year 294247); the checked multiply never trips.
+        assert_eq!(
+            whole_second(i64::MAX - 1).unwrap(),
+            (i64::MAX - 1) / 1_000_000 * 1_000_000
+        );
+    }
+
+    #[test]
+    fn an_undated_stored_time_is_never_equal_to_a_cell() {
+        assert!(!stored_second_is(UNDATED_US, 0).unwrap());
+        assert!(!stored_second_is(UNDATED_US, i64::MIN).unwrap());
+        assert!(stored_second_is(1_000_001, 1_000_000).unwrap());
+        assert!(!stored_second_is(1_000_001, 1_000_001).unwrap());
     }
 }

@@ -59,7 +59,7 @@ fn field(fm: &Map<String, Value>, key: &str) -> Option<String> {
 fn label_row(read: &dyn KvRead, page: &PageRecord) -> Result<Value> {
     Ok(
         json!({ "id": page.id, "source_id": page.source_id, "slug": page.slug, "type": page.page_type,
-        "frontmatter": crate::jsonb::order_map(page.frontmatter.clone()), "revision": page.knowledge_revision,
+        "frontmatter": crate::jsonb::order_map((*page.frontmatter).clone()), "revision": page.knowledge_revision,
         "chars": segmented_body_bytes(read, page.id)?.unwrap_or(0) }),
     )
 }
@@ -324,7 +324,7 @@ impl Store {
             if let Some(page) = by_id.get(cid) {
                 let mut after = (*page).clone();
                 for key in keys {
-                    after.frontmatter.remove(*key);
+                    after.frontmatter.remove(key);
                 }
                 patched.insert(
                     keys::page(&page.source_id, &page.slug),

@@ -9,7 +9,8 @@
  *    - the protocol v3 network admission (served/auth.ts authenticateToken) refuses every principal that is not a listed
  *      owner token with read, write and admin and no narrowing, and the principal it returns has the owner floor (never
  *      a remote floor, never a store-built record);
- *    - no served module builds a principal with a remote floor, and the principal kinds are the two owner kinds;
+ *    - no served module builds a principal with a remote floor, and the principal kinds are the two owner kinds plus the
+ *      engine swap's probe token, which the session lets make only the `readPersistenceBrainId` call (no row here);
  *    - a multi-user HTTP session opens only for the owner's own key (principal-session.ts gives the owner-only refusal,
  *      and the store's owner gate in rust/crates/gbrain-store/src/scope.rs refuses any member but the owner member;
  *      test/rust-principal-session.serial.test.ts runs that refusal on a real store).
@@ -20,12 +21,30 @@
  *    or that a page-id guard already checks; a row with no hazard.
  * 3. Seam: the bearer check and the owner list are injected into authenticateToken (no brain is opened); the other
  *    checks read the source files as they are.
+ *
+ * The hand reads (coordinator ruling EMBER-L3-a1-hand, 2026-11-28): the members of OWNER_IPC_REMOTE_HAND_READS also take
+ * scope arguments the client chose (a remote getPage with `excludePrivate: false` returned a private page's text). The
+ * lock also holds while any hand read has no class in test/fixtures/served-member-lists/a1-hand-reads.tsv. A class comes
+ * only from evidence:
+ *  - `store-guarded`: the store applies the caller's policy whatever the flag; the evidence names a test file that reads
+ *    the member with the flag missing and false;
+ *  - `server-pinned`: a server guard (served/remote-member-policy.ts or served/remote-arg-scope.ts) sets its scope;
+ *  - `denied`: the member left the hand list for OWNER_IPC_REMOTE_DENY;
+ *  - `a1 row`: the member is a row of the A1 pin file, which keeps the lock on.
+ * The remote list must stay exactly the hand list and the typed additions (a new remote-reachable list fails here until
+ * it is classified too).
+ *
+ * Pending rows (coordinator ruling EMBER-L3-g1-split:1727-PST): a row whose hazard starts `pending (owner <lane>, due
+ * <date>): ` names a typed read whose server guard is owed. A pending row is an open hazard: it keeps the lock on, its
+ * member has no server guard (no ARG_SCOPES entry in served/remote-arg-scope.ts, no page-id guard), and while any
+ * pending row exists the multi-user switch stays default-off (served multi-user is opt-in only).
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { authenticateToken } from '../src/core/rust-engine/served/auth.ts';
-import { OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
+import { OWNER_IPC_REMOTE_DENY, OWNER_IPC_REMOTE_HAND_READS, OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
+import { rustMultiuserConfigOn, rustMultiuserFromEnv, rustMultiuserOfBrain } from '../src/core/rust-engine/multiuser-switch.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const PIN_FILE = 'test/fixtures/served-member-lists/a1-arg-guards.tsv';
@@ -43,7 +62,15 @@ const OPEN_PATHS: readonly { file: string; marker: string; hazard: string }[] = 
   { file: 'src/core/grants/read-shared.ts', marker: 'engine.filterUnarchivedSourceIds(wanted)',
     hazard: 'bearer-check filterUnarchivedSourceIds crosses outside withRemoteCaller (grants/read-shared.ts:92)' },
 ];
-const locked = rows.length > 0 || OPEN_PATHS.length > 0;
+
+const HAND_FILE = 'test/fixtures/served-member-lists/a1-hand-reads.tsv';
+const HAND_CLASSES = ['store-guarded', 'server-pinned', 'denied', 'a1 row'];
+const handLines = read(HAND_FILE).split('\n').filter(line => line !== '' && !line.startsWith('#'));
+const [handHeader, ...handBody] = handLines;
+const handRows = handBody.map(line => { const [member = '', cls = '', evidence = '', ...rest] = line.split('\t'); return { member, cls, evidence: evidence.trim(), extra: rest.length }; });
+const handClass = new Map(handRows.map(r => [r.member, r.cls]));
+const unclassified = [...OWNER_IPC_REMOTE_HAND_READS].filter(m => !HAND_CLASSES.includes(handClass.get(m) ?? '')).sort();
+const locked = rows.length > 0 || OPEN_PATHS.length > 0 || unclassified.length > 0;
 
 /** The members the page-id guard table of served/remote-member-policy.ts checks (read from its source). */
 function pageIdGuarded(): Set<string> {
@@ -78,16 +105,91 @@ describe('the A1 open paths', () => {
   });
 });
 
-describe('while the A1 pin file or the open-path list has rows, only the owner is admitted', () => {
+/** The members the server's argument-scope table (ARG_SCOPES of served/remote-arg-scope.ts) guards (read from its source). */
+function argScoped(): Set<string> {
+  const src = read('src/core/rust-engine/served/remote-arg-scope.ts');
+  const start = src.indexOf('const ARG_SCOPES');
+  const end = src.indexOf('\n};', start);
+  if (start < 0 || end < 0) throw new Error('the ARG_SCOPES table was not found in served/remote-arg-scope.ts');
+  return new Set([...src.slice(start, end).matchAll(/^\s+(\w+):/gm)].map(m => m[1]!));
+}
+
+const PENDING = /^pending \(owner L\d+[a-z]?, due (\d{4}-\d{2}-\d{2})\): \S/;
+const pendingRows = rows.filter(r => r.hazard.startsWith('pending'));
+
+describe('pending rows of the A1 pin file', () => {
+  test('each names its owner and due date, and its member has no server guard yet', () => {
+    const scoped = argScoped();
+    const guarded = pageIdGuarded();
+    const bad = pendingRows.flatMap(r => [
+      ...(PENDING.test(r.hazard) && !Number.isNaN(Date.parse(PENDING.exec(r.hazard)![1]!)) ? [] : [`${r.member}: not "pending (owner L<n>, due YYYY-MM-DD): <hazard>"`]),
+      ...(scoped.has(r.member) || guarded.has(r.member) ? [`${r.member}: pending, but a server guard names it (drop "pending" with the proof)`] : []),
+    ]);
+    expect(bad).toEqual([]);
+  });
+
+  test('a pending row is open: it keeps the lock on', () => {
+    if (pendingRows.length === 0) return;
+    expect(locked).toBe(true);
+  });
+
+  test('multi-user stays default-off while any pending row exists', async () => {
+    if (pendingRows.length === 0) return;
+    expect({ env: rustMultiuserFromEnv({}), config: rustMultiuserConfigOn(null), brain: await rustMultiuserOfBrain({ getConfig: async () => null }, {}) })
+      .toEqual({ env: false, config: false, brain: false });
+  });
+});
+
+describe('the hand-read class file', () => {
+  const pinRows = new Set(rows.map(r => r.member));
+  const guardSource = ['src/core/rust-engine/served/remote-member-policy.ts', 'src/core/rust-engine/served/remote-arg-scope.ts']
+    .map(rel => { try { return read(rel); } catch { return ''; } }).join('\n').replace(/^\s*(\*|\/\/).*$/gm, '');
+
+  test('the remote list is exactly the hand list and the typed additions, so a new remote-reachable list must be classified', () => {
+    const src = read('src/core/rust-engine/owner-ipc/routes.ts');
+    expect(src).toContain('export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([...OWNER_IPC_REMOTE_HAND_READS, ...OWNER_IPC_REMOTE_TYPED_READS]);');
+  });
+
+  test('every hand read has a class (the lock stays on until each has one)', () => {
+    expect(unclassified).toEqual([]);
+  });
+
+  test('each class row has its evidence, and the rows are sorted and unique', () => {
+    expect(handHeader).toBe('member\tclass\tevidence');
+    const bad = handRows.flatMap(r => {
+      const why: string[] = [];
+      if (!HAND_CLASSES.includes(r.cls)) why.push(`${r.member}: unknown class "${r.cls}"`);
+      if (r.evidence === '') why.push(`${r.member}: no evidence`);
+      if (r.extra > 0) why.push(`${r.member}: more than three columns`);
+      const handOrDenied = OWNER_IPC_REMOTE_HAND_READS.has(r.member) || Object.hasOwn(OWNER_IPC_REMOTE_DENY, r.member);
+      if (!handOrDenied) why.push(`${r.member}: neither a hand read nor denied`);
+      if (r.cls === 'a1 row' && !pinRows.has(r.member)) why.push(`${r.member}: class a1 row, but no row in ${PIN_FILE}`);
+      if (r.cls === 'denied' && (!Object.hasOwn(OWNER_IPC_REMOTE_DENY, r.member) || OWNER_IPC_REMOTE_READS.has(r.member))) why.push(`${r.member}: class denied, but still a remote read or not on OWNER_IPC_REMOTE_DENY`);
+      if (r.cls === 'server-pinned' && !new RegExp(`(^\\s+${r.member}:)|('${r.member}')`, 'm').test(guardSource)) why.push(`${r.member}: class server-pinned, but no server guard names it`);
+      if (r.cls === 'store-guarded') {
+        const file = r.evidence.split(/\s/)[0]!;
+        let text = '';
+        try { text = read(file); } catch { /* missing */ }
+        if (!file.startsWith('test/') || !text.includes(r.member) || !/excludePrivate:\s*false/.test(text)) why.push(`${r.member}: class store-guarded, but ${file} does not read it with excludePrivate false`);
+      }
+      return why;
+    });
+    expect(bad).toEqual([]);
+    const names = handRows.map(r => r.member);
+    expect(names).toEqual([...new Set(names)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+  });
+});
+
+describe('while the A1 pin file or the open-path list has rows or a hand read has no class, only the owner is admitted', () => {
   const OWNER = 'owner-token-id';
   const ownerInfo = { principal: { kind: 'legacy_token', id: OWNER }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false };
   const admit = (info: Record<string, unknown>) => authenticateToken({} as never, 'presented-token', {
-    verify: async () => info, ownerIds: async () => new Set([OWNER]),
+    verify: async () => info, ownerIds: async () => new Set([OWNER]), ownerExpiries: async () => new Map(),
   });
   const codeOf = (p: Promise<unknown>) => p.then(() => 'admitted', (e: unknown) => String((e as { reason?: string; code?: string }).reason ?? (e as { code?: string }).code));
 
   test('the v3 network admission refuses every principal that is not a listed, unnarrowed owner token', async () => {
-    if (!locked) return; // the lock holds only while the file or the open-path list has rows
+    if (!locked) return; // the lock holds while the pin file or the open-path list has rows or a hand read has no class
     const refusals: Record<string, Record<string, unknown>> = {
       oauth_client: { ...ownerInfo, principal: { kind: 'oauth_client', id: OWNER } },
       unlisted_token: { ...ownerInfo, principal: { kind: 'legacy_token', id: 'someone-else' } },
@@ -109,9 +211,23 @@ describe('while the A1 pin file or the open-path list has rows, only the owner i
     expect({ kind: owner.kind, floorRemote: owner.floorRemote, record: owner.record }).toEqual({ kind: 'owner_token', floorRemote: false, record: undefined });
   });
 
-  test('the principal kinds are the two owner kinds, and no served module builds a remote floor or a store-built record', () => {
-    if (!locked) return; // the lock holds only while the file or the open-path list has rows
-    expect(read('src/core/rust-engine/served/auth.ts')).toContain("kind: 'local_owner' | 'owner_token';");
+  test('the principal kinds are the two owner kinds and the gated probe kind, and no served module builds a remote floor or a store-built record', () => {
+    if (!locked) return; // the lock holds while the pin file or the open-path list has rows or a hand read has no class
+    // The two owner kinds plus the engine swap's probe token. The probe kind is not a retrieval caller: the session
+    // refuses every call but `readPersistenceBrainId`, and every transaction, before it runs, and that one call's
+    // a1-arg-guards.tsv row is the host-identity row (no page data). A new kind, or a probe gate that stops guarding calls or transactions, fails here.
+    const auth = read('src/core/rust-engine/served/auth.ts');
+    expect(auth).toContain("kind: 'local_owner' | 'owner_token' | 'probe_token';");
+    expect(auth).toContain("export const PROBE_TOKEN_MEMBER = 'readPersistenceBrainId';");
+    expect(auth).toContain("const allowed = kind === 'call' && member === PROBE_TOKEN_MEMBER && frame.txn === undefined && frame.access === undefined;");
+    expect(auth).toContain("return { kind: 'probe_token', key: `probe_token:${principal.id}`, floorRemote: false, expiresAt };");
+    const session = read('src/core/rust-engine/served/session.ts');
+    expect(session).toContain('probeCallRefusal(principal!, kind, member, frame)');
+    expect(session).toContain("probeCallRefusal(principal, 'txn', 'transaction', frame)");
+    // The multi-user trunk's A1 pin lists the probe's one member as a hand read with no server guard: it reads the
+    // host's brain id, no page data. Pin that row as it is, so the probe gate never reaches a member that reads pages.
+    const probeRow = rows.find(r => r.member === 'readPersistenceBrainId');
+    expect(probeRow === undefined ? null : probeRow.hazard).toBe('host brain id, no page data; one remote read: the A1 swap probe token\'s only allowed call');
     const dir = 'src/core/rust-engine/served';
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
       .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, '')));
@@ -119,7 +235,7 @@ describe('while the A1 pin file or the open-path list has rows, only the owner i
   });
 
   test('a multi-user HTTP session opens only for the owner\'s own key', () => {
-    if (!locked) return; // the lock holds only while the file or the open-path list has rows
+    if (!locked) return; // the lock holds while the pin file or the open-path list has rows or a hand read has no class
     expect(read('src/core/rust-engine/principal-session.ts')).toContain("only the brain owner\\'s own key is admitted for now");
     const scope = read('rust/crates/gbrain-store/src/scope.rs');
     expect(scope).toContain('let owner = store.live_owner_member()?.ok_or_else(refused)?;');

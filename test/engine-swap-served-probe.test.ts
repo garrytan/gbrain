@@ -21,12 +21,12 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { plannedProbeTarget, probeServedDestination, probeUrl } from '../src/core/engine-swap/served-probe.ts';
+import { OLDER_SERVER_PROBE_LOSS, plannedProbeTarget, probeServedDestination, probeServedUntil, probeUrl } from '../src/core/engine-swap/served-probe.ts';
 import { configDestination } from '../src/core/engine-swap/destination.ts';
 import { readStoreBrainId } from '../src/shadow/store-identity.ts';
 import { serveOwnerEngine, type OwnerEngineServer } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
-import { OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
+import { OWNER_TOKEN_IDS_CONFIG_KEY, PROBE_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 import { HAVE_TWO_HOST_ADDON, TWO_HOST_ADDON, interfaceAddress, selfSignedCert, startTwoHostBrain, type TwoHostBrain } from './helpers/two-host-brain.ts';
 
 if (!HAVE_TWO_HOST_ADDON && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1')) {
@@ -98,10 +98,10 @@ describe.skipIf(!HAVE_TWO_HOST_ADDON || !ADDRESS)('the probe against a real serv
 
   test('the run probes what the plan bound: the right store id passes, a store id from a stale plan is wrong_brain', async () => {
     const env = { GBRAIN_RUST_MULTIUSER: '1', GBRAIN_RUST_SERVER_LISTEN: brain.listen, GBRAIN_RUST_SERVER_TLS_CERT: brain.tls.cert, GBRAIN_RUST_SERVER_TLS_KEY: brain.tls.key };
-    const bound = plannedProbeTarget(configDestination('host', { env, storeBrainId: () => readStoreBrainId(join(brain.root, 'server', 'db')) }))!;
+    const bound = plannedProbeTarget(configDestination('host', { env, multiuser: true, storeBrainId: () => readStoreBrainId(join(brain.root, 'server', 'db')) }))!;
     expect(bound).toEqual({ listen: brain.listen, expectedBrainId: brain.brainId });
     expect(await probe(bound)).toMatchObject({ ok: true, brain_id: brain.brainId });
-    const stale = plannedProbeTarget(configDestination('host', { env, storeBrainId: () => OTHER_BRAIN }))!;
+    const stale = plannedProbeTarget(configDestination('host', { env, multiuser: true, storeBrainId: () => OTHER_BRAIN }))!;
     const v = await probe(stale);
     expect(v).toMatchObject({ ok: false, reason: 'wrong_brain', brain_id: brain.brainId });
     if (v.ok) throw new Error('stale plan passed');
@@ -167,6 +167,7 @@ describe.skipIf(!ADDRESS)('the probe against something on the address that is no
 describe.skipIf(!ADDRESS)('the probe against a brain server without multi_writer', () => {
   const TOKEN = 'gbrain_owner_probe_test_token';
   const BRAIN = '00000000-0000-4000-8000-0000000000aa';
+  const PROBE = 'gbrain_read_only_probe_test_token';
   let dir: string;
   let tls: { cert: Buffer; key: Buffer };
   const owners: OwnerEngineServer[] = [];
@@ -182,17 +183,19 @@ describe.skipIf(!ADDRESS)('the probe against a brain server without multi_writer
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function host(capabilities: string[]): Promise<ServedListener> {
+  async function host(capabilities: string[], probeListed = false): Promise<ServedListener> {
     const engine = {
       kind: 'rust', capabilities: new Set<string>(capabilities),
-      getConfig: async (key: string) => key === OWNER_TOKEN_IDS_CONFIG_KEY ? JSON.stringify(['tok-1']) : null,
+      getConfig: async (key: string) => key === OWNER_TOKEN_IDS_CONFIG_KEY ? JSON.stringify(['tok-1'])
+        : key === PROBE_TOKEN_IDS_CONFIG_KEY && probeListed ? JSON.stringify({ 'probe-1': Date.now() + 60_000 }) : null,
       readPersistenceBrainId: async () => BRAIN,
     } as unknown as BrainEngine;
     const info = { principal: { kind: 'legacy_token', id: 'tok-1' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false,
       member: null, mayActFor: null, attest: null, expiresAt: Math.floor(Date.now() / 1000) + 3600 };
+    const probeInfo = { ...info, principal: { kind: 'legacy_token', id: 'probe-1' }, scopes: ['read'] };
     const server = (await serveOwnerEngine(engine, join(dir, `owner-${owners.length}.sock`), {
       served: {
-        verify: { verify: async (_e, token) => { if (token === TOKEN) return { ...info }; throw new Error('Invalid token'); } },
+        verify: { verify: async (_e, token) => { if (token === TOKEN) return { ...info }; if (token === PROBE) return { ...probeInfo }; throw new Error('Invalid token'); } },
         positions: async () => ({ sequence: 1, index: 0, exact: true }),
         helloTimeoutMs: 2_000,
         log: () => {},
@@ -210,6 +213,23 @@ describe.skipIf(!ADDRESS)('the probe against a brain server without multi_writer
     expect(v).toMatchObject({ ok: false, reason: 'not_multi_writer' });
   });
 
+  test('a read-only probe token passes the check on a server that lists it, with no owner right', async () => {
+    const l = await host(['persistence_journal', 'multi_writer'], true);
+    const v = await probeServedDestination({ listen: `${ADDRESS}:${l.port}`, expectedBrainId: BRAIN, token: PROBE, ca: tls.cert });
+    expect(v).toMatchObject({ ok: true, brain_id: BRAIN });
+  });
+
+  test('a server older than the probe token refuses it, and the verdict names the loss and the upgrade', async () => {
+    // An older server admits only owner server tokens: the probe is not one, so its hello is refused token_not_owner.
+    const l = await host(['persistence_journal', 'multi_writer'], false);
+    const v = await probeServedDestination({ listen: `${ADDRESS}:${l.port}`, expectedBrainId: BRAIN, token: PROBE, ca: tls.cert });
+    expect(v).toMatchObject({ ok: false, reason: 'refused' });
+    if (v.ok) throw new Error('an older server passed the probe');
+    expect(v.detail).toContain('reason=token_not_owner');
+    expect(v.detail).toContain(OLDER_SERVER_PROBE_LOSS);
+    expect(v.detail).not.toContain(PROBE);
+  });
+
   test('control: the same server listing multi_writer passes', async () => {
     const l = await host(['persistence_journal', 'multi_writer']);
     const v = await probeServedDestination({ listen: `${ADDRESS}:${l.port}`, expectedBrainId: BRAIN, token: TOKEN, ca: tls.cert });
@@ -225,3 +245,28 @@ async function freePort(address: string): Promise<number> {
   await new Promise<void>(r => s.close(() => r()));
   return port;
 }
+
+describe('probeServedUntil waits only for a server that does not answer yet', () => {
+  const ID = '00000000-0000-4000-8000-0000000000aa';
+  const fail = (code: string, reason?: string) => async () => { throw Object.assign(new Error('x'), { code, ...(reason ? { reason } : {}) }); };
+  const clock = () => { let t = 0; return { now: () => t, sleep: async (ms: number) => { t += ms; } }; };
+
+  test('unreachable is retried until the window ends, then returned', async () => {
+    const c = clock();
+    let tries = 0;
+    const v = await probeServedUntil({ listen: '127.0.0.1:1', expectedBrainId: ID, connect: async () => { tries++; return fail('unavailable')(); } },
+      { windowMs: 10_000, intervalMs: 2_000, ...c });
+    expect(v).toMatchObject({ ok: false, reason: 'unreachable' });
+    expect(tries).toBe(6); // at 0, 2, 4, 6, 8 and 10 s: the last one ends the window
+  });
+
+  test('every other reason is final at once', async () => {
+    for (const [code, reason, want] of [['permission_denied', undefined, 'refused'], ['unavailable', 'tls_untrusted', 'tls_failed']] as const) {
+      const c = clock();
+      let tries = 0;
+      const v = await probeServedUntil({ listen: '127.0.0.1:1', expectedBrainId: ID, connect: async () => { tries++; return fail(code, reason)(); } }, { windowMs: 10_000, ...c });
+      expect(v).toMatchObject({ ok: false, reason: want });
+      expect(tries).toBe(1);
+    }
+  });
+});

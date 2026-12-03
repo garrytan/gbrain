@@ -23,7 +23,12 @@ export interface MemberClaim {
 }
 
 const MAX_ID = 256;
-const MAX_SOURCES = 256;
+/**
+ * The most sources a claim may name. A federated or bound caller's allowlist can be wide, so the bound is far above
+ * any real brain; a frame whose claim is over it (or not the claim shape) is refused by name where it is parsed
+ * (owner-ipc/routes.ts frameMemberClaim), never read as no claim.
+ */
+export const MAX_CLAIM_SOURCES = 4096;
 const store = new AsyncLocalStorage<MemberClaim | null>();
 
 /** Runs `fn` with `claim` as the ambient claim; null clears any outer claim, so a call never inherits another's. */
@@ -38,7 +43,10 @@ export function currentMemberClaim(): MemberClaim | null {
 
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_ID;
 
-/** The claim a frame carries, or null when it is absent or not exactly the claim shape (never partially trusted). */
+/**
+ * The claim a frame carries, or null when it is absent or not exactly the claim shape (never partially trusted). A
+ * caller that parses a frame refuses a present claim this returns null for, so an unreadable claim never reads as none.
+ */
 export function parseMemberClaim(raw: unknown): MemberClaim | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
@@ -46,18 +54,31 @@ export function parseMemberClaim(raw: unknown): MemberClaim | null {
   if (!text(o.clientId) || !text(o.sourceId)) return null;
   const sources = o.allowedSources;
   if (sources !== null && sources !== undefined) {
-    if (!Array.isArray(sources) || sources.length > MAX_SOURCES || !sources.every(text)) return null;
+    if (!Array.isArray(sources) || sources.length > MAX_CLAIM_SOURCES || !sources.every(text)) return null;
     return { clientId: o.clientId, sourceId: o.sourceId, allowedSources: Object.freeze([...sources]) };
   }
   return { clientId: o.clientId, sourceId: o.sourceId, allowedSources: null };
 }
 
-/** The claim of an operation caller: its client id (`local` without an OAuth client), source and source allowlist. */
-export function memberClaimOf(ctx: { auth?: { clientId?: string; allowedSources?: readonly string[] } | undefined; sourceId?: string }): MemberClaim {
+/** The operation-context fields a claim reads (ops/contract.ts OperationContext). */
+interface ClaimContext {
+  auth?: { clientId?: string; allowedSources?: readonly string[] } | undefined;
+  sourceId?: string;
+  localFederatedSourceIds?: readonly string[];
+  explicitReadBinding?: { sourceIds: readonly string[] };
+}
+
+/**
+ * The claim of an operation caller: its client id (`local` without an OAuth client), its source, and the sources it may
+ * read in process (ops/context.ts): a non-empty token grant; else, when no grant governs (no `allowedSources` at all),
+ * its source plus the transport-approved sources an unqualified or named read may span (a bound connection's set, else
+ * the federated set). A caller with only its own source names no allowlist.
+ */
+export function memberClaimOf(ctx: ClaimContext): MemberClaim {
   const allowed = ctx.auth?.allowedSources;
-  return {
-    clientId: ctx.auth?.clientId ?? 'local',
-    sourceId: ctx.sourceId ?? 'default',
-    allowedSources: allowed && allowed.length > 0 ? allowed : null,
-  };
+  const sourceId = ctx.sourceId ?? 'default';
+  if (allowed && allowed.length > 0) return { clientId: ctx.auth?.clientId ?? 'local', sourceId, allowedSources: allowed };
+  const extra = allowed === undefined ? (ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? []) : [];
+  const readable = [...new Set([sourceId, ...extra])];
+  return { clientId: ctx.auth?.clientId ?? 'local', sourceId, allowedSources: readable.length > 1 ? readable : null };
 }

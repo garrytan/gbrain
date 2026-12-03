@@ -25,6 +25,7 @@ import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { applyContactPage } from '../contact-page-apply.ts';
 import { slugifyPath } from '../sync.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
@@ -188,8 +189,9 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   const contactsDir = deps.cfg.contactsDir;
   // The id-keyed lookup, ownership, collision and staged-rename rules are shared with the apple-contacts source
   // (contact-page-apply.ts); the id lookup mirrors the calendar sweep's event_id keying.
+  let existing: string | null = null;
   await applyContactPage(c.resourceName, !!c.deleted, {
-    existingPath: () => contactPageRelPathByContactId(deps, c.resourceName),
+    existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
     owner: (relPath) => contactOwner(deps, relPath),
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
@@ -199,8 +201,10 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       contactsDir,
     ),
     write: async (relPath, markdown) => {
-      await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs);
-      sweep.touched.add(slugifyPath(relPath));
+      let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs);
+      if (landed !== null && existing !== null && landed !== slugifyPath(existing)) landed = await storedSlug(deps, landed);
+      if (landed !== null) sweep.touched.add(landed);
+      return landed;
     },
     remove: async (relPath) => {
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
@@ -209,6 +213,16 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
     skippedHandAuthored: (relPath) => deps.log(`[google] skipping hand-authored ${relPath}`),
     applied: () => deps.tick(`contact ${c.resourceName}`),
   });
+}
+
+/**
+ * The slug an import landed, or null. On a managed brain an accepted write can still be pending when the sweep moves
+ * on and be refused at publication (a purge tombstone the session's screen missed), so the stored page is read back,
+ * which waits for this run's own outstanding write, before anything is retired in its favour.
+ */
+async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<string | null> {
+  if (slug === null || !deps.managed) return slug;
+  return await deps.managed.page(slug) ? slug : null;
 }
 
 /**
@@ -301,13 +315,7 @@ export async function contactPageRelPathByContactId(
   resourceName: string,
 ): Promise<string | null> {
   try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL
-         AND frontmatter->>'google_contact_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, resourceName],
-    );
+    const rows = await syncRows<{ source_path: string | null }>(deps.engine, 'google_contact_page_path', [deps.sourceId, resourceName]);
     return rows[0]?.source_path ?? null;
   } catch (error) {
     // An engine that cannot run the lookup refuses: a null here would write the item as a new page beside the old one.
@@ -323,13 +331,7 @@ export async function calendarPageRelPathByEventId(
   eventId: string,
 ): Promise<string | null> {
   try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%'
-         AND frontmatter->>'event_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, eventId],
-    );
+    const rows = await syncRows<{ source_path: string | null }>(deps.engine, 'google_event_page_path', [deps.sourceId, eventId]);
     return rows[0]?.source_path ?? null;
   } catch (error) {
     // An engine that cannot run the lookup refuses: a null here would write the item as a new page beside the old one.
@@ -468,8 +470,10 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   const change = planCalendarPage(side, page?.relPath ?? null, await calendarPageRelPathByEventId(deps, ev.id), calendarRelPath(ev));
   if (change.kind === 'remove') await deletePageByRelPath(deps, change.relPath, ctx.summary);
   if (change.kind !== 'write' || !page) return;
-  if (change.removeFirst) await deletePageByRelPath(deps, change.removeFirst, ctx.summary);
-  await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs);
+  const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs);
+  if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
+    await deletePageByRelPath(deps, change.retireAfter, ctx.summary);
+  }
   deps.tick(`event ${ev.id}`);
 }
 
@@ -483,11 +487,8 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
  */
 async function reconcileCalendarWindow(deps: GoogleSyncDeps, listedIds: ReadonlySet<string>, range: CalendarSyncWindow,
   summary: GoogleSyncSummary): Promise<void> {
-  const pages = await deps.engine.executeRaw<{ source_path: string | null; event_id: string | null; start_iso: string | null }>(
-    `SELECT source_path, frontmatter->>'event_id' AS event_id, frontmatter->>'start' AS start_iso FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%' AND frontmatter->>'event_id' IS NOT NULL`,
-    [deps.sourceId],
-  );
+  const pages = await syncRows<{ source_path: string | null; event_id: string | null; start_iso: string | null }>(
+    deps.engine, 'google_calendar_pages', [deps.sourceId]);
   const gone = staleCalendarPages(pages, listedIds, range).flatMap(page => page.source_path === null ? [] : [page.source_path]);
   if (gone.length === 0) return;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');

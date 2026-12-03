@@ -1073,7 +1073,16 @@ fn a_reopened_primary_writes_nothing_at_open_and_finishes_its_upkeep_when_it_ser
         let mut format: serde_json::Value =
             serde_json::from_slice(&w.get(&gbrain_store::keys::meta("format")).unwrap().unwrap())
                 .unwrap();
-        format["log"]["base_format"] = (gbrain_store::format::FORMAT_VERSION - 1).into();
+        // The native format before this build's, as listed (format numbers skip: 14 then 20). The
+        // seeded-store number sits in the list below this build's format but is not a step in the
+        // native line, so it is skipped: an open never upgrades a seeded base.
+        let native = gbrain_store::format::FORMAT_VERSIONS
+            .iter()
+            .copied()
+            .filter(|&v| gbrain_store::format::needs_native_upgrade(v))
+            .max()
+            .unwrap();
+        format["log"]["base_format"] = native.into();
         w.put(
             &gbrain_store::keys::meta("format"),
             &serde_json::to_vec(&format).unwrap(),

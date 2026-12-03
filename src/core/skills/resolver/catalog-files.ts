@@ -13,7 +13,7 @@ import { catalogFile, skillIndexRoot, validCatalogName } from './paths.ts';
 import type { BuildReceipt } from './build.ts';
 import type { DirFingerprint } from './sources.ts';
 
-const RECEIPT_CAP_BYTES = 32 * 1024 * 1024;
+export const RECEIPT_CAP_BYTES = 32 * 1024 * 1024;
 
 export function readReceipt(home: string, name: string): BuildReceipt | null {
   try {
@@ -33,10 +33,13 @@ export function listCatalogs(home: string): string[] {
 /** Entries a skills scan never reads: dot-entries (harness-owned state such as Codex's .system/ or Hermes's .usage.json, and .git) and node_modules. */
 export const skippedEntry = (name: string) => name.startsWith('.') || name === 'node_modules';
 
-/** A hash of the directory entries that can change a catalog: subdirectories, symlinks (with their targets, so a retarget in place counts) and SKILL.md, never a skipped entry. */
+const isRefDir = (dir: string) => /(?:^|[\\/])references(?:[\\/][^\\/]+)?$/.test(dir);
+
+/** A hash of the directory entries that can change a catalog: subdirectories, symlinks (with their targets, so a retarget in place counts), SKILL.md, and *.md inside references/, never a skipped entry. */
 export function listingKey(dir: string, entries: readonly Dirent[]): string {
   const target = (name: string) => { try { return readlinkSync(join(dir, name)); } catch { return ''; } };
-  const names = entries.filter(e => !skippedEntry(e.name) && (e.isDirectory() || e.isSymbolicLink() || e.name === 'SKILL.md')).map(e => e.isSymbolicLink() ? `${e.name}\u0001${target(e.name)}` : e.name).sort();
+  const inRefs = isRefDir(dir);
+  const names = entries.filter(e => !skippedEntry(e.name) && (e.isDirectory() || e.isSymbolicLink() || e.name === 'SKILL.md' || (inRefs && e.name.toLowerCase().endsWith('.md')))).map(e => e.isSymbolicLink() ? `${e.name}\u0001${target(e.name)}` : e.name).sort();
   return createHash('sha256').update(names.join('\0')).digest('hex').slice(0, 16);
 }
 

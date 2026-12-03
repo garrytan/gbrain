@@ -20,7 +20,7 @@
  *
  * The text stays short on purpose: it is loaded into every turn.
  */
-import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
@@ -178,23 +178,81 @@ function openclawHome(): string {
   return explicit ? resolve(expandHome(explicit)) : home();
 }
 
+const MAX_SYMLINK_DEPTH = 40;
+
+/**
+ * Resolve symlinks on a path via fs.realpathSync. When the leaf (or trailing
+ * segments) does not exist yet, canonicalize the nearest existing ancestor
+ * directory and re-join the remaining segments.
+ */
+export function canonicalizePath(p: string, symlinkDepth = 0): string {
+  if (symlinkDepth > MAX_SYMLINK_DEPTH) return resolve(p);
+  try {
+    return realpathSync(p);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolve(p);
+    const abs = resolve(p);
+    try {
+      if (lstatSync(abs).isSymbolicLink()) {
+        const linkParent = canonicalizePath(dirname(abs), symlinkDepth);
+        return canonicalizePath(resolve(linkParent, readlinkSync(abs)), symlinkDepth + 1);
+      }
+    } catch (lstatErr) { // silent-read-ok: missing leaf segments fall through to ancestor canonicalization; non-missing errors return abs
+      const lstatCode = (lstatErr as NodeJS.ErrnoException)?.code;
+      if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') return abs;
+    }
+    const parent = dirname(abs);
+    if (parent === abs) return abs;
+    return join(canonicalizePath(parent, symlinkDepth), basename(abs));
+  }
+}
+
+/** Whether two recorded ledger paths refer to the same file on disk (exact match or same canonical path through symlinks). */
+export function sameLedgerPath(a: string, b: string): boolean {
+  return a === b || canonicalizePath(a) === canonicalizePath(b);
+}
+
+/** Pick the most recent matching ledger entry (by updated_at, breaking ties by exact path match then later array order). */
+export function latestLedgerMatch<T extends { harness: string; path: string; updated_at?: string }>(
+  entries: readonly T[],
+  harness: string,
+  path: string,
+): T | undefined {
+  let best: T | undefined;
+  let bestIndex = -1;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.harness !== harness || !sameLedgerPath(e.path, path)) continue;
+    if (!best) { best = e; bestIndex = i; continue; }
+    const ta = best.updated_at ?? '';
+    const tb = e.updated_at ?? '';
+    const preferExact = e.path === path && best.path !== path ? true : best.path === path && e.path !== path ? false : i > bestIndex;
+    if (tb > ta || (tb === ta && preferExact)) {
+      best = e;
+      bestIndex = i;
+    }
+  }
+  return best;
+}
+
 /** An OpenClaw path setting: a leading ~ is OpenClaw's home, a relative path is from the current directory. */
 export function openclawPath(p: string): string {
   return resolve(p === '~' ? openclawHome() : p.startsWith('~/') ? join(openclawHome(), p.slice(2)) : p);
 }
 
-/** OpenClaw's state directory: OPENCLAW_STATE_DIR, else <OpenClaw home>/.openclaw (or .openclaw-<profile>). */
+/** OpenClaw's state directory: OPENCLAW_STATE_DIR, else <OpenClaw home>/.openclaw (or .openclaw-<profile>), canonicalized through symlinks. */
 export function openclawStateDir(): string {
   const explicit = process.env.OPENCLAW_STATE_DIR?.trim();
-  if (explicit) return openclawPath(explicit);
+  if (explicit) return canonicalizePath(openclawPath(explicit));
   const profile = process.env.OPENCLAW_PROFILE?.trim();
-  return join(openclawHome(), profile && profile !== 'default' ? `.openclaw-${profile}` : '.openclaw');
+  return canonicalizePath(join(openclawHome(), profile && profile !== 'default' ? `.openclaw-${profile}` : '.openclaw'));
 }
 
 /** openclaw.json: OPENCLAW_CONFIG_PATH, else <state dir>/openclaw.json. */
 export function openclawConfigPath(): string {
   const explicit = process.env.OPENCLAW_CONFIG_PATH?.trim();
-  return explicit ? openclawPath(explicit) : join(openclawStateDir(), 'openclaw.json');
+  return explicit ? canonicalizePath(openclawPath(explicit)) : join(openclawStateDir(), 'openclaw.json');
 }
 
 /** One JSON5 token: a double- or single-quoted string, a line or block comment, or a bare key before its colon. */
@@ -340,19 +398,19 @@ function writeLedger(entries: BrainFirstLedgerEntry[]): void {
 }
 
 function upsertLedger(entry: BrainFirstLedgerEntry): void {
-  writeLedger([...readBrainFirstLedger().filter((e) => !(e.harness === entry.harness && e.path === entry.path)), entry]);
+  writeLedger([...readBrainFirstLedger().filter((e) => !(e.harness === entry.harness && sameLedgerPath(e.path, entry.path))), entry]);
 }
 
 function dropLedger(harness: string, path: string): void {
   const all = readBrainFirstLedger();
-  const rest = all.filter((e) => !(e.harness === harness && e.path === path));
+  const rest = all.filter((e) => !(e.harness === harness && sameLedgerPath(e.path, path)));
   if (rest.length !== all.length) writeLedger(rest);
 }
 
 /** The record for this surface; failing that, an opt-out recorded for the same harness at another path (the target moved), so an opt-out survives the move. */
 export function priorBrainFirst(harness: string, path: string): BrainFirstLedgerEntry | undefined {
   const all = readBrainFirstLedger();
-  return all.find((e) => e.harness === harness && e.path === path) ?? all.find((e) => e.harness === harness && e.status === 'declined');
+  return latestLedgerMatch(all, harness, path) ?? all.find((e) => e.harness === harness && e.status === 'declined');
 }
 
 // ── Decision, inspection, sync, removal ───────────────────────────────────
@@ -397,6 +455,8 @@ export interface BrainFirstOutcome {
   action: 'write' | 'keep' | 'remove' | 'skip' | 'preserve';
   state_before: BrainFirstState;
   detail: string;
+  /** GST-3216 A1: the owner card `gbrain setup` keeps beside the block (setup/owner-card.ts). */
+  owner_card?: import('./owner-card.ts').OwnerCardOutcome;
 }
 
 /** A directory entry exists, a dangling symlink included (existsSync follows links). */
@@ -444,7 +504,7 @@ function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFir
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>
     ({ harness: target.harness, path: target.path, role: target.role, decision, action, state_before: before.state, detail });
   const recorded = priorBrainFirst(target.harness, target.path);
-  const prior = recorded?.path === target.path ? recorded : undefined;
+  const prior = recorded && sameLedgerPath(recorded.path, target.path) ? recorded : undefined;
   const record = (status: 'installed' | 'declined', created: boolean) => {
     if (opts.dryRun) return;
     upsertLedger({ harness: target.harness, path: target.path, status, block_version: BRAIN_FIRST_VERSION, access, writer: opts.writer, created_file: created, updated_at: new Date().toISOString() });
@@ -458,7 +518,7 @@ function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFir
       // blocks this harness still has at its other user-global paths; otherwise their records keep the per-turn rule on.
       // Each OpenClaw workspace is another agent's own file, so opting one out leaves the others.
       if (!target.project && target.harness !== 'openclaw') {
-        for (const other of readBrainFirstLedger().filter((e) => e.harness === target.harness && e.path !== target.path && e.status === 'installed' && !isProjectSurface(e.harness, e.path))) {
+        for (const other of readBrainFirstLedger().filter((e) => e.harness === target.harness && !sameLedgerPath(e.path, target.path) && e.status === 'installed' && !isProjectSurface(e.harness, e.path))) {
           syncBrainFirst({ ...opts, target: { ...target, path: other.path }, access: other.access });
         }
       }
@@ -506,7 +566,7 @@ export function removeBrainFirst(opts: { harness: string; path: string; dryRun: 
 }
 
 function removeBrainFirstLocked(opts: { harness: string; path: string; dryRun: boolean; server?: string }): BrainFirstOutcome {
-  const prior = readBrainFirstLedger().find((e) => e.harness === opts.harness && e.path === opts.path);
+  const prior = latestLedgerMatch(readBrainFirstLedger(), opts.harness, opts.path);
   const before = inspectBrainFirst(opts.path);
   const decision: BrainFirstDecision = { value: 'declined', source: 'flag' };
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>

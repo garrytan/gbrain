@@ -101,7 +101,7 @@ describe('engine parity: gbrain migrate from each source engine', () => {
   parityTest('a seeded brain migrates to PGLite with the same target rows on every source engine', {
     methods: ['putPage', 'addTag', 'addTimelineEntry', 'putRawData', 'addLink', 'writeManualLinkTransitions', 'insertFact', 'upsertOpenLoop',
       'setConfig', 'readManagedModeRows', 'getStats', 'listAllPageRefs', 'getPage', 'getLinks', 'readEngineMigrationHistory', 'readMigrationRows',
-      'readMigrationPageColumns', 'listManualLinkTransitions', 'countLiveTimelineEntries', 'getAllConfig'],
+      'readMigrationPageColumns', 'listManualLinkTransitions', 'countLiveTimelineEntries', 'listConfigKeys', 'getConfigValues'],
     timeout: 120_000,
   }, async (engine, backend) => {
     await seed(engine, backend);
@@ -147,7 +147,8 @@ describe('engine parity: gbrain migrate from each source engine', () => {
       // A soft-deleted page keeps its columns and its manual statements.
       deletedPage: (await engine.readMigrationPageColumns(NOTE, 'default'))?.source_path ?? null,
       missingPage: await engine.readMigrationPageColumns('notes/none-example', 'default'),
-      page: page && { ...page, effective_date: iso(page.effective_date), ingested_at: page.ingested_at != null },
+      // The Rust store keeps no content author (GST-4056, rust/docs/store/seed.md) and omits the column; an absent author reads as none.
+      page: page && { ...page, effective_date: iso(page.effective_date), ingested_at: page.ingested_at != null, content_author: page.content_author ?? null },
       transitions: await engine.listManualLinkTransitions(NOTE, 'default'),
       noTransitions: await engine.listManualLinkTransitions(CO, 'default'),
       sourceColumns: sources.columns,

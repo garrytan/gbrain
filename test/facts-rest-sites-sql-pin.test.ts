@@ -156,6 +156,12 @@ const PINS: Pin[] = [
     OR lower(COALESCE(pages.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')`, params: ['s1', ['people/x', 'people/y']] }],
   },
   {
+    from: "src/core/facts/slot-tagging.ts:108 tagSlots",
+    member: 'listLiveEntityPages',
+    run: e => e.listLiveEntityPages('s1', ['people/x', 'companies/y']),
+    statements: [{ digest: { length: 7755, sha256: '8ce391f1d210acc52bc6d3b2acab52463a09bcba6e618f0a1a7e6dfcc7fa9cf1' }, params: ['s1', ['people/x', 'companies/y']] }],
+  },
+  {
     from: "src/core/facts/subject-infer.ts:257 liveFactEntityPage",
     member: 'readLiveFactEntityPage',
     label: "local",
@@ -246,7 +252,7 @@ const PINS: Pin[] = [
     member: 'listContestedProposalPairs',
     label: "remote, private hidden",
     run: e => e.listContestedProposalPairs([1, 2], { remote: true, excludePrivate: true }),
-    statements: [{ digest: { length: 50374, sha256: 'a3a91758257ac11f8dcf466f56b6dc20cab5423399a4e9e11bf58076479a422f' }, params: [[1, 2]] }],
+    statements: [{ digest: { length: 50660, sha256: 'b513320b4864dc1fc552712b32fc8bc8c420a2a276dc5a698b38cfe888c075c3' }, params: [[1, 2]] }],
   },
   {
     from: "src/core/facts/contested-claims.ts:36 withDecideContested",
@@ -548,7 +554,7 @@ const PINS: Pin[] = [
     member: 'listSlotRows',
     label: "remote, trust floor, two sources",
     run: e => e.listSlotRows(scopeB, [{ source_id: 's1', entity_slug: 'people/x', dimension: 'role' }, { source_id: 's1', entity_slug: 'people/y', dimension: 'city' }]),
-    statements: [{ digest: { length: 26314, sha256: '566a0d10f739436b1ebf4c5e1c3c55683dbe83b740b3cf88f5a95a514e2a56bf' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['s1', 's1'], ['people/x', 'people/y'], ['role', 'city']] }],
+    statements: [{ digest: { length: 26457, sha256: '6253faf140051137247cb5f6c486045b6cb73f51ccfd984e4550a935c782f28a' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['s1', 's1'], ['people/x', 'people/y'], ['role', 'city']] }],
   },
   {
     from: "src/core/search/fact-relevance.ts:293 poolUnbackedKeys",
@@ -566,26 +572,30 @@ const PINS: Pin[] = [
     member: 'listPoolUnbackedKeys',
     label: "remote, trust floor, two sources",
     run: e => e.listPoolUnbackedKeys(scopeB, ['people/x'], 3),
-    statements: [{ digest: { length: 26129, sha256: '9a3b8ac9c1f38568d08233187437c829ff3bf12c375e3464ee9309b617b2d29f' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['people/x'], 3] }],
+    statements: [{ digest: { length: 26272, sha256: '6796a27d1a412e7d265c1fb02f968eb830f0bbf81e7c429710a5f51e81dc9628' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['people/x'], 3] }],
   },
   {
+    // Master e821edba7f (#10495, #10288): an undated fact ranks as of created_at and is never a call-off cue
+    // (`CASE WHEN f.valid_from IS NULL OR ...`, `AND f.valid_from IS NOT NULL`). Text as master's laterRetractions renders it.
     from: "src/core/search/fact-relevance.ts:324 laterRetractions",
     member: 'listCallOffCueFacts',
     label: "one source",
     run: e => e.listCallOffCueFacts(scopeA, [{ source_id: 's1', entity_slug: 'people/x' }, { source_id: 's1', entity_slug: 'people/y' }, { source_id: 's2', entity_slug: 'people/x' }]),
-    statements: [{ text: `SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
+    statements: [{ text: `SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
        FROM facts f WHERE f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL($2::text[]) AND NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = f.source_id AND qp.slug = f.source_markdown_slug AND NOT NOT (COALESCE(qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = f.source_id
       AND elig_dp.slug = ANY(ARRAY[f.source_markdown_slug, f.entity_slug]) AND elig_dp.deleted_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = f.source_id AND elig_qp.slug = f.source_markdown_slug
-      AND elig_qp.deleted_at IS NULL AND (COALESCE(elig_qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'facts' AND elig_nr.derived_id = f.id::text) AND f.fact ~* $3
+      AND elig_qp.deleted_at IS NULL AND (COALESCE(elig_qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'facts' AND elig_nr.derived_id = f.id::text) AND f.valid_from IS NOT NULL AND f.fact ~* $3
          AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($4::text[], $5::text[]))) f
      WHERE f.call_off_rank <= $6`, params: [['s1'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], CALL_OFF_REGEX, ['s1', 's1', 's2'], ['people/x', 'people/y', 'people/x'], 50] }],
   },
   {
+    // Master e821edba7f (#10495, #10288): the same two changes, 53 characters; equal to master's laterRetractions text. Reverting
+    // them gives the old 26390 / 84a0e5de... digest.
     from: "src/core/search/fact-relevance.ts:324 laterRetractions",
     member: 'listCallOffCueFacts',
     label: "remote, trust floor, two sources",
     run: e => e.listCallOffCueFacts(scopeB, [{ source_id: 's1', entity_slug: 'people/x' }]),
-    statements: [{ digest: { length: 26390, sha256: '84a0e5de167c674105336f8a3d56f4641ae07f1f4231afbb18ce870bf63dc208' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], CALL_OFF_REGEX, ['s1'], ['people/x'], 50] }],
+    statements: [{ digest: { length: 26586, sha256: '8682db12a5af2650c48391f20fb6354fce3bc37f9f88aaa650cb5286905af0e3' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], CALL_OFF_REGEX, ['s1'], ['people/x'], 50] }],
   },
   {
     from: "src/core/search/fact-relevance.ts:355 poolEntityPairs",
@@ -597,11 +607,13 @@ const PINS: Pin[] = [
       AND elig_qp.deleted_at IS NULL AND (COALESCE(elig_qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'facts' AND elig_nr.derived_id = f.id::text) AND f.entity_slug IS NOT NULL ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C"`, params: [['s1'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal']] }],
   },
   {
+    // Master e821edba7f (#10495, #10288): `since` without include_undated also requires `f.valid_from IS NOT NULL` (29 characters).
+    // Master's poolEntityPairs text plus the four `COLLATE "C"` of the main join (header); reverting gives the old 26079 / 949066e0... digest.
     from: "src/core/search/fact-relevance.ts:355 poolEntityPairs",
     member: 'listPoolEntityPairs',
     label: "remote, trust floor, every filter",
     run: e => e.listPoolEntityPairs(scopeB, { entities: [{ sourceId: 's1', slug: 'people/x' }], sessionId: 'sess', since: new Date('2026-01-02T03:04:05Z'), grep: 'a_b', includeExpired: true }),
-    statements: [{ digest: { length: 26079, sha256: '949066e0f24ccf7c220c4ff813c1afa15ff6a0e335d58ff6558f1ed930e4b2ce' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['s1'], ['people/x'], 'sess', '2026-01-02T03:04:05.000Z', '%a\\_b%'] }],
+    statements: [{ digest: { length: 26251, sha256: '7348da8e62a3059d2f2b1df793f6fcb79b42fde9014e60fedd6c39c1ef47c40b' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['s1'], ['people/x'], 'sess', '2026-01-02T03:04:05.000Z', '%a\\_b%'] }],
   },
   {
     from: 'src/core/search/fact-relevance.ts:224 collectFactCandidates (nearest); the text is the NEW renumbered one, see the header',

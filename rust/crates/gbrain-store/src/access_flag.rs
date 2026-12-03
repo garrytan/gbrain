@@ -281,6 +281,22 @@ impl KvWrite for FlaggingWriter<'_> {
         self.0.add_i64(key, delta)
     }
 
+    fn add_u64_be(&mut self, key: &[u8], delta: u64) -> Result<()> {
+        self.0.add_u64_be(key, delta)
+    }
+
+    fn set_key_wait_guard(
+        &mut self,
+        give_up: crate::kv::KeyWaitGuard,
+        deadline: Option<std::time::Instant>,
+    ) {
+        self.0.set_key_wait_guard(give_up, deadline);
+    }
+
+    fn add_i64_or_remove(&mut self, key: &[u8], delta: i64) -> Result<()> {
+        self.0.add_i64_or_remove(key, delta)
+    }
+
     fn counter_below(&mut self, key: &[u8], cap: i64) -> Result<Option<i64>> {
         self.0.counter_below(key, cap)
     }
@@ -417,36 +433,64 @@ mod tests {
         // - this module's open-time scan, the keyword index
         //   repair (`keyword/index_build.rs`, postings only) and the open-time repair of the
         //   derivation sweep records' source index (`page_body/purge_record.rs`, index keys only);
+        // - `owner_only_marks::mark_native_at_open`, which writes only the native-store marker and
+        //   the held record (meta keys, no page) when an existing store opens, and
+        //   `owner_only_marks::check_mirror_at_open`, which writes only the owner-only mirror marker
+        //   (a meta key, no page) when an existing seeded store opens;
+        // - `seed::mark_seeded_at_open`, which writes only the format record (a meta key, no page) when an
+        //   existing store that holds a seed manifest opens at the native number;
         // - the keyword test modules (`index_build/tests.rs`, `index_writer/tests.rs`), which are
         //   whole files under `#[cfg(test)]`;
+        // - `keyed_index/tests.rs`, a whole file under `#[cfg(test)]` that writes what a format-8
+        //   build leaves (no keyed entries) before the brain opens again;
+        // - `facts/owner_only_once_tests.rs`, a whole file under `#[cfg(test)]` whose counting record
+        //   file passes `begin_write` on to the store it wraps (the store still wraps that handle);
+        // - `trust/belief_history/work_tests.rs`, a whole file under `#[cfg(test)]` whose counting record file passes
+        //   `begin_write` on to the store it wraps (the store still wraps that handle);
         // - `seed/v0_60_766_tests.rs`, a whole file under `#[cfg(test)]` that writes an older
         //   addon's records into an empty record file before any store opens it;
         // - `facts/entity_order_tests.rs`, a whole file under `#[cfg(test)]` whose commit-order test stamps rows
         //   straight on the `Kv` to read each commit's own commit sequence (fact rows are not written, so no
         //   page record can name readers);
+        // - `seed/format_tests.rs`, a whole file under `#[cfg(test)]` that writes a store's format record in a
+        //   closed record file, as the previous build left it, before any store opens it, and whose
+        //   `CrashAfterFirstCommit` wraps a record store to stop after its first commit (4 calls and definitions);
         // - `test_support.rs`'s `FaultyKv`, which wraps a record store in tests to make a write
         //   transaction fail like a disk and passes every call on (4 calls and definitions);
         // - `leases_tests.rs`, a whole file under `#[cfg(test)]` whose read-set test opens raw write transactions on the
         //   concurrent store to show a lease read is checked again at commit (3 calls);
-        // - `lib.rs`'s multi-user open, which records the clock floor once in its own write (no page record).
+        // - `occ_kv_counter_tests.rs`, a whole file under `#[cfg(test)]` that opens raw write transactions
+        //   on the concurrent record file to show shared counter adds of two writers never conflict and an
+        //   admission waits for a retried write's key (36 calls);
+        // - `lib.rs`'s multi-user open, which records the clock floor once in its own write (no page record);
+        // - `kv.rs`'s `Unserialized`, which wraps a record store to withhold
+        //   `serialized_transactions` and passes every call on (8 calls and definitions beside the
+        //   trait's 7).
         let allowed: &[(&str, usize)] = &[
             ("access_flag.rs", 1),
             ("facts/entity_order_tests.rs", 1),
+            ("facts/owner_only_once_tests.rs", 2),
             ("fjall_kv.rs", 1),
+            ("keyed_index/tests.rs", 1),
             ("keyword/index_build.rs", 1),
             ("keyword/index_build/tests.rs", 1),
             ("keyword/index_writer/tests.rs", 2),
-            ("kv.rs", 7),
+            ("kv.rs", 15),
             ("leases_tests.rs", 3),
             ("lib.rs", 7),
             ("occ_kv.rs", 8),
+            ("occ_kv_counter_tests.rs", 75),
+            ("owner_only_marks.rs", 2),
             ("page_body/purge_record.rs", 1),
             ("redb_kv.rs", 9),
+            ("seed.rs", 1),
+            ("seed/format_tests.rs", 5),
             ("seed/v0_60_766_tests.rs", 1),
             ("test_support.rs", 4),
             ("transactions.rs", 4),
             ("transactions/optimistic_tests.rs", 4),
             ("transactions/review_tests.rs", 1),
+            ("trust/belief_history/work_tests.rs", 2),
         ];
         let opens = |c: &str| {
             [
@@ -474,7 +518,8 @@ mod tests {
         assert_eq!(write.matches("write_chain(").count(), 2);
         let chain = &lib[lib.find("fn write_chain<T>").unwrap()..];
         let chain = &chain[..chain.find("\n}\n").unwrap()];
-        assert!(chain.contains("access_flag::FlaggingWriter(inner)"));
+        assert!(chain.contains("keyed_index::KeyedWriter::new(inner)"));
+        assert!(chain.contains("access_flag::FlaggingWriter(&mut keyed)"));
 
         // `bump_page_retrievals` writes with `Store::write`, never a raw handle.
         let ops = code("page_ops/retrievals.rs");

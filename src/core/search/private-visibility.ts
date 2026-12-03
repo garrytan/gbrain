@@ -23,7 +23,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { embeddedKey, embeddedKeyInScope, engineScopeStore, unscopedWithOpenEmbeddedEngines } from '../engine-scope-store.ts';
-import { schemaVersionSeen } from '../migrate-pending.ts';
+import { noteSchemaVersion, schemaVersionSeen } from '../migrate-pending.ts';
 import { requestConfigRows } from '../config-snapshot.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { asciiLower, asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
@@ -811,8 +811,23 @@ export const CONCEPT_INPUTS_PRIVATE_SINCE = 311;
 /** The read's schema version: the one its remote, scope or attested caller record carries, else the one the engine in scope recorded (schemaVersionSeen); undefined when neither. */
 function readSchemaVersion(): number | undefined {
   const { remotePolicy } = currentCallerAccess();
+  return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
+}
+
+/** The schema version a read with no remote policy renders by: its engine scope's, else undefined (the `closed` owner-only form). */
+export function scopedSchemaVersion(): number | undefined {
   const scoped = engineScopeStore.getStore();
-  return remotePolicy ? remotePolicy.schemaVersion : scoped ? schemaVersionSeen(scoped) : undefined;
+  return scoped ? schemaVersionSeen(scoped) : undefined;
+}
+
+/**
+ * Runs `fn` as a read that renders by schema version `version`, in a fresh scope that belongs to no engine: the shadow
+ * child, which has no engine scope, replays a read the serving process ran with no caller record under the version it saw.
+ */
+export function withSchemaVersion<T>(version: number, fn: () => T): T {
+  const scope = {};
+  noteSchemaVersion(scope, version);
+  return engineScopeStore.run(scope, fn);
 }
 
 /**
@@ -915,10 +930,20 @@ function honorAliases(): boolean {
   return honorAliasEngines.size > 0 || aliasOptOutEngines.size === 0;
 }
 
-/** Reads this brain's `visibility.honor_aliases` into the process setting (an embedded engine's: its own); true unless it is false/0/off/no. Unreadable keeps the last value. */
-export async function readHonorAliases(engine: BrainEngine): Promise<boolean> {
+/**
+ * Reads this brain's `visibility.honor_aliases` into the process setting (an embedded engine's: its own); true unless
+ * it is false/0/off/no. Throws when the config read fails unless `onError: 'fail_closed'` (used by remote read
+ * enforcement so an unreadable config keeps the fail-closed value instead of opening alias-labelled pages).
+ */
+export async function readHonorAliases(
+  engine: BrainEngine,
+  opts?: { onError?: 'throw' | 'fail_closed'; timeoutMs?: number },
+): Promise<boolean> {
   try {
-    const optOut = ALIAS_OPT_OUT_VALUES.includes((await engine.getConfig(HONOR_ALIASES_KEY))?.trim().toLowerCase() ?? '');
+    const raw = opts?.timeoutMs !== undefined
+      ? await engine.getConfig(HONOR_ALIASES_KEY, { timeoutMs: opts.timeoutMs })
+      : await engine.getConfig(HONOR_ALIASES_KEY);
+    const optOut = ALIAS_OPT_OUT_VALUES.includes(raw?.trim().toLowerCase() ?? '');
     const embedded = embeddedKey(engine);
     if (embedded) {
       embeddedPolicyOf(embedded).honorAliases = !optOut;
@@ -927,9 +952,16 @@ export async function readHonorAliases(engine: BrainEngine): Promise<boolean> {
     (optOut ? aliasOptOutEngines : honorAliasEngines).add(engine);
     (optOut ? honorAliasEngines : aliasOptOutEngines).delete(engine);
     return !optOut;
-  } catch {
+  } catch (error) {
+    if (opts?.onError !== 'fail_closed') throw error;
     const embedded = embeddedKey(engine);
-    return embedded ? embeddedPolicy.get(embedded)?.honorAliases ?? true : !aliasOptOutEngines.has(engine);
+    if (embedded) {
+      embeddedPolicyOf(embedded).honorAliases = true;
+      return true;
+    }
+    aliasOptOutEngines.delete(engine);
+    honorAliasEngines.add(engine);
+    return true;
   }
 }
 
@@ -1300,7 +1332,7 @@ export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean
   } catch {
     expose = false; // config unreadable → enforce (fail-closed)
   }
-  await readHonorAliases(engine);
+  await readHonorAliases(engine, { onError: 'fail_closed' });
   cache.set(engine, { at: Date.now(), expose });
   const embedded = embeddedKey(engine);
   if (embedded) {

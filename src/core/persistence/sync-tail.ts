@@ -15,7 +15,7 @@ import { faultPoint } from './fault-points.ts';
 import { currentDrainLease } from './sync-lease.ts';
 import { readSyncTail, SYNC_TAIL_OP, type TailObligation } from './sync-tail-record.ts';
 import type { SyncResult } from '../../commands/sync.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
+import { SYNC_STATEMENTS, syncRows } from '../engine-sql/managed-sync-store.ts';
 
 /** The tail's link-extraction budget (it was the governed pass's `FINISH_BUDGET_MS`); a caller deadline shortens it. */
 export const SYNC_TAIL_BUDGET_MS = 5 * 60_000;
@@ -45,6 +45,12 @@ export interface SyncTailReport {
  * that committed meanwhile keeps its own.
  */
 export interface TailBacklogShare { maxPages: number; deadlineAtMs: number }
+
+/**
+ * The pages the owed runs imported: a cursor run's from its manifest, a pass's from its committed import receipts.
+ * #10605: the receipt arm is served by persistence_requests_pass (source, passId), so it reads only the pass's receipts.
+ */
+export const SYNC_TAIL_IMPORTED_SLUGS_SQL: string = SYNC_STATEMENTS.tail_slugs.sql;
 
 /**
  * With `deferBacklog` the link extraction derives only the pages the run imported; what is left of the tail's page cap and

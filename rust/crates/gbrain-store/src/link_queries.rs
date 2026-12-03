@@ -46,7 +46,6 @@ use crate::pages::{
     PageRecord, all_pages, clean, find_in_scope, next_id, read_page, read_page_by_id,
 };
 use crate::sources::read_source;
-use crate::timeline_queries::jsonb_field_text;
 use crate::trust::{TrustPolicy, TrustTier};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1148,7 +1147,7 @@ impl Store {
             out.push(json!({
                 "slug": page.slug,
                 "title": page.title,
-                "domain": page.frontmatter.get("domain").and_then(jsonb_field_text),
+                "domain": page.frontmatter.field_text("domain"),
                 "type": page.page_type,
                 "quarantined": page.frontmatter.contains_key(QUARANTINE_KEY),
                 "source_id": page.source_id,
@@ -1192,20 +1191,8 @@ impl Store {
     /// `hasSupersedeEdges()`: whether any link has `link_type = 'supersedes'`, on any page in
     /// any source (the SQL probe reads `links` alone).
     pub fn has_supersede_edges(&self) -> Result<bool> {
-        let read = self.read()?;
-        let mut found = false;
-        let mut failed = None;
-        scan_prefix(&*read, &[keys::LINK], false, &mut |_, v| {
-            match serde_json::from_slice::<LinkRecord>(v) {
-                Ok(link) => found = link.link_type == SUPERSEDES,
-                Err(e) => failed = Some(StoreError::from(e)),
-            }
-            !found && failed.is_none()
-        })?;
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(found),
-        }
+        // The supersedes links have their own keyed entries (`keyed_index.rs`).
+        crate::keyed_index::has_supersedes(&*self.read()?)
     }
 
     /// `supersedingPageSlugs(ids, policy?)`: the distinct `[{ to_page_id, by_slug }]` rows of

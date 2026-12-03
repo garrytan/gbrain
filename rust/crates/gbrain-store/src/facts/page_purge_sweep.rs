@@ -4,8 +4,10 @@
 //! scrub of the stores keyed to a purged slug outside any foreign key. The fact tombstones a purge writes are
 //! `purge_ledger.rs`'s.
 //!
-//! The store keeps no `core_edit_notices` (they answer 0) and no secret store (`secretStore` is false, so the caller has no
-//! secret occurrences to purge); every other store of the scrub is kept and scrubbed here.
+//! The store keeps no `core_edit_notices` (they answer 0); every other store of the scrub is kept and scrubbed here, the
+//! secret store included: the purge runs `secret_store::purge` in the same write, so the occurrences of the purged slugs
+//! and of the purged pages (read by id before the page row goes) and every sealed original nothing else references leave
+//! with them. `secretStore` stays false, so the caller does not run its own SQL scrub on top.
 
 use super::page_purge_reads::page_facts;
 use super::read_fact;
@@ -41,7 +43,9 @@ impl Store {
 
     /// `deletePurgedSlugStoreRows(sourceId, slugs)`: deletes the rows of `slugs` in the source from the stores keyed to a page by
     /// source and slug: take proposals, open loops, (core edit notices: none kept), page aliases, the slug aliases that resolve to
-    /// a slug and the rename rows that end at one. `{ removed, secretStore: false }`; `removed` is empty for no slugs.
+    /// a slug, the rename rows that end at one, and the secret store (the occurrences of the slugs and of their pages, and the
+    /// sealed originals only they held, counted as `secret_store_occurrence` and `secret_store` when any went).
+    /// `{ removed, secretStore: false }`; `removed` is empty for no slugs.
     pub fn delete_purged_slug_store_rows(
         &self,
         source_id: &str,
@@ -60,17 +64,31 @@ impl Store {
             let take_proposals = crate::takes::proposals::remove_for_slugs(tx, source_id, &wanted)?;
             let open_loops = crate::facts::loops::remove_for_slugs(tx, source_id, &wanted)?;
             let aliases = crate::aliases::scrub_purged_slug_stores(tx, source_id, slugs)?;
-            Ok(json!({
-                "removed": {
-                    "take_proposals": take_proposals,
-                    "open_loops": open_loops,
-                    "core_edit_notices": 0,
-                    "page_aliases": aliases.page_aliases,
-                    "slug_aliases": aliases.slug_aliases,
-                    "slug_rename_history": aliases.slug_rename_history,
-                },
-                "secretStore": false,
-            }))
+            // The page rows are still here (the purge deletes them after its sweep): their occurrences are named by id,
+            // because deleting a page clears the `page_id` that finds one recorded under a slug the page had before a rename.
+            let mut on_pages = BTreeSet::new();
+            for slug in &wanted {
+                if let Some(page) = crate::pages::read_page(&*tx, source_id, slug)? {
+                    on_pages.extend(crate::secret_store::page_occurrence_ids(&*tx, page.id)?);
+                }
+            }
+            let slugs: Vec<String> = wanted.iter().map(|s| (*s).to_owned()).collect();
+            let (secret_occurrences, secret_entries) =
+                crate::secret_store::purge(tx, source_id, &slugs, &on_pages)?;
+            let mut removed = json!({
+                "take_proposals": take_proposals,
+                "open_loops": open_loops,
+                "core_edit_notices": 0,
+                "page_aliases": aliases.page_aliases,
+                "slug_aliases": aliases.slug_aliases,
+                "slug_rename_history": aliases.slug_rename_history,
+            });
+            // Named only when something went: the caller names both stores at 0 otherwise, as the SQL engines' receipt does.
+            if secret_occurrences > 0 || secret_entries > 0 {
+                removed["secret_store_occurrence"] = json!(secret_occurrences);
+                removed["secret_store"] = json!(secret_entries);
+            }
+            Ok(json!({ "removed": removed, "secretStore": false }))
         })
     }
 }

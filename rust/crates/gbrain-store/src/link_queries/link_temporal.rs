@@ -31,7 +31,7 @@ use super::site_reads::kept_inbound_links;
 use super::{InboundCountInput, Pages, QUARANTINE_KEY, origin_links};
 use crate::env::{iso, parse_iso};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
-use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::{LinkRecord, in_links, out_links, put_link};
 use crate::pages::{PageRecord, all_pages, next_id, read_page, read_page_by_id};
@@ -48,7 +48,7 @@ use std::rc::Rc;
 const RELATIONSHIP: u8 = b'R';
 /// The sub-tag after `q <source> \0` that marks a transition row.
 const TRANSITION: u8 = b'T';
-const TRANSITION_ID: &str = "link_transition_id";
+pub(crate) const TRANSITION_ID: &str = "link_transition_id";
 const SCOPES: [&str; 2] = ["all", "world"];
 const SEMANTICS: [&str; 2] = ["state", "event"];
 const STATUSES: [&str; 6] = [
@@ -400,9 +400,20 @@ pub struct NoteRowsInput {
     pub subjects: Vec<PageRef>,
     /// The page policy of `privatePagesFilterForCaller`, or none for a trusted read.
     pub exclude_private: Option<PrivacyPolicy>,
+    /// When given, only relationships whose target lives in one of these sources are read; left out, a target in any
+    /// source is read.
+    pub target_sources: Option<Vec<String>>,
+    /// When given, only links whose origin page lives in one of these sources are read (a link with no origin page
+    /// stays); left out, an origin in any source is read. A second assertion of a relationship from a page outside the
+    /// list adds no row, so the row count cannot tell a caller that page exists.
+    pub origin_sources: Option<Vec<String>>,
+    /// A remote caller's read (with or without `exclude_private`): a link is admitted by its target and origin page alone
+    /// (under the policy when there is one), the stored relationship state is not read, and every temporal column of the row is null.
+    pub remote: bool,
 }
 
-/// One relationship note row, with the temporal columns of `TEMPORAL_LINK_SELECT_SQL`.
+/// One relationship note row, with the temporal columns of `TEMPORAL_LINK_SELECT_SQL`. A remote caller's read leaves every
+/// temporal column empty and does not read the stored relationship state.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NoteRow {
     pub from_slug: String,
@@ -412,12 +423,12 @@ pub struct NoteRow {
     pub link_type: String,
     pub last_end: Option<String>,
     pub end_upper_bound: bool,
-    pub temporal_ranges: String,
-    pub temporal_semantics: String,
-    pub temporal_disputed: bool,
-    pub temporal_undated_past: i64,
+    pub temporal_ranges: Option<String>,
+    pub temporal_semantics: Option<String>,
+    pub temporal_disputed: Option<bool>,
+    pub temporal_undated_past: Option<i64>,
     pub temporal_first_start: Option<String>,
-    pub temporal_recorded_at: String,
+    pub temporal_recorded_at: Option<String>,
     pub temporal_retired_at: Option<String>,
 }
 
@@ -592,12 +603,14 @@ pub struct ReferrerTargetCountRow {
     pub n: u64,
 }
 
-/// `listReferrerTargetSources`: the sources among `sources` holding a live page with this slug.
+/// `listReferrerTargetSources`: the sources among `sources` holding a live page with this slug. `exclude_private`
+/// is the page policy of `excludePrivate` (`privatePagesFilterForCaller`): a page it hides counts as missing.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReferrerTargetSourcesInput {
     pub slug: String,
     pub sources: Vec<String>,
+    pub exclude_private: Option<PrivacyPolicy>,
 }
 
 /// `countReferrerRows` and `readReferrerRows`: the referrer page (`get_backlinks` group `page`).
@@ -887,6 +900,21 @@ fn decode_all<T: DeserializeOwned>(raw: Vec<(Vec<u8>, Vec<u8>)>) -> Result<Vec<(
         .collect()
 }
 
+/// The transitions an origin page may own: those its keyed entries name (`keyed_index.rs`), in key
+/// order, as `scan_tag(read, TRANSITION)` would list them. The caller keeps its own test.
+fn transitions_of_origin(
+    read: &dyn KvRead,
+    page_id: u64,
+) -> Result<Vec<(Vec<u8>, TransitionRecord)>> {
+    let mut raw = Vec::new();
+    for key in crate::keyed_index::transitions_by_origin(read, page_id)? {
+        if let Some(value) = read.get(&key)? {
+            raw.push((key, value));
+        }
+    }
+    decode_all(raw)
+}
+
 fn scan_under<T: DeserializeOwned>(read: &dyn KvRead, prefix: &[u8]) -> Result<Vec<(Vec<u8>, T)>> {
     let mut raw = Vec::new();
     scan_prefix(read, prefix, false, &mut |k, v| {
@@ -1032,7 +1060,7 @@ fn check_one_of(field: &str, value: &str, allowed: &[&str]) -> Result<()> {
     }
 }
 
-fn check_no_nul(field: &str, value: &str) -> Result<()> {
+pub(super) fn check_no_nul(field: &str, value: &str) -> Result<()> {
     if value.contains('\0') {
         Err(invalid(format!("{field} must not contain a NUL byte")))
     } else {
@@ -1052,7 +1080,9 @@ pub(crate) type DateRange = (Option<String>, Option<String>);
 /// One referrer of a group, before ordering: effective date (us), source id, slug, page id, page type.
 type ReferrerGroupEntry = (i64, String, String, u64, String);
 
-/// Parses a `datemultirange` literal of half-open ranges (`[a,b)`, `(,b)`, `[a,)`, `(,)`).
+/// Parses a `datemultirange` literal of half-open ranges (`[a,b)`, `(,b)`, `[a,)`, `(,)`). A bound may also be the explicit
+/// date `-infinity` (lower, `[-infinity,b)`) or `infinity` (upper, `[a,infinity)`), which Postgres keeps apart from an
+/// omitted bound; the text order of a date puts both where they belong (`-infinity` before and `infinity` after every date).
 pub(crate) fn parse_multirange(text: &str) -> Result<Vec<DateRange>> {
     let bad = || invalid(format!("malformed multirange literal: \"{text}\""));
     let inner = text
@@ -1071,12 +1101,12 @@ pub(crate) fn parse_multirange(text: &str) -> Result<Vec<DateRange>> {
         let (lower, upper) = body.split_once(',').ok_or_else(bad)?;
         let lower = match (open, lower) {
             ("(", "") | ("[", "") => None,
-            ("[", d) if is_date(d) => Some(d.to_string()),
+            ("[", d) if is_date(d) || d == "-infinity" => Some(d.to_string()),
             _ => return Err(bad()),
         };
         let upper = match upper {
             "" => None,
-            d if is_date(d) => Some(d.to_string()),
+            d if is_date(d) || d == "infinity" => Some(d.to_string()),
             _ => return Err(bad()),
         };
         out.push((lower, upper));
@@ -1247,7 +1277,7 @@ fn keys_for_origin(
             keys.insert(RelationshipKey::of_link(&link));
         }
     }
-    for (_, t) in scan_tag::<TransitionRecord>(read, TRANSITION)? {
+    for (_, t) in transitions_of_origin(read, page_id)? {
         if t.origin_page_id == Some(page_id) {
             keys.insert(t.key());
         }
@@ -1309,7 +1339,108 @@ pub(crate) fn put_moved_transition(tx: &mut dyn KvWrite, record: &TransitionReco
     put_json(tx, &transition_row_key(record), record)
 }
 
-fn check_transition(kind: &str, occurred_on: &str, precision: &str, producer: &str) -> Result<()> {
+/// The shadow seed (`seed/state.rs`): stores a `link_relationships` row copied from another engine, with its own
+/// `recorded_at` and `refreshed_at`, under the source of its from page (`from_source`), as `writeLinkRelationshipState` keys
+/// it. The CHECK lists of the table apply and `valid_ranges` is kept in its canonical text. `false` when the row is held.
+pub(crate) fn seed_relationship(
+    tx: &mut dyn KvWrite,
+    from_source: &str,
+    record: &RelationshipRecord,
+) -> Result<bool> {
+    check_no_nul("link_type", &record.link_type)?;
+    check_one_of("scope", &record.scope, &SCOPES)?;
+    check_one_of("semantics", &record.semantics, &SEMANTICS)?;
+    check_one_of("status_now", &record.status_now, &STATUSES)?;
+    let key = RelationshipKey::new(record.from_page_id, record.to_page_id, &record.link_type);
+    let mut row_key = pair_prefix(from_source, RELATIONSHIP, &key);
+    row_key.extend_from_slice(record.scope.as_bytes());
+    if tx.get(&row_key)?.is_some() {
+        return Ok(false);
+    }
+    let record = RelationshipRecord {
+        valid_ranges: canonical_multirange(&record.valid_ranges)?,
+        ..record.clone()
+    };
+    put_json(tx, &row_key, &record)?;
+    Ok(true)
+}
+
+/// The shadow follow (`seed/follow/remove_state.rs`): removes the state row of `(from, to, link_type, scope)`, found under
+/// the source of its from page. `false` when there is none.
+pub(crate) fn remove_relationship(
+    tx: &mut dyn KvWrite,
+    from_page_id: u64,
+    to_page_id: u64,
+    link_type: &str,
+    scope: &str,
+) -> Result<bool> {
+    let Some(source) = key_source(&*tx, from_page_id)? else {
+        return Ok(false);
+    };
+    let key = RelationshipKey::new(from_page_id, to_page_id, link_type);
+    let mut row_key = pair_prefix(&source, RELATIONSHIP, &key);
+    row_key.extend_from_slice(scope.as_bytes());
+    if tx.get(&row_key)?.is_none() {
+        return Ok(false);
+    }
+    tx.delete(&row_key)?;
+    Ok(true)
+}
+
+/// The shadow seed (`seed/state.rs`): stores a `link_transitions` row copied from another engine, with its own id and
+/// `created_at`, and raises the id counter past the id. The row is keyed by the source of its from page, where the evidence
+/// reads look (a row whose own `source_id` differs keeps that value in its record). `false` when the id, or a row of the
+/// same identity (`origin, from, to, link_type, link_source, kind, occurred_on, producer`), is held.
+pub(crate) fn seed_transition(tx: &mut dyn KvWrite, record: &TransitionRecord) -> Result<bool> {
+    check_no_nul("link_type", &record.link_type)?;
+    check_transition(
+        &record.kind,
+        &record.occurred_on,
+        &record.date_precision,
+        &record.producer,
+    )?;
+    let key = record.key();
+    let keyed = key_source(&*tx, record.from_page_id)?.unwrap_or_else(|| record.source_id.clone());
+    let prefix = pair_prefix(&keyed, TRANSITION, &key);
+    let held = scan_under::<TransitionRecord>(&*tx, &prefix)?;
+    if held
+        .iter()
+        .any(|(_, t)| t.id == record.id || t.same_identity(record))
+    {
+        return Ok(false);
+    }
+    let mut row_key = prefix;
+    row_key.extend_from_slice(&record.id.to_be_bytes());
+    put_json(tx, &row_key, record)?;
+    crate::seed::raise_counter(tx, TRANSITION_ID, record.id)?;
+    Ok(true)
+}
+
+/// The shadow follow (`seed/follow/remove_state.rs`): removes the transition `id` of the pair, found under the source of its
+/// from page (`source_id`, the row's own, when that page is gone). `false` when there is none.
+pub(crate) fn remove_transition(
+    tx: &mut dyn KvWrite,
+    source_id: &str,
+    pair: (u64, u64, &str),
+    id: u64,
+) -> Result<bool> {
+    let key = RelationshipKey::new(pair.0, pair.1, pair.2);
+    let keyed = key_source(&*tx, pair.0)?.unwrap_or_else(|| source_id.to_owned());
+    let mut row_key = pair_prefix(&keyed, TRANSITION, &key);
+    row_key.extend_from_slice(&id.to_be_bytes());
+    if tx.get(&row_key)?.is_none() {
+        return Ok(false);
+    }
+    tx.delete(&row_key)?;
+    Ok(true)
+}
+
+pub(super) fn check_transition(
+    kind: &str,
+    occurred_on: &str,
+    precision: &str,
+    producer: &str,
+) -> Result<()> {
     check_one_of("kind", kind, &KINDS)?;
     check_date("occurred_on", occurred_on)?;
     check_one_of("date_precision", precision, &PRECISIONS)?;
@@ -1746,7 +1877,7 @@ impl Store {
                 }
             }
             let mut doomed = Vec::new();
-            for (key, t) in scan_tag::<TransitionRecord>(&*tx, TRANSITION)? {
+            for (key, t) in transitions_of_origin(&*tx, page_id)? {
                 if t.origin_page_id == Some(page_id) && input.producers.contains(&t.producer) {
                     doomed.push(key);
                 }
@@ -1801,7 +1932,13 @@ impl Store {
                     live_targets.push(slug.clone());
                 }
             }
-            let keys_after = keys_for_origin(&*tx, page_id, &input.link_types)?;
+            // The keyed lookup of this statement's own new transitions is written when the statement
+            // ends (`keyed_index.rs`), so the rows inserted above are added here; a row it deleted
+            // reads back as gone.
+            let mut keys_after = keys_for_origin(&*tx, page_id, &input.link_types)?;
+            keys_after.extend(inserted.iter().cloned());
+            keys_after.sort();
+            keys_after.dedup();
             Ok(ApplyTemporalResult {
                 inserted,
                 live_targets,
@@ -1892,7 +2029,10 @@ impl Store {
     }
 
     /// `listRelationshipNoteRows`: the state relationships the subjects start, with their
-    /// temporal columns, for the relationship note.
+    /// temporal columns, for the relationship note. A remote caller's read (`remote`, whether or
+    /// not it carries a page policy) admits a link by its target and its origin page, both live and
+    /// readable under that policy when there is one, and the row carries no date: the stored
+    /// relationship state is not read.
     pub fn list_relationship_note_rows(&self, input: &NoteRowsInput) -> Result<Vec<NoteRow>> {
         let read = self.read()?;
         let read = &*read;
@@ -1912,6 +2052,54 @@ impl Store {
                 let Some(to) = pages.get(link.to_page_id)?.filter(|p| live(p)) else {
                     continue;
                 };
+                if input
+                    .target_sources
+                    .as_ref()
+                    .is_some_and(|sources| !sources.contains(&to.source_id))
+                {
+                    continue;
+                }
+                if let Some(sources) = &input.origin_sources
+                    && let Some(id) = link.origin_page_id
+                    && !pages
+                        .get(id)?
+                        .is_some_and(|origin| live(&origin) && sources.contains(&origin.source_id))
+                {
+                    continue;
+                }
+                let mut row = NoteRow {
+                    from_slug: from.slug.clone(),
+                    source_id: from.source_id.clone(),
+                    to_slug: to.slug.clone(),
+                    to_title: to.title.clone(),
+                    link_type: link.link_type.clone(),
+                    last_end: None,
+                    end_upper_bound: false,
+                    temporal_ranges: None,
+                    temporal_semantics: None,
+                    temporal_disputed: None,
+                    temporal_undated_past: None,
+                    temporal_first_start: None,
+                    temporal_recorded_at: None,
+                    temporal_retired_at: None,
+                };
+                if input.remote {
+                    let origin_gone = match link.origin_page_id {
+                        None => false,
+                        Some(id) => !pages.get(id)?.is_some_and(|origin| live(&origin)),
+                    };
+                    if origin_gone {
+                        continue;
+                    }
+                    if let Some(policy) = &input.exclude_private
+                        && (page_hidden(read, &to, policy)?
+                            || !link_origin_shown(&mut pages, &link, policy)?)
+                    {
+                        continue;
+                    }
+                    out.push(row);
+                    continue;
+                }
                 let key = RelationshipKey::of_link(&link);
                 let Some(state) = relationship(read, &key, scope)? else {
                     continue;
@@ -1953,22 +2141,16 @@ impl Store {
                         }
                     }
                 }
-                out.push(NoteRow {
-                    from_slug: from.slug.clone(),
-                    source_id: from.source_id.clone(),
-                    to_slug: to.slug.clone(),
-                    to_title: to.title.clone(),
-                    link_type: link.link_type.clone(),
-                    last_end: state.last_end.clone(),
-                    end_upper_bound: dream && !other,
-                    temporal_ranges: state.valid_ranges.clone(),
-                    temporal_semantics: state.semantics.clone(),
-                    temporal_disputed: state.disputed,
-                    temporal_undated_past: state.undated_past,
-                    temporal_first_start: state.first_start.clone(),
-                    temporal_recorded_at: iso_ms(state.recorded_at_us),
-                    temporal_retired_at: state.retired_at_us.map(iso_ms),
-                });
+                row.last_end = state.last_end.clone();
+                row.end_upper_bound = dream && !other;
+                row.temporal_ranges = Some(state.valid_ranges.clone());
+                row.temporal_semantics = Some(state.semantics.clone());
+                row.temporal_disputed = Some(state.disputed);
+                row.temporal_undated_past = Some(state.undated_past);
+                row.temporal_first_start = state.first_start.clone();
+                row.temporal_recorded_at = Some(iso_ms(state.recorded_at_us));
+                row.temporal_retired_at = state.retired_at_us.map(iso_ms);
+                out.push(row);
             }
         }
         Ok(out)
@@ -2175,18 +2357,34 @@ impl Store {
         })
     }
 
-    /// `readPageReferenceDate(sourceId, slug)`: the live page's `COALESCE(effective_date,
+    /// `readPageReferenceDate(sourceId, slug, policy)`: the live page's `COALESCE(effective_date,
     /// updated_at)` as `to_char(.. AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` prints it, or
-    /// `None` for a missing or soft-deleted page.
-    pub fn read_page_reference_date(&self, source_id: &str, slug: &str) -> Result<Option<String>> {
+    /// `None` for a missing or soft-deleted page, or one the page policy (when given) hides: the
+    /// check and the read are one snapshot.
+    pub fn read_page_reference_date(
+        &self,
+        source_id: &str,
+        slug: &str,
+        policy: Option<&PrivacyPolicy>,
+    ) -> Result<Option<String>> {
         crate::links::no_nul(
             "readPageReferenceDate",
             &[("sourceId", source_id), ("slug", slug)],
         )?;
         let read = self.read()?;
-        Ok(read_page(&*read, source_id, slug)?
-            .filter(|page| page.deleted_at_us.is_none())
-            .map(|page| iso(page.effective_date_us.unwrap_or(page.updated_at_us))))
+        let Some(page) =
+            read_page(&*read, source_id, slug)?.filter(|page| page.deleted_at_us.is_none())
+        else {
+            return Ok(None);
+        };
+        if let Some(policy) = policy
+            && crate::facts::page_hidden(&*read, &page, policy)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(iso(page
+            .effective_date_us
+            .unwrap_or(page.updated_at_us))))
     }
 
     /// `readReferrerPageDetails`: the title, bounded body, date source, trust fields, flag and
@@ -2220,7 +2418,7 @@ impl Store {
                 trust_tier: tier.as_str().to_owned(),
                 write_origin: page.write_origin.clone(),
                 flagged: crate::trust::activation_suppressed(read, "pages", page.id, tier)?,
-                frontmatter: Value::Object(page.frontmatter.clone()),
+                frontmatter: Value::Object((*page.frontmatter).clone()),
                 title: page.title,
             });
         }
@@ -2344,7 +2542,7 @@ impl Store {
     }
 
     /// `listReferrerTargetSources`: each source in `sources` holding a live page with this slug,
-    /// once, in input order.
+    /// once, in input order. With `exclude_private`, a page the policy hides is left out.
     pub fn list_referrer_target_sources(
         &self,
         input: &ReferrerTargetSourcesInput,
@@ -2352,10 +2550,21 @@ impl Store {
         let read = self.read()?;
         let read = &*read;
         let mut out: Vec<String> = Vec::new();
+        // The owner-only sources are read once for the whole lookup.
+        let mut owner_only = OwnerOnlyCache::default();
         for source_id in &input.sources {
-            if !out.contains(source_id) && live_page(read, source_id, &input.slug)?.is_some() {
-                out.push(source_id.clone());
+            if out.contains(source_id) {
+                continue;
             }
+            let Some(page) = live_page(read, source_id, &input.slug)? else {
+                continue;
+            };
+            if let Some(policy) = &input.exclude_private
+                && owner_only.page_hidden(read, &page, policy)?
+            {
+                continue;
+            }
+            out.push(source_id.clone());
         }
         Ok(out)
     }
@@ -2653,7 +2862,29 @@ mod tests {
             c("{[2021-01-01,2024-01-01),[2022-01-01,2023-01-01)}"),
             "{[2021-01-01,2024-01-01)}"
         );
+        // An explicit infinite bound is kept apart from an omitted one, as Postgres prints it, and merges as it does.
+        assert_eq!(c("{[2020-01-01,infinity)}"), "{[2020-01-01,infinity)}");
+        assert_eq!(c("{[-infinity,2020-01-01)}"), "{[-infinity,2020-01-01)}");
+        assert_eq!(
+            c("{[2021-01-01,infinity),[2019-01-01,2019-06-01)}"),
+            "{[2019-01-01,2019-06-01),[2021-01-01,infinity)}"
+        );
+        assert_eq!(
+            c("{[2020-01-01,infinity),[2021-01-01,)}"),
+            "{[2020-01-01,)}"
+        );
+        assert!(multirange_contains("{[2020-01-01,infinity)}", "9999-12-31"));
+        assert!(!multirange_contains(
+            "{[2020-01-01,infinity)}",
+            "2019-12-31"
+        ));
+        assert!(multirange_contains(
+            "{[-infinity,2020-01-01)}",
+            "1900-01-01"
+        ));
         assert!(canonical_multirange("{[2021-01-01,2022-01-01]}").is_err());
+        assert!(canonical_multirange("{[infinity,2022-01-01)}").is_err());
+        assert!(canonical_multirange("{[2021-01-01,-infinity)}").is_err());
         assert!(canonical_multirange("[2021-01-01,)").is_err());
         assert!(canonical_multirange("{[2021-13-01,)}").is_err());
     }

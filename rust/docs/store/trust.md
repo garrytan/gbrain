@@ -184,12 +184,13 @@ inputs"): `recordDerivationEdges` writes them and `listDerivedRows` reads one ho
 | `countDerivedRowTaint` | `count_derived_row_taint`: pages, takes or timeline entries whose `write_origin` holds a `taint_inputs` key (jsonb `?`), and of those the ones stored `external_untrusted` | `SELECT count(*) FILTER (…) … FROM <table>` |
 | `countDerivedFactTaint` | served by `facts/trust_owner.rs` `count_derived_fact_taint` (rust/docs/store/facts.md) | `SELECT count(*) FILTER (…) … FROM facts` |
 | `countDerivedFactTaint` | `count_derived_fact_taint` in `facts/trust_owner.rs` (rust/docs/store/facts.md): the same count on facts | `SELECT count(*) FILTER (…) … FROM facts` |
-| `stampPageFrontmatter` | `stamp_page_frontmatter`: merges `retired_by`/`retired_at` into soft-deleted pages, or `source_hash` into live `atom` pages; a page the merge leaves unchanged is not written | `UPDATE pages SET frontmatter=frontmatter\|\|jsonb_build_object(…) WHERE …` |
+| `stampPageFrontmatter` | `stamp_page_frontmatter`: merges `retired_by`/`retired_at` into soft-deleted pages, or `source_hash` into live `atom` pages; a page whose stored text the merge leaves as it was is not written, and a merge that changes only a number's scale (`1.50` as `1.5`) is written without a new revision | `UPDATE pages SET frontmatter=frontmatter\|\|jsonb_build_object(…) WHERE …` |
 
 Rust guesses and gaps (1x parity):
 
 - A frontmatter stamp that changes a page moves its revision, as the `gbrain_advance_page_revision` trigger does; a
-  stamp that changes nothing keeps it (Postgres runs the `UPDATE` and the trigger sees no content change either).
+  stamp that changes nothing keeps it (Postgres runs the `UPDATE` and the trigger sees no content change either). A stamp
+  that changes only a number's scale writes its digits and keeps the revision, as jsonb `=` sees no change.
 - `propagateTierLowering` (src/core/trust/propagation.ts) walks the rows derived from a lowered row through
   `derivedRowsFrom`, lowers them and queues `needs_rederive` through `executeRaw`, so on a Rust brain every
   `lowerToDerivedTier` that lowers a row then stops with `raw_sql`.
@@ -290,7 +291,7 @@ the family adds no key prefix. Versions have no by-id index: the version reads s
   no-reader policy (`noReaders`). `pickValidTimeEdition` serves the same callers when the caller's snapshot policy is
   the canonical one for those readers: a version that names readers is visible when one of them is in the policy's
   identity, and a private version when the page's source is a private-readable source and the page is not a pinned
-  question. Both pinned by `test/engine-parity/valid-time-member-reads.test.ts` and `tests/valid_time.rs`.
+  question. Both pinned by `test/engine-parity/valid-time-member-reads.test.ts` and `tests/valid_time.rs`. A labelled-only caller (row 32e-b-5) is served too: its snapshot text adds the labelled-only conjunct of a version, which the store reads as the version's own readers naming the caller or the live page passing the labelled-only test (`live_labelled`, asked once per page, as `getVersions` does), for the pick's visibility and for the successor that withholds a reason. An audience of several identities refuses. Pinned by `test/engine-parity/labelled-only-floors.test.ts`.
 - The other TypeScript members refuse a caller page policy that is not the no-caller one and a cursor, limit or id that is
   not an integer; the trust scan reads pages, facts, takes and timeline entries. The store refuses any other
   table and a NUL byte with `invalid_argument`.
@@ -393,10 +394,22 @@ because enable refused on this engine before it, so no store could hold a baseli
 - `readBeliefHistoryRows` reads the source's current incarnation by id, ascending or descending, in batches, with
   the slug, subject key, recorded-time window, subject key list and `beforeId` filters. Each row carries
   `stream_visible` (the stream lifetime is open, its page live at the same source and slug, the same page when the
-  lifetime names one, and the page passes the caller's floor; for facts and takes it is not quarantined; null with no
-  live page), `later_private` (a later private event of the same claim fingerprint and kind) and `take_holder` (the
-  event's own holder, else the newest earlier one of the key). A key with a `derived.hidden` event in any incarnation
-  hides its events below that marker and its backfill events. `listVisibleBeliefLifetimes` answers each listed
+  lifetime names one, and the page passes the caller's floor; null with no live page). A key with a `derived.hidden`
+  event in any incarnation hides its events below that marker and its backfill events. With `remote` the page holds
+  only page and link events (`remoteVisibleBeliefRows`): every fact, take, ontology, hold, claim and coverage event is
+  hidden, and a page or link event is read only when its own recorded visibility is world, its stream is live and
+  visible now, every page it names is open, live, passes the floor and lies in a granted source, and any slug it
+  carries is the current slug of the lifetime it names (a rename carries an old slug, so it is never read), judged before the limit and the
+  cursor apply. A link key that is no list hides its event. `takesHolders` is accepted and has no effect. What an event
+  names is read by the grammar of its writers (`trust/belief_history/refs.rs`, written in
+  `docs/designs/rust-engine/multi-user-server.md`, "The pages a belief event names"), never by scanning text: each ref
+  is one whole string, so the work is linear in the event, and an event whose key, value or cause does not parse is
+  hidden. The fields an event's value and cause may carry are an allowlist by kind of event
+  (`trust/belief_history/table.rs`, the same text as `src/core/engine-sql/belief-event-table.ts`, pinned equal by
+  `test/belief-event-table-parity.test.ts`): a kind or a field the table does not list hides the event, a kind the table
+  marks `!` (every fact, take and coverage kind, a rename, a summary and a release) is never read remotely, and an aggregate field is not read by a remote caller (the TypeScript layer above
+  the read removes it). A writer adds a field to the table before it emits it (`test/belief-event-writers-guard.test.ts`).
+  `listVisibleBeliefLifetimes` answers each listed
   lifetime once, in uuid text order, when it is open and its page is live and passes the floor.
 - `readLedgerSource` reads the newest coverage event of the current incarnation that is not `coverage.restored`, and
   answers `purgesPossible` from the purge epoch and the fact, take and page purge ledgers. In batch mode it adds the

@@ -433,8 +433,9 @@ describe.skipIf(!(pooled && pooledAdmin))('GBRA-156: a search read transaction s
 });
 
 /**
- * The shadow wrapper over the warm single-write lane (src/shadow/wrapper.ts `laneConnection`): a sampled page write in the reserved
- * connection's transaction reads its preimage in a savepoint, and the caller's options, `pipelineFirst` included, reach the driver.
+ * The shadow wrapper over the warm single-write lane (src/shadow/wrapper.ts `laneConnection`): the caller's options, `pipelineFirst`
+ * included, reach the driver, and a page write in the reserved connection's transaction is booked `in_transaction` at its call and reads
+ * no preimage (ruling EMBER-lane12:0055-PST C; master read one in a savepoint).
  * It runs in a database of its own, created and dropped here, in both modes: through the CI PgBouncer fixture (administered on
  * `pooledAdmin`, tested on the pooled URL with `?prepare=false`, which the driver treats as a transaction-mode pooler) and, without one,
  * directly on DATABASE_URL with the same `?prepare=false`. It never shares the earlier cases' database, whose `persistence_brain`
@@ -457,7 +458,7 @@ describe.skipIf(!(pooled && pooledAdmin) && !direct)('the shadow-wrapped warm la
     try { await admin.unsafe(`DROP DATABASE IF EXISTS ${own} WITH (FORCE)`); } finally { await admin.end(); }
   });
 
-  test('the declaration reaches the socket before BEGIN is answered, every preimage statement follows that answer, and the page is committed and sampled', async () => {
+  test('the declaration reaches the socket before BEGIN is answered, every later statement follows that answer, and the page is committed with no preimage read; with no capture installed its sample is capture_unbounded', async () => {
     const declaration = "SELECT set_config('gbrain.persistence_protocol','2',true)";
     expect(isPersistenceDeclaration(declaration)).toBe(true);
     const sent: Array<Record<string, unknown>> = [];
@@ -490,11 +491,10 @@ describe.skipIf(!(pooled && pooledAdmin) && !direct)('the shadow-wrapped warm la
     const preimage = records.filter((r) => /shadow write preimage/.test(r.sql));
     expect(declared.conn).toBe(begin.conn);
     expect(declared.t < end(begin)).toBe(true); // the caller's pipelineFirst reached the driver through the shadow wrapper
-    expect(preimage.length).toBeGreaterThan(0);
+    expect(preimage).toEqual([]); // a write in a transaction reads nothing before or during it: its sample comes from the write capture after commit
     expect(afterDeclaration.length).toBeGreaterThan(0);
-    expect(afterDeclaration.every((r) => r.t >= end(begin))).toBe(true); // nothing else, the preimage included, goes out ahead of BEGIN's answer
-    expect(preimage.every((r) => r.t >= end(begin))).toBe(true);
+    expect(afterDeclaration.every((r) => r.t >= end(begin))).toBe(true); // nothing else goes out ahead of BEGIN's answer
     expect(title).toBe('Warm Lane First');
-    expect(sent.filter((e) => e.op === 'putPage' && e.outcome === undefined)).toHaveLength(1); // a full sample was taken after the commit
+    expect(sent.filter((e) => e.op === 'putPage').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'capture_unbounded']]); // no capture on this database, so no reader: never a full sample
   }, 180_000);
 });

@@ -16,6 +16,7 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { rows } from './search-reads.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { retirementPrivacySql, type ResolverPrivacy } from './entity-reads.ts';
 
 /** A live page whose lower-cased title is one of the asked titles: `t` is `lower(title)`. */
 export interface TitleHitRow { slug: string; source_id: string; t: string }
@@ -54,9 +55,14 @@ export async function resolveCaseSensitiveAliases(exec: LegacyUnscopedRead, alia
     ORDER BY slug COLLATE "C", alias_norm COLLATE "C", alias_text COLLATE "C"`);
 }
 
-/** The title of the page at `(sourceId, slug)`, soft-deleted pages included (master's read); null with no page. */
-export async function readPageTitle(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<string | null> {
-  const [row] = await rows<{ title: string | null }>(exec, sqlFragment`SELECT title FROM pages WHERE source_id = ${sourceId} AND slug = ${slug}`);
+/**
+ * The title of the page at `(sourceId, slug)`, soft-deleted pages included (master's read); null with no page. Under
+ * `privacy` (default `none`) only a live page it admits has a title, so the check and the read are one statement.
+ */
+export async function readPageTitle(exec: LegacyUnscopedRead, sourceId: string, slug: string, privacy: ResolverPrivacy = 'none'): Promise<string | null> {
+  const [row] = await rows<{ title: string | null }>(exec, privacy === 'none'
+    ? sqlFragment`SELECT title FROM pages WHERE source_id = ${sourceId} AND slug = ${slug}`
+    : sqlFragment`SELECT p.title FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}`);
   return row?.title ?? null;
 }
 

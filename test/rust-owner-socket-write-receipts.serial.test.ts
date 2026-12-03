@@ -1,0 +1,162 @@
+/**
+ * A stdio MCP caller's own write receipts over the owner socket of a multi-user Rust brain (lane L3, slice g1; the
+ * principal family of served/remote-arg-scope.ts, coordinator ruling EMBER-L3-a1-hazards:1722-PST).
+ *
+ * A `gbrain serve` stdio process that joins a brain another process owns is the owner's client on the owner socket. Its
+ * MCP calls are remote callers (ctx.remote true) with no credential: their member claim names the client id `local`
+ * (member-claim.ts memberClaimOf), and put_pages reads its batch as the registered stdio writer
+ * (persistence/page-mutations.ts requestPrincipalForContext: `local_stdio` and the registration id;
+ * persistence/page-batch.ts readBatch). The principal guard admitted only a credential principal equal to the claim's
+ * client id, so the writer's own batch read and receipt poll were refused.
+ *
+ * Mode: the owner opens with GBRAIN_RUST_MULTIUSER=1 set in-run (after the preload), as the other served files do.
+ *
+ * 1. Protects (the owner client's own frames, as a stdio process sends them):
+ *    - with the claim `local`, readWriteRequestsByRequestIds for `local_stdio` and a live stdio registration of the brain
+ *      answers that writer's requests only;
+ *    - it stays refused for a `local_cli` principal, for a `local_stdio` principal whose id is not a live stdio
+ *      registration (the cli writer's id, an unknown id, a revoked stdio registration), for a claim that names a credential, and with no claim;
+ *    - a stdio registration revoked after the guard reads it and before the receipts are read gets no receipts;
+ *    - readWriterSlugFence for the stdio writer stays refused (only the receipt read is admitted);
+ *    - a local caller's call still runs with the arguments it sent.
+ *    The served wire keeps refusing a local principal: test/rust-served-a1-hazards.serial.test.ts.
+ * 2. Fails on: a guard that refuses the stdio writer's own receipts on the owner socket, or that admits a local principal
+ *    it cannot tie to a live stdio registration.
+ * 3. Seam: none below the engine (a real owner, a real owner socket, the real owner client connection), except one
+ *    spy on the owner's readLocalWriterRow that revokes the registration right after the guard's first read of it.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
+import { connectOwner, type OwnerConnection } from '../src/core/rust-engine/owner-ipc/client.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { submissionAuthority } from '../src/core/persistence/authority.ts';
+import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { VERSION } from '../src/version.ts';
+import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+
+const HAVE_ADDON = existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+const describeAddon = HAVE_ADDON ? describe : describe.skip;
+
+const saved = process.env.GBRAIN_RUST_MULTIUSER;
+const STDIO_REQUEST = 'd0000000-0000-4000-8000-0000000000c1';
+const CLI_REQUEST = 'd0000000-0000-4000-8000-0000000000c2';
+const BOB_REQUEST = 'd0000000-0000-4000-8000-0000000000c3';
+const UNKNOWN_WRITER = 'e0000000-0000-4000-8000-0000000000ff';
+const REVOKED_WRITER = 'e0000000-0000-4000-8000-0000000000fe';
+const REVOKED_REQUEST = 'd0000000-0000-4000-8000-0000000000c4';
+const RACE_REQUEST = 'd0000000-0000-4000-8000-0000000000c5';
+let dir = '';
+let owner: RustEngine;
+let server: { socketPath: string; close(): Promise<void> } | null = null;
+let conn: OwnerConnection;
+let stdioId = '';
+let cliId = '';
+
+type Outcome = { code: string; value: unknown };
+type Row = Record<string, unknown>;
+const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ code: 'ok', value }), (e: { code?: string; message?: string }) => ({ code: e.code ?? String(e.message), value: null }));
+const view = (out: Outcome, pick?: (v: unknown) => unknown): unknown => (out.code !== 'ok' ? out.code : pick ? pick(out.value) : out.value);
+const slugs = (v: unknown) => (v as Row[]).map(r => String(r.slug)).sort();
+/** The claim of a stdio MCP caller: no credential, so the client id `local` (member-claim.ts memberClaimOf). */
+const LOCAL: MemberClaim = { clientId: 'local', sourceId: 'default', allowedSources: null };
+/** A claim that names a credential (an HTTP caller's legacy token). */
+const TOKEN_CLAIM: MemberClaim = { clientId: 'alice-token', sourceId: 'default', allowedSources: null };
+const remote = (member: string, args: unknown[], claim: MemberClaim | null) =>
+  withRemoteCaller(true, () => withMemberClaim(claim, () => settle(conn.request('call', member, args))));
+
+/** One admitted write request of `principal` at `slug` in `default`, as the journal stores it. */
+async function seedRequest(engine: RustEngine, principal: { kind: string; id: string }, requestId: string, slug: string): Promise<void> {
+  const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+  const ctx = { engine, config: { engine: 'rust' }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never;
+  const authority = { ...(await submissionAuthority(ctx, 'put_page', 'default', incarnation, slug)), principal };
+  await engine.transaction(tx => tx.insertWriteRequestGroup({ principalKind: principal.kind, principalId: principal.id, operation: 'put_page', sourceId: 'default',
+    sourceIncarnation: incarnation, worktreeId: null, topologyGeneration: null, authority, admitterVersion: VERSION, admitterHostId: localHostId(),
+    counterKeys: ['brain'], items: [{ requestId, pageId: null, slug, digest: 'f'.repeat(64), intent: { body: slug }, intentBytes: 8, terminalReservation: 4096,
+      clientRequestId: null }] } as never));
+}
+
+describeAddon('a stdio caller\'s own write receipts over the owner socket (multi-user)', () => {
+  beforeAll(async () => {
+    process.env.GBRAIN_RUST_MULTIUSER = '1';
+    dir = mkdtempSync(join(tmpdir(), 'gbrain-socket-receipts-'));
+    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: join(dir, 'db') });
+    await owner.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
+    await owner.initSchema();
+    stdioId = (await registerLocalWriter(owner as never, 'stdio')).id;
+    cliId = (await registerLocalWriter(owner as never, 'cli')).id;
+    await seedRequest(owner, { kind: 'local_stdio', id: stdioId }, STDIO_REQUEST, 'stdio/x');
+    await seedRequest(owner, { kind: 'local_cli', id: cliId }, CLI_REQUEST, 'cli/x');
+    await seedRequest(owner, { kind: 'oauth_client', id: 'bob-client' }, BOB_REQUEST, 'bob/x');
+    // A second stdio registration, revoked: its requests stay in the journal.
+    const grant = (await owner.readLocalWriterRow(stdioId))!.grant_ceiling;
+    await owner.insertLocalWriterRow({ id: REVOKED_WRITER, lane: 'stdio', credentialHash: 'f'.repeat(64), grant });
+    await seedRequest(owner, { kind: 'local_stdio', id: REVOKED_WRITER }, REVOKED_REQUEST, 'revoked/x');
+    await owner.revokeLocalWriterRow(REVOKED_WRITER);
+    server = await serveOwnerEngine(owner, join(dir, 'owner.sock'));
+    if (!server) throw new Error('no owner socket');
+    conn = await connectOwner(server.socketPath);
+  }, 120_000);
+
+  afterAll(async () => {
+    conn?.close();
+    await server?.close().catch(() => undefined);
+    await owner?.disconnect().catch(() => undefined);
+    if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('the stdio writer reads its own write requests with the claim local; nothing else crosses', async () => {
+    const all = [STDIO_REQUEST, CLI_REQUEST, BOB_REQUEST, REVOKED_REQUEST];
+    const reqs = (kind: string, id: string, claim: MemberClaim | null) => remote('readWriteRequestsByRequestIds', [kind, id, all], claim).then(o => view(o, slugs));
+    const got = {
+      own: await reqs('local_stdio', stdioId, LOCAL),
+      cliKind: await reqs('local_cli', cliId, LOCAL),
+      cliIdAsStdio: await reqs('local_stdio', cliId, LOCAL),
+      unknownWriter: await reqs('local_stdio', UNKNOWN_WRITER, LOCAL),
+      revokedWriter: await reqs('local_stdio', REVOKED_WRITER, LOCAL),
+      credentialClaim: await reqs('local_stdio', stdioId, TOKEN_CLAIM),
+      noClaim: await reqs('local_stdio', stdioId, null),
+      fence: view(await remote('readWriterSlugFence', [{ kind: 'local_stdio', id: stdioId }], LOCAL)),
+    };
+    expect(got).toEqual({
+      own: ['stdio/x'],
+      cliKind: 'permission_denied',
+      cliIdAsStdio: 'permission_denied',
+      unknownWriter: 'permission_denied',
+      revokedWriter: 'permission_denied',
+      credentialClaim: 'permission_denied',
+      noClaim: 'permission_denied',
+      fence: 'permission_denied',
+    });
+  }, 60_000);
+
+  test('a stdio registration revoked between the guard\'s check and the receipt read gets no receipts', async () => {
+    const racer = (await registerLocalWriter(owner as never, 'stdio')).id;
+    await seedRequest(owner, { kind: 'local_stdio', id: racer }, RACE_REQUEST, 'race/x');
+    const original = owner.readLocalWriterRow.bind(owner);
+    let reads = 0;
+    const spy = spyOn(owner, 'readLocalWriterRow').mockImplementation(async (id: string) => {
+      const row = await original(id);
+      if (id === racer && ++reads === 1) await owner.revokeLocalWriterRow(racer);
+      return row;
+    });
+    try {
+      const got = view(await remote('readWriteRequestsByRequestIds', ['local_stdio', racer, [RACE_REQUEST]], LOCAL), slugs);
+      expect({ revokedMidCall: (await original(racer))?.revoked_at != null, reads: reads >= 1 }).toEqual({ revokedMidCall: true, reads: true });
+      expect(got).toBe('permission_denied');
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
+
+  test('a local caller\'s call runs with the arguments it sent', async () => {
+    const got = view(await settle(conn.request('call', 'readWriteRequestsByRequestIds', ['local_cli', cliId, [CLI_REQUEST]])), slugs);
+    expect(got).toEqual(['cli/x']);
+  });
+});

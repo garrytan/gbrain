@@ -25,13 +25,21 @@ export interface InternalConfigState {
 
 export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'rust_server.owner_token_ids', reason: 'the owner server token ids gbrain auth create --rust-server-owner writes (rust-engine/served/owner-token.ts); the brain server reads it to admit an owner token (served/auth.ts). A config set would make any token an owner, so it is minted, never set' },
+  { key: 'rust_server.owner_token_expires', reason: 'the expiry time of each short-lived owner server token, by token id, that gbrain auth create --rust-server-owner writes beside rust_server.owner_token_ids (rust-engine/served/owner-token.ts; the engine swap probe token removal clears what an older release left from its probe, engine-swap/probe-token.ts); the brain server reads it to refuse an expired owner token (served/auth.ts). A config set could extend an owner token, so it is minted, never set' },
+  { key: 'engine.rust.multiuser', reason: 'the config half of the multi-user Rust switch (rust-engine/multiuser-switch.ts, design I-0): the store reads it at open, and the engine swap shadow copies it to the Rust store. It changes how every write on the brain is fenced, so it is turned on with GBRAIN_RUST_MULTIUSER=1 or by writing the brain config row directly, not with config set' },
+  { key: 'rust_server.probe_token_ids', reason: 'the engine swap probe token ids and expiries the swap run writes and removes (engine-swap/probe-token.ts); the brain server reads it to admit a probe token for one brain id read (served/auth.ts). A config set would let a token in, so it is minted, never set' },
   { key: 'dedupe.exa_spent_usd', reason: 'the running total gbrain dedupe --exa has paid Exa (entities/evidence/exa.ts); the total cap dedupe.exa_total_cap_usd is checked against it' },
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
   { key: 'version', reason: 'schema version stamp written by migrate.ts' },
   { key: 'persistence.writer_admin_lock', reason: 'the writer administration lock gbrain writer lock/unlock writes (persistence/admin-contract.ts); writer claim, activate and transfer refuse while it is set, so it is not a config set knob' },
+  { key: 'correct.lease.', prefix: true, reason: 'the per-rule and per-connection leases correct, gbrain rules approve and retire hold while they write (rules/correct.ts); a lease older than five minutes is taken over' },
+  { key: 'rules.confirmed.approval.', prefix: true, reason: 'the owner\'s approval of a correction that has not finished yet (rules/confirm.ts), under the reserved rules.confirmed. prefix; written only by gbrain rules approve, refused to config set' },
   { key: 'correct.receipt.', prefix: true, reason: 'one receipt per correction (rules/correct.ts): which step a correct call reached and what is next; written only by correct, gbrain rules approve and retire' },
   { key: 'policy.approved.', prefix: true, reason: 'the owner-approved agent policy record per scope (policy/store.ts); written only by an owner-confirmed gbrain policy command, refused to config set' },
+  { key: 'policy.enforcement', reason: 'the enforcement mode with the owner\'s proof (policy/enforcement.ts); written only by an owner-confirmed gbrain policy enforce under withReservedConfigWrite, refused to config set' },
+  { key: 'policy.tool_map', reason: 'the owner-approved tool map the policy hooks gate (policy/tool-map.ts); written only by an owner-confirmed gbrain policy map set under withReservedConfigWrite, refused to config set' },
+  { key: 'policy.approval.', prefix: true, reason: 'one held or approved agent action per approval id (policy/approvals.ts); written by the policy guard and gbrain policy approve under withReservedConfigWrite, refused to config set' },
   { key: 'transcripts.archive.pinned_timezone.', prefix: true, reason: 'the timezone the conversation archive pinned for a source on its first run (transcripts/archive.ts); a hand edit would re-slice every archived day' },
   { key: 'transcripts.archive.audience.', prefix: true, reason: 'the audience (personal or shared) the conversation archive last ran under per source (transcripts/archive.ts); it decides when earlier pages are kept to the owner' },
   { key: 'transcripts.archive.rescope_capped.', prefix: true, reason: 'the number of archive folders when the owner-only re-scope passed the per-source rule limit and kept the whole conversations/ folder to the owner instead (transcripts/archive.ts); status and doctor report it' },
@@ -39,7 +47,9 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'transcripts.archive.backfill_state', reason: 'whether the maintenance pass has finished backfilling older conversation days (transcripts/archive-maintenance.ts); a hand edit would stop or restart the backfill' },
   { key: 'transcripts.archive.last_read.', prefix: true, reason: 'what the last conversation archive run read from each reader per source (transcripts/archive.ts): status and doctor report it as of that run instead of reading every session again' },
   { key: 'transcripts.archive.index_pending.', prefix: true, reason: 'days whose conversation archive day index still has to be written (transcripts/archive.ts); the next run retries them' },
+  { key: 'at_risk.candidates', reason: 'the at_risk candidate cache (household/at-risk.ts): slugs, dates and stored readers of live household records with a watermark; rebuilt by household writes, serve start and a stale read, so a hand edit is overwritten' },
   { key: 'onboarding.first_session', reason: 'the first-session suggestion record (onboard/first-session.ts): reservations, delivered sessions and the stop; written only through its compare-and-set, and a hand edit would re-arm or miscount the suggestion' },
+  { key: 'onboarding.propose_import', reason: 'the session import decision gbrain onboard --propose offers (onboard/history-import.ts): the one pending preview and the last outcome; written only through its compare-and-set, and a hand edit would import sessions nobody previewed' },
   { key: 'onboarding.install_receipt', reason: 'the install receipt gbrain setup writes when it creates a brain (onboard/setup-history.ts): whether the history import may be offered and what it decided; a hand edit would offer the import on a brain setup did not create' },
   { key: 'learning.keyless_thin_contacts', reason: 'on a keyless brain, the number of thin pages the owner has recent contact with and what filling them would cost, as the last learning_derive pass counted them (learning/derive.ts); learned reads it, so a hand edit would misreport the note' },
   { key: 'learning.derive.watermark', reason: 'the newest row time the nightly learning_derive pass has already recorded into the learning ledger (learning/derive.ts); a hand edit would skip items or record them twice' },
@@ -55,6 +65,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'embedding_migration.state', reason: 'gbrain migrate-embeddings resume state' },
   { key: 'embedding_migration.completed', reason: 'gbrain migrate-embeddings completion marker' },
   { key: 'embed.backfill_skip_reported', reason: 'once-only marker for the embed_backfill_skipped notice on a keyless brain (embed-backfill-submit.ts)' },
+  { key: 'embed.restamp.cursor', reason: 'keyset page-id cursor for the bounded embedding signature restamp (embedding-restamp.ts), bound to the active signature and column; wraps to 0 at end of pages and resets when signature or column changes' },
   { key: 'facts.drain_state', reason: 'facts drain scheduler state (facts/drain.ts)' },
   { key: 'facts.absorb_retry.state', reason: 'dead facts-absorb re-submit set (facts/dead-absorb-retry.ts); gbrain facts retry-dead edits it' },
   { key: 'google.file_modes_notice', reason: 'one-time upgrade notice marker (v0.60.31 migration)' },
@@ -72,6 +83,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'persistence.true_up.compacted_through', reason: 'receipt true-up cursor (receipt-true-up.ts)' },
   { key: 'sync.metafile_pages.applied.', prefix: true, reason: 'per-source marker of the sync.metafile_pages mode a classic sync last applied, so a flip to typed backfills once (sync-metafile-pages.ts)' },
   { key: 'sync.slug_root_mode', reason: 'legacy unsourced slug-root mode stamped by sync (sync-anchor.ts); sourced brains keep it on the sources row' },
+  { key: 'transcripts.fence_acceptance', reason: 'the imported transcripts the owner accepted outside content fences with gbrain transcripts accept-fences, each with its fingerprint (transcripts/fence-acceptance.ts); doctor outside_content_fences skips them while they are unchanged' },
   { key: 'transcripts.secret_audit', reason: 'cached transcript secret-audit result (transcripts/secret-audit.ts)' },
   { key: 'trust.backfill_completed_at', reason: 'memory-trust backfill completion marker' },
   { key: 'trust.kill_switch', reason: 'receipt written by gbrain trust disable/enable --all' },
@@ -90,6 +102,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
  */
 export const ENUMERATED_TEMPLATE_PREFIXES: readonly { prefix: string; reason: string }[] = [
   { prefix: 'shared_skills.inventory.', reason: 'inventoryLimitKey(name): the four shared_skills.inventory.* leaves are registered' },
+  { prefix: 'propose.minutes_per_unit.', reason: 'minutesKey(signal): one leaf per PROPOSE_SIGNALS entry is registered in config-runtime-keys.ts' },
 ];
 
 export interface UnresolvedConfigRead {
@@ -102,10 +115,18 @@ export interface UnresolvedConfigRead {
 const P = 'parameter' as const;
 
 export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
+  { file: 'src/commands/skill-share.ts', expr: 'proposalKey(id)', why: 'non-publishing team skill share proposal record key under SHARE_PROPOSAL_KEY_PREFIX (shared_skills.share_proposal.v1.<uuid>, internal skill-share state)' },
+  { file: 'src/core/policy/approvals.ts', expr: 'bindingKey(binding)', why: 'the one-time approval index key of a binding (policy.approval.by.<digest>, internal policy state under the policy.approval. prefix)' },
+  { file: 'src/core/policy/approvals.ts', expr: 'index', why: 'pruneApprovalRecords walks the policy.approval.by.<digest> keys listConfigKeys returns (internal policy state)' },
+  { file: 'src/core/ledger/store.ts', expr: 'key', why: 'pruneDispatchedIndex walks the ledger.dispatched.<hash> keys listConfigKeys returns (internal ledger state)' },
+  { file: 'src/core/ledger/store.ts', expr: 'dispatchedKey(replay)', why: 'the open-hold index key of a replayed settle (ledger.dispatched.<hash>, internal ledger state)' },
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
   { file: 'src/core/rust-engine/store-members/managed-sync-orphans.ts', expr: 'key', why: P },
+  { file: 'src/core/rust-engine/store-members/facts-rest.ts', expr: 'key', why: P },
   { file: 'src/core/heal-audit.ts', expr: 'key', why: P },
+  { file: 'src/core/ledger/store.ts', expr: 'k', why: P },
+  { file: 'src/core/people/candidates.ts', expr: 'key', why: P },
   { file: 'src/commands/decide/probe-query.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/keyword-plan.ts', expr: 'key', why: P },
   { file: 'src/commands/doctor/checks/sync-config-keys.ts', expr: 'key', why: P },
@@ -118,6 +139,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/skillpack/harness.ts', expr: 'key', why: P },
   { file: 'src/core/advisor/collect-setup-smells.ts', expr: 'key', why: P },
   { file: 'src/core/config-db-merge.ts', expr: 'key', why: 'listConfigKeys walk filtered to the cycle. and provider_chat_options. prefixes' },
+  { file: 'src/core/config-snapshot.ts', expr: 'key', why: P },
   { file: 'src/core/config.ts', expr: 'key', why: P },
   { file: 'src/core/connectors/sync.ts', expr: 'key', why: P },
   { file: 'src/core/connectors/sync.ts', expr: 'key', why: P },
@@ -147,6 +169,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/generations/config.ts', expr: 'bound.key', why: 'readGenerationsConfig walk over GENERATION_BOUNDS (the five generations.* keys, each registered in KNOWN_CONFIG_KEYS)' },
   { file: 'src/core/import-file.ts', expr: 'key', why: P },
   { file: 'src/core/import-screen.ts', expr: 'key', why: P },
+  { file: 'src/core/import-screen.ts', expr: 'key', why: P },
   { file: 'src/core/line-grammar.ts', expr: 'key', why: P },
   { file: 'src/core/line-grammar.ts', expr: 'key', why: P },
   { file: 'src/core/line-grammar.ts', expr: 'key', why: P },
@@ -158,6 +181,8 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/model-config.ts', expr: 'opts.deprecatedConfigKey', why: 'model-tier resolver option; callers pass legacy model keys' },
   { file: 'src/core/pace-mode.ts', expr: 'k', why: P },
   { file: 'src/core/page-body/limits.ts', expr: 'key', why: P },
+  { file: 'src/core/persistence/config-snapshot.ts', expr: 'name', why: P },
+  { file: 'src/core/persistence/group-publish.ts', expr: 'name', why: P },
   { file: 'src/core/persistence/group-publish.ts', expr: 'name', why: P },
   { file: 'src/core/persistence/memory-proposals.ts', expr: 'spec.key', why: 'Object.entries walk over PROPOSAL_LIMIT_KEYS (registered in config-runtime-keys.ts)' },
   { file: 'src/core/persistence/page-mutations.ts', expr: 'name', why: P },
@@ -178,8 +203,10 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
   // readSyncAdmissionSettingRow reads the sync admission setting under the config key its doctor check names.
   { file: 'src/core/rust-engine/store-members/doctor-checkpoints.ts', expr: 'key', why: P },
-  // link-queries.ts reads the link extraction generation (a registered const key) and hands a `(key) => getConfig(brain,
-  // key)` adapter to effectiveRangesEnabled; the scan reads `brain`, the store member's first argument.
+  // link-queries.ts reads the link extraction generation (a registered const key) and hands `(key) => getConfig(brain,
+  // key)` adapters to primeRelationSemantics and effectiveRangesEnabled; the scan reads `brain`, the store member's
+  // first argument, and the helpers' own getConfig reads carry the keys and are scanned there.
+  { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
   // The store getConfig member takes the native brain first and the key second, so the scan reads `brain`; both calls

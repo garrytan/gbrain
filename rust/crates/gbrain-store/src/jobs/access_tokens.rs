@@ -51,55 +51,62 @@ const SOURCE_GRANTS: [&str; 4] = ["default", "scalar", "federated", "none"];
 /// One `access_tokens` row. Times are microseconds. A field added after the first records were written defaults to
 /// NULL when an older record is read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct TokenRecord {
-    pub(super) id: String,
-    pub(super) name: String,
-    pub(super) token_hash: String,
-    pub(super) scopes: Option<Vec<String>>,
-    pub(super) permissions: Value,
-    pub(super) source_grant: Option<String>,
-    pub(super) source_id: Option<String>,
-    pub(super) federated_read: Option<Vec<String>>,
-    pub(super) allowed_operations: Option<Vec<String>>,
-    pub(super) takes_holders: Option<Vec<String>>,
-    pub(super) grant_revision: i32,
+pub(crate) struct TokenRecord {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) token_hash: String,
+    pub(crate) scopes: Option<Vec<String>>,
+    pub(crate) permissions: crate::jsonb_exact::Exact<Value>,
+    pub(crate) source_grant: Option<String>,
+    pub(crate) source_id: Option<String>,
+    pub(crate) federated_read: Option<Vec<String>>,
+    pub(crate) allowed_operations: Option<Vec<String>>,
+    pub(crate) takes_holders: Option<Vec<String>>,
+    pub(crate) grant_revision: i32,
     /// The revision the read-shared switch was set at (the birth revision, 1); None is off.
     #[serde(default)]
-    pub(super) read_shared_revision: Option<i32>,
-    pub(super) min_trust: Option<String>,
-    pub(super) revoked_at: Option<i64>,
-    pub(super) created_at: i64,
+    pub(crate) read_shared_revision: Option<i32>,
+    pub(crate) min_trust: Option<String>,
+    pub(crate) revoked_at: Option<i64>,
+    pub(crate) created_at: i64,
     /// Stamped by the bearer check, at most once a minute.
     #[serde(default)]
-    pub(super) last_used_at: Option<i64>,
+    pub(crate) last_used_at: Option<i64>,
     /// The member the token is bound to.
     #[serde(default)]
-    pub(super) member_id: Option<String>,
+    pub(crate) member_id: Option<String>,
     /// The people the token may act for (`may_act_for TEXT[]`).
     #[serde(default)]
-    pub(super) may_act_for: Option<Vec<String>>,
+    pub(crate) may_act_for: Option<Vec<String>>,
     #[serde(default)]
-    pub(super) attest_actor: Option<String>,
+    pub(crate) attest_actor: Option<String>,
     #[serde(default)]
-    pub(super) attest_ops: Option<Vec<String>>,
+    pub(crate) attest_ops: Option<Vec<String>>,
     #[serde(default)]
-    pub(super) attest_sources: Option<Vec<String>>,
+    pub(crate) attest_sources: Option<Vec<String>>,
     #[serde(default)]
-    pub(super) attest_read: Option<String>,
+    pub(crate) attest_read: Option<String>,
     #[serde(default)]
-    pub(super) reads_unscoped: Option<i64>,
+    pub(crate) reads_unscoped: Option<i64>,
     /// The private-pages grant (`'none'` or `'granted_sources'`); a record written before the store kept it reads `'none'`.
     #[serde(default = "private_default")]
-    pub(super) private_pages: String,
+    pub(crate) private_pages: String,
     /// The private-facts grant, kept the same way.
     #[serde(default = "private_default")]
-    pub(super) private_facts: String,
+    pub(crate) private_facts: String,
 }
 
 const PRIVATE_GRANTS: [&str; 2] = ["none", "granted_sources"];
 
 fn private_default() -> String {
     "none".to_string()
+}
+
+/// Compares a stored token digest with the one a bearer check asks for in time that depends only on their lengths, so
+/// how long a sign-in takes does not tell how many leading characters of a stored digest matched.
+fn digests_equal(stored: &str, asked: &str) -> bool {
+    let (a, b) = (stored.as_bytes(), asked.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 fn refuse_check(constraint: &str) -> StoreError {
@@ -134,18 +141,78 @@ impl TokenRecord {
 
 pub(super) fn all_tokens(read: &dyn KvRead) -> Result<Vec<TokenRecord>> {
     let mut rows = Vec::new();
-    let mut bad = None;
-    scan_prefix(read, &prefix(TOKEN), false, &mut |_, v| {
-        match serde_json::from_slice::<TokenRecord>(v) {
-            Ok(r) => rows.push(r),
-            Err(e) => {
-                bad = Some(StoreError::invalid(format!("unreadable token record: {e}")));
-                return false;
-            }
-        }
+    each_token(read, &mut |r| {
+        rows.push(r);
         true
     })?;
-    bad.map_or(Ok(rows), Err)
+    Ok(rows)
+}
+
+/// Whether some token matches `pred`; the scan stops at the first match.
+pub(super) fn any_token(read: &dyn KvRead, pred: impl Fn(&TokenRecord) -> bool) -> Result<bool> {
+    let mut hit = false;
+    each_token(read, &mut |r| {
+        hit = pred(&r);
+        !hit
+    })?;
+    Ok(hit)
+}
+
+/// Visit every token in key order until `f` returns `false`.
+fn each_token(read: &dyn KvRead, f: &mut dyn FnMut(TokenRecord) -> bool) -> Result<()> {
+    let mut bad = None;
+    scan_prefix(
+        read,
+        &prefix(TOKEN),
+        false,
+        &mut |_, v| match serde_json::from_slice::<TokenRecord>(v) {
+            Ok(r) => f(r),
+            Err(e) => {
+                bad = Some(StoreError::invalid(format!("unreadable token record: {e}")));
+                false
+            }
+        },
+    )?;
+    bad.map_or(Ok(()), Err)
+}
+
+/// The shadow seed (`seed/state.rs`): stores a token copied from another engine, as the primary holds it: its own id, hash,
+/// grant revision and times (nothing is minted or stamped). The table's CHECK lists and the unique `token_hash` apply.
+/// `false` when the id is held. The hash is stored as the family stores it and is never put in a message.
+pub(crate) fn seed_token(tx: &mut dyn KvWrite, record: &TokenRecord) -> Result<bool> {
+    if tx.get(&token_key(&record.id))?.is_some() {
+        return Ok(false);
+    }
+    record.check()?;
+    if all_tokens(&*tx)?
+        .iter()
+        .any(|t| t.token_hash == record.token_hash)
+    {
+        return Err(StoreError::new(
+            CONSTRAINT_VIOLATION,
+            "duplicate key value violates unique constraint \"access_tokens_token_hash_key\"",
+        ));
+    }
+    put_json(tx, &token_key(&record.id), record)?;
+    Ok(true)
+}
+
+/// The shadow follow (`seed/follow.rs`): the id of the stored token that holds `token_hash`, if any. The digest identity of a
+/// token is its id only, so the follow finds the holder of a hash by the hash itself.
+pub(crate) fn token_hash_holder(read: &dyn KvRead, token_hash: &str) -> Result<Option<String>> {
+    Ok(all_tokens(read)?
+        .into_iter()
+        .find(|t| t.token_hash == token_hash)
+        .map(|t| t.id))
+}
+
+/// The shadow follow (`seed/follow/remove_state.rs`): removes the token `id`. `false` when there is none.
+pub(crate) fn remove_token(tx: &mut dyn KvWrite, id: &str) -> Result<bool> {
+    if tx.get(&token_key(id))?.is_none() {
+        return Ok(false);
+    }
+    tx.delete(&token_key(id))?;
+    Ok(true)
 }
 
 /// `insertAccessToken(row)`: the grant columns are the values of the five grant columns (`None` is NULL); the row is born
@@ -237,9 +304,9 @@ impl Store {
                 token_hash: row.token_hash.clone(),
                 scopes: row.scopes.clone(),
                 permissions: if row.permissions.is_null() {
-                    json!({})
+                    json!({}).into()
                 } else {
-                    row.permissions.clone()
+                    row.permissions.clone().into()
                 },
                 source_grant: row.source_grant.clone(),
                 source_id: row.source_id.clone(),
@@ -435,9 +502,11 @@ impl Store {
 
     /// `lockActiveAccessTokens(target)` (`SELECT * ... AND revoked_at IS NULL FOR UPDATE`, the row `auth rescope` edits):
     /// the whole rows of the tokens not revoked whose id is `id` (a UUID, so any case) or whose name is exactly `name`,
-    /// oldest first and a tie by id. The store runs one write at a time, so no lock is needed. Exactly one of the two
+    /// oldest first and a tie by id. The lock is skipped while explicit transactions hold the writer (`serialized_transactions`), which this fn asserts. Exactly one of the two
     /// names the target; anything else is `invalid_argument`. The rows leave out `token_hash`, as every store row does.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_active_access_tokens_refuses_when_a_token_is_revoked`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_active_access_tokens(&self, id: Option<&str>, name: Option<&str>) -> Result<Value> {
+        self.assert_serialized_transactions("lockActiveAccessTokens")?;
         let read = self.read()?;
         let mut rows: Vec<TokenRecord> = match (id, name) {
             (Some(id), None) => {
@@ -477,7 +546,9 @@ impl Store {
         let (mut found, mut target_unreadable) = (None, None);
         scan_prefix(&*read, &prefix(TOKEN), false, &mut |_, v| {
             match serde_json::from_slice::<TokenRecord>(v) {
-                Ok(t) if t.revoked_at.is_none() && t.token_hash == hash => found = Some(t),
+                Ok(t) if t.revoked_at.is_none() && digests_equal(&t.token_hash, hash) => {
+                    found = Some(t)
+                }
                 Ok(_) => {}
                 Err(e) => {
                     let is_target = match serde_json::from_slice::<Value>(v) {
@@ -553,7 +624,7 @@ impl Store {
                 t.scopes = Some(scopes.clone());
             }
             t.grant_revision += 1;
-            t.permissions = permissions.clone();
+            t.permissions = permissions.clone().into();
             t.check()?;
             put_json(tx, &token_key(&id), &t)?;
             Ok(Some(t.grant_revision))
@@ -609,8 +680,11 @@ impl Store {
 
     /// `lockLegacyAccessTokens()` (`SELECT * ... WHERE revoked_at IS NULL AND source_grant IS NULL ORDER BY created_at, id
     /// FOR UPDATE`): the whole rows of the active tokens still on the legacy shape, oldest first and a tie by id. The store
-    /// runs one write at a time, so no lock is needed. The rows leave out `token_hash`.
+    /// The lock is skipped while explicit transactions hold the writer (`serialized_transactions`), which this fn asserts.
+    /// The rows leave out `token_hash`.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_legacy_access_tokens_refuses_when_a_token_changes`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_legacy_access_tokens(&self) -> Result<Value> {
+        self.assert_serialized_transactions("lockLegacyAccessTokens")?;
         let read = self.read()?;
         let mut rows: Vec<TokenRecord> = all_tokens(&*read)?
             .into_iter()
@@ -746,13 +820,16 @@ impl Store {
                 if t.revoked_at.is_some() || t.name != name {
                     continue;
                 }
-                let mut fields = match t.permissions {
-                    Value::Null => serde_json::Map::new(),
-                    Value::Object(ref m) => m.clone(),
-                    _ => continue,
-                };
-                fields.insert("setup_reads".to_owned(), json!(reads));
-                t.permissions = Value::Object(fields);
+                if t.permissions.is_null() {
+                    t.permissions = Value::Object(serde_json::Map::new()).into();
+                }
+                // Every other permission keeps Postgres's digits (`jsonb_exact`).
+                if !t
+                    .permissions
+                    .set_field("setup_reads".to_owned(), json!(reads))
+                {
+                    continue;
+                }
                 put_json(tx, &token_key(&t.id), &t)?;
             }
             Ok(())
@@ -928,5 +1005,17 @@ mod tests {
             row["last_used_at"].as_str().map(str::to_owned),
             Some(iso(clock.0.load(SeqCst)))
         );
+    }
+
+    #[test]
+    fn digests_equal_matches_only_the_same_digest() {
+        let d = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        assert!(digests_equal(d, d));
+        assert!(digests_equal("", ""));
+        assert!(!digests_equal(d, &d[..63]));
+        assert!(!digests_equal(&d[..63], d));
+        assert!(!digests_equal(d, &format!("{}9", &d[..63])));
+        assert!(!digests_equal(d, &format!("0{}", &d[1..])));
+        assert!(!digests_equal(d, ""));
     }
 }

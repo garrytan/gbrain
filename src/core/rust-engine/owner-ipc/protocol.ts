@@ -94,6 +94,16 @@ export interface OwnerHello {
   capabilities: string[];
   /** True when the owner is a `gbrain serve`, which also answers whole MCP operations on the persistence socket. */
   serve: boolean;
+  /**
+   * The registry operations the owner's `runOperation` runs for a client (whole-op.ts). Absent on an owner from a
+   * build before the list: a client then sends it no registry operation.
+   */
+  operations?: string[];
+  /**
+   * Protocol v3: `remote` when the connection's credential allows only remote callers (a member key). The client then
+   * runs every call as a remote caller's and sends no access record or member claim of its own (served/auth.ts).
+   */
+  floor?: 'remote';
 }
 
 export type ClientFrame =

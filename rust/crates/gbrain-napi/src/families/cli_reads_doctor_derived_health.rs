@@ -47,6 +47,12 @@ impl Brain {
         self.run(env, move |s| s.list_body_recheck_groups())
     }
 
+    /// `countReusedManagedAtoms()`: resolves the number of drifted managed atoms a run reused at the page's content.
+    #[napi]
+    pub fn count_reused_managed_atoms<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.count_reused_managed_atoms())
+    }
+
     /// `readBodyRecheckPage(pageId)`: the page's body storage and body columns, or null.
     #[napi]
     pub fn read_body_recheck_page<'env>(
@@ -79,15 +85,22 @@ impl Brain {
         })
     }
 
-    /// `readIgnoredPrivacyLabelCounts(sourceIds?)`: `{ key, raw, is_string, pages, scanned, groups }` rows.
+    /// `readIgnoredPrivacyLabelCounts(sourceIds?, honorAliases, limit)`: at most `limit`
+    /// `{ key, raw, is_string, pages, scanned, groups }` rows.
     #[napi]
     pub fn read_ignored_privacy_label_counts<'env>(
         &self,
         env: &'env Env,
         source_ids: Option<Vec<String>>,
+        honor_aliases: bool,
+        limit: u32,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_ignored_privacy_label_counts(source_ids.as_deref())
+            s.read_ignored_privacy_label_counts(
+                source_ids.as_deref(),
+                honor_aliases,
+                limit as usize,
+            )
         })
     }
 

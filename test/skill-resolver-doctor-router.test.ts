@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skillResolverCheck, skillResolverView, type SkillResolverRouterView } from '../src/commands/doctor/checks/skill-resolver.ts';
 import { logsDir } from '../src/core/skills/resolver/paths.ts';
-import { dailyLogFile, LANE_LOG } from '../src/core/skills/resolver/daily-log.ts';
+import { dailyLogFile, LANE_LOG, OPENCLAW_LOG, readRecentDailyLog } from '../src/core/skills/resolver/daily-log.ts';
 
 const scratch: string[] = [];
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
@@ -84,5 +84,41 @@ describe('doctor and the model picker', () => {
     const c = check({ turns: 20, picker: 10, fallbacks: { timeout: 10 }, last: 'timeout' });
     expect((c.details as any).code).toBe('skill_router_timeout');
     expect(c.fix?.argv).toBeUndefined();
+  });
+
+  test('an OpenClaw-only install with per_harness.openclaw.router on surfaces openclaw-<date>.jsonl picker fallbacks in doctor', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'skrouter-doctor-oc-'));
+    scratch.push(h);
+    const now = Date.now();
+    const cfg = join(h, 'config.json');
+    writeFileSync(cfg, JSON.stringify({ skills: { resolver: { per_harness: { openclaw: { router: true } } } } }));
+    utimesSync(cfg, new Date(now - 7_200_000), new Date(now - 7_200_000));
+    mkdirSync(logsDir(h), { recursive: true });
+    const row = JSON.stringify({ at: new Date(now - 60_000).toISOString(), agent: 'main', outcome: 'no_match', ms: 4, router: { by: 'words', code: 'missing_key', ms: 1 } });
+    writeFileSync(join(logsDir(h), dailyLogFile(OPENCLAW_LOG, now)), row + '\n');
+    const view = await skillResolverView(h);
+    expect(view?.router).toMatchObject({ turns: 1, picker: 0, fallbacks: { missing_key: 1 }, last: 'missing_key' });
+    const result = skillResolverCheck(view)!;
+    expect(result.status).toBe('warn');
+    expect((result.details as any).code).toBe('skill_router_missing_key');
+  });
+
+  test('readRecentDailyLog performs a byte-bounded positional tail read on large uncapped OpenClaw logs', async () => {
+    const h = mkdtempSync(join(tmpdir(), 'skrouter-doctor-tail-'));
+    scratch.push(h);
+    const now = Date.now();
+    const cfg = join(h, 'config.json');
+    writeFileSync(cfg, JSON.stringify({ skills: { resolver: { per_harness: { openclaw: { router: true } } } } }));
+    utimesSync(cfg, new Date(now - 7_200_000), new Date(now - 7_200_000));
+    mkdirSync(logsDir(h), { recursive: true });
+    // Multi-byte UTF-8 filler (>2 MiB) followed by one valid router fallback row at the tail.
+    const filler = '🎉'.repeat(550_000) + '\n';
+    const tailRow = JSON.stringify({ at: new Date(now - 30_000).toISOString(), agent: 'main', outcome: 'no_match', ms: 4, router: { by: 'words', code: 'timeout', ms: 200 } }) + '\n';
+    writeFileSync(join(logsDir(h), dailyLogFile(OPENCLAW_LOG, now)), filler + tailRow);
+    const bounded = readRecentDailyLog(logsDir(h), OPENCLAW_LOG, 1024, now)!;
+    expect(Buffer.byteLength(bounded, 'utf8')).toBeLessThanOrEqual(1024);
+    expect(bounded).toContain('"code":"timeout"');
+    const view = await skillResolverView(h);
+    expect(view?.router).toMatchObject({ turns: 1, picker: 0, fallbacks: { timeout: 1 }, last: 'timeout' });
   });
 });

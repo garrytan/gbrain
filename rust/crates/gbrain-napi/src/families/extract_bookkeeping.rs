@@ -33,8 +33,7 @@ impl Brain {
         safe_version: i32,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let v = i16::try_from(safe_version).unwrap_or(i16::MAX);
-            s.read_extract_receipt_seal(&source_id, &slug, v)
+            s.read_extract_receipt_seal(&source_id, &slug, safe_version)
         })
     }
 

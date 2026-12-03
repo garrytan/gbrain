@@ -102,7 +102,7 @@ The run ends in exactly one outcome:
 
 | Outcome | Exit | Meaning | What to do |
 | --- | --- | --- | --- |
-| `synced` | 0 | The pass converged and stamped (a company-brain source: the cursor reached its target). A pass at a selection other than the configured one adds `selection_scoped` and does not advance `last_commit`; a pass that held files a person must decide adds `held_needs_human` (their count in `held_needs_human`). | Nothing; held files wait on a person (`gbrain sync status --source <id>`). |
+| `synced` | 0 | The pass converged and stamped (a company-brain source: the cursor reached its target). When another writer kept committing, the pass may stamp the newest commit it fully settled instead of `HEAD`; `gbrain sync status` then reads `pass_unfinished` with `convergence.stamped_behind` until the next sync imports the rest. A pass at a selection other than the configured one adds `selection_scoped` and does not advance `last_commit`; a pass that held files a person must decide adds `held_needs_human` (their count in `held_needs_human`). | Nothing; held files wait on a person (`gbrain sync status --source <id>`). |
 | `resumable` | 0 | A deadline, `--timeout` or Ctrl-C stopped it; accepted writes are intact. | Rerun `next.command`; safe in a loop. |
 | `resumable` / `terminated` | 143 (129 for SIGHUP) | A SIGTERM or SIGHUP (an outer `timeout`, a supervisor stop, a closed terminal) reached `gbrain sync` during a managed pass, which recorded its stop first; accepted writes are intact. A second signal, or a run still saving the pass 3 s after the handler starts, exits as before and leaves the pass open (`gbrain sync status` reads `pass_interrupted`); a run that saved the pass but is still printing its result then exits without it, and the pass reads `pass_terminated`; on PGLite the handler can start tens of seconds after the signal, so a supervisor that kills the process sooner leaves the pass open the same way. | Rerun `next.command`; either way the plain sync resumes it. |
 | `resumable` / `not_converged` | 0 | The pass used its four rounds while another writer kept changing the level; everything it admitted stands. | Rerun `next.command`. After three in a row `next` is a report (`gbrain doctor --json`), not another sync. |
@@ -200,8 +200,16 @@ therefore prefers one full consumer per host:
   submits writes and waits on their receipts, claims nothing, writes no row) and
   promotes itself to a full consumer when that owner's row lapses (60 s without
   renewal), reads wedged (`restart_required`, or a root barrier older than the
-  ceiling), stops being full or disappears. A consumer promoted this way drains
-  back to waiter-only once the owner has been live and healthy for three ticks.
+  ceiling) or stops being full. An owner that stops cleanly deletes its row,
+  which usually means a restart, so the waiter keeps deferring for 30 s
+  (`reason=owner_restarting`), adopts a successor that registers in that time
+  with no promotion (`reason=owner_replaced`), and promotes only if none does.
+  A consumer promoted this way drains back to waiter-only once the owner has been
+  live and healthy for three ticks. While the operator's autopilot pause
+  (`gbrain autopilot pause`) is on, autopilot and the jobs worker never promote,
+  and one that starts while no consumer is live, or whose probe the database
+  cannot answer, waits instead of consuming: they
+  log `reason=held_by_pause` once and claim nothing until the pause clears.
 - Short-lived foreground commands (`put`, `import`, `dream`, `cycle`,
   `sources`, `cli`) keep their own consumer for the life of their write, because
   the owner's wake is in-process only and a waiter-only `gbrain put` would often
@@ -217,6 +225,11 @@ therefore prefers one full consumer per host:
   doctor lists such owners under `consumers_without_heartbeat`.
 - PGLite is unchanged: its single-writer lock already allows one process, and a
   sync beside a live `serve` delegates the run to it over the IPC socket.
+- The Rust engine keeps one consumer per brain whatever the setting says: the
+  process that owns the store runs it, and every other process reaches that
+  store over the owner socket, where a consumer could not publish (transactions
+  do not cross it), so it runs waiter-only and logs `reason=waiter_only`. When
+  an election makes it the owner, it consumes.
 
 The managed catch-up on Postgres follows the same rule: `gbrain sync` beside a
 live `serve` hands the drain to the serve (the serve-delegated sync family,
@@ -352,6 +365,10 @@ Triggers sync on push events for instant sync (<5s).
 Sync only indexes "syncable" markdown files. These are excluded by design:
 - Hidden paths (`.git/`, `.raw/`, etc.) and vendored/generated trees
   (`node_modules/`, `dist/`, `build/`, `venv/`)
+- Retired and staging underscore-prefixed paths under `atoms/` (`atoms/_culled/`,
+  `atoms/_merged/`, `atoms/_review/`, `atoms/_extraction-*`, and nested
+  `atoms/**/_*`); excluding them skips new imports without deleting already-indexed
+  pages or files on disk
 - Meta files: `README.md`, `index.md`, `schema.md`, `log.md`, `RESOLVER.md` at any depth
   (and `AGENTS.md`, `CLAUDE.md` at the source root), unless the file is a typed page (below)
 
@@ -370,7 +387,8 @@ tree once; it deletes or rewrites nothing else. A meta file whose frontmatter
 `slug: acme-example`, in `projects/acme-example/index.md`) stays skipped, since the slug conflicts with
 its path; remove the `slug:` line to make it a page (#7341).
 
-A dot-directory you deliberately keep content in (say `.decisions/`) can be
+A dot-directory you deliberately keep content in (say `.decisions/`) or a
+retired/staging path under `atoms/` (say `atoms/_culled/**`) can be
 waived back in with `--include-hidden '<glob>'` on `gbrain sync` — the glob
 names exactly which hidden paths to admit
 (`gbrain sync --include-hidden '.decisions/**'`); everything else hidden
@@ -380,8 +398,9 @@ waiver hold on every path — `sync --all`, autopilot, the dream cycle — persi
 it as the `sync.include_hidden` config key (same dialect as `sync.exclude`; a
 trailing `/` means the whole subtree). Unset admits nothing, and a per-call
 flag unions with the persisted list rather than replacing it. One remaining
-bound: neither form reaches a non-git directory's filesystem-walk import
-fallback (every git-tracked source, the normal case, is covered).
+bound: for dot-directories, neither form reaches a non-git directory's
+filesystem-walk import fallback (every git-tracked source, the normal case, is
+covered; retired `atoms/**/_*` paths honor `includeHidden` on both routes).
 
 **Say to your agent:** *"index my repo's .github folder on every sync"* — your
 agent runs `gbrain config set sync.include_hidden '.github/'`.

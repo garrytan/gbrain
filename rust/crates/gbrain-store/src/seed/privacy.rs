@@ -18,6 +18,7 @@ pub(super) const RELATIONS: &[(&str, &Relation)] = &[
     ("oauth_clients", &OAUTH_CLIENTS),
     ("guest_sources", &GUEST_SOURCES),
     ("guest_marks", &GUEST_MARKS),
+    ("guest_promotions", &GUEST_PROMOTIONS),
 ];
 
 /// Maps the family's "newly stored" answer to the row's outcome.
@@ -41,16 +42,46 @@ static OWNER_ONLY_MARKS: Relation = Relation {
     import: import_owner_only_mark,
 };
 
-/// The store marks pages only (`M owner_only_mark/pages/<id>`): a mark of any other table is dropped
-/// as `owner_only_mark_not_a_page`. The mark's time is not kept.
+/// The store keeps the mark of a page (`M owner_only_mark/pages/<id>`), the mark of a fact, a take or a timeline entry
+/// (`M owner_only_mark/<table>/<id>`) and every global mark (`M owner_only_mark/global/<row_id>`, `('*', row_id)`); its
+/// time is not kept. A mark of any other table is dropped as `owner_only_mark_not_a_page`, and a mark whose `row_id` is no
+/// database id as `owner_only_mark_not_a_row_id`. A copied mark never holds the brain: the held record comes only from the primary's flag (`Store::seed_owner_only_held`). Reads that cannot honour a
+/// mark the store lacks refuse instead of serving an answer the primary would hide.
 fn import_owner_only_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
-    if row.req("row_table")? != "pages" {
-        return Ok(Outcome::Dropped("owner_only_mark_not_a_page"));
+    let table = row.req("row_table")?;
+    if table == "*" {
+        return Ok(stored(crate::owner_only_marks::seed_global_mark(
+            tx,
+            &row.req("row_id")?,
+        )?));
     }
-    let id = row.req_id("row_id")?;
-    // A mark outlives its page, so its id can exceed every surviving page: the store must never hand that id to a new page.
-    raise_counter(tx, crate::pages::NEXT_PAGE_ID, id)?;
-    Ok(stored(crate::owner_only_marks::seed_mark(tx, id)?))
+    let counter = match table.as_str() {
+        "pages" => crate::pages::NEXT_PAGE_ID,
+        "facts" => crate::facts::COUNTER,
+        "takes" => crate::takes::NEXT_TAKE_ID,
+        "timeline_entries" => crate::timeline::NEXT_TIMELINE_ID,
+        _ => return Ok(Outcome::Dropped("owner_only_mark_not_a_page")),
+    };
+    // `row_id` is text on the primary and matches a row only as `id::text`. Text that is no database id (not a number, zero,
+    // negative, or past a bigint) protects no row there, so the store drops it: it hides nothing, moves no counter and
+    // never stops the import. A number spelled other than its plain decimal (`'007'`) is kept as the mark of the row it
+    // spells (`owner_only_marks::mark_row_id`).
+    let Some(id) = row
+        .req("row_id")?
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0 && i64::try_from(*id).is_ok())
+    else {
+        return Ok(Outcome::Dropped("owner_only_mark_not_a_row_id"));
+    };
+    // A mark outlives its row, so its id can exceed every surviving row: the store must never hand that id to a new row.
+    raise_counter(tx, counter, id)?;
+    if table == "pages" {
+        return Ok(stored(crate::owner_only_marks::seed_mark(tx, id)?));
+    }
+    Ok(stored(crate::owner_only_marks::seed_row_mark(
+        tx, &table, id,
+    )?))
 }
 
 // ---- slug_rename_history -------------------------------------------------------------------
@@ -147,7 +178,9 @@ static OAUTH_CLIENTS: Relation = Relation {
         ("bound_tools", Kept),
         ("budget_usd_per_day", Kept),
         ("deleted_at", Kept),
-        // The store keeps only the spend columns of a client.
+        // `whoami`'s `shared` and `listUnboundClientIds` read the member binding.
+        ("member_id", Kept),
+        // The store keeps only the spend columns and the member binding of a client.
         ("client_secret_hash", Unmapped(None)),
         ("redirect_uris", Unmapped(None)),
         ("grant_types", Unmapped(Some("{client_credentials}"))),
@@ -180,7 +213,6 @@ static OAUTH_CLIENTS: Relation = Relation {
         ("attest_actor", Unmapped(None)),
         ("attest_ops", Unmapped(None)),
         ("attest_sources", Unmapped(None)),
-        ("member_id", Unmapped(None)),
         ("may_act_for", Unmapped(None)),
         ("read_shared_revision", Unmapped(None)),
     ],
@@ -197,7 +229,7 @@ fn import_oauth_client(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Resul
         ),
         row.text_array("bound_tools")?,
         row.f64("budget_usd_per_day")?,
-        row.ts("deleted_at")?,
+        (row.ts("deleted_at")?, row.text("member_id")),
     )?))
 }
 
@@ -266,4 +298,41 @@ fn import_guest_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<
         created_at_us: row.req_ts("created_at")?,
     };
     Ok(stored(crate::guest_marks::seed_mark(tx, page_id, mark)?))
+}
+
+// ---- guest_promotions ----------------------------------------------------------------------
+
+static GUEST_PROMOTIONS: Relation = Relation {
+    key: &["id"],
+    columns: &[
+        ("id", Kept),
+        ("guest_page_id", Kept),
+        ("target_source_id", Kept),
+        ("target_slug", Kept),
+        ("promoted_by_kind", Kept),
+        ("promoted_by_id", Kept),
+        ("promoted_at", Kept),
+        ("request_id", Kept),
+    ],
+    import: import_guest_promotion,
+};
+
+/// The owner's promotion of a guest note (guest_promotions.rs), keyed by its guest page, which the seed imported before
+/// it. The id counter is raised past the row's id, so a later link never reuses it.
+fn import_guest_promotion(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
+    let id = row.req_id("id")?;
+    let page_id = row.req_id("guest_page_id")?;
+    require_page(&*tx, page_id)?;
+    raise_counter(tx, crate::guest_promotions::NEXT_GUEST_PROMOTION_ID, id)?;
+    let promotion = crate::guest_promotions::PromotionRecord {
+        id,
+        promoted_by_kind: row.req("promoted_by_kind")?,
+        promoted_by_id: row.req("promoted_by_id")?,
+        promoted_at_us: row.req_ts("promoted_at")?,
+        request_id: row.value("request_id").map(str::to_owned),
+    };
+    let (source, slug) = (row.req("target_source_id")?, row.req("target_slug")?);
+    Ok(stored(crate::guest_promotions::seed_promotion(
+        tx, page_id, &source, &slug, promotion,
+    )?))
 }

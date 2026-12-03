@@ -133,7 +133,11 @@ impl Store {
             record.archived = true;
             record.archived_at_us = Some(now);
             record.archive_expires_at_us = Some(expires);
-            record.config.insert("federated".into(), Value::Bool(false));
+            record.config.set("federated".into(), Value::Bool(false));
+            // The sources trigger (`UPDATE OF config`) holds when the new config is owner-only.
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(id), &record)?;
             Ok(Some(ArchivedSource {
                 id: record.id,
@@ -160,6 +164,10 @@ impl Store {
             record
                 .config
                 .insert("federated".into(), Value::Bool(federated));
+            // The sources trigger (`UPDATE OF config`) holds when the new config is owner-only.
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(id), &record)?;
             Ok(true)
         })
@@ -203,7 +211,7 @@ impl Store {
             .map(|r| ExpiredArchivedSource {
                 id: r.id,
                 incarnation: r.incarnation,
-                config: r.config,
+                config: r.config.into_inner(),
                 local_path: r.local_path,
             })
             .collect())
@@ -262,6 +270,11 @@ impl Store {
             if expired_only && !expired(&record, now) {
                 return Ok(false);
             }
+            // The SQL source-delete trigger holds for an owner-only source even when it has no row to mark
+            // (`gbrain_owner_only_mark_derived` holds before it looks at the ids).
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             crate::jobs::remove_oauth_source_rows(tx, id)?;
             for page in source_pages(&*tx, id)? {
                 crate::pages::remove_page(tx, &page)?;
@@ -294,6 +307,10 @@ pub(crate) fn delete_source_incarnation_in(
     };
     if !record.incarnation.eq_ignore_ascii_case(incarnation) {
         return Ok(false);
+    }
+    // The SQL source-delete trigger holds for an owner-only source even when it has no row to mark.
+    if crate::owner_only::owner_only_config(&record.config) {
+        crate::owner_only_marks::hold(tx)?;
     }
     for page in source_pages(&*tx, id)? {
         crate::pages::remove_page(tx, &page)?;

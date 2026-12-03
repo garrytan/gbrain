@@ -66,6 +66,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
   UNVERIFIED_ARCHIVE_SQL: 'src/core/engine-sql/sources.ts: constant missing-or-epoch archive-time predicate over sources (no input)',
   CREDENTIAL_RESEAL_HELD: 'src/core/page-state/credential-reseal-hold.ts: constant live-credential-re-chunk-hold predicate over the pages alias p; the op and producer are module constants (no input)',
   NOT_CONVERSATION_SLOT_SQL: 'src/core/chronicle/ontology.ts: constant conversation-source prefix exclusion over the facts source column (no input)',
+  NON_TEXT_FRONTMATTER_KEYS_SQL: 'src/core/persistence/content-author-schema.ts: constant text[] literal of the code-constant NON_TEXT_FRONTMATTER_KEYS (GST-4056); no values',
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
@@ -96,6 +97,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   factSourceScopeSql: 'src/core/engine-sql/facts-doctor.ts: constant optional-source scope over the facts alias f with the hand-numbered $1 source id bound by the caller; no values',
 
   // doctor-derived.ts builders
+  withRenamedReoffer: 'src/core/engine-sql/atom-backlog.ts: constant statement with one __RENAMED_REOFFER__ marker replaced by the constant renamed-private re-offer clause (renamedPrivateReofferSql(), master GST-4061) or FALSE; refuses a $n placeholder; no values',
   withEmbeddingColumn: 'src/core/engine-sql/doctor-derived.ts: constant statement with one "__COL__" marker replaced by an embedding column that matches COLUMN_NAME_REGEX (^[a-z_][a-z0-9_]*$) or throws; no values',
 
   // facts-cycle.ts builders
@@ -172,6 +174,8 @@ const VETTED_BUILDERS: Record<string, string> = {
   contestedRefSql: 'src/core/eligibility/sql.ts: constant pending-supersede-proposal subquery over a caller alias; the table name comes from the facts/takes union, the actions are literals; no values',
   unverifiedExtractionFragment: 'src/core/extraction-review.ts: constant frontmatter predicate over a caller alias; keys and values are module constants',
   buildVisibilityClause: 'src/core/search/sql-ranking.ts: constant page visibility predicates over caller page/source aliases; options pick among constant fragments',
+  privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
+  ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',
   pageReadFilter: 'src/core/search/read-policy-sql.ts: binds scope values as params, splices only the caller alias',
   buildHardExcludeClause: 'src/core/search/sql-ranking.ts: LIKE-escaped and SQL-escaped slug prefix literals (buildLikePrefixLiteral), the ranked-search hard-exclude clause',
   buildRecencyComponentSql: 'src/core/search/sql-ranking.ts: inlines LIKE literals + numeric coefficients from the decay map, as master (planner behavior)',
@@ -259,13 +263,12 @@ const VETTED_BUILDERS: Record<string, string> = {
   precedenceSql: 'src/core/eligibility/precedence.ts: constant source-precedence CASE over caller-given constant aliases and a constant guest predicate; class names come from a constant list; no values',
   noteKeptHoldsCte: 'src/core/write-gate-binding.ts: constant data-modifying CTE that notes the holds a purge keeps for another page, over caller-given constant aliases and column expressions (a sub-select of the purge CTE, never a value); no values',
   holdResidueOfDeletedPageSql: 'src/core/write-gate-binding.ts: constant hold-left-behind-by-purged-page predicate over caller-given constant aliases and column expressions; no values',
-  privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
-  ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',
   vectorLiteralSql: 'src/core/engine-sql/facts.ts: master\'s inlined vector literal; toPgVectorLiteral output (numbers joined by commas) + a ::vector/::halfvec constant',
   temporalLinkJoinSql: 'src/core/link-validity.ts: constant LEFT JOIN onto link_relationships over a caller alias; scope is one of two literals',
   projectionEligibleSql: 'src/core/eligibility/sql.ts: read-eligibility predicate over a caller alias; splices only closed tier and reason-family vocabularies (no values)',
   pageEligibleSql: 'src/core/eligibility/sql.ts: page trust-floor and activation predicate over a caller alias; closed vocabularies only',
   relationshipFilterSql: 'src/core/link-validity.ts: relationship-state probe over a caller alias; dates pass isCalendarDate and inline as DATE literals, status/scope are literals',
+  textFrontmatterSql: 'src/core/persistence/content-author-schema.ts: constant CASE removing NON_TEXT_FRONTMATTER_KEYS_SQL from a code-provided frontmatter expression (GST-4056); no values',
 };
 
 const SQL_ARG_METHODS: Record<string, number> = { query: 0, unsafe: 0, executeRaw: 0 };

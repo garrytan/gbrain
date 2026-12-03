@@ -11,38 +11,78 @@ import type { RustEngine } from '../../rust-engine.ts';
 import { validateSlug } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
-import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { PAGE_ROWS_CALLER, pageReadOpts, refuseUnmodelledLineage, storeFoldersUnseeded, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
 const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted', 'excludePrivate', 'resolveAlias', 'requireUnambiguous',
   'requireLiveSource', 'preserveExactIdentity'] as const;
 
 /**
  * The store scope of a page read: `excludePrivate` becomes the page policy (`privatePagesFilterForCaller('p')`, with the
- * caller's reader identity and private-readable grant), under which a hidden page reads as missing.
+ * caller's reader identity and private-readable grant), under which a hidden page reads as missing. `getPage` and
+ * `listPages` pass the opt-in of the shadow-compared page reads (`pageReadOpts(brain, PAGE_ROWS_CALLER)`,
+ * private-provenance.ts): on a seeded store they serve a remote caller's plain record only on an unrestricted brain and
+ * refuse every other caller by name; a store that holds its brain serves them from its own folder rules.
  */
-function pageScope(member: string, opts: object | undefined, allowed: readonly string[], ignored: readonly string[] = []): Record<string, unknown> {
+function pageScope(member: string, opts: object | undefined, allowed: readonly string[], ignored: readonly string[] = [],
+  policyOpts: PagePolicyOpts = { callerReaders: true }): Record<string, unknown> {
   const scope = takeOptions(member, opts, allowed, ignored);
-  if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy(member, scope.excludePrivate, { callerReaders: true }) ?? null;
+  if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy(member, scope.excludePrivate, policyOpts) ?? null;
   return scope;
 }
 
+/**
+ * PGLite reads a page by its exact stored spelling. The store lowercases the slug it is asked for, so a slug with capitals
+ * would find the lowercase page that PGLite's exact read misses (and `get` would add `resolved_slug`). A write stores the
+ * slug lowercased, so such a read answers nothing, as on PGLite, once its options pass. A seeded store can still hold a
+ * page under that exact spelling (seed/core.rs keeps the stored slug). The read looks that one key up (`exactSlug`, in
+ * each source of the scope, as the ordinary read does) and refuses when it is there, in any deleted state, so a put or an
+ * existing-page write by that spelling stops before it writes a lowercase twin beside the page (legacy-slug-put.ts), and
+ * a read never answers the lowercase page for it (the refusal is final: chooseSpelling in ops/slug-params.ts does not
+ * try another spelling after it).
+ */
+const hasCapitals = (slug: string) => slug !== slug.toLowerCase();
+
+async function capitalRead(brain: StoreBrain, member: string, slug: string, scope: Record<string, unknown>): Promise<null> {
+  // The caller's scope and page policy apply: a page it may not read stays unseen, so the refusal never tells it one exists.
+  const held: StoreSnapshot | null = await storeCall({ member, slug }, () =>
+    brain.readPageSnapshot(slug, { ...scope, includeDeleted: true, exactSlug: true }));
+  if (held !== null) refuseMember(member, 'a page stored under a spelling with capitals');
+  return null;
+}
+
 export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async (brain, slug, opts) => {
-  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE);
+  // The exact-slug read judges its page by the page policy of `page_hidden`, which reads an audience of several identities.
+  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE, [], { callerReaders: true, audience: true });
+  if (hasCapitals(slug)) return capitalRead(brain, 'readPageSnapshot', slug, scope);
   const snapshot: StoreSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
   return snapshot === null ? null : overlayStoreSnapshot(storeNormalizer(brain), { ...snapshot, page: toGetPage(snapshot.page) });
 };
 
+/** readPolicyOpts keys the page SQL never reads (page-state/snapshot.ts, engine-sql/pages.ts listPages). */
+const UNREAD_POLICY_KEYS = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
+
 /**
- * `readPolicyOpts` (get_write_attribution) also passes `requireSafeChunks` and `takesHoldersAllowList`. The SQL page
- * read (page-state/snapshot.ts) reads neither: they fence chunk and take reads, not the page row. The store ignores
- * them too.
+ * `getPage` reads the snapshot (pglite-engine.ts `getPage` → page-state/snapshot.ts). `excludePrivate` is the page
+ * policy the snapshot SQL adds (`privatePagesFilterForCaller('p')`); a caller whose policy is wider than the store's
+ * refuses (private-provenance.ts). `readPolicyOpts` (get_write_attribution) also passes `requireSafeChunks` and
+ * `takesHoldersAllowList`; the SQL page read reads neither (they fence chunk and take reads, not the page row), and the
+ * store ignores them too. The snapshot's withdrawals and the source's `*` purges are overlaid on the text as PGLite
+ * does (snapshot-overlay.ts). A store that holds its brain serves that overlaid text with or without `excludePrivate`; a
+ * seeded store (the shadow's) still refuses a read under `excludePrivate` (`withdrawal_overlay`) when the snapshot names
+ * either: the shadow compares that read against a primary the store's ledger rows may not match. A read without
+ * `excludePrivate` returns the overlaid text.
  */
-const GET_PAGE_UNREAD = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
 
 export const getPage: StoreMember<[slug: string, opts?: GetPageOpts], Page | null> = async (brain, slug, opts) => {
-  const scope = pageScope('getPage', opts, READ_SCOPE, GET_PAGE_UNREAD);
+  const scope = pageScope('getPage', opts, READ_SCOPE, UNREAD_POLICY_KEYS, pageReadOpts(brain, PAGE_ROWS_CALLER));
+  const excludePrivate = (scope.excludePrivate ?? undefined) as StorePrivacyPolicy | undefined;
+  await refuseUnmodelledLineage(brain, 'getPage', excludePrivate, { slug });
+  if (hasCapitals(slug)) return capitalRead(brain, 'getPage', slug, scope);
   const snapshot: StoreSnapshot | null = await storeCall({ member: 'getPage', slug }, () => brain.readPageSnapshot(slug, scope));
+  if (excludePrivate && storeFoldersUnseeded(brain) && snapshot !== null && ((snapshot.withdrawals ?? []).length > 0 || (snapshot.globalPurges?.count ?? 0) > 0)) {
+    refuseMember('getPage', 'excludePrivate on a page with withdrawals or purges: the shadow does not compare the overlaid text', 'withdrawal_overlay');
+  }
   return snapshot === null ? null : (await overlayStoreSnapshot(storeNormalizer(brain), { ...snapshot, page: toGetPage(snapshot.page) })).page;
 };
 
@@ -55,6 +95,7 @@ async function currentRevision(brain: StoreBrain, slug: string, sourceId: string
 export const putPage = async function putPage(this: RustEngine, brain: StoreBrain, slug: string, page: PageInput, opts?: PageWriteOptions): Promise<Page> {
   const options = takeOptions('putPage', opts, ['sourceId', 'allowEmptyOverwrite', 'expectedRevision', 'force', 'contextualRetrieval'], ['inline']);
   const sourceId = options.sourceId as string | undefined;
+  await refuseLegacySpelling(brain, 'putPage', slug, sourceId);
   // The store refuses a second live page of the source that records `source_path`, comparing paths as written. A source-root
   // source below its repository root also has the legacy repository-root spelling of each path, which only the files on disk
   // can settle (sameSyncOrigin). While managed mode is held (this engine does not report managed_persistence) such a source's
@@ -85,14 +126,22 @@ async function legacyOriginScope(brain: StoreBrain, sourceId: string): Promise<S
 }
 
 export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], void> = async (brain, slug, opts) => {
-  await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, takeOptions('deletePage', opts, ['sourceId'])));
+  const scope = takeOptions('deletePage', opts, ['sourceId']);
+  await refuseLegacySpelling(brain, 'deletePage', slug, scope.sourceId as string | undefined);
+  await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, scope));
 };
 
-export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = (brain, slug, opts) =>
-  storeCall({ member: 'softDeletePage', slug }, () => brain.softDeletePage(slug, takeOptions('softDeletePage', opts, ['sourceId'])));
+export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = async (brain, slug, opts) => {
+  const scope = takeOptions('softDeletePage', opts, ['sourceId']);
+  await refuseLegacySpelling(brain, 'softDeletePage', slug, scope.sourceId as string | undefined);
+  return storeCall({ member: 'softDeletePage', slug }, () => brain.softDeletePage(slug, scope));
+};
 
-export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string }], boolean> = (brain, slug, opts) =>
-  storeCall({ member: 'restorePage', slug }, () => brain.restorePage(slug, takeOptions('restorePage', opts, ['sourceId'])));
+export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string }], boolean> = async (brain, slug, opts) => {
+  const scope = takeOptions('restorePage', opts, ['sourceId']);
+  await refuseLegacySpelling(brain, 'restorePage', slug, scope.sourceId as string | undefined);
+  return storeCall({ member: 'restorePage', slug }, () => brain.restorePage(slug, scope));
+};
 
 const LIST_FILTERS = ['type', 'tag', 'limit', 'offset', 'updated_after', 'updatedAfterKeyset', 'slugAfter', 'slugPrefix',
   'excludeSlugPrefixes', 'includeDeleted', 'sort', 'sourceId', 'sourceIds', 'excludePrivate', 'listColumnsOnly', 'omitBodies'] as const;
@@ -119,8 +168,12 @@ function listColumns(page: Page, keepFrontmatter = false): Page {
 
 export const listPages: StoreMember<[filters?: PageFilters], Page[]> = async (brain, filters) => {
   // The store reads whole pages; `listColumnsOnly` keeps PGLite's list projection of each (listColumns), and `omitBodies`
-  // (#10302, household scans) the same projection with the frontmatter kept.
-  const { listColumnsOnly, omitBodies, ...options } = pageScope('listPages', filters, LIST_FILTERS);
+  // (#10302, household scans) the same projection with the frontmatter kept. `excludePrivate` is the page policy of
+  // engine-sql/pages.ts (`privatePagesFilterForCaller('p')`); a caller whose policy is wider than the store's refuses
+  // (private-provenance.ts). `requireSafeChunks` and `takesHoldersAllowList` (readPolicyOpts) fence chunk and take reads,
+  // and the SQL page list reads neither, so they change nothing here, as on getPage.
+  const { listColumnsOnly, omitBodies, ...options } = pageScope('listPages', filters, LIST_FILTERS, UNREAD_POLICY_KEYS, pageReadOpts(brain, PAGE_ROWS_CALLER));
+  await refuseUnmodelledLineage(brain, 'listPages', (options.excludePrivate ?? undefined) as StorePrivacyPolicy | undefined);
   const pages: Page[] = await storeCall({ member: 'listPages' }, () => brain.listPages(options));
   return pages.map((page) => (listColumnsOnly === true ? listColumns(toListPage(page))
     : omitBodies === true ? listColumns(toListPage(page), true) : toListPage(page)));

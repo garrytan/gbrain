@@ -80,7 +80,14 @@ import { addSource } from '../../src/core/sources-ops.ts';
 const REPO_ROOT = resolve(import.meta.dir, '..', '..');
 const CLI = join(REPO_ROOT, 'src', 'cli.ts');
 const CODEX_BIN = resolveCodexBinary();
-const CAN_RUN = !!CODEX_BIN && hasCodexAuth();
+// The bootstrap under test finds codex on PATH (`codex mcp add`), not through the resolver's known install dirs, so
+// a codex that only the resolver finds (for example ~/.npm-global/bin outside PATH) would fail every case for an
+// environment reason. The probe asks the same question the product asks, and says so when it skips for it.
+const CODEX_ON_PATH = !!Bun.which('codex');
+const CAN_RUN = !!CODEX_BIN && CODEX_ON_PATH && hasCodexAuth();
+if (CODEX_BIN && !CODEX_ON_PATH) {
+  console.warn(`[bootstrap-real-codex] skipped: codex is at ${CODEX_BIN} but not on PATH, where bootstrap looks for it`);
+}
 
 const REQUIRED_ANSWERS: Record<string, string> = {
   AGENT_NAME: 'Lifeboat',

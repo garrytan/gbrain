@@ -19,6 +19,7 @@ import { pendingFreshInstallCheck } from './checks/pending-fresh-install.ts';
 import { compareVersions } from '../migrations/index.ts';
 import { resolveHoursEnv } from '../../core/env-number.ts';
 import { schemaVersionHealth } from '../../core/schema-version-health.ts';
+import { answersFromCatalog, catalogSkipCheck } from '../../core/rust-engine/store-members/catalog.ts';
 import { checkProjectionReadiness } from './checks/projection-readiness.ts';
 import { remoteUnlinkedFactsCheck } from './checks/unlinked-facts.ts';
 import { checkChatFallbackChain } from './checks/chat-fallback.ts';
@@ -164,7 +165,9 @@ export async function doctorReportRemote(
   // (v102) can be recorded-as-applied without its DDL running, leaving the
   // 3-column index in place — every timeline write then fails the 4-column
   // ON CONFLICT. The version counter can't see this, so check the index SHAPE.
-  try {
+  // Rust keeps no SQL index (a named permanent loss, RUST_ENGINE.md#named-permanent-losses): skip with the reason.
+  if (answersFromCatalog(engine)) checks.push(catalogSkipCheck('timeline_dedup_index', 'store_keyed_timeline'));
+  else try {
     const { checkTimelineDedupIndex } = await import('../../core/timeline-dedup-repair.ts');
     const idx = await checkTimelineDedupIndex(engine);
     if (!idx.tablePresent || !idx.needsRepair) {
@@ -308,10 +311,7 @@ export async function doctorReportRemote(
     const { findMisroutedPages } = await import('../../core/multi-source-drift.ts');
     // Source isolation: a scoped caller's roster (and the sample slugs the
     // walk returns) stays inside its grant; unscoped = brain-wide.
-    const sources = await engine.executeRaw<{ id: string; local_path: string | null }>(
-      `SELECT id, local_path FROM sources ${opts.sourceIds ? 'WHERE id = ANY($1::text[])' : ''}`,
-      opts.sourceIds ? [opts.sourceIds] : undefined,
-    );
+    const sources = await engine.readDoctorSources('drift_roster', { sourceIds: opts.sourceIds ?? null });
     const nonDefaultWithPath = sources.filter(s => s.id !== 'default' && s.local_path);
     if (sources.length > 1 && nonDefaultWithPath.length > 0) {
       const result = await findMisroutedPages(
@@ -436,7 +436,7 @@ export async function doctorReportRemote(
   //   - grade_confidence_drift: judge self-reported confidence vs actual accuracy (CDX-11 mitigation)
   //   - voice_gate_health: voice gate failure rate over the last 7 days
   checks.push(await checkAbandonedThreads(engine, { sourceIds: opts.sourceIds }));
-  checks.push(await checkCalibrationFreshness(engine, { sourceIds: opts.sourceIds }));
+  checks.push(await checkCalibrationFreshness(engine, { sourceIds: opts.sourceIds, remote: opts.remote !== false }));
   checks.push(await checkGradeConfidenceDrift(engine, { sourceIds: opts.sourceIds }));
   checks.push(await checkVoiceGateHealth(engine, { sourceIds: opts.sourceIds }));
 

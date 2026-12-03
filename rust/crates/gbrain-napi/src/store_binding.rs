@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::binding::{Pool, spawn};
+use crate::binding::{Lane, Pool, spawn, spawn_in};
 use crate::error::TaskError;
 use crate::pool;
 use crate::store_bind::bind_into;
@@ -88,6 +88,9 @@ pub struct BrainOpenOptions {
     /// Multi-user mode (I-0), resolved by the caller for this brain (`GBRAIN_RUST_MULTIUSER=1` or the brain's config
     /// `engine.rust.multiuser: true`). It implies concurrent writes. Absent or false: the open is unchanged.
     pub multiuser: Option<bool>,
+    /// Test seam (groundwork G1): open a store that reports no `serialized_transactions`, so every
+    /// lock skip refuses `engine_capability_missing`. Off unless this is true.
+    pub withhold_serialized_transactions: Option<bool>,
     /// Multi-user sub-switch `GBRAIN_RUST_COMMIT_LOG=1`: keep a commit log (`commit_log.rs`). Counts only when the
     /// brain runs in multi-user mode (the store resolves it, I-0.v2).
     pub commit_log: Option<bool>,
@@ -102,6 +105,9 @@ pub struct BrainOpenOptions {
     /// them (the store validates them, and reads them only with the commit log on).
     pub replica_ack_timeout_ms: Option<String>,
     pub replica_ack_max_waiters: Option<String>,
+    /// Leave a store that holds a seed record at the format number it has, instead of moving it to the seeded-store
+    /// number (`OpenOptions::keep_seed_format`). The shadow seed passes it when it opens a store it may resume.
+    pub keep_seed_format: Option<bool>,
 }
 
 #[napi]
@@ -117,8 +123,15 @@ pub struct Brain {
     /// installed for the one call on the worker thread (`gbrain_store::call_context`). `None` on
     /// every handle `new Brain` makes.
     deadline: Option<Instant>,
+    /// True on a `withReadLane` handle: its calls wait in the pool's read lane (`pool.rs`), so a
+    /// read does not queue behind writes. Only which queue a call waits in changes; the store,
+    /// its answers and its writes are the same.
+    read_lane: bool,
     /// Multi-user sessions opened on this handle (`families/access_scope.rs`); unused unless one is minted.
     pub(crate) scopes: Arc<Mutex<crate::families::access_scope::ScopeTable>>,
+    /// The engine swap run every call of this handle runs as (`withSwapRun`): its writes pass that run's store fence
+    /// (`gbrain_store::swap_fence`). `None` on every handle `new Brain` makes.
+    swap_run: Option<String>,
 }
 
 impl Brain {
@@ -131,13 +144,18 @@ impl Brain {
     ) -> napi::Result<Object<'env>> {
         let store = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let deadline = self.deadline;
-        spawn(env, &self.pool, move || {
+        let swap_run = self.swap_run.clone();
+        spawn_in(env, &self.pool, self.lane(), move || {
             let store = store.ok_or_else(|| {
                 TaskError::new(gbrain_store::error::STORE_CLOSED, "the brain is not open")
             })?;
-            let value = match deadline {
+            let call = || match deadline {
                 None => work(&store),
                 Some(at) => gbrain_store::call_context::with_deadline(Some(at), || work(&store)),
+            };
+            let value = match swap_run.as_deref() {
+                None => call(),
+                Some(run_id) => gbrain_store::swap_fence::with_run(Some(run_id), call),
             }
             .map_err(task_error)?;
             serde_json::to_value(value).map_err(|e| {
@@ -152,6 +170,15 @@ impl Brain {
     /// This handle's worker pool (the follower family runs its calls there).
     pub(crate) fn pool_handle(&self) -> pool::Pool {
         self.pool.clone()
+    }
+
+    /// The queue this handle's calls wait in: the read lane for a `withReadLane` view.
+    pub(crate) fn lane(&self) -> Lane {
+        if self.read_lane {
+            Lane::Read
+        } else {
+            Lane::General
+        }
     }
 
     /// The open store, taken now on the calling thread; `None` when the handle is closed.
@@ -190,7 +217,9 @@ impl Brain {
             closes: Arc::new(AtomicU64::new(0)),
             binding: Arc::new(AtomicBool::new(false)),
             deadline: None,
+            read_lane: false,
             scopes: Arc::new(Mutex::new(Default::default())),
+            swap_run: None,
         }
     }
 
@@ -206,8 +235,43 @@ impl Brain {
             closes: self.closes.clone(),
             binding: self.binding.clone(),
             deadline: Some(instant_at(deadline_at_ms)),
+            read_lane: self.read_lane,
             // The same handle's sessions: the deadline view is the handle, not a new one.
             scopes: self.scopes.clone(),
+            swap_run: self.swap_run.clone(),
+        }
+    }
+
+    /// A view of this handle whose calls run as the engine swap run `run_id`: their writes pass that run's store fence
+    /// and no other (`gbrain_store::swap_fence`). The swap run uses it to mint and remove its brain server probe token
+    /// while the store is fenced; nothing else makes one. Same pool, store and sessions as this handle.
+    #[napi]
+    pub fn with_swap_run(&self, run_id: String) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            slot: self.slot.clone(),
+            closes: self.closes.clone(),
+            binding: self.binding.clone(),
+            deadline: self.deadline,
+            read_lane: self.read_lane,
+            scopes: self.scopes.clone(),
+            swap_run: Some(run_id),
+        }
+    }
+
+    /// `withReadLane()`: a handle on the same brain and pool whose calls wait in the pool's read
+    /// lane, for calls that only read. `open`, `close` and binds stay in the main queue.
+    #[napi]
+    pub fn with_read_lane(&self) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            slot: self.slot.clone(),
+            closes: self.closes.clone(),
+            binding: self.binding.clone(),
+            deadline: self.deadline,
+            read_lane: true,
+            scopes: self.scopes.clone(),
+            swap_run: self.swap_run.clone(),
         }
     }
 
@@ -229,6 +293,14 @@ impl Brain {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|s| s.multiuser())
+    }
+
+    /// The open store's `serialized_transactions` capability (`Store::serialized_transactions`):
+    /// true while explicit transactions hold the writer; `null` while no brain is open. Read
+    /// synchronously by the lock skips of the TypeScript store members.
+    #[napi(getter)]
+    pub fn serialized_transactions(&self) -> Option<bool> {
+        self.current().map(|store| store.serialized_transactions())
     }
 
     /// `open(path, options?)`: opens the brain in directory `path` (created when empty) and
@@ -278,6 +350,8 @@ impl Brain {
                 }
                 opts.write_gate_detector_version = options.write_gate_detector_version;
                 opts.multiuser = options.multiuser.unwrap_or(false);
+                opts.withhold_serialized_transactions =
+                    options.withhold_serialized_transactions == Some(true);
                 opts.multiuser_writes = gbrain_store::MultiUserWrites {
                     commit_log: options.commit_log.unwrap_or(false),
                     write_origin: options.write_origin.unwrap_or(false),
@@ -301,6 +375,7 @@ impl Brain {
                         opts.replica_ack_env.push((name.into(), text));
                     }
                 }
+                opts.keep_seed_format = options.keep_seed_format.unwrap_or(false);
             }
             // Holding the slot while opening makes a second `open` on this handle wait, then see
             // the brain open.

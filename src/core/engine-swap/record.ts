@@ -7,7 +7,7 @@
  * Writes go through `SwapFs`, whose default is the real filesystem. Tests replace it to inject a full disk; nothing
  * in production can.
  */
-import type { PreviousAuthority } from './route.ts';
+import type { PreviousAuthority, ServedRouteCheck } from './route.ts';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { configDir } from '../config.ts';
@@ -18,6 +18,9 @@ export const SWAP_RECORD_VERSION = 1;
 /** The persisted states, in order. `succeeded` is reported only after the route probe passed. */
 export const SWAP_STATES = ['planned', 'checkpointed', 'fenced', 'verified', 'switched', 'succeeded'] as const;
 export type SwapState = typeof SWAP_STATES[number];
+
+/** A run's recorded brain server probe target: the listen address and store brain id its plan bound, and that plan's hash. */
+export interface SwapProbeTarget { listen: string; expectedBrainId: string; plan_hash: string }
 
 export interface SwapRecord {
   version: typeof SWAP_RECORD_VERSION;
@@ -30,6 +33,11 @@ export interface SwapRecord {
   state: SwapState;
   started_at: string;
   updated_at: string;
+  /** The digest of the seed plan the plan's gap count used (seed-gap-recheck.ts seedPlanDigest). The fence step refuses when the store's differs; absent on older records. */
+  seed_plan_digest?: string;
+  /** Whether the approved plan read the brain as managed (plan.ts `managed_known_losses`). Absent in a record an older build
+   * wrote: read as unmanaged, so a brain managed now is refused (plan.ts managedRunGate). */
+  managed?: boolean;
   /** PGLite: a data-directory dump (no `format`). Postgres: `format: 'pg_dump_custom'`. Path, size and hash only. */
   checkpoint?: { format?: 'pg_dump_custom'; path: string; sha256: string; bytes: number; tables: Record<string, number> };
   fence?: { tables: number; drained: number; at: string };
@@ -38,10 +46,20 @@ export interface SwapRecord {
     digests: Array<{ relation: string; rows: number; primary: string; rust: string }>;
     allocators: Array<{ relation: string; counter: string; floor: string | null; ok: boolean }>;
     probe: string;
+    /** The count behind the fence of rows the Rust store has no home for (seed-gap-recheck.ts); always 0 on a verified run. */
+    gaps?: { total: number; observed_at: string };
     at: string;
   };
   switch?: { previous: PreviousAuthority; at: string };
-  probe?: { effective_engine: string | null; database_path: string | null; ok: boolean; at: string };
+  /** Set when a resume found this run switched with no store fence for it (a build without the fence, or another
+   * run's accepted fence): writes may have reached the Rust store before the fence, so a failed probe never restores
+   * the old engine (that would strand them); the run stays switched and fenced until a probe passes. */
+  unfenced_switch?: { at: string };
+  /** The brain server the plan bound for the probe (served-probe.ts `plannedProbeTarget`), with the plan's hash, or null
+   * when the plan bound none. A resume probes this target, never what the config names at resume time. Absent on a
+   * record written before the field existed. */
+  probe_target?: SwapProbeTarget | null;
+  probe?: { effective_engine: string | null; database_path: string | null; ok: boolean; served?: ServedRouteCheck; at: string };
   /** The last failure: the state it stopped at, its code and a diagnostic id (never a value). */
   error?: { state: SwapState; code: string; reason: string | null; diagnostic_id: string; at: string } | null;
   /** A failback of this swap (`gbrain engine swap --to <old engine>`); the swap's own state stays `succeeded`. */

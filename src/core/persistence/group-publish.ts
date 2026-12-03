@@ -38,6 +38,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { SourceStateOptions } from '../engine-sql/write-misc.ts';
 import { PAGE_PURGE_TOMBSTONES_SQL } from '../engine-sql/page-purge.ts';
 import { SOURCE_PURGE_EPOCH_SQL } from '../engine-sql/sync-reason-reads.ts';
+import { isBulkConfigExcludedKey } from '../config-snapshot.ts';
 import { OperationError } from '../ops/contract.ts';
 import { withoutReadDeadline } from '../read-deadline.ts';
 import { authorizeStoredRequest, sharedWriterRow, storedAuthorizationReads } from './authority.ts';
@@ -166,7 +167,7 @@ function groupReads(tx: BrainEngine): BrainEngine {
     if (!value) { value = read(); reads.set(id, value); value.catch(() => reads.delete(id)); }
     return value;
   };
-  return new Proxy(tx, { get(target, key) {
+  return new Proxy(tx, { get(target, key, receiver) {
     if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal }) =>
       STABLE_IN_GROUP.has(flat(sql)) ? once(JSON.stringify([flat(sql), params ?? null]), () => target.executeRaw(sql, params, opts)) : target.executeRaw(sql, params, opts);
     // The typed owner-binding read (the effect journal's Git target) shares the HOST_BINDING_SQL answer, so the group
@@ -180,6 +181,12 @@ function groupReads(tx: BrainEngine): BrainEngine {
       once<{ local_path: string | null }[]>(JSON.stringify([flat(HOST_BINDING_SQL), [worktreeId]]),
         () => target.readOwnerHostBinding(worktreeId).then(path => path === null ? [] : [{ local_path: path }]))
         .then(rows => rows[0]?.local_path ?? null);
+    // The publication journal's owner path (effect-journal.ts's Git target) is that same read: answered from the shared
+    // HOST_BINDING_SQL answer as the raw statement it replaced was, not sent again on the store's own handle.
+    if (key === 'publicationJournalStore') return async () => {
+      const store = await target.publicationJournalStore();
+      return { ...store, ownerPath: (worktreeId: string) => (receiver as BrainEngine).readOwnerHostBinding(worktreeId) };
+    };
     if (key === 'getConfig') return (name: string) => once(`config:${name}`, () => target.getConfig(name));
     if (key === 'readSourceState') return (sourceId: string, opts?: SourceStateOptions) =>
       opts?.lock ? target.readSourceState(sourceId, opts) : once(JSON.stringify([key, sourceId]), () => target.readSourceState(sourceId));
@@ -243,7 +250,11 @@ export function preparationReads(engine: BrainEngine, imports?: ImportGroupReads
       if (typeof member === 'function') return (...args: unknown[]) => once(JSON.stringify([key, ...args]), () => member.apply(target, args));
     }
     // GBRA-75 wave 10: every config key a member reads comes from one config read for the group (the same value per key).
-    if (key === 'getConfig') return (name: string) => once('config:*', () => target.getAllConfig()).then(all => Object.hasOwn(all, name) ? all[name]! : null);
+    // Keys excluded from bulk config reads (archive ledgers) fall through live so single-key reads never see a false null.
+    if (key === 'getConfig') return (name: string, opts?: { timeoutMs?: number }) => isBulkConfigExcludedKey(name)
+      ? target.getConfig(name, opts)
+      : once('config:*', () => target.getAllConfig()).then(all => Object.hasOwn(all, name) ? all[name]! : null);
+    // The authorization's plain writer read (once LOCAL_WRITER_SQL above, now the typed member), once for the group.
     if (key === 'readLocalWriterRow') return sharedWriterRow(target, reads, once);
     // The owner trust config read, once per source when a caller names its statement stable (sync-convergence.ts's screen).
     if (key === 'groupPublishStore') return async () => {
@@ -261,8 +272,9 @@ export function preparationReads(engine: BrainEngine, imports?: ImportGroupReads
     // that statement stable (sync-convergence.ts's screen) has it answered once per source too.
     if (key === 'readSourcePurgeEpoch' && stable.has(flat(SOURCE_PURGE_EPOCH_SQL))) return (sourceId: string) =>
       once(JSON.stringify([key, sourceId]), () => target.readSourcePurgeEpoch(sourceId));
-    if (key === 'sharedSkillPackTablePresent') return () => once(key, () => target.sharedSkillPackTablePresent());
-    if (key === 'listSharedSkillPackRoots') return (hostId: string) => once(JSON.stringify([key, hostId]), () => target.listSharedSkillPackRoots(hostId));
+    // Taking no member's deadline or signal: a member that times out never fails a sibling's read of the shared packs.
+    if (key === 'sharedSkillPackTablePresent') return () => once(key, () => withoutReadDeadline(() => target.sharedSkillPackTablePresent()));
+    if (key === 'listSharedSkillPackRoots') return (hostId: string) => once(JSON.stringify([key, hostId]), () => withoutReadDeadline(() => target.listSharedSkillPackRoots(hostId)));
     // The worktree binding, once per source and host for the group, taking no member's deadline or signal (an absence is read again).
     if (key === 'getWorktreeBinding') return sharedWorktreeBinding(reads, once, (sourceId, hostId) => withoutReadDeadline(() => target.getWorktreeBinding(sourceId, hostId)));
     if (imports && key === 'readPageSnapshot') return (slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) =>
@@ -767,7 +779,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
           // The member's signal reaches its preparer through its clock (enterClaimStep), never as a blanket statement signal: see the memo rule.
           const prep = startPreparation(async signal => {
             signal.addEventListener('abort', () => cancels[offset]!.abort(signal.reason), { once: true });
-            await faultPoint('consumer:preparing', { requestId: row.request_id, writeId: row.id, sourceId: row.source_id, operation: row.operation, signal });
+            await faultPoint('consumer:preparing', { requestId: row.request_id, writeId: row.id, sourceId: row.source_id, operation: row.operation, signal, clock: clocks[i] });
             return run.prepare(row, reads, undefined, clocks[i]);
           }, budget, { onDeadline: () => {
             if (!ordered) return;

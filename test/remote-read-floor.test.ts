@@ -15,6 +15,7 @@ import { privatePagesFilterFragment, privateProvenanceFilterFragment, remoteProv
 
 /** file, enclosing top-level declaration, fragment: why it stays plain. */
 const PLAIN: Record<string, string> = {
+  'src/core/cycle/extract-atoms-page-state.ts renamedPrivateReofferSql privatePagesFilterFragment': 'maintenance: extract_atoms discovery re-offers a page renamed into a private folder; never a remote read',
   'src/core/engine-sql/belief-state.ts readBeliefStateRows privatePagesFilterFragment': 'the ledger and purge read the stored world visibility, not a caller view',
   'src/commands/sources-add-next.ts noGrantFloorNext privatePagesFilterFragment': 'local CLI hint after sources add; never a remote read',
   'src/core/ai/decide/egress.ts visiblePages privatePagesFilterFragment': 'egress policy: which pages may leave the machine, judged as world',
@@ -32,6 +33,8 @@ const PLAIN: Record<string, string> = {
   'src/core/engine-sql/concept-rebuild.ts ACCESS_OPEN_SQL privatePagesFilterFragment': 'maintenance: compares a hidden concept\'s access with its rebuild\'s, to refuse a wider one',
   'src/core/engine-sql/concept-rebuild.ts readHeldConceptRows privatePagesFilterFragment': 'maintenance: classifies a held concept\'s members as private for the purge preview; callers get a count or the local CLI',
   'src/core/engine-sql/repair-page-scans.ts listOriginClaimants privatePagesFilterFragment': 'maintenance: classifies twin pages as private',
+  'src/core/engine-sql/facts-trust.ts listLiveEntityPages privatePagesFilterFragment': 'write-side: whether the entity page is world-readable under withoutCallerAccess, so the slot tagger does not tag a world fact against a private page (GST-4795)',
+  'src/core/rust-engine/store-members/facts-write-path.ts listLiveEntityPages privatePagesFilterFragment': 'write-side: the Rust store form of that no-caller world-readability read, served under withoutCallerAccess',
   'src/core/persistence/rows-behind.ts scanRowsBehind privatePagesFilterFragment': 'maintenance: lineage privacy of rows behind the projection',
   'src/core/rust-engine/store-members/trust-tier-reads.ts listValidTimeIdentities privatePagesFilterFragment': 'the Rust store derives the world flag of the page under the same policy; the read itself is gated by privatePagesFilterForCaller',
   'src/core/engine-sql/belief-purge-ledger.ts listPurgeCarrierVersions privatePagesFilterFragment': 'maintenance: classifies the purged versions of a fact purge, moved out of belief/purge.ts registerVersionCarriers, which classified the purged versions',

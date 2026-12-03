@@ -14,6 +14,7 @@ import type { SegmentedWriteMembers } from './engine-members/segmented-writes.ts
 import type { EmbedStaleMembers } from './engine-members/embed-stale.ts';
 import type { DoctorTallyMembers } from './engine-members/doctor-tallies.ts';
 import type { ListReadMembers } from './engine-members/list-reads.ts';
+import type { QuestionReadMembers } from './engine-members/question-reads.ts';
 import type { SurfacedReadMembers } from './engine-members/surfaced-reads.ts';
 import type { HandoverReadMembers } from './engine-members/handover-reads.ts';
 import type { CommitLogMembers } from './engine-members/commit-log.ts';
@@ -36,6 +37,7 @@ import type { OwnerOnlyTriggerState } from './access/owner-only-marks.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
 import type { PageSnapshotBatch } from './page-snapshot-batch.ts';
 import type { EntityKeyRow, EntityKeyRowsOpts } from './engine-sql/entity-keys.ts';
+import type { KnownNamesRow, KnownNamesStatementOpts } from './engine-sql/known-names.ts';
 import type { ApplyIdentityDecisionsInput, ApplyIdentityDecisionsResult, IdentityDecisionsRead, IdentityMemberRef } from './engine-sql/identity-decisions.ts';
 import type { LinkReadScope } from './link-validity.ts';
 import type { ChunkWindowRequest, ChunkWindowOpts, ChunkWindowPage } from './search/chunk-windows.ts';
@@ -66,7 +68,7 @@ import type { PageEmbeddingBudgetRow, PageEmbeddingReservation, PageEmbeddingRes
 import type { EffectInstallClaim, EmbeddingCompletionOpts, EmbeddingCompletionRow } from './engine-sql/embedding-install.ts';
 import type { CallerPageAccessRow, PagePolicyPart, WriteVisibilityProbe } from './engine-sql/page-visibility.ts';
 import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from './engine-sql/relational-reads.ts';
-import type { DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PlainSyncSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourcesNotReadableOpts, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SourcePathPageRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PlainSyncSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourcesNotReadableOpts, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SourcePathPageRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
 import type {
   Coverage as NotifierCoverage, MarkerIntent, NotifierHostSourceRow, NotifierLeaseClaim, NotifierLeaseClaimInput, NotifierLeaseHolder,
   NotifierSourceRow, NotifierStatusRow, PendingWantedMarker, StatePatch as NotifierStatePatch, WantedMarker, WantedMarkerInput, FirstDueRow,
@@ -183,6 +185,7 @@ import type { OriginIndexState, OriginTwinCount, PageRef, TornPages } from './en
 import type { PageRevisionWriter, RevisionWriterRequest } from './engine-sql/sync-run-reads.ts';
 import type { RepairBusyRows } from './engine-sql/repair-busy.ts';
 import type { SourceDeleteImpact, SourceDeleteResult, SourceSyncStampOptions, SourceIncarnationListRow as SourcesIncarnationRow, SyncCheckpointAdvance } from './engine-sql/sources.ts';
+import type { IgnoredLabelPageRow, ResolverPrivacy } from './engine-sql/entity-reads.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
 import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } from './engine-sql/sync-pass-pages.ts';
 
@@ -841,7 +844,8 @@ export interface FactRow {
    */
   notability: 'high' | 'medium' | 'low';
   context: string | null;
-  valid_from: Date;
+  /** Event time; null when the event date is unknown (#10288), which reads order by created_at. */
+  valid_from: Date | null;
   valid_until: Date | null;
   expired_at: Date | null;
   superseded_by: number | null;
@@ -881,7 +885,7 @@ export interface NewFact {
   entity_slug?: string | null;
   visibility?: FactVisibility;          // default 'private'
   context?: string | null;
-  valid_from?: Date;                   // default now()
+  valid_from?: Date | null;            // null or omitted: event date unknown, stored NULL (#10288)
   valid_until?: Date | null;
   /**
    * v0.46 (#3014) — explicit expiry timestamp. When set, the row is
@@ -959,9 +963,12 @@ export interface FactListOpts {
    * not by when the underlying event occurred. Off by default, so the
    * facts meta-hook's hot-memory injection cache (`facts/meta-hook.ts`,
    * a 24h recency window re-ranked by decayed confidence) keeps its
-   * creation-time semantics unchanged.
+   * creation-time semantics unchanged. #10288: an event-time read matches
+   * only facts with a known event date unless `includeUndated` is set.
    */
   eventTime?: boolean;
+  /** With `eventTime`: also return facts whose event date is unknown (valid_from NULL), placed by created_at. For unbounded timelines only, never a window. */
+  includeUndated?: boolean;
   /**
    * When true, exclude the durable audit checkpoint rows that
    * extract-conversation-facts writes into the facts table
@@ -1096,7 +1103,7 @@ export function clampSearchLimit(limit: number | undefined, defaultLimit = 20, c
   return Math.min(Math.floor(limit), cap);
 }
 
-export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, CycleReadMembers, CommitLogMembers, EmbedStaleMembers, DoctorTallyMembers, ListReadMembers, FenceProjectionMembers, SurfacedReadMembers, SegmentedWriteMembers, HandoverReadMembers {
+export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, CycleReadMembers, CommitLogMembers, EmbedStaleMembers, DoctorTallyMembers, ListReadMembers, FenceProjectionMembers, SurfacedReadMembers, SegmentedWriteMembers, HandoverReadMembers, QuestionReadMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
@@ -1349,6 +1356,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listPages(filters?: PageFilters): Promise<Page[]>;
   /** #7191: live pages whose slug, source path or title matches a find pattern (SQL in engine-sql/page-lookup.ts). */
   findPages(query: FindPagesQuery): Promise<FoundPages>;
+  /** gskills G8 (known_names): each live person-like page in the given sources with its title, frontmatter aliases, X handles and page_aliases, under the caller's read policy; one statement (engine-sql/known-names.ts). */
+  listKnownNames(opts: KnownNamesStatementOpts): Promise<KnownNamesRow[]>;
   /** #7191: live page counts per (source, type), with distinct-slug totals per type group when `groupTypes` is set. */
   countPagesBy(query: PageCountQuery, groupTypes?: TypeGrouper): Promise<PageCounts>;
   /** `gbrain schema detect`: live page totals of one source, typed and untyped (SQL in engine-sql/schema-detect.ts). */
@@ -1457,13 +1466,25 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readFederationExposedPages(sourceId: string, hidePrivate: boolean): Promise<FederationExposureSql.FederationExposedRow[]>;
 
   /** One source row (id, name, local_path, last_commit, last_sync_at, config, created_at, contextual_retrieval_mode, trust_frontmatter_overrides), or null when no source has that id. */
-  getSource(sourceId: string): Promise<SourceDetailRow | null>;
+  getSource(sourceId: string, opts?: { timeoutMs?: number }): Promise<SourceDetailRow | null>;
 
   /**
    * Local paths of every source that has one (non-null, non-empty), in no particular order. The filesystem lock
    * (`withSourceFilesystemLock`) canonicalizes each to pick the outermost worktree root an import locks.
    */
   listSourceLocalPaths(): Promise<string[]>;
+  /** The active sources with their raw config, by id (the read that scopes a legacy remote caller). */
+  listActiveSourceConfigs(): Promise<ActiveSourceConfigRow[]>;
+  /**
+   * Live pages of one source, by slug or updated since a database timestamp, that carry a privacy label gbrain does not
+   * recognize and no visibility key (`ignoredPrivacyLabelSql`), at most `limit` (default 100,000), in no set order.
+   */
+  readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string },
+    opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }): Promise<IgnoredLabelPageRow[]>;
+  /** The type and frontmatter of the live page at `slug` in the source, or null; `timeoutMs` bounds Postgres (default 1 s). */
+  readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<IgnoredLabelPageRow | null>;
+  /** Whether this connection's role owns the gbrain tables (so it can apply migrations); false only when it provably does not. */
+  ownsSchemaTables(): Promise<boolean>;
 
   /** How many sources that are not archived have a non-empty local path (the readiness sync probe). */
   countRepoBoundSources(): Promise<number>;
@@ -1658,6 +1679,14 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   insertGuestMark(mark: GuestNotes.GuestMarkInsert): Promise<number>;
   /** The guest marks of `pageIds`, each with whether its page was promoted (guests/marker.ts loadGuestMarks). */
   readGuestMarks(pageIds: readonly number[]): Promise<GuestNotes.GuestMarkRow[]>;
+  /** Whether the owner already kept guest page `guestPageId` as the page at (targetSource, targetSlug) and that page exists (guests/promote.ts). */
+  readGuestPromotionKept(guestPageId: number, targetSource: string, targetSlug: string): Promise<boolean>;
+  /** Relinks or inserts the one promotion link of a guest page and its target (guests/promote.ts linkGuestPromotion). */
+  linkGuestPromotion(link: GuestNotes.GuestPromotionLink): Promise<void>;
+  /** What a remote delete of the page at (sourceId, slug) decides on, or null with no page there (guests/admission.ts refuseRemoteGuestDelete). */
+  readGuestDeleteCheck(sourceId: string, slug: string): Promise<GuestNotes.GuestDeleteCheckRow | null>;
+  /** The pages by id or (source_id, slug), live or soft-deleted, under the caller's page policy when `excludePrivate` (guests/stamp-readable.ts). */
+  readGuestRefPages(ids: readonly number[], keys: ReadonlyArray<{ source_id: string; slug: string }>, excludePrivate: boolean): Promise<GuestNotes.GuestRefPageRow[]>;
   /** The guest sources (config `guest: true` or a guest_sources row) among `sourceIds`, in no particular order. */
   listGuestSourceIds(sourceIds: readonly string[]): Promise<string[]>;
   /** Whether any source is a guest source. */
@@ -1670,12 +1699,17 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readDatabaseClock(): Promise<string>;
   /**
    * Page-write reads and upkeep that belong to no other domain (SQL and contracts in engine-sql/write-misc.ts). A Rust
-   * brain keeps no shared skillpacks, chronicle state, access members or memory proposals, so it answers those empty.
+   * brain keeps no chronicle state, access members or memory proposals, so it answers those empty.
    */
   readSourceState(sourceId: string, opts?: SourceStateOptions): Promise<SourceStateRow | null>;
   readAdmissionSource(sourceId: string): Promise<AdmissionSourceRow | null>;
   sharedSkillPackTablePresent(): Promise<boolean>;
   listSharedSkillPackRoots(hostId: string): Promise<SharedSkillPackRoot[]>;
+  /** The shared skillpack screen's reads (knowledge-guard.ts, ghost-pages.ts; SQL in engine-sql/write-misc.ts). */
+  hasSharedSkillPack(sourceId: string, incarnation: string): Promise<boolean>;
+  isSharedSkillPackMember(sourceId: string, incarnation: string, paths: string[]): Promise<boolean>;
+  readPageFileAliases(sourceId: string, slug: string): Promise<Array<{ source_path: string | null; source_uri: string | null }>>;
+  readPageTombstoneSourcePath(sourceId: string, slug: string): Promise<{ source_path: string | null } | null>;
   /** The source's writer binding with host `hostId`'s paths (null host columns for a null or unbound host); null when unbound. */
   getWorktreeBinding(sourceId: string, hostId: string | null): Promise<WorktreeBinding | null>;
   /** Every worktree host `hostId` binds, with its owner, epoch, state and topology generation, in no set order (the topology lock's local read). */
@@ -1779,6 +1813,11 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listActiveAccessMembers(): Promise<string[]>;
   /** Whether any access member, live or not, carries the labelled-only grant; a failed read throws (engine-sql/write-misc.ts). */
   hasLabelledOnlyMember(): Promise<boolean>;
+  /**
+   * whoami's `shared`: whether an enabled member other than `ownerMemberId`, or a live token or OAuth client bound to
+   * one, exists (engine-sql/write-misc.ts). An empty owner counts every enabled member. Read-only.
+   */
+  hasNonOwnerAccessHolder(ownerMemberId: string): Promise<boolean>;
   /** Every legacy access token (`auth list`), revoked ones too, newest first. */
   listAccessTokens(): Promise<AccessTokenListRow[]>;
   /** One resumable op's completed checkpoint keys, deduplicated; `corruptParent` when a legacy array was not an array (op-checkpoint.ts). */
@@ -2206,18 +2245,18 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   applyLinkTemporalRows(input: LinkTemporalSql.LinkTemporalRows): Promise<LinkTemporalSql.LinkTemporalApplied>;
   writeManualLinkTransitions(rel: LinkTemporalSql.ManualLinkRelationship, rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>): Promise<{ inserted: number; key: RelationshipKey | null }>;
   removeManualLinkTransitions(rel: { from: string; to: string; linkType?: string; sourceId: string; databaseOnly?: boolean }): Promise<RelationshipKey[]>;
-  listRelationshipNoteRows(subjects: ReadonlyArray<{ slug: string; source_id: string }>, opts: { excludePrivate: boolean }): Promise<LinkTemporalSql.RelationshipNoteRow[]>;
+  listRelationshipNoteRows(subjects: ReadonlyArray<{ slug: string; source_id: string }>, opts: { excludePrivate: boolean; targetSources?: readonly string[]; originSources?: readonly string[] }): Promise<LinkTemporalSql.RelationshipNoteRow[]>;
   edgeValidityCounts(opts: { sourceIds?: readonly string[]; staleLimit: number }): Promise<LinkTemporalSql.EdgeValidityCounts | null>;
   listPageStatusByRef(refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean }): Promise<Array<{ source_id: string; slug: string; status: unknown }>>;
   listRecordMetadataRows(pageIds: readonly number[], scope: { referrerSources: readonly string[]; excludePrivate: boolean; includeQuarantined?: boolean }): Promise<LinkTemporalSql.RecordMetadataRows>;
   readReferrerGroupRows(target: { sources: readonly string[]; slugs: readonly string[] }, scope: LinkTemporalSql.ReferrerGroupScope): Promise<LinkTemporalSql.ReferrerGroupRow[]>;
   readReferrerPageDetails(ids: readonly number[]): Promise<LinkTemporalSql.ReferrerPageDetailRow[]>;
-  /** A live page's `COALESCE(effective_date, updated_at)` as UTC microsecond text, or null (the newer-mentions cutoff). */
-  readPageReferenceDate(sourceId: string, slug: string): Promise<string | null>;
+  /** A live page's `COALESCE(effective_date, updated_at)` as UTC microsecond text, or null (the newer-mentions cutoff); null too for a page `privacy` hides (default `none`), checked in the same read. */
+  readPageReferenceDate(sourceId: string, slug: string, privacy?: ResolverPrivacy): Promise<string | null>;
   readReferrerTargetCounts(target: { sources: readonly string[]; slugs: readonly string[]; indexes: readonly number[] },
     scope: LinkTemporalSql.ReferrerTargetCountScope): Promise<LinkTemporalSql.ReferrerTargetCountRow[]>;
   /** The referrer page (get_backlinks group "page") and the card's record rows (mentions/referrers.ts). */
-  listReferrerTargetSources(slug: string, sources: readonly string[]): Promise<string[]>;
+  listReferrerTargetSources(slug: string, sources: readonly string[], opts?: { excludePrivate?: boolean }): Promise<string[]>;
   countReferrerRows(target: { sources: readonly string[]; slugs: readonly string[] }, scope: LinkTemporalSql.ReferrerRowScope): Promise<number>;
   readReferrerRows(target: { sources: readonly string[]; slugs: readonly string[] },
     scope: LinkTemporalSql.ReferrerRowScope & { cursor: readonly [string | null, string, string] | null; limit: number }): Promise<LinkTemporalSql.ReferrerRow[]>;
@@ -2303,7 +2342,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   /** Alias fan-out's exact-title lookup, case-sensitive alias read, page title and alias rows (SQL and contracts in engine-sql/alias-fanout-reads.ts). */
   findPagesByTitles(titleNorms: readonly string[], sourceIds: readonly string[], types: readonly string[], opts?: { excludePrivate?: boolean }): Promise<TitleHitRow[]>;
   resolveCaseSensitiveAliases(aliasNorms: readonly string[], sourceIds: readonly string[]): Promise<CaseSensitiveAliasRow[]>;
-  readPageTitle(sourceId: string, slug: string): Promise<string | null>;
+  /** The page's title, soft-deleted pages included; under `privacy` (default `none`) only a live page it admits has one, checked in the same read. */
+  readPageTitle(sourceId: string, slug: string, privacy?: ResolverPrivacy): Promise<string | null>;
   readPageAliasRows(sourceIds: readonly string[], slugs: readonly string[]): Promise<PageAliasRow[]>;
   /** The entity card's alias rows: every alias row of a listed slug in the source, by alias (no tie order). */
   readEntityAliasRows(sourceId: string, slugs: readonly string[]): Promise<EntityAliasRow[]>;
@@ -3306,8 +3346,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readDreamDeferralReceipt(receiptId: string): Promise<DreamCycleSql.DreamDeferralReceipt | null>;
   /** The typed claim value of each fact in `ids` (consolidate). Reads facts. */
   listConsolidationClaimValues(ids: number[]): Promise<DreamCycleSql.ConsolidationClaimValue[]>;
-  /** Sets a consolidated fact's valid_until; a no-op when it already holds `validUntil`. Writes facts. */
-  setConsolidatedFactValidUntil(validUntil: Date, id: number): Promise<void>;
+  /**
+   * Closes fact `id` at the effective time of its successor fact `successorId` (`COALESCE(valid_from, created_at)`, read
+   * in SQL so the close keeps its full precision), never later than an expiry the fact already carries (GST-4049); a
+   * no-op when that is already its valid_until or the successor is gone. Writes facts.
+   */
+  setConsolidatedFactValidUntil(successorId: number, id: number): Promise<void>;
   /** The ids among `ids` of facts on a page that names readers or sits under a folder rule (consolidate). Reads facts and pages. */
   listReadersSourcedFactIds(ids: number[]): Promise<Array<{ id: number }>>;
   /** The id of the live page `slug` in `sourceId` (zero or one row; consolidate). */
@@ -3888,6 +3932,13 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    */
   pruneHoldingPageVersions(pageId: number): Promise<number>;
   /**
+   * #9737 (engine-sql/version-prune.ts): removes exactly the inline (not segmented) saved versions an approved `gbrain pages
+   * prune-history` plan named, under the caller's page lock, and marks the history it cut. Nothing goes when the page is no
+   * longer live at the named source and slug (or of the `type` a --type plan selected) or is an agent_policy page; `keep`
+   * also spares the page's newest `keep` versions. Answers how many it deleted.
+   */
+  pruneInlineVersionsById(page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]): Promise<number>;
+  /**
    * v0.31.8 (D12): `opts.sourceId` source-scopes both the version lookup
    * and the page revert. Without it, multi-source brains can revert the
    * wrong row when the slug exists in 2+ sources.
@@ -4122,8 +4173,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readPageDateFieldsByIds(ids: readonly number[]): Promise<PageDateFieldsByIdRow[]>;
   /** The refs' pages that `policy` admits and the search visibility clause shows, with the bounded body prefix as `synopsis`; in no set order. */
   readPageSynopses(refs: readonly PageRefRow[], policy?: PageReadPolicy): Promise<RelationalPageRow[]>;
-  /** At most two slugs of live, unretired pages of `sourceId` whose type is in `types` and whose title matches `title` case-insensitively; in no set order. */
-  readSeedTitleSlugs(sourceId: string, types: readonly string[], title: string): Promise<string[]>;
+  /** At most two slugs of live, unretired pages of `sourceId` that `privacy` admits (default `none`), whose type is in `types` and whose title matches `title` case-insensitively; in no set order. */
+  readSeedTitleSlugs(sourceId: string, types: readonly string[], title: string, privacy?: ResolverPrivacy): Promise<string[]>;
   /** Page `pageId`'s body and truth sizes (deleted or not), append_page's read after its write, or null (engine-sql/large-page.ts). */
   readPageBodySizes(pageId: number): Promise<PageBodySizes | null>;
   /**
@@ -4235,7 +4286,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   ): Promise<{ migrated: number }>;
 
   // Config
-  getConfig(key: string): Promise<string | null>;
+  getConfig(key: string, opts?: { timeoutMs?: number }): Promise<string | null>;
   setConfig(key: string, value: string): Promise<void>;
   /**
    * v0.32.3 — delete a config row. Returns the number of rows deleted (0 or 1).
@@ -4250,17 +4301,17 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    */
   listConfigKeys(prefix: string): Promise<string[]>;
   /**
-   * Read the whole config table in one round trip, as a key -> value map.
+   * Read the settings rows of the config table in one round trip, as a key -> value map.
    *
    * `loadConfigWithEngine()` needs ~44 config keys on every connect. Read one
    * key at a time that is 44 round trips, which costs nothing on PGLite and
    * dominates the wall clock on a hosted Postgres: `gbrain stats` against a
    * Supabase brain spent seconds on reads the server answered in under 3ms
-   * total. The config table is a handful of rows, so fetching all of it is
-   * cheaper than fetching any meaningful subset of it.
+   * total. High-volume conversation archive ledger rows (`transcripts.archive.ledger.*`)
+   * are excluded server-side so megabyte-scale ledger payloads never cross the wire.
    *
-   * Callers that need a single key still use getConfig(). This is for the
-   * bulk-read path only.
+   * Callers that need archive ledger rows or full-table copies use `readArchiveLedger`,
+   * `getConfig`, `listConfigKeys` + `getConfigValues`, or direct SQL.
    */
   getAllConfig(): Promise<Record<string, string>>;
 

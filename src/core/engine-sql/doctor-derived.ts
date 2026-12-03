@@ -31,7 +31,7 @@ export const DOCTOR_DERIVED_MEMBERS: readonly string[] = [
   'listImageAssetFiles', 'listAmbiguousExtractionInputs', 'listExtractionInputReceipts', 'listUnpricedDerivationModels',
   'listRestorableAtomRetirements', 'countLedgerCoveredAtomRetirements', 'listLiveGenerationRetirements', 'listHeldGenerations',
   'listOrphanGenerationCandidates', 'listOntologyFactCandidates', 'readAtomProvenanceCounts',
-  'readExtractRollup7d', 'listRecordedHaltReasons7d', 'listBodyRecheckGroups', 'readBodyRecheckPage', 'listBodyRecheckVersions',
+  'readExtractRollup7d', 'listRecordedHaltReasons7d', 'listBodyRecheckGroups', 'countReusedManagedAtoms', 'readBodyRecheckPage', 'listBodyRecheckVersions',
 ];
 
 /** The `content_chunks` vector column name `withEmbeddingColumn` puts in: a registry-resolved or COLUMN_NAME_REGEX-checked name. */
@@ -50,9 +50,10 @@ export interface IgnoredPrivacyLabelRow { key: string; raw: string; is_string: b
 const PRIVACY_LABEL_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
           WHERE p.deleted_at IS NULL 
             AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL AND NOT (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
+    AND NOT (p.frontmatter ? 'readable_by') AND NOT (p.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug) OR (SELECT gbrain_access_state_unreadable()))
     AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
-    AND NOT (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
-    AND NOT (p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
+    AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
+    AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
     AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
     AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
           LIMIT 100001)
@@ -61,13 +62,14 @@ const PRIVACY_LABEL_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
        WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
        GROUP BY l.key, l.raw, l.is_string
        ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
-       LIMIT 50`;
+       LIMIT $1`;
 const PRIVACY_LABEL_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages p
           WHERE p.deleted_at IS NULL AND p.source_id = ANY($1::text[])
             AND (p.frontmatter ? 'access' OR p.frontmatter ? 'confidentiality') AND (p.frontmatter->>'visibility' IS NULL AND NOT (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))
+    AND NOT (p.frontmatter ? 'readable_by') AND NOT (p.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug) OR (SELECT gbrain_access_state_unreadable()))
     AND p.frontmatter->>'pinned_question' IS NULL AND COALESCE(p.type, '') NOT IN ('atom', 'question')
-    AND NOT (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
-    AND NOT (p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
+    AND NOT (COALESCE(p.type, '') = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)
+    AND NOT (COALESCE(p.type, '') = 'event' AND COALESCE(p.frontmatter->>'captured_via', '') LIKE 'life-chronicle:%')
     AND p.frontmatter->>'derived_from' IS NULL AND p.frontmatter->>'source_slug' IS NULL
     AND (NULLIF(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL OR NULLIF(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL))
           LIMIT 100001)
@@ -76,13 +78,41 @@ const PRIVACY_LABEL_SCOPED_SQL = `WITH hits AS (SELECT p.frontmatter FROM pages 
        WHERE NULLIF(btrim(l.raw, (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), '') IS NOT NULL
        GROUP BY l.key, l.raw, l.is_string
        ORDER BY pages DESC, l.key COLLATE "C", l.raw COLLATE "C", l.is_string
-       LIMIT 50`;
+       LIMIT $2`;
 
-/** The ignored-privacy-label values of live pages by key (at most 50), scanning at most 100001 pages; `sourceIds` narrows it. */
-export function readIgnoredPrivacyLabelCounts(raw: EngineRawRead, opts: { sourceIds?: string[]; timeoutMs: number }): Promise<IgnoredPrivacyLabelRow[]> {
-  return opts.sourceIds
-    ? raw<IgnoredPrivacyLabelRow>(PRIVACY_LABEL_SCOPED_SQL, [opts.sourceIds], { timeoutMs: opts.timeoutMs })
-    : raw<IgnoredPrivacyLabelRow>(PRIVACY_LABEL_SQL, [], { timeoutMs: opts.timeoutMs });
+/**
+ * The same scans with visibility.honor_aliases off (ignoredPrivacyLabelSql(p, { honorAliases: false })): no alias value
+ * reads as private, so the alias predicate after the visibility test is cut and the alias values count as ignored too.
+ */
+const ALIAS_CUT_START = "p.frontmatter->>'visibility' IS NULL";
+const ALIAS_CUT_END = "\n    AND NOT (p.frontmatter ? 'readable_by')";
+function withoutAliasPredicate(sql: string): string {
+  const start = sql.indexOf(ALIAS_CUT_START) + ALIAS_CUT_START.length;
+  const end = sql.indexOf(ALIAS_CUT_END);
+  if (start < ALIAS_CUT_START.length || end < start) throw new Error('privacy-label scan: the alias predicate was not found');
+  return sql.slice(0, start) + sql.slice(end);
+}
+const PRIVACY_LABEL_NO_ALIAS_SQL = withoutAliasPredicate(PRIVACY_LABEL_SQL);
+const PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL = withoutAliasPredicate(PRIVACY_LABEL_SCOPED_SQL);
+
+/** The group limit of `readIgnoredPrivacyLabelCounts`: a non-negative integer (a negative LIMIT is a Postgres error; the Rust store takes a u32). */
+export function checkPrivacyLabelLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 0 || limit > 0xffff_ffff) throw new Error(`readIgnoredPrivacyLabelCounts: limit must be a non-negative integer, got ${limit}`);
+}
+
+/**
+ * The ignored-privacy-label values of live pages by key and value, largest first (at most `limit` groups; each row
+ * carries the total group count), scanning at most 100001 pages; `sourceIds` narrows it. `honorAliases: false` (the
+ * brain's visibility.honor_aliases is off, so reads honor no alias) also counts the alias values (private, secret, ...)
+ * as ignored; it defaults to true. The `limit` is a bound parameter.
+ */
+export async function readIgnoredPrivacyLabelCounts(raw: EngineRawRead, opts: { sourceIds?: string[]; honorAliases?: boolean; limit: number; timeoutMs: number }): Promise<IgnoredPrivacyLabelRow[]> {
+  checkPrivacyLabelLimit(opts.limit);
+  const honor = opts.honorAliases !== false;
+  if (opts.sourceIds) {
+    return raw<IgnoredPrivacyLabelRow>(honor ? PRIVACY_LABEL_SCOPED_SQL : PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL, [opts.sourceIds, opts.limit], { timeoutMs: opts.timeoutMs });
+  }
+  return raw<IgnoredPrivacyLabelRow>(honor ? PRIVACY_LABEL_SQL : PRIVACY_LABEL_NO_ALIAS_SQL, [opts.limit], { timeoutMs: opts.timeoutMs });
 }
 
 // ---- safe_index_pending, credential re-seal --------------------------------------------------------------------
@@ -167,21 +197,42 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
         FROM pages p
        WHERE p.type='atom' AND p.deleted_at IS NOT NULL AND p.frontmatter->>'retired_by'='managed-reextract' AND NULLIF(p.frontmatter->>'imported_from','') IS NULL
          AND (true)
+    ), retired_origins AS (
+      SELECT DISTINCT source_id, okey FROM retired WHERE okey IS NOT NULL
     ), latest AS (
       SELECT DISTINCT ON (source_id, okey) source_id, okey, hash FROM retired WHERE okey IS NOT NULL
        ORDER BY source_id, okey, retired_at COLLATE "C" DESC NULLS LAST, id DESC
     ), live AS (
       SELECT p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
       WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, array_agg(DISTINCT regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) AS hashes
-        FROM pages p WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (true)
+        FROM pages p
+        JOIN retired_origins ro ON ro.source_id=p.source_id AND ro.okey=(CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END)
+       WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (true)
        GROUP BY 1, 2
     )
     SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
            o.id AS origin_page_id, r.hash, r.retired_at,
            (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL)) AS origin_live,
-           (lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) AS replaced,
+           ((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
+               AND lg.state='live' AND lg.generation>=g.generation
+             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
+               AND i.item_key=r.slug AND i.action='retired'
+               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
+                 AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
+      WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))) AS replaced,
            COALESCE(l.hash = r.hash, false) AS latest,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash]), false)
+           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
+               AND lg.state='live' AND lg.generation>=g.generation
+             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
+               AND i.item_key=r.slug AND i.action='retired'
+               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
+                 AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
+      WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))), false)
              AND COALESCE(l.hash = r.hash, false)) AS restorable,
            (SELECT g.id FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
              WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired' ORDER BY g.id DESC LIMIT 1) AS ledger_generation
@@ -457,73 +508,66 @@ export function listUnpricedDerivationModels(raw: EngineRawRead): Promise<Unpric
 
 export interface RestorableAtomRetirementRow { source_id: string; count: number; origins: number; oldest: string | null; newest: string | null; hold_until: string }
 
+const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS (
+      SELECT p.id, p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, NULLIF(p.frontmatter->>'source_slug','') AS origin_slug,
+             COALESCE(NULLIF(p.frontmatter->>'source_slug',''), p.frontmatter->>'source_path') AS origin,
+             regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash, p.frontmatter->>'retired_at' AS retired_at
+        FROM pages p
+       WHERE p.type='atom' AND p.deleted_at IS NOT NULL AND p.frontmatter->>'retired_by'='managed-reextract' AND NULLIF(p.frontmatter->>'imported_from','') IS NULL
+         AND (p.source_id=ANY($1::text[]))
+    ), retired_origins AS (
+      SELECT DISTINCT source_id, okey FROM retired WHERE okey IS NOT NULL
+    ), latest AS (
+      SELECT DISTINCT ON (source_id, okey) source_id, okey, hash FROM retired WHERE okey IS NOT NULL
+       ORDER BY source_id, okey, retired_at COLLATE "C" DESC NULLS LAST, id DESC
+    ), live AS (
+      SELECT p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, array_agg(DISTINCT regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) AS hashes
+        FROM pages p
+        JOIN retired_origins ro ON ro.source_id=p.source_id AND ro.okey=(CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END)
+       WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (p.source_id=ANY($1::text[]))
+       GROUP BY 1, 2
+    )
+    SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
+           o.id AS origin_page_id, r.hash, r.retired_at,
+           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL)) AS origin_live,
+           ((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
+               AND lg.state='live' AND lg.generation>=g.generation
+             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
+               AND i.item_key=r.slug AND i.action='retired'
+               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
+                 AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
+      WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))) AS replaced,
+           COALESCE(l.hash = r.hash, false) AS latest,
+           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
+               AND lg.state='live' AND lg.generation>=g.generation
+             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
+               AND i.item_key=r.slug AND i.action='retired'
+               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
+                 AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
+      WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
+                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))), false)
+             AND COALESCE(l.hash = r.hash, false)) AS restorable,
+           (SELECT g.id FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
+             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired' ORDER BY g.id DESC LIMIT 1) AS ledger_generation
+      FROM retired r
+      LEFT JOIN pages o ON o.source_id=r.source_id AND o.slug=r.origin_slug AND o.deleted_at IS NULL
+      LEFT JOIN live lv ON lv.source_id=r.source_id AND lv.okey=r.okey
+      LEFT JOIN latest l ON l.source_id=r.source_id AND l.okey=r.okey`;
 const ATOM_RETIREMENTS_SQL = `
       SELECT p.source_id, count(*)::int AS count,
              count(DISTINCT c.origin_kind||':'||c.origin)::int AS origins, min(c.retired_at) AS oldest, max(c.retired_at) AS newest,
              to_char((min(p.deleted_at) + interval '30 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS hold_until
-        FROM (WITH retired AS (
-      SELECT p.id, p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
-      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, NULLIF(p.frontmatter->>'source_slug','') AS origin_slug,
-             COALESCE(NULLIF(p.frontmatter->>'source_slug',''), p.frontmatter->>'source_path') AS origin,
-             regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash, p.frontmatter->>'retired_at' AS retired_at
-        FROM pages p
-       WHERE p.type='atom' AND p.deleted_at IS NOT NULL AND p.frontmatter->>'retired_by'='managed-reextract' AND NULLIF(p.frontmatter->>'imported_from','') IS NULL
-         AND (p.source_id=ANY($1::text[]))
-    ), latest AS (
-      SELECT DISTINCT ON (source_id, okey) source_id, okey, hash FROM retired WHERE okey IS NOT NULL
-       ORDER BY source_id, okey, retired_at COLLATE "C" DESC NULLS LAST, id DESC
-    ), live AS (
-      SELECT p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
-      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, array_agg(DISTINCT regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) AS hashes
-        FROM pages p WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (p.source_id=ANY($1::text[]))
-       GROUP BY 1, 2
-    )
-    SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
-           o.id AS origin_page_id, r.hash, r.retired_at,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL)) AS origin_live,
-           (lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) AS replaced,
-           COALESCE(l.hash = r.hash, false) AS latest,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash]), false)
-             AND COALESCE(l.hash = r.hash, false)) AS restorable,
-           (SELECT g.id FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired' ORDER BY g.id DESC LIMIT 1) AS ledger_generation
-      FROM retired r
-      LEFT JOIN pages o ON o.source_id=r.source_id AND o.slug=r.origin_slug AND o.deleted_at IS NULL
-      LEFT JOIN live lv ON lv.source_id=r.source_id AND lv.okey=r.okey
-      LEFT JOIN latest l ON l.source_id=r.source_id AND l.okey=r.okey) c JOIN pages p ON p.id=c.id
-       WHERE c.restorable AND c.ledger_generation IS NULL GROUP BY p.source_id ORDER BY p.source_id COLLATE "C"`;
-const ATOM_RETIREMENTS_COVERED_SQL = `SELECT count(*)::int AS count FROM (WITH retired AS (
-      SELECT p.id, p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
-      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, NULLIF(p.frontmatter->>'source_slug','') AS origin_slug,
-             COALESCE(NULLIF(p.frontmatter->>'source_slug',''), p.frontmatter->>'source_path') AS origin,
-             regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash, p.frontmatter->>'retired_at' AS retired_at
-        FROM pages p
-       WHERE p.type='atom' AND p.deleted_at IS NOT NULL AND p.frontmatter->>'retired_by'='managed-reextract' AND NULLIF(p.frontmatter->>'imported_from','') IS NULL
-         AND (p.source_id=ANY($1::text[]))
-    ), latest AS (
-      SELECT DISTINCT ON (source_id, okey) source_id, okey, hash FROM retired WHERE okey IS NOT NULL
-       ORDER BY source_id, okey, retired_at COLLATE "C" DESC NULLS LAST, id DESC
-    ), live AS (
-      SELECT p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
-      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, array_agg(DISTINCT regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) AS hashes
-        FROM pages p WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (p.source_id=ANY($1::text[]))
-       GROUP BY 1, 2
-    )
-    SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
-           o.id AS origin_page_id, r.hash, r.retired_at,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL)) AS origin_live,
-           (lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) AS replaced,
-           COALESCE(l.hash = r.hash, false) AS latest,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash]), false)
-             AND COALESCE(l.hash = r.hash, false)) AS restorable,
-           (SELECT g.id FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired' ORDER BY g.id DESC LIMIT 1) AS ledger_generation
-      FROM retired r
-      LEFT JOIN pages o ON o.source_id=r.source_id AND o.slug=r.origin_slug AND o.deleted_at IS NULL
-      LEFT JOIN live lv ON lv.source_id=r.source_id AND lv.okey=r.okey
-      LEFT JOIN latest l ON l.source_id=r.source_id AND l.okey=r.okey) c WHERE c.restorable AND c.ledger_generation IS NOT NULL`;
+        FROM (${ATOM_RETIREMENTS_CTE_SQL}) c JOIN pages p ON p.id=c.id
+       WHERE c.restorable GROUP BY p.source_id ORDER BY p.source_id COLLATE "C"`;
+const ATOM_RETIREMENTS_COVERED_SQL = `SELECT count(*)::int AS count FROM (${ATOM_RETIREMENTS_CTE_SQL}) c WHERE c.restorable AND c.ledger_generation IS NOT NULL`;
 
-/** Restorable re-extraction retirements no live generation's ledger records, per source, with the purge-hold end of the earliest. */
+/** Restorable re-extraction retirements (legacy and ledger-recorded), per source, with the purge-hold end of the earliest. */
 export function listRestorableAtomRetirements(raw: EngineRawRead, sourceIds: string[]): Promise<RestorableAtomRetirementRow[]> {
   return raw<RestorableAtomRetirementRow>(ATOM_RETIREMENTS_SQL, [sourceIds]);
 }
@@ -615,6 +659,7 @@ const ATOM_PROVENANCE_SQL = `WITH atom AS (
                 -- pre-binding-era. \`ss IS NULL\` is THE predicate for that
                 -- population everywhere below (#4799 / #4806).
                 NULLIF(a.frontmatter->>'source_slug', '') AS ss,
+                COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
                 CASE WHEN a.frontmatter->>'extracted_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
                      THEN a.frontmatter->>'extracted_at' END AS ext
            FROM pages a
@@ -690,6 +735,7 @@ export const ATOM_PROVENANCE_CTE = `atom AS (
                 -- pre-binding-era. \`ss IS NULL\` is THE predicate for that
                 -- population everywhere below (#4799 / #4806).
                 NULLIF(a.frontmatter->>'source_slug', '') AS ss,
+                COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
                 CASE WHEN a.frontmatter->>'extracted_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
                      THEN a.frontmatter->>'extracted_at' END AS ext
            FROM pages a
@@ -705,26 +751,72 @@ export const BODY_RECHECK_GROUPS = 200;
 /** The newest versions of a page searched for an atom's extraction edition. */
 export const BODY_RECHECK_VERSIONS = 20;
 
+/**
+ * The page and content hash a managed atom run last completed with atoms it reused (#10886): a failure-free, whole,
+ * unheld `managed-atoms` page checkpoint of the live source incarnation whose `atomsContentHash` (the hash the atoms
+ * were extracted at) differs from the `contentHash` the page holds now. Atoms of such a page at that hash are not drift.
+ */
+export const REUSED_MANAGED_CTE = `reused_managed AS MATERIALIZED (
+  SELECT DISTINCT
+         ac.completed_keys->0->>'sourceId' AS source_id,
+         (ac.completed_keys->0->>'pageId')::bigint AS page_id,
+         ac.completed_keys->0->>'contentHash' AS content_hash,
+         substring(ac.completed_keys->0->>'atomsContentHash' from 1 for 16) AS atoms_sh
+    FROM op_checkpoints ac
+    JOIN sources s ON s.id = ac.completed_keys->0->>'sourceId'
+     AND ac.completed_keys->0->>'incarnation' = s.incarnation::text
+   WHERE ac.op = 'managed-atoms'
+     AND ac.completed_keys->0->>'kind' = 'page'
+     AND ac.completed_keys->0->>'failure' IS NULL
+     AND ac.completed_keys->0->>'partial' IS NULL
+     AND ac.completed_keys->0->>'held' IS NULL
+     AND ac.completed_keys->0->>'atomsContentHash' IS NOT NULL
+     AND ac.completed_keys->0->>'atomsContentHash' <> ac.completed_keys->0->>'contentHash'
+     AND ac.completed_keys->0->>'pageId' ~ '^[0-9]+$'
+)`;
+
 export interface BodyRecheckGroup { page_id: number; sh: string; n: number }
 export interface BodyRecheckPage { body_storage: string | null; compiled_truth: string | null; timeline: string | null }
 export interface BodyRecheckVersion { compiled_truth: string | null; timeline: string | null; title: string; type: string; frontmatter: unknown; tags: unknown }
 
 /**
  * The drifted atoms of live inline pages, grouped by page and 16-character source hash, whose hash names no live page
- * of their source: the first BODY_RECHECK_GROUPS groups by page id, then hash in byte order.
+ * of their source: the first BODY_RECHECK_GROUPS groups by page id, then hash in byte order. A managed atom a run reused
+ * at the page's current content (REUSED_MANAGED_CTE) is not drift and is left out (countReusedManagedAtoms counts it).
  */
 export async function listBodyRecheckGroups(raw: EngineRawRead): Promise<BodyRecheckGroup[]> {
   const rows = await raw<{ page_id: number | string; sh: string; n: number | string }>(
     `WITH ${ATOM_PROVENANCE_CTE}, live_hashes AS MATERIALIZED (
        SELECT DISTINCT source_id, substring(content_hash from 1 for 16) AS sh FROM pages WHERE deleted_at IS NULL AND content_hash IS NOT NULL
-     )
+     ), ${REUSED_MANAGED_CTE}
      SELECT p.id AS page_id, atom.sh, count(*)::int AS n
        FROM atom
        JOIN pages p ON p.source_id = atom.source_id AND p.slug = atom.ss AND p.deleted_at IS NULL AND p.body_storage = 'inline'
        LEFT JOIN live_hashes h ON h.source_id = atom.source_id AND h.sh = atom.sh
-      WHERE h.sh IS NULL AND length(atom.sh) = 16
+       LEFT JOIN reused_managed rm ON atom.managed AND rm.source_id = p.source_id AND rm.page_id = p.id
+        AND rm.content_hash = p.content_hash AND rm.atoms_sh = atom.sh
+      WHERE h.sh IS NULL AND length(atom.sh) = 16 AND rm.page_id IS NULL
       GROUP BY p.id, atom.sh ORDER BY p.id, atom.sh COLLATE "C" LIMIT ${BODY_RECHECK_GROUPS}`, []);
   return rows.map(r => ({ page_id: Number(r.page_id), sh: r.sh, n: Number(r.n) }));
+}
+
+/**
+ * How many drifted managed atoms of live pages (any body storage) a run reused at the page's current content: the atoms
+ * listBodyRecheckGroups leaves out. The recheck counts them as unchanged.
+ */
+export async function countReusedManagedAtoms(raw: EngineRawRead): Promise<number> {
+  const [row] = await raw<{ n: number | string }>(
+    `WITH ${ATOM_PROVENANCE_CTE}, live_hashes AS MATERIALIZED (
+       SELECT DISTINCT source_id, substring(content_hash from 1 for 16) AS sh FROM pages WHERE deleted_at IS NULL AND content_hash IS NOT NULL
+     ), ${REUSED_MANAGED_CTE}
+     SELECT count(*)::int AS n
+       FROM atom
+       JOIN pages p ON p.source_id = atom.source_id AND p.slug = atom.ss AND p.deleted_at IS NULL
+       LEFT JOIN live_hashes h ON h.source_id = atom.source_id AND h.sh = atom.sh
+       JOIN reused_managed rm ON rm.source_id = p.source_id AND rm.page_id = p.id
+        AND rm.content_hash = p.content_hash AND rm.atoms_sh = atom.sh
+      WHERE h.sh IS NULL AND length(atom.sh) = 16 AND atom.managed`, []);
+  return Number(row?.n ?? 0);
 }
 
 /** The body storage and body columns of the page with this id, or null when no page has it. */
@@ -810,7 +902,7 @@ export interface RecordedHaltReasonRow { kind: string; reason: string; n: number
 
 const RECORDED_HALT_REASONS_SQL = `SELECT r.kind, e.key AS reason, SUM(e.value::int) AS n
          FROM extract_rollup_7d r, jsonb_each_text(r.halt_reasons) e
-        WHERE r.day >= CURRENT_DATE - 7
+        WHERE r.day >= (now() AT TIME ZONE 'UTC')::date - 7
         GROUP BY r.kind, e.key`;
 
 /** The recorded halt reasons of the 7-day extract rollup, summed per kind and reason (migration v239 added the column). */
@@ -820,7 +912,7 @@ export function listRecordedHaltReasons7d(raw: EngineRawRead): Promise<RecordedH
 
 /** The statements built from other modules' composers, exposed for test/doctor-derived-sql.test.ts, which rebuilds each from the live composers. */
 export const COMPOSED_SQL = {
-  PRIVACY_LABEL_SQL, PRIVACY_LABEL_SCOPED_SQL, SAFE_INDEX_SQL, SAFE_INDEX_SCOPED_SQL, CREDENTIAL_PENDING_SQL, CREDENTIAL_PENDING_SCOPED_SQL,
+  PRIVACY_LABEL_SQL, PRIVACY_LABEL_SCOPED_SQL, PRIVACY_LABEL_NO_ALIAS_SQL, PRIVACY_LABEL_NO_ALIAS_SCOPED_SQL, SAFE_INDEX_SQL, SAFE_INDEX_SCOPED_SQL, CREDENTIAL_PENDING_SQL, CREDENTIAL_PENDING_SCOPED_SQL,
   PAGE_TYPE_OWNER_SQL, PAGE_TYPE_OWNER_SCOPED_SQL, RECORDED_TOMBSTONES_SQL, DERIVED_VISIBILITY_SQL, UNTILED_SQL, TIMELINE_BATCH_SQL,
   BACKLOG_AGE_SQL, BUDGET_LIMITED_SQL, BUDGET_LIMITED_SOURCE_SQL, BUDGET_AGE_SQL, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL,
   ONTOLOGY_FACTS_SQL, ATOM_PROVENANCE_SQL,

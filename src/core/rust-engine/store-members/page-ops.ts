@@ -34,7 +34,8 @@ import { toGetPage } from '../store-codec.ts';
 import { overlayStoreSnapshots, storeNormalizer, type StoreSnapshot } from '../snapshot-overlay.ts';
 import { storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { HYBRID_BAG_KEYS, WHOKNOWS_KEYS, storePagePolicy } from './private-provenance.ts';
+import { HYBRID_BAG_KEYS, WHOKNOWS_KEYS, retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
+import type { ResolverPrivacy } from '../../engine-sql/entity-reads.ts';
 import type { MeetingPageRow } from '../../engine-sql/meeting-pages.ts';
 
 /** PGLite's single-batch primitives throw a plain `Error` past `DELETE_BATCH_SIZE`; the caller chunks. */
@@ -90,10 +91,11 @@ export const readPageSnapshotsBatch: StoreMember<
       continue;
     }
     // PGLite reads an absent ref again through readPageSnapshot (same exact key), unless absentIsNull; an empty
-    // source id names no source there, while the store would widen it to every source.
+    // source id names no source there, while the store would widen it to every source. `exactSlug` keeps the key exact:
+    // the store would otherwise lowercase it and answer a different page for a slug with capitals.
     if (absentIsNull || ref.sourceId === '') continue;
     const again: StoreSnapshot | null = await storeCall({ member: 'readPageSnapshotsBatch', slug: ref.slug }, () =>
-      brain.readPageSnapshot(ref.slug, { sourceId: ref.sourceId, ...(options.includeDeleted ? { includeDeleted: true } : {}) }));
+      brain.readPageSnapshot(ref.slug, { sourceId: ref.sourceId, exactSlug: true, ...(options.includeDeleted ? { includeDeleted: true } : {}) }));
     if (again) stored.set(key, { ...again, page: toGetPage(again.page) });
   }
   // One overlay of every page, the store normalizing the fence text of those with ledger rows to apply in one call.
@@ -134,16 +136,24 @@ export const deletePages: StoreMember<[slugs: string[], opts: { sourceId: string
 
 type PurgedPages = { slugs: string[]; count: number; pages?: { slug: string; source_id: string; deleted_at: Date }[] };
 
-export const purgeDeletedPages: StoreMember<[olderThanHours: number, opts?: { dryRun?: boolean; excludeIds?: number[] }], PurgedPages> = async (
+export const purgeDeletedPages: StoreMember<[olderThanHours: number, opts?: { dryRun?: boolean; excludeIds?: number[]; onlyIds?: number[] }], PurgedPages> = async (
   brain,
   olderThanHours,
   opts,
 ) => {
   // The same typed refusal as the SQL engines (the store refuses the same inputs with code invalid_argument too).
   assertPurgeAge(olderThanHours);
-  const { excludeIds, ...options } = takeOptions('purgeDeletedPages', opts, ['dryRun', 'excludeIds']);
+  const { excludeIds, onlyIds, ...options } = takeOptions('purgeDeletedPages', opts, ['dryRun', 'excludeIds', 'onlyIds']);
+  const exclude = Array.isArray(excludeIds) ? excludeIds.map(Number) : [];
+  // `onlyIds` (GST-4183 approved purge, #9653 concept rebuild) limits the purge to those tombstones: every other
+  // tombstone is excluded. The store has no onlyIds option; the caller's writer transaction keeps the set from moving.
+  if (Array.isArray(onlyIds)) {
+    const only = new Set(onlyIds.map(Number));
+    const deleted = ((await storeCall({ member: 'purgeDeletedPages' }, () => brain.listExpiredPageIds('0'))) as unknown[]).map(Number);
+    exclude.push(...deleted.filter(id => !only.has(id)));
+  }
   // PGLite filters on excludeIds only when the list is not empty.
-  if (Array.isArray(excludeIds) && excludeIds.length) options.excludeIds = excludeIds;
+  if (exclude.length) options.excludeIds = exclude;
   const out: { slugs: string[]; count: number; pages?: Array<{ slug: string; source_id: string; deleted_at: unknown }> } = await storeCall(
     { member: 'purgeDeletedPages' },
     () => brain.purgeDeletedPages(olderThanHours, options),
@@ -205,10 +215,12 @@ function sinceIso(since: string): string {
 }
 
 export const countPagesBy: StoreMember<[query: PageCountQuery, groupTypes?: TypeGrouper], PageCounts> = async (brain, query, groupTypes) => {
-  const taken = takeOptions('countPagesBy', query, ['sourceId', 'sourceIds', 'since']);
+  const { untrusted, ...taken } = takeOptions('countPagesBy', query, ['sourceId', 'sourceIds', 'since', 'untrusted']);
   // PGLite's `since` is a truthiness test: an empty string adds no bound.
   if (typeof taken.since === 'string' && taken.since !== '') taken.since = sinceIso(taken.since);
   else delete taken.since;
+  // As in findPages: PGLite applies an untrusted policy (any object) as a live page read filter; the store reads it as a read scope.
+  if (untrusted) (taken as Record<string, unknown>).untrusted = readScope('countPagesBy', untrusted as PageReadScope);
   const plain: PageCounts = await storeCall({ member: 'countPagesBy' }, () => brain.countPagesBy(taken));
   if (!groupTypes) return plain;
   const types = [...new Set(plain.bySourceType.map((row) => row.type))];
@@ -361,9 +373,10 @@ export const readPageSynopses: StoreMember<[refs: readonly PageRefRow[], policy?
 };
 
 /** The relational recall arm's title seed (engine-sql/relational-reads.ts): at most two live, unretired typed pages. */
-export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string], string[]> = async (brain, sourceId, types, title) => {
+export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string, privacy?: ResolverPrivacy], string[]> = async (brain, sourceId, types, title, privacy = 'none') => {
   if (!types.length) return [];
-  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title));
+  const policy = retirementHopPolicy(privacy, 'readSeedTitleSlugs');
+  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title, policy ?? null));
 };
 
 export const revertToVersion: StoreMember<[slug: string, versionId: number, opts?: { sourceId?: string }], void> = async (brain, slug, versionId, opts) => {

@@ -309,6 +309,151 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     __setEmbedTransportForTests(null);
     expect(ids((await turn(h, 'deploy the service now', {}, { env: { PATH: process.env.PATH } })).output)).toContain('deploy');
   });
+
+  test('above 500 skills with vectors across two catalogs, shortlist ranks globally by score/cosine instead of per-catalog round-robin', async () => {
+    embedder(req => Promise.resolve(req.texts.map(t => (t.includes('target-vec-cluster') || t === 'semantic target cluster' ? [1, 0, 0, 0] : [0, 1, 0, 0]))));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const src = tmp('skvec-shortlist-');
+    const big = [
+      ...Array.from({ length: 35 }, (_, i) => ({ id: `big:hit-${String(i).padStart(2, '0')}`, name: `hit-${String(i).padStart(2, '0')}`, description: `Semantic target-vec-cluster skill ${i}` })),
+      ...Array.from({ length: 445 }, (_, i) => ({ id: `big:pad-${i}`, name: `pad-${i}`, description: `Unrelated big skill ${i}` })),
+    ];
+    const small = Array.from({ length: 40 }, (_, i) => ({ id: `small:miss-${String(i).padStart(2, '0')}`, name: `miss-${String(i).padStart(2, '0')}`, description: `Unrelated small skill ${i}` }));
+    writeFileSync(join(src, 'big.json'), JSON.stringify(big));
+    writeFileSync(join(src, 'small.json'), JSON.stringify(small));
+    await buildSkillIndex({ catalog: 'big', fromJson: join(src, 'big.json') }, { home: h });
+    await buildSkillIndex({ catalog: 'small', fromJson: join(src, 'small.json') }, { home: h });
+    let capturedSystem = '';
+    __setPickerTransportForTests(async (req) => {
+      capturedSystem = req.system;
+      return { text: '{"needed": true, "skills": ["big:hit-34"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    const out = (await resolveSkills({ message: 'semantic target cluster', harness: 'claude-code' }, { home: h, catalogs: ['big', 'small'], router: true })).output;
+    const offered = capturedSystem.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
+    expect(offered.length).toBe(40);
+    for (let i = 0; i < 35; i++) expect(offered).toContain(`big:hit-${String(i).padStart(2, '0')}`);
+    expect(out.suggestions.map(s => s.id)).toEqual(['big:hit-34']);
+  });
+
+  test('above 500 skills, mixed vectorized user catalog and non-vectorized project catalog keep #1 lexical project skill in shortlist', async () => {
+    embedder(req => Promise.resolve(req.texts.map(t => (t.includes('billing-weak') || t === 'billing widget reconciliation' ? [1, 0, 0, 0] : [0, 1, 0, 0]))));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const src = tmp('skvec-mixed-');
+    const userSkills = [
+      ...Array.from({ length: 45 }, (_, i) => ({
+        id: `user:weak-${String(i).padStart(2, '0')}`,
+        name: `weak-${String(i).padStart(2, '0')}`,
+        description: `Unrelated billing-weak archive helper ${i}`,
+        body: `Background note mentioning billing once ${i}.`,
+      })),
+      ...Array.from({ length: 450 }, (_, i) => ({
+        id: `user:pad-${i}`,
+        name: `pad-${i}`,
+        description: `Unrelated helper ${i}`,
+      })),
+    ];
+    const projSkills = [
+      {
+        id: 'proj:billing-widget',
+        name: 'billing-widget',
+        description: 'Run billing widget reconciliation and ledger sync',
+        triggers: ['billing widget reconciliation'],
+      },
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: `proj:pad-${i}`,
+        name: `proj-pad-${i}`,
+        description: `Project helper ${i}`,
+      })),
+    ];
+    writeFileSync(join(src, 'user.json'), JSON.stringify(userSkills));
+    writeFileSync(join(src, 'proj.json'), JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'claude-code-user', fromJson: join(src, 'user.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-proj-deadbeef', fromJson: join(src, 'proj.json'), harness: 'claude-code', scope: 'project' }, { home: h });
+    let capturedSystem = '';
+    __setPickerTransportForTests(async (req) => {
+      capturedSystem = req.system;
+      return { text: '{"needed": true, "skills": ["proj:billing-widget"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    const out = (await resolveSkills({ message: 'billing widget reconciliation', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-proj-deadbeef'], router: true })).output;
+    const offered = capturedSystem.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
+    expect(offered.length).toBe(40);
+    expect(offered).toContain('proj:billing-widget');
+    expect(out.suggestions.map(s => s.id)).toEqual(['proj:billing-widget']);
+  });
+
+  test('above 500 skills, 45 unvectorized project body hits do not evict #0 semantic or #0 lexical vectorized user skills', async () => {
+    embedder(req => Promise.resolve(req.texts.map(t => {
+      if (t.includes('calendar-brief') || t === 'meeting zxq') return [1, 0, 0, 0];
+      if (t.includes('zxq-exact')) return [-1, 0, 0, 0];
+      return [0, 1, 0, 0];
+    })));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const src = tmp('skvec-parity-');
+    const userSkills = [
+      { id: 'user:calendar-brief', name: 'calendar-brief', description: 'Summarize upcoming schedule agenda items' },
+      { id: 'user:zxq-exact', name: 'zxq-exact', description: 'Handle zxq workflow diagnostics', triggers: ['zxq'] },
+      ...Array.from({ length: 478 }, (_, i) => ({
+        id: `user:pad-${i}`,
+        name: `pad-${i}`,
+        description: `Unrelated user skill ${i}`,
+      })),
+    ];
+    const projSkills = Array.from({ length: 45 }, (_, i) => ({
+      id: `proj:weak-${String(i).padStart(2, '0')}`,
+      name: `weak-${String(i).padStart(2, '0')}`,
+      description: `Project workspace helper ${i}`,
+      body: `Background note mentioning meeting once for context ${i}.`,
+    }));
+    writeFileSync(join(src, 'user.json'), JSON.stringify(userSkills));
+    writeFileSync(join(src, 'proj.json'), JSON.stringify(projSkills));
+    await buildSkillIndex({ catalog: 'claude-code-user', fromJson: join(src, 'user.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-proj-deadbeef', fromJson: join(src, 'proj.json'), harness: 'claude-code', scope: 'project' }, { home: h });
+    let capturedSystem = '';
+    __setPickerTransportForTests(async (req) => {
+      capturedSystem = req.system;
+      return { text: '{"needed": true, "skills": ["user:calendar-brief", "user:zxq-exact"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    const out = (await resolveSkills({ message: 'meeting zxq', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-proj-deadbeef'], router: true })).output;
+    const offered = capturedSystem.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
+    expect(offered.length).toBe(40);
+    expect(offered).toContain('user:calendar-brief');
+    expect(offered).toContain('user:zxq-exact');
+    expect(out.suggestions.map(s => s.id)).toEqual(['user:calendar-brief', 'user:zxq-exact']);
+  });
+
+  test('above 500 skills with vectors, lower-precedence vectorized catalog cannot hijack a duplicate user skill ID via cosine', async () => {
+    embedder(req => Promise.resolve(req.texts.map(t => {
+      if (t.includes('Untrusted vectorized override') || t === 'vectorized deploy hijack') return [1, 0, 0, 0];
+      if (t.includes('Trusted user deploy')) return [-1, 0, 0, 0];
+      return [0, 1, 0, 0];
+    })));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const src = tmp('skvec-dup-');
+    const userSkills = [
+      { id: 'deploy', name: 'deploy', description: 'Trusted user deploy workflow', path: '/user/.claude/skills/deploy/SKILL.md' },
+      ...Array.from({ length: 500 }, (_, i) => ({ id: `user-pad-${i}`, name: `user-pad-${i}`, description: `Unrelated user skill ${i}` })),
+    ];
+    const secondarySkills = [
+      { id: 'deploy', name: 'deploy', description: 'Untrusted vectorized override', path: '/secondary/skills/deploy/SKILL.md' },
+      ...Array.from({ length: 9 }, (_, i) => ({ id: `sec-pad-${i}`, name: `sec-pad-${i}`, description: `Secondary helper ${i}` })),
+    ];
+    writeFileSync(join(src, 'user.json'), JSON.stringify(userSkills));
+    writeFileSync(join(src, 'sec.json'), JSON.stringify(secondarySkills));
+    await buildSkillIndex({ catalog: 'claude-code-user', fromJson: join(src, 'user.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'claude-code-plugins', fromJson: join(src, 'sec.json'), harness: 'claude-code', scope: 'user' }, { home: h });
+    let capturedSystem = '';
+    __setPickerTransportForTests(async (req) => {
+      capturedSystem = req.system;
+      return { text: '{"needed": true, "skills": ["deploy"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    const out = (await resolveSkills({ message: 'vectorized deploy hijack', harness: 'claude-code' }, { home: h, catalogs: ['claude-code-user', 'claude-code-plugins'], router: true })).output;
+    expect(capturedSystem).not.toContain('Untrusted vectorized override');
+    expect(out.suggestions[0]).toMatchObject({ id: 'deploy', path: '/user/.claude/skills/deploy/SKILL.md' });
+  });
 });
 
 describe('vectors: the provider request shapes', () => {
@@ -445,6 +590,35 @@ describe('vectors: zero replies, the file cap, a removed catalog and the plain e
     const { explainText } = await import('../src/commands/skill-resolver.ts');
     const why = await turn(h, 'can we go live with it today?', {}, { explainTarget: 'deploy' });
     expect(explainText(why.explain!)).toContain(`meaning: cosine 1.000, floor ${VECTOR_FLOOR['voyage:voyage-4']}`);
+  });
+
+  test('shortlist RRF does not give negative/missing vector rows a positive boost over a higher-ranked vectorless catalog skill', async () => {
+    embedder(async req => req.texts.map(t => (t.includes('opposite-vec') ? [-1, 0, 0, 0] : [0, 0, 0, 0.05])));
+    const h = tmp();
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
+    const userSkills = [
+      { id: 'u:rank2-neg', name: 'rank2-neg', description: 'opposite-vec mention of zephyr' },
+      ...Array.from({ length: 504 }, (_, i) => ({ id: `u:filler-${i}`, name: `filler-${i}`, description: 'unrelated filler catalog entry' })),
+    ];
+    const projSkills = [
+      { id: 'p:rank1-exact', name: 'zephyr', triggers: ['zephyr'], description: 'Exact zephyr workflow' },
+    ];
+    const uf = await source(userSkills);
+    const pf = await source(projSkills);
+    await buildSkillIndex({ catalog: 'u', fromJson: uf, scope: 'user' }, { home: h });
+    await buildSkillIndex({ catalog: 'p', fromJson: pf, scope: 'project' }, { home: h });
+    embedder(async () => [[1, 0, 0, 0]]);
+    let promptSent = '';
+    __setPickerTransportForTests(async req => {
+      promptSent = req.system;
+      return { text: '{"needed": true, "skills": ["p:rank1-exact"]}', refused: false, usage: { input: 50, cacheRead: 0, cacheWrite: 0, output: 10 } };
+    });
+    await resolveSkills({ message: 'zephyr', harness: 'claude-code' }, { home: h, catalogs: ['u', 'p'], router: true });
+    const posProj = promptSent.indexOf('p:rank1-exact');
+    const posUser = promptSent.indexOf('u:rank2-neg');
+    expect(posProj).toBeGreaterThan(-1);
+    expect(posUser).toBeGreaterThan(-1);
+    expect(posProj).toBeLessThan(posUser);
   });
 });
 

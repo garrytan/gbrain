@@ -32,7 +32,7 @@
  * readLiveStoredBody, readNoopEmbeddingCandidates, readOAuthClientWriteGrant, readPairFactRow, readReplacementTarget,
  * readSourceMembership, readSourceState, readWorktreeAdmission, readWriterAdminState, selectClaimableEffect, selectClaimableLaneHead (lane LM: the lane-head select, FOR UPDATE SKIP LOCKED),
  * selectClaimableWrite, listSecretHoldingPages (the batch 6c secret store), the credential, source and shared-skill row-lock reads the batch 10 lanes added
- * (the list below), and lockEffectRow.
+ * (the list below), lockEffectRow, and listExpiredPages (the retention purge locks the tombstones it lists).
  *
  * A constant that maps names to statements (`CREDENTIAL_SQL = { token_list: '...', client_token_ttl: '...' }`) is read per
  * statement: a function that names `CREDENTIAL_SQL.token_list` is charged with that statement, not with its siblings.
@@ -66,6 +66,8 @@ const LOCK_ONLY_READS: readonly string[] = [
   'lockEffectRow',
   // attest-rights-rust: the client attest read, whose `lock` form reads the row FOR UPDATE for the grant-write path.
   'readOauthClientAttest',
+  // The retention purge's list of expired tombstones, which it locks FOR UPDATE before it purges them (GST-4183).
+  'listExpiredPages',
 ];
 
 /**
@@ -111,6 +113,13 @@ const SQL_WRITE = new RegExp(
   '\\b(INSERT\\s+INTO|UPDATE\\b[^;`]{0,160}?\\bSET|DELETE\\s+FROM|TRUNCATE\\s|nextval\\s*\\(|MERGE\\s+INTO|ON\\s+CONFLICT|'
   + 'CREATE\\s+(?:TABLE|INDEX)|ALTER\\s+(?:TABLE|INDEX)|DROP\\s+(?:TABLE|INDEX|FUNCTION)|REFRESH\\s+MATERIALIZED|VACUUM|REINDEX|'
   + 'CREATE\\s+OR\\s+REPLACE|COPY\\s+\\w+\\s+FROM)', 'i');
+/**
+ * The literal with every whole-line SQL comment (`--` first on its line) blanked to spaces, so offsets and lines stay put:
+ * a comment is not a statement (master's contextual-coverage count says "a reindex DB fallback" in one).
+ */
+function sqlCode(text: string): string {
+  return text.replace(/^([ \t]*)--[^\n]*/gm, (line, indent: string) => indent + ' '.repeat(line.length - indent.length));
+}
 const SQL_LOCK = /\bFOR\s+(?:NO\s+KEY\s+)?(?:UPDATE|SHARE)\b|pg_(?:try_)?advisory\w*lock\w*/i;
 
 interface Literal { file: string; line: number; text: string }
@@ -229,7 +238,7 @@ function scanSql(ix: SqlIndex, member: string): { writes: Hit[]; locks: Hit[]; r
   const scan = (lits: Literal[], chain: string[]) => {
     for (const l of lits) {
       for (const [re, into] of [[SQL_WRITE, writes], [SQL_LOCK, locks]] as const) {
-        const m = re.exec(l.text);
+        const m = re.exec(sqlCode(l.text));
         if (m) into.push({ member, sql: m[0].replace(/\s+/g, ' '), at: `${l.file}:${l.line + lineAt(l.text, m.index) - 1}`, chain });
       }
     }
@@ -348,6 +357,20 @@ function testModuleFiles(files: readonly string[], read: (file: string) => strin
   return out;
 }
 
+/**
+ * The text with every inline `#[cfg(test)] mod name { ... }` blanked (newlines kept, so line numbers hold), whatever
+ * its visibility: `pub mod` and `pub(crate) mod` test modules are test-only code too.
+ */
+function blankInlineTestModules(text: string): string {
+  let t = text;
+  const test = /#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/g;
+  for (let m = test.exec(t); m; m = test.exec(t)) {
+    const e = matchBrace(t, m.index + m[0].length - 1);
+    t = t.slice(0, m.index) + t.slice(m.index, e + 1).replace(/[^\n]/g, ' ') + t.slice(e + 1);
+  }
+  return t;
+}
+
 /** The index of every Rust function outside test-only code, for `crates` (each a file list, and whether it is the napi crate). */
 function rustIndexOf(crates: ReadonlyArray<{ files: readonly string[]; napi: boolean }>, read: (file: string) => string = file => readFileSync(file, 'utf8')): Map<string, RustFn[]> {
   const fns = new Map<string, RustFn[]>();
@@ -355,12 +378,7 @@ function rustIndexOf(crates: ReadonlyArray<{ files: readonly string[]; napi: boo
     const testOnly = testModuleFiles(files, read);
     for (const file of files) {
       if (testOnly.has(file)) continue;
-      let t = stripRust(read(file));
-      const test = /#\[cfg\(test\)\]\s*mod\s+\w+\s*\{/g;
-      for (let m = test.exec(t); m; m = test.exec(t)) {
-        const e = matchBrace(t, m.index + m[0].length - 1);
-        t = t.slice(0, m.index) + t.slice(m.index, e + 1).replace(/[^\n]/g, ' ') + t.slice(e + 1);
-      }
+      const t = blankInlineTestModules(stripRust(read(file)));
       const re = /\bfn\s+(\w+)\s*(?:<[^{;]*?>)?\s*\(/g;
       for (let m = re.exec(t); m; m = re.exec(t)) {
         let i = m.index + m[0].length; let depth = 1;
@@ -442,6 +460,8 @@ function buildStoreDecls(): Map<string, Decl[]> {
       const isBrain = (e: ts.Expression) => (ts.isIdentifier(e) && (e.text === 'brain' || e.text === '_brain'))
         || (ts.isPropertyAccessExpression(e) && e.name.text === 'brain');
       const walk = (n: ts.Node): void => {
+        // `assertStoreSerializedTransactions(brain, site)` only reads a getter of the handle (no store call, no write).
+        if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'assertStoreSerializedTransactions') return;
         if (ts.isCallExpression(n)) {
           const e = n.expression;
           if (ts.isIdentifier(e)) d.calls.add(e.text);
@@ -510,6 +530,16 @@ describe('the Rust scan skips only test-only modules', () => {
       '/r/src/hidden.rs': 'pub fn hidden() {}\n', '/r/src/tests.rs': 'mod helpers;\n', '/r/src/tests/helpers.rs': 'fn h() {}\n',
     };
     expect([...testModuleFiles(files, file => text[file]!)].sort()).toEqual(['/r/src/tests.rs', '/r/src/tests/helpers.rs']);
+  });
+
+  // Value: protects=a helper in a `pub(crate)` test module is not taken for the production function a read calls;
+  // fails_when=the inline skip matches only a bare `mod`; why_new=a closure named like a test helper made a false write; seam=in-memory text
+  test('an inline test module is skipped whatever its visibility', () => {
+    const text = 'pub fn read() {}\n#[cfg(test)]\npub(crate) mod tests {\n    fn note() { put_page(); }\n}\n#[cfg(test)]\npub mod more {\n    fn other() {}\n}\n#[cfg(test)]\nmod plain {\n    fn third() {}\n}\n';
+    const out = blankInlineTestModules(text);
+    expect(out).toContain('pub fn read() {}');
+    for (const gone of ['fn note', 'put_page', 'fn other', 'fn third']) expect(out).not.toContain(gone);
+    expect(out.split('\n').length).toBe(text.split('\n').length);
   });
 });
 
@@ -629,6 +659,12 @@ describe('every member listed as an owner-socket read runs no write', () => {
     }).sort();
     expect(lockOnly).toEqual([...LOCK_ONLY_READS].sort());
   }, 120_000);
+
+  test('a whole-line SQL comment is not a statement, and a statement line still counts', () => {
+    expect(SQL_WRITE.test(sqlCode('SELECT 1\n  -- a reindex DB fallback can clear it\nFROM t'))).toBe(false);
+    expect(SQL_WRITE.test(sqlCode('SELECT 1; -- note\nREINDEX TABLE t'))).toBe(true);
+    expect(sqlCode('a\n  -- b\nc')).toBe('a\n      \nc');
+  });
 
   test('the allow-list names only listed reads and gives a reason for each', () => {
     for (const [member, reason] of Object.entries(UNRESOLVED_OK)) {

@@ -17,9 +17,9 @@
  *    retry runs the callback again. Every other arm has no optimistic retry, so the wrapper runs the callback once in a
  *    transaction it rolls back and then once for real: the same two runs from a fresh state.
  *  - Not forced on the served Rust arm (GBRAIN_TEST_RUST_SERVED=1): there the brain's owner, behind the served client, runs
- *    the effect on its own engine (a client's run is refused host_fence_required), out of the case's reach. The case still
- *    runs there and checks the same end state (waiting for the owner, as a client's own effect run is refused there), but
- *    nothing makes the callback run twice, so that arm proves no rerun.
+ *    the effect on its own engine with its own effect worker, out of the case's reach. The case still runs there and checks
+ *    the same end state (it waits for the owner's worker and runs no effects of its own, so the two never race for the
+ *    claim), but nothing makes the callback run twice, so that arm proves no rerun.
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine, WantedLinkRowsReplacement } from '../../src/core/engine.ts';
@@ -129,7 +129,7 @@ describe('engine parity: the links effect of a remote write when its transaction
       expect(request?.id).toBeTruthy();
       const links = async () => (await engine.readRequestEffects(request!.id)).find(e => e.kind === 'links');
       for (let pass = 0; pass < 100 && !(await links())?.outcome?.links; pass++) {
-        // On the served arm the owner's effect worker runs it; a client's own run is refused host_fence_required and backs off.
+        // On the served arm the owner's effect worker runs it; the case waits for that worker and runs no effects itself.
         if (!served) await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
         await Bun.sleep(50);
       }

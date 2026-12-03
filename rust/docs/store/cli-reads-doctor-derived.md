@@ -36,11 +36,12 @@ No member is refused any more: the nine that were (wave 1) are served now, and t
 | `brain.readEmbeddingBacklogAge(column)` | `{ age_s, unaged, backfilled }` over chunks of live pages (not `embed_skip`) with no vector | `readEmbeddingBacklogAge` |
 | `brain.readEmbedBacklogRows(column, sourceIds)` | `{ source_id, pending, unaged, oldest }[]`: per asked source, the live-body chunks (`chunkGenerationFilter`) of live pages (not `embed_skip`) with no vector, those with no pending-since stamp, and the oldest stamp as ISO text; byte order of the source id | `readEmbedBacklogRows` |
 | `brain.readAtomProvenanceCounts()` | `{ total, slug_unbound, drifted, source_changed, source_gone, oldest_ext }` over live atoms with a `source_hash` | `readAtomProvenanceCounts` |
-| `brain.listBodyRecheckGroups()` | `{ page_id, sh, n }[]`: per (page, 16-character hash), the live atoms with a `source_hash` (a `pending:` marker only on a managed atom, which sheds it) and a `source_slug` naming a live inline page of their source whose hash is no live page's `content_hash` prefix there; by page id then hash in byte order, at most 200 | `listBodyRecheckGroups` |
+| `brain.listBodyRecheckGroups()` | `{ page_id, sh, n }[]`: per (page, 16-character hash), the live atoms with a `source_hash` (a `pending:` marker only on a managed atom, which sheds it) and a `source_slug` naming a live inline page of their source whose hash is no live page's `content_hash` prefix there; by page id then hash in byte order, at most 200 | `listBodyRecheckGroups` A managed atom a `managed-atoms` run reused at the page's current content (below) is left out. |
+| `brain.countReusedManagedAtoms()` | The number of live managed atoms (a `pending:` marker shed) whose 16-character hash is no live page's `content_hash` prefix in their source, whose `source_slug` names a live page of that source (any body storage), and that a `managed-atoms` checkpoint reuses at the page's current content (#10886): a whole page entry (`kind` `page`, no `failure`, `partial` or `held`) of the live source incarnation whose `pageId` is the page, `contentHash` is the page's `content_hash`, and `atomsContentHash` (first 16 characters) is the atom's hash and differs from `contentHash`. The recheck counts these as unchanged. The entry fields read as jsonb `->>` text. |
 | `brain.readBodyRecheckPage(pageId)` | `{ body_storage, compiled_truth, timeline }` of the page with this id (soft-deleted too), or null; `body_storage` is `segmented` for a segmented shell, else `inline` | `readBodyRecheckPage` |
 | `brain.listBodyRecheckVersions(pageId)` | the newest 20 inline versions of the page that hold a body, newest first: `{ compiled_truth, timeline, title, type, frontmatter, tags }` | `listBodyRecheckVersions` |
 | `brain.countCredentialProjectionPending(sourceIds?)` | `{ rebuildable, kept }` of live pages with a private key block and a projection behind the knowledge revision | `countCredentialProjectionPending` |
-| `brain.readIgnoredPrivacyLabelCounts(sourceIds?)` | up to 50 `{ key, raw, is_string, pages, scanned, groups }` groups of access labels the privacy filter ignores | `readIgnoredPrivacyLabelCounts` |
+| `brain.readIgnoredPrivacyLabelCounts(sourceIds?, honorAliases, limit)` | up to `limit` `{ key, raw, is_string, pages, scanned, groups }` groups of access labels the privacy filter ignores | `readIgnoredPrivacyLabelCounts` |
 | `brain.countDerivedVisibility(sourceIds)` | the six derived-visibility counts of the named sources | `countDerivedVisibility` |
 | `brain.listUntiledSegmentedPageRows(sourceIds?, slugs?, limit)` | live segmented pages whose published rows do not tile the body, by source and slug | `listUntiledSegmentedPageRows` |
 | `brain.listOntologyFactCandidates(sourceIds)` | facts an ontology stint wrote, in id order, with `withdrawn`, `consolidated` and `duplicate` verdicts | `listOntologyFactCandidates` |
@@ -58,8 +59,9 @@ No member is refused any more: the nine that were (wave 1) are served now, and t
 - `listImageAssetFiles`: `files` rows by file id whose mime type starts `image/`; the source root is `sources.local_path` of the
   file's source (null when the source row is gone) and the page source path is the file's page's `source_path`, soft-deleted pages
   included. `metadata` comes back as the JSON the store keeps (key order is Postgres jsonb order).
-- `listRestorableAtomRetirements`: the store's `restorable_atoms` rule (the same one the purge hold uses) over the pages of the
-  named sources. The store keeps no generation ledger, so no retirement is ledger-covered and every restorable one is listed.
+- `listRestorableAtomRetirements`: the store's `restorable_atoms` rule (the same one the purge hold uses, including live
+  atom-generation replacement checks) over the pages of the named sources; every restorable retirement is listed, matching
+  `gbrain doctor` and `gbrain repair atoms-restore`.
   `oldest` and `newest` are the min and max of the `retired_at` text by bytes. `hold_until` is the oldest `deleted_at` of the
   group plus 30 days, whole seconds, UTC.
 - `listTimelineHistoryBatch`: an inline page is one with stored text (a segmented page has NULL `compiled_truth` and `timeline`).
@@ -81,6 +83,10 @@ No member is refused any more: the nine that were (wave 1) are served now, and t
 - `countCredentialProjectionPending`: the key marker is `-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----` in the compiled truth or timeline (the store
   has no regex crate, so `has_private_key_marker` matches it by hand), or a published `pem` protected region for a segmented page.
 - `readIgnoredPrivacyLabelCounts`: the Unicode edge trim is the one `facts/privacy.rs` already uses. At most 100001 pages are scanned.
+  `limit` caps the groups returned (the doctor check asks for 1000; each row still carries the total group count in `groups`).
+  `honorAliases` false (the brain's `visibility.honor_aliases` is off) stops excluding a page whose `access` or `confidentiality` is an
+  alias value (private, secret, ...), so those count as ignored. A page with no type or no `captured_via` is not a derived page (the
+  null-safe form of the SQL).
   The statement deadline has no effect: the store answers from one snapshot.
 - `countDerivedVisibility`: the store keeps no folder access rules and no pending access coverage, so those two terms are false, as in
   `facts/privacy.rs`. The `looser_*` counts follow the atom origin, the concept-provenance links and the life-chronicle `event.depth` slug.

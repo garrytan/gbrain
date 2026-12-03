@@ -9,8 +9,10 @@ import type { BriefEntityPageOpts, BriefEntityPageRow, ReflexPageMatch, ReflexPa
 import type * as BriefReadsSql from '../engine-sql/brief-reads.ts';
 import type * as ConceptRebuildSql from '../engine-sql/concept-rebuild.ts';
 import type * as EmbeddingCatalogSql from '../engine-sql/embedding-catalog.ts';
+import type * as FileClaimsSql from '../engine-sql/file-claims.ts';
+import type * as GraduationDrainSql from '../engine-sql/graduation-drain.ts';
 import type * as ChronicleReadsSql from '../engine-sql/chronicle-reads.ts';
-import type { EntityAnchoredPages, EntityCardMatch, EntityCardRow, ExtractionLagCounts, ExtractionLagQuery, FuzzyEntityCandidateRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TextMentionPageRow, TrigramCandidateQuery, TrigramCandidateRow, VariantPageRow, NameVariantCardCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { CoverageCountOpts, EntityAnchoredPages, EntityCardMatch, EntityCardRow, ExtractionLagCounts, ExtractionLagQuery, FuzzyEntityCandidateRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueCountAt, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TextMentionPageRow, TrigramCandidateQuery, TrigramCandidateRow, VariantPageRow, NameVariantCardCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { ExactBatchRow, ExactScanOpts } from '../search/exact-scan.ts';
 import type { ExactIdentityRow, ExactIdentityStatementOpts } from '../engine-sql/exact-identity.ts';
 import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, ExtractionPendingRow, FenceOverlayIncomingRow, FenceOverlayRow, FenceRowKey, FenceRowTrust, HeldFenceCellKey, HeldFenceCellRow, LongPageSizeRow, PageTypeProbe, RankCoverageRow, UnattributedFactRow, WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
@@ -100,6 +102,30 @@ export interface ReadStatementMembers {
   /** Missing link targets in scope, most-referenced first, with their total; `excludePrivate` drops private origins and private bare-name matches. */
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
 
+  // The recorded-origin census (engine-sql/file-claims.ts): persistence/file-claims.ts findLiveFileClaimants ran both
+  // through executeRaw. The Rust engine scans the source's page records with the same name predicates.
+  /** The highest page id the source has ever kept (soft-deleted pages included), or 0 for a source with no page. */
+  readSourceMaxPageId(sourceId: string): Promise<number>;
+  /** Up to 100 live pages of the source in the id window, other than the asking page, that name the file by name, in id order. */
+  listFileClaimCandidates(read: FileClaimsSql.FileClaimCandidatesRead): Promise<FileClaimsSql.FileClaimCandidateRow[]>;
+  // The engine graduation drain's blocker reads (engine-sql/graduation-drain.ts) and the recovery-resolution replay read
+  // (engine-sql/op-checkpoint.ts). Each ran through executeRaw in its caller; the Rust engine answers from its journal,
+  // topology, worktree, client and checkpoint records.
+  /** The requests queued, deferred, running or recovering, or holding a recovery record, with their worktree's owner, by sequence. */
+  listGraduationPendingRequests(): Promise<GraduationDrainSql.GraduationPendingRequest[]>;
+  /** The topology changes that are recovering or hold a recovery record, oldest first. */
+  listGraduationTopologyRecoveries(): Promise<GraduationDrainSql.GraduationTopologyRecovery[]>;
+  /** The effects that hold a recovery record, by effect id. */
+  listGraduationEffectRecoveries(): Promise<GraduationDrainSql.GraduationEffectRecovery[]>;
+  /** The host bindings of every host but `hostId`, by worktree then host, each with its worktree's byte-first source. */
+  listForeignHostBindings(hostId: string): Promise<GraduationDrainSql.ForeignHostBinding[]>;
+  /** Whether `oauth_clients` has the `bound_source_id` column. */
+  hasOAuthBoundSourceColumn(): Promise<boolean>;
+  /** The OAuth clients bound to a source that does not exist, by client id in byte order. */
+  listDanglingOAuthClients(): Promise<GraduationDrainSql.DanglingOAuthClient[]>;
+  /** The checkpoint rows of `op` whose first record names `previewHash`, by fingerprint in byte order. */
+  listPreviewHashCheckpoints(op: string, previewHash: string): Promise<Array<{ completed_keys: unknown[] }>>;
+
   // Embedding catalog (engine-sql/embedding-catalog.ts): what the embedding commands read about the vector columns. Postgres
   // and PGLite read their catalog; the Rust engine reads its per-vector records (an empty store has no column yet).
   /** A `content_chunks` vector column: whether it exists and its width (null when the type is not a vector type). */
@@ -138,17 +164,30 @@ export interface ReadStatementMembers {
   readMentionLastPass(sourceId?: string | null): Promise<string | null>;
   /** The mention-index status rows of `sourceIds` (mentions/coverage.ts), in no defined order; a source with no row has none. */
   readMentionIndexStatus(sourceIds: readonly string[]): Promise<MentionIndexStatusRow[]>;
-  /** The live (not soft-deleted) pages of one source: mention coverage's pending count for a source with no status row. */
-  countLivePagesInSource(sourceId: string): Promise<number>;
-  /** Live pages of one source written at or after `since` (`-infinity` for no bound) and not scanned at their content or `mentionVersion`. */
-  countMentionDueSince(sourceId: string, since: string, mentionVersion: number): Promise<number>;
+  /**
+   * The live (not soft-deleted) pages of one source: mention coverage's pending count for a source with no status row.
+   * `excludePrivate` leaves out the pages the caller may not read.
+   */
+  countLivePagesInSource(sourceId: string, opts?: CoverageCountOpts): Promise<number>;
+  /**
+   * Live pages of one source written at or after `since` (`-infinity` for no bound) and not scanned at their content or
+   * `mentionVersion`; `excludePrivate` leaves out the pages the caller may not read.
+   */
+  countMentionDueSince(sourceId: string, since: string, mentionVersion: number, opts?: CoverageCountOpts): Promise<number>;
   /** Writes a coverage recount on a source's status row while its fingerprint is `expectedFingerprint`; no row, no write. */
   recountMentionIndexStatus(sourceId: string, recount: MentionIndexRecount): Promise<void>;
   /**
    * Live pages due for the mention pass (no mention state, or state behind the page's content or `mentionVersion`), in
-   * one source or every source; `aliases` also counts pages of those types whose derived aliases are behind.
+   * one source or every source; `aliases` also counts pages of those types whose derived aliases are behind, and
+   * `excludePrivate` leaves out the pages the caller may not read.
    */
   countPagesDueForMentions(q: MentionDueQuery): Promise<number>;
+  /**
+   * `countPagesDueForMentions` and the clock reading taken in the same statement (the Rust store: just before its
+   * read), as `{ n, countedAt }`. The mention status write saves `countedAt` less `MENTION_COUNT_MARGIN_SECONDS` as the
+   * row's `counted_at`, so a page written after the count is never older than the saved bound.
+   */
+  countPagesDueForMentionsAt(q: MentionDueQuery): Promise<MentionDueCountAt>;
   /**
    * Live pages of one source of the given types whose lowercased title is `subject` or ends with `: ` and it, by slug,
    * at most `limit`, with frontmatter `identity` as text. `excludePrivate` and `excludeQuarantined` filter candidates.
@@ -166,10 +205,10 @@ export interface ReadStatementMembers {
   readTrigramCandidates(sourceId: string, q: TrigramCandidateQuery): Promise<TrigramCandidateRow[]>;
   /** The resolver's prefix candidates (slug LIKE a pattern, or any of the patterns), most connected first. */
   readPrefixCandidates(sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]>;
-  /** The distinct entity directories of the resolver's live, non-retired prefix pages, at most two. */
-  readPrefixDirs(sourceId: string, patterns: readonly string[]): Promise<string[]>;
+  /** The distinct entity directories of the resolver's live, non-retired prefix pages that `privacy` admits (default `none`), at most two. */
+  readPrefixDirs(sourceId: string, patterns: readonly string[], privacy?: ResolverPrivacy): Promise<string[]>;
   /** The resolver's live, non-retired prefix pages whose title is `title` ignoring case, at most three. */
-  readPrefixTitleMatches(sourceId: string, patterns: readonly string[], title: string): Promise<PrefixTitleRow[]>;
+  readPrefixTitleMatches(sourceId: string, patterns: readonly string[], title: string, privacy?: ResolverPrivacy): Promise<PrefixTitleRow[]>;
   /** The resolver's live, non-retired pages among `slugs` that `privacy` admits, by slug, at most five. */
   readNamedEntitySlugs(sourceId: string, slugs: readonly string[], privacy: ResolverPrivacy): Promise<string[]>;
   /**
@@ -211,7 +250,7 @@ export interface ReadStatementMembers {
   /** The type and frontmatter of the live page at `slug` in the source, or null; `timeoutMs` bounds Postgres (default 1 s). */
   readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<IgnoredLabelPageRow | null>;
   /** The live entity page, then up to 10 newest live pages that name it as a word or link to it (search/entity-anchor.ts). */
-  readEntityAnchoredPages(sourceId: string, entitySlug: string): Promise<EntityAnchoredPages>;
+  readEntityAnchoredPages(sourceId: string, entitySlug: string, privacy?: ResolverPrivacy, grantedSources?: readonly string[]): Promise<EntityAnchoredPages>;
   /** The title of each page id, deleted or not, in no set order. */
   readPageTitlesById(ids: readonly number[]): Promise<Array<{ id: number; title: string }>>;
   /** `{ has_visual }` of the image page row at `slug` when it is sealed past the safe-chunk fence, else null (importImageFile). */
@@ -222,8 +261,11 @@ export interface ReadStatementMembers {
   readPrefixAnchoredPages(sourceId: string, prefix: string): Promise<Array<{ id: number; slug: string }>>;
   /** The slugs whose every in-scope page row (live unless `includeDeleted`) the caller's page policy hides, in no set order. */
   readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
-  /** The live pages at `slugs` in `sourceIds` with title, type, frontmatter and `COALESCE(effective_date, updated_at)` as `date` (the entity card's text mentions). */
-  readTextMentionPages(sourceIds: readonly string[], slugs: readonly string[]): Promise<TextMentionPageRow[]>;
+  /**
+   * The live pages at `slugs` in `sourceIds` with title, type, frontmatter and `COALESCE(effective_date, updated_at)` as `date` (the entity card's text
+   * mentions). `excludePrivate` leaves out the pages the caller's page policy hides before the byte bound counts them.
+   */
+  readTextMentionPages(sourceIds: readonly string[], slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<TextMentionPageRow[]>;
   /** The retrieval reflex's alias live recheck: the live pages in the scope at `slugs`, as (slug, source_id), in no set order. */
   readReflexLiveKeys(scope: ReflexScope, slugs: readonly string[]): Promise<Array<{ slug: string; source_id: string }>>;
   /** The retrieval reflex's candidate pages in the scope that `match` names, with the bounded body prefix (engine-sql/reflex-reads.ts). */
@@ -402,9 +444,10 @@ export interface ReadStatementMembers {
   scanTextColumns(spec: EvalHarnessSql.TextScanSpec): Promise<EvalHarnessSql.TextScanHit[]>;
   /**
    * The evals' harness pause (engine-sql/eval-harness-reads.ts): pauseManagedPersistence turns managed persistence off
-   * with no mode_epoch bump and returns the prior enabled, epoch and topology change count; restoreManagedPersistence
-   * puts enabled back only while the row is still paused at that epoch with no topology change since (true when it
-   * wrote). withManagedPersistencePaused runs fn between them and reports paused_state_changed when a real mode change
+   * with no mode_epoch bump and returns the prior enabled, epoch and brain-wide topology change count;
+   * restoreManagedPersistence puts enabled back only while the row is still paused at that epoch with no brain-wide
+   * topology change since (true when it wrote), and refuses a pause token an older gbrain took
+   * (managed_pause_token_outdated), writing nothing. withManagedPersistencePaused runs fn between them and reports paused_state_changed when a real mode change
    * during fn is kept; a throw is rethrown after the restore. One pause at a time per brain (a nested one is refused).
    */
   pauseManagedPersistence(): Promise<EvalHarnessSql.ManagedPausePrior>;
@@ -440,7 +483,7 @@ export interface ReadStatementMembers {
   /** Resolved takes stamped `mcp:` by the MCP server, in the caller's source and holder scope. */
   countMcpResolvedTakes(spec: McpResolvedSpec): Promise<number>;
   /** A holder's 25 heaviest active resolved takes (the calibration pattern drill-down). */
-  listTopResolvedTakesForHolder(holder: string): Promise<HolderResolvedTakeRow[]>;
+  listTopResolvedTakesForHolder(holder: string, holders?: readonly string[]): Promise<HolderResolvedTakeRow[]>;
   /** The five oldest abandoned high-conviction takes (the calibration abandoned-threads card). */
   listAbandonedTakes(): Promise<AbandonedTakeRow[]>;
   /** Live pages of the sources with an inactive or `superseded by #` take, by page id. */

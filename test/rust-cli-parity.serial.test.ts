@@ -54,6 +54,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { readStopPins, rustServes, today } from './engine-parity/rust-refusals.ts';
+import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -567,7 +571,12 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       // page id (the hold-by-page-id swap row, due Fri Nov 27), so the check stops on the typed refusal rather than answer a quiet zero.
       // legacy_slug_spellings is gone from this list: its row-security and candidate page reads are typed members the store
       // serves (readRowSecurityTables, listSlugSpellingCandidates), so it answers ok as it does on PGLite.
-      typedRefusals: ['access_disabled_member_credentials', 'write_gate_hold_ambiguous'],
+      // model_batches_stuck is new from master at sync 23 (the provider batch ledger of migration v346). It reads its table
+      // through raw SQL; the Rust store has no such table and refuses raw SQL, so the check stops on the typed refusal (health
+      // unknown) rather than report a quiet zero. It needs a typed member once the store carries the table.
+      // people_promotions_pending is gone from this list: gbrain people promote refuses on a Rust brain, so no promote can
+      // have stopped, and the check answers ok with nothing pending (the trunk's sync 24 ruling, 2e289deda5).
+      typedRefusals: ['access_disabled_member_credentials', 'model_batches_stuck', 'write_gate_hold_ambiguous'],
     });
     const count = (s: string) => checks.filter((c) => c.status === s).length;
     table.push({ command: 'doctor --json', state: 'runs', note: ` ${checks.length} checks, ${count('ok')} ok, ${count('warn')} warn, 0 fail; PGLite ${pgReport!.checks!.length}` });
@@ -597,4 +606,132 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
     expect(out.rust).toEqual(out.pglite);
     table.push({ command: 'auth list (read-shared key)', state: 'equal', note: '' });
   }, 300_000);
+});
+
+// ---- whoami `shared` on brains with members, tokens and sign-in apps ----------------------------------------------
+
+/**
+ * What a brain holds for whoami's `shared` (access/serves.ts brainShared): the owner member, members (a disabled or
+ * removed one does not count), tokens bound to a member (a revoked one does not count) and OAuth clients bound to a
+ * member (a deleted one does not count). Token expiry plays no part.
+ */
+interface SharedSeed {
+  owner?: string;
+  members?: Array<{ id: string; disabled?: boolean; tombstoned?: boolean }>;
+  tokens?: Array<{ name: string; member: string | null; revoked?: boolean }>;
+  clients?: Array<{ id: string; member: string | null; deleted?: boolean }>;
+}
+
+const OWNER = 'owner-a';
+/** Each case, the seed, and the `shared` PGLite answers for it. */
+const SHARED_CASES: Array<{ name: string; seed: SharedSeed; shared: boolean }> = [
+  { name: 'an empty brain', seed: {}, shared: false },
+  {
+    name: 'only the owner and its own credentials', shared: false,
+    seed: { owner: OWNER, members: [{ id: OWNER }], tokens: [{ name: 'own-token', member: OWNER }], clients: [{ id: 'own-app', member: OWNER }] },
+  },
+  {
+    name: 'other holders that are all disabled, removed, revoked, deleted or unbound', shared: false,
+    seed: {
+      owner: OWNER,
+      members: [{ id: OWNER }, { id: 'bob-example', disabled: true }, { id: 'carol-example', tombstoned: true }],
+      tokens: [{ name: 'bob-token', member: 'bob-example', revoked: true }, { name: 'free-token', member: null }],
+      clients: [{ id: 'bob-app', member: 'bob-example', deleted: true }, { id: 'free-app', member: null }],
+    },
+  },
+  { name: 'an enabled member besides the owner', shared: true, seed: { owner: OWNER, members: [{ id: OWNER }, { id: 'bob-example' }] } },
+  { name: 'an enabled member and no owner named', shared: true, seed: { members: [{ id: OWNER }] } },
+  {
+    name: 'a live token bound to another member', shared: true,
+    seed: { owner: OWNER, members: [{ id: OWNER }, { id: 'bob-example', disabled: true }], tokens: [{ name: 'bob-token', member: 'bob-example' }] },
+  },
+  {
+    name: 'a live sign-in app bound to another member', shared: true,
+    seed: { owner: OWNER, members: [{ id: OWNER }, { id: 'carol-example', tombstoned: true }], clients: [{ id: 'carol-app', member: 'carol-example' }] },
+  },
+];
+
+/** Writes the seed into a PGLite brain the CLI already created, through SQL on an in-process engine. */
+async function seedPglite(db: string, seed: SharedSeed): Promise<void> {
+  const engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite', database_path: db });
+  try {
+    if (seed.owner) await engine.setConfig(OWNER_MEMBER_KEY, seed.owner);
+    for (const m of seed.members ?? []) {
+      await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [m.id]);
+      if (m.disabled) await engine.executeRaw('UPDATE access_members SET disabled_at = now() WHERE id = $1', [m.id]);
+      if (m.tombstoned) await engine.executeRaw('UPDATE access_members SET tombstoned_at = now() WHERE id = $1', [m.id]);
+    }
+    for (const t of seed.tokens ?? []) {
+      await engine.executeRaw('INSERT INTO access_tokens (name, token_hash, member_id, revoked_at) VALUES ($1, $2, $3, CASE WHEN $4::boolean THEN now() END)',
+        [t.name, `hash-${t.name}`, t.member, t.revoked === true]);
+    }
+    for (const c of seed.clients ?? []) {
+      await engine.executeRaw('INSERT INTO oauth_clients (client_id, client_name, member_id, deleted_at) VALUES ($1, $2, $3, CASE WHEN $4::boolean THEN now() END)',
+        [c.id, c.id, c.member, c.deleted === true]);
+    }
+  } finally {
+    await engine.disconnect();
+  }
+}
+
+/** Writes the same seed into a Rust brain through the store's typed writes, before any CLI opens it. */
+async function seedRust(db: string, seed: SharedSeed): Promise<void> {
+  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: ADDON } });
+  const store = await openRustStore(addon, db);
+  const b = store.brain;
+  const now = new Date().toISOString();
+  try {
+    if (seed.owner) await b.setConfig(OWNER_MEMBER_KEY, seed.owner);
+    for (const m of seed.members ?? []) {
+      await b.insertAccessMember({ id: m.id });
+      if (m.disabled) await b.setAccessMemberDisabled(m.id, true);
+      if (m.tombstoned) await b.tombstoneAccessMember(m.id);
+    }
+    for (const t of seed.tokens ?? []) {
+      await b.insertAccessToken({ name: t.name, token_hash: `hash-${t.name}`, member_id: t.member, revoked_at: t.revoked ? now : null });
+    }
+    for (const c of seed.clients ?? []) {
+      await b.insertOauthClient({ client_id: c.id, client_name: c.id, member_id: c.member, deleted_at: c.deleted ? now : null });
+    }
+  } finally {
+    await store.close();
+  }
+}
+
+/**
+ * `whoami --json` on a Rust brain prints the same bytes as on a PGLite brain holding the same members, tokens and
+ * sign-in apps, for `shared` false and true. Each brain's own temp path is replaced, and the embeddings readiness
+ * fix's one intended difference is mapped (withEnableFixCompared); every other value must match.
+ */
+describe.skipIf(!HAVE_ADDON)('whoami on a Rust brain reports shared exactly as PGLite does', () => {
+  let sharedRoot = '';
+  beforeAll(() => { sharedRoot = mkdtempSync(join(tmpdir(), 'gb-rust-whoami-shared-')); });
+  afterAll(() => { if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true }); });
+
+  SHARED_CASES.forEach((c, i) => {
+    test(`whoami --json, ${c.name} (shared ${c.shared})`, async () => {
+      const prev = root;
+      root = join(sharedRoot, `case-${i}`);
+      try {
+        const pg = makeBrain('pglite');
+        const rust = makeBrain('rust');
+        // The CLI creates the PGLite schema; the Rust store creates its own when it opens.
+        const init = await cli(pg, ['whoami', '--json']);
+        expect({ exitCode: init.exitCode, stderr: init.exitCode === 0 ? '' : init.stderr }).toEqual({ exitCode: 0, stderr: '' });
+        await seedPglite(pg.db, c.seed);
+        await seedRust(rust.db, c.seed);
+        const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
+        expect(pgRun.exitCode).toBe(0);
+        expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
+        const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+        // The embeddings readiness fix's one intended difference (the Rust form of the fix) is mapped first.
+        const pgJson = parseJson(bytes(pgRun, pg));
+        const rustJson = withEnableFixCompared(pgJson, parseJson(bytes(rustRun, rust)));
+        expect({ exitCode: rustRun.exitCode, stdout: rustJson }).toEqual({ exitCode: pgRun.exitCode, stdout: pgJson });
+      } finally {
+        root = prev;
+      }
+    }, 240_000);
+  });
 });

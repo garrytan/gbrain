@@ -59,6 +59,7 @@ use crate::dream::{int4, jsonb_check};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, STORE_CORRUPT, StoreError};
 use crate::facts::purge_probe::{EachRow, ProbeCell, ProbeRow, each_json};
 use crate::jsonb::ordered;
+use crate::jsonb_exact::Exact;
 use crate::kv::{KvRead, KvWrite, collect_prefix, scan_prefix};
 use crate::links::no_nul;
 use crate::{Store, get_json, keys, put_json};
@@ -147,11 +148,15 @@ struct GenerationRecord {
     held_context: Option<Value>,
     #[serde(default)]
     proposal: Option<Value>,
-    /// `held_context::text`, `proposal::text` and `(completeness->'fence')::text` as Postgres
-    /// prints them, kept from the written JSON text (`pg_jsonb`): the digits of a number as
-    /// `numeric` keeps them, and a JSON `null` apart from SQL NULL (a stored `null` value reads
-    /// back as None, so `Some("null")` beside it is the JSON null). A record written before these
-    /// fields renders its text from the value (`JsonbColumn`).
+    /// `completeness::text`, `held_context::text`, `proposal::text` and
+    /// `(completeness->'fence')::text` as Postgres prints them, kept from the written JSON text
+    /// (`pg_jsonb`): the digits and scale of a number as `numeric` keeps them, and a JSON `null`
+    /// apart from SQL NULL (a stored `null` value reads back as None, so `Some("null")` beside it
+    /// is the JSON null). A record written before these fields renders its text from the value
+    /// (`JsonbColumn`). The text scan reads them in place of the values
+    /// (eval_harness_catalog.rs `KEPT_TEXT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completeness_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_context_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -178,8 +183,10 @@ struct GenerationRecord {
 struct ItemRecord {
     identity_hash: String,
     action: String,
-    #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
-    preimage: Option<Value>,
+    // `Exact` orders keys and reads a null or a missing field as None, as `de_opt_value` does, and also keeps the digits of the
+    // stored jsonb text (`1.50`), so no `deserialize_with` is needed.
+    #[serde(default)]
+    preimage: Option<crate::jsonb_exact::Exact<Value>>,
     #[serde(default)]
     preimage_bytes: Option<i32>,
     pending: bool,
@@ -459,9 +466,18 @@ fn int8(op: &str, column: &str, value: f64) -> Result<i64> {
     Ok(value as i64)
 }
 
-/// `column::text` of JSON text bound to a `::text::jsonb` cast that `jsonb_text` took as `value`.
-fn kept_text(text: &str, value: &Value) -> String {
-    pg_jsonb::parse(text).map_or_else(|| jsonb_text_of(value), |parsed| parsed.text())
+/// `column::text` of JSON text bound to a `::text::jsonb` cast that `jsonb_text` took. `jsonb_text`
+/// has checked the syntax, so a text the reader refuses holds a number past Postgres's `numeric`
+/// range, which Postgres refuses too.
+fn kept_text(op: &str, column: &str, text: &str) -> Result<String> {
+    pg_jsonb::parse(text)
+        .map(|parsed| parsed.text())
+        .ok_or_else(|| {
+            StoreError::new(
+                INVALID_ARGUMENT,
+                format!("{op}: value overflows numeric format ({column})"),
+            )
+        })
 }
 
 /// `(completeness->'fence')::text` of the completeness JSON text, or None without a `fence` key.
@@ -639,6 +655,7 @@ impl Store {
             .map(|v| int8(OP, "restore_of", v))
             .transpose()?;
         let completeness = jsonb_text(OP, "completeness", &row.completeness)?;
+        let completeness_kept = kept_text(OP, "completeness", &row.completeness)?;
         let completeness_fence = fence_text(&row.completeness, &completeness);
         let mut ledger = Vec::with_capacity(items.len());
         for item in items {
@@ -672,7 +689,7 @@ impl Store {
                 ItemRecord {
                     identity_hash: item.identity_hash.clone(),
                     action: item.action.clone(),
-                    preimage,
+                    preimage: preimage.map(Exact::from),
                     preimage_bytes,
                     pending: item.pending,
                 },
@@ -716,6 +733,7 @@ impl Store {
                 held_reason: None,
                 held_context: None,
                 proposal: None,
+                completeness_text: Some(completeness_kept.clone()),
                 held_context_text: None,
                 proposal_text: None,
                 fence_text: completeness_fence.clone(),
@@ -792,7 +810,7 @@ impl Store {
                 ));
             }
             let held_context = jsonb_text(OP, "held_context", &row.context)?;
-            let held_context_text = kept_text(&row.context, &held_context);
+            let held_context_text = kept_text(OP, "held_context", &row.context)?;
             let proposal = row
                 .proposal
                 .as_deref()
@@ -801,8 +819,8 @@ impl Store {
             let proposal_text = row
                 .proposal
                 .as_deref()
-                .zip(proposal.as_ref())
-                .map(|(text, value)| kept_text(text, value));
+                .map(|text| kept_text(OP, "proposal", text))
+                .transpose()?;
             crate::sources::require_source(&*tx, &key.source_id)?;
             let id = crate::pages::next_id(tx, ID_COUNTER)?;
             let record = GenerationRecord {
@@ -822,6 +840,7 @@ impl Store {
                 held_reason: Some(row.reason.clone()),
                 held_context: Some(held_context),
                 proposal,
+                completeness_text: None,
                 held_context_text: Some(held_context_text),
                 proposal_text,
                 fence_text: None,
@@ -1242,7 +1261,6 @@ impl Store {
             let text = pg_lower(text);
             needles.iter().any(|needle| text.contains(needle.as_str()))
         };
-        let carries = |value: &Value| carries_text(&jsonb_text_of(value));
         let now = self.env.now_micros();
         self.write(|tx| {
             let (mut items, mut generations) = (0u64, 0u64);
@@ -1250,7 +1268,11 @@ impl Store {
             for record in &records {
                 for (k, v) in collect_prefix(&*tx, &item_prefix(record.id), false, usize::MAX)? {
                     let mut item: ItemRecord = serde_json::from_slice(&v)?;
-                    if item.preimage.as_ref().is_some_and(&carries) {
+                    if item
+                        .preimage
+                        .as_ref()
+                        .is_some_and(|p| carries_text(&p.pg_text()))
+                    {
                         item.preimage = None;
                         put_json(tx, &k, &item)?;
                         items += 1;
@@ -1327,8 +1349,67 @@ pub(crate) struct GenerationView {
 
 /// One `derived_generation_items` row of a [`GenerationView`].
 pub(crate) struct GenerationItemView {
+    pub item_key: String,
     pub action: String,
     pub preimage: Option<Value>,
+    pub pending: bool,
+}
+
+/// The `live` and `superseded` generation rows of `source_id` of `kind` whose `owner_key`
+/// currently has a `live` generation (with `generation <= live.generation`), avoiding item scans
+/// for `held` rows or retired owners without a live generation.
+pub(crate) fn source_live_lineage_views(
+    read: &dyn KvRead,
+    source_id: &str,
+    kind: &str,
+) -> Result<Vec<GenerationView>> {
+    let records: Vec<GenerationRecord> = source_records(read, source_id)?
+        .into_iter()
+        .filter(|r| r.kind == kind && matches!(r.state.as_str(), "live" | "superseded"))
+        .collect();
+    let mut live_gen_by_owner: std::collections::HashMap<String, i32> =
+        std::collections::HashMap::new();
+    for r in &records {
+        if r.state == "live" {
+            live_gen_by_owner
+                .entry(r.owner_key.clone())
+                .and_modify(|g| *g = (*g).max(r.generation))
+                .or_insert(r.generation);
+        }
+    }
+    if live_gen_by_owner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for record in records {
+        let Some(&live_gen) = live_gen_by_owner.get(&record.owner_key) else {
+            continue;
+        };
+        if record.generation > live_gen {
+            continue;
+        }
+        let mut items = Vec::new();
+        let prefix = item_prefix(record.id);
+        for (k, v) in collect_prefix(read, &prefix, false, usize::MAX)? {
+            let item: ItemRecord = serde_json::from_slice(&v)?;
+            let key_text = String::from_utf8_lossy(&k[prefix.len()..]).into_owned();
+            items.push(GenerationItemView {
+                item_key: key_text,
+                action: item.action,
+                preimage: item.preimage.map(Exact::into_inner),
+                pending: item.pending,
+            });
+        }
+        out.push(GenerationView {
+            id: record.id,
+            owner_key: record.owner_key,
+            generation: record.generation,
+            state: record.state,
+            created_at_us: record.created_at_us,
+            items,
+        });
+    }
+    Ok(out)
 }
 
 /// The generation rows of `source_id` of `kind` with their items, in id order and item key
@@ -1344,11 +1425,15 @@ pub(crate) fn source_generation_views(
             continue;
         }
         let mut items = Vec::new();
-        for (_, v) in collect_prefix(read, &item_prefix(record.id), false, usize::MAX)? {
+        let prefix = item_prefix(record.id);
+        for (k, v) in collect_prefix(read, &prefix, false, usize::MAX)? {
             let item: ItemRecord = serde_json::from_slice(&v)?;
+            let key_text = String::from_utf8_lossy(&k[prefix.len()..]).into_owned();
             items.push(GenerationItemView {
+                item_key: key_text,
                 action: item.action,
-                preimage: item.preimage,
+                preimage: item.preimage.map(Exact::into_inner),
+                pending: item.pending,
             });
         }
         out.push(GenerationView {
@@ -1412,6 +1497,7 @@ pub(crate) fn seed_generation(
         held_reason: None,
         held_context: None,
         proposal: None,
+        completeness_text: None,
         held_context_text: None,
         proposal_text: None,
         fence_text: None,
@@ -1514,7 +1600,7 @@ pub(crate) fn seed_item(
     generation_id: u64,
     item_key_text: &str,
     action: &str,
-    preimage: Option<Value>,
+    preimage: Option<Exact<Value>>,
 ) -> Result<bool> {
     if read_record(&*tx, generation_id)?.is_none() {
         return Err(crate::takes::fk_failed(
@@ -1532,10 +1618,7 @@ pub(crate) fn seed_item(
     if tx.get(&key)?.is_some() {
         return Ok(false);
     }
-    let preimage = match preimage {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(ordered(&value)),
-    };
+    let preimage = preimage.filter(|value| !value.is_null());
     put_json(
         tx,
         &key,
@@ -1561,12 +1644,23 @@ fn proposes_key(proposal: &Value, slug: &str) -> bool {
 }
 
 /// `completeness - 'fence'` where `completeness->'fence' IS NOT NULL`: true when the key was there.
+/// The kept completeness text drops the key too, so the digits of the other keys stay.
 fn drop_fence(record: &mut GenerationRecord) -> bool {
     record.fence_text = None;
-    record
+    let dropped = record
         .completeness
         .as_object_mut()
-        .is_some_and(|o| o.remove("fence").is_some())
+        .is_some_and(|o| o.remove("fence").is_some());
+    if dropped {
+        record.completeness_text = match record.completeness_text.as_deref().map(pg_jsonb::parse) {
+            Some(Some(pg_jsonb::Jsonb::Object(mut entries))) => {
+                entries.retain(|(key, _)| key != "fence");
+                Some(pg_jsonb::Jsonb::Object(entries).text())
+            }
+            _ => None,
+        };
+    }
+    dropped
 }
 
 /// `ON DELETE CASCADE` of `derived_generations.source_id` (and of the items with their row).
@@ -1589,8 +1683,10 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 /// own columns, the jsonb ones as Postgres prints them.
 pub(crate) fn probe_generations(read: &dyn KvRead, f: EachRow) -> Result<()> {
     each_json::<GenerationRecord>(read, &[keys::DERIVED_GENERATION, RECORD], &mut |_, g| {
+        // The kept text is already `column::text` as Postgres prints it (`pg_jsonb`, digits and scale of a number
+        // included); only a record without it prints from its value.
         let jsonb = |text: &Option<String>, value: &Option<Value>| match text {
-            Some(_) => ProbeCell::opt_jsonb_text(text.as_deref()),
+            Some(text) => ProbeCell::text(text),
             None => ProbeCell::opt_jsonb(value.as_ref()),
         };
         let cells = vec![
@@ -1602,7 +1698,13 @@ pub(crate) fn probe_generations(read: &dyn KvRead, f: EachRow) -> Result<()> {
             ("operation_id", ProbeCell::text(&g.operation_id)),
             ("hold_id", ProbeCell::opt_text(g.hold_id.as_deref())),
             ("input_pin", ProbeCell::opt_text(g.input_pin.as_deref())),
-            ("completeness", ProbeCell::jsonb(&g.completeness)),
+            (
+                "completeness",
+                match &g.completeness_text {
+                    Some(text) => ProbeCell::text(text),
+                    None => ProbeCell::jsonb(&g.completeness),
+                },
+            ),
             ("item_set_hash", ProbeCell::text(&g.item_set_hash)),
             ("held_reason", ProbeCell::opt_text(g.held_reason.as_deref())),
             ("held_context", jsonb(&g.held_context_text, &g.held_context)),
@@ -1631,7 +1733,13 @@ pub(crate) fn probe_items(read: &dyn KvRead, f: EachRow) -> Result<()> {
                 ("item_key", ProbeCell::text(&item_key)),
                 ("identity_hash", ProbeCell::text(&item.identity_hash)),
                 ("action", ProbeCell::text(&item.action)),
-                ("preimage", ProbeCell::opt_jsonb(item.preimage.as_ref())),
+                (
+                    "preimage",
+                    // The kept digits, as `preimage::text` prints them.
+                    item.preimage
+                        .as_ref()
+                        .map_or(ProbeCell::Null, |p| ProbeCell::text(&p.pg_text())),
+                ),
             ],
         })
     })
@@ -1974,6 +2082,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .preimage
+            .map(Exact::into_inner)
     }
 
     #[test]
@@ -2044,6 +2153,62 @@ mod tests {
             store
                 .scrub_generation_text_rows("default", &["a\0b".to_string()])
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_live_row_keeps_the_completeness_text_through_a_fence_drop() {
+        let store = store();
+        let mut row = activation("op1", 1.0);
+        row.completeness =
+            r#"{"scale":8675309.00,"fence":{"text":"Hello World"},"exact":123456789.12345679}"#
+                .into();
+        store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap();
+        let text = |store: &Store| row_of(store, &key(), "live").unwrap().completeness_text;
+        assert_eq!(
+            text(&store).as_deref(),
+            Some(
+                r#"{"exact": 123456789.12345679, "fence": {"text": "Hello World"}, "scale": 8675309.00}"#
+            )
+        );
+        // `completeness - 'fence'` keeps the digits of the other keys.
+        store
+            .scrub_generation_text_rows("default", &["hello world".to_string()])
+            .unwrap();
+        assert_eq!(
+            text(&store).as_deref(),
+            Some(r#"{"exact": 123456789.12345679, "scale": 8675309.00}"#)
+        );
+    }
+
+    #[test]
+    fn a_number_past_the_numeric_range_is_refused_and_a_zero_keeps_the_other_digits() {
+        let store = store();
+        // Postgres refuses `1e-16384` ("value overflows numeric format") and takes `0e1000001`.
+        let mut row = activation("op1", 1.0);
+        row.completeness = r#"{"tiny":1e-16384}"#.into();
+        let err = store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("value overflows numeric format"),
+            "{err}"
+        );
+        let mut overflow = held("h1", "no_proof");
+        overflow.context = r#"{"tiny":1e-16384}"#.into();
+        assert!(store.record_held_generation_row(&key(), &overflow).is_err());
+        row.completeness = r#"{"zero":0e1000001,"scale":8675309.00}"#.into();
+        store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap();
+        assert_eq!(
+            row_of(&store, &key(), "live")
+                .unwrap()
+                .completeness_text
+                .as_deref(),
+            Some(r#"{"zero": 0, "scale": 8675309.00}"#)
         );
     }
 
@@ -2152,5 +2317,69 @@ mod tests {
             vec![false, false, true, true]
         );
         assert!(kept(&proof));
+    }
+
+    /// The table probe prints the preserved jsonb text, so `1.50` and `8675309.00` stay as Postgres's `column::text` keeps
+    /// them (the `Value` path would print `1.5`).
+    #[test]
+    fn the_purge_probe_reads_the_preserved_jsonb_text_with_its_digits() {
+        let store = store();
+        let mut numbers = held("h1", "no_proof");
+        numbers.context = r#"{"n":1.50}"#.into();
+        numbers.proposal = Some(r#"[2.500]"#.into());
+        store.record_held_generation_row(&key(), &numbers).unwrap();
+        let fenced = GenerationKey {
+            kind: "other".into(),
+            ..key()
+        };
+        let mut row = activation("op1", 1.0);
+        row.completeness = r#"{"scale":8675309.00}"#.into();
+        store
+            .activate_generation_rows(&fenced, None, &row, &[owned("notes/a")])
+            .unwrap();
+        let count = |column: &str, needle: &str| {
+            let probe: crate::facts::purge_plan::PurgeProbeArgs = serde_json::from_value(json!({
+                "table": "derived_generations", "sourceId": "default", "scoped": true,
+                "columns": [column], "rows": 100,
+                "needles": [{ "text": needle, "lower": needle, "escaped": needle }],
+            }))
+            .unwrap();
+            store.count_purge_probe(&probe).unwrap()
+        };
+        assert_eq!(count("held_context", r#""n": 1.50}"#), 1);
+        assert_eq!(count("proposal", "[2.500]"), 1);
+        assert_eq!(count("completeness", "8675309.00}"), 1);
+    }
+
+    /// A seeded item's preimage keeps Postgres's digits, and the table probe prints them: `1.50` stays `1.50` in
+    /// `derived_generation_items.preimage::text` (a probe that printed the parsed value would show `1.5`).
+    #[test]
+    fn the_purge_probe_prints_a_seeded_preimage_with_its_digits() {
+        let store = store();
+        let row = activation("op1", 1.0);
+        store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap();
+        let id = store
+            .read()
+            .and_then(|read| source_records(&*read, "default"))
+            .unwrap()[0]
+            .id;
+        let preimage = crate::jsonb_exact::Exact::<Value>::from_pg_text(r#"{"n": 1.50}"#).unwrap();
+        let seeded = store
+            .write(|tx| seed_item(tx, id, "notes/seeded", "published", Some(preimage.clone())))
+            .unwrap();
+        assert!(seeded);
+        let count = |needle: &str| {
+            let probe: crate::facts::purge_plan::PurgeProbeArgs = serde_json::from_value(json!({
+                "table": "derived_generation_items", "sourceId": "default", "scoped": false,
+                "columns": ["preimage"], "rows": 100,
+                "needles": [{ "text": needle, "lower": needle, "escaped": needle }],
+            }))
+            .unwrap();
+            store.count_purge_probe(&probe).unwrap()
+        };
+        assert_eq!(count(r#""n": 1.50}"#), 1);
+        assert_eq!(count(r#""n": 1.5}"#), 0);
     }
 }

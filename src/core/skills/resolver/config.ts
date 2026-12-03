@@ -11,10 +11,14 @@
  *   skills.resolver.auto_rebuild  false (or GBRAIN_SKILLS_NO_AUTOREBUILD=1)
  *     stops a stale resolve from scheduling a rebuild (no stale.stamp).
  *
- * The model picker (router.ts; off by default, and only the command line and
- * the Claude Code and Codex hook lanes may start it):
+ * The model picker (router.ts; off by default, and only the command line,
+ * the Claude Code and Codex hook lanes, and the OpenClaw plugin when opted in
+ * via skills.resolver.per_harness.openclaw.router may start it):
  *
- *   skills.resolver.router  true turns the picker on
+ *   skills.resolver.router  true turns the picker on for the CLI, Claude Code and Codex
+ *   skills.resolver.per_harness.openclaw.router  true turns the picker on for OpenClaw
+ *     (separate default-off opt-in so enabling skills.resolver.router for the hook lanes
+ *     never silently starts sending OpenClaw conversations to a model provider)
  *   skills.resolver.router_model  "provider:model" (default: Claude Haiku 5.5
  *     with an Anthropic key, else the cheapest configured ROUTER_DEFAULT_MODELS)
  *   skills.resolver.router_timeout_ms  the longest a turn waits for it
@@ -147,12 +151,20 @@ export function validateRouterMaxUsd(v: unknown, key: string): number {
   throw configInvalid(key, `must be a number of US dollars from 0 to ${ROUTER_MAX_USD_PER_DAY_MAX} (default ${ROUTER_MAX_USD_PER_DAY_DEFAULT})`);
 }
 
-/** The picker settings in a skills.resolver section. Never throws. */
-export function routerSettings(section: Record<string, unknown>): RouterSettings {
+/** The picker settings in a skills.resolver section. Never throws. For OpenClaw, opting in requires skills.resolver.per_harness.openclaw.router = true so enabling skills.resolver.router for CLI/Claude Code/Codex never silently routes OpenClaw turns. */
+export function routerSettings(section: Record<string, unknown>, harness?: string): RouterSettings {
   const p = 'skills.resolver.';
-  const out: RouterSettings = { on: section.router === true, model: null, timeoutMs: null, maxUsdPerDay: ROUTER_MAX_USD_PER_DAY_DEFAULT, baseUrl: null, keyEnv: null, usdPerMtok: null, extraBody: null, promptVersion: null, invalid: null };
+  const per = section.per_harness;
+  const ocEntry = per && typeof per === 'object' && !Array.isArray(per) ? (per as Record<string, unknown>).openclaw : undefined;
+  const ocRouter = ocEntry && typeof ocEntry === 'object' && !Array.isArray(ocEntry) ? (ocEntry as Record<string, unknown>).router : undefined;
+  const on = harness === 'openclaw' ? ocRouter === true : section.router === true;
+  const out: RouterSettings = { on, model: null, timeoutMs: null, maxUsdPerDay: ROUTER_MAX_USD_PER_DAY_DEFAULT, baseUrl: null, keyEnv: null, usdPerMtok: null, extraBody: null, promptVersion: null, invalid: null };
   try {
-    if (section.router !== undefined && typeof section.router !== 'boolean') throw configInvalid(`${p}router`, 'must be true or false');
+    if (harness === 'openclaw') {
+      if (ocRouter !== undefined && typeof ocRouter !== 'boolean') throw configInvalid(`${p}per_harness.openclaw.router`, 'must be true or false');
+    } else if (section.router !== undefined && typeof section.router !== 'boolean') {
+      throw configInvalid(`${p}router`, 'must be true or false');
+    }
     if (section.router_model !== undefined) out.model = validateRouterModel(section.router_model, `${p}router_model`);
     if (section.router_timeout_ms !== undefined) out.timeoutMs = validateRouterTimeout(section.router_timeout_ms, `${p}router_timeout_ms`);
     if (section.router_max_usd_per_day !== undefined) out.maxUsdPerDay = validateRouterMaxUsd(section.router_max_usd_per_day, `${p}router_max_usd_per_day`);
@@ -188,12 +200,12 @@ export function readResolverSection(home: string): Record<string, unknown> {
   return {};
 }
 
-export function readResolverSettings(home: string, env: NodeJS.ProcessEnv = process.env): ResolverSettings {
+export function readResolverSettings(home: string, env: NodeJS.ProcessEnv = process.env, harness?: string): ResolverSettings {
   const section = readResolverSection(home);
   const budget = section.session_token_budget === undefined ? DEFAULT_SESSION_TOKEN_BUDGET
     : validateSessionTokenBudget(section.session_token_budget, 'skills.resolver.session_token_budget');
   const autoRebuild = env.GBRAIN_SKILLS_NO_AUTOREBUILD === '1' ? false : section.auto_rebuild !== false;
-  return { sessionTokenBudget: budget, autoRebuild, router: routerSettings(section) };
+  return { sessionTokenBudget: budget, autoRebuild, router: routerSettings(section, harness) };
 }
 
 /** What the hook lane adds to each turn's input. */
@@ -262,7 +274,7 @@ export function laneTurnSettings(section: Record<string, unknown>, harness: stri
     const key = `${p}per_harness.${h}`;
     if (!(HARNESSES as readonly string[]).includes(h)) throw configInvalid(key, `names no harness (one of ${HARNESSES.join(', ')})`);
     if (!o || typeof o !== 'object' || Array.isArray(o)) continue;
-    if (Object.keys(o).some(k => k !== 'top_k' && k !== 'min_match' && k !== 'top_gate' && k !== 'dirs' && k !== 'session_start' && (k !== 'owner_sender_ids' || h !== 'hermes'))) throw configInvalid(key, `may hold only top_k, min_match, top_gate, dirs and session_start`);
+    if (Object.keys(o).some(k => k !== 'top_k' && k !== 'min_match' && k !== 'top_gate' && k !== 'dirs' && k !== 'session_start' && (k !== 'owner_sender_ids' || h !== 'hermes') && (k !== 'router' || h !== 'openclaw'))) throw configInvalid(key, `may hold only top_k, min_match, top_gate, dirs and session_start`);
     const r = o as Record<string, unknown>;
     if (r.dirs !== undefined) {
       if (!DIRS_HARNESSES.includes(h)) throw configInvalid(`${key}.dirs`, `applies only to ${DIRS_HARNESSES.join(' and ')}, whose user catalog setup builds`);
@@ -278,6 +290,7 @@ export function laneTurnSettings(section: Record<string, unknown>, harness: stri
       ...(r.top_gate !== undefined ? { top_gate: validateTopGate(r.top_gate, `${key}.top_gate`) } : {}),
     };
     if (h === 'hermes' && r.owner_sender_ids !== undefined) validateOwnerSenders(r.owner_sender_ids, `${key}.owner_sender_ids`);
+    if (h === 'openclaw' && r.router !== undefined && typeof r.router !== 'boolean') throw configInvalid(`${key}.router`, 'must be true or false');
     if (h === harness) mine = parsed;
   }
   return { ...global, ...mine };

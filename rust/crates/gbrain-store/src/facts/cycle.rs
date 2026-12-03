@@ -15,8 +15,9 @@
 
 use super::repair::folder_restricted;
 use super::{
-    FactRecord, PrivacyPolicy, ROW, any_entity_slug, bigint, count_arg, fact_by_number,
-    hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine, page_rows, real,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, ROW, any_entity_slug, bigint, count_arg,
+    fact_by_number, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine, page_rows,
+    real,
 };
 use crate::Store;
 use crate::alias_fanout_reads::alias_row_exists;
@@ -172,22 +173,75 @@ pub struct WorldFactCount {
     pub suppress_flagged: bool,
 }
 
-/// A date token of `fact` starts at `at`: `YYYY-MM-DD` with no digit right after it.
-fn date_at(chars: &[char], at: usize) -> bool {
+/// `ISO_DATE` (`[0-9]{4}-[0-9]{2}-[0-9]{2}`) starts at `at`.
+fn iso_at(chars: &[char], at: usize) -> bool {
     let shape = b"dddd-dd-dd";
     if at + shape.len() > chars.len() {
         return false;
     }
-    let fits = shape
+    shape
         .iter()
         .zip(&chars[at..])
         .all(|(&want, &c)| match want {
             b'd' => c.is_ascii_digit(),
             _ => c == '-',
-        });
-    fits && chars
-        .get(at + shape.len())
-        .is_none_or(|c| !c.is_ascii_digit())
+        })
+}
+
+/// A date token of `fact` starts at `at`: `YYYY-MM-DD` with no digit right after it.
+fn date_at(chars: &[char], at: usize) -> bool {
+    iso_at(chars, at) && chars.get(at + 10).is_none_or(|c| !c.is_ascii_digit())
+}
+
+/// `fact ~ DATE_IN_REFERENCE` (src/core/engine-sql/facts-cycle.ts, #9886): an ISO date inside a wiki link
+/// (`[[` then anything but `]` and a line break, then the date), inside a Markdown link destination (`](`, then
+/// characters or one-level `(...)` groups free of line breaks, then the date), or right before a quoted title
+/// (the date, spaces or tabs, then one of `「『《“"`).
+fn date_in_reference(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let line_break = |c: char| c == '\r' || c == '\n';
+    (0..chars.len()).any(|i| {
+        if chars[i] == '[' && chars.get(i + 1) == Some(&'[') {
+            let mut at = i + 2;
+            loop {
+                if iso_at(&chars, at) {
+                    return true;
+                }
+                match chars.get(at) {
+                    Some(&c) if c != ']' && !line_break(c) => at += 1,
+                    _ => break,
+                }
+            }
+        }
+        if chars[i] == ']' && chars.get(i + 1) == Some(&'(') {
+            let mut at = i + 2;
+            loop {
+                if iso_at(&chars, at) {
+                    return true;
+                }
+                match chars.get(at) {
+                    Some('(') => {
+                        let close = chars[at + 1..]
+                            .iter()
+                            .position(|&c| c == '(' || c == ')' || line_break(c));
+                        match close {
+                            Some(k) if chars[at + 1 + k] == ')' => at += k + 2,
+                            _ => break,
+                        }
+                    }
+                    Some(&c) if c != ')' && !line_break(c) => at += 1,
+                    _ => break,
+                }
+            }
+        }
+        iso_at(&chars, i) && {
+            let mut after = i + 10;
+            while matches!(chars.get(after), Some(' ' | '\t')) {
+                after += 1;
+            }
+            matches!(chars.get(after), Some('「' | '『' | '《' | '“' | '"'))
+        }
+    })
 }
 
 /// The matches of `regexp_matches(fact, '(^|[^0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])', 'g')`, group 2 of each.
@@ -210,12 +264,16 @@ fn date_tokens(text: &str) -> Vec<String> {
     tokens
 }
 
-/// `claimDateSql(fact, day)`: the fact's only date token is a real calendar date from 1900-01-01 up to the day before `day`.
+/// `claimDateSql(fact, day)`: the fact's only date token is a real calendar date from 1900-01-01 up to the day before `day`,
+/// and not a date inside a reference (`date_in_reference`).
 fn dated_claim(fact: &str, day: &str) -> bool {
     let tokens = date_tokens(fact);
     let [token] = tokens.as_slice() else {
         return false;
     };
+    if date_in_reference(fact) {
+        return false;
+    }
     let number = |range: std::ops::Range<usize>| token[range].parse::<u32>().unwrap_or(0);
     let (year, month, date) = (number(0..4), number(5..7), number(8..10));
     if token.as_str() < "1900-01-01"
@@ -394,7 +452,7 @@ impl Store {
                     "id": r.id, "fact": r.fact, "source": r.source, "row_num": r.row_num,
                     "superseded_by": r.superseded_by, "expired_at": time(r.expired_at_us),
                     "kind": r.kind, "visibility": r.visibility, "notability": r.notability,
-                    "context": r.context, "valid_from": iso(r.valid_from_us), "valid_until": time(r.valid_until_us),
+                    "context": r.context, "valid_from": r.valid_from().map(iso), "valid_until": time(r.valid_until_us),
                     "confidence": real(r.confidence), "claim_metric": r.claim_metric,
                     "claim_value": r.claim_value, "claim_unit": r.claim_unit, "claim_period": r.claim_period,
                     "has_embedding": r.embedding.is_some(),
@@ -508,9 +566,12 @@ impl Store {
             let total = active.len() as i64;
             let mut days: BTreeMap<String, Vec<&FactRecord>> = BTreeMap::new();
             for row in &active {
-                days.entry(iso(row.valid_from_us)[..10].to_string())
-                    .or_default()
-                    .push(row);
+                // `a.day IS NOT NULL`: a fact with no event date is in the source's total and in no day.
+                if let Some(from) = row.valid_from() {
+                    days.entry(iso(from)[..10].to_string())
+                        .or_default()
+                        .push(row);
+                }
             }
             for (day, rows) in days {
                 let n = rows.len() as i64;
@@ -637,11 +698,12 @@ impl Store {
         let trust = TrustPolicy::parse(q.min_trust.as_deref(), q.suppress_flagged)?;
         let read = self.read()?;
         let mut count = 0;
+        let mut owner_only = OwnerOnlyCache::default();
         for slug in slugs {
             for row in super::entity_rows(&*read, &q.source_id, slug)? {
                 if row.expired_at_us.is_none()
                     && (!q.world_only || row.visibility == "world")
-                    && !hidden_by_policy(&*read, &row, &q.exclude_private)?
+                    && !hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                     && !hidden_by_deleted_page(&*read, &row)?
                     && !hidden_by_quarantine(&*read, &row)?
                     && !super::hidden_by_rederive(&*read, &row)?
@@ -657,7 +719,35 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::slug_segment_match;
+    use super::{date_in_reference, slug_segment_match};
+
+    #[test]
+    fn a_date_inside_a_reference_is_found_as_the_sql_regex_does() {
+        // `DATE_IN_REFERENCE` (src/core/engine-sql/facts-cycle.ts): wiki link, link destination, quoted title.
+        for text in [
+            "See [[records/2024-03-14]] for it",
+            "[[meetings/2024-03-14|the kickoff]]",
+            "See [previous session](records/2024-03-14)",
+            "See [minutes](records/(draft)/2024-03-14)",
+            "what 2024-03-14 \"Planning notes\" promised",
+            "what 2024-03-14\t\u{201c}Planning notes\u{201d}",
+            "\u{8fd9} 2024-03-14\u{300c}\u{793a}\u{4f8b}\u{300d}",
+        ] {
+            assert!(date_in_reference(text), "{text}");
+        }
+        for text in [
+            "closed a seed round on 2025-03-14",
+            "on 2025-03-14, see [[companies/acme-example]]",
+            "On 2025-03-14 signed with [Alice Example](people/alice-example)",
+            "[[a]] 2025-03-14",
+            "[[a\n2025-03-14]]",
+            "[x](a\n2025-03-14)",
+            "[x](a(b(c)) 2025-03-14)",
+            "2025-03-14 and then \"quoted\"",
+        ] {
+            assert!(!date_in_reference(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_token_matches_a_slug_segment_start_as_the_regex_does() {

@@ -31,14 +31,18 @@
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { runCli } from './helpers/cli-spawn.ts';
-import { CLAUDE_PLUGINS_CATALOG, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
+import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
+import { cpuMsAsync } from './helpers/cpu-time.ts';
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../src/core/skills/resolver/limits.ts';
 import { HOOK_FIELD_CAP, readHookFields, readJsonFields } from '../src/core/skills/resolver/hook-input.ts';
 import { historyShrank, sessionKey } from '../src/core/skills/resolver/session.ts';
 import { MESSAGE_CAP_BYTES } from '../src/core/skills/resolver/resolve.ts';
+import { RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { dailyLogFile, LANE_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { renderPinnedBlock } from '../src/core/skills/resolver/pinned-block.ts';
 
@@ -151,6 +155,21 @@ describe('skill-resolver lane: delivery per harness', () => {
     expect(laneLog(b).map((l) => l.outcome)).toEqual(['delivered', 'empty']);
   });
 
+  test('a delivered turn records the skills it surfaced by name and day only, which gbrain skills candidates reads', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const before = new Date().toISOString().slice(0, 10);
+    const first = await hook(b, wired(b, 'claude-code'), { prompt: 'please deploy the widget to staging', session_id: 'sess-s' }, WIDE);
+    const after = new Date().toISOString().slice(0, 10);
+    expect(contextOf(first)).toContain('id: "deploy-widget"');
+    const rec = readJson(join(b.home, '.gbrain', 'skill-surfaced.json'));
+    expect(rec.skill_surfaced).toBe(1);
+    expect([before, after]).toContain(rec.skills['deploy-widget'].last);
+    expect(rec.skills['deploy-widget'].days).toBe(1);
+    expect(JSON.stringify(rec)).not.toContain('staging');
+  });
+
   test('codex: the wired command passes --harness codex; the block carries each SKILL.md path and the Codex load line', async () => {
     const b = box();
     seedSkills(codexSkills(b));
@@ -226,6 +245,34 @@ describe('skill-resolver lane: deadline, measured outside the process', () => {
       expect(sessions(b).some((s) => readFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', s), 'utf8').includes('deploy-widget'))).toBe(false);
     });
   }
+
+  test('500 skills or fewer (or an unknown count) keep the 50 ms warm deadline; more get 100 ms', () => {
+    expect(LANE_DEADLINE_MS).toBe(WARM_DEADLINE_MS);
+    expect([0, 3, LARGE_CATALOG_SKILLS, LARGE_CATALOG_SKILLS + 1, 2000].map(warmDeadlineMs)).toEqual([50, 50, 50, 100, 100]);
+  });
+
+  test('catalogs of more than 500 skills in all (by their receipts) give the turn 100 ms; a wedged worker still ends there with no output and no dedupe commit', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const cmd = wired(b, 'claude-code');
+    await hook(b, cmd, { prompt: 'hello there', session_id: 'warm' }, WIDE);
+    const small = await hook(b, cmd, { prompt: 'please deploy the widget to staging', session_id: 'sess-small' }, { GBRAIN_TEST_SKILL_LANE_STALL: 'hang' });
+    expect(small.stdout).toBe('');
+    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: WARM_DEADLINE_MS });
+    const receipt = join(b.home, '.gbrain', 'skill-index', 'claude-code-user', 'receipt.json');
+    const doc = readJson(receipt);
+    writeFileSync(receipt, JSON.stringify({ ...doc, catalog: { ...doc.catalog, skill_count: LARGE_CATALOG_SKILLS + 1 } }));
+    const r = await hook(b, cmd, { prompt: 'please deploy the widget to staging', session_id: 'sess-large' }, { GBRAIN_TEST_SKILL_LANE_STALL: 'hang' });
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toBe('');
+    const last = laneLog(b).at(-1);
+    expect(last).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
+    // gstack-timing-ok: the turn ending at the 100 ms deadline, not before and not long after, is the contract under test
+    expect(last.ms).toBeGreaterThanOrEqual(LARGE_CATALOG_DEADLINE_MS - 1);
+    expect(last.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 250); // gstack-timing-ok: same contract
+    expect(sessions(b).some((s) => readFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', s), 'utf8').includes('deploy-widget'))).toBe(false);
+  });
 
   test('slow-start: a worker that starts slower than the turn deadline still delivers; the deadline counts the turn, not the start', async () => {
     const b = box();
@@ -594,6 +641,40 @@ describe('skill-resolver lane: project catalog', () => {
     await Bun.sleep(1500);
     expect(readdirSync(join(b.home, '.gbrain', 'skill-index')).filter((n) => n.startsWith('claude-code-project-'))).toEqual([]);
   });
+
+  test('skill_index_incompatible without stale.stamp rebuilds only the incompatible v1 catalog and leaves a healthy v2 sibling untouched', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    skill(join(b.project, '.claude', 'skills'), 'rotate-fixtures', 'Rotate the fixture files.');
+    await setup(b, 'claude-code');
+    const cmd = wired(b, 'claude-code');
+    // Build the project catalog first so two healthy v2 catalogs exist side by side.
+    await hook(b, cmd, { prompt: 'rotate the fixture files', session_id: 'inc-0' }, WIDE);
+    const projCat = await waitForCatalog(b, projectCatalogPrefix('claude-code'));
+    expect(projCat).toBeDefined();
+    // Downgrade ONLY the user catalog's receipt to v1 (no stale.stamp), leaving projCat healthy at v2.
+    const userReceiptPath = join(catalogRoot(b), 'claude-code-user', 'receipt.json');
+    const projReceiptPath = join(catalogRoot(b), projCat!, 'receipt.json');
+    const projGenBefore = readJson(projReceiptPath).build.generation;
+    const userRec = readJson(userReceiptPath);
+    userRec.ranker.version = 1;
+    writeFileSync(userReceiptPath, JSON.stringify(userRec, null, 2));
+    expect(existsSync(join(catalogRoot(b), 'claude-code-user', 'stale.stamp'))).toBe(false);
+    // Clear prior spawn stamps so we can verify exactly which catalog gets scheduled.
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+    const r = await hook(b, cmd, { prompt: 'deploy the widget', session_id: 'inc-1' }, WIDE);
+    expect(r.exitCode).toBe(0);
+    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'error', code: 'skill_index_incompatible' });
+    // Wait for background rebuild of claude-code-user to restore the current ranker version.
+    let rebuilt = false;
+    for (let i = 0; i < 100 && !rebuilt; i++) {
+      try { rebuilt = readJson(userReceiptPath).ranker.version === RANKER_VERSION; } catch { /* mid-write */ }
+      if (!rebuilt) await Bun.sleep(100);
+    }
+    expect(rebuilt).toBe(true);
+    expect(spawnStamps(b)).toEqual(['spawn-claude-code-user.stamp']);
+    expect(readJson(projReceiptPath).build.generation).toBe(projGenBefore);
+  });
 });
 
 const catalogRoot = (b: Box) => join(b.home, '.gbrain', 'skill-index');
@@ -737,23 +818,27 @@ describe('skill-resolver lane: hermes', () => {
   test('a 5 MB conversation_history before and after user_message is read, never refused, and still delivers within a turn budget', async () => {
     const b = await hermesBox();
     const before = history(2.5e6), after = history(2.5e6);
-    const smallMs: number[] = [], bigMs: number[] = [];
-    for (let n = 0; n < 3; n++) {
-      const small = await hook(b, hermesCmd(b), { session_id: `h2a-${n}`, extra: { user_message: 'please deploy the widget to staging' } }, WIDE);
-      expect(JSON.parse(small.stdout).context).toContain('id: "deploy-widget"');
-      smallMs.push(laneLog(b).at(-1).ms);
-      const turn = { session_id: `h2-${n}`, extra: { conversation_history: before, user_message: 'please deploy the widget to staging', later_history: after } };
-      expect(JSON.stringify(turn).length).toBeGreaterThan(5e6);
-      const r = await hook(b, hermesCmd(b), turn, WIDE);
-      expect(r.exitCode).toBe(0);
-      expect(JSON.parse(r.stdout).context).toContain('id: "deploy-widget"');
-      const big = laneLog(b).at(-1);
-      expect(big).toMatchObject({ outcome: 'delivered' });
-      bigMs.push(big.ms);
-    }
-    // Reading 5 MB adds less than one lane deadline to a small turn; a buffering or quadratic reader would not.
-    // Each side's fastest of three runs, so one turn a busy machine descheduled cannot decide it.
-    expect(Math.min(...bigMs) - Math.min(...smallMs)).toBeLessThan(LANE_DEADLINE_MS);
+    const small = { session_id: 'h2a', extra: { user_message: 'please deploy the widget to staging' } };
+    const turn = { session_id: 'h2', extra: { conversation_history: before, user_message: 'please deploy the widget to staging', later_history: after } };
+    expect(JSON.stringify(turn).length).toBeGreaterThan(5e6);
+    const r = await hook(b, hermesCmd(b), turn, WIDE);
+    expect(r.exitCode).toBe(0);
+    expect(JSON.parse(r.stdout).context).toContain('id: "deploy-widget"');
+    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'delivered' });
+    // Reading 5 MB adds less than one lane deadline of work to a small turn; a buffering or quadratic reader would not.
+    // The work is the lane's own read of the same bytes in pipe-sized chunks, timed in thread CPU (test/helpers/cpu-time.ts):
+    // a turn's wall time on a loaded runner also counts the time the process sat descheduled (51.8 ms against this bound
+    // on a GitHub shard, 91.6 ms beside 32 busy loops on 4 cores), and a process's CPU time counts the engine's JIT and GC
+    // threads, which moved a 5 MB turn by more than the bound from one run to the next. Each side's least of three.
+    const readCpuMs = async (payload: Record<string, unknown>) => {
+      const bytes = Buffer.from(JSON.stringify({ cwd: b.project, ...payload }));
+      const pipe = () => Readable.from(Array.from({ length: Math.ceil(bytes.length / 65_536) }, (_, i) => bytes.subarray(i * 65_536, (i + 1) * 65_536)));
+      const ms: number[] = [];
+      for (let n = 0; n < 3; n++) ms.push(await cpuMsAsync(async () => expect((await readHookFields(pipe(), HERMES_HOOK_FIELDS, HOOK_FIELD_CAP))?.strings['extra.user_message']).toBe('please deploy the widget to staging')));
+      return Math.min(...ms);
+    };
+    const [bigCpu, smallCpu] = [await readCpuMs(turn), await readCpuMs(small)];
+    expect(bigCpu - smallCpu).toBeLessThan(LANE_DEADLINE_MS);
   });
 
   test('a history still arriving down the pipe after the worker loaded does not spend the turn deadline (#10334)', async () => {
@@ -1051,6 +1136,118 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     const context = startContext(r);
     expect(context).toContain('id: "deploy-widget"');
     expect(context.endsWith(note)).toBe(true);
+  });
+
+  test('SessionStart still delivers pinned skills from a v1 index and schedules a background rebuild to v2', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    expect((await cli(b, ['skills', 'pin', 'add', 'deploy-widget', '--catalog', 'claude-code-user'])).exitCode).toBe(0);
+
+    // Downgrade claude-code-user index.bin and receipt.json to ranker v1 with no stale.stamp.
+    const catDir = join(catalogRoot(b), 'claude-code-user');
+    const rp = join(catDir, 'receipt.json');
+    const rec = readJson(rp);
+    rec.ranker.version = 1;
+    rec.ranker.tokenizer = 'gbrain-skill-lex-v1';
+    writeFileSync(rp, JSON.stringify(rec));
+    const ip = join(catDir, 'index.bin');
+    const bytes = Buffer.from(readFileSync(ip));
+    const hLen = bytes.readUInt32LE(8);
+    const hdr = JSON.parse(bytes.subarray(44, 44 + hLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string };
+    hdr.ranker.version = 1;
+    hdr.tokenizer = 'gbrain-skill-lex-v1';
+    const v1Hdr = Buffer.from(JSON.stringify(hdr), 'utf8');
+    expect(v1Hdr.length).toBe(hLen);
+    v1Hdr.copy(bytes, 44);
+    createHash('sha256').update(v1Hdr).digest().copy(bytes, 12);
+    writeFileSync(ip, bytes);
+    rmSync(join(catDir, 'stale.stamp'), { force: true });
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+
+    const r = await hook(b, wired(b, 'claude-code', 'SessionStart'), { source: 'startup', session_id: 'v1-start' }, WIDE);
+    expect(r.exitCode).toBe(0);
+    expect(startContext(r)).toContain('id: "deploy-widget"');
+    expect(spawnStamps(b)).toContain('spawn-claude-code-user.stamp');
+  });
+
+  test('SessionStart rebuilds incompatible claude-code-plugins with >1 MiB receipt, and UserPromptSubmit skips healthy siblings when an incompatible catalog lacks rebuild_argv', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const plugDir = join(b.root, 'plug-skills');
+    seedSkills(plugDir);
+    await buildCatalog(b, CLAUDE_PLUGINS_CATALOG, plugDir, 'claude-code');
+
+    // Downgrade claude-code-plugins to ranker v1 and pad receipt.json past the 1 MiB config cap.
+    const plugCat = join(catalogRoot(b), CLAUDE_PLUGINS_CATALOG);
+    const rp = join(plugCat, 'receipt.json');
+    const rec = readJson(rp);
+    rec.ranker.version = 1;
+    rec.ranker.tokenizer = 'gbrain-skill-lex-v1';
+    rec.extra_pad = 'p'.repeat(1_150_000);
+    writeFileSync(rp, JSON.stringify(rec));
+    const ip = join(plugCat, 'index.bin');
+    const bytes = Buffer.from(readFileSync(ip));
+    const hLen = bytes.readUInt32LE(8);
+    const hdr = JSON.parse(bytes.subarray(44, 44 + hLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string };
+    hdr.ranker.version = 1;
+    hdr.tokenizer = 'gbrain-skill-lex-v1';
+    const v1Hdr = Buffer.from(JSON.stringify(hdr), 'utf8');
+    expect(v1Hdr.length).toBe(hLen);
+    v1Hdr.copy(bytes, 44);
+    createHash('sha256').update(v1Hdr).digest().copy(bytes, 12);
+    writeFileSync(ip, bytes);
+    rmSync(join(plugCat, 'stale.stamp'), { force: true });
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+
+    // 1. SessionStart must schedule claude-code-plugins even though its receipt is >1 MiB and user catalog is already v2.
+    const rStart = await hook(b, wired(b, 'claude-code', 'SessionStart'), { source: 'startup', session_id: 'v1-plug-start' }, WIDE);
+    expect(rStart.exitCode).toBe(0);
+    expect(spawnStamps(b)).toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+
+    // 2. If the incompatible catalog has no rebuild_argv, UserPromptSubmit must NOT spuriously rebuild the healthy v2 user catalog.
+    delete rec.build.rebuild_argv;
+    writeFileSync(rp, JSON.stringify(rec));
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+    const rPrompt = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'v1-plug-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
+    expect(rPrompt.exitCode).toBe(0);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+    expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+  });
+
+  test('UserPromptSubmit does not rebuild healthy sibling catalogs when another catalog has a hand-corrupted receipt.json', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const plugDir = join(b.root, 'plug-skills-corrupt');
+    seedSkills(plugDir);
+    await buildCatalog(b, CLAUDE_PLUGINS_CATALOG, plugDir, 'claude-code');
+
+    const plugCat = join(catalogRoot(b), CLAUDE_PLUGINS_CATALOG);
+    const origPlugReceipt = readJson(join(plugCat, 'receipt.json'));
+    writeFileSync(join(plugCat, 'receipt.json'), '{not-valid-json');
+    rmSync(join(plugCat, 'stale.stamp'), { force: true });
+    rmSync(join(catalogRoot(b), 'claude-code-user', 'stale.stamp'), { force: true });
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+
+    const rPrompt = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'corrupt-rec-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
+    expect(rPrompt.exitCode).toBe(0);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+    expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
+
+    // A parseable receipt with valid schema_version + ranker but missing index (and no rebuild_argv) must also count as incompatible rather than rebuilding healthy siblings.
+    writeFileSync(join(plugCat, 'receipt.json'), JSON.stringify({
+      schema_version: origPlugReceipt.schema_version,
+      ranker: origPlugReceipt.ranker,
+      catalog: origPlugReceipt.catalog,
+    }));
+    for (const s of spawnStamps(b)) rmSync(join(catalogRoot(b), 'logs', s), { force: true });
+    const rPartial = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget', session_id: 'partial-rec-turn', hook_event_name: 'UserPromptSubmit' }, WIDE);
+    expect(rPartial.exitCode).toBe(0);
+    expect(spawnStamps(b)).not.toContain('spawn-claude-code-user.stamp');
+    expect(spawnStamps(b)).not.toContain(`spawn-${CLAUDE_PLUGINS_CATALOG}.stamp`);
   });
 });
 

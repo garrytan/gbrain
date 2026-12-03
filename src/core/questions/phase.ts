@@ -72,7 +72,7 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
     const cooldownMs = (pin.cooldown_days ?? defaultCooldownDays) * 86_400_000;
     if (!neverAttempted && pin.last_attempt_at && now - pin.last_attempt_at.getTime() < cooldownMs) continue;
     if (pin.answer_revision === 0) { candidates.push({ pin, rank: 0 }); continue; }
-    const evaluation = await evaluateAnswer(engine, pin, { readableSources: null });
+    const evaluation = await evaluateAnswer(engine, pin, { readableSources: null, worldFactsOnly: false });
     if (evaluation.stale > 0) { candidates.push({ pin, rank: 1 }); continue; }
     if (await newEvidenceSinceWatermark(engine, pin)) candidates.push({ pin, rank: 2 });
   }

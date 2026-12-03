@@ -1373,7 +1373,8 @@ impl Store {
     /// `recordRenameAlias(sourceId, oldSlug, newSlug)`: records `old -> new` in the rename history and the slug aliases
     /// ([`record_rename_alias`]) without moving a page, for the callers that moved or merged one themselves (the twin
     /// merge, the phantom redirect, the sync rename fallback). The same slug records nothing. A NUL byte in a slug is
-    /// `invalid_argument`, as in `updateSlug`'s keys.
+    /// `invalid_argument`, as in `updateSlug`'s keys; a source that does not exist is `source_not_found`, written
+    /// nothing (the foreign key SQL has).
     pub fn record_rename_alias(
         &self,
         source_id: &str,
@@ -1384,7 +1385,11 @@ impl Store {
         if old_slug == new_slug {
             return Ok(());
         }
-        self.write(|tx| record_rename_alias(tx, source_id, old_slug, new_slug))
+        self.write(|tx| {
+            // The source foreign key of `slug_rename_history` and `slug_aliases`: no source, no rows.
+            require_source(&*tx, source_id)?;
+            record_rename_alias(tx, source_id, old_slug, new_slug)
+        })
     }
 
     /// `updateSlug(oldSlug, newSlug, { sourceId })`: moves the page at `(sourceId ?? 'default',
@@ -1922,6 +1927,18 @@ mod tests {
         // A second identical record changes nothing (`ON CONFLICT`).
         store.record_rename_alias("default", "c", "a").unwrap();
         assert_eq!(rows(), [pair("a", "a"), pair("b", "a"), pair("c", "a")]);
+    }
+
+    /// SQL's `slug_rename_history` and `slug_aliases` reject a source that does not exist (foreign key), so
+    /// `recordRenameAlias` writes nothing for one, and a source created later inherits no stale lineage.
+    #[test]
+    fn record_rename_alias_for_a_missing_source_writes_nothing() {
+        let store = crate::test_support::store();
+        let err = store.record_rename_alias("ghost", "a", "b").unwrap_err();
+        assert_eq!(err.code, crate::error::SOURCE_NOT_FOUND);
+        let read = store.read().unwrap();
+        assert!(rename_rows(&*read, "ghost").unwrap().is_empty());
+        assert!(read_slug_alias(&*read, "ghost", "a").unwrap().is_none());
     }
 
     #[test]

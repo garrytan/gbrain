@@ -1,4 +1,5 @@
-//! `relation_digest_stream` gives `relation_digest`'s answer for every interval, from one read.
+//! `relation_digest_stream` (what `relation_digest` now returns) gives the answer of the collected
+//! digest (every entry decoded, then hashed) for every interval, from one read.
 
 use super::*;
 use crate::keys;
@@ -44,11 +45,19 @@ fn the_stream_equals_the_collected_digest_for_empty_bounded_and_full_intervals()
         (Some("00"), Some("01")),
     ];
     for (lo, hi) in intervals {
-        let collected = s.relation_digest(SEED, "config", lo, hi).unwrap();
+        let (lo_b, hi_b) = (bytes(lo), bytes(hi));
+        let collected = super::super::interval_digest(
+            &super::super::entries_in(&*read, "config", lo_b.as_deref(), hi_b.as_deref(), None)
+                .unwrap(),
+        );
         let streamed =
-            relation_digest_stream(&*read, "config", bytes(lo).as_deref(), bytes(hi).as_deref())
-                .unwrap();
+            relation_digest_stream(&*read, "config", lo_b.as_deref(), hi_b.as_deref()).unwrap();
         assert_eq!(streamed, collected, "{lo:?}..{hi:?}");
+        assert_eq!(
+            s.relation_digest(SEED, "config", lo, hi).unwrap(),
+            collected,
+            "{lo:?}..{hi:?}"
+        );
     }
     assert_eq!(
         relation_digest_stream(&*read, "config", None, None)

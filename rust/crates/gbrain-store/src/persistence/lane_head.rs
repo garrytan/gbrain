@@ -68,6 +68,12 @@ fn claim_request(
     let Some(mut record) = request_by_id(&*tx, &stamp.id)? else {
         return Ok(None);
     };
+    // gbrain_guard_deferred_request: a deferred row moves to running only once it is released, whoever claims it.
+    if record.state == "deferred"
+        && !super::worktree_admission::released_deferred_in(&*tx, &record)?
+    {
+        return Err(super::violation(super::DEFERRED_CLAIM_REFUSED));
+    }
     let now = env.now_micros();
     if queued_only
         && !(record.state == "queued"
@@ -82,7 +88,7 @@ fn claim_request(
     record.extra.insert("execution_token".into(), json!(token));
     record.extra.insert(
         "claim_expires_at".into(),
-        json!(iso(lease_end(now, stamp.lease_ms))),
+        json!(iso(lease_end(now, stamp.lease_ms)?)),
     );
     record
         .extra

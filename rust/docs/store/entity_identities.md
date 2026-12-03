@@ -30,7 +30,7 @@ until a restore. A source delete removes its pages first, so the family needs no
 | `brain.linkEntityIdentity({ entity_id, slug, source_id, confidence, established_by, canonical })` | true when the live page at `(source_id, slug)` was linked; false, with nothing written, when there is no live page (the TypeScript member throws `identityPageNotFound`). Re-linking moves the page. `canonical` true demotes the group's canonical member; false clears the flag; null keeps it only when the page stays in the same group. `established_at` is the write time | `linkEntityIdentityRow` |
 | `brain.unlinkEntityIdentity(entityId, slug, sourceId)` | true when the page at `(sourceId, slug)`, live or soft-deleted, was a member of `entityId` and was removed | `unlinkEntityIdentityRow` |
 | `brain.listEntityIdentities({ entity_id, slug, slug_source_id, allowed_sources, exclude_private })` | `{ entity_id, source_id, slug, title, confidence, established_by, established_at, canonical }` rows of the live members the filters keep, by entity id, canonical first, source, then slug in byte order. Filters compose (AND). `slug` keeps the groups of a live seed page with that slug (in `slug_source_id` when given, in `allowed_sources` when given, and visible under the policy). `allowed_sources` limits members and seeds. `exclude_private` is the page policy (`page_hidden`, [facts.md](facts.md)); null keeps every page. `established_at` is an ISO string; the TypeScript member makes it a `Date` | `listEntityIdentityRows` |
-| `brain.readEntityIdentityIdsForPages(sourceIds, slugs)` | `{ entity_id, source_id, slug }` of each live member whose source is listed and whose slug is listed (the cross product), by source then slug | `readEntityIdentityIdsForPages` |
+| `brain.readEntityIdentityIdsForPages(sourceIds, slugs)` | `{ entity_id, source_id, slug }` of each live member whose source is listed and whose slug is listed (the cross product), by source then slug; up to 4096 (source, slug) pairs are read by page lookup, and a longer list passes over the memberships | `readEntityIdentityIdsForPages` |
 | `brain.readCanonicalTwin(sourceId, slug)` | `{ slug, source_id }` of the live canonical members in another source of the live page's group, by source then slug, at most two | `readCanonicalTwin` |
 
 Text that holds a NUL byte is `invalid_argument` in every member, as Postgres refuses a NUL in a text parameter.
@@ -63,7 +63,9 @@ The owner's "same person" and "different people" verdicts on a group of pages (m
 
 Keys: `i 0x03 <decision_id>` holds one decision as JSON (`verdict`, `members` as given, `group_id`, `entity_id`,
 `canonical_source_id`, `canonical_slug`, `decided_by`, `decided_at_us`, `origin`, `home_source_id`, `git_blob`,
-`evidence`; a record without `evidence` reads as null). A
+`evidence`, `git_export`; a record without `evidence` or `git_export` reads as null; `git_export` is `never` on a
+decision built on private or owner-only evidence, which no reconcile writes to git, and an apply refuses any other
+value). A
 decision names its pages by `(source_id, slug)`, so a page delete or rename leaves it alone, as the table has no
 foreign key. An apply runs in one `Store::write`: the decision rows and the `dedupe:confirm` memberships change together
 or not at all, and applies run one at a time (the advisory lock of the SQL).

@@ -193,6 +193,27 @@ describe('engine parity: entity resolver reads', () => {
       expect(result).toEqual({ one: ['people'], capped: 2, retired: [], deleted: [], other: ['orgs'] });
     });
 
+  parityTest('readPrefixDirs applies the resolver privacy: a directory that holds only private pages is not named, and the cap counts readable directories',
+    { methods: ['readPrefixDirs'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const hidden: Array<[string, string]> = [['aaa-hush/alice-note', 'Alice Note A'], ['aab-hush/alice-note', 'Alice Note B'], ['people/alice-hush', 'Alice Hush']];
+      for (const [slug, title] of hidden) await engine.putPage(slug, page('note', title, { visibility: 'private' }), { sourceId: 'default' });
+      const solo = ['aaa-hush/alice-%'];
+      // Two private-only directories sort first: a read that filtered its two rows afterward would answer nothing here.
+      const crowded = ['aaa-hush/alice-%', 'aab-hush/alice-%', 'people/alice-%', 'companies/alice-%'];
+      const result = {
+        none: await engine.readPrefixDirs('default', solo, 'none'),
+        callerSolo: await engine.readPrefixDirs('default', solo, 'caller'),
+        floorSolo: await engine.readPrefixDirs('default', solo, 'floor'),
+        callerCrowded: (await engine.readPrefixDirs('default', crowded, 'caller')).length,
+        floorCrowded: (await engine.readPrefixDirs('default', crowded, 'floor')).length,
+        mixed: await engine.readPrefixDirs('default', ['people/alice-hush', 'people/alice-example'], 'caller'),
+        unset: await engine.readPrefixDirs('default', solo),
+        other: await engine.readPrefixDirs('other', ['orgs/%'], 'caller'),
+      };
+      expect(result).toEqual({ none: ['aaa-hush'], callerSolo: [], floorSolo: [], callerCrowded: 2, floorCrowded: 2, mixed: ['people'], unset: ['aaa-hush'], other: ['orgs'] });
+    });
+
   parityTest('readPrefixTitleMatches reads the live, non-retired prefix pages whose title is the name, ignoring case',
     { methods: ['readPrefixTitleMatches'] }, async (engine, backend) => {
       await seed(engine, backend);

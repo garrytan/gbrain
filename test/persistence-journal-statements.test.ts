@@ -26,6 +26,7 @@
  * The completion's synchronous-commit statement in persistence-declaration.ts is pinned against journal.ts `completeWrite`.
  * The head-blocker probe in src/core/engine-sql/head-blocker.ts is pinned against the claimable, earlier-head, sync-kind and backoff fragments.
  */
+import { SYNC_TAIL_IMPORTED_SLUGS_SQL } from '../src/core/persistence/sync-tail.ts';
 import { describe, expect, test } from 'bun:test';
 import { CLAIM_STAMP_SQL, COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, PUBLICATION_EFFECTS_SQL, publicationEffectsParams,
   REMOTE_AUTO_LINKS_CONFIG_KEY, WITHDRAWAL_EFFECTS_SQL, withdrawalEffectsParams } from '../src/core/engine-sql/persistence-journal.ts';
@@ -743,6 +744,9 @@ describe('the managed sync store sends the statements the sync built, fragments 
     expect(SYNC_STATEMENTS.tail_record_run.sql).toContain('jsonb_array_length(op_checkpoints.completed_keys)>=16');
     expect(SYNC_STATEMENTS.tail_record_pass.sql).toContain('jsonb_array_length(op_checkpoints.completed_keys)>=16');
     expect(SYNC_STATEMENTS.tail_slugs.sql.endsWith(') imported LIMIT 1001')).toBe(true);
+    // #10605: the receipt arm names the key its (source, passId) index serves, in the text the tail's own export carries.
+    expect(SYNC_STATEMENTS.tail_slugs.sql).toContain("AND r.intent ? 'passId' AND r.intent->>'passId'=p.run_id");
+    expect(SYNC_STATEMENTS.tail_slugs.sql as string).toBe(SYNC_TAIL_IMPORTED_SLUGS_SQL);
   });
   test('the in-flight statements carry the request-naming predicate', () => {
     const names = `r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[])`;

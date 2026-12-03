@@ -16,10 +16,13 @@ The TypeScript side is `src/core/rust-engine/store-members/doctor-terminal.ts`; 
 | `brain.listTerminalFailureBatch({ sourceId, windowDays, before, limit })` | the drill-down: terminal receipts of one source, newest first, each paired with its later request |
 
 The classification the SQL splices from TypeScript constants (knock-on origin and messages, the superseded-pass message, fixed-in
-builds, connector write kinds, page-removal operations, the connector retry lineage depth) goes in with each call as `rules`, so
+builds, connector write kinds, page-removal operations, the connector retry lineage depth, and for GST-3450 the managed-sync page
+write kinds and the caller page-content operations) goes in with each call as `rules`, so
 the store tests the same strings the SQL does and a constant changed in TypeScript cannot drift from it. The store ports the
 classification (`recovery`, `terminal`, `ended`, `routed_message`, `knock_on`, `historical_by_build`, `schema_missing`,
-`connector_retry` with its lineage depth) and the supersession and pass-superseded resolution.
+`connector_retry` with its lineage depth) and the supersession and pass-superseded resolution. A refused managed-sync page import or
+delete that a later committed write of the page settles (a caller page write or removal, or a request bound to a worktree) is
+`settled`: it stays resolved and in the totals, but leaves the last-24-hours and daily counts, as in the SQL.
 
 Differences from the SQL a caller can see on a Rust brain:
 

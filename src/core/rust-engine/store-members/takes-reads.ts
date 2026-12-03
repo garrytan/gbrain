@@ -108,8 +108,22 @@ export const hasCodeEdgesSymbol: StoreMember<[sourceId: string], boolean> = (bra
   storeCall({ member: 'hasCodeEdgesSymbol' }, () => brain.hasCodeEdgesSymbol(sourceId));
 
 /** The holder's 25 heaviest active resolved takes (the calibration pattern drill-down). */
-export const listTopResolvedTakesForHolder: StoreMember<[holder: string], HolderResolvedTakeRow[]> =
-  (brain, holder) => storeCall({ member: 'listTopResolvedTakesForHolder' }, () => brain.listTopResolvedTakesForHolder(holder));
+export const listTopResolvedTakesForHolder: StoreMember<[holder: string, holders?: readonly string[]], HolderResolvedTakeRow[]> = async (brain, holder, holders) => {
+  const read = (one: string): Promise<HolderResolvedTakeRow[]> => storeCall({ member: 'listTopResolvedTakesForHolder' }, () => brain.listTopResolvedTakesForHolder(one));
+  if (!holders || holders.length < 2) return read(holder);
+  // Owner-holder aliases: the store reads one holder per call, so merge the calls in the SQL's order (weight, then
+  // `since_date` newest first with NULLs first as a descending sort puts them, then the lowest id) and keep 25.
+  const rows = (await Promise.all([...new Set(holders)].map(read))).flat();
+  const date = (r: HolderResolvedTakeRow): string | null => r.since_date ?? null;
+  rows.sort((a, b) => {
+    if (a.weight !== b.weight) return b.weight - a.weight;
+    const [da, db] = [date(a), date(b)];
+    if (da !== db) return da === null ? -1 : db === null ? 1 : da < db ? 1 : -1;
+    const [ia, ib] = [BigInt(a.id), BigInt(b.id)];
+    return ia < ib ? -1 : ia > ib ? 1 : 0;
+  });
+  return rows.slice(0, 25);
+};
 
 /** The five oldest abandoned high-conviction takes (the calibration abandoned-threads card). */
 export const listAbandonedTakes: StoreMember<[], AbandonedTakeRow[]> =

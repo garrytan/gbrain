@@ -19,10 +19,11 @@ import { expectControlsAreCaught, expectNoHookModules, expectSameEngineObject, e
 const d = hasDatabase() ? describe : describe.skip;
 const homes: string[] = [];
 const closers: Array<() => Promise<void>> = [];
+// Dropping the four arm databases WITH (FORCE) takes longer than bun's 5 s default hook timeout on a loaded machine.
 afterAll(async () => {
   for (const close of closers.splice(0)) await close();
   for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
+}, 60_000);
 
 async function freshDatabase(): Promise<string> {
   const db = await isolatedPersistencePostgres(process.env.DATABASE_URL!);

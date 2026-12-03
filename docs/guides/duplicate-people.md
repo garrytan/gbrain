@@ -28,7 +28,7 @@ pages it pairs with are not copies of each other (different emails, say), every 
 | C3 | an account id both hold, names agree | link |
 | C4 | same full name and company, two or more pages that link both, no other page of that name | wait (counted first) |
 | C5 | the names agree and nothing else is shared | wait, likeliest first |
-| C6 | a contradiction: different account ids, a role mailbox like team@, a value a third page also holds, or an id that a page with another name also holds (ids copied between cofounders' pages) | wait |
+| C6 | a contradiction: different account ids, a role or household mailbox (such as team@, support42@, team-name@, or name.family@), an organization or release GitHub account (such as releases-* or engineering-*) or a LinkedIn organization/company page, a corporate alias shared beside two different work mailboxes on that domain, a value a third page also holds, or an id that a page with another name also holds (ids copied between cofounders' pages) | wait |
 | C7 | two pages in one source with the same name and a shared id | collapse into one with `gbrain dedupe auto` |
 | M1 | a chat handle (phone or email) only one person page holds belongs, in your chats, to someone with the other page's name | link |
 | X1 | a web search for each page, with a different clue, finds the same profile | link |
@@ -71,10 +71,16 @@ hide speakers and make a group chat look one-to-one, so a part is never used.
 ## Web search (Exa)
 
 Web search is off unless you set `EXA_API_KEY` and turn it on with `gbrain config set dedupe.exa on`. When it is
-on, for pairs that would otherwise wait, each page's name plus one company or job title is sent to Exa (a paid web
-search service) and nothing else: no email addresses, phone numbers, page text or anything about you, and never for a
-page that not every reader may read (a private visibility or privacy label such as `confidentiality: secret`, named
-readers, a folder rule, or an owner-only source), marked family or about a minor.
+on, for pairs that would otherwise wait, Exa (a paid web search service) receives each page's name and one work clue.
+The usual company or job title comes first. If both are missing, GBrain checks the frontmatter fields
+`current_company`, `org`, `affiliation`, `works_at` and `headline` in that order. Next it tries `domain` and `website`,
+using only the company label (for example, `acme-example` from `acme-example.com`). It accepts bare company sites
+under common suffixes, with optional `www`, and skips email providers and sites with a path, query or fragment.
+Finally it can use the title of a single unrestricted company from the person's `works_at` links.
+
+The query never includes email addresses, phone numbers, page text, notes or link context. Pages that not every
+reader may read (because of a privacy label such as `confidentiality: secret`, named readers, a folder rule or an
+owner-only source), family pages and pages about minors are never searched.
 
 ```bash
 gbrain dedupe classes --exa --dry-run   # how many searches, what they would cost; sends nothing
@@ -87,7 +93,8 @@ twice. A run stops at `dedupe.exa_run_cap` searches (default 2,000) or when the 
 `dedupe.exa_total_cap_usd` in total (default $25), priced at the dearest search seen so far in the run, so one search
 can go over by at most its own price; `dedupe.exa_spent_usd` holds what has been spent, and a search that failed after
 it was sent counts as spent. Only one live run goes at a time: a second one sends nothing and reports `busy`. Each page
-is read again just before its search goes out, so a page made private or renamed during a run is dropped, not sent.
+and any company supplying its clue are checked again just before the search goes out. If a page becomes private or
+the query changes during a run, the original search is dropped, not sent.
 
 ## Sampling a class
 
@@ -104,15 +111,23 @@ pair same, different or unsure; a class with more than 2 wrong in 100 stays manu
 joins only classes that passed a labelled sample, today C2 and C7:
 
 - **C2 is linked.** An email or phone that only these two person pages hold, in two sources, with names that differ only
-  in form (a one-word handle or card label beside a name). Two full names that disagree are held, and so are a title
-  with a digit in it and a one-word title that is a common first name, since those read as a different person as often
-  as a handle.
-- **C7 is collapsed.** Two person pages in one source with the same name and a shared id, email or phone are one page
-  kept twice. The newer page gets `merged_into: <the older page's slug>` and a `dedupe_collapse` record; the older
-  page gets the newer one's title and aliases in `aliases`. Lookups, links, search and mentions follow `merged_into`,
-  and the newer page keeps its body: nothing is deleted or renamed. With a repository, both files change in one commit
-  (its parent is the backup); without one, both pages are edited through the page history (`gbrain revert` works too).
-  A read-only source (a mirror or a URL clone) and a file with edits not committed yet are left out.
+  in form: a one-word handle or card label beside a name, an attested transliteration variant of the same full name
+  (such as Aleksandr/Alexander or Dmitry/Dmitri with the same surname), or the same given name with a recorded
+  maiden or former surname (in explicit frontmatter fields such as `maiden_name`/`former_name`, a full-name `aliases`
+  entry carrying that surname, or explicit prose such as `née`). Two full names that otherwise disagree (such as an
+  executive and assistant sharing one email, or gendered pairs such as Terry/Terri), a title with a digit in it, and a
+  one-word title that is a common first name stay held.
+- **C7 is collapsed.** Two person pages in one source with the same name and a shared personal id, email or phone are
+  one page kept twice. Shared role or household mailboxes, corporate team aliases paired with distinct personal
+  mailboxes on the same domain, organization or release GitHub accounts, and LinkedIn company/organization URLs route
+  to C6 and never collapse. The newer page gets `merged_into: <the older page's slug>` and a `dedupe_collapse` record
+  (recording `store: git` or `store: database` so undo updates the matching store); the older page gets the newer one's
+  title and aliases in `aliases`. Lookups, links, search and mentions follow `merged_into`, and the newer page keeps
+  its body: nothing is deleted or renamed. With an owned git repository (when write-through is enabled), both files
+  change in one commit (its parent is the backup); without an owned git repository, on a `--db-only` brain, or with
+  `sync.write_through` off, both pages are updated in the database through page history (`gbrain revert` works too),
+  never rewriting unbound Markdown files on disk. A read-only or remote-owned source and a file with edits not
+  committed yet are left out.
 
 Auto leaves out a pair with a family, minor or non-person page or a page not every reader may read (private
 visibility, named readers, a privacy label, a folder rule or an owner-only source, with or without a repository), a

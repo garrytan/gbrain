@@ -1511,7 +1511,7 @@ impl Store {
                 // A shell holds no inline body and no hash until a flip publishes one, as in PGLite.
                 compiled_truth: PageText::null(),
                 timeline: PageText::null(),
-                frontmatter: meta.frontmatter.clone().unwrap_or_default(),
+                frontmatter: meta.frontmatter.clone().unwrap_or_default().into(),
                 content_hash: None,
                 chunker_version: Some(smallint_chunker_version(meta)?.unwrap_or(0)),
                 source_path: meta.source_path.clone(),
@@ -1683,7 +1683,7 @@ impl Store {
             page.page_type = page_type.clone();
             page.page_kind = meta_page_kind(meta);
             page.title = clean(&meta.title);
-            page.frontmatter = meta.frontmatter.clone().unwrap_or_default();
+            page.frontmatter = meta.frontmatter.clone().unwrap_or_default().into();
             page.compiled_truth = PageText::null();
             page.timeline = PageText::null();
             page.content_hash = Some(body.content_hash.clone());
@@ -2229,9 +2229,12 @@ impl Store {
     }
 
     /// `lockBodyStagingState(stagingId)`: the staging's state, or `None` when no staging has that
-    /// id (PGLite's `SELECT state ... FOR UPDATE`; a store write already holds the brain). A value
+    /// id (PGLite's `SELECT state ... FOR UPDATE`, skipped while explicit transactions hold the writer
+    /// (`serialized_transactions`), which this fn asserts). A value
     /// that is not a uuid is refused, as the `::uuid` cast refuses it.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_body_staging_state_refuses_when_the_staging_moved`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_body_staging_state(&self, staging_id: &str) -> Result<Option<String>> {
+        self.assert_serialized_transactions("lockBodyStagingState")?;
         let id = staging_id_arg(staging_id)?;
         let read = self.read()?;
         let record: Option<StagingRecord> = get_json(&*read, &staging_key(&id))?;
@@ -3077,6 +3080,66 @@ mod segment_chunk_tests {
             ),
             (&json!("segmented"), &json!(1), &json!(8), &Value::Null)
         );
+    }
+
+    /// PGLite's `readPageSnapshot` and `readPageSnapshotsBatch` add `bodyGeneration` (the page's
+    /// live body generation) to the snapshot of a segmented page only: a published page and an
+    /// unpublished shell (generation 0) carry it, an inline page has no such key.
+    #[test]
+    fn a_segmented_page_snapshot_carries_its_body_generation_single_and_batched() {
+        let store = crate::test_support::store();
+        published(&store);
+        store
+            .create_segmented_page_shell(
+                "notes/shell",
+                &serde_json::from_value(json!({"type": "note", "title": "Shell"})).unwrap(),
+                &ShellOptions {
+                    source_id: Some("default".into()),
+                },
+            )
+            .unwrap();
+        store
+            .put_page(
+                "notes/inline",
+                &crate::pages::PageInput {
+                    page_type: "note".into(),
+                    title: "Inline".into(),
+                    compiled_truth: "body".into(),
+                    ..crate::pages::PageInput::default()
+                },
+                &crate::pages::PutPageOptions::default(),
+            )
+            .unwrap();
+        let slugs = ["notes/a", "notes/shell", "notes/inline"];
+        let single: Vec<Option<Value>> = slugs
+            .iter()
+            .map(|slug| {
+                store
+                    .read_page_snapshot(slug, &crate::pages::ReadScope::default())
+                    .unwrap()
+                    .unwrap()
+                    .get("bodyGeneration")
+                    .cloned()
+            })
+            .collect();
+        assert_eq!(single, [Some(json!(1)), Some(json!(0)), None]);
+        let refs: Vec<crate::page_ops::PageRef> = slugs
+            .iter()
+            .map(|slug| crate::page_ops::PageRef {
+                slug: (*slug).into(),
+                source_id: "default".into(),
+            })
+            .collect();
+        let batch = store
+            .read_page_snapshots_batch(&refs, &crate::page_ops::SnapshotBatchOptions::default())
+            .unwrap();
+        let batched: Vec<Option<Value>> = batch["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|snapshot| snapshot.get("bodyGeneration").cloned())
+            .collect();
+        assert_eq!(batched, single);
     }
 
     #[test]
@@ -4286,7 +4349,7 @@ impl Store {
             tags.sort();
             out.push(json!({
                 "id": v.id, "page_id": v.page_id, "generation": v.body_generation, "slug": page.slug, "title": v.title,
-                "type": v.page_type, "frontmatter": crate::jsonb::order_map(v.frontmatter.clone()), "tags": tags,
+                "type": v.page_type, "frontmatter": crate::jsonb::order_map((*v.frontmatter).clone()), "tags": tags,
             }));
             if out.len() == 5000 {
                 break;

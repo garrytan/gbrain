@@ -9,6 +9,7 @@ import { servedBrainFor } from '../rust-engine/served/store-returning.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { RustEngine } from '../rust-engine.ts';
 import { storeCall } from '../rust-engine/store-members/common.ts';
+import { brainWithCallDeadline } from '../rust-engine/optimistic-transaction.ts';
 import type { StoreBrain } from '../rust-engine/store.ts';
 import type { SkillRetentionCapacity, SkillRetentionStatus } from './retention.ts';
 import { SHARED_SKILL_RETENTION_LIMITS, type StoredSkillRevision } from './model.ts';
@@ -26,10 +27,13 @@ async function call<T>(engine: BrainEngine, member: string, run: (brain: StoreBr
   // A served Rust client has no store of its own: the store calls cross to the brain server (served/store-returning.ts).
   const served = servedBrainFor(engine);
   if (served) return await storeCall({ member }, () => run(served as StoreBrain)) as T;
-  const rust = engine as unknown as RustEngine & { _admit(member: string): Promise<void>; storeFor(member: string): Promise<{ brain: StoreBrain }> };
-  await rust._admit(member);
-  const brain = (await rust.storeFor(member)).brain;
-  return await storeCall({ member }, () => run(brain)) as T;
+  const rust = engine as unknown as RustEngine & { storeFor(member: string): Promise<{ brain: StoreBrain }> };
+  return rust._runAdmitted(member, async () => {
+    // In multi-user mode the store call takes the caller's deadline (the owner's dispatch deadline or the transaction's).
+    const base = (await rust.storeFor(member)).brain;
+    const brain = rust.multiuser ? brainWithCallDeadline(base) : base;
+    return await storeCall({ member }, () => run(brain)) as T;
+  });
 }
 
 export interface RustSkillSource { id: string; incarnation: string; archived: boolean; local_path: string | null; aliases: string[] }

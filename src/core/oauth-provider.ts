@@ -1082,7 +1082,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
         principal: { kind: 'legacy_token', id: String(legacyRows[0].id) },
         ...withAttestRight(await tokenMemberBinding(this.sql, legacyRows[0], legacyRows[0].created_at, this.engine), legacyRows[0], 'legacy'),
         clientName: name,
-        scopes: grant.scopes,
+        scopes: grant.scopes, grantRevision: grant.revision,
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
         expiresAt: Math.floor(Date.now() / 1000) + 365 * 24 * 3600, // Legacy tokens never expire — set 1yr future
         // #3242 parity: hasSourceGrant=false only on the historical no-grant
@@ -1155,9 +1155,9 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
 
   async sweepExpiredTokens(): Promise<number> {
     const now = Math.floor(Date.now() / 1000);
-    // With an engine, the sweep runs through the engine member (engine-sql/access-credentials.ts OAUTH_SWEEP_SQL, the same
-    // two statements), so a store with no raw SQL (the Rust engine) sweeps too.
-    if (this.engine) return this.engine.deleteExpiredOauthCredentials(now);
+    // With an engine, the sweep runs through the engine member (engine-sql/access-credentials.ts OAUTH_SWEEP_SQL), so a store
+    // with no raw SQL (the Rust engine) sweeps too; the rotation sweep (#10485) follows on both paths (0 with no raw SQL).
+    if (this.engine) return (await this.engine.deleteExpiredOauthCredentials(now)) + await this.grants.sweepExpiredRotations();
     // F6 hardening: postgres.js and PGLite expose deleted-row count on
     // different shapes; `(result as any).count` returned 0 on at least one
     // engine even when rows were deleted, and codes were never counted at
@@ -1168,7 +1168,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
     const deletedCodes = await this.sql`
       DELETE FROM oauth_codes WHERE expires_at < ${now} RETURNING 1
     `;
-    return result.length + deletedCodes.length;
+    return result.length + deletedCodes.length + await this.grants.sweepExpiredRotations();
   }
 
   // -------------------------------------------------------------------------

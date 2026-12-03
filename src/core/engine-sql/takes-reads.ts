@@ -677,11 +677,37 @@ export const TOP_RESOLVED_TAKES_SQL = `SELECT t.id::text AS id, p.slug AS page_s
            ORDER BY t.weight DESC, t.since_date DESC, t.id
            LIMIT 25`;
 
-/** The holder's 25 heaviest active resolved takes, newest `since_date` first within a weight, then the lowest id, on any page. */
-export async function listTopResolvedTakesForHolder(tx: Raw, holder: string): Promise<HolderResolvedTakeRow[]> {
-  const rows = await tx.executeRaw<HolderResolvedTakeRow>(TOP_RESOLVED_TAKES_SQL, [holder]);
+/** The same read for owner-holder aliases: a take of any of `$1` (GST-4658). */
+export const TOP_RESOLVED_TAKES_FOR_HOLDERS_SQL = TOP_RESOLVED_TAKES_SQL.replace('t.holder = $1', 't.holder = ANY($1::text[])');
+
+/**
+ * The holder's 25 heaviest active resolved takes, newest `since_date` first within a weight, then the lowest id, on any
+ * page. With two or more `holders` (owner-holder aliases) a take of any of them counts, and `holder` is ignored.
+ */
+export async function listTopResolvedTakesForHolder(tx: Raw, holder: string, holders?: readonly string[]): Promise<HolderResolvedTakeRow[]> {
+  const rows = holders && holders.length > 1
+    ? await tx.executeRaw<HolderResolvedTakeRow>(TOP_RESOLVED_TAKES_FOR_HOLDERS_SQL, [[...holders]])
+    : await tx.executeRaw<HolderResolvedTakeRow>(TOP_RESOLVED_TAKES_SQL, [holder]);
   return rows.map(r => ({ id: String(r.id), page_slug: r.page_slug, row_num: Number(r.row_num), claim: r.claim, weight: Number(r.weight),
     resolved_quality: r.resolved_quality ?? null, since_date: r.since_date ?? null }));
+}
+
+/**
+ * The 25 heaviest active resolved takes across the owner's holder aliases (`resolveOwnerHolders().holders`): the single
+ * read of each holder, merged in its order (weight, then newest `since_date` with a null first, then the lowest id) and
+ * cut to 25. One holder is the single read. Composed over the member so the three engines answer it alike.
+ */
+export async function listTopResolvedTakesForHolders(
+  reader: { listTopResolvedTakesForHolder(holder: string): Promise<HolderResolvedTakeRow[]> },
+  holders: readonly string[],
+): Promise<HolderResolvedTakeRow[]> {
+  if (holders.length === 1) return reader.listTopResolvedTakesForHolder(holders[0]!);
+  const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+  const rows = (await Promise.all([...new Set(holders)].map((holder) => reader.listTopResolvedTakesForHolder(holder)))).flat();
+  return rows.sort((a, b) =>
+    b.weight - a.weight
+    || (a.since_date === b.since_date ? 0 : a.since_date === null ? -1 : b.since_date === null ? 1 : byBytes(b.since_date, a.since_date))
+    || (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0)).slice(0, 25);
 }
 
 /** An abandoned high-conviction take as the calibration abandoned-threads card shows it. */

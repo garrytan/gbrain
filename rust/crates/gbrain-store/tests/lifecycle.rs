@@ -53,7 +53,7 @@ fn embedded_one_owner_a_second_open_of_a_live_brain_is_refused_and_the_first_kee
 /// first keeps working. Twin of `embedded_one_owner_a_second_open_of_a_live_brain_is_refused_and_the_first_keeps_working`;
 /// pending on the server lane (the raw second-open refusal stays a permanent invariant of the raw store).
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn a_second_open_of_a_live_brain_becomes_a_client_and_the_first_keeps_working_multi_writer() {
     common::mu::pending_member::<()>(common::mu::L3_SERVER, "a second opener becomes a client")
         .unwrap_or_else(|e| panic!("{e}"));
@@ -335,9 +335,15 @@ fn a_format_1_brain_is_upgraded_on_open_and_keeps_its_counts() {
 #[test]
 fn an_older_build_refuses_a_brain_in_the_new_format() {
     // What an older build does with this build's brains: `check_version` refuses any version it
-    // does not list. This build lists 1 to 4; the oldest one is 1.
-    assert_eq!(gbrain_store::FORMAT_VERSIONS, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    // does not list. This build lists formats 1 to 9, then 12, 13, 14, the seeded-store number 19 and its
+    // own (never pinned as a literal): formats 10, 11 and 15 to 18 belong to other branches and are not opened.
+    // The native number is its own: only a seeded store is written at 19.
+    let mut own: Vec<u32> = (1..=9).collect();
+    own.extend([12, 13, 14, 19, FORMAT_VERSION]);
+    assert_eq!(gbrain_store::FORMAT_VERSIONS, own.as_slice());
     assert_eq!(gbrain_store::FORMAT_VERSIONS.first(), Some(&1));
+    assert_eq!(gbrain_store::SEEDED_FORMAT_VERSION, 19);
+    assert_ne!(FORMAT_VERSION, gbrain_store::SEEDED_FORMAT_VERSION);
     assert_eq!(gbrain_store::FORMAT_VERSIONS.last(), Some(&FORMAT_VERSION));
 }
 

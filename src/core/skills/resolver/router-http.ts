@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 export const PICKER_PROVIDERS = ['anthropic', 'openai', 'google', 'compat'] as const;
 export type PickerProvider = (typeof PICKER_PROVIDERS)[number];
-export interface PickerRequest { model: string; system: string; message: string; maxTokens: number; signal: AbortSignal; baseUrl?: string; extraBody?: Record<string, unknown> }
+export interface PickerRequest { model: string; system: string; message: string; maxTokens: number; signal: AbortSignal; cacheSystem?: boolean; baseUrl?: string; extraBody?: Record<string, unknown> }
 /** A reply; usage.input counts only uncached input tokens, and usage is null when the provider reported no token counts. */
 export interface PickerReply { text: string; refused: boolean; usage: { input: number; cacheRead: number; cacheWrite: number; output: number } | null }
 
@@ -61,12 +61,16 @@ const ANTHROPIC_ADAPTIVE = /^claude-(opus|fable)-5/;
 const ANTHROPIC_BETWEEN_TOOLS = /^claude-sonnet-5-5/;
 /** OpenAI models that refuse reasoning effort 'none' (the 6.x Astra models and every Sol after gpt-6-sol) get 'low'; checked live on 2026-11-22. */
 const OPENAI_EFFORT_LOW = /^gpt-6(\.\d+)?-astra$|^gpt-6\.\d+-sol$/;
+/** Google models whose lowest thinkingLevel is 'low' ('minimal' returns HTTP 400; matches GEMINI_THINKING_LEVEL_FLOOR in src/core/ai/thinking-off.ts). */
+const GOOGLE_THINKING_LOW = /^gemini-(?:3\.[78]-flash(?!-lite)|3(?:\.1)?-pro|4-(?:hydrogen|carbon|argon|neon))(?:-|$)/i;
 
 /** True when `model` (provider:id) reasons before it answers, so its reasoning tokens count against the output cap. */
 export function pickerReasons(model: string): boolean {
   const provider = providerOf(model);
   const id = model.slice(model.indexOf(':') + 1);
-  return provider === 'anthropic' ? ANTHROPIC_ADAPTIVE.test(id) : provider === 'openai' && OPENAI_EFFORT_LOW.test(id);
+  if (provider === 'anthropic') return ANTHROPIC_ADAPTIVE.test(id);
+  if (provider === 'openai') return OPENAI_EFFORT_LOW.test(id);
+  return provider === 'google' && GOOGLE_THINKING_LOW.test(id);
 }
 
 function anthropicThinking(model: string): Record<string, unknown> {
@@ -99,9 +103,12 @@ export async function pickerChat(req: PickerRequest, key: string, env: NodeJS.Pr
   const provider = providerOf(req.model);
   const model = req.model.slice(req.model.indexOf(':') + 1);
   if (provider === 'anthropic') {
+    const systemBlock = req.cacheSystem === false
+      ? { type: 'text', text: req.system }
+      : { type: 'text', text: req.system, cache_control: { type: 'ephemeral' } };
     const j = await post(`${base(env, 'ANTHROPIC_BASE_URL', 'https://api.anthropic.com')}/v1/messages`, { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, {
       model, max_tokens: req.maxTokens, ...anthropicThinking(model),
-      system: [{ type: 'text', text: req.system, cache_control: { type: 'ephemeral' } }], messages: [{ role: 'user', content: req.message }],
+      system: [systemBlock], messages: [{ role: 'user', content: req.message }],
     }, req.signal);
     const u = j.usage;
     return { text: (j.content ?? []).filter((b: any) => b?.type === 'text').map((b: any) => b.text).join(''), refused: j.stop_reason === 'refusal',
@@ -128,11 +135,11 @@ export async function pickerChat(req: PickerRequest, key: string, env: NodeJS.Pr
   }
   const j = await post(`${base(env, 'GOOGLE_GENERATIVE_AI_BASE_URL', 'https://generativelanguage.googleapis.com')}/v1beta/models/${encodeURIComponent(model)}:generateContent`, { 'x-goog-api-key': key }, {
     systemInstruction: { parts: [{ text: req.system }] }, contents: [{ role: 'user', parts: [{ text: req.message }] }],
-    generationConfig: { maxOutputTokens: req.maxTokens, temperature: 0, thinkingConfig: { thinkingLevel: 'minimal' } },
+    generationConfig: { maxOutputTokens: req.maxTokens, temperature: 0, thinkingConfig: { thinkingLevel: GOOGLE_THINKING_LOW.test(model) ? 'low' : 'minimal' } },
   }, req.signal);
   const u = j.usageMetadata;
   const cand = j.candidates?.[0];
   const cached = u?.cachedContentTokenCount ?? 0;
-  return { text: (cand?.content?.parts ?? []).map((p: any) => p?.text ?? '').join(''), refused: cand?.finishReason === 'SAFETY' || Boolean(j.promptFeedback?.blockReason),
+  return { text: (cand?.content?.parts ?? []).filter((p: any) => !p?.thought).map((p: any) => p?.text ?? '').join(''), refused: cand?.finishReason === 'SAFETY' || Boolean(j.promptFeedback?.blockReason),
     usage: counts(u?.promptTokenCount - cached, u?.candidatesTokenCount + (u?.thoughtsTokenCount ?? 0), cached) };
 }

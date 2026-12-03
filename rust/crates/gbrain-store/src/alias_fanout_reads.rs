@@ -25,7 +25,7 @@ use crate::aliases::DerivedAliasValue;
 use crate::error::{Result, STORE_CORRUPT, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::kv::{KvRead, scan_prefix};
-use crate::pages::{all_pages, read_page};
+use crate::pages::read_page;
 use crate::{Store, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -147,7 +147,8 @@ impl Store {
         let types = key_texts(MEMBER, &q.types)?;
         let read = self.read()?;
         let mut hits = Vec::new();
-        for page in all_pages(&*read)? {
+        // Only pages whose lower-cased title is listed can match (`keyed_index.rs`).
+        for page in crate::keyed_index::pages_titled(&*read, titles.iter().copied())? {
             if page.deleted_at_us.is_some()
                 || !sources.contains(page.source_id.as_str())
                 || !types.contains(page.page_type.as_str())
@@ -215,12 +216,26 @@ impl Store {
         Ok(out)
     }
 
-    /// `readPageTitle`: the title of the page at `(source_id, slug)`, soft-deleted pages included;
-    /// `None` with no page.
-    pub fn read_page_title(&self, source_id: &str, slug: &str) -> Result<Option<String>> {
+    /// `readPageTitle(sourceId, slug, policy)`: the title of the page at `(source_id, slug)`,
+    /// soft-deleted pages included; `None` with no page. Under a page policy only a live page the
+    /// policy does not hide has a title: the check and the read are one snapshot.
+    pub fn read_page_title(
+        &self,
+        source_id: &str,
+        slug: &str,
+        policy: Option<&PrivacyPolicy>,
+    ) -> Result<Option<String>> {
         reject_nul("readPageTitle", [source_id, slug])?;
         let read = self.read()?;
-        Ok(read_page(&*read, source_id, slug)?.map(|p| p.title))
+        let Some(page) = read_page(&*read, source_id, slug)? else {
+            return Ok(None);
+        };
+        if let Some(policy) = policy
+            && (page.deleted_at_us.is_some() || page_hidden(&*read, &page, policy)?)
+        {
+            return Ok(None);
+        }
+        Ok(Some(page.title))
     }
 
     /// `readPageAliasRows`: every alias row of a listed slug in a listed source, as `{ slug,
@@ -429,14 +444,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            store.read_page_title("default", "people/a").unwrap(),
+            store.read_page_title("default", "people/a", None).unwrap(),
             Some("ACME example".to_string())
         );
         assert_eq!(
-            store.read_page_title("default", "people/none").unwrap(),
+            store
+                .read_page_title("default", "people/none", None)
+                .unwrap(),
             None
         );
-        let nul = store.read_page_title("default", "a\0b").unwrap_err();
+        let nul = store.read_page_title("default", "a\0b", None).unwrap_err();
         assert_eq!(nul.code, crate::error::INVALID_ARGUMENT);
         let nul = store
             .find_pages_by_titles(&TitleQuery {

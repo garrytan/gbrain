@@ -40,7 +40,7 @@
  * ends `skill_resolver_plugin_not_installed` with the commands still to run.
  */
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
@@ -49,11 +49,13 @@ import { buildSkillIndex, catalogStatus } from '../skills/resolver/build.ts';
 import { ResolverError } from '../skills/resolver/errors.ts';
 import { logsDir, skillIndexRoot } from '../skills/resolver/paths.ts';
 import { readDirSources } from '../skills/resolver/sources.ts';
-import { openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, resolveOpenclawWorkspace } from './brain-first.ts';
-import { openclawSkillLoaderJs, openclawSkillWorkerJs } from './openclaw-skill-plugin-code.ts';
-import { openclawPluginRegistered, runOpenclawCli } from './openclaw-turn-plugin.ts';
+import { canonicalizePath, direntExists, openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, resolveOpenclawWorkspace } from './brain-first.ts';
+import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawSkillLoaderJs, openclawSkillWorkerJs } from './openclaw-skill-plugin-code.ts';
+import { openclawConfigHasLoadPath, openclawConfigHasPluginRecord, openclawPluginInstallRecordNeedsCanonicalize, openclawPluginLoadPathsCleanupArgv, openclawPluginRegistered, removeOpenclawPluginEntry, runOpenclawCli, runOpenclawInstallAndCanonicalize, runOpenclawUninstallAndPrune } from './openclaw-turn-plugin.ts';
+import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { catalogSkillPaths, pinnedBlockFor, type PinClass } from './skill-pins.ts';
 import { readResolverConfig } from './skill-resolver-config.ts';
+import { effectiveSendGuard, readSendGuardOptin, recordSendGuardOptin, removeSendGuardOptin, SEND_GUARD_LIST_PIN, SEND_GUARD_PLUGIN_VERSION, sendGuardConfigured, sendGuardEntry, sendGuardFix, sendGuardReinstall, type SendGuardAgentFields, type SendGuardTuning } from './openclaw-send-guard.ts';
 import { laneTurnSettings } from '../skills/resolver/config.ts';
 
 export const OPENCLAW_SKILL_PLUGIN_ID = 'gbrain-skill-resolver';
@@ -61,12 +63,14 @@ export const OPENCLAW_SKILL_STATE_FILE = 'openclaw-skill-resolver.json';
 export const OPENCLAW_TOP_K_DEFAULT = 3;
 export const OPENCLAW_FLOOR_DEFAULT = 'description';
 export type OpenclawSkillMode = 'live' | 'shadow' | 'off';
+/** Session classes that --suggest-in accepts (cron and relay are opt-in fail-closed read-only classes, off by default). */
+export type OpenclawSuggestClass = PinClass | 'cron' | 'relay';
 
 export interface OpenclawSkillRoot { dir: string; source: string }
 /** How the agent's model may read files by path: anywhere, only inside its workspace (tools.fs.workspaceOnly), or not at all (a sandbox). */
 export type OpenclawPathReads = 'any' | 'workspace' | 'none';
 
-export interface OpenclawSkillAgentState {
+export interface OpenclawSkillAgentState extends SendGuardAgentFields {
   mode: OpenclawSkillMode;
   catalog: string;
   /** The skill roots in OpenClaw's precedence, highest first (what the catalog is built from). */
@@ -87,6 +91,14 @@ export interface OpenclawSkillAgentState {
   /** The owner-session pins (the session-start brief when pins_route is first_turn). */
   pinned_block: string;
   pinned_ids: string[];
+  /** The owner's session-start brief (pins added with --brief): once per owner session and again after a compaction or reset, whatever pins_route says. */
+  brief_block?: string;
+  brief_ids?: string[];
+  /** One line from the operator (--operator-rule) sent on every owner turn, and one for conversations (--conversation-operator-rule), while the mode is live. */
+  operator_rule?: string;
+  conversation_operator_rule?: string;
+  /** --require-owner-sender: with no memory audience from OpenClaw, the main session is the owner's only for a turn from one of owner_sender_ids (none set: never). */
+  require_owner_sender?: boolean;
   /** The pins for conversations (groups, channels, other people's DMs), every turn. */
   conversation_pinned_block?: string;
   conversation_pinned_ids?: string[];
@@ -94,18 +106,29 @@ export interface OpenclawSkillAgentState {
   host_hidden?: string[];
   /** The catalog's build time (receipt build.built_at) the pins were rendered from; after a rebuild the plugin withholds conversation pins until a refresh renders them again. */
   pins_built_at?: string | null;
-  /** The session classes that get suggestions (relay, cron, heartbeat, webhook and internal turns never do); absent means both. */
-  suggest_classes?: PinClass[];
+  /** The session classes that get suggestions (cron and relay are opt-in read-only non-owner classes; heartbeat, webhook and internal turns never do); absent means owner and conversation. */
+  suggest_classes?: OpenclawSuggestClass[];
   owner_sender_ids: string[];
+  /** --owner-skill: skill names kept to the owner's sessions whatever copy OpenClaw loads (a host-local copy without `audience: owner` included): never suggested or pinned in a conversation. */
+  owner_skill_ids?: string[];
 }
+/** The longest operator rule line (--operator-rule, --conversation-operator-rule). */
+export const OPERATOR_RULE_MAX = 200;
+
+/** Why an operator rule line is not valid as written, or null: one line of visible text with no < or > (so it cannot open or close a block), at most OPERATOR_RULE_MAX characters. The plugin checks the same rule again before sending one. */
+export function operatorRuleProblem(line: string): string | null {
+  if (!line.trim() || line !== line.trim() || line.length > OPERATOR_RULE_MAX || /[\u0000-\u001f\u007f-\u009f\u2028\u2029<>]/.test(line)) return `must be one line of 1-${OPERATOR_RULE_MAX} characters with no < or >, no line breaks and no leading or trailing spaces`;
+  return null;
+}
+
 export interface OpenclawSkillState { v: 1; gbrain_version: string; library_sha256: string; gbrain_home?: string; agents: Record<string, OpenclawSkillAgentState> }
 
 export interface OpenclawSkillStep { step: 'library' | 'catalog' | 'state' | 'plugin' | 'install' | 'verify' | 'self-test'; action: 'write' | 'keep' | 'remove' | 'skip' | 'run'; detail: string }
-export interface OpenclawSkillError { code: 'skill_resolver_plugin_not_installed' | 'skill_resolver_setup_incomplete' | 'skill_resolver_host_not_local' | 'skill_resolver_selftest_failed' | 'skill_source_unreadable' | 'skill_resolver_config_invalid'; message: string; commands?: string[]; argv?: string[]; recovery?: string }
+export interface OpenclawSkillError { code: 'skill_resolver_plugin_not_installed' | 'skill_resolver_send_guard_set' | 'skill_resolver_setup_incomplete' | 'skill_resolver_host_not_local' | 'skill_resolver_selftest_failed' | 'skill_source_unreadable' | 'skill_resolver_config_invalid'; message: string; commands?: string[]; argv?: string[]; recovery?: string }
 export interface OpenclawSkillResult {
   mode: OpenclawSkillMode;
   steps: OpenclawSkillStep[];
-  agents: Array<{ id: string; mode: OpenclawSkillMode; catalog: string; skills: number; pins: number; conversation_pins?: number; unknown_pins: string[]; sources?: Record<string, number> }>;
+  agents: Array<{ id: string; mode: OpenclawSkillMode; catalog: string; skills: number; pins: number; conversation_pins?: number; brief?: number; unknown_pins: string[]; sources?: Record<string, number>; owner_skills?: string[] }>;
   notes: string[];
   error?: OpenclawSkillError;
 }
@@ -118,7 +141,8 @@ export interface OpenclawSkillDeps {
   run?: Run;
 }
 
-export const openclawSkillPluginDir = (): string => join(openclawStateDir(), 'gbrain', OPENCLAW_SKILL_PLUGIN_ID);
+export const openclawSkillPluginLexicalDir = (): string => join(openclawStateDir(), 'gbrain', OPENCLAW_SKILL_PLUGIN_ID);
+export const openclawSkillPluginDir = (): string => canonicalizePath(openclawSkillPluginLexicalDir());
 export const openclawSkillStatePath = (home: string): string => join(home, OPENCLAW_SKILL_STATE_FILE);
 export const openclawSkillLibDir = (home: string): string => join(home, 'lib');
 
@@ -136,7 +160,7 @@ export function openclawCatalogName(agentId: string): string {
   return `openclaw-${slug.slice(0, 45) || 'agent'}-${createHash('sha256').update(agentId).digest('hex').slice(0, 8)}`;
 }
 
-interface RosterEntry { id: string; workspace?: string }
+export interface RosterEntry { id: string; workspace?: string }
 
 /** The agents openclaw.json defines (agents.list[] or agents.entries), each with its workspace when set. */
 export function openclawRoster(): RosterEntry[] {
@@ -217,7 +241,7 @@ export function openclawAgentPolicy(agentId: string, roster: RosterEntry[] = ope
  * The agent's workspace as OpenClaw resolves it (src/agents/agent-scope-config.ts resolveAgentWorkspaceDir): its own
  * workspace, else the default agent's, else agents.defaults.workspace/<id>, else <state dir>/workspace-<id>.
  */
-function openclawAgentWorkspace(agentId: string, roster: RosterEntry[], cfg?: Cfg): string | undefined {
+export function openclawAgentWorkspace(agentId: string, roster: RosterEntry[], cfg?: Cfg): string | undefined {
   const entry = roster.find((r) => r.id === agentId);
   if (entry?.workspace) return openclawPath(entry.workspace);
   if (roster.length <= 1 || agentId === 'main') {
@@ -302,6 +326,10 @@ function skillInfo(run: Run, bin: string, agentId: string, name: string): { file
 /** The OpenClaw source of a SKILL.md path: the first (highest-precedence) root that holds it. */
 export function sourceOfPath(path: string, roots: readonly OpenclawSkillRoot[]): string | null {
   return roots.find((r) => within(path, realOr(r.dir)))?.source ?? null;
+}
+
+function ownerHiddenIds(names: readonly string[], ids: Iterable<string>): string[] {
+  return [...new Set([...names, ...[...ids].filter((id) => names.some((n) => id.endsWith(':' + n)))])];
 }
 
 function catalogBuiltAt(home: string, catalog: string): string | null {
@@ -411,6 +439,128 @@ export function openclawHostDrift(agentId: string, catalogIds: string[], exclude
 
 const someNames = (ids: string[]) => `${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}`;
 
+/** Rollout knobs from setup flags; an empty operator rule clears it. */
+export interface OpenclawSkillTuning extends SendGuardTuning { live_fraction?: number; pins_route?: 'system' | 'first_turn'; owner_sender_ids?: string[]; suggest_classes?: OpenclawSuggestClass[]; operator_rule?: string; conversation_operator_rule?: string; require_owner_sender?: boolean; owner_skills_add?: string[]; owner_skills_remove?: string[] }
+
+/**
+ * Whether OpenClaw may put another person's direct message on this agent's shared main session: session.dmScope is
+ * main (OpenClaw's default, so every DM lands there) globally or on a route binding for the agent. Such a turn carries
+ * the main session key, so without a memory audience from OpenClaw only owner_sender_ids tell the owner apart.
+ */
+export function openclawDmScopeMain(agentId: string): boolean {
+  let cfg: Cfg;
+  try { cfg = openclawConfig(); } catch { return true; } // silent-read-ok: an unreadable openclaw.json leaves OpenClaw's default, dmScope main, so the warning stays on
+  if ((cfg.session?.dmScope ?? 'main') === 'main') return true;
+  return Array.isArray(cfg.bindings) && cfg.bindings.some((b: Cfg) => b && b.agentId === agentId && b.session?.dmScope === 'main');
+}
+
+/** A live agent whose main session counts as the owner's for anyone who messages it directly: dmScope main, no owner_sender_ids and no require_owner_sender. OpenClaw's memory audience, when it sends one, still decides per turn. */
+export function openclawOwnerUnverified(agentId: string, a: Pick<OpenclawSkillAgentState, 'mode' | 'owner_sender_ids' | 'require_owner_sender'>): boolean {
+  return a.mode === 'live' && !(a.owner_sender_ids ?? []).length && a.require_owner_sender !== true && openclawDmScopeMain(agentId);
+}
+
+/** The plugin code version installed in OpenClaw (its index.js), or null when none is readable. An older one ignores state fields added since. */
+export function openclawLoaderVersion(): number | null {
+  try { const m = /const PLUGIN_VERSION = "(\d+)";/.exec(readFileSync(join(openclawSkillPluginDir(), 'index.js'), 'utf8')); return m ? Number(m[1]) : null; } catch { // silent-read-ok: null is not "healthy" here: doctor reports an unreadable loader as skill_resolver_plugin_outdated
+    return null;
+  }
+}
+
+export const OPENCLAW_LOG_WINDOW_MS = 24 * 3600 * 1000;
+export const OPENCLAW_LOG_READ_CAP = 4 * 1024 * 1024;
+
+/** The last OPENCLAW_LOG_READ_CAP bytes of a daily turn log, read from the end, so a log that grew past the cap is never loaded whole. */
+export function readOpenclawLogTail(path: string): string {
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, OPENCLAW_LOG_READ_CAP);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    return buf.toString('utf8');
+  } finally { closeSync(fd); }
+}
+
+/**
+ * GST-4004: the final read, merge and write of the state file run one at a time across setup runs (the gateway's own
+ * refresh included), so a save that lands between another run's read and its rename is never lost. GST-4068: the lock
+ * is an OS lock on `<state>.lock` owned by the holding process, so the OS frees it when that process exits and a live
+ * holder is never broken, however long it holds it; a lock held past 10 seconds refuses the run. Exported for tests.
+ */
+export function withOpenclawStateLock<T>(path: string, fn: () => T): T | null {
+  const lock = acquireNativeLockSync(`${path}.lock`, { timeoutMs: 10_000 });
+  if (!lock) return null;
+  try { return fn(); } finally { lock.release(); }
+}
+
+/** The plugin code version the gateway ran on the newest turn it logged in the last 24 hours (0: code from before turns recorded it), null with none logged. */
+export function openclawRunningVersion(home: string, now = Date.now(), sinceMs = 0): number | null {
+  const dir = logsDir(home);
+  let files: string[] = [];
+  try { files = readdirSync(dir).filter((f) => /^openclaw-\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().slice(-2); } catch { return null; } // silent-read-ok: no log folder means no logged turn, so the running code is unknown (null), never assumed current
+  let running: number | null = null;
+  for (const f of files) {
+    let text = '';
+    try {
+      text = readOpenclawLogTail(join(dir, f));
+    } catch { continue; } // silent-read-ok: a log file removed mid-read holds no turn to count
+    for (const line of text.split('\n')) {
+      let j: { at?: unknown; agent?: unknown; plugin?: unknown; outcome?: unknown };
+      try { j = JSON.parse(line); } catch { continue; } // silent-read-ok: a torn or blank log line is not a turn
+      if (typeof j.outcome !== 'string' || typeof j.at !== 'string' || now - Date.parse(j.at) > OPENCLAW_LOG_WINDOW_MS || Date.parse(j.at) < sinceMs) continue;
+      if (typeof j.agent === 'string') running = Number(j.plugin) || 0;
+    }
+  }
+  return running;
+}
+
+/** Whether --require-owner-sender is in force (GST-4004): the installed plugin code and the code the gateway last ran both enforce it. Doctor and setup read it the same way. */
+export const openclawGuardRuns = (loader: number | null, running: number | null): boolean =>
+  loader !== null && loader >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION && running !== null && running >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION;
+
+/** The settings a person gives an agent; everything else in its state is rebuilt from the host on each run. */
+const OPENCLAW_SETTINGS = ['mode', 'live_fraction', 'pins_route', 'suggest_classes', 'owner_sender_ids', 'operator_rule', 'conversation_operator_rule', 'require_owner_sender', 'owner_skill_ids', 'send_guard', 'send_guard_allow'] as const;
+
+type OpenclawPinFields = 'pinned_block' | 'pinned_ids' | 'conversation_pinned_block' | 'conversation_pinned_ids' | 'brief_block' | 'brief_ids' | 'pins_built_at' | 'owner_skill_ids';
+
+/** What a run built for one agent: its entry without the pins, and the render of its pins from config.json for a list of owner-only skills, which also adds the agent's line and pin notes to the run's result. */
+interface OpenclawBuiltAgent {
+  entry: Omit<OpenclawSkillAgentState, OpenclawPinFields>;
+  render: (ownerSkills: string[]) => Pick<OpenclawSkillAgentState, OpenclawPinFields>;
+}
+
+/**
+ * GST-4004: the state to write, merged with the newest one on disk. A run reads the state, probes the host and builds
+ * catalogs, then writes, and a setup that finished meanwhile (the gateway's own refresh runs this same path) must not be
+ * undone. Agents this run did not build keep the newest entry; a built agent keeps each setting someone changed since
+ * this run read it, unless this run sets it itself. GST-4068: this runs under the state lock, so a built agent's
+ * owner-only skills are this run's --owner-skill and --no-owner-skill applied to the newest list, and its pins are
+ * rendered here from the current config.json, so a pin added or removed while this run probed the host is kept.
+ */
+function mergeLatestSettings(built: Map<string, OpenclawBuiltAgent>, prior: OpenclawSkillState | null, latest: OpenclawSkillState | null, explicit: Set<string>, tune: OpenclawSkillTuning): Record<string, OpenclawSkillAgentState> {
+  const merged: Record<string, OpenclawSkillAgentState> = { ...(latest?.agents ?? {}) };
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  for (const [id, { entry, render }] of built) {
+    const mine: Record<string, unknown> = { ...entry };
+    const then = prior?.agents[id];
+    const now = latest?.agents[id];
+    if (now) for (const k of OPENCLAW_SETTINGS) if (k !== 'owner_skill_ids' && !explicit.has(k) && !same(now[k], then?.[k])) { if (now[k] === undefined) delete mine[k]; else mine[k] = now[k]; }
+    if (mine.send_guard === 'off' && !explicit.has('send_guard_allow')) mine.send_guard_allow = [];
+    const ownerSkills = [...new Set([...((now ?? then)?.owner_skill_ids ?? []), ...(tune.owner_skills_add ?? [])])].filter((n) => !(tune.owner_skills_remove ?? []).includes(n)).sort();
+    const guarded = mine.send_guard !== undefined || mine.send_guard_allow !== undefined ? { send_guard_list: { ...SEND_GUARD_LIST_PIN } } : {};
+    merged[id] = { ...mine, ...render(ownerSkills), ...guarded } as unknown as OpenclawSkillAgentState;
+  }
+  return merged;
+}
+
+/** The skill_resolver_owner_unverified note setup prints for an agent; `pending` when --require-owner-sender is saved but the gateway does not run the code that enforces it yet. */
+const ownerUnverifiedNote = (id: string, pending: boolean): string => `agent ${id}: OpenClaw puts every direct message on this agent's main session (session.dmScope main) and no --owner-sender is set, so unless OpenClaw sends a memory audience, anyone who messages the agent directly gets the owner's pins, brief, operator rule and owner-only suggestions. `
+  + (pending ? `--require-owner-sender is saved, but no turn in the last 24 hours shows the gateway running the plugin code that enforces it (version ${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it is not in force yet: restart the gateway; doctor's warning clears after the first turn on the new code. Or set the owner: ${ownerSenderFix(id)} (skill_resolver_owner_unverified)`
+    : `Fix: ${ownerSenderFix(id)} (your id on the channel: the bare id, for example 123456789 on Telegram, or commands.ownerAllowFrom's telegram:123456789 form), or add --require-owner-sender to treat the main session as another person's DM until one is set (skill_resolver_owner_unverified)`);
+
+/** The setup command that sets an owner sender for an agent (the fix doctor and setup print). */
+export const ownerSenderFix = (agentId: string): string => `gbrain setup openclaw --skills-index-only --agent ${agentId} --owner-sender <your sender id>`;
+
 export interface OpenclawSkillSyncOptions {
   mode: 'live' | 'shadow' | null;
   agents: string[] | 'all' | null;
@@ -421,7 +571,7 @@ export interface OpenclawSkillSyncOptions {
   /** Library, catalogs and state only: never the plugin files or OpenClaw's CLI (setup --skills-index-only, the plugin's own skew refresh). */
   refreshOnly?: boolean;
   /** Rollout knobs from setup flags; unset ones keep the agent's prior value. */
-  tuning?: { live_fraction?: number; pins_route?: 'system' | 'first_turn'; owner_sender_ids?: string[]; suggest_classes?: PinClass[] };
+  tuning?: OpenclawSkillTuning;
   deps?: OpenclawSkillDeps;
 }
 
@@ -454,13 +604,16 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     : opts.agents ?? (on.length || !opts.mode ? on : prior && Object.keys(prior.agents).length ? Object.keys(prior.agents) : ['main']);
   if (ids.length === 0) return { ...out, notes: ['No agent has the skill resolver on; nothing to refresh.'] };
 
-  const agents: Record<string, OpenclawSkillAgentState> = { ...(prior?.agents ?? {}) };
   let lane: ReturnType<typeof openclawLaneConfig>;
   try { lane = openclawLaneConfig(home); } catch (e) {
     if (e instanceof ResolverError && e.code === 'skill_resolver_config_invalid') return fail({ code: 'skill_resolver_config_invalid', message: `${e.message} Nothing was written.` });
     throw e;
   }
   const tune = opts.tuning ?? {};
+  const explicit = new Set<string>([...Object.keys(tune).map((k) => (k.startsWith('owner_skills_') ? 'owner_skill_ids' : k)), ...(opts.mode ? ['mode'] : [])]);
+  const guardRuns = openclawGuardRuns(opts.refreshOnly ? openclawLoaderVersion() : OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawRunningVersion(home));
+  const built = new Map<string, OpenclawBuiltAgent>();
+  const skipped: Array<{ id: string; why: string }> = [];
   for (const id of ids) {
     const before = prior?.agents[id];
     const host = bin ? hostSkills(probe, bin, id) : null;
@@ -468,7 +621,7 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     for (const n of rootNotes) out.notes.push(`agent ${id}: ${n}`);
     const dirs = roots.map((r) => r.dir);
     const catalog = openclawCatalogName(id);
-    if (dirs.length === 0) { out.notes.push(`agent ${id}: no skill directory exists (looked for <workspace>/skills, <workspace>/.agents/skills, ${join(openclawStateDir(), 'skills')}, skills.load.extraDirs and every root OpenClaw reports), so it was skipped`); continue; }
+    if (dirs.length === 0) { out.notes.push(`agent ${id}: no skill directory exists (looked for <workspace>/skills, <workspace>/.agents/skills, ${join(openclawStateDir(), 'skills')}, skills.load.extraDirs and every root OpenClaw reports), so it was skipped`); skipped.push({ id, why: 'no skill directory exists' }); continue; }
     let skills = 0;
     const status = existsSync(join(skillIndexRoot(home), catalog, 'receipt.json')) ? await catalogStatus(catalog, { home }) : null;
     const fresh = !!status?.fresh && JSON.stringify(status.receipt?.source.dirs ?? null) === JSON.stringify(dirs) && (status.receipt?.skill_count ?? 0) > 0;
@@ -476,11 +629,13 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     else if (dryRun) skills = readDirSources(dirs).skills.length;
     else {
       try { skills = (await buildSkillIndex({ catalog, dirs, harness: 'openclaw' }, { home })).catalog.skill_count; } catch (e) {
-        out.notes.push(`agent ${id}: the catalog build failed (${e instanceof ResolverError ? e.code : (e as Error).message}), so it was skipped`);
+        const code = e instanceof ResolverError ? e.code : (e as Error).message;
+        out.notes.push(`agent ${id}: the catalog build failed (${code}), so it was skipped`);
+        skipped.push({ id, why: `the catalog build failed (${code})` });
         continue;
       }
     }
-    if (skills < 1) { out.notes.push(`agent ${id}: no model-invocable skill in ${dirs.join(', ')}, so it was skipped`); continue; }
+    if (skills < 1) { out.notes.push(`agent ${id}: no model-invocable skill in ${dirs.join(', ')}, so it was skipped`); skipped.push({ id, why: 'no model-invocable skill' }); continue; }
     out.steps.push({ step: 'catalog', action: fresh ? 'keep' : 'write', detail: `${catalog}: ${skills} skills from ${dirs.join(', ')}` });
     const files = dryRun && !fresh ? new Map(readDirSources(dirs).skills.map((s) => [s.id, s.path ?? ''])) : (catalogSkillPaths(home, catalog) ?? new Map<string, string>());
     const catalogIds = [...files.keys()];
@@ -502,40 +657,94 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     const policy = openclawAgentPolicy(id, roster, host?.workspaceDir);
     const none = { block: '', ids: [] as string[], unknown: [] as string[], withheld: [] as string[] };
     const root = readRootFor(policy.path_reads, policy.workspace);
-    const builtAt = catalogBuiltAt(home, catalog);
-    const pins = dryRun ? none : pinnedBlockFor(home, catalog, 'openclaw', root, { cls: 'owner', hidden });
-    const talk = dryRun ? none : pinnedBlockFor(home, catalog, 'openclaw', root, { cls: 'conversation', hidden });
+    const rule = (key: 'operator_rule' | 'conversation_operator_rule') => {
+      const v = tune[key] ?? before?.[key];
+      return typeof v === 'string' && v && !operatorRuleProblem(v) ? { [key]: v } : {};
+    };
+    const requireOwner = tune.require_owner_sender ?? before?.require_owner_sender ?? false;
     const sources: Record<string, number> = {};
     for (const [sid, p] of files) if (!hidden.includes(sid)) { const s = sourceOfPath(p, roots) ?? 'unknown'; sources[s] = (sources[s] ?? 0) + 1; }
-    agents[id] = {
+    const entry: OpenclawBuiltAgent['entry'] = {
       mode: opts.mode ?? before?.mode ?? 'live', catalog, skill_dirs: dirs, skill_roots: roots, skill_files: Object.fromEntries([...files].filter(([, p]) => p)),
       path_reads: policy.path_reads, ...(policy.workspace ? { workspace_dir: policy.workspace } : {}),
       top_k: lane.top_k, min_match: lane.min_match, ...(lane.top_gate !== undefined ? { top_gate: lane.top_gate } : {}), exclude_ids: [...new Set([...lane.exclude_ids, ...hidden])],
       live_fraction: tune.live_fraction ?? before?.live_fraction ?? 1, pins_route: tune.pins_route ?? before?.pins_route ?? 'system',
-      pinned_block: pins.block, pinned_ids: pins.ids, conversation_pinned_block: talk.block, conversation_pinned_ids: talk.ids, host_hidden: [...new Set(hidden)], pins_built_at: builtAt,
+      host_hidden: [...new Set(hidden)],
       ...((tune.suggest_classes ?? before?.suggest_classes) ? { suggest_classes: tune.suggest_classes ?? before!.suggest_classes } : {}),
       owner_sender_ids: tune.owner_sender_ids ?? before?.owner_sender_ids ?? [],
+      ...rule('operator_rule'), ...rule('conversation_operator_rule'), ...(requireOwner ? { require_owner_sender: true } : {}), ...sendGuardEntry(tune, before),
     };
-    const unknown = [...new Set([...pins.unknown, ...talk.unknown])];
-    const withheld = [...new Set([...pins.withheld, ...talk.withheld])];
-    out.agents.push({ id, mode: agents[id]!.mode, catalog, skills: skills - new Set(hidden).size, pins: pins.ids.length, conversation_pins: talk.ids.length, unknown_pins: unknown, sources });
-    if (unknown.length) out.notes.push(`agent ${id}: pinned skill(s) not in ${catalog}, left out of the block: ${unknown.join(', ')} (skill_resolver_pin_unknown)`);
-    if (withheld.length) out.notes.push(`agent ${id}: pinned skill(s) OpenClaw hides from this agent, loads from another folder, or marks audience: owner (kept out of conversations), left out of the block: ${withheld.join(', ')} (skill_resolver_pin_withheld)`);
+    const render = (ownerSkills: string[]) => {
+      const pins = dryRun ? none : pinnedBlockFor(home, catalog, 'openclaw', root, { cls: 'owner', hidden });
+      const talk = dryRun ? none : pinnedBlockFor(home, catalog, 'openclaw', root, { cls: 'conversation', hidden: [...hidden, ...ownerHiddenIds(ownerSkills, files.keys())] });
+      const brief = dryRun ? none : pinnedBlockFor(home, catalog, 'openclaw', root, { cls: 'owner', hidden, brief: true });
+      const absent = ownerSkills.filter((n) => !ownerHiddenIds([n], files.keys()).some((x) => files.has(x)));
+      if (absent.length) out.notes.push(`agent ${id}: owner-only skill name(s) not in ${catalog}, kept so they stay owner-only once installed: ${someNames(absent)}`);
+      const unknown = [...new Set([...pins.unknown, ...talk.unknown, ...brief.unknown])];
+      const withheld = [...new Set([...pins.withheld, ...talk.withheld, ...brief.withheld])];
+      out.agents.push({ id, mode: entry.mode, catalog, skills: skills - new Set(hidden).size, pins: pins.ids.length, conversation_pins: talk.ids.length, brief: brief.ids.length, unknown_pins: unknown, sources, ...(ownerSkills.length ? { owner_skills: ownerSkills } : {}) });
+      if (unknown.length) out.notes.push(`agent ${id}: pinned skill(s) not in ${catalog}, left out of the block: ${unknown.join(', ')} (skill_resolver_pin_unknown)`);
+      if (withheld.length) out.notes.push(`agent ${id}: pinned skill(s) OpenClaw hides from this agent, loads from another folder, or marks audience: owner (kept out of conversations), left out of the block: ${withheld.join(', ')} (skill_resolver_pin_withheld)`);
+      return { pinned_block: pins.block, pinned_ids: pins.ids, conversation_pinned_block: talk.block, conversation_pinned_ids: talk.ids, pins_built_at: catalogBuiltAt(home, catalog),
+        brief_block: brief.block, brief_ids: brief.ids, ...(ownerSkills.length ? { owner_skill_ids: ownerSkills } : {}) };
+    };
+    built.set(id, { entry, render });
   }
-  if (out.agents.length === 0) return fail({ code: 'skill_resolver_setup_incomplete', message: `The skill resolver was not turned on for any agent: ${out.notes.join('; ')}. Nothing was written.` });
+  if (built.size === 0) return fail({ code: 'skill_resolver_setup_incomplete', message: `The skill resolver was not turned on for any agent: ${out.notes.join('; ')}. Nothing was written.` });
 
+  const ownerNotes = (from: Record<string, OpenclawSkillAgentState>) => {
+    for (const id of built.keys()) if (from[id] && openclawOwnerUnverified(id, guardRuns ? from[id]! : { ...from[id]!, require_owner_sender: false })) out.notes.push(ownerUnverifiedNote(id, !!from[id]!.require_owner_sender && !guardRuns));
+    const loader = opts.refreshOnly ? openclawLoaderVersion() : OPENCLAW_SKILL_PLUGIN_CODE_VERSION;
+    for (const id of built.keys()) {
+      const a = from[id];
+      if (!a || !sendGuardConfigured(a)) continue;
+      if (a.send_guard === 'owner-direct' && !(a.owner_sender_ids ?? []).length) out.notes.push(`agent ${id}: --send-guard owner-direct lets only a verified owner sender's turns through, and no --owner-sender is set, so every listed call asks until one is: ${ownerSenderFix(id)}`);
+      if (loader === null || loader < SEND_GUARD_PLUGIN_VERSION) out.notes.push(`agent ${id}: --send-guard ${a.send_guard} is saved, but the installed plugin code (${loader === null ? 'none readable' : `version ${loader}`}) predates the send guard (version ${SEND_GUARD_PLUGIN_VERSION}), so nothing asks yet: run ${sendGuardReinstall(id, a.mode)} (keep the --workspace and --name flags you installed with), then restart the OpenClaw gateway (skill_resolver_send_guard_outdated)`);
+    }
+  };
+  const guardAsked = tune.send_guard === 'ask' || tune.send_guard === 'owner-direct';
+  const wasOn = (id: string) => (prior?.agents[id]?.mode ?? 'off') !== 'off';
+  const unapplied = explicit.size ? skipped.filter((s) => wasOn(s.id) || guardAsked) : [];
+  const unappliedIds = unapplied.map((s) => s.id).join(', ');
+  const partial: OpenclawSkillError | null = unapplied.length ? { code: 'skill_resolver_setup_incomplete',
+    message: `${unapplied.map((s) => `agent ${s.id}: ${s.why}`).join('; ')}, so the settings this run gives${guardAsked ? ', the send guard included,' : ''} were not applied to ${unappliedIds}${unapplied.every((s) => wasOn(s.id)) ? `, which stay${unapplied.length === 1 ? 's' : ''} on with ${unapplied.length === 1 ? 'its' : 'their'} earlier settings` : ''}.`,
+    recovery: `partial: the state was written for ${[...built.keys()].join(', ')}; fix what is named above for ${unappliedIds}, then run setup again with the same flags` } : null;
+  const done = (r: OpenclawSkillResult): OpenclawSkillResult => (partial ? { ...r, error: partial } : r);
   const dir = openclawSkillPluginDir();
   const files = pluginFiles(home, opts.gbrainBin, opts.gbrainHomeEnv);
-  const changed = Object.entries(files).some(([name, text]) => { try { return readFileSync(join(dir, name), 'utf8') !== text; } catch { return true; } });
-  const registered = openclawSkillPluginRegistered(dir);
+  const filesDiffer = () => Object.entries(files).some(([name, text]) => { try { return readFileSync(join(dir, name), 'utf8') !== text; } catch { return true; } });
+  const canonicalizeNote = (needsPathCleanup: boolean, needsRelink: boolean): string => {
+    const why = needsPathCleanup && needsRelink
+      ? `plugins.load.paths and plugins.installs.${OPENCLAW_SKILL_PLUGIN_ID} reference ${OPENCLAW_SKILL_PLUGIN_ID} through a symlink alias`
+      : needsPathCleanup
+        ? `plugins.load.paths references ${OPENCLAW_SKILL_PLUGIN_ID} through a symlink alias`
+        : `plugins.installs.${OPENCLAW_SKILL_PLUGIN_ID} records a symlink alias as its source path`;
+    return `${why}; re-run gbrain setup openclaw on the OpenClaw host`;
+  };
   if (dryRun) {
+    const changed = filesDiffer();
+    const registered = openclawSkillPluginRegistered(dir);
+    const needsPathCleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir) !== null;
+    const needsRelink = openclawPluginInstallRecordNeedsCanonicalize(OPENCLAW_SKILL_PLUGIN_ID, dir);
+    const cleanupOnly = !changed && registered;
+    const needsWork = !cleanupOnly || needsPathCleanup || needsRelink;
+    const installCommands = installArgv(bin ?? 'openclaw', dir);
     out.steps.push({ step: 'library', action: 'write', detail: `the Node library at ${openclawSkillLibDir(home)}/<sha256>.mjs` });
     out.steps.push({ step: 'state', action: 'write', detail: openclawSkillStatePath(home) });
     if (!opts.refreshOnly) {
       out.steps.push({ step: 'plugin', action: changed ? 'write' : 'keep', detail: `${OPENCLAW_SKILL_PLUGIN_ID} at ${dir}` });
-      out.steps.push({ step: 'install', action: changed || !registered ? 'run' : 'skip', detail: changed || !registered ? installArgv(bin ?? 'openclaw', dir).map(shown).join('; ') : 'already installed, enabled and allowed in OpenClaw' });
+      if (!needsWork) {
+        out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw' });
+      } else if (cleanupOnly && !bin) {
+        out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; no openclaw on PATH to canonicalize registration' });
+        out.notes.push(canonicalizeNote(needsPathCleanup, needsRelink));
+      } else {
+        const suffix = needsPathCleanup ? '; then deduplicate plugins.load.paths' : '';
+        out.steps.push({ step: 'install', action: 'run', detail: `${installCommands.map(shown).join('; ')}${suffix}` });
+      }
     }
-    return out;
+    ownerNotes(mergeLatestSettings(built, prior, prior, explicit, tune));
+    return done(out);
   }
 
   let lib: { sha256: string; wrote: boolean; path: string };
@@ -544,13 +753,32 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
       message: `The skill resolver library could not be built (${(e as Error).message}). The catalogs were built; the state file and the plugin were not written.` });
   }
   out.steps.push({ step: 'library', action: lib.wrote ? 'write' : 'keep', detail: lib.path });
-  const state: OpenclawSkillState = { v: 1, gbrain_version: VERSION, library_sha256: lib.sha256, gbrain_home: home, agents };
-  const stateText = `${JSON.stringify(state, null, 2)}\n`;
-  const stateChanged = (() => { try { return readFileSync(openclawSkillStatePath(home), 'utf8') !== stateText; } catch { return true; } })();
-  if (stateChanged) { mkdirSync(home, { recursive: true }); atomicWriteTextFile(openclawSkillStatePath(home), stateText, { freshMode: 0o600 }); chmodSync(openclawSkillStatePath(home), 0o600); }
-  out.steps.push({ step: 'state', action: stateChanged ? 'write' : 'keep', detail: `${openclawSkillStatePath(home)} (${Object.entries(agents).map(([id, a]) => `${id} ${a.mode}`).join(', ')})` });
-  if (opts.refreshOnly) return out;
+  mkdirSync(home, { recursive: true });
+  const saved = withOpenclawStateLock(openclawSkillStatePath(home), () => {
+    const latest = readOpenclawSkillState(home);
+    if (prior && !latest && !opts.mode) return 'removed' as const;
+    const merged = mergeLatestSettings(built, prior, latest, explicit, tune);
+    if (tune.send_guard_allow?.length && [...built.keys()].some((id) => !sendGuardConfigured(merged[id]))) return 'allow_without_guard' as const;
+    const stateText = `${JSON.stringify({ v: 1, gbrain_version: VERSION, library_sha256: lib.sha256, gbrain_home: home, agents: merged } satisfies OpenclawSkillState, null, 2)}\n`;
+    const changedNow = (() => { try { return readFileSync(openclawSkillStatePath(home), 'utf8') !== stateText; } catch { return true; } })();
+    recordSendGuardOptin(home, merged);
+    if (changedNow) { atomicWriteTextFile(openclawSkillStatePath(home), stateText, { freshMode: 0o600 }); chmodSync(openclawSkillStatePath(home), 0o600); }
+    return { written: merged, stateChanged: changedNow };
+  });
+  if (saved === null) return fail({ code: 'skill_resolver_setup_incomplete', message: `Another gbrain setup openclaw run held ${openclawSkillStatePath(home)}.lock for more than 10 seconds, so this run wrote no state.`, recovery: 'partial: the library and catalogs were written; run setup again once the other run finishes' });
+  if (saved === 'allow_without_guard') return fail({ code: 'skill_resolver_config_invalid', message: '--send-guard-allow requires an active --send-guard mode (ask or owner-direct); the guard is off on one or more target agents, so nothing was written.' });
+  if (saved === 'removed') { out.notes.push(`${openclawSkillStatePath(home)} was removed while this run worked (gbrain setup openclaw --remove), so it was not written again`); return out; }
+  const { written, stateChanged } = saved;
+  ownerNotes(written);
+  out.steps.push({ step: 'state', action: stateChanged ? 'write' : 'keep', detail: `${openclawSkillStatePath(home)} (${Object.entries(written).map(([id, a]) => `${id} ${a.mode}`).join(', ')})` });
+  if (opts.refreshOnly) {
+    const loader = openclawLoaderVersion();
+    if (loader !== null && loader < OPENCLAW_SKILL_PLUGIN_CODE_VERSION) out.notes.push(`the installed plugin code (version ${loader}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores the operator rule, the --brief pins, --require-owner-sender and --owner-skill, does not withdraw the owner's context on another person's turn, and does not log owner_sender on its turn lines; rerun gbrain setup openclaw with the flags you installed with (--workspace, --name, --agent) to update it, then restart the gateway (skill_resolver_plugin_outdated)`);
+    return done(out);
+  }
 
+  const changed = filesDiffer();
+  const registered = openclawSkillPluginRegistered(dir);
   try {
     if (changed) {
       mkdirSync(dir, { recursive: true });
@@ -560,15 +788,28 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     return fail({ code: 'skill_resolver_plugin_not_installed', message: `The plugin could not be written to ${dir} (${(e as Error).message}).`, recovery: 'partial: the library, catalogs and state were written; the plugin files were not, and no OpenClaw command ran.' });
   }
   out.steps.push({ step: 'plugin', action: changed ? 'write' : 'keep', detail: `${OPENCLAW_SKILL_PLUGIN_ID} at ${dir}` });
+  const needsPathCleanup = openclawPluginLoadPathsCleanupArgv(bin ?? 'openclaw', dir) !== null;
+  const needsRelink = openclawPluginInstallRecordNeedsCanonicalize(OPENCLAW_SKILL_PLUGIN_ID, dir);
+  const cleanupOnly = !changed && registered;
+  const needsWork = !cleanupOnly || needsPathCleanup || needsRelink;
   const commands = installArgv(bin ?? 'openclaw', dir);
-  if (!changed && registered) out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; mode and pins are read from the state file, so nothing reloads' });
-  else {
-    if (!bin) return fail({ code: 'skill_resolver_plugin_not_installed', message: `The plugin was written to ${dir}, but there is no openclaw on PATH, so OpenClaw has not installed it.`, commands: commands.map(shown), argv: commands[0], recovery: `partial: files written, 0 of ${commands.length} commands ran; run them on the OpenClaw host, restart the gateway, then gbrain doctor --only skill_resolver` });
-    for (const [i, argv] of commands.entries()) {
-      const r = run(argv);
-      if (!r.ok) return fail({ code: 'skill_resolver_plugin_not_installed', message: `\`${shown(argv)}\` failed (${lastLine(r.output)}).`, commands: commands.slice(i).map(shown), argv: argv, recovery: `partial: files written, ${i} of ${commands.length} commands ran; run the rest, restart the gateway, then gbrain doctor --only skill_resolver` });
+  if (!needsWork) out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; mode and pins are read from the state file, so nothing reloads' });
+  else if (!bin && cleanupOnly) {
+    out.steps.push({ step: 'install', action: 'skip', detail: 'already installed, enabled and allowed in OpenClaw; no openclaw on PATH to canonicalize registration' });
+    out.notes.push(canonicalizeNote(needsPathCleanup, needsRelink));
+  } else {
+    if (!bin) {
+      if (needsPathCleanup) out.notes.push(canonicalizeNote(needsPathCleanup, needsRelink));
+      return fail({ code: 'skill_resolver_plugin_not_installed', message: `The plugin was written to ${dir}, but there is no openclaw on PATH, so OpenClaw has not installed it.`, commands: commands.map(shown), argv: commands[0], recovery: `partial: files written, 0 of ${commands.length} commands ran; run them on the OpenClaw host, restart the gateway, then gbrain doctor --only skill_resolver` });
     }
-    out.steps.push({ step: 'install', action: 'run', detail: `installed, enabled and allowed with the openclaw CLI; restart the gateway once to load new plugin code` });
+    const applied = runOpenclawInstallAndCanonicalize(bin, dir, commands, run);
+    if (!applied.ok) {
+      if (applied.stage === 'install' && applied.argv && applied.failedIndex !== undefined) {
+        return fail({ code: 'skill_resolver_plugin_not_installed', message: `\`${shown(applied.argv)}\` failed (${lastLine(applied.output)}).`, commands: commands.slice(applied.failedIndex).map(shown), argv: applied.argv, recovery: `partial: files written, ${applied.failedIndex} of ${commands.length} commands ran; run the rest, restart the gateway, then gbrain doctor --only skill_resolver` });
+      }
+      return fail({ code: 'skill_resolver_plugin_not_installed', message: `canonicalizing plugins.load.paths failed (${lastLine(applied.output)}).`, commands: ['gbrain setup openclaw'], argv: ['gbrain', 'setup', 'openclaw'], recovery: 'partial: plugin installed, but canonicalizing plugins.load.paths failed; re-run gbrain setup openclaw on the OpenClaw host, then gbrain doctor --only skill_resolver' });
+    }
+    out.steps.push({ step: 'install', action: 'run', detail: cleanupOnly ? 'canonicalized OpenClaw plugin registration with the openclaw CLI; restart the gateway once if it is running' : 'installed, enabled and allowed with the openclaw CLI; restart the gateway once to load new plugin code' });
     const inspect = run([bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json']);
     const loaded = inspect.ok && inspect.output.includes('before_prompt_build') && /"status"\s*:\s*"loaded"|"imported"\s*:\s*true/.test(inspect.output) && !/"status"\s*:\s*"(?:error|disabled)"/.test(inspect.output);
     if (!loaded) return fail({ code: 'skill_resolver_plugin_not_installed', message: `\`openclaw plugins inspect ${OPENCLAW_SKILL_PLUGIN_ID} --runtime --json\` does not show the plugin loaded with before_prompt_build (${lastLine(inspect.output)}).`, commands: [shown([bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json'])], argv: [bin, 'plugins', 'inspect', OPENCLAW_SKILL_PLUGIN_ID, '--runtime', '--json'], recovery: `partial: files written, ${commands.length} of ${commands.length} commands ran, but OpenClaw does not load the plugin; check the inspect output, then gbrain doctor --only skill_resolver` });
@@ -578,20 +819,26 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
   if (!node) out.notes.push('no node on PATH, so the plugin self-test did not run; the gateway runs it under its own Node');
   else {
     const first = out.agents[0]!;
-    const t = selfTest(node, dir, first.id, sampleMessage(agents[first.id]!.skill_dirs), run);
+    const t = selfTest(node, dir, first.id, sampleMessage(written[first.id]!.skill_dirs), run);
     if (!t.ok) return fail({ code: 'skill_resolver_selftest_failed', message: `${t.detail}. The plugin is installed but would not resolve a turn.` });
     out.steps.push({ step: 'self-test', action: 'run', detail: t.detail });
   }
-  return out;
+  return done(out);
 }
 
 /**
  * Re-render every OpenClaw agent's pinned block from config.json into the
  * state file (gbrain skills pin add|remove). The plugin re-reads the state on
  * its next turn, so nothing reloads and no OpenClaw command runs. Returns the
- * agents whose block changed.
+ * agents whose block changed, or null when another setup run held the state lock past 10 seconds (nothing written).
+ * GST-4004: it reads and writes the state under the state lock, so a setup that saves an owner guard meanwhile is kept.
  */
-export function refreshOpenclawPins(home: string): string[] {
+export function refreshOpenclawPins(home: string): string[] | null {
+  if (!existsSync(openclawSkillStatePath(home))) return [];
+  return withOpenclawStateLock(openclawSkillStatePath(home), () => renderOpenclawPins(home));
+}
+
+function renderOpenclawPins(home: string): string[] {
   const prior = readOpenclawSkillState(home);
   if (!prior) return [];
   const changed: string[] = [];
@@ -603,10 +850,12 @@ export function refreshOpenclawPins(home: string): string[] {
     const root = readRootFor(a.path_reads, a.workspace_dir);
     const builtAt = catalogBuiltAt(home, a.catalog);
     const pins = pinnedBlockFor(home, a.catalog, 'openclaw', root, { cls: 'owner', hidden });
-    const talk = pinnedBlockFor(home, a.catalog, 'openclaw', root, { cls: 'conversation', hidden });
+    const talk = pinnedBlockFor(home, a.catalog, 'openclaw', root, { cls: 'conversation', hidden: [...hidden, ...ownerHiddenIds(a.owner_skill_ids ?? [], Object.keys(a.skill_files ?? {}))] });
+    const brief = pinnedBlockFor(home, a.catalog, 'openclaw', root, { cls: 'owner', hidden, brief: true });
     if (pins.block === a.pinned_block && JSON.stringify(pins.ids) === JSON.stringify(a.pinned_ids)
-      && talk.block === (a.conversation_pinned_block ?? '') && JSON.stringify(talk.ids) === JSON.stringify(a.conversation_pinned_ids ?? []) && builtAt === (a.pins_built_at ?? null)) continue;
-    agents[id] = { ...a, pinned_block: pins.block, pinned_ids: pins.ids, conversation_pinned_block: talk.block, conversation_pinned_ids: talk.ids, pins_built_at: builtAt };
+      && talk.block === (a.conversation_pinned_block ?? '') && JSON.stringify(talk.ids) === JSON.stringify(a.conversation_pinned_ids ?? [])
+      && brief.block === (a.brief_block ?? '') && JSON.stringify(brief.ids) === JSON.stringify(a.brief_ids ?? []) && builtAt === (a.pins_built_at ?? null)) continue;
+    agents[id] = { ...a, pinned_block: pins.block, pinned_ids: pins.ids, conversation_pinned_block: talk.block, conversation_pinned_ids: talk.ids, brief_block: brief.block, brief_ids: brief.ids, pins_built_at: builtAt };
     changed.push(id);
   }
   if (changed.length) atomicWriteTextFile(openclawSkillStatePath(home), `${JSON.stringify({ ...prior, agents }, null, 2)}\n`, { freshMode: 0o600 });
@@ -618,41 +867,88 @@ export function refreshOpenclawPins(home: string): string[] {
  * for every agent: then uninstall it, delete its directory and the state
  * file. The directory stays until the uninstall succeeds (OpenClaw refuses a
  * config whose load path is missing). Null when nothing of it exists.
+ * GST-4068: it decides whether any agent is left on from the state it reads
+ * under the state lock and holds the lock through the uninstall and the
+ * unlink, so a setup that turns another agent on meanwhile either lands
+ * first and keeps the plugin, or waits and installs it again.
  */
-export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[] | null; dryRun: boolean; deps?: OpenclawSkillDeps }): OpenclawSkillResult | null {
-  const dir = openclawSkillPluginDir();
+export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; dropGuard?: boolean; deps?: OpenclawSkillDeps }): OpenclawSkillResult | null {
+  const lexicalDir = openclawSkillPluginLexicalDir();
+  const dir = canonicalizePath(lexicalDir);
   const prior = readOpenclawSkillState(opts.home);
-  if (!prior && !existsSync(dir)) return null;
-  const out: OpenclawSkillResult = { mode: 'off', steps: [], agents: [], notes: [] };
-  const agents = { ...(prior?.agents ?? {}) };
+  const hasRegistration = openclawConfigHasPluginRecord(OPENCLAW_SKILL_PLUGIN_ID) || openclawConfigHasLoadPath(dir);
+  if (!prior && !direntExists(lexicalDir) && !hasRegistration) return null;
+  const statePath = openclawSkillStatePath(opts.home);
+  if (opts.dryRun) return turnOpenclawSkillOff(opts, prior, lexicalDir);
+  return withOpenclawStateLock(statePath, () => turnOpenclawSkillOff(opts, readOpenclawSkillState(opts.home), lexicalDir))
+    ?? { mode: 'off', steps: [], agents: [], notes: [], error: { code: 'skill_resolver_setup_incomplete', message: `Another gbrain setup openclaw run held ${statePath}.lock for more than 10 seconds, so the state was not changed.`, recovery: 'partial: nothing was written; run the same command again once the other run finishes' } };
+}
+
+function sendGuardOffRefusal(opts: { home: string; agents: string[] | null; remove?: boolean; dropGuard?: boolean }, state: OpenclawSkillState | null): OpenclawSkillError | null {
+  if (opts.remove || (opts.dropGuard && !opts.agents)) return null;
+  const agents = { ...(state?.agents ?? {}) };
   for (const id of opts.agents ?? Object.keys(agents)) {
-    if (agents[id]) { agents[id] = { ...agents[id]!, mode: 'off' }; out.agents.push({ id, mode: 'off', catalog: agents[id]!.catalog, skills: 0, pins: 0, unknown_pins: [] }); }
+    if (agents[id]) agents[id] = { ...agents[id]!, mode: 'off', ...(opts.dropGuard ? { send_guard: 'off' as const } : {}) };
   }
-  const left = Object.values(agents).some((a) => a.mode !== 'off');
-  if (left && prior) {
-    if (!opts.dryRun) atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...prior, agents }, null, 2)}\n`, { freshMode: 0o600 });
+  if (Object.values(agents).some((a) => a.mode !== 'off')) return null;
+  const optin = readSendGuardOptin(opts.home);
+  const dropped = new Set(opts.dropGuard ? opts.agents ?? [] : []);
+  const guarded = optin === 'unreadable' ? ['every agent (the opt-in record is unreadable)']
+    : [...new Set([...Object.keys(agents), ...(optin ?? [])])].filter((id) => !dropped.has(id) && effectiveSendGuard(agents[id]?.send_guard, !!optin?.has(id)).mode !== 'off');
+  if (!guarded.length) return null;
+  const named = optin === 'unreadable' ? [] : [...new Set([...(opts.agents ?? []), ...(opts.agents ? guarded : [])])];
+  const dropCmd = `gbrain setup openclaw --skill-loading off${named.map((id) => ` --agent ${id}`).join('')} --send-guard off`;
+  return { code: 'skill_resolver_send_guard_set', message: `Turning the resolver off here leaves no agent with it on, which would uninstall the plugin and with it the send guard set for ${guarded.join(', ')}${opts.dropGuard ? ' (this command drops only the guards of the agents it names)' : ''}, so nothing was written.`, commands: [dropCmd], recovery: `nothing changed: drop every one of those guards with the plugin (${dropCmd}), or use --remove to take everything out` };
+}
+
+function turnOpenclawSkillOff(opts: { home: string; agents: string[] | null; dryRun: boolean; remove?: boolean; dropGuard?: boolean; deps?: OpenclawSkillDeps }, state: OpenclawSkillState | null, lexicalDir: string): OpenclawSkillResult {
+  const dir = canonicalizePath(lexicalDir);
+  const out: OpenclawSkillResult = { mode: 'off', steps: [], agents: [], notes: [] };
+  const agents = { ...(state?.agents ?? {}) };
+  for (const id of opts.agents ?? Object.keys(agents)) {
+    if (agents[id]) { agents[id] = { ...agents[id]!, mode: 'off', ...(opts.dropGuard ? { send_guard: 'off' as const, send_guard_allow: [] } : {}) }; out.agents.push({ id, mode: 'off', catalog: agents[id]!.catalog, skills: 0, pins: 0, unknown_pins: [] }); }
+  }
+  const writeOff = () => atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...state!, agents }, null, 2)}\n`, { freshMode: 0o600 });
+  const anyOn = Object.values(agents).some((a) => a.mode !== 'off');
+  const refusal = sendGuardOffRefusal(opts, state);
+  if (refusal) return { mode: 'off', steps: [], agents: [], notes: [], error: refusal };
+  if (state && anyOn) {
+    if (!opts.dryRun) writeOff();
     out.steps.push({ step: 'state', action: 'write', detail: `${openclawSkillStatePath(opts.home)} (${(opts.agents ?? []).join(', ')} off; the plugin stays for the others)` });
     return out;
   }
-  if (existsSync(dir)) {
+  const hasEntry = direntExists(lexicalDir);
+  const hasRegistration = openclawConfigHasPluginRecord(OPENCLAW_SKILL_PLUGIN_ID) || openclawConfigHasLoadPath(dir);
+  if (hasEntry || hasRegistration) {
     const deps = opts.deps ?? {};
     const bin = deps.openclawBin !== undefined ? deps.openclawBin : which('openclaw');
+    const run = deps.run ?? runOpenclawCli;
     const uninstall = [bin ?? 'openclaw', 'plugins', 'uninstall', OPENCLAW_SKILL_PLUGIN_ID, '--force'];
-    if (opts.dryRun) out.steps.push({ step: 'install', action: 'remove', detail: `${shown(uninstall)}, then ${dir}` });
-    else {
-      const r = bin ? (deps.run ?? runOpenclawCli)(uninstall) : { ok: false, output: 'no openclaw on PATH' };
-      if (!r.ok) {
-        if (prior) atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...prior, agents }, null, 2)}\n`, { freshMode: 0o600 });
-        return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off (the plugin injects nothing now), but \`${shown(uninstall)}\` did not run (${lastLine(r.output)}), so ${dir} stays in place.`, commands: [shown(uninstall)], argv: uninstall, recovery: `partial: state set to off; run the command on the OpenClaw host, then delete ${dir}` } };
+    if (opts.dryRun) out.steps.push({ step: 'install', action: 'remove', detail: hasEntry ? `${shown(uninstall)}, then ${lexicalDir}` : shown(uninstall) });
+    else if (!bin) {
+      if (state) writeOff();
+      return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off (the plugin injects nothing now), but \`${shown(uninstall)}\` did not run (no openclaw on PATH), so ${lexicalDir} stays in place.`, commands: [shown(uninstall)], argv: uninstall, recovery: `partial: state set to off; run the command on the OpenClaw host, then delete ${lexicalDir}` } };
+    } else {
+      const uninstalled = runOpenclawUninstallAndPrune(bin, OPENCLAW_SKILL_PLUGIN_ID, dir, run);
+      if (!uninstalled.ok) {
+        if (state) writeOff();
+        if (uninstalled.stage === 'uninstall') {
+          return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off (the plugin injects nothing now), but \`${shown(uninstall)}\` did not run (${lastLine(uninstalled.output)}), so ${lexicalDir} stays in place.`, commands: [shown(uninstall)], argv: uninstall, recovery: `partial: state set to off; run the command on the OpenClaw host, then delete ${lexicalDir}` } };
+        }
+        return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off, but ${openclawConfigPath()} still references ${dir} in plugins.load.paths (${lastLine(uninstalled.output)}), so ${lexicalDir} stays in place.`, commands: ['gbrain setup openclaw --skill-loading off'], argv: ['gbrain', 'setup', 'openclaw', '--skill-loading', 'off'], recovery: 'partial: state set to off; re-run gbrain setup openclaw --skill-loading off on the OpenClaw host' } };
       }
-      try {
-        rmSync(dir, { recursive: true, force: true });
-        if (readdirSync(dirname(dir)).length === 0) rmdirSync(dirname(dir));
-      } catch { /* uninstalled; a leftover directory is no longer loaded */ }
-      out.steps.push({ step: 'install', action: 'remove', detail: `${OPENCLAW_SKILL_PLUGIN_ID} uninstalled and ${dir} removed` });
+      if (hasEntry) {
+        try {
+          removeOpenclawPluginEntry(lexicalDir);
+        } catch { /* uninstalled; a leftover directory is no longer loaded */ }
+        out.steps.push({ step: 'install', action: 'remove', detail: `${OPENCLAW_SKILL_PLUGIN_ID} uninstalled and ${lexicalDir} removed` });
+      } else {
+        out.steps.push({ step: 'install', action: 'remove', detail: `${OPENCLAW_SKILL_PLUGIN_ID} uninstalled` });
+      }
     }
   }
-  if (prior) {
+  if (!opts.dryRun) removeSendGuardOptin(opts.home);
+  if (state) {
     if (!opts.dryRun) { try { unlinkSync(openclawSkillStatePath(opts.home)); } catch { /* gone */ } }
     out.steps.push({ step: 'state', action: 'remove', detail: `${openclawSkillStatePath(opts.home)} (pins stay in config.json)` });
   }
@@ -662,7 +958,7 @@ export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[]
 /** One human line per step, matching setup's step lines. */
 export function describeOpenclawSkill(r: OpenclawSkillResult, dryRun: boolean): string[] {
   const lines = r.steps.map((s) => `  ${(dryRun && (s.action === 'write' || s.action === 'remove' || s.action === 'run') ? `would ${s.action}` : s.action).padEnd(8)} ${'resolver'.padEnd(7)} ${s.step}: ${s.detail}`);
-  for (const a of r.agents) lines.push(`skill resolver (openclaw agent ${a.id}): ${a.mode}; ${a.skills} skills in ${a.catalog}${a.sources && Object.keys(a.sources).length ? ` (${Object.entries(a.sources).map(([s, n]) => `${s} ${n}`).join(', ')})` : ''}; ${a.pins} pinned`);
+  for (const a of r.agents) lines.push(`skill resolver (openclaw agent ${a.id}): ${a.mode}; ${a.skills} skills in ${a.catalog}${a.sources && Object.keys(a.sources).length ? ` (${Object.entries(a.sources).map(([s, n]) => `${s} ${n}`).join(', ')})` : ''}; ${a.pins} pinned${a.brief ? `, ${a.brief} in the session brief` : ''}${a.owner_skills?.length ? `; owner-only by name: ${someNames(a.owner_skills)}` : ''}`);
   for (const n of r.notes) lines.push(`  note     ${'resolver'.padEnd(7)} ${n}`);
   return lines;
 }

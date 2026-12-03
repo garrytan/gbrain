@@ -9,10 +9,12 @@
  */
 import type { ImportedPageSeal, InlinePageRegionsRow, LivePageBodyRow, OriginClaimRow, PageIndexingState, PageIngestStamp, PageOriginRow, PageOriginTarget, RevivalPageRow } from '../../engine-sql/write-guards.ts';
 import type { StoredBodyRow } from '../../engine-sql/facts-cycle.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { assertStoreSerializedTransactions, refuseMember, storeCall, type StoreMember } from './common.ts';
 
 /** The page a target names, live or a tombstone. `deleted_at` comes back as a Date, as PGLite returns a timestamptz. */
 export const readPageOrigin: StoreMember<[target: PageOriginTarget], PageOriginRow | null> = async (brain, target) => {
+  // No page has a negative id; the store's id is unsigned, so such a target answers null, as the SQL read does.
+  if (target.pageId != null && target.pageId < 0) return null;
   const row = await storeCall({ member: 'readPageOrigin', slug: target.slug ?? undefined, sourceId: target.sourceId },
     () => brain.readPageOrigin({ sourceId: target.sourceId, pageId: target.pageId ?? null, slug: target.slug ?? null })) as
     { id: number; slug: string; source_path: string | null; deleted_at: string | null } | null;
@@ -41,7 +43,7 @@ export const stampPageIngest: StoreMember<[slug: string, stamp: PageIngestStamp]
   const at = stamp.ingestedAt == null ? null : new Date(stamp.ingestedAt);
   if (at && Number.isNaN(at.getTime())) throw new Error(`stampPageIngest: invalid ingested_at ${JSON.stringify(stamp.ingestedAt)}`);
   await storeCall({ member: 'stampPageIngest', slug, sourceId: stamp.sourceId }, () => brain.stampPageIngest(slug, {
-    sourceId: stamp.sourceId, sourceKind: stamp.sourceKind ?? null, ingestedVia: stamp.ingestedVia ?? null, ingestedAt: at?.toISOString() ?? null,
+    sourceId: stamp.sourceId, sourceKind: stamp.sourceKind ?? null, ingestedVia: stamp.ingestedVia ?? null, ingestedAt: at?.toISOString() ?? null, keepIngestedAt: stamp.keepIngestedAt === true,
   }));
 };
 
@@ -56,10 +58,11 @@ export const readLivePageBody: StoreMember<[slug: string, opts: { sourceId: stri
   storeCall({ member: 'readLivePageBody', slug, sourceId: opts.sourceId }, () => brain.readLivePageBody(slug, opts.sourceId));
 
 /**
- * `readLiveStoredBody` (engine-sql/facts-cycle.ts): the body columns of `readLivePageBody`. `lock` takes nothing: the
- * store runs one write transaction at a time, so no other writer changes the row under the caller's transaction.
+ * `readLiveStoredBody` (engine-sql/facts-cycle.ts): the body columns of `readLivePageBody`. `lock` skips the row lock
+ * while explicit transactions hold the writer (`serialized_transactions`), and asserts that.
  */
-export const readLiveStoredBody: StoreMember<[sourceId: string, slug: string, lock?: boolean], StoredBodyRow | null> = async (brain, sourceId, slug) => {
+export const readLiveStoredBody: StoreMember<[sourceId: string, slug: string, lock?: boolean], StoredBodyRow | null> = async (brain, sourceId, slug, lock) => {
+  if (lock) assertStoreSerializedTransactions(brain, 'readLiveStoredBody');
   const row = await storeCall({ member: 'readLiveStoredBody', slug, sourceId }, () => brain.readLivePageBody(slug, sourceId)) as LivePageBodyRow | null;
   return row && { compiled_truth: row.compiled_truth, timeline: row.timeline };
 };

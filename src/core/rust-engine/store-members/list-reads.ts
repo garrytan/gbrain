@@ -165,8 +165,16 @@ export const readOpCheckpointCompletedKeys: StoreMember<[op: string, fingerprint
 };
 
 export const readForecastPredictions: StoreMember<[q: PredictionQuery], PredictionRow[]> = async (brain, q) => {
-  const { sourceIds, holder, about, since, until } = takeOptions('readForecastPredictions', q, ['sourceIds', 'holder', 'about', 'since', 'until']);
-  return (await storeCall({ member: 'readForecastPredictions' }, () => brain.readForecastPredictions({ sourceIds, holder, about, since, until }))) as PredictionRow[];
+  const { sourceIds, holder, holders, about, since, until } = takeOptions('readForecastPredictions', q, ['sourceIds', 'holder', 'holders', 'about', 'since', 'until']);
+  const read = async (one: unknown): Promise<PredictionRow[]> =>
+    (await storeCall({ member: 'readForecastPredictions' }, () => brain.readForecastPredictions({ sourceIds, holder: one, about, since, until }))) as PredictionRow[];
+  const list = Array.isArray(holders) ? [...new Set(holders as string[])] : [];
+  if (list.length === 0) return read(holder);
+  // Owner-holder aliases (`holders` wins over `holder`): the store filters one holder per call, so merge the calls in the
+  // order the SQL reads them (source id then slug in byte order, then row number).
+  const byte = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const rows = (await Promise.all(list.map(read))).flat();
+  return rows.sort((a, b) => byte(a.source_id, b.source_id) || byte(a.page_slug, b.page_slug) || a.row_num - b.row_num);
 };
 
 export const readPredictionLedgerEvents: StoreMember<[sourceIds: readonly string[], slugs: readonly string[]], PredictionLedgerEvent[]> = async (brain, sourceIds, slugs) =>

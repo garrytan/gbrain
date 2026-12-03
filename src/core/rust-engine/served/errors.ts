@@ -6,14 +6,16 @@
 import { opError, type OperationError } from '../../ops/contract.ts';
 import { confirmingReadAdvice, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 
-export type ServedAuthReason = 'token_missing' | 'token_invalid' | 'token_not_owner' | 'token_expired' | 'remote_mismatch';
+export type ServedAuthReason = 'token_missing' | 'token_invalid' | 'token_not_owner' | 'token_expired' | 'remote_mismatch' | 'probe_only' | 'member_wire_closed';
 
 const AUTH_MESSAGES: Record<ServedAuthReason, string> = {
   token_missing: 'The brain server needs a token in the connection hello, and none was sent, so nothing ran.',
   token_invalid: 'The brain server did not accept the token: it is unknown, revoked or unreadable, so nothing ran.',
   token_not_owner: 'The brain server accepts only the brain owner\'s server token until per-user access is turned on, and this token is not one, so nothing ran.',
   token_expired: 'The token this connection authenticated with has expired or lost its grant, so the server ran nothing more on it.',
+  member_wire_closed: 'This key belongs to a member of the brain, and the brain server does not take member keys yet, so nothing ran. A member connects through the HTTP MCP server the brain host runs with `gbrain serve --http`.',
   remote_mismatch: 'The call said it came from a trusted local caller, but the connection\'s credential allows only remote callers, so nothing ran.',
+  probe_only: 'This connection authenticated with an engine swap probe token, which may only read the brain id, so nothing ran.',
 };
 
 /** The connection or the call was refused for its credential (`permission_denied`). */
@@ -21,10 +23,16 @@ export function servedAuthRefused(reason: ServedAuthReason, member: string | nul
   return opError('permission_denied', AUTH_MESSAGES[reason],
     reason === 'remote_mismatch'
       ? 'Send the call without claiming local trust; this is a client bug if it repeats.'
-      : 'On the brain server host, create an owner server token with `gbrain auth create <name> --rust-server-owner`, put it in the variable your rust_server.token_env names, and connect again.',
+      : reason === 'probe_only'
+      ? 'Connect with the brain owner\'s server token for any other call; the probe token is for the engine swap\'s server check only.'
+      : reason === 'member_wire_closed'
+        ? 'Point the member\'s agent at the brain host\'s `gbrain serve --http` endpoint with this key.'
+        : 'On the brain server host, create an owner server token with `gbrain auth create <name> --rust-server-owner`, put it in the variable your rust_server.token_env names, and connect again.',
     { reason, retryable: false,
       detail: `${member ? `member=${member} ` : ''}via=served reason=${reason} ran=false written=nothing`,
-      why: 'A served Rust brain runs every call with the authority the server proved for the connection. Until per-user access is on, only the brain owner\'s server token gets in.' });
+      why: reason === 'member_wire_closed'
+        ? 'A member key runs only once the brain server can scope every read a member\'s client sends; until then the HTTP MCP server is the member path.'
+        : 'A served Rust brain runs every call with the authority the server proved for the connection. Until per-user access is on, only the brain owner\'s server token gets in.' });
 }
 
 export type ServedProtocolReason = 'hello_timeout' | 'hello_too_large' | 'frame_malformed' | 'budget_exhausted';

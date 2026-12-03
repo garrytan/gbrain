@@ -31,6 +31,7 @@ import { CLIENT_GRANT_SQL } from '../src/core/engine-sql/client-grants.ts';
 import { PENDING_WRITE_HEALTH_SQL } from '../src/core/engine-sql/telemetry.ts';
 import { ABANDONED_TAKES_SQL, TOP_RESOLVED_TAKES_SQL, TAKE_PREIMAGE_SQL } from '../src/core/engine-sql/takes-reads.ts';
 import { createHash } from 'node:crypto';
+import { GUEST_SOURCES_HIDDEN_SQL } from '../src/core/guests/note.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 
 /** get_page's chunk generation probe as its caller built it (get-page-body.ts, a role that reads page_body_manifest). */
@@ -138,6 +139,20 @@ interface Pin {
   texts: string[] | (() => string[]);
 }
 
+/** The one statement of the anchored-pages read under the caller's page policy; `granted` is the source filter of a link's origin page. */
+const anchoredCallerText = (granted: string) => `WITH e AS (
+         SELECT p.id, p.title FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}
+       ), a AS (
+         SELECT q.id, q.slug, COALESCE(q.effective_date, q.updated_at) AS anchored_at FROM pages q, e
+          WHERE q.source_id = $3 AND q.deleted_at IS NULL AND q.slug <> $4
+            AND q.type NOT IN ('question', 'synthesis') AND NOT (q.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${privatePagesFilterForCaller('q')}
+            AND (q.compiled_truth ~* ($5::text || concat_ws('|', $6::text, CASE WHEN char_length(e.title) >= 3 THEN regexp_replace(e.title, $7::text, $8::text, 'g') END) || $9::text)
+                 OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND ${rankingLinkSql('l')}
+                   AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND og.deleted_at IS NULL ${granted} AND ${privatePagesFilterForCaller('og')}))))
+          ORDER BY anchored_at DESC, q.id DESC LIMIT ${MAX_ANCHORED})
+       SELECT e.id AS entity_id, e.title AS entity_title, a.id AS page_id, a.slug AS page_slug
+         FROM e LEFT JOIN a ON true ORDER BY a.anchored_at DESC NULLS LAST, a.id DESC`;
+
 const PINS: Pin[] = [
   {
     from: 'src/core/guests/sources.ts:96 initGuestSource, at dded7edc51',
@@ -179,6 +194,44 @@ const PINS: Pin[] = [
     texts: [`SELECT m.page_id, m.sender_label, m.group_slug, m.audience_member, m.saved_at, m.writer_kind, m.writer_id,
         EXISTS (SELECT 1 FROM guest_promotions g WHERE g.guest_page_id = m.page_id) AS promoted
       FROM guest_marks m WHERE m.page_id = ANY($1::int[])`],
+  },
+  {
+    from: 'src/core/guests/promote.ts:85 promoteGuestNote, the guest-source check of the target (at fd4967dfec)',
+    case: { method: 'hasGuestSourceRow', variant: 'promote target', run: e => e.hasGuestSourceRow('default') },
+    texts: ['SELECT 1 FROM guest_sources WHERE source_id = $1'],
+  },
+  {
+    from: 'src/core/guests/promote.ts:91 promoteGuestNote, the kept read (at fd4967dfec)',
+    case: { method: 'readGuestPromotionKept', variant: 'default', run: e => e.readGuestPromotionKept(1, 'default', 'notes/a') },
+    texts: [`SELECT 1 FROM guest_promotions g WHERE g.guest_page_id = $1 AND g.target_source_id = $2 AND g.target_slug = $3
+    AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = g.target_source_id AND t.slug = g.target_slug)`],
+  },
+  {
+    from: 'src/core/guests/promote.ts:72 linkGuestPromotion (at fd4967dfec)',
+    case: { method: 'linkGuestPromotion', variant: 'default', run: e => e.linkGuestPromotion({ guestPageId: 1, targetSource: 'default', targetSlug: 'notes/a',
+      by: { kind: 'cli', id: 'local' }, requestId: null }) },
+    texts: [`WITH relinked AS (UPDATE guest_promotions SET promoted_by_kind = $4, promoted_by_id = $5, promoted_at = now(), request_id = $6
+      WHERE guest_page_id = $1 AND target_source_id = $2 AND target_slug = $3 RETURNING id)
+    INSERT INTO guest_promotions (guest_page_id, target_source_id, target_slug, promoted_by_kind, promoted_by_id, request_id)
+    SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM relinked) ON CONFLICT DO NOTHING`],
+  },
+  {
+    from: 'src/core/guests/admission.ts:128 refuseRemoteGuestDelete (at fd4967dfec)',
+    case: { method: 'readGuestDeleteCheck', variant: 'default', run: e => e.readGuestDeleteCheck('guests', 'notes/a') },
+    texts: [`SELECT ${GUEST_SOURCES_HIDDEN_SQL} AS hidden, EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = p.source_id) AS guest, EXISTS (SELECT 1 FROM guest_promotions g WHERE g.guest_page_id = p.id) AS kept,
+       (SELECT m.writer_kind || ':' || m.writer_id FROM guest_marks m WHERE m.page_id = p.id) AS writer FROM pages p WHERE p.source_id = $1 AND p.slug = $2 LIMIT 1`],
+  },
+  {
+    from: 'src/core/guests/stamp-readable.ts:33 readableGuestRefs, no page policy (at fd4967dfec)',
+    case: { method: 'readGuestRefPages', variant: 'default', run: e => e.readGuestRefPages([1], [{ source_id: 'guests', slug: 'notes/a' }], false) },
+    texts: [`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter FROM pages p
+      WHERE (p.id = ANY($1::int[]) OR (p.source_id, p.slug) IN (SELECT u.s, u.g FROM unnest($2::text[], $3::text[]) AS u(s, g)))`],
+  },
+  {
+    from: 'src/core/guests/stamp-readable.ts:33 readableGuestRefs, under the page policy (at fd4967dfec)',
+    case: { method: 'readGuestRefPages', variant: 'excludePrivate', run: e => e.readGuestRefPages([1], [{ source_id: 'guests', slug: 'notes/a' }], true) },
+    texts: () => [`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter FROM pages p
+      WHERE (p.id = ANY($1::int[]) OR (p.source_id, p.slug) IN (SELECT u.s, u.g FROM unnest($2::text[], $3::text[]) AS u(s, g))) AND ${privatePagesFilterForCaller('p')}`],
   },
   // The refusal-swallow sites (lane 8's triage) whose statements moved verbatim into typed members, at b7b18e5ab3.
   {
@@ -236,11 +289,11 @@ const PINS: Pin[] = [
     from: 'src/core/mentions/pass.ts:162 (at 0af1a6ecf0)',
     case: { method: 'writeMentionIndexStatus', variant: 'default', run: e => e.writeMentionIndexStatus('default', { state: 'pending', pending: null, lastPassAt: null, error: null, bumpGeneration: true, fingerprint: null, setFingerprint: false }) },
     texts: () => { return [`INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, last_pass_at, policy_fingerprint, error, updated_at)
-     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), now(), $4::timestamptz, $7, $5, now())
+     VALUES ($1, CASE WHEN $6::boolean THEN 1 ELSE 0 END, $2, COALESCE($3::int, 0), COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second'), $4::timestamptz, $7, $5, now())
      ON CONFLICT (source_id) DO UPDATE SET
        state = EXCLUDED.state,
        pending = COALESCE($3::int, mention_index_status.pending),
-       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE now() END,
+       counted_at = CASE WHEN $3::int IS NULL THEN mention_index_status.counted_at ELSE COALESCE($9::text::timestamptz, now()) - ($10::int * interval '1 second') END,
        last_pass_at = COALESCE($4::timestamptz, mention_index_status.last_pass_at),
        error = $5,
        generation = mention_index_status.generation + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
@@ -862,6 +915,12 @@ const PINS: Pin[] = [
     from: 'src/core/ops/backlinks-paged.ts:50 targetSource (at 97bf5544dd)',
     case: { method: 'listReferrerTargetSources', variant: 'default', run: e => e.listReferrerTargetSources('companies/acme-example', ['default', 'other']) },
     texts: ['SELECT source_id FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) AND deleted_at IS NULL'],
+  },
+  {
+    // The caller-filtered lookup that ops/backlinks-paged.ts ran through executeRaw at c98d7f8f80 (PR 10558), now this member.
+    from: 'src/core/ops/backlinks-paged.ts:57 targetSource excludePrivate (at c98d7f8f80)',
+    case: { method: 'listReferrerTargetSources', variant: 'excludePrivate', run: e => e.listReferrerTargetSources('companies/acme-example', ['default', 'other'], { excludePrivate: true }) },
+    texts: () => [`SELECT p.source_id FROM pages p WHERE p.slug = $1 AND p.source_id = ANY($2::text[]) AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
   },
   ...([[false, false], [true, true]] as const).map(([excludePrivate, floored]): Pin => ({
     from: 'src/core/mentions/referrers.ts:143 readReferrerPage count (with referrersCte at mentions/referrers-sql.ts:43; lines at 97bf5544dd)',
@@ -1886,12 +1945,17 @@ const PINS: Pin[] = [
   {
     from: 'src/core/mentions/coverage.ts:43 readMentionCoverage',
     case: { method: 'readMentionIndexStatus', variant: 'default', run: e => e.readMentionIndexStatus(['default', 'other']) },
-    texts: [`SELECT source_id, state, pending, counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`],
+    texts: [`SELECT source_id, state, pending, to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`],
   },
   {
     from: 'src/core/mentions/coverage.ts:54 readMentionCoverage',
     case: { method: 'countLivePagesInSource', variant: 'default', run: e => e.countLivePagesInSource('default') },
     texts: ['SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL'],
+  },
+  {
+    from: 'src/core/mentions/coverage.ts readMentionCoverage, excludePrivate (a remote caller)',
+    case: { method: 'countLivePagesInSource', variant: 'excludePrivate', run: e => e.countLivePagesInSource('default', { excludePrivate: true }) },
+    texts: () => [`SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${privatePagesFilterForCaller('pages')}`],
   },
   {
     from: 'src/core/mentions/coverage.ts:71 readMentionCoverage',
@@ -1901,9 +1965,16 @@ const PINS: Pin[] = [
           AND (s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $3)`],
   },
   {
+    from: 'src/core/mentions/coverage.ts readMentionCoverage, excludePrivate (a remote caller)',
+    case: { method: 'countMentionDueSince', variant: 'excludePrivate', run: e => e.countMentionDueSince('default', '-infinity', 1, { excludePrivate: true }) },
+    texts: () => [`SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
+        WHERE p.source_id = $1 AND p.updated_at >= $2::text::timestamptz AND p.deleted_at IS NULL
+          AND (s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $3) AND ${privatePagesFilterForCaller('p')}`],
+  },
+  {
     from: 'src/core/mentions/coverage.ts:63 readMentionCoverage (the recount write)',
     case: { method: 'recountMentionIndexStatus', variant: 'default', run: e => e.recountMentionIndexStatus('default', { pending: 2, fingerprint: 'h;v', expectedFingerprint: null }) },
-    texts: [`UPDATE mention_index_status SET pending = $2, counted_at = now(), policy_fingerprint = $3, updated_at = now(),
+    texts: [`UPDATE mention_index_status SET pending = $2, counted_at = COALESCE($5::text::timestamptz, now()) - ($6::int * interval '1 second'), policy_fingerprint = $3, updated_at = now(),
                 state = CASE WHEN state = 'complete' AND $2::int > 0 THEN 'pending' ELSE state END
           WHERE source_id = $1 AND policy_fingerprint IS NOT DISTINCT FROM $4`],
   },
@@ -1972,53 +2043,65 @@ const PINS: Pin[] = [
        ORDER BY score DESC, slug COLLATE "C" ASC
        LIMIT 5`],
   },
-  {
-    from: 'src/core/entities/resolve.ts:686 findPrefixCandidates (the text sort keys gain COLLATE "C" so Postgres sorts by byte like PGLite and the store)',
-    case: { method: 'readPrefixCandidates', variant: 'patterns', run: e => e.readPrefixCandidates('default', { patterns: ['people/alice', 'people/alice-%'] }) },
-    texts: () => [`SELECT p.slug,
-              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})
-               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})
+  ...(['patterns', 'pattern'] as const).flatMap(form => (['none', 'caller'] as const).map((privacy): Pin => {
+    // The caller variant is the remote one (slice g3): the page policy runs before the sort and the limit, and a counted
+    // link needs a readable other page, and a readable origin page when it has one, in a granted source. Each of the four source lists (far page, then origin page, for the inbound and then the outbound count) binds first
+    // ($1 to $4) because they sit in the select list ahead of the page source.
+    const scoped = privacy === 'caller';
+    const live = (alias: string, column: string, n: number) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.id = l.${column} AND ${alias}.deleted_at IS NULL AND ${alias}.source_id = ANY($${n}::text[]) AND ${privatePagesFilterForCaller(alias)})`;
+    const other = (end: string, n: number) => (scoped ? ` AND ${live('o', end, n)} AND (l.origin_page_id IS NULL OR ${live('og', 'origin_page_id', n + 1)})` : '');
+    const at = scoped ? 4 : 0;
+    const policy = scoped ? `AND ${privatePagesFilterForCaller('p')}` : '';
+    const wide = form === 'patterns';
+    return {
+      from: `${wide ? 'src/core/entities/resolve.ts:686 findPrefixCandidates' : 'src/core/entities/resolve.ts:769 tryPrefixExpansion'} (privacy ${privacy}; the text sort keys gain COLLATE "C" so Postgres sorts by byte like PGLite and the store)`,
+      case: { method: 'readPrefixCandidates', variant: `${form}-${privacy}`, run: e => e.readPrefixCandidates('default', { ...(wide ? { patterns: ['people/alice', 'people/alice-%'] } : { pattern: 'people/alice-%' }), ...(scoped ? { privacy: 'caller' as const, countSources: ['default'] } : {}) }) },
+      texts: () => [wide
+        ? `SELECT p.slug,
+              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')}${other('from_page_id', 1)})
+               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')}${other('to_page_id', 3)})
                + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                 AS connection_count
        FROM pages p
-       WHERE p.source_id = $1
+       WHERE p.source_id = $${at + 1}
          AND p.deleted_at IS NULL
          AND NOT ${retiredPageSql('p')}
-         AND p.slug LIKE ANY($2::text[])
+         AND p.slug LIKE ANY($${at + 2}::text[]) ${policy}
        ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
-       LIMIT 10`],
-  },
-  {
-    from: 'src/core/entities/resolve.ts:769 tryPrefixExpansion (the text sort keys gain COLLATE "C" so Postgres sorts by byte like PGLite and the store)',
-    case: { method: 'readPrefixCandidates', variant: 'pattern', run: e => e.readPrefixCandidates('default', { pattern: 'people/alice-%' }) },
-    texts: () => [`SELECT p.slug,
-                ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})
-                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})
+       LIMIT 10`
+        : `SELECT p.slug,
+                ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')}${other('from_page_id', 1)})
+                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')}${other('to_page_id', 3)})
                  + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                   AS connection_count
          FROM pages p
-         WHERE p.source_id = $1
+         WHERE p.source_id = $${at + 1}
            AND p.deleted_at IS NULL
            AND NOT ${retiredPageSql('p')}
-           AND p.slug LIKE $2
+           AND p.slug LIKE $${at + 2} ${policy}
          ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
          LIMIT 5`],
-  },
-  {
-    from: 'src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs',
-    case: { method: 'readPrefixDirs', variant: 'default', run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%']) },
-    texts: () => [`SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND slug LIKE ANY($2::text[])
+    };
+  })),
+  ...([
+    ['none', () => ''],
+    ['caller', () => `AND ${privatePagesFilterForCaller('p')}`],
+    ['floor', () => `AND ${remoteReadFloorSql('p')}`],
+  ] as const).map(([privacy, predicate]): Pin => ({
+    from: `src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs (privacy ${privacy}; the page policy is slice g3's, so a remote caller reads only directories of pages it may read)`,
+    case: { method: 'readPrefixDirs', variant: privacy, run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%'], privacy) },
+    texts: () => [`SELECT DISTINCT split_part(p.slug, '/', 1) AS dir FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} AND p.slug LIKE ANY($2::text[]) ${predicate()}
         LIMIT 2`],
-  },
-  {
-    from: 'src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles',
-    case: { method: 'readPrefixTitleMatches', variant: 'default', run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme') },
-    texts: () => [`SELECT slug, title FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')}
-          AND slug LIKE ANY($2::text[]) AND lower(title) = lower($3)
+  })),
+  ...(['none', 'caller'] as const).map((privacy): Pin => ({
+    from: `src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles (privacy ${privacy}; the page policy is slice g3's, applied before the limit of 3)`,
+    case: { method: 'readPrefixTitleMatches', variant: privacy, run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme', privacy) },
+    texts: () => [`SELECT p.slug, p.title FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')}
+          AND p.slug LIKE ANY($2::text[]) AND lower(p.title) = lower($3) ${privacy === 'caller' ? `AND ${privatePagesFilterForCaller('p')}` : ''}
         LIMIT 3`],
-  },
+  })),
   ...([
     ['none', () => ''],
     ['caller', () => `AND ${privatePagesFilterForCaller('p')}`],
@@ -2772,6 +2855,17 @@ const PINS: Pin[] = [
          FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`],
   },
   {
+    from: 'src/core/mentions/newer-mentions.ts:77 readNewerMentions (the entity page date under the caller\'s page policy: one statement, so no check can pass and the read then answer for a changed page; slice g3)',
+    case: { method: 'readPageReferenceDate', variant: 'caller', run: e => e.readPageReferenceDate('default', 'people/alice-example', 'caller') },
+    texts: () => [`SELECT to_char(COALESCE(p.effective_date, p.updated_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS d
+         FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
+  },
+  {
+    from: 'src/core/search/alias-fanout.ts:146 (the page title under the caller\'s page policy: one statement, a hidden or soft-deleted page answers no title; slice g3)',
+    case: { method: 'readPageTitle', variant: 'caller', run: e => e.readPageTitle('default', 'people/alice-example', 'caller') },
+    texts: () => [`SELECT p.title FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
+  },
+  {
     from: 'src/core/search/saved-facts-match.ts:58 headStems (the english configuration; at d1ec6f64c1)',
     case: { method: 'matchHeadStems', variant: 'default', run: e => e.matchHeadStems(['widget'], ['widgets']) },
     texts: [`SELECT h, ARRAY(SELECT t.i FROM unnest($2::text[]) WITH ORDINALITY AS t(term, i)
@@ -2824,6 +2918,16 @@ const PINS: Pin[] = [
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${MAX_ANCHORED}`],
   },
   {
+    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy: ONE statement, so the entity check and the anchored read share a snapshot; the entity must be readable, the policy applies before the order and the limit, and a link anchors a page only when its origin page is absent, or readable and in the granted sources; slice g3 round 2)',
+    case: { method: 'readEntityAnchoredPages', variant: 'caller', run: e => e.readEntityAnchoredPages('default', 'people/alice-example', 'caller') },
+    texts: () => [anchoredCallerText('')],
+  },
+  {
+    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (under the caller\'s page policy and a claim\'s granted sources: the origin of a link must lie in them too; slice g3 pass 2)',
+    case: { method: 'readEntityAnchoredPages', variant: 'caller-granted', run: e => e.readEntityAnchoredPages('default', 'people/alice-example', 'caller', ['default']) },
+    texts: () => [anchoredCallerText('AND og.source_id = ANY($10::text[])')],
+  },
+  {
     from: 'src/commands/doctor/checks/foreign-writers.ts:135 repositories (the host\'s bound roots; at a597e7a6c6)',
     case: { method: 'listHostRepositoryRoots', variant: 'default', run: e => e.listHostRepositoryRoots('00000000-0000-4000-8000-000000000001') },
     texts: [`SELECT h.local_path, s.source_id FROM persistence_host_bindings h LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id
@@ -2873,7 +2977,7 @@ const PINS: Pin[] = [
     case: { method: 'readHeldConceptRows', variant: 'default', run: e => e.readHeldConceptRows() },
     texts: () => [`SELECT p.id, p.source_id, p.slug,
     NOT ${privacyPartSql('p')} AS private,
-    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id::text = d.input_id AND d.input_table = 'pages'
+    EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages m ON m.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END) AND d.input_table = 'pages'
       WHERE d.derived_table = 'pages' AND d.derived_id = p.id::text AND m.deleted_at IS NULL AND NOT (${privatePagesFilterFragment('m')})) AS members_private
     FROM (SELECT $1::text AS owed_op) q, pages p WHERE ${HELD_CONCEPT_SQL} ORDER BY p.source_id, p.slug`],
   },
@@ -3008,10 +3112,18 @@ const PINS: Pin[] = [
     texts: () => [privateOnlySlugsSql('AND p.source_id = $2', true)],
   },
   {
-    from: 'src/core/verbs/entity-text-mentions.ts:103 probe (the text-mention pages; at efeb078093)',
+    from: 'src/core/verbs/entity-text-mentions.ts:103 probe (the text-mention pages; at efeb078093; since review pass 11 the text is no longer the caller text: it projects the frontmatter to the keys the callers read and bounds the rows to 16 MiB; since review pass 12 the statement is built as a fragment so the page policy of the caller can sit in `kept`, ahead of the byte total, and its parameters are numbered in order of appearance: the keys are $1, the sources $2, the slugs $3; the default text is otherwise unchanged)',
     case: { method: 'readTextMentionPages', variant: 'default', run: e => e.readTextMentionPages(['default'], ['notes/a']) },
-    texts: [`SELECT slug, source_id, title, type, frontmatter, COALESCE(effective_date, updated_at) AS date
-       FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])`],
+    texts: [`WITH kept AS (
+       SELECT slug, source_id, title, type, COALESCE(effective_date, updated_at) AS date,
+              (SELECT COALESCE(jsonb_object_agg(f.key, f.value), '{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(frontmatter) = 'object' THEN frontmatter ELSE '{}'::jsonb END) AS f WHERE f.key = ANY($1::text[])) AS frontmatter
+         FROM pages WHERE deleted_at IS NULL AND source_id = ANY($2::text[]) AND slug = ANY($3::text[])
+     ), total AS (
+       SELECT COALESCE(SUM(octet_length(slug) + octet_length(source_id) + COALESCE(octet_length(title), 0) + COALESCE(octet_length(type), 0)
+                           + octet_length(frontmatter::text)), 0)::bigint AS bytes FROM kept
+     )
+     SELECT total.bytes, kept.slug, kept.source_id, kept.title, kept.type, kept.frontmatter, kept.date
+       FROM total LEFT JOIN kept ON total.bytes <= $4::bigint`],
   },
   {
     from: 'src/core/search/evidence-delivery.ts:416 selectLongPages (the long-page size preflight with the timeline; at efeb078093)',
@@ -3328,21 +3440,25 @@ const PINS: Pin[] = [
     texts: () => [`SELECT p.slug, p.type FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) ${predicate()}`],
   })),
-  {
-    from: 'src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs',
-    case: { method: 'readPrefixDirs', variant: 'default', run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%']) },
-    texts: () => [`SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND slug LIKE ANY($2::text[])
+  ...([
+    ['none', () => ''],
+    ['caller', () => `AND ${privatePagesFilterForCaller('p')}`],
+    ['floor', () => `AND ${remoteReadFloorSql('p')}`],
+  ] as const).map(([privacy, predicate]): Pin => ({
+    from: `src/core/entities/resolve.ts:732 tryUnambiguousPrefixExpansion dirs (privacy ${privacy}; the page policy is slice g3's, so a remote caller reads only directories of pages it may read)`,
+    case: { method: 'readPrefixDirs', variant: privacy, run: e => e.readPrefixDirs('default', ['people/alice', 'people/alice-%'], privacy) },
+    texts: () => [`SELECT DISTINCT split_part(p.slug, '/', 1) AS dir FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')} AND p.slug LIKE ANY($2::text[]) ${predicate()}
         LIMIT 2`],
-  },
-  {
-    from: 'src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles',
-    case: { method: 'readPrefixTitleMatches', variant: 'default', run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme') },
-    texts: () => [`SELECT slug, title FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')}
-          AND slug LIKE ANY($2::text[]) AND lower(title) = lower($3)
+  })),
+  ...(['none', 'caller'] as const).map((privacy): Pin => ({
+    from: `src/core/entities/resolve.ts:739 tryUnambiguousPrefixExpansion exact titles (privacy ${privacy}; the page policy is slice g3's, applied before the limit of 3)`,
+    case: { method: 'readPrefixTitleMatches', variant: privacy, run: e => e.readPrefixTitleMatches('default', ['companies/acme', 'companies/acme-%'], 'Acme', privacy) },
+    texts: () => [`SELECT p.slug, p.title FROM pages p
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')}
+          AND p.slug LIKE ANY($2::text[]) AND lower(p.title) = lower($3) ${privacy === 'caller' ? `AND ${privatePagesFilterForCaller('p')}` : ''}
         LIMIT 3`],
-  },
+  })),
   {
     from: 'src/core/sync-dispatch-read.ts:51 syncDispatchRow',
     case: { method: 'readSyncDispatchRow', variant: 'default', run: e => e.readSyncDispatchRow('default') },
@@ -3774,6 +3890,17 @@ const PINS: Pin[] = [
     texts: [`SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
        JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
        WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`],
+  },
+  {
+    from: 'src/core/ops/qm-memory.ts:167 recallFacts (the written-date read, at 85ad984039)',
+    case: { method: 'readFactWrittenDates', variant: 'default', run: e => e.readFactWrittenDates([1, 2]) },
+    texts: [`SELECT id, to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM facts WHERE id = ANY($1::bigint[])`],
+  },
+  {
+    from: 'src/core/access/member-facts.ts:170 ownMemberFactIds (a member caller), at 83c207dc3c',
+    case: { method: 'readOwnMemberFactIds', variant: 'member', run: e => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () => e.readOwnMemberFactIds('default', [1, 2])) },
+    texts: () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () =>
+      [`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND ${memberFactAdmitSql('facts')}`]),
   },
   {
     from: 'src/core/link-reconciliation.ts:229 fileLinkOwnership attendance origins (at 90ede8f55a)',
@@ -4337,6 +4464,60 @@ const PINS: Pin[] = [
     texts: [`SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f
      WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`],
   },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:47 graduationBlockers (PENDING_REQUESTS_SQL; at 85ad984039)',
+    case: { method: 'listGraduationPendingRequests', variant: 'default', run: e => e.listGraduationPendingRequests() },
+    texts: [`SELECT r.request_id::text AS request_id, r.source_id, r.operation, r.state,
+    r.recovery IS NOT NULL AS recovering, r.blocked_reason, w.owner_host_id::text AS owner_host_id
+  FROM persistence_requests r LEFT JOIN persistence_worktrees w ON w.id = r.worktree_id
+  WHERE r.state IN ('queued', 'deferred', 'running', 'recovering') OR r.recovery IS NOT NULL
+  ORDER BY r.sequence`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:61 graduationBlockers (the recovering topology changes; at 85ad984039)',
+    case: { method: 'listGraduationTopologyRecoveries', variant: 'default', run: e => e.listGraduationTopologyRecoveries() },
+    texts: ["SELECT id::text AS id, operation, source_id, request_id::text AS request_id, (state = 'recovering' AND recovery IS NULL) AS admission, COALESCE(outcome->>'expired_only', 'false') = 'true' AS automatic FROM persistence_topology_changes WHERE state = 'recovering' OR recovery IS NOT NULL ORDER BY created_at"],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:71 graduationBlockers (the recovering effects; at 85ad984039)',
+    case: { method: 'listGraduationEffectRecoveries', variant: 'default', run: e => e.listGraduationEffectRecoveries() },
+    texts: [`SELECT e.id::text AS id, e.kind, e.state, e.error_code, COALESCE(e.source_id, r.source_id) AS source_id, r.request_id::text AS request_id
+     FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id WHERE e.recovery IS NOT NULL ORDER BY e.id`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:81 graduationBlockers (the host bindings of other hosts; at 85ad984039)',
+    case: { method: 'listForeignHostBindings', variant: 'default', run: e => e.listForeignHostBindings('00000000-0000-4000-8000-000000000001') },
+    texts: [`SELECT b.worktree_id::text AS worktree_id, b.host_id::text AS host_id,
+       (SELECT s.source_id FROM persistence_source_bindings s WHERE s.worktree_id = b.worktree_id ORDER BY s.source_id COLLATE "C" LIMIT 1) AS source_id
+     FROM persistence_host_bindings b WHERE b.host_id <> $1::uuid ORDER BY b.worktree_id, b.host_id`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:89 graduationBlockers (the bound_source_id column check; at 85ad984039)',
+    case: { method: 'hasOAuthBoundSourceColumn', variant: 'default', run: e => e.hasOAuthBoundSourceColumn() },
+    texts: [`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'oauth_clients' AND column_name = 'bound_source_id') AS present`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:92 graduationBlockers (the dangling OAuth clients; at 85ad984039)',
+    case: { method: 'listDanglingOAuthClients', variant: 'default', run: e => e.listDanglingOAuthClients() },
+    texts: [`SELECT c.client_id, c.client_name, c.bound_source_id
+      FROM oauth_clients c WHERE c.bound_source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = c.bound_source_id) ORDER BY c.client_id COLLATE "C"`],
+  },
+  {
+    from: 'src/core/persistence/mirror-read-only.ts:50 isMirrorOnlyPage (the page\'s database-only reason; at 85ad984039)',
+    case: { method: 'readPageDatabaseOnlyReason', variant: 'default', run: e => e.readPageDatabaseOnlyReason('default', 'notes/a') },
+    texts: ['SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2'],
+  },
+  {
+    from: 'src/core/persistence/unbound-source.ts:181 isUnboundSourcePage (the same statement; at 85ad984039)',
+    case: { method: 'readPageDatabaseOnlyReason', variant: 'unbound', run: e => e.readPageDatabaseOnlyReason('default', 'notes/b') },
+    texts: ['SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2'],
+  },
+  {
+    from: 'src/core/persistence/recovery-resolve.ts:583 readResolutions (the finished resolutions of one preview hash; at 85ad984039)',
+    case: { method: 'listPreviewHashCheckpoints', variant: 'default', run: e => e.listPreviewHashCheckpoints('recovery-resolution', 'H') },
+    texts: ["SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'preview_hash'=$2 ORDER BY fingerprint COLLATE \"C\""],
+  },
   // The observed-date read of the facts arm and recall's date header (search/evidence-date.ts factObservationDates).
   {
     from: 'src/core/search/evidence-date.ts:110 loadPageDateHeaders, at 4ca2fa285e',
@@ -4450,6 +4631,29 @@ const PINS: Pin[] = [
     // originSql('p') at 85ad984039 (origin-carry.ts:43), spelled in; the caller sent it bounded (jit off, 120 s timeout).
     texts: () => ["SELECT current_setting('jit') AS jit", 'BEGIN READ WRITE; SET LOCAL jit = off; SET LOCAL statement_timeout = 120000', `SELECT p.id, p.source_id, p.slug FROM pages p
       WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND (p.type = 'atom' OR NOT ${privacyPartSql('p')}) ORDER BY p.id`, 'COMMIT'],
+  },
+  {
+    from: 'src/core/persistence/purge-deleted.ts:34 readRederiveHeldConcepts, at 85ad984039',
+    case: { method: 'listRederiveHeldConceptIds', variant: 'default', run: e => e.listRederiveHeldConceptIds() },
+    texts: [`SELECT p.id FROM pages p WHERE p.deleted_at IS NOT NULL AND p.type = 'concept'
+    AND EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at)`],
+  },
+  {
+    from: 'src/core/persistence/purge-deleted.ts:528 purgeOwedPages, at master 2654c44399 (GST-4183 adds deleted_us)',
+    case: { method: 'listOwedExpiredPages', variant: 'default', run: e => e.listOwedExpiredPages([1, 2], '72') },
+    texts: () => [`SELECT p.id, p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p WHERE p.id = ANY($1::int[])
+    AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')}
+    AND ${derivedRetirementPurgeHold('p')} AND ${derivedOriginPurgeHold('p')} ORDER BY p.deleted_at, p.id`],
+  },
+  {
+    from: 'src/core/persistence/purge-deleted.ts:576 purgeExpired (the only filter, locked), at master 2654c44399 (GST-4183)',
+    case: { method: 'listExpiredPages', variant: 'default', run: e => e.listExpiredPages('72') },
+    texts: [`SELECT id, source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval FOR UPDATE`],
+  },
+  {
+    from: 'src/core/persistence/purge-deleted.ts:499 purgeExpired (the recheck), at 85ad984039',
+    case: { method: 'listExpiredPageIds', variant: 'default', run: e => e.listExpiredPageIds('72') },
+    texts: [`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`],
   },
 ];
 
@@ -4582,7 +4786,8 @@ function briefPins(): Pin[] {
 
 /**
  * search/entity-facts.ts newestFacts's statement at efeb078093 (`worldOnly` stands for `worldOnlyFacts(opts.remote)`), with
- * main's ordering: a fact whose `valid_from` lies in the future sorts by `created_at`.
+ * master's ordering at ddbcac0b4e (e821edba7f, #10495): a fact whose `valid_from` is unknown or lies in the future sorts by
+ * `created_at`.
  */
 function pinnedNewestFacts(remote: boolean, worldOnly: boolean, minTrust?: TrustTier): string {
   const visibility = remote ? `${worldOnly ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''} AND ${privateFactFilterForReader('f')}` : '';
@@ -4593,7 +4798,7 @@ function pinnedNewestFacts(remote: boolean, worldOnly: boolean, minTrust?: Trust
         AND f.source != ALL($3::text[])
         ${visibility}
         AND ${projectionEligibleSql('facts', 'f', { floor: minTrust })}
-      ORDER BY (CASE WHEN f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC
+      ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC
       LIMIT 50`;
 }
 
@@ -4619,13 +4824,16 @@ function pinnedTypeProbe(expanded: string[][], scope: { sourceId?: string; sourc
        FROM (SELECT ${probes.map(p => p.sql).join(', ')} OFFSET 0) probe`;
 }
 
-/** search/evidence-delivery.ts selectLongPages size preflight at efeb078093, verbatim; `timeline` is detail other than low. */
+/**
+ * search/evidence-delivery.ts selectLongPages size preflight at efeb078093, verbatim, with master's byte count at ddbcac0b4e
+ * (6d2e6bd3bf, #10516): detail low counts the whole timeline's bytes too. `timeline` is detail other than low.
+ */
 function pinnedLongPageSizes(scope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; excludePrivate?: boolean }, timeline: boolean): string {
   const params: unknown[] = [[3]];
   const filter = pageReadFilter('p', scope, params, true);
   const tl = !timeline ? null : `CASE WHEN COALESCE(p.timeline, '') !~ '\\S' THEN 0 ELSE ${TIMELINE_SEPARATOR.length} + `;
   return `SELECT p.id, char_length(COALESCE(p.compiled_truth, ''))${tl ? ` + ${tl}char_length(p.timeline) END` : ''} AS chars,
-              octet_length(COALESCE(p.compiled_truth, ''))${tl ? ` + ${tl}octet_length(p.timeline) END` : ''} AS bytes FROM pages p
+              octet_length(COALESCE(p.compiled_truth, '')) + ${tl ? `${tl}octet_length(p.timeline) END` : `octet_length(COALESCE(p.timeline, ''))`} AS bytes FROM pages p
         WHERE p.id = ANY($1::int[]) AND ${filter} AND ${servedTextProjectionFilter('p')}${requiresSafeChunks(scope) ? ` AND ${safeChunksFilter('p')}` : ''}`;
 }
 
@@ -4881,7 +5089,9 @@ describe('the expired-credential sweep sends the same statements through an engi
   test('two expired tokens and one expired code', async () => {
     const template = await swept(e => new GBrainOAuthProvider({ sql: sqlQueryForEngine(e) }).sweepExpiredTokens());
     const member = await swept(e => new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).sweepExpiredTokens());
-    expect(template.sent.length).toBe(2);
+    // Master ceaaca6fae (#10485): the sweep also runs sweepExpiredRotations, whose first statement is the
+    // `SELECT to_regclass('oauth_refresh_rotations') IS NOT NULL AS ready` probe (no table answers here), so three statements.
+    expect(template.sent.length).toBe(3);
     expect(template.count).toBe(3);
     expect({ ...member, sent: member.sent.map(s => ({ ...s, params: s.params.map(() => 'now') })) })
       .toEqual({ ...template, sent: template.sent.map(s => ({ ...s, params: s.params.map(() => 'now') })) });
@@ -4955,9 +5165,11 @@ describe('the OAuth code flow and the token grant send the same statements throu
   test('begin, decide, the code lookup, exchangeCode, refresh and clientCredentials', async () => {
     const template = await sentBy('flow-template', flow(false));
     const member = await sentBy('flow-member', flow(true));
+    // exchangeCode (after the code delete) and refresh (after the client lock) ask whether the brain has refresh families
+    // (master's to_regclass probe, ceaaca6fae #10485); the fake never answers ready, so nothing caches it.
     expect(template.map(s => s.text.trim().split(/\s+/).slice(0, 3).join(' '))).toEqual([
       'SELECT * FROM', 'SELECT * FROM', 'INSERT INTO oauth_codes', 'SELECT * FROM', 'SELECT * FROM',
-      'DELETE FROM oauth_codes', 'INSERT INTO oauth_tokens', 'INSERT INTO oauth_tokens', 'SELECT * FROM', 'SELECT * FROM', 'DELETE FROM oauth_tokens',
+      'DELETE FROM oauth_codes', "SELECT to_regclass('oauth_refresh_rotations') IS", 'INSERT INTO oauth_tokens', 'INSERT INTO oauth_tokens', 'SELECT * FROM', "SELECT to_regclass('oauth_refresh_rotations') IS", 'SELECT * FROM', 'DELETE FROM oauth_tokens',
       'INSERT INTO oauth_tokens', 'INSERT INTO oauth_tokens', 'SELECT * FROM', 'INSERT INTO oauth_tokens', 'SELECT code_challenge FROM']);
     expect(member).toEqual(template);
   });

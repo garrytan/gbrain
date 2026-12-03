@@ -47,11 +47,13 @@ const LIST_OPTIONS = ['activeOnly', 'unconsolidatedOnly', 'limit', 'offset', 'ki
 
 /**
  * `privacyClause` (engine-sql/facts.ts): the policy as the store reads it, or undefined without `excludePrivate`. A
- * caller with a reader identity and a private-readable grant is served (`callerReaders`).
+ * caller with a reader identity and a private-readable grant is served (`callerReaders`); an audience of several identities only
+ * where the read opts in (`audience`).
  */
-const factPolicy = (member: string, excludePrivate: unknown) =>
-  storePrivacyPolicy(member, excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true, fragment: 'under_policy' });
-const RECALL_OPTIONS = [...LIST_OPTIONS, 'entitySlug', 'sourceMarkdownSlug'] as const;
+const factPolicy = (member: string, excludePrivate: unknown, audience = false) =>
+  storePrivacyPolicy(member, excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true, fragment: 'under_policy', ...(audience ? { audience } : {}) });
+/** `includeUndated` (#10288): an event-time `listFactsSince` also reads the facts whose `valid_from` is unknown, dated by `created_at`. */
+const RECALL_OPTIONS = [...LIST_OPTIONS, 'entitySlug', 'sourceMarkdownSlug', 'includeUndated'] as const;
 
 /** A string the SQL path binds inside a JSONB document: a lone surrogate becomes U+FFFD. */
 const wellFormed = <T>(s: T): T => (typeof s === 'string' ? ensureWellFormed(s) as T : s);
@@ -91,7 +93,8 @@ function listQuery(member: string, sourceId: string, opts: FactListOpts | Recall
     grep: grepPattern(o.grep),
     fingerprint: o.fingerprint === true,
     limit: clampSearchLimit(o.limit, 50, MAX_SEARCH_LIMIT),
-    excludePrivate: factPolicy(member, o.excludePrivate),
+    // The list reads judge every fact by `hidden_by_policy`, which reads an audience of several identities (privacy.rs `PrivacyPolicy.audience`).
+    excludePrivate: factPolicy(member, o.excludePrivate, true),
     ...eligibilityOf(o.eligibility),
     ...(recall ? {
       entitySlug: o.entitySlug ?? undefined,
@@ -106,7 +109,7 @@ export const insertFact: Member<'insertFact'> = (brain, input, ctx) => {
   const confidence = input.confidence == null ? undefined : Number.isFinite(input.confidence) ? input.confidence : 2;
   const row = {
     fact: input.fact, kind: input.kind, entity_slug: input.entity_slug, visibility: input.visibility, context: input.context,
-    valid_from: iso(input.valid_from ?? new Date()), valid_until: iso(input.valid_until), source: input.source,
+    valid_from: iso(input.valid_from), valid_until: iso(input.valid_until), source: input.source,
     source_session: input.source_session, confidence, notability: input.notability, claim_metric: input.claim_metric,
     claim_value: input.claim_value, claim_unit: input.claim_unit, claim_period: input.claim_period,
     attributed_to: input.attributed_to,
@@ -131,7 +134,7 @@ export const insertFacts: Member<'insertFacts'> = async (brain, rows, ctx, opts)
     return {
       fact: wellFormed(input.fact), kind: input.kind, entity_slug: wellFormed(input.entity_slug),
       visibility: input.visibility, notability: input.notability, context: wellFormed(input.context),
-      valid_from: (input.valid_from ?? new Date()).toISOString(), valid_until: iso(input.valid_until),
+      valid_from: iso(input.valid_from), valid_until: iso(input.valid_until),
       expired_at: iso(input.expired_at), source: wellFormed(input.source), source_session: wellFormed(input.source_session),
       ...(Number.isFinite(confidence) ? { confidence } : { confidence_null: true }),
       row_num: input.row_num, source_markdown_slug: wellFormed(input.source_markdown_slug),
@@ -194,7 +197,8 @@ export const listFactsByEntity: Member<'listFactsByEntity'> = async (brain, sour
 export const listFactsSince: Member<'listFactsSince'> = async (brain, sourceId, since, opts) => {
   const q = listQuery('listFactsSince', sourceId, opts, true);
   const rows: Row[] = await storeCall({ member: 'listFactsSince' }, () => brain.listFactsSince({
-    ...q, since: since.toISOString(), eventTime: opts?.eventTime === true, offset: offsetOf('listFactsSince', opts?.offset),
+    ...q, since: since.toISOString(), eventTime: opts?.eventTime === true, includeUndated: opts?.includeUndated === true,
+    offset: offsetOf('listFactsSince', opts?.offset),
   }));
   return facts(rows);
 };

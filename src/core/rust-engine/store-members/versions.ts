@@ -14,7 +14,7 @@ import type { VersionHistory } from '../../page-state/versions.ts';
 import type { VersionReasonRow } from '../../engine-sql/version-reasons.ts';
 import type { OverwriteCandidateRow, OverwriteContentRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
-import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
 import { isSegmentedPage } from '../../page-body/page-shape.ts';
@@ -50,6 +50,7 @@ function preimageFields(preimage: PageSnapshot) {
 export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: string } & VersionHistory & { preimage?: PageSnapshot }], PageVersion> = async (brain, slug, opts) => {
   const scope = takeOptions('createVersion', opts && opts.reason === null ? { ...opts, reason: undefined } : opts, ['sourceId', 'reason', 'reasonSource', 'historyGap', 'preimage']);
   if (scope.preimage) scope.preimage = preimageFields(scope.preimage as PageSnapshot);
+  await refuseLegacySpelling(brain, 'createVersion', slug, scope.sourceId as string | undefined);
   return toCreatedVersion(await storeCall({ member: 'createVersion', slug, sourceId: scope.sourceId as string | undefined },
     () => brain.createVersion(slug, scope)));
 };
@@ -75,6 +76,19 @@ export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = a
   const member = 'pruneHoldingPageVersions';
   requireInteger(member, 'page id', pageId);
   return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
+};
+
+/** #9737: the versions a `gbrain pages prune-history` plan named, removed when the page is still the one the plan named (engine-sql/version-prune.ts pruneInlineVersionsById); answers how many it deleted. */
+export const pruneInlineVersionsById: StoreMember<[page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]], number> = async (brain, page, versionIds) => {
+  const member = 'pruneInlineVersionsById';
+  requireInteger(member, 'page id', page.pageId);
+  if (typeof page.sourceId !== 'string' || typeof page.slug !== 'string') refuseMember(member, 'a source or slug that is not text');
+  if (page.type != null && typeof page.type !== 'string') refuseMember(member, 'a type that is not text');
+  if (page.keep != null) requireInteger(member, 'keep', page.keep);
+  for (const id of versionIds) requireInteger(member, 'version id', id);
+  return storeCall({ member }, () => brain.pruneInlineVersionsById({
+    pageId: page.pageId, sourceId: page.sourceId, slug: page.slug, type: page.type ?? null, keep: page.keep ?? null, versionIds: [...versionIds],
+  }));
 };
 
 /** The page's newest version id stamped with `tier`, or null (engine-sql/version-reasons.ts readLatestVersionIdAtTier). */

@@ -53,18 +53,28 @@ pub(super) fn effect_id(text: &str) -> Result<i64> {
 }
 
 /// `$N::double precision*interval '1 millisecond'`, in microseconds.
-fn delay_us(ms: f64) -> Result<i64> {
-    if !ms.is_finite() {
+/// An interval past what a 64-bit microsecond count holds refuses, and never saturates.
+pub(super) fn delay_us(ms: f64) -> Result<i64> {
+    let us = (ms * 1000.0).round();
+    // 2^63 is exactly representable: `-2^63 <= us < 2^63` is the i64 range.
+    if !us.is_finite() || !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&us)
+    {
         return Err(StoreError::invalid(format!(
             "interval out of range: {ms} milliseconds"
         )));
     }
-    Ok((ms * 1000.0).round() as i64)
+    Ok(us as i64)
+}
+
+/// `now + interval`: a timestamp that no 64-bit microsecond count holds refuses.
+pub(super) fn after(now: i64, delay_us: i64) -> Result<i64> {
+    now.checked_add(delay_us)
+        .ok_or_else(|| StoreError::invalid("timestamp out of range"))
 }
 
 /// `jsonb_array_length(COALESCE(data->'parked','[]'::jsonb))>0`: a `parked` that is no array
 /// refuses, as `jsonb_array_length` does.
-fn has_parked(data: &Value) -> Result<bool> {
+pub(super) fn has_parked(data: &Value) -> Result<bool> {
     match data.get("parked") {
         None => Ok(false),
         Some(Value::Array(items)) => Ok(!items.is_empty()),
@@ -211,9 +221,10 @@ pub struct CoalescedGitClaim {
 ///
 /// Guarantee (no row lock): the statement's `FOR UPDATE ... SKIP LOCKED` keeps two claimers from
 /// taking one effect. Here the read of every candidate and its stamp run in one store write
-/// transaction, so no other commit interleaves (an explicit transaction is Serialized today); under
-/// optimistic transactions the stamped rows are in the read set and a racing claim aborts with
-/// `write_conflict` instead of claiming twice.
+/// transaction. While explicit transactions hold the writer no other commit interleaves; under
+/// optimistic transactions (multi-user mode) every candidate and stamped row is in the read set and a
+/// racing claim aborts with `write_conflict` instead of claiming twice
+/// (`claim_coalesced_git_effects` asserts, and carries the proof).
 pub(crate) fn claim_coalesced_git_effects_in(
     tx: &mut dyn KvWrite,
     env: &dyn Env,
@@ -532,21 +543,21 @@ pub(crate) fn settle_effect_in(
         Settle::Retry => {
             e.state = "queued".into();
             e.error_code = spec.reason.clone();
-            e.next_attempt_at_us = now + delay.unwrap_or(0);
+            e.next_attempt_at_us = after(now, delay.unwrap_or(0))?;
             release(&mut e, now);
         }
         Settle::RetryBusy => {
             e.state = "queued".into();
             e.error_code = Some("writer_busy".into());
             e.data = merged(&e.data, payload.as_ref().unwrap_or(&Value::Null));
-            e.next_attempt_at_us = now + delay.unwrap_or(0);
+            e.next_attempt_at_us = after(now, delay.unwrap_or(0))?;
             release(&mut e, now);
         }
         Settle::Requeue => {
             e.state = "queued".into();
             e.data = payload.unwrap_or(Value::Null);
             e.error_code = spec.reason.clone();
-            e.next_attempt_at_us = now + delay.unwrap_or(0);
+            e.next_attempt_at_us = after(now, delay.unwrap_or(0))?;
             release(&mut e, now);
         }
         Settle::Park => {
@@ -651,7 +662,9 @@ impl Store {
     }
 
     /// `selectClaimableEffect(hostId, deadOwners)`: the next effect to claim as its row, or null.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `select_claimable_effect_never_hands_one_effect_to_two_claimants`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn select_claimable_effect(&self, host_id: &str, dead_owners: &[String]) -> Result<Value> {
+        self.assert_serialized_transactions("selectClaimableEffect")?;
         let now = self.lease_clock();
         Ok(
             select_claimable_effect_in(&*self.read()?, now, host_id, dead_owners)?
@@ -660,7 +673,8 @@ impl Store {
     }
 
     /// `lockEffectClaimRow(effectId)`: the effect's `{ state, execution_token }`, or null when no
-    /// effect has the id. The store write is exclusive, so the row lock PGLite takes is the read.
+    /// effect has the id. The row lock PGLite takes is skipped while explicit transactions hold the writer (`serialized_transactions`), which this fn asserts; the fn is the read.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `lock_effect_claim_row_refuses_when_the_effect_was_claimed`): a concurrent writer of what the lock protected refuses the commit `write_conflict`.
     pub fn lock_effect_claim_row(&self, effect_id: i64) -> Result<Value> {
         self.lock_effect_claim_row_claimed(effect_id, None)
     }
@@ -675,6 +689,7 @@ impl Store {
         effect_id: i64,
         claim: Option<&InstallClaim>,
     ) -> Result<Value> {
+        self.assert_serialized_transactions("lockEffectClaimRow")?;
         let read = self.read()?;
         let effect = effect_by_id(&*read, effect_id)?;
         if let Some(claim) = claim.filter(|_| self.multiuser()) {
@@ -754,8 +769,12 @@ impl Store {
         })
     }
 
-    /// `claimCoalescedGitEffects(input)`: the claimed rows, in claim order.
+    /// `claimCoalescedGitEffects(input)`: the claimed rows, in claim order. The `FOR UPDATE ... SKIP LOCKED` PGLite
+    /// and Postgres hold until the claiming transaction ends is skipped while explicit transactions hold the writer
+    /// (`serialized_transactions`), which this fn asserts first.
+    /// In multi-user mode it passes through its row in `lock_skips::MULTIUSER_PROVEN` (read set, `claim_coalesced_git_effects_never_hands_one_effect_to_two_claimants`): the candidates and the stamped rows are read through the transaction's handle, so a racing claim refuses the commit `write_conflict`.
     pub fn claim_coalesced_git_effects(&self, input: &CoalescedGitClaim) -> Result<Vec<Value>> {
+        self.assert_serialized_transactions("claimCoalescedGitEffects")?;
         self.write(|tx| {
             fence::begin(
                 self,

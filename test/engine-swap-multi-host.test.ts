@@ -10,7 +10,7 @@
  * engine-swap-readiness.test.ts and engine-swap-cli.test.ts. This proves eligibility only: moving a two-host brain
  * through shadow mode and back is a separate acceptance item that waits for the swap run on the multi-user trunk.
  * (4) Seam: the injected destination probe drives the evidence rules; the production default, this host's configuration
- * only (destination.ts configDestination), is driven through an injected environment and `rust_server.url`; the switch is set with withEnv; the disk reading is fixed, and the byte-identical cases write to the
+ * only (destination.ts configDestination), is driven through an injected environment and `rust_server.url`; the switch is set with withEnv; the disk reading and the fresh seed-gap count are fixed, and the byte-identical cases write to the
  * disk between their two plans (diskMoves) so a live reading fails them.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -21,14 +21,20 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadConfig } from '../src/core/config.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
-import { runEngineSwap, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
+import { runEngineSwap, runProber, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
+import type { ProbeWindow, ServedProbeInput, ServedProbeVerdict } from '../src/core/engine-swap/served-probe.ts';
+import type { RouteProber } from '../src/core/engine-swap/route.ts';
 import { configDestination, type SwapDestinationProbe } from '../src/core/engine-swap/destination.ts';
-import { plannedProbeTarget } from '../src/core/engine-swap/served-probe.ts';
+import { OLDER_SERVER_PROBE_LOSS, plannedProbeTarget } from '../src/core/engine-swap/served-probe.ts';
 import { readStoreBrainId, swapStoreDir } from '../src/shadow/store-identity.ts';
 import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { noSeedGaps } from './helpers/swap-ready-status.ts';
+import { RUST_MULTIUSER_CONFIG_KEY } from '../src/core/rust-engine/multiuser-switch.ts';
 
 const NOW = new Date('2026-12-01T00:00:00Z');
+/** After the B1 override (2 days until 2026-12-14T08:00Z) expires: the plan then binds no brain reference, so its hash is the same on every run. */
+const AFTER_OVERRIDE = new Date('2026-12-15T00:00:00Z');
 const SWITCH = 'GBRAIN_RUST_MULTIUSER';
 const LISTEN = 'GBRAIN_RUST_SERVER_LISTEN';
 const CERT = 'GBRAIN_RUST_SERVER_TLS_CERT';
@@ -51,7 +57,7 @@ function status(hosts: number | null): ShadowStatus {
   return {
     epoch_id: 'e1', epoch_started_at: '2026-11-10T00:00:00Z',
     follower: { state: 'following', lag_ms: 0, lag_ms_p99_24h: 900, lag_ms_p99_epoch: 1200, queue_depth: 0, applied_rows: 5000, coverage_watermark: { valid: true, through: 'x', invalidated_reason: null } },
-    reconcile: { state: 'idle', consecutive_clean_full_passes: 3 },
+    reconcile: { state: 'idle', consecutive_clean_full_passes: 3, last_clean_full_pass_at: '2026-11-30T12:00:00Z' },
     write_comparisons: { state: 'on', sample_rate: 1, comparable: 1500, unexplained_difference: 0, uncomparable: 2, capability_missing: 0,
       // Criterion 5's qualifying-write window (the same 20 days as test/helpers/swap-ready-status.ts).
       qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(Date.parse('2026-12-01T00:00:00Z') - i * 86_400_000).toISOString().slice(0, 10), 100])), first_seen: '2026-11-10T00:00:00Z' } },
@@ -85,6 +91,9 @@ async function run(extra: Partial<EngineSwapCliDeps> & { hosts?: number | null; 
     rustServerUrl: () => null,
     // The swap's Rust store already exists and has this brain id (store-identity.ts); the cases that read FORMAT pass undefined.
     storeBrainId: () => STORE_ID,
+    // Criterion 1 needs a fresh gap count on the primary (seed-gap-recheck.ts); its default reads the Rust addon's seed
+    // plan, which a test run does not load. A count that finds no gap keeps the status document passing every criterion.
+    readGapEvidence: noSeedGaps,
     out: t => { stdout += t; },
     writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
     ...deps,
@@ -342,11 +351,11 @@ describe('engine swap --plan reads the destination from this host\'s configurati
 
   test('the run probes the address and the store brain id the plan bound, and nothing for evidence that does not count', () => {
     const env = serving();
-    const counted = configDestination('host', { env, storeBrainId: () => STORE_ID });
+    const counted = configDestination('host', { env, multiuser: true, storeBrainId: () => STORE_ID });
     expect(counted.store_brain_id).toBe(STORE_ID);
     expect(plannedProbeTarget(counted)).toEqual({ listen: at, expectedBrainId: STORE_ID });
-    expect(plannedProbeTarget(configDestination('host', { env, storeBrainId: () => null }))).toBeNull();
-    expect(plannedProbeTarget(configDestination('host', { env: serving({ [LISTEN]: '127.0.0.1:7443' }), storeBrainId: () => STORE_ID }))).toBeNull();
+    expect(plannedProbeTarget(configDestination('host', { env, multiuser: true, storeBrainId: () => null }))).toBeNull();
+    expect(plannedProbeTarget(configDestination('host', { env: serving({ [LISTEN]: '127.0.0.1:7443' }), multiuser: true, storeBrainId: () => STORE_ID }))).toBeNull();
     expect(plannedProbeTarget({ engine: 'rust', brain_id: 'host', served: true, multiuser: true, source: 'probe' })).toBeNull();
     expect(plannedProbeTarget(null)).toBeNull();
   });
@@ -379,10 +388,165 @@ describe('engine swap --plan reads the destination from this host\'s configurati
     });
   });
 
+  test('an accepted config plan adds the run\'s 60 s wait for the brain server to the write pause; others keep theirs', async () => {
+    const accepted = await run({ env: serving() });
+    const single = await run({ hosts: 1, env: { HOME: home } });
+    expect(accepted.plan.write_pause.seconds).toBe(single.plan.write_pause.seconds + 60);
+    expect(accepted.plan.write_pause.basis).toBe(`${single.plan.write_pause.basis}, then up to 60 s waiting for the brain server at gbrain+tls://${at}`);
+    expect(single.plan.write_pause.basis).not.toContain('brain server');
+    expect((await run({ env: serving(), text: true })).stdout).toContain(`Expected write pause: about ${accepted.plan.write_pause.seconds} s (`);
+  });
+
+  test('a plan that will check a brain server names the older-server probe loss; others name none', async () => {
+    const accepted = await run({ env: serving() });
+    const single = await run({ hosts: 1, env: { HOME: home } });
+    expect(accepted.plan.served_probe_known_losses).toEqual([OLDER_SERVER_PROBE_LOSS]);
+    expect(OLDER_SERVER_PROBE_LOSS).toContain('older than this release');
+    expect(OLDER_SERVER_PROBE_LOSS).toContain('upgrade the brain server');
+    expect(single.plan.served_probe_known_losses).toBeUndefined();
+    expect((await run({ env: serving(), text: true })).stdout).toContain(`Brain server check, known loss: ${OLDER_SERVER_PROBE_LOSS}`);
+  });
+
   test('config evidence that does not count leaves a single-host plan\'s JSON and hash as before', async () => {
     const off = await run({ hosts: 1, env: { HOME: home } });
     diskMoves();
     const refused = await run({ hosts: 1, env: serving({ [LISTEN]: undefined }) });
     expect(refused.stdout).toBe(off.stdout);
+  });
+});
+
+describe('criterion 5 on this brain, which can opt in (unmanaged storage)', () => {
+  test('a shadow that samples writes makes the plan NOT READY with the restart detail (D1)', async () => {
+    const sampled = await run({ hosts: 1, readShadowStatus: async () => { const d = status(1); d.write_comparisons!.sample_rate = 0.05; return d; } });
+    const c5 = sampled.plan.criteria.find((c: { n: number }) => c.n === 5);
+    expect(c5.state).toBe('fail');
+    expect(c5.detail).toStartWith('the shadow compared a sample of writes; restart it so it compares every write (');
+    expect(sampled.plan.verdict).not.toBe('READY');
+    expect((await run({ hosts: 1 })).plan.verdict).toBe('READY');
+  });
+});
+
+describe('the swap run checks the brain server the plan bound', () => {
+  const base: RouteProber = async () => ({ effective_engine: 'rust', database_path: '/store', ok: true });
+  const config = { engine: 'rust', brain_id: 'host', served: true, multiuser: true, source: 'config' as const, listen: '10.0.0.9:4141', store_brain_id: STORE_ID };
+  const recording = (verdict: ServedProbeVerdict) => {
+    const seen: ServedProbeInput[] = [];
+    const probe = async (input: ServedProbeInput, _w: ProbeWindow) => { seen.push(input); return verdict; };
+    return { seen, probe };
+  };
+
+  test('evidence that binds no served target keeps the plain route probe', async () => {
+    const { seen, probe } = recording({ ok: true, url: 'u', server_id: 's', brain_id: STORE_ID });
+    for (const evidence of [null, { ...config, store_brain_id: undefined }, { ...config, served: false }, { ...config, source: undefined }]) {
+      expect(runProber(base, evidence as never, {}, probe, () => undefined)).toBe(base);
+    }
+    expect(seen).toEqual([]);
+  });
+
+  test('config evidence probes the bound address and store id with the token named by GBRAIN_RUST_SERVER_TOKEN', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-swap-ca-'));
+    try {
+      writeFileSync(join(dir, 'cert.pem'), 'PEM');
+      const { seen, probe } = recording({ ok: false, url: 'gbrain+tls://10.0.0.9:4141', reason: 'wrong_brain', detail: 'another store', brain_id: 'x' });
+      const p = await runProber(base, config as never, { GBRAIN_RUST_SERVER_TOKEN: 'gbrain_secret', GBRAIN_RUST_SERVER_TLS_CERT: join(dir, 'cert.pem') }, probe, () => undefined)();
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ listen: '10.0.0.9:4141', expectedBrainId: STORE_ID, token: 'gbrain_secret' });
+      expect(String(seen[0]!.ca)).toBe('PEM');
+      expect(p.served).toEqual({ ok: false, url: 'gbrain+tls://10.0.0.9:4141', reason: 'wrong_brain', detail: 'another store' });
+      expect(JSON.stringify(p)).not.toContain('gbrain_secret');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('an unreadable GBRAIN_RUST_SERVER_TLS_CERT fails the check as tls_failed without contacting the server', async () => {
+    const { seen, probe } = recording({ ok: true, url: 'u', server_id: 's', brain_id: STORE_ID });
+    const p = await runProber(base, config as never, { GBRAIN_RUST_SERVER_TLS_CERT: join(tmpdir(), 'gbrain-no-such-cert.pem') }, probe, () => undefined)();
+    expect(seen).toEqual([]);
+    expect(p.ok).toBe(true);
+    expect(p.served).toMatchObject({ ok: false, url: 'gbrain+tls://10.0.0.9:4141', reason: 'tls_failed' });
+    expect(p.served?.detail).toContain('GBRAIN_RUST_SERVER_TLS_CERT (ENOENT)');
+  });
+
+  test('the wait for a server that does not answer yet is printed once, however many retries it takes', async () => {
+    const lines: string[] = [];
+    const down: ServedProbeVerdict = { ok: false, url: 'gbrain+tls://10.0.0.9:4141', reason: 'unreachable', detail: 'd' };
+    const probe = async (_i: ServedProbeInput, w: ProbeWindow) => { for (let i = 0; i < 3; i++) w.onRetry?.(down); return { ok: true as const, url: down.url, server_id: 's', brain_id: STORE_ID }; };
+    const p = await runProber(base, config as never, {}, probe, l => lines.push(l))();
+    expect(p.served).toEqual({ ok: true, url: down.url, reason: null, detail: null });
+    expect(lines).toEqual(['engine swap: waiting for the brain server at gbrain+tls://10.0.0.9:4141 (up to 60 s; writes stay paused until it answers)']);
+  });
+
+  test('a route probe that failed is final: the brain server is not checked', async () => {
+    const { seen, probe } = recording({ ok: true, url: 'u', server_id: 's', brain_id: STORE_ID });
+    const p = await runProber(async () => ({ effective_engine: null, database_path: null, ok: false }), config as never, {}, probe, () => undefined)();
+    expect(p.served).toBeUndefined();
+    expect(seen).toEqual([]);
+  });
+});
+
+/**
+ * One switch answer before the store opens (I-0, multiuser-switch.ts rustMultiuserOfBrain): a brain switched on only by
+ * its config row `engine.rust.multiuser` gets the plan a brain switched on by GBRAIN_RUST_MULTIUSER=1 gets. The row read
+ * is the source brain's (the open engine), which the shadow replays into the destination store's config relation.
+ */
+describe('engine swap --plan with the switch on only through the brain\'s config row', () => {
+  const at = '10.0.0.5:7443';
+  const tls = { cert: '/etc/gbrain/tls/cert.pem', key: '/etc/gbrain/tls/key.pem' };
+  const serving = (over: Record<string, string | undefined> = {}) => ({ HOME: home, [LISTEN]: at, [CERT]: tls.cert, [KEY]: tls.key, ...over });
+  /** Runs `body` with the row set to `value` on the source brain, and removes the row after. */
+  const withRow = async <T>(value: string, body: () => Promise<T>): Promise<T> => {
+    await engine.setConfig(RUST_MULTIUSER_CONFIG_KEY, value);
+    try { return await body(); } finally { await engine.unsetConfig(RUST_MULTIUSER_CONFIG_KEY); }
+  };
+
+  test('a served multi-user destination lifts multiple_writer_hosts, byte for byte as with the environment switch', async () => {
+    const byEnv = await withEnv({ [SWITCH]: '1' }, () => run({ resolveDestination: served }));
+    expect(byEnv.plan.reason).toBeNull();
+    for (const value of ['true', '1']) {
+      const byRow = await withEnv({ [SWITCH]: undefined }, () => withRow(value, () => run({ resolveDestination: served })));
+      expect(byRow.plan.verdict).toBe('READY');
+      expect(byRow.stdout.replace(/"free_bytes": \d+/, '')).toBe(byEnv.stdout.replace(/"free_bytes": \d+/, ''));
+    }
+  });
+
+  test('a host set to serve the brain counts on config, byte for byte as with the environment switch', async () => {
+    const byEnv = await run({ env: serving({ [SWITCH]: '1' }) });
+    expect(elig(byEnv.plan).detail).toContain('accepted on config only');
+    const byRow = await withRow('true', () => run({ env: serving() }));
+    expect(byRow.stdout).toBe(byEnv.stdout);
+  });
+
+  test('configDestination takes the resolved answer: on counts without the environment switch, off keeps the switch-off refusal text', () => {
+    const on = configDestination('host', { env: serving(), multiuser: true, storeBrainId: () => STORE_ID });
+    expect({ served: on.served, multiuser: on.multiuser, refused: on.refused }).toEqual({ served: true, multiuser: true, refused: undefined });
+    const off = configDestination('host', { env: serving({ [SWITCH]: '1' }), multiuser: false, storeBrainId: () => STORE_ID });
+    expect({ served: off.served, multiuser: off.multiuser, refused: off.refused })
+      .toEqual({ served: false, multiuser: false, refused: 'GBRAIN_RUST_MULTIUSER is not 1, so no brain server can run' });
+  });
+
+  test('neither the switch nor the row: the plan hash is the one the build before the row read printed', async () => {
+    // Printed by rust-engine/multiuser 59141461ed, the build before the row read, for these exact plans: the answer resolves
+    // false, no destination counts and none is bound. (e39124ba6e printed other values: the plan bound fewer fields then.)
+    // Each hash binds every criterion's text. The Nov 29 sync with master and rust-engine/main changed that text (criterion 1
+    // names the last clean full pass age, criterion 5 names more unsampled write classes, new tables and known losses), so
+    // the hashes were reprinted on the synced tree; the switch and the row still change none of them (the tests below).
+    // Before the sync: { 1: '56f801e63ae175ab', 2: 'a9615cb275ad9058', null: '573716f6e87cc6b6' }.
+    // The Nov 30 merge of master (B1 override, criterion 5's write bar text) changed it again: reprinted on the merged tree,
+    // at a clock after the override expires, because an applying override binds the brain reference, which differs per run.
+    // Before that merge: { 1: '5ef986775fc71574', 2: '11c605c7b418ffbe', null: 'b25fbfdbe8540bca' }.
+    const PINNED: Record<string, string> = { 1: '2e167abd421b4817', 2: 'c0fa260cf97c2d19', null: 'fbf7daefbadac2e8' };
+    for (const hosts of [1, 2, null]) {
+      // An injected environment: engine-selecting variables of the machine running the test (DATABASE_URL) are bound too.
+      const r = await run({ hosts, resolveDestination: served, env: { HOME: home }, now: AFTER_OVERRIDE });
+      expect({ hosts, hash: r.plan.plan_hash }).toEqual({ hosts, hash: PINNED[String(hosts)] });
+    }
+  });
+
+  test('a row value that does not turn the switch on keeps the switch-off plan', async () => {
+    const off = await withEnv({ [SWITCH]: undefined }, () => run({ resolveDestination: served }));
+    expect(off.plan.reason).toBe('multiple_writer_hosts');
+    for (const value of ['false', '0', 'yes', '']) {
+      const r = await withEnv({ [SWITCH]: undefined }, () => withRow(value, () => run({ resolveDestination: served })));
+      expect(r.stdout.replace(/"free_bytes": \d+/, '')).toBe(off.stdout.replace(/"free_bytes": \d+/, ''));
+    }
   });
 });

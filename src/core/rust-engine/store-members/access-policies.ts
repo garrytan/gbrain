@@ -12,7 +12,9 @@ import {
 } from '../../search/private-visibility.ts';
 import { selfChecked } from '../access-self-check.ts';
 import { refuseMember } from './common.ts';
-import { judgeWidenedCaller, ownerOnlyFormIn, renderForStoreCaller, type StoreOwnerOnlyForm, type StorePrivacyPolicy } from './private-provenance.ts';
+import {
+  callerFolders, callerReference, judgeWidenedCaller, ownerOnlyFormIn, renderForStoreCaller, type StoreOwnerOnlyForm, type StorePrivacyPolicy,
+} from './private-provenance.ts';
 
 /**
  * countOpenPages's member-access floor: the no-caller member-access policy when the floor is the no-caller rendering,
@@ -112,12 +114,23 @@ export function snapshotServed(member: string, readers: { identity: readonly str
     () => snapshotServedRendered(member, readers));
 }
 
-/** The caller's snapshot text is the no-record one or the canonical one for the page policy's readers, or a refusal. */
+/**
+ * The caller's snapshot text is the no-record one, the canonical one for the page policy's readers, or a labelled-only caller's,
+ * or a refusal.
+ */
 function snapshotServedRendered(member: string, readers: { identity: readonly string[]; privateReadableSources: readonly string[] }): true {
   const snapshotServed = judgeWidenedCaller(() => {
     const text = snapshotVisibleSql();
     if (text === withoutCallerAccess(snapshotVisibleSql)) return true;
-    return text === renderForStoreCaller({ ...readers, hidePrivate: true } as never, snapshotVisibleSql) || undefined;
+    if (text === renderForStoreCaller({ ...readers, hidePrivate: true } as never, snapshotVisibleSql)) return true;
+    // A labelled-only caller's snapshot text adds the labelled-only conjunct of a version: its own readers name the caller, or its live
+    // page is labelled for the caller (a folder rule it meets, a pending prefix of its record, or with lineage an origin that names it).
+    // The record and the satisfied rules go into the reference; an audience of several identities has no reference and refuses.
+    const reference = callerReference();
+    if (!reference?.record.labelledOnly) return undefined;
+    const access = currentCallerAccess();
+    const record = { ...readers, ...callerFolders(), ...reference.record, hidePrivate: true, restricted: access.restricted !== false };
+    return text === renderForStoreCaller(record as never, snapshotVisibleSql) || undefined;
   });
   if (!snapshotServed) refuseMember(member, 'a caller whose snapshot policy is not the canonical one for its readers');
   return true;

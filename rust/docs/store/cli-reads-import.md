@@ -16,8 +16,8 @@ and has no keys of its own.
 | `brain.readGuestSourceRow(sourceId)` | always `{ hidden: false, source_id: null, writers: null, trust_ceiling: null }` | `readGuestSourceRow` |
 | `brain.listGuestSourceIds(sourceIds)` | the given ids, each once and in id order, of guest sources (the config says guest, or the source has a guest row) | `listGuestSourceIds` |
 | `brain.hasGuestSource()` | whether any source is a guest source (config or guest row) | `hasGuestSource` |
-| `brain.readPageTrustRows({ ids?, keys?, includeDeleted? })` | one row per page found: by id (deleted pages too) and by `{ source_id, slug }` key (live pages unless `includeDeleted`); `{ id, source_id, slug, trust_tier, write_origin, flagged, guest, byId }` | `readPageTrustRows` |
-| `brain.readRowTrustRows({ table, ids })` | one row per `timeline_entries`, `facts` or `takes` id found, in id order; `{ id, trust_tier, write_origin, flagged, contested }` (`contested` is always null for a timeline row). Any other table refuses `invalid_argument` | `readRowTrustRows` |
+| `brain.readPageTrustRows({ ids?, keys?, includeDeleted? })` | one row per page found: by id (deleted pages too) and by `{ source_id, slug }` key (live pages unless `includeDeleted`); `{ id, source_id, slug, trust_tier, write_origin, flagged, guest, precedence, byId }`. `precedence` is the source class (`external`, `approved`, the source's `config.precedence`, `chat` or `curated`, in that order) that `precedenceSql` gives; a label only, it never raises a tier | `readPageTrustRows` |
+| `brain.readRowTrustRows({ table, ids })` | one row per `timeline_entries`, `facts` or `takes` id found, in id order; `{ id, trust_tier, write_origin, flagged, contested, precedence }` (`contested` is always null for a timeline row; `precedence` is the source class as in `readPageTrustRows`, for a fact row only, and null for a take or timeline row). Any other table refuses `invalid_argument` | `readRowTrustRows` |
 | `brain.readDatabaseClock()` | the store clock, `YYYY-MM-DDTHH:MM:SS.ffffffZ` in UTC | `readDatabaseClock` |
 | `brain.listLinkPageMetadata(sourceId?)` | live pages (of `sourceId` when given) by source then slug: `{ slug, source_id, type, title, aliases, knowledge_revision }`, `aliases` from the frontmatter or `null` | `listLinkPageMetadata` |
 | `brain.listStoredTimelineRows(sourceId, slug)` | the page's timeline rows that no event page projects, by id: `{ id, date, source, summary, detail }`; the page may be soft-deleted | `listStoredTimelineRows` |
@@ -53,10 +53,9 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
   column became `NOT NULL`.
 - **Timeline detail.** `detail` is always a string; an entry written without one reads `''`, as the Postgres column
   default gives.
-- **Sync routing row.** `readSyncDispatchRow` has no store method of its own: the shim
-  (`src/core/rust-engine/store-members/cli-reads-import.ts`) builds it from `readSourceState` and
-  `hasCompanyBrainReceipt`, and reads `claimed` from `isSourceClaimed`: true when a writer binding names the source at
-  its current incarnation (persistence.md, "Worktree bindings"). The row answers `modes: [false]` for every source,
-  which is true to the store: it keeps one unmanaged brain, as `readManagedModeRows` answers. An unknown id
-  reads one row with null source columns, as the SQL's `LEFT JOIN` gives. PGLite and Postgres run the statement in
-  `src/core/engine-sql/sync-dispatch.ts`.
+- **Sync routing row.** The store has no combined sync routing read. The shim
+  (`src/core/rust-engine/store-members/cli-reads-import.ts`) exports `readSyncDispatchRow`, which builds the row from
+  `readSourceState`, `hasCompanyBrainReceipt`, `isSourceClaimed` and the brain's stored mode. A single-source CLI sync
+  reads its routing row in `src/core/sync-dispatch-read.ts` (`syncDispatchRow`), which calls the engine's typed
+  `readSyncDispatchRow` when it has one, as a Rust brain does, and otherwise sends one SQL statement through
+  `engine.executeRaw`. Only PGLite and Postgres answer that combined statement.

@@ -280,5 +280,7 @@ async function runMinionsMigration(ctx: DoctorContext): Promise<Check[]> {
 export const minionsMigrationEntry: DoctorEntry = {
   name: 'minions_migration',
   emits: ['minions_migration', 'upgrade_errors', 'self_upgrade_health', 'bun_runtime'],
+  // #10640: the declined migrations and the v0.53.0 host-work report are read from the brain, so `--only` connects it too.
+  engineChecks: ['minions_migration'],
   run: runMinionsMigration,
 };

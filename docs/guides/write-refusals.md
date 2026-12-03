@@ -277,7 +277,7 @@ with each file and fix the ones that need no guessing."*
 | <a id="purged_content"></a>`purged_content` | The file (or written content) has the content hash of a page the owner purged with `gbrain delete <slug> --purge`, under any slug, or carries a purged claim the database refuses. Purge leaves a text-free tombstone so a stale file, re-sync or revert cannot bring the content back. | Delete or edit the file and commit; an edited file imports normally. Only if the purge was a mistake, the owner lists tombstones with `gbrain pages purges list` and clears one with `gbrain pages unpurge <slug>` on the brain host; a managed-sync hold re-screens on every sync, so the next one imports it. A Google or GitHub connector item refused this way is skipped and the sync continues; `gbrain sources status` lists it ("skipped as purged content"). See [expire versus purge](memory-boundaries.md#purge). |
 | <a id="write_gate_rejected"></a>`write_gate_rejected` | The source is untrusted, the file reads like an instruction to an agent (an override, a standing rule, an exfiltration or credential request), and the operator set `write_gate.external_mode` to `reject`, so the file is never imported and always visible. Managed sync holds it when it freezes the file (#6712 PR 2; before, the refusal came at preparation and blocked the rest of the source); an owner allow rule (`gbrain trust allow`) covering the source and the file's path admits it at freeze exactly as at preparation. The hold is `needs_human`, and every sync re-screens it, so the setting switched or an allow rule added clears it on the next sync. | Tell the user; whether to edit the file or switch `write_gate.external_mode` back to `quarantine` is their decision. |
 | <a id="legacy_slug_conflict"></a><a id="legacy_slug_conflict-explicit_id_conflict"></a>`legacy_slug_conflict` (`explicit_id_conflict`) | The file has no page at its slug, and several live pages an older gbrain imported before the current slug fold (a space, an emoji, an accent or a trailing dash in the slug; no recorded file) fold to that slug (#6727). Exactly one such page is taken over by the file: the next sync imports into it (same page id, links, timeline and aliases) and records the file as its origin, instead of creating a second page. With several, sync cannot tell which page is the file's, so it holds the file and the rest of the source syncs. It holds the file the same way when the one match has a slug sync cannot write as it stands (capital letters, from a gbrain that predates lowercase slugs; the importer lowercases), rather than creating a second page beside it. With reason `explicit_id_conflict` (#6729), the one match carries an explicit frontmatter `id` that differs from the file's, so it is a different document and is not taken over. With `sync.holds=fail` the run stops with `page_identity_changed`. Twins an older sync already created are not merged by this. | Ask the user which page is the file's (`gbrain sync status --source <source> --json` names every candidate slug). Remove each other one with `gbrain delete --source <source> -- '<slug>'` (soft delete, recoverable for 72 h), or rename the file if none of them is its page; with one match under a slug with capitals, which no command can address yet, keep the file held or rename it to a name that folds to another slug (it then imports as a new page beside the old one, which keeps its links). For `explicit_id_conflict`: give the file the page's `id` if it is the same document; otherwise rename the file or delete the old page. Then `gbrain sync --source <source> --no-pull`. The hold re-screens on every sync. |
-| <a id="origin_conflict"></a><a id="origin_conflict-no_canonical_claimant"></a><a id="origin_conflict-content_differs"></a><a id="origin_conflict-file_unreadable"></a><a id="origin_conflict-explicit_id_conflict"></a><a id="origin_conflict-visibility_differs"></a><a id="origin_conflict-trust_tier_differs"></a><a id="origin_conflict-twin_has_withdrawals"></a><a id="origin_conflict-twin_slug_path_occupied"></a><a id="origin_conflict-twin_evidence_conflicts"></a>`origin_conflict` (`no_canonical_claimant`, `content_differs`, `file_unreadable`, `explicit_id_conflict`, `visibility_differs`, `trust_tier_differs`, `twin_has_withdrawals`, `twin_slug_path_occupied`, `twin_evidence_conflicts`) | Several live pages of the source record this file as their origin (duplicate-origin twins, #6948). Sync used to stop the whole source with `page_identity_changed`; now only this file is held and the rest of the source syncs. With no reason the pages are verified duplicates: the page the path names (`meta.canonical_slug`), one inline body, a readable file, no conflicting frontmatter ids, one visibility and trust tier, no slug-keyed fact withdrawals or purges, no file at a twin's own slug path and no link, relationship date, timeline entry or raw payload the merge would lose. Right after that managed sync, the heal merges each other page into the canonical one (links, relationship dates, timeline, raw data, user tags, aliases and facts move; its slug becomes an alias; it is soft-deleted without touching the file, restorable for 72 h) and the next sync imports the file. A reason means a person decides: `no_canonical_claimant` (no page, or not exactly one, is the page the path names), `content_differs` (the bodies differ, or one cannot be read), `file_unreadable`, `explicit_id_conflict` (different frontmatter `id`s), `visibility_differs`, `trust_tier_differs` (a merge never raises or lowers a tier), `twin_has_withdrawals`, `twin_slug_path_occupied`, `twin_evidence_conflicts`. With `sync.holds=fail` the run stops with `page_identity_changed`. | `gbrain repair origin-twins --source <source>` (read-only) lists every group with its pages, revisions and verdict. Verified groups: let the next sync heal them, or apply the preview now. A decision: read each page (`gbrain get --source <source> -- '<slug>'`), then either `gbrain repair origin-twins --source <source> --slug '<kept-slug>'` (the others forget the file and stay live; nothing is deleted) or soft-delete the others with `gbrain delete`. Then `gbrain sync --source <source> --no-pull`. The heal's kill switch is `gbrain config set sync.origin_twins.auto_resolve false`. The hold re-screens on every sync. Guide: [origin twins](repair.md#origin-twins). |
+| <a id="origin_conflict"></a><a id="origin_conflict-no_canonical_claimant"></a><a id="origin_conflict-content_differs"></a><a id="origin_conflict-file_unreadable"></a><a id="origin_conflict-explicit_id_conflict"></a><a id="origin_conflict-visibility_differs"></a><a id="origin_conflict-trust_tier_differs"></a><a id="origin_conflict-twin_has_withdrawals"></a><a id="origin_conflict-twin_slug_path_occupied"></a><a id="origin_conflict-twin_evidence_conflicts"></a>`origin_conflict` (`no_canonical_claimant`, `content_differs`, `file_unreadable`, `explicit_id_conflict`, `visibility_differs`, `trust_tier_differs`, `twin_has_withdrawals`, `twin_slug_path_occupied`, `twin_evidence_conflicts`) | Several live pages of the source record this file as their origin (duplicate-origin twins, #6948). Sync used to stop the whole source with `page_identity_changed`; now only this file is held and the rest of the source syncs. With no reason the pages are verified duplicates: the page the path names (`meta.canonical_slug`), one inline body, a readable file, no conflicting frontmatter ids, no restricted page (no `readable_by`, folder rule, private visibility or restricted origin), one visibility and one trust tier, no slug-keyed fact withdrawals or purges, no file other than this one at a twin's own slug path (a raw-stem twin such as `notes/example-` names this very file, #10648) and no link, relationship date, timeline entry or raw payload the merge would lose. Right after that managed sync, the heal merges each other page into the canonical one (links, relationship dates, timeline, raw data, user tags, aliases and facts move; its slug becomes an alias; it is soft-deleted without touching the file, restorable for 72 h) and the next sync imports the file. A reason means a person decides: `no_canonical_claimant` (no page, or not exactly one, is the page the path names), `content_differs` (the bodies differ, or one cannot be read), `file_unreadable`, `explicit_id_conflict` (different frontmatter `id`s), `visibility_differs` (a page is restricted by `readable_by`, a folder rule, private visibility or a restricted origin, or the visibilities differ), `trust_tier_differs` (a merge never raises or lowers a tier), `twin_has_withdrawals`, `twin_slug_path_occupied`, `twin_evidence_conflicts`. With `sync.holds=fail` the run stops with `page_identity_changed`. | `gbrain repair origin-twins --source <source>` (read-only) lists every group with its pages, revisions and verdict. Verified groups: let the next sync heal them, or apply the preview now. A decision: read each page (`gbrain get --source <source> -- '<slug>'`), then either `gbrain repair origin-twins --source <source> --slug '<kept-slug>'` (the others forget the file and stay live; nothing is deleted) or soft-delete the others with `gbrain delete`. Then `gbrain sync --source <source> --no-pull`. The heal's kill switch is `gbrain config set sync.origin_twins.auto_resolve false`. The hold re-screens on every sync. Guide: [origin twins](repair.md#origin-twins). |
 | <a id="page_identity_changed-held"></a><a id="page_identity_changed-several_tombstones"></a><a id="page_identity_changed-spelling"></a><a id="page_identity_changed-identity_differs"></a>`page_identity_changed` (`several_tombstones`, `spelling`, `identity_differs`) held | Managed sync cannot decide which page this file is (GBRA-130). `several_tombstones`: several soft-deleted pages record the file as their origin (`meta.identity_slugs`), so reviving one would be a guess. `spelling`: two files differ only by letter case or separator (`notes/Case.md` and `notes/case.md`), which another platform treats as one file (`meta.identity_paths`); both are held. `identity_differs`: the file maps to a page whose own file is gone, but its frontmatter `id` differs from the page's (`meta.identity_ids`), so it is another document and must not inherit that page's facts, links and history (#6729); the page keeps its slug, id and body, and the deletion of its old file waits with the hold. A sync pass used to stop the whole source with `page_identity_changed`; now only these files are held and the rest of the source syncs. A dry run (and a company source's plan) still refuses the source as before, and a remote sync leaves the files for the owner's sync to hold. The hold needs a person (`sync status` names it `page_identity_decision`) and re-screens on every sync. | `several_tombstones`: restore the page that is this file's (`gbrain restore '<slug>' --source-id <source>`; a live page wins over deleted ones) or purge the others. `spelling`: keep one spelling, rename or remove the others and commit. `identity_differs`: give the file the page's `id` if it is the same document, or rename it so its slug differs, and commit. Then `gbrain sync --source <source> --no-pull`. |
 | <a id="rename_held"></a><a id="rename_held-rename_source_changed"></a>`rename_held` (`rename_source_changed`) | A renamed file's hold cleared, but the page it was renamed from changed after the rename was recorded, so the page did not move. | `gbrain repair frontmatter --source <source> --include-ambiguous` proposes re-binding the rename to the old page's current revision; apply after the user agrees. Or restore the old file name. |
 | <a id="rename_identity_unreadable"></a>`rename_identity_unreadable` | Classic sync (GBRA-133 S-51): a file added in the same sync that removed or renamed another has a title or frontmatter `id` the database refused to compare (SQLSTATE 22021 or 22P05), so sync could not tell whether it is that page renamed. The new file is held and the old page keeps its id, links, facts and timeline; the rest of the source keeps syncing. A NUL byte or an unpaired surrogate in a title or id never reaches the database: sync treats such a value as absent and the pair takes the ordinary unconfirmed-rename path. | Remove the characters the database cannot store from the file title and `id`, commit, then `gbrain sync --source <source> --no-pull`. The pair is decided again when the file changes or on `gbrain sources retry-held <source>`. |
@@ -729,7 +729,15 @@ with `unbound_source`, and so do `remember` about an existing entity page and
 `forget` or `forget_fact` of a claim that a canonical file carries (their
 frozen code stays `unavailable`, with `write_error: owner_unavailable` and the
 same detail and fix; a claim that only database-only pages carry is still
-withdrawn, database-only). What works:
+withdrawn, database-only). On a read-only mirror (`gbrain sources
+mirror-readonly`, or a clone gbrain owns) that `forget` refusal says so, with
+`detail: read_only_mirror`: the mirror's upstream repository is the
+authoritative copy, so remove the claim there and update the mirror from it
+(`gbrain sync --source <id>` on a brain that is not managed; a managed brain
+binds the source first with `gbrain sources writer claim`, then runs
+`gbrain sources refresh <id>`), or make the source writable with
+`gbrain sources mirror-writable <id>` and bind it before forgetting again
+(#10067). What works:
 
 1. **Write the file, commit, sync** (the classic write path). Write or edit
    `<checkout>/<slug>.md`, check generated frontmatter with
@@ -851,7 +859,8 @@ credential-shaped value turns up, it blocks a push, leaves an entry out of
 compiled context, skips a relay, or is replaced in output with a
 `<REDACTED:pattern>` token (for example `<REDACTED:url_credentials>`). The
 stored page never changes: redaction applies to what a caller receives, not
-to your files or database.
+to your files or database, unless the brain host turns on
+[`secrets.on_write`](#secret_in_write) for remote writes.
 
 | Where | What happens | What to do |
 | --- | --- | --- |
@@ -862,16 +871,51 @@ to your files or database.
 | Retrieval output | The value is replaced with `<REDACTED:pattern>`; everything else in the result is unchanged. | Nothing. Read the page on the brain host if you need the value (see what stays raw below). |
 | Page reads | Not redacted. | See [what stays raw by design](#what-stays-raw-by-design). |
 | Configured providers | Not redacted yet. | See [what stays raw by design](#what-stays-raw-by-design). |
+| Remote page writes, when the brain host sets `secrets.on_write` | `block`: refused with `secret_in_write` before anything is saved. `redact`: saved with each value replaced by `<REDACTED:pattern>`, and the result's `secrets_redacted` gives the count and pattern names. Off by default. | See [secrets in remote writes](#secret_in_write). |
 
 An allowlist entry stops pushes and compiled context from refusing a
 finding. It does not turn off retrieval redaction: search and recall still
 replace an allowlisted value.
 
+<a id="secret_in_write"></a>
+### Secrets in remote writes
+
+A brain that serves agents over MCP can screen the page text they write, so a
+credential an agent pastes is never stored where every reader and model
+provider sees it. On the brain host, `gbrain config set secrets.on_write block`
+refuses such a write with `secret_in_write` and saves nothing;
+`gbrain config set secrets.on_write redact` saves it with each value replaced
+by `<REDACTED:pattern>` and reports `secrets_redacted: { count, patterns }`.
+`off` is the default. The setting lives in the host's `~/.gbrain/config.json`,
+so no remote caller can change it, and a value other than these three screens
+as `block`.
+
+It covers `put_page`, `put_pages` (per page), `edit_page` (the new text, not
+the `old_text` it replaces), `append_page`, `capture`, `add_timeline_entry`,
+the `takes_*` writes and `remember`. A chunked upload is screened on its whole
+assembled body at `commit_page_upload`, so a value split across two
+`upload_page_part` calls is found; the upload is discarded with its parts and
+nothing is written, under `redact` too, because an uploaded body is bound to
+the SHA-256 declared at begin and is never rewritten. Local CLI writes, sync
+and imports are not screened. Refusals and receipts name pattern names and a
+count, never the value. Documentation stand-ins pass: the AWS documentation's
+example key id, a database URL whose user and password are the words user and
+password, masks such as `***`, and
+environment variable names.
+
+**Say to your agent:** *"Write down how the deploy is wired, but name the
+secret that holds the token instead of pasting it."*
+
 ### Shapes this scanner catches
 
 Vendor key prefixes (OpenAI, Anthropic, Voyage, GitHub, GitLab, Slack, AWS, Google,
 Stripe, SendGrid, Twilio, Supabase, npm, Hugging Face, DigitalOcean, OpenRouter,
-Groq, xAI, Perplexity, Replicate, gbrain tokens), JWTs, `Bearer` tokens, private keys, database URLs carrying a
+Groq, xAI, Perplexity, Replicate, gbrain tokens), JWTs, password-manager share
+links carrying decryption keys in the URL fragment
+(`password_manager_share_link`: 1Password, Bitwarden Send, Proton Pass, Keeper
+One-Time Share and Yopass — the URL stays readable and only the fragment key is
+redacted; links without a fragment, non-share vault routes and placeholders are
+skipped), `Bearer` tokens, private keys, database URLs carrying a
 password, `http(s)` URLs carrying a password (`url_credentials`) and
 `Authorization: Basic` credentials (`basic_auth`). A private key is caught
 even when a snippet or chunk cut off its `BEGIN` or `END` line: the key body

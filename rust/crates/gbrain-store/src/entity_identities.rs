@@ -190,6 +190,9 @@ pub(crate) fn all_records(read: &dyn KvRead) -> Result<Vec<(u64, IdentityRecord)
         .collect()
 }
 
+/// At most this many (source, slug) pairs are read by page lookup in `readEntityIdentityIdsForPages`; a longer list passes over the memberships.
+const IDENTITY_LOOKUPS: usize = 4096;
+
 /// The live page with this id: the read joins `pages` with `deleted_at IS NULL`.
 fn live_page(read: &dyn KvRead, page_id: u64) -> Result<Option<PageRecord>> {
     Ok(read_page_by_id(read, page_id)?.filter(|p| p.deleted_at_us.is_none()))
@@ -209,6 +212,50 @@ pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Resul
         tx.delete(&row_key(page.id))?;
     }
     Ok(())
+}
+
+/// What [`seed_identity`] did with a membership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeedIdentity {
+    Stored,
+    /// The page holds this membership already (a retried batch).
+    Held,
+    /// The page holds a membership of another source. The table keeps one per `(source_id, page_id)`; the store keeps one
+    /// per page, so the row cannot be stored without losing one of the two. The seed refuses it.
+    OtherSource,
+}
+
+/// The shadow seed (`seed/state.rs`): stores the membership of page `page_id` copied from another engine, with its own
+/// confidence, author, time and canonical flag, and the group index key. A page that holds a membership of the same source
+/// is a retried batch; one of another source is reported, never silently kept in place of the row.
+pub(crate) fn seed_identity(
+    tx: &mut dyn KvWrite,
+    page_id: u64,
+    rec: &IdentityRecord,
+) -> Result<SeedIdentity> {
+    if let Some(held) = record(tx, page_id)? {
+        return Ok(if held.source_id == rec.source_id {
+            SeedIdentity::Held
+        } else {
+            SeedIdentity::OtherSource
+        });
+    }
+    put_json(tx, &row_key(page_id), rec)?;
+    tx.put(&group_key(&rec.entity_id, page_id), &[])?;
+    Ok(SeedIdentity::Stored)
+}
+
+/// The shadow follow (`seed/follow/remove_state.rs`): removes the membership of `page_id` in the group `entity_id`, with
+/// its group index key. `false` when the page holds none, or one of another group.
+pub(crate) fn remove_identity(tx: &mut dyn KvWrite, page_id: u64, entity_id: &str) -> Result<bool> {
+    match record(tx, page_id)? {
+        Some(rec) if rec.entity_id == entity_id => {
+            tx.delete(&group_key(entity_id, page_id))?;
+            tx.delete(&row_key(page_id))?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 impl Store {
@@ -405,15 +452,33 @@ impl Store {
         let wanted: BTreeSet<&str> = slugs.iter().map(String::as_str).collect();
         let read = self.read()?;
         let mut hits = Vec::new();
-        for (page_id, rec) in all_records(&*read)? {
-            if !sources.contains(rec.source_id.as_str()) {
-                continue;
+        if sources.len().saturating_mul(wanted.len()) <= IDENTITY_LOOKUPS {
+            // A short list is one page lookup for every (source, slug) pair, not a pass over every membership of the store.
+            for source in &sources {
+                for slug in &wanted {
+                    let Some(page) =
+                        read_page(&*read, source, slug)?.filter(|p| p.deleted_at_us.is_none())
+                    else {
+                        continue;
+                    };
+                    if let Some(rec) =
+                        record(&*read, page.id)?.filter(|r| r.source_id == page.source_id)
+                    {
+                        hits.push((rec.source_id, page.slug, rec.entity_id));
+                    }
+                }
             }
-            let Some(page) = live_page(&*read, page_id)? else {
-                continue;
-            };
-            if page.source_id == rec.source_id && wanted.contains(page.slug.as_str()) {
-                hits.push((rec.source_id, page.slug, rec.entity_id));
+        } else {
+            for (page_id, rec) in all_records(&*read)? {
+                if !sources.contains(rec.source_id.as_str()) {
+                    continue;
+                }
+                let Some(page) = live_page(&*read, page_id)? else {
+                    continue;
+                };
+                if page.source_id == rec.source_id && wanted.contains(page.slug.as_str()) {
+                    hits.push((rec.source_id, page.slug, rec.entity_id));
+                }
             }
         }
         hits.sort();

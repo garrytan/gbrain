@@ -11,7 +11,7 @@
  * and minion handler needs. Anything not listed needs `raw_sql`, so an engine
  * without raw SQL refuses it until its row says otherwise. On PGLite and
  * Postgres every lookup passes: both report every capability a row can name,
- * except the engine-specific `single_owner` and `postgres_admin`.
+ * except the engine-specific `single_owner` and `postgres_admin` and the Rust-only `serialized_transactions`.
  */
 
 import { rustMultiuserFromEnv } from './rust-engine/multiuser-switch.ts';
@@ -34,6 +34,14 @@ export const ENGINE_CAPABILITIES = [
   'single_owner',
   /** Postgres server administration: pooler, roles, server settings and statistics. */
   'postgres_admin',
+  /**
+   * Explicit transactions hold the store's whole writer, so no other commit lands inside one. A lock a SQL engine takes
+   * (a row lock, an advisory lock, `SKIP LOCKED`, a page-key lock) is skipped on an engine that reports it, and every such
+   * skip asserts it first (rust-engine/errors.ts `assertSerializedTransactions`, store-members/common.ts
+   * `assertStoreSerializedTransactions`, the store's `Store::assert_serialized_transactions`), so an engine mode without it
+   * refuses instead of racing. Only the Rust engine reports it (docs/designs/rust-engine/multi-user-server.md, G1).
+   */
+  'serialized_transactions',
 
   // Typed BrainEngine storage domains.
   'schema',
@@ -77,6 +85,13 @@ export const ENGINE_CAPABILITIES = [
   'commit_log',
   /** Guest-source records (`guest_sources`: writers and trust ceiling, the record `guests init` writes). The Rust store keeps none yet (row 32m-3). */
   'guest_sources',
+  /**
+   * OAuth refresh-token families (#9364, `oauth_refresh_rotations`): a replayed refresh token signs out the rest of its
+   * sign-in. Without it the token endpoint issues no refresh token and refuses the refresh grant
+   * (oauth-grants.ts `keepsRefreshFamilies`). The Rust store keeps
+   * none yet (row OA-1).
+   */
+  'oauth_refresh_families',
 ] as const;
 
 /**
@@ -104,8 +119,9 @@ const ENGINE_ONLY: Readonly<Record<SqlEngineKind, readonly Capability[]>> = {
   postgres: ['postgres_admin'],
 };
 
-/** Capabilities only a Rust engine can report: no SQL engine kind gets them. */
-const RUST_ONLY: readonly Capability[] = ['commit_log'];
+/** Capabilities only a Rust engine can report: no SQL engine kind gets them. PGLite and Postgres take the locks
+ * `serialized_transactions` skips, and keep no commit log. */
+const RUST_ONLY: readonly Capability[] = ['commit_log', 'serialized_transactions'];
 
 const ENGINE_SPECIFIC = new Set<Capability>([...Object.values(ENGINE_ONLY).flat(), ...RUST_ONLY]);
 

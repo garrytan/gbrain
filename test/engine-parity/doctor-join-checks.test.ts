@@ -91,7 +91,7 @@ describe('engine parity: doctor checks from the main join', () => {
     });
 
   parityTest('owner_identity: the reserved page, an owner email, a shared identifier, an unbound Google source, several pages',
-    { methods: ['listGoogleSourceMembers', 'listOwnerMemberLinks', 'listAllSources', 'listExactIdentityCandidates', 'readAccessMembers'] },
+    { methods: ['listGoogleSourceMembers', 'listOwnerMemberLinks', 'listSourceRecords', 'listExactIdentityCandidates', 'readAccessMembers'] },
     async (engine, backend) => {
       await sources(engine, backend);
       const fresh = await check(engine, ownerIdentityEntry);

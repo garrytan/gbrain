@@ -114,7 +114,7 @@ pub(super) fn real(x: f32) -> f64 {
 }
 
 /// A `REAL` parameter: refuses a NaN or infinity (native input only) and a finite number too large
-/// for `f32`, as Postgres refuses it out of range.
+/// for `f32` or a nonzero one so small it rounds to zero, as Postgres refuses it out of range.
 pub(super) fn to_real(op: &str, x: f64) -> Result<f32> {
     if !x.is_finite() {
         return Err(StoreError::invalid(format!(
@@ -122,7 +122,9 @@ pub(super) fn to_real(op: &str, x: f64) -> Result<f32> {
         )));
     }
     let r = x as f32;
-    if r.is_infinite() {
+    // Too large is an overflow, and a nonzero number that rounds to zero an underflow, as Postgres refuses both
+    // (`real4` in eval_capture/decide_store/receipts.rs).
+    if r.is_infinite() || (r == 0.0 && x != 0.0) {
         return Err(StoreError::invalid(format!(
             "{op}: confidence is out of range for type real"
         )));
@@ -253,6 +255,42 @@ impl Store {
             }
             Ok(rows.len() as u64)
         })
+    }
+
+    /// `countAppliedTakeGrades(sourceIds)`: the cached verdicts with `applied = true` (the doctor
+    /// `grade_confidence_drift` count). With `sourceIds`, only those whose take exists on a page
+    /// (in any state) of one of them, as the `take_id IN (SELECT t.id FROM takes t JOIN pages p
+    /// ...)` filter reads it; without, every applied row, whether or not its take still exists.
+    pub fn count_applied_take_grades(&self, source_ids: Option<&[String]>) -> Result<u64> {
+        let read = self.read()?;
+        let mut raw = Vec::new();
+        scan_prefix(&*read, &[keys::TAKE, GRADE], false, &mut |_, v| {
+            raw.push(v.to_vec());
+            true
+        })?;
+        let mut count = 0;
+        for bytes in raw {
+            let r: GradeRecord = serde_json::from_slice(&bytes)?;
+            if !r.applied {
+                continue;
+            }
+            if let Some(ids) = source_ids {
+                let Ok(id) = u64::try_from(r.take_id) else {
+                    continue;
+                };
+                let Some(take) = read_take(&*read, id)? else {
+                    continue;
+                };
+                let Some(page) = read_page_by_id(&*read, take.page_id)? else {
+                    continue;
+                };
+                if !ids.contains(&page.source_id) {
+                    continue;
+                }
+            }
+            count += 1;
+        }
+        Ok(count)
     }
 
     /// `listLatestTakeGrades(filter)`: the newest row of each take whose take and page exist and
@@ -391,6 +429,41 @@ mod tests {
             .unwrap_err();
         assert_eq!(nul.code, INVALID_ARGUMENT);
     }
+    #[test]
+    fn a_nonzero_confidence_that_rounds_to_zero_in_real_is_refused() {
+        let store = open_store();
+        for tiny in [1e-50, -1e-50] {
+            let err = store
+                .insert_take_grade(&input(8, "u", "correct", tiny))
+                .unwrap_err();
+            assert_eq!(err.code, INVALID_ARGUMENT, "{tiny}");
+            assert!(
+                err.message.contains("is out of range for type real"),
+                "{tiny}: {}",
+                err.message
+            );
+        }
+        assert_eq!(store.read_take_grade(&key(8, "u")).unwrap(), None);
+        // Zero itself, and a number `real` keeps as a denormal, are stored.
+        store
+            .insert_take_grade(&input(8, "z", "correct", 0.0))
+            .unwrap();
+        store
+            .insert_take_grade(&input(8, "d", "correct", 1e-40))
+            .unwrap();
+        assert!(store.read_take_grade(&key(8, "z")).unwrap().is_some());
+        assert!(store.read_take_grade(&key(8, "d")).unwrap().is_some());
+        // The `minConfidence` filter parameter is a REAL too.
+        let filter = TakeGradeFilter {
+            verdict: None,
+            min_confidence: Some(1e-50),
+            applied: None,
+            limit: 10,
+        };
+        let err = store.list_latest_take_grades(&filter).unwrap_err();
+        assert!(err.message.contains("is out of range for type real"));
+    }
+
     #[test]
     fn a_wave_lists_and_unapplies_only_its_applied_verdicts() {
         let store = open_store();

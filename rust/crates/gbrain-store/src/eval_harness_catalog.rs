@@ -11,20 +11,27 @@
 //!   records>`. A scan reads every stored record of every keyspace, so a copy kept anywhere is
 //!   found; table and column names differ from the SQL engines for records the list does not map.
 //! - A record that is a JSON object is read field by field: a string field is a text column, an
-//!   object or array field a jsonb column (its compact JSON text). A config row (raw text, which
-//!   may parse as JSON) and any other stored value is one text column, `value`, read as UTF-8.
-//!   Keys are not read, except the `source_id` and `content_hash` a `page_purges` key holds.
+//!   object or array field a jsonb column (its compact JSON text), and a number or boolean in a
+//!   jsonb field (`JSONB_FIELDS`) a jsonb column too. A config row (raw text, which may parse as
+//!   JSON) and any other stored value is one text column, `value`, read as UTF-8. Keys are not
+//!   read, except the text columns some keys hold: a config row's `key`, a `page_purges` key's
+//!   `source_id` and `content_hash`, and a `page_aliases` row's `source_id`, `alias_norm`, `slug`
+//!   and `origin` (the row's value is empty).
 //! - activeOnly leaves out an expired or deleted record (`expired_at_us`, `deleted_at_us`,
-//!   `deleted_at`), an inactive take, a record of a deleted page (by its `page_id`, a page id in
-//!   its key, or a fence fact's `source_id` and `source_markdown_slug`) and every derived index
-//!   keyspace (`DERIVED`).
-//! - Hits are sorted by table, column and value in UTF-8 byte order, as the SQL engines sort them,
-//!   and at most `limit` are kept while scanning.
+//!   `deleted_at`), a fact past its `valid_until`, an inactive take, a record of a deleted page (by
+//!   its `page_id`, a wanted link's `origin_page_id`, a page id in its key, a fence fact's
+//!   `source_id` and `source_markdown_slug`, or a page alias's source and slug), every derived
+//!   index keyspace (`DERIVED`) and the multi-user commit log (`commit_log::COMMIT_LOG`).
+//! - Hits are sorted by table, column and value, then the slug, page id and entity of a tie, in
+//!   UTF-8 byte order with a missing one first, as the SQL engines sort them, and at most `limit`
+//!   are kept while scanning.
 //!
-//! The match is a case-insensitive substring: the pattern and each value are lowercased
-//! (`str::to_lowercase`, which agrees with Postgres `lower()` on ASCII text).
+//! The match is a case-insensitive substring: the pattern and each value are lowercased as
+//! Postgres `lower()` does (`pg_lower`, each character on its own: a capital sigma ends a word
+//! as `σ`, where `str::to_lowercase` writes `ς`).
 
 use crate::Store;
+use crate::cli_reads::pg_jsonb::{self, Jsonb};
 use crate::error::{Result, StoreError};
 use crate::keys;
 use crate::keyspaces::KEYSPACES;
@@ -272,6 +279,20 @@ const MAPPED: &[Mapped] = &[
         ],
     },
     Mapped {
+        table: "page_aliases",
+        // The page-side row aliases.rs writes (`PAGE_ALIAS_BY_SLUG`): a literal, as a read of a kind
+        // declared there (tests/key_registry.rs).
+        prefix: &[keys::ALIAS, 0x03],
+        columns: &[
+            "source_id",
+            "alias_norm",
+            "slug",
+            "origin",
+            "case_sensitive",
+            "alias_text",
+        ],
+    },
+    Mapped {
         table: "page_purges",
         prefix: &[keys::FACT, 0x0C],
         columns: &[
@@ -283,6 +304,53 @@ const MAPPED: &[Mapped] = &[
         ],
     },
 ];
+
+/// The kind byte of a `page_aliases` row seen from the alias (`k 0x02 source \0 alias_norm \0 slug
+/// \0 origin`, an empty value) and from the page (`k 0x03 source \0 slug \0 alias_norm \0 origin`,
+/// whose value holds a derived alias's `case_sensitive` and `alias_text`), aliases.rs. The page-side
+/// row is the one mapped to `page_aliases`, so its alias text is read with it.
+const ALIAS_ROW: u8 = 0x02;
+const ALIAS_BY_PAGE: u8 = 0x03;
+/// The sub-tag after `q <source> \0` of a wanted link record (wanted_links.rs).
+const WANTED: u8 = b'W';
+
+/// The NUL-separated text parts of a key after its first `skip` bytes.
+fn key_parts(key: &[u8], skip: usize) -> Vec<&[u8]> {
+    key.get(skip..)
+        .unwrap_or_default()
+        .split(|b| *b == 0)
+        .collect()
+}
+
+/// The source and slug a page alias row or its page-side copy belongs to, read from its key.
+fn alias_owner(key: &[u8]) -> Option<(String, String)> {
+    if key.first() != Some(&keys::ALIAS) {
+        return None;
+    }
+    let parts = key_parts(key, 2);
+    let at = match *key.get(1)? {
+        ALIAS_ROW => 2,
+        ALIAS_BY_PAGE => 1,
+        _ => return None,
+    };
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    Some((text(parts.first()?), text(parts.get(at)?)))
+}
+
+/// The record kind of a link query key: the byte after `q <source> \0` (`W` a wanted link, `R` a
+/// link relationship, `T` a link transition).
+fn link_query_kind(key: &[u8]) -> Option<u8> {
+    if key.first() != Some(&keys::LINK_QUERIES) {
+        return None;
+    }
+    let nul = key.iter().position(|b| *b == 0)?;
+    key.get(nul + 1).copied()
+}
+
+/// Whether the key is a wanted link record: `q <source> \0 W ...`.
+fn is_wanted(key: &[u8]) -> bool {
+    link_query_kind(key) == Some(WANTED)
+}
 
 /// `scanTextColumns({ pattern, tables?, activeOnly, limit? })`.
 #[derive(Debug, Clone, Deserialize)]
@@ -315,13 +383,171 @@ fn table_of(key: &[u8]) -> String {
     format!("{}/{}", space.family, name.replace(' ', "_"))
 }
 
+/// The jsonb fields of the stored records (`jsonb::de_value` / `de_opt_value` fields: a SQL
+/// `jsonb` column), by the key prefix of their record. A number or a boolean stored as a whole
+/// jsonb value is text to the SQL scan (`x."col"::text`), so these fields read it as its JSON text;
+/// a number or boolean field of any other record is a SQL number or boolean column, not scanned.
+const JSONB_FIELDS: &[(&[u8], &[&str])] = &[
+    (&[keys::EVAL_CAPTURE, 0x20], &["domain_scorecards"]),
+    (&[keys::DREAM_VERDICT], &["reasons", "segments", "entities"]),
+    (&[keys::FACT, 0x08], &["evidence"]),
+    (&[keys::FACT, 0x01], &["write_origin"]),
+    (&[keys::CODE_TRAVERSAL_CACHE, 0x01], &["response_json"]),
+    (&[keys::REQUEST], &["intent", "authority", "outcome"]),
+    (&[keys::WRITER], &["grant_ceiling"]),
+    (&[keys::CODE_EDGE, 0x01], &["edge_metadata"]),
+    (&[keys::JOBS, 0x18], &["content_blocks"]),
+    (&[keys::JOBS, 0x19], &["input"]),
+    (&[keys::TRUST, 0x06], &["before_state", "after_state"]),
+    (&[keys::TRUST, 0x04], &["payload", "write_origin"]),
+    (&[keys::TRUST, 0x09, 0x00], &["value", "cause"]),
+    (
+        &[keys::CONTRADICTIONS, 0x01],
+        &["source_tier_breakdown", "report_json"],
+    ),
+    (&[keys::CONTRADICTIONS, 0x03], &["verdict"]),
+    (&[keys::TELEMETRY, 0x02], &["params"]),
+    (
+        &[keys::PAGE_BODY, 0x02],
+        &["entryState", "protectedRegions", "factsSlots", "outline"],
+    ),
+    (&[keys::PAGE_BODY, 0x05], &["body_flags"]),
+    (&[keys::PAGE_BODY, 0x04], &["output", "receipt"]),
+    (&[keys::PAGE], &["write_origin"]),
+    (&[keys::VERSION], &["write_origin"]),
+    (&[keys::RAW_FILES, 0x01], &["data"]),
+    (&[keys::RAW_FILES, 0x02], &["metadata"]),
+    (&[keys::INGEST_LOG], &["pages_updated"]),
+    (&[keys::DERIVED_GENERATION, 0x03], &["preimage"]),
+    // The generation record (generations.rs `RECORD`).
+    (
+        &[keys::DERIVED_GENERATION, 0x01],
+        &["completeness", "held_context", "proposal"],
+    ),
+    (
+        &[keys::JOBS, 0x01],
+        &[
+            "submission_authority",
+            "data",
+            "result",
+            "progress",
+            "stacktrace",
+            "quiet_hours",
+            "spend_authorization",
+        ],
+    ),
+    (&[keys::JOBS, 0x05], &["payload"]),
+    (
+        &[keys::PERSISTENCE, 0x05],
+        &["data", "outcome", "recovery", "claim_owner"],
+    ),
+    (&[keys::PERSISTENCE, 0x02], &["completed_keys"]),
+    (&[keys::PERSISTENCE, 0x03], &["recovery", "outcome"]),
+];
+
+/// A jsonb field and the record field that keeps its Postgres text (`KEPT_TEXT`).
+type KeptText = (&'static str, &'static str);
+
+/// The jsonb fields whose record keeps their Postgres text beside the value, by the key prefix of
+/// the record: `(field, kept text field)`. The scan reads the kept text, which has every digit and
+/// the scale of a number, a JSON `null` and a quoted JSON string as `column::text` prints them, and
+/// does not scan the kept text field itself (it is not a SQL column). A record without the kept
+/// text (written before it) reads the value. The generation record (generations.rs `RECORD`) also
+/// keeps `fence_text`, a copy of part of `completeness`, which a record without
+/// `completeness_text` reads in place of the value's `fence` entry (`fence_kept_completeness`).
+const KEPT_TEXT: &[(&[u8], &[KeptText])] = &[(
+    &[keys::DERIVED_GENERATION, 0x01],
+    &[
+        ("completeness", "completeness_text"),
+        ("held_context", "held_context_text"),
+        ("proposal", "proposal_text"),
+        ("", "fence_text"),
+    ],
+)];
+
+/// The kept text fields of the record stored at `key` (`KEPT_TEXT`).
+fn kept_text_fields(key: &[u8]) -> &'static [KeptText] {
+    KEPT_TEXT
+        .iter()
+        .find(|(prefix, _)| key.starts_with(prefix))
+        .map_or(&[], |(_, fields)| fields)
+}
+
+/// `completeness::text` of a generation record written before `completeness_text` but with
+/// `fence_text`: the value's text with its `fence` entry read from `fence_text`, so the scan still
+/// sees the fence digits it found when it scanned `fence_text` itself (as written, when it holds a
+/// number past Postgres's numeric range). None for any other field or record.
+fn fence_kept_completeness(
+    kept: &[KeptText],
+    field: &str,
+    value: &Value,
+    record: &Map<String, Value>,
+) -> Option<String> {
+    if field != "completeness" || !kept.iter().any(|(_, text)| *text == "fence_text") {
+        return None;
+    }
+    let saved = record.get("fence_text")?.as_str()?;
+    // A fence number past Postgres's numeric range, written before the writer refused one, keeps
+    // the saved text: the scan read that text when it scanned `fence_text` itself.
+    let fence = pg_jsonb::parse(saved).unwrap_or_else(|| Jsonb::Saved(saved.to_string()));
+    let Jsonb::Object(mut entries) = pg_jsonb::parse(&value.to_string())? else {
+        return None;
+    };
+    entries.iter_mut().find(|(key, _)| key == "fence")?.1 = fence;
+    Some(Jsonb::Object(entries).text())
+}
+
+/// Whether `field` of the record stored at `key` is a jsonb field (`JSONB_FIELDS`).
+fn jsonb_field(key: &[u8], field: &str) -> bool {
+    JSONB_FIELDS
+        .iter()
+        .any(|(prefix, fields)| key.starts_with(prefix) && fields.contains(&field))
+}
+
+/// The string fields of a link query record that a SQL engine keeps in a column that is not text
+/// (`DATE`, `DATEMULTIRANGE`), by the sub-tag after `q <source> \0` (link_temporal.rs). The SQL
+/// scan reads only text and jsonb columns, so these fields are not scanned.
+const NOT_TEXT_FIELDS: &[(u8, &[&str])] = &[
+    (b'T', &["occurred_on"]),
+    (
+        b'R',
+        &["valid_ranges", "first_start", "last_start", "last_end"],
+    ),
+];
+
+/// Whether `field` of the record stored at `key` is a SQL column that is not text
+/// (`NOT_TEXT_FIELDS`).
+fn not_text_field(key: &[u8], field: &str) -> bool {
+    link_query_kind(key).is_some_and(|kind| {
+        NOT_TEXT_FIELDS
+            .iter()
+            .any(|(k, fields)| *k == kind && fields.contains(&field))
+    })
+}
+
+/// The text Postgres prints for a jsonb field that holds a whole number, read from the digits the
+/// record stores, not from an `f64`. A JSON float parse can be one bit off, and `f64` printing can
+/// break a tie of two shortest forms the other way. The stored digits are the shortest form of the
+/// JavaScript number (serde_json writes it with ryu, as `JSON.stringify` does). So the text is that
+/// literal as `numeric` prints it, without the `.0` serde_json adds to a whole float.
+fn number_text(parsed: Option<&Jsonb>, field: &str, value: &Value) -> String {
+    match parsed.and_then(|record| record.get(field)) {
+        Some(Jsonb::Number(text)) => match text.split_once('.') {
+            Some((whole, fraction)) if fraction.bytes().all(|b| b == b'0') => whole.to_string(),
+            _ => text.clone(),
+        },
+        _ => crate::cli_reads::pg_text::jsonb_text(value),
+    }
+}
+
 /// One text column of a stored value: its name, its text and its kind (`text` or `jsonb`).
 type TextColumn = (String, String, &'static str);
 
 /// The text columns of one stored record: `(column, text)` for each string field and the compact
 /// JSON text of each object or array field of a JSON object, plus the text columns its key holds
-/// (`page_purges`: `source_id` and `content_hash`); a config row (raw text) or any other value is
-/// the whole value as `value`, read as UTF-8.
+/// (`page_purges`: `source_id` and `content_hash`; a config row: `key`; a `page_aliases` row:
+/// `source_id`, `slug`, `alias_norm` and `origin`, with the `alias_text` of its value); a config row (raw text) or any
+/// other value is the whole value as `value`, read as UTF-8.
 fn text_columns(
     table: &str,
     key: &[u8],
@@ -334,18 +560,72 @@ fn text_columns(
             "text",
         )]
     };
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     if key.first() == Some(&keys::CONFIG) {
-        return (raw(), None);
+        let mut out = raw();
+        out.push(("key".into(), text(key.get(1..).unwrap_or_default()), "text"));
+        return (out, None);
+    }
+    if table == "page_aliases" {
+        let names = ["source_id", "slug", "alias_norm", "origin"];
+        let mut out: Vec<TextColumn> = names
+            .iter()
+            .zip(key_parts(key, 2))
+            .map(|(name, part)| (name.to_string(), text(part), "text"))
+            .collect();
+        if let Ok(crate::aliases::DerivedAliasValue {
+            alias_text: Some(alias_text),
+            ..
+        }) = serde_json::from_slice(value)
+        {
+            out.push(("alias_text".into(), alias_text, "text"));
+        }
+        return (out, None);
     }
     let (mut out, record) = match serde_json::from_slice::<Value>(value) {
         Ok(Value::Object(map)) => {
             let mut out = Vec::new();
+            // The record as jsonb, read from its JSON text only when a number field needs it.
+            let mut parsed: Option<Option<Jsonb>> = None;
+            let kept = kept_text_fields(key);
             for (field, v) in &map {
+                if kept.iter().any(|(_, text)| text == field) {
+                    continue;
+                }
+                let kept_text = kept
+                    .iter()
+                    .find(|(column, _)| column == field)
+                    .and_then(|(_, text)| map.get(*text))
+                    .and_then(Value::as_str);
+                if let Some(text) = kept_text {
+                    out.push((field.clone(), text.to_string(), "jsonb"));
+                    continue;
+                }
+                if let Some(text) = fence_kept_completeness(kept, field, v, &map) {
+                    out.push((field.clone(), text, "jsonb"));
+                    continue;
+                }
                 match v {
+                    Value::String(_) if not_text_field(key, field) => {}
                     Value::String(s) => out.push((field.clone(), s.clone(), "text")),
                     Value::Object(_) | Value::Array(_) => {
                         out.push((field.clone(), v.to_string(), "jsonb"))
                     }
+                    Value::Number(_) if jsonb_field(key, field) => {
+                        let record = parsed.get_or_insert_with(|| {
+                            std::str::from_utf8(value).ok().and_then(pg_jsonb::parse)
+                        });
+                        out.push((
+                            field.clone(),
+                            number_text(record.as_ref(), field, v),
+                            "jsonb",
+                        ))
+                    }
+                    Value::Bool(_) if jsonb_field(key, field) => out.push((
+                        field.clone(),
+                        crate::cli_reads::pg_text::jsonb_text(v),
+                        "jsonb",
+                    )),
                     _ => {}
                 }
             }
@@ -356,28 +636,28 @@ fn text_columns(
     };
     if table == "page_purges" {
         // The key is `F 0x0C source \0 content_hash \0`.
-        let mut parts = key.get(2..).unwrap_or_default().split(|b| *b == 0);
-        for column in ["source_id", "content_hash"] {
-            if let Some(part) = parts.next() {
-                out.push((
-                    column.into(),
-                    String::from_utf8_lossy(part).into_owned(),
-                    "text",
-                ));
-            }
+        for (column, part) in ["source_id", "content_hash"].iter().zip(key_parts(key, 2)) {
+            out.push((column.to_string(), text(part), "text"));
         }
     }
     (out, record)
 }
 
 /// The page a derived record of a page belongs to, read from its key: the page id index
-/// (`I <id>`) and the page body rows keyed by page id (`b 0x02|0x04|0x05|0x08 <id> ...`).
+/// (`I <id>`), the page body rows keyed by page id (`b 0x02|0x04|0x05|0x08 <id> ...`) and the
+/// sealed search timeline of a page (`M page_search_timeline/<id>`, pages.rs).
 fn key_page_id(key: &[u8]) -> Option<u64> {
     match *key.first()? {
         keys::PAGE_ID => keys::be8(key.get(1..9)?),
         keys::PAGE_BODY if matches!(key.get(1)?, 0x02 | 0x04 | 0x05 | 0x08) => {
             keys::be8(key.get(2..10)?)
         }
+        keys::META => std::str::from_utf8(key.get(1..)?)
+            .ok()?
+            .strip_prefix(crate::pages::SEARCH_TIMELINE)?
+            .strip_prefix('/')?
+            .parse()
+            .ok(),
         _ => None,
     }
 }
@@ -385,7 +665,8 @@ fn key_page_id(key: &[u8]) -> Option<u64> {
 /// Keyspaces that only index or cache other records (postings, trigrams, vectors, link and
 /// timeline indexes, query state). activeOnly leaves them out: what they copy is read from the
 /// records they index, which activeOnly filters, and a deleted page's index entries cannot be told
-/// from a live one's by their values.
+/// from a live one's by their values. The `q` keyspace is not one of them: it holds the wanted
+/// links and the link relationships and transitions themselves.
 const DERIVED: &[u8] = &[
     keys::POSTING,
     keys::TRIGRAM,
@@ -397,18 +678,31 @@ const DERIVED: &[u8] = &[
     keys::TIMELINE_LATEST,
     keys::REQUEST_ID,
     keys::CHUNK_QUERIES,
-    keys::LINK_QUERIES,
     keys::TIMELINE_QUERIES,
 ];
 
-/// The fields of a page the scan needs (the page body is not read).
+/// The fields of a page record the harness reads need (the page body is not decoded).
 #[derive(Deserialize)]
-struct PageHead {
-    id: u64,
-    source_id: String,
-    slug: String,
+pub(crate) struct PageHead {
+    pub id: u64,
+    pub source_id: String,
+    pub slug: String,
     #[serde(default)]
-    deleted_at_us: Option<i64>,
+    pub deleted_at_us: Option<i64>,
+}
+
+/// Every page record of every source, a soft-deleted page included, as its `PageHead`.
+pub(crate) fn page_heads(read: &dyn KvRead) -> Result<Vec<PageHead>> {
+    let mut pages = Vec::new();
+    let mut failure = None;
+    scan_prefix(read, &[keys::PAGE], false, &mut |_, v| {
+        match serde_json::from_slice::<PageHead>(v) {
+            Ok(p) => pages.push(p),
+            Err(e) => failure = Some(StoreError::from(e)),
+        }
+        failure.is_none()
+    })?;
+    failure.map_or(Ok(pages), Err)
 }
 
 fn text_field<'a>(record: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
@@ -456,26 +750,17 @@ impl Store {
 
     /// `scanTextColumns`: `{ table, column, slug, page_id, entity_slug, value }` for each text value
     /// of each stored record that contains `pattern` (case-insensitive), by table, column and value,
-    /// at most `limit`. `activeOnly` leaves out an expired fact, a deleted page, an inactive take and
-    /// any record of a deleted page.
+    /// at most `limit`. `activeOnly` leaves out an expired fact, a fact past its `valid_until`, a
+    /// deleted page, an inactive take, any record of a deleted page (by its page id, a wanted link's
+    /// origin page or a page id in its key), an alias whose page is not live, and the derived index
+    /// keyspaces.
     pub fn scan_text_columns(&self, q: &TextScanQuery) -> Result<Vec<Value>> {
-        let pattern = q.pattern.to_lowercase();
+        let pattern = crate::cli_reads::pg_text::pg_lower(&q.pattern);
         if pattern.is_empty() {
             return Err(StoreError::invalid("scanTextColumns: the pattern is empty"));
         }
         let read = self.read()?;
-        let mut pages: Vec<PageHead> = Vec::new();
-        let mut failure = None;
-        scan_prefix(&*read, &[keys::PAGE], false, &mut |_, v| {
-            match serde_json::from_slice::<PageHead>(v) {
-                Ok(p) => pages.push(p),
-                Err(e) => failure = Some(StoreError::from(e)),
-            }
-            failure.is_none()
-        })?;
-        if let Some(e) = failure {
-            return Err(e);
-        }
+        let pages = page_heads(&*read)?;
         let slug_of: HashMap<u64, &str> = pages.iter().map(|p| (p.id, p.slug.as_str())).collect();
         let deleted: BTreeSet<u64> = pages
             .iter()
@@ -487,14 +772,20 @@ impl Store {
             .filter(|p| p.deleted_at_us.is_some())
             .map(|p| (p.source_id.as_str(), p.slug.as_str()))
             .collect();
+        let live_keys: BTreeSet<(&str, &str)> = pages
+            .iter()
+            .filter(|p| p.deleted_at_us.is_none())
+            .map(|p| (p.source_id.as_str(), p.slug.as_str()))
+            .collect();
         let tables: Option<BTreeSet<&str>> = q
             .tables
             .as_ref()
             .map(|t| t.iter().map(String::as_str).collect());
         let limit = q.limit.map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        let now = self.env.now_micros();
         let mut hits: Vec<Hit> = Vec::new();
         scan(&*read, &mut |k, v| {
-            if q.active_only && k.first().is_some_and(|t| DERIVED.contains(t)) {
+            if q.active_only && not_active(k) {
                 return;
             }
             let table = table_of(k);
@@ -507,16 +798,30 @@ impl Store {
                 .and_then(|r| {
                     if table == "pages" {
                         id_field(r, "id")
+                    } else if is_wanted(k) {
+                        id_field(r, "origin_page_id")
                     } else {
                         id_field(r, "page_id")
                     }
                 })
                 .or_else(|| key_page_id(k));
+            let alias = alias_owner(k);
             if q.active_only {
+                // An alias counts only while its page is live: a hard-deleted page leaves its alias
+                // rows behind.
+                if alias.as_ref().is_some_and(|(source, slug)| {
+                    !live_keys.contains(&(source.as_str(), slug.as_str()))
+                }) {
+                    return;
+                }
                 if let Some(r) = &record
                     && (set(r, "expired_at_us")
                         || set(r, "deleted_at_us")
                         || set(r, "deleted_at")
+                        || (table == "facts"
+                            && r.get("valid_until_us")
+                                .and_then(Value::as_i64)
+                                .is_some_and(|until| until <= now))
                         || (table == "takes" && r.get("active") == Some(&Value::Bool(false)))
                         || text_field(r, "source_id")
                             .zip(text_field(r, "source_markdown_slug"))
@@ -543,10 +848,11 @@ impl Store {
                     .find_map(|f| text_field(r, f))
                     .map(str::to_string)
             });
-            let slug =
-                own.or_else(|| page_id.and_then(|id| slug_of.get(&id).map(|s| s.to_string())));
+            let slug = own
+                .or_else(|| alias.map(|(_, slug)| slug))
+                .or_else(|| page_id.and_then(|id| slug_of.get(&id).map(|s| s.to_string())));
             for (column, text, _) in columns {
-                if text.to_lowercase().contains(&pattern) {
+                if crate::cli_reads::pg_text::pg_lower(&text).contains(&pattern) {
                     hits.push(Hit {
                         table: table.clone(),
                         column,
@@ -584,12 +890,32 @@ struct Hit {
     entity_slug: Option<String>,
 }
 
-/// By table, column and value, in UTF-8 byte order (the SQL engines order by `convert_to(..., 'UTF8')`).
+/// By table, column and value, then the slug, page id and entity of a tie, in UTF-8 byte order
+/// with a missing one first (the SQL engines order by `convert_to(..., 'UTF8') NULLS FIRST`).
 fn sort_hits(hits: &mut [Hit]) {
-    hits.sort_by(|a, b| (&a.table, &a.column, &a.value).cmp(&(&b.table, &b.column, &b.value)));
+    fn order(h: &Hit) -> impl Ord + '_ {
+        (
+            &h.table,
+            &h.column,
+            &h.value,
+            &h.slug,
+            h.page_id,
+            &h.entity_slug,
+        )
+    }
+    hits.sort_by(|a, b| order(a).cmp(&order(b)));
 }
 
 /// Calls `f` with every stored key and value.
+/// Whether activeOnly leaves out every record under `key`'s tag: a derived index keyspace
+/// (`DERIVED`), or the commit log of a multi-user brain (`commit_log::COMMIT_LOG`). A commit record
+/// holds a copy of each value its commit wrote, a deleted page's body and its fence facts included,
+/// and the copy carries none of the fields that show the record was later deleted or expired.
+fn not_active(key: &[u8]) -> bool {
+    key.first()
+        .is_some_and(|t| DERIVED.contains(t) || *t == crate::commit_log::COMMIT_LOG)
+}
+
 fn scan(read: &dyn KvRead, f: &mut dyn FnMut(&[u8], &[u8])) -> Result<()> {
     scan_prefix(read, &[], false, &mut |k, v| {
         f(k, v);
@@ -638,8 +964,138 @@ mod tests {
         );
         assert_eq!(
             cols,
-            vec![("value".to_string(), r#"{"keytoken":1}"#.to_string(), "text")]
+            vec![
+                ("value".to_string(), r#"{"keytoken":1}"#.to_string(), "text"),
+                ("key".to_string(), "k".to_string(), "text")
+            ]
         );
+        // A number or boolean is a column only in a jsonb field.
+        let raw = [keys::RAW_FILES, 0x01, 0, 0, 0, 0, 0, 0, 0, 1];
+        let (cols, _) = text_columns("raw/raw", &raw, br#"{"data":42,"page_id":1}"#);
+        assert_eq!(cols, vec![("data".to_string(), "42".to_string(), "jsonb")]);
+        let (cols, _) = text_columns("raw/raw", &raw, br#"{"data":4815162342.0}"#);
+        assert_eq!(cols[0].1, "4815162342");
+        for (stored, printed) in [
+            ("1e-7", "0.0000001"),
+            ("-1.5e-7", "-0.00000015"),
+            ("1e21", "1000000000000000000000"),
+            ("1.2345678901234568e20", "123456789012345680000"),
+            ("0.30000000000000004", "0.30000000000000004"),
+            ("-2.0", "-2"),
+            ("0.0", "0"),
+            // The stored digits, not an f64: a tie of two shortest forms, a literal a fast float
+            // parse reads one bit off, and 17 of 20 digits as JavaScript keeps them.
+            ("100000000000000.12", "100000000000000.12"),
+            ("123456789.12345679", "123456789.12345679"),
+            ("1.2345678901234567e19", "12345678901234567000"),
+        ] {
+            let value = format!(r#"{{"data":{stored}}}"#);
+            let (cols, _) = text_columns("raw/raw", &raw, value.as_bytes());
+            assert_eq!(cols[0].1, printed, "{stored}");
+        }
+        let (cols, _) = text_columns("raw/raw", &raw, br#"{"data":1.5}"#);
+        assert_eq!(cols[0].1, "1.5");
+        let (cols, _) = text_columns("x", b"x", br#"{"data":true}"#);
+        assert!(cols.is_empty());
+        // A generation record's completeness is a jsonb column, a whole number included.
+        let generation = [keys::DERIVED_GENERATION, 0x01, 0, 0, 0, 0, 0, 0, 0, 1];
+        let (cols, _) = text_columns(
+            "h/h",
+            &generation,
+            br#"{"completeness":8675309,"generation":1}"#,
+        );
+        assert_eq!(
+            cols,
+            vec![("completeness".to_string(), "8675309".to_string(), "jsonb")]
+        );
+        // A generation record's kept text is the column's text; the kept text fields are not
+        // columns. A JSON null held context is `null`; an unset proposal is SQL NULL.
+        let (cols, _) = text_columns(
+            "h/h",
+            &generation,
+            br#"{"completeness":{"n":8675309.0},"completeness_text":"{\"n\": 8675309.00}","held_context":null,"held_context_text":"null","proposal":null,"fence_text":"{}"}"#,
+        );
+        assert_eq!(
+            cols,
+            vec![
+                (
+                    "completeness".to_string(),
+                    r#"{"n": 8675309.00}"#.to_string(),
+                    "jsonb"
+                ),
+                ("held_context".to_string(), "null".to_string(), "jsonb"),
+            ]
+        );
+        // A record written before `completeness_text` reads its fence digits from `fence_text`.
+        let (cols, _) = text_columns(
+            "h/h",
+            &generation,
+            br#"{"completeness":{"scale":2,"fence":{"n":8675309.0}},"fence_text":"{\"n\": 8675309.00}"}"#,
+        );
+        assert_eq!(
+            cols,
+            vec![(
+                "completeness".to_string(),
+                r#"{"fence": {"n": 8675309.00}, "scale": 2}"#.to_string(),
+                "jsonb"
+            )]
+        );
+        // The dates of a link transition and a link relationship are not text columns.
+        let mut transition = vec![keys::LINK_QUERIES];
+        transition.extend_from_slice(b"default\0T");
+        let (cols, _) = text_columns(
+            "q/q",
+            &transition,
+            br#"{"link_type":"works_at","occurred_on":"1986-03-27"}"#,
+        );
+        assert_eq!(
+            cols,
+            vec![("link_type".to_string(), "works_at".to_string(), "text")]
+        );
+        let mut relationship = vec![keys::LINK_QUERIES];
+        relationship.extend_from_slice(b"default\0R");
+        let (cols, _) = text_columns(
+            "q/q",
+            &relationship,
+            br#"{"status_now":"live","valid_ranges":"{[1986-03-27,)}","first_start":"1986-03-27","last_start":"1986-03-27","last_end":null}"#,
+        );
+        assert_eq!(
+            cols,
+            vec![("status_now".to_string(), "live".to_string(), "text")]
+        );
+        // A page alias row is its page-side key, with a derived alias's text from its value.
+        let mut by_page = vec![keys::ALIAS, ALIAS_BY_PAGE];
+        by_page.extend_from_slice(b"default\0companies/acme\0acme corp\0declared");
+        assert_eq!(table_of(&by_page), "page_aliases");
+        let (cols, _) = text_columns(
+            "page_aliases",
+            &by_page,
+            &serde_json::to_vec(&crate::aliases::DerivedAliasValue {
+                case_sensitive: false,
+                alias_text: Some("Acme  Corp".into()),
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            cols.iter()
+                .map(|c| (c.0.as_str(), c.1.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("source_id", "default"),
+                ("slug", "companies/acme"),
+                ("alias_norm", "acme corp"),
+                ("origin", "declared"),
+                ("alias_text", "Acme  Corp")
+            ]
+        );
+        let (cols, _) = text_columns("page_aliases", &by_page, b"");
+        assert_eq!(cols.len(), 4);
+        let owner = Some(("default".to_string(), "companies/acme".to_string()));
+        assert_eq!(alias_owner(&by_page), owner);
+        let mut key = vec![keys::ALIAS, ALIAS_ROW];
+        key.extend_from_slice(b"default\0acme corp\0companies/acme\0declared");
+        assert_ne!(table_of(&key), "page_aliases");
+        assert_eq!(alias_owner(&key), owner);
         // A page purge's source and content hash are in its key.
         let mut key = vec![keys::FACT, 0x0C];
         key.extend_from_slice(b"default\0abc123\0");
@@ -652,6 +1108,76 @@ mod tests {
                 ("slug", "notes/a"),
                 ("source_id", "default"),
                 ("content_hash", "abc123")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_old_fence_past_the_numeric_scale_keeps_its_saved_text() {
+        // A generation written before the writer refused numbers Postgres cannot store keeps
+        // `fence_text` with more fraction digits than `numeric` takes. The scan reads that saved
+        // text as written, as it did when it scanned `fence_text` itself, not the rounded value.
+        let generation = [keys::DERIVED_GENERATION, 0x01, 0, 0, 0, 0, 0, 0, 0, 1];
+        let tiny = format!("0.{}5551212", "0".repeat(16_400));
+        let fence = format!(r#"{{"tiny": {tiny}}}"#);
+        let record = json!({
+            "completeness": {"scale": 2, "fence": {"tiny": 0.0}},
+            "fence_text": fence,
+        });
+        let (cols, _) = text_columns("h/h", &generation, record.to_string().as_bytes());
+        assert_eq!(
+            cols,
+            vec![(
+                "completeness".to_string(),
+                format!(r#"{{"fence": {fence}, "scale": 2}}"#),
+                "jsonb"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_wanted_link_and_a_sealed_timeline_are_tied_to_their_page_by_key() {
+        let mut wanted = vec![keys::LINK_QUERIES];
+        wanted.extend_from_slice(b"default\0W");
+        assert!(is_wanted(&wanted));
+        let mut relationship = vec![keys::LINK_QUERIES];
+        relationship.extend_from_slice(b"default\0R");
+        assert!(!is_wanted(&relationship));
+        assert_eq!(
+            key_page_id(&keys::meta("page_search_timeline/42")),
+            Some(42)
+        );
+        assert_eq!(key_page_id(&keys::meta("page_search_timeline_x/42")), None);
+    }
+
+    #[test]
+    fn a_tie_of_equal_values_sorts_by_slug_page_and_entity_with_a_missing_one_first() {
+        let hit = |slug: Option<&str>, page_id: Option<u64>| Hit {
+            table: "pages".into(),
+            column: "compiled_truth".into(),
+            value: "same".into(),
+            slug: slug.map(str::to_string),
+            page_id,
+            entity_slug: None,
+        };
+        let mut hits = vec![
+            hit(Some("notes/b"), Some(1)),
+            hit(Some("notes/a"), Some(3)),
+            hit(None, Some(9)),
+            hit(Some("notes/a"), Some(2)),
+        ];
+        sort_hits(&mut hits);
+        let order: Vec<_> = hits
+            .iter()
+            .map(|h| (h.slug.as_deref(), h.page_id))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (None, Some(9)),
+                (Some("notes/a"), Some(2)),
+                (Some("notes/a"), Some(3)),
+                (Some("notes/b"), Some(1))
             ]
         );
     }
@@ -706,5 +1232,91 @@ mod tests {
             .map(String::from),
         );
         check("pages", pages);
+    }
+
+    #[test]
+    fn active_only_leaves_out_the_commit_log_copy_of_a_deleted_page() {
+        use crate::pages::{PageInput, PutPageOptions};
+        use crate::test_support::occ_kv;
+        let store = Store::open_kv(
+            std::sync::Arc::new(occ_kv()),
+            std::sync::Arc::new(crate::env::SystemEnv),
+            crate::OpenOptions {
+                multiuser: true,
+                keyword_index_builder: false,
+                multiuser_writes: crate::MultiUserWrites {
+                    commit_log: true,
+                    host_id: Some("h".into()),
+                    ..Default::default()
+                },
+                ..crate::OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let input = PageInput {
+            page_type: "note".into(),
+            title: "Fenced".into(),
+            compiled_truth: "A page that held fencepagetoken.".into(),
+            ..PageInput::default()
+        };
+        store
+            .put_page("notes/fenced", &input, &PutPageOptions::default())
+            .unwrap();
+        store
+            .soft_delete_pages(
+                &["notes/fenced".to_string()],
+                &crate::page_ops::SourceOption {
+                    source_id: Some("default".into()),
+                },
+            )
+            .unwrap();
+        let tables = |active_only: bool| -> Vec<String> {
+            let q = TextScanQuery {
+                pattern: "fencepagetoken".into(),
+                tables: None,
+                active_only,
+                limit: None,
+            };
+            let hits = store.scan_text_columns(&q).unwrap();
+            let mut t: Vec<String> = hits
+                .iter()
+                .map(|h| h["table"].as_str().unwrap().to_string())
+                .collect();
+            t.dedup();
+            t
+        };
+        // Without activeOnly the page and the commit record that copied its body are both found.
+        let all = tables(false);
+        assert!(all.contains(&"pages".to_string()), "{all:?}");
+        assert!(all.iter().any(|t| t.starts_with("unknown/2")), "{all:?}");
+        // With activeOnly neither is: the page is deleted and the commit log is left out.
+        assert_eq!(tables(true), Vec::<String>::new());
+        assert!(not_active(&[crate::commit_log::COMMIT_LOG, 0, 1]));
+        assert!(!not_active(&[keys::PAGE, 0]));
+    }
+
+    #[test]
+    fn a_scan_lowercases_the_way_postgres_does_for_a_word_final_capital_sigma() {
+        let store = crate::test_support::store();
+        let page: crate::pages::PageInput = serde_json::from_value(json!({
+            "type": "note", "title": "X\u{3a3}", "compiled_truth": "body",
+        }))
+        .unwrap();
+        let options: crate::pages::PutPageOptions =
+            serde_json::from_value(json!({ "sourceId": "default", "index": false })).unwrap();
+        store.put_page("notes/sigma", &page, &options).unwrap();
+        for pattern in ["x\u{3c3}", "X\u{3a3}", "x\u{3a3}"] {
+            let query = TextScanQuery {
+                pattern: pattern.into(),
+                tables: None,
+                active_only: false,
+                limit: None,
+            };
+            let hits = store.scan_text_columns(&query).unwrap();
+            assert!(
+                hits.iter().any(|h| h["value"] == "X\u{3a3}"),
+                "{pattern:?} finds the stored title: {hits:?}"
+            );
+        }
     }
 }

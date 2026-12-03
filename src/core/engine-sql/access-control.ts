@@ -4,6 +4,7 @@
  * to count as restricted catches the error itself (`search/private-visibility.ts`).
  */
 import type { LegacyUnscopedRead } from './brands.ts';
+import type { TimedRawRead } from './entity-reads.ts';
 import { edgeTrimSql } from '../edge-whitespace.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
@@ -11,9 +12,16 @@ import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
  * Whether a page known by its slug sits under an applied folder rule, under a pending or invalid folder prefix, or
  * this database role cannot read the folder access tables. Judged against the applied rules, not a page row's stamp.
  */
+const FOLDER_RESTRICTED_SQL =
+  'SELECT (gbrain_access_folder_rules($1, $2) IS NOT NULL OR gbrain_access_pending_covers($1, $2) OR gbrain_access_state_unreadable()) AS restricted';
+
 export async function isFolderRestricted(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<boolean> {
-  const [row] = await exec.executeRaw<{ restricted: boolean }>(
-    'SELECT (gbrain_access_folder_rules($1, $2) IS NOT NULL OR gbrain_access_pending_covers($1, $2) OR gbrain_access_state_unreadable()) AS restricted', [sourceId, slug]);
+  const [row] = await exec.executeRaw<{ restricted: boolean }>(FOLDER_RESTRICTED_SQL, [sourceId, slug]);
+  return row?.restricted === true;
+}
+
+export async function isFolderRestrictedTimed(exec: TimedRawRead, sourceId: string, slug: string, timeoutMs: number): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ restricted: boolean }>(FOLDER_RESTRICTED_SQL, [sourceId, slug], { timeoutMs });
   return row?.restricted === true;
 }
 

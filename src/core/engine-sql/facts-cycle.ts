@@ -212,13 +212,20 @@ export const TOP_SOURCES = 5;
 
 /** The claim's only date token: a YYYY-MM-DD not adjacent to another digit. */
 export const DATE_TOKEN = '(^|[^0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])';
+/** One ISO calendar date shape. */
+export const ISO_DATE = '[0-9]{4}-[0-9]{2}-[0-9]{2}';
+/**
+ * A date that dates a referenced document, not the fact (#9886): inside a wiki link (`[[...2024-03-14`), inside a Markdown
+ * link destination (`](...2024-03-14`, one level of parentheses allowed) or right before a quoted title (`2024-03-14 "Title"`).
+ */
+export const DATE_IN_REFERENCE = String.raw`\[\[[^\]\r\n]*${ISO_DATE}|\]\((?:[^()\r\n]|\([^()\r\n]*\))*${ISO_DATE}|${ISO_DATE}[ \t]*[「『《“"]`;
 /** The earliest day a claim date can name. */
 export const EARLIEST = '1900-01-01';
 
 /** SQL truth of claimDate(claim, day) returning a date, for a text expression claim and a date expression day. */
 function claimDateSql(claim: string, day: string): string {
   const d = 'x.dates[1]';
-  return `(SELECT CASE WHEN cardinality(x.dates) = 1 AND ${d} >= '${EARLIEST}' AND ${d} < to_char(${day}, 'YYYY-MM-DD')
+  return `(SELECT CASE WHEN cardinality(x.dates) = 1 AND ${claim} !~ '${DATE_IN_REFERENCE}' AND ${d} >= '${EARLIEST}' AND ${d} < to_char(${day}, 'YYYY-MM-DD')
                           AND substr(${d}, 6, 2) BETWEEN '01' AND '12' AND substr(${d}, 9, 2) BETWEEN '01' AND '31'
                      THEN to_char(make_date(substr(${d}, 1, 4)::int, substr(${d}, 6, 2)::int, 1) + (substr(${d}, 9, 2)::int - 1), 'YYYY-MM-DD') = ${d}
                      ELSE false END
@@ -241,6 +248,7 @@ export async function findBulkFactDays(raw: EngineRawRead, sourceIds: string[] |
     ), bulk AS (
       SELECT a.source_id, a.day, count(*) AS n, count(DISTINCT a.entity_slug) AS entities, t.n AS source_facts
         FROM active a JOIN totals t ON t.source_id = a.source_id
+       WHERE a.day IS NOT NULL
        GROUP BY a.source_id, a.day, t.n
       HAVING count(*) >= ${rule.min_facts}::int AND count(*) >= t.n * ${rule.min_share}::float8 AND count(DISTINCT a.entity_slug) >= ${rule.min_entities}::int
     )

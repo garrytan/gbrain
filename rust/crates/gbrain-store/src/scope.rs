@@ -7,17 +7,18 @@
 //! makes, from a bearer token the store verified against its own `access_tokens` records. Nothing
 //! the client sent besides the token reaches a scope.
 //!
-//! Fail closed. Until the store's own privacy derivation (`access_derive.rs`) is proven equal to
-//! the TypeScript policy on every case and that is accepted as a decision, a principal scope is
-//! admitted only for a live token bound to the brain's owner member (`access.owner_member`) while
-//! that member is enabled. An unknown or revoked token, another member's token, an unbound token
-//! and a brain with no owner member all refuse with the same `permission_denied`, so the refusal
-//! does not tell a caller which of these it hit ("not found" equals "not yours").
+//! The member gate, fail closed. A principal scope is admitted for a live token bound to an enabled
+//! member (not disabled, not tombstoned) of a brain whose owner member (`access.owner_member`)
+//! names an enabled member. The call then runs as that member: what it may read and write is the
+//! store's own privacy derivation (`access_derive.rs`) for it. An unknown, empty or revoked token,
+//! an unbound token, a token bound to a disabled, tombstoned or missing member and a brain with no
+//! live owner member all refuse with the same `permission_denied` and the same message, so the
+//! refusal does not tell a caller which of these it hit ("not found" equals "not yours").
 //!
 //! A scope is a snapshot. [`Scope::revalidate`] re-reads, before every call it admits, that the
 //! token is still live with the same grant revision and member, that the member is still enabled
-//! and that the owner member is unchanged; any change refuses the call, so a revoke or a narrowing
-//! committed between two calls on one connection takes effect on the next call.
+//! and that the owner member is unchanged; any change refuses the call, so a revoke, a disable or a
+//! narrowing committed between two calls on one connection takes effect on the next call.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -59,7 +60,7 @@ impl AuthenticatedPrincipal {
 enum ScopeKind {
     /// The embedded engine's own caller (today's behavior), with the access record it runs under.
     TrustedLocal(Value),
-    /// A verified principal admitted by the owner gate.
+    /// A verified principal admitted by the member gate.
     Principal {
         principal: AuthenticatedPrincipal,
         owner_member: String,
@@ -74,10 +75,10 @@ pub struct Scope {
 }
 
 /// The one refusal every gate failure gives.
-fn refused() -> StoreError {
+pub(crate) fn refused() -> StoreError {
     StoreError::new(
         "permission_denied",
-        "this credential cannot open a multi-user session on this brain (only the brain owner's own key is admitted for now)",
+        "this credential cannot open a multi-user session on this brain",
     )
 }
 
@@ -129,6 +130,17 @@ impl Store {
             .contains(&owner)
             .then_some(owner))
     }
+
+    /// True when `member` names an enabled member (not disabled, not tombstoned).
+    fn member_is_active(&self, member: Option<&str>) -> Result<bool> {
+        let Some(member) = member.filter(|m| !m.is_empty()) else {
+            return Ok(false);
+        };
+        Ok(self
+            .list_active_access_members()?
+            .iter()
+            .any(|m| m == member))
+    }
 }
 
 impl Scope {
@@ -139,11 +151,11 @@ impl Scope {
         }
     }
 
-    /// The server path: a scope for a verified principal, through the owner gate (see the module
+    /// The server path: a scope for a verified principal, through the member gate (see the module
     /// comment). Refuses `permission_denied` for every principal the gate does not admit.
     pub fn from_principal(store: &Store, principal: &AuthenticatedPrincipal) -> Result<Scope> {
         let owner = store.live_owner_member()?.ok_or_else(refused)?;
-        if principal.member_id.as_deref() != Some(owner.as_str()) {
+        if !store.member_is_active(principal.member_id.as_deref())? {
             return Err(refused());
         }
         Ok(Scope {
@@ -197,6 +209,9 @@ impl Scope {
             || revision != principal.grant_revision
             || text(&row, "member_id") != principal.member_id
         {
+            return Err(refused());
+        }
+        if !store.member_is_active(principal.member_id.as_deref())? {
             return Err(refused());
         }
         if store.live_owner_member()?.as_deref() != Some(owner_member.as_str()) {

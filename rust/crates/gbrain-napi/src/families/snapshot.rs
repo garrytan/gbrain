@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use gbrain_store::Store;
 use gbrain_store::error::{INVALID_STATE, StoreError};
 use gbrain_store::snapshot::{SnapshotManifest, SnapshotOp};
 use gbrain_store::verify::verify_store_dir;
@@ -187,6 +188,25 @@ impl Pool {
                     format!("a result could not be encoded: {e}"),
                 )
             })
+        })
+    }
+
+    /// `storedSeedIdAt(dir)`: resolves the id of the seed that owns the brain directory `dir`, or
+    /// `null` when no seed has written to it, through a read-only read that writes nothing (no
+    /// format move, no upgrade, no repair, no bookkeeping), so a store at an older native format is read as it is. The shadow admission asks this before it opens a
+    /// store writable, so a store it refuses stays byte for byte as it was.
+    ///
+    /// Rejects as a read-only open does: `store_io` for a record file that is missing or was not
+    /// closed cleanly, `store_locked` while a writable handle has it open, `format_unknown`.
+    #[napi]
+    pub fn stored_seed_id_at<'env>(
+        &self,
+        env: &'env Env,
+        dir: String,
+    ) -> napi::Result<Object<'env>> {
+        spawn(env, &self.pool, move || {
+            let seed_id = Store::stored_seed_id_at(&PathBuf::from(dir)).map_err(task_error)?;
+            Ok(seed_id.map_or(Value::Null, Value::String))
         })
     }
 }

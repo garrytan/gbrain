@@ -13,15 +13,16 @@
  * HTTP transport uses (grants/model.ts), never from anything else the client sent. `session.release()` when the
  * connection closes.
  *
- * Fail closed: only the brain owner's own key opens a session for now; every other credential refuses
- * `permission_denied` with one message. Sessions exist only on a store in multi-user mode (I-0.v2).
+ * Fail closed: a live key bound to an enabled member of a brain with a live owner member opens a session, and each call
+ * runs as that member (the store's own privacy derivation for it); every other credential refuses `permission_denied`
+ * with one message that names no case. Sessions exist only on a store in multi-user mode (I-0.v2).
  */
 import { opError } from '../ops/contract.ts';
 import { grantFromTokenRow, type PrincipalGrant } from '../grants/model.ts';
 import { hasScope, operationScopesAllowed } from '../scope.ts';
 import { operationsByName } from '../operations.ts';
 import { ownerMemberOnlyReads } from './owner-ipc/routes.ts';
-import type { RustStore } from './store.ts';
+import { readView, type RustStore } from './store.ts';
 import { storeMultiuser, withAccessStore } from './access-self-check.ts';
 import { remotePrivacyHatch, withCallerAccess, withoutCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
 
@@ -32,6 +33,8 @@ export interface PrincipalSession {
   readonly handle: string;
   /** The verified token's grant (scopes, sources, operations, private-pages and private-facts axes). */
   readonly grant: PrincipalGrant;
+  /** The member the verified token is bound to when the session opened (its row's member_id), or null. */
+  readonly memberId: string | null;
   /** Revalidates the session and checks the grant's write ceiling before `member` runs. */
   admit(member: string): Promise<void>;
   /**
@@ -51,11 +54,14 @@ export interface SessionCallOptions {
   privateFactSources?: readonly string[];
 }
 
-const DENIED = 'This credential cannot open a multi-user session on this brain (only the brain owner\'s own key is admitted for now).';
+const DENIED = 'This credential cannot open a multi-user session on this brain.';
 
-/** The one `permission_denied` every owner-only refusal gives (also the served client's gate, served/http-session.ts). */
+/**
+ * The one `permission_denied` every session refusal gives (also the served client's gate, served/http-session.ts): the
+ * same words for an unknown, revoked or unbound key, a disabled or missing member and a brain with no owner member.
+ */
 export function denied(detail: string) {
-  return opError('permission_denied', DENIED, 'Connect with the brain owner\'s own key, or run the call on the brain host.', { detail });
+  return opError('permission_denied', DENIED, 'Connect with a live key bound to an enabled member of this brain, or run the call on the brain host.', { detail });
 }
 
 /** Maps the store's refusal to the one `permission_denied` every session refusal gives. */
@@ -67,7 +73,8 @@ function asDenied(error: unknown, detail: string): never {
 /** Opens a session for `bearer` on `store`, or refuses `permission_denied`. */
 export async function openPrincipalSession(store: RustStore, bearer: string, addon: object = {}): Promise<PrincipalSession> {
   if (!storeMultiuser(store)) throw denied('reason=multiuser_off');
-  const brain = store.brain;
+  // Admission only reads (the token rows, the session table in memory), so it waits in the read lane, not behind writes.
+  const brain = readView(store);
   let handle: string;
   let row: Record<string, unknown>;
   try {
@@ -89,6 +96,7 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
   return {
     handle,
     grant,
+    memberId: typeof row.member_id === 'string' ? row.member_id : null,
     admit,
     async run<T>(member: string, opts: SessionCallOptions, fn: () => Promise<T>): Promise<T> {
       await admit(member);
@@ -98,7 +106,8 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
           readOnly: opts.readOnly, privateReadableSources: [...opts.privateReadableSources ?? []],
           privateFactSources: [...opts.privateFactSources ?? []], processPrivacyRelaxed: remotePrivacyHatch(),
         }) as Record<string, unknown>;
-      } catch (error) { released = true; asDenied(error, `reason=record member=${member}`); }
+        // A refused record leaves the session in the store's capped table (only a failed check removes it): free it here.
+      } catch (error) { released = true; brain.releaseScope(handle); asDenied(error, `reason=record member=${member}`); }
       // The owner-only form's schema version is the store's own: the one in the record it built (A12).
       const version = (record.remotePolicy as { schemaVersion?: unknown } | undefined)?.schemaVersion;
       const storeSchemaVersion = typeof version === 'number' && Number.isInteger(version) ? version : null;

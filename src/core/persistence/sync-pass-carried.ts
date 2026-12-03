@@ -7,6 +7,7 @@
  * so the pass waits on it (sync-pass-run.ts `awaitInFlight`) and counts it there; each id is counted once and then dropped.
  */
 import type { BrainEngine } from '../engine.ts';
+import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { OPEN_AT_STAMP_CAP } from './sync-pass-row.ts';
 import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
@@ -21,16 +22,19 @@ export async function openPassRequests(engine: Pick<BrainEngine, 'executeRaw'>, 
 /** Of the carried `ids`: the committed ones counted as the drain counts a commit (sync-run.ts `countCommitted`), and those still open. */
 export async function settleCarried(engine: Pick<BrainEngine, 'executeRaw'>, ids: readonly string[]): Promise<{ counts: CarriedCounts; open: string[] }> {
   const counts: CarriedCounts = { added: 0, modified: 0, deleted: 0, renamed: 0, chunks: 0 }, open: string[] = [];
-  const rows = await syncRows<{ id: string; state: string; kind: string | null; renamed: boolean; status: string | null; noop: boolean; chunks: number | null }>(engine, 'settle_carried', [[...ids]]);
+  const rows = await syncRows<{ id: string; slug: string; page_id: number | null; state: string; kind: string | null; renamed: boolean; status: string | null; revision: string | null; noop: boolean; chunks: number | null }>(engine, 'settle_carried', [[...ids]]);
   for (const row of rows) {
     if (['queued', 'running', 'recovering'].includes(row.state)) { open.push(row.id); continue; }
     if (row.state !== 'committed') continue;
     counts.chunks += Number(row.chunks ?? 0);
     if (row.noop) continue;
     if (row.kind === 'managed_sync_delete') counts.deleted++;
-    else if (row.renamed) counts.renamed++;
-    else if (row.status === 'created') counts.added++;
-    else counts.modified++;
+    else {
+      if (row.kind === 'managed_sync_import') recordF6SyncCommitted(row.slug, { pageId: row.page_id ?? null, revision: row.revision ?? null });
+      if (row.renamed) counts.renamed++;
+      else if (row.status === 'created') counts.added++;
+      else counts.modified++;
+    }
   }
   return { counts, open };
 }

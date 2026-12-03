@@ -21,26 +21,30 @@
  * Rust arm known stops (each case asserts the exact Rust answer, then rethrows or throws the typed refusal):
  *  - a page under an older decomposed or capitalised spelling: capability `pages` (rustLegacySpellingStop, docs/designs/RUST_ENGINE.md
  *    row 50). The Rust store writes every slug in normal form, as the TS engines now do, and keeps no other spelling, so the
- *    cases that address such a stored spelling (put refusal, delete, restore, the in-place writes, the capital-stored writes)
- *    stop there, before their journal steps run.
+ *    cases that address such a stored decomposed spelling (put refusal, delete, restore, the in-place writes) stop there,
+ *    before their journal steps run.
+ *  - a page a seed stored with capitals (Rust store keeps the seed's spelling; a put lowercases): an exact read of a capital
+ *    spelling the store does not hold answers nothing, as on PGLite, and one it holds refuses (member `readPageSnapshot` or
+ *    `getPage`, capability `pages`, store-members/pages.ts `exactSlug`), so a put or an existing-page write by it stops before
+ *    it writes a lowercase twin. These refusals come from served members, so each case has a row in test/rust-stop-pins/lane-1.tsv.
  *  - ambiguity refusal: member `executeRaw`, capability `raw_sql` (Rust raw-sql area): the case stores two capitalised
  *    rows by renaming them, which needs raw SQL; and the Rust store lowercases every slug it stores or reads, so it can hold
  *    neither capitalised spelling. Rust must keep a stored slug's capitals and read a slug exactly as sent for the refusal
  *    (built in TS from `executeRaw` over pages) to be reachable.
- *  - delete_page, add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored spelling: member `readPersistenceBrainId`, capability `persistence_journal` (Rust
- *    persistence area): each needs the write journal, which the Rust store does not serve, so the op stops
- *    before admission. When it does, Rust must delete the row it stored, by the spelling it stored.
+ *  - delete_page, add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored spelling: member `executeRaw`, capability `raw_sql` (Rust
+ *    persistence area): each next reads through raw SQL (executeRaw), which the Rust store does not serve, so the op
+ *    stops before it writes. When it does, Rust must delete the row it stored, by the spelling it stored.
  *  - get_page: member `readPageSnapshot`, option `resolveAlias` (Rust pages area, store-members/pages.ts):
  *    the Rust store does not serve resolveAlias on master yet, so the op refuses before any slug is read.
  *  - put refusal beside a composed twin, and the final-review reads (a Unicode-expansion spelling, out-of-scope rows crowding the
- *    candidates): the puts stop at `readPersistenceBrainId` as above, and the reads store their rows by renaming them, which stops at `executeRaw` / `raw_sql`.
- *  - legacy-spelling put refusal: member `readPersistenceBrainId`, capability `persistence_journal` (Rust
- *    persistence area): put_page needs the write journal, which the Rust store does not serve, so the op stops
- *    before admission. When it does, Rust must answer the same refusal text (it is built in TS admission from
+ *    candidates): the puts stop at the admission read as above, and the reads store their rows by renaming them, which stops at `executeRaw` / `raw_sql`.
+ *  - legacy-spelling put refusal: member `executeRaw`, capability `raw_sql` (Rust persistence area): put_page reads
+ *    its source row for admission through raw SQL, which the Rust store does not serve, so the op stops before
+ *    admission. When it does, Rust must answer the same refusal text (it is built in TS admission from
  *    readPageSnapshot of the lowercased spelling).
  */
 import { describe, expect } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { MultiuserStopError, parityArms, rustMultiuserView } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -58,14 +62,37 @@ const parityTest: typeof arms.parityTest = (name, opts, scenario) => arms.parity
   try { return await scenario(engine, ...rest); } finally { await disposePersistenceConsumer(engine); }
 });
 
+/**
+ * A multi-user Rust store keeps a commit log from the open that made it, so a shadow seed refuses it by design (seed.rs: "a seed
+ * needs a new store"). The four cases that plant a stored spelling by seeding (a Rust put never stores one) end there on a
+ * multi-user arm, as a pinned known gap of that run (SEED_ON_LOG_STOP), until a log store has a seed route for tests.
+ * The pin is armed only where the commit log is on: the rust-mu view's two routes. The ambient lane (the process started with
+ * GBRAIN_RUST_MULTIUSER=1, the CI self-check lane) keeps the commit log off for this file, so its seed runs and each case is
+ * checked as on the plain Rust arm.
+ */
+const SEED_REFUSAL = 'shadow_seed: the store is not empty';
+const SEED_ON_LOG_STOP = { code: 'invalid_state', message: SEED_REFUSAL, owner: 'multi-user trunk: a test seed route for a commit-log store', due: '2026-12-09' };
+const SEED_PIN = rustMultiuserView() !== 'off' ? { rustMultiuserStop: SEED_ON_LOG_STOP } : {};
+async function seedPages(brain: { importRelation(...args: unknown[]): Promise<unknown> }, seedId: string, rows: unknown[]): Promise<void> {
+  try {
+    await brain.importRelation(seedId, 'pages', rows, null);
+  } catch (e) {
+    if (rustMultiuserView() !== 'off' && e instanceof Error && e.message.includes(SEED_REFUSAL)) throw new MultiuserStopError('invalid_state', e.message);
+    throw e;
+  }
+}
+
 const NFC_CAFE = 'notes/café';
 const NFC_ZOE = 'people/zoë-example';
 const NFD_ZOE = 'people/zoë-example';
 const LEGACY_REFUSAL = (stored: string, composed: string) => `Page ${stored} is stored under an older decomposed Unicode spelling of its name, so a put by that spelling is refused and nothing was changed. `
   + `To move the page to the normal spelling ${composed}, preview gbrain repair slug-spelling --source default, then run the apply command it prints after the owner agrees; until then the page cannot be replaced by put.`;
 const AMBIGUOUS_REFUSAL = (asked: string, decomposed: string, composed: string) => `The slug "${asked}" is ambiguous: this brain stores two pages whose slugs read the same, "${decomposed}" (decomposed, with capitals) and "${composed}" (composed, with capitals), and "${asked}" is neither of them exactly.`;
+// A Rust write ends on the first store member the engine does not serve. readPersistenceBrainId (import part A) and the
+// local writer row (import part B) are served now, so a write next meets a raw SQL read (for put_page, the admission read
+// of the source row, ADMISSION_SOURCE_SQL in persistence/page-mutations.ts), which import part E serves.
 const RUST_JOURNAL_STOP =
-  "This brain's engine does not support readPersistenceBrainId yet (it needs the persistence_journal capability), so nothing ran.";
+  "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
 const RUST_RAW_SQL_STOP =
   "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
 const RUST_RESOLVE_ALIAS_STOP =
@@ -228,6 +255,89 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ slug: stored, restoredInPlace: true, twin: null });
     return result;
   });
+  parityTest('delete_page then restore_page by an ordinary slug bring the page back as it was', { methods: ['putPage', 'readPageSnapshot'] }, async (engine) => {
+    const slug = 'notes/del-restore-plain';
+    await engine.putPage(slug, { type: 'note', title: 'Plain', compiled_truth: 'Body.', timeline: '' });
+    const revision = async () => (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!.revision;
+    const deleted = await operationsByName.delete_page!.handler(ctx(engine), { slug, expected_revision: await revision(), request_id: randomUUID() }) as { slug: string; status: string; noop: boolean };
+    const restored = await operationsByName.restore_page!.handler(ctx(engine), { slug, expected_revision: await revision(), request_id: randomUUID() }) as { slug: string; status: string };
+    const page = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+    const result = { deleted: { slug: deleted.slug, status: deleted.status, noop: deleted.noop }, restored: { slug: restored.slug, status: restored.status },
+      live: page !== null && page.page.deleted_at == null, body: page?.page.compiled_truth ?? null };
+    expect(result).toEqual({ deleted: { slug, status: 'soft_deleted', noop: false }, restored: { slug, status: 'restored' }, live: true, body: 'Body.' });
+    return result;
+  });
+  parityTest('two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one', { methods: ['readPageSnapshot', 'getPage'], ...SEED_PIN }, async (engine, backend) => {
+    // One lowercase decomposed row and one composed row with a capital accent: both normalize to the asked slug, and the
+    // caller's spelling matches neither exactly.
+    const nfd = 'notes/pair-cafe\u0301';
+    const capital = 'notes/pair-caf\u00c9';
+    const asked = 'Notes/pair-caf\u00e9';
+    if (backend === 'rust') {
+      // A Rust put stores the slug in normal form; a seed keeps a primary's stored spelling (seed/core.rs), and a seed
+      // needs an empty store, so both rows go in first, in one seed.
+      const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+      const now = new Date().toISOString();
+      const row = (id: string, slug: string, title: string) => ({ id, source_id: 'default', slug, type: 'note', title, compiled_truth: `${title}.`,
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now });
+      await seedPages(store.brain, 'seed-pair-spellings', [row('90061', nfd, 'Decomposed'), row('90062', capital, 'Capital')]);
+    } else {
+      for (const [slug, title] of [[nfd, 'Decomposed'], [capital, 'Capital']] as const) {
+        await engine.putPage('notes/pair-seed', { type: 'note', title, compiled_truth: `${title}.`, timeline: '' });
+        await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [slug, 'notes/pair-seed']);
+      }
+    }
+    let answer: { code: unknown; detail: unknown; message: string };
+    try {
+      const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string };
+      answer = { code: null, detail: null, message: `read ${page.slug}` };
+    } catch (e) {
+      answer = { code: (e as { code?: unknown }).code, detail: (e as { detail?: unknown }).detail ?? null, message: (e as Error).message };
+      if (backend === 'rust') {
+        // The store cannot open the capital row by its exact spelling, so it cannot tell whether the read is ambiguous: that
+        // refusal is the answer, never the other spelling's page and never page_not_found (PR 10748 review, finding 3).
+        expect({ code: answer.code, message: answer.message }).toEqual({ code: 'engine_capability_missing',
+          message: "This brain's engine does not support getPage (a page stored under a spelling with capitals) yet (it needs the pages capability), so nothing ran." });
+        throw e;
+      }
+    }
+    expect({ code: answer.code, detail: answer.detail, namesBoth: answer.message.includes(nfd) && answer.message.includes(capital) })
+      .toEqual({ code: 'invalid_params', detail: 'ambiguous_slug', namesBoth: true });
+    return answer;
+  });
+  parityTest('a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written', { methods: ['readPageSnapshot', 'listPages'], ...SEED_PIN }, async (engine, backend) => {
+    const stored = 'Notes/Seed-Cap';
+    const lower = 'notes/seed-cap';
+    if (backend === 'rust') {
+      // A Rust put stores the slug lowercased; a shadow seed keeps a primary's stored spelling (seed/core.rs), so the case
+      // stores the capital row the way a seed does.
+      const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+      const now = new Date().toISOString();
+      await seedPages(store.brain, 'seed-slug-normalize', [{ id: '90001', source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Old.',
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
+    } else {
+      await engine.putPage(lower, { type: 'note', title: 'Cap', compiled_truth: 'Old.', timeline: '' });
+      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
+    }
+    const pages = async () => (await engine.listPages({ includeDeleted: true })).map(p => ({ slug: p.slug, body: p.compiled_truth })).sort((a, b) => a.slug.localeCompare(b.slug));
+    const before = await pages();
+    let answer: { code: unknown; detail: unknown };
+    try {
+      await operationsByName.put_page!.handler(ctx(engine), { slug: stored, content: '---\ntype: note\ntitle: Cap\n---\nNew.\n', request_id: randomUUID() });
+      answer = { code: null, detail: null };
+    } catch (e) {
+      if (backend === 'rust') {
+        // The store cannot open the capital row by its exact spelling, so the admission read refuses before any write.
+        expect({ code: (e as { code?: unknown }).code, message: (e as Error).message, pages: await pages() }).toEqual({ code: 'engine_capability_missing',
+          message: "This brain's engine does not support readPageSnapshot (a page stored under a spelling with capitals) yet (it needs the pages capability), so nothing ran.", pages: before });
+        throw e;
+      }
+      answer = { code: (e as { code?: unknown }).code, detail: (e as { detail?: unknown }).detail };
+    }
+    const result = { answer, before, after: await pages() };
+    expect(result).toEqual({ answer: { code: 'invalid_params', detail: 'legacy_slug_spelling' }, before: [{ slug: stored, body: 'Old.' }], after: [{ slug: stored, body: 'Old.' }] });
+    return result;
+  });
   parityTest('ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike', { methods: ['putPage', 'addTakesBatch'] }, async (engine, backend) => {
     const stored = 'people/look-zoe\u0308';
     const composed = 'people/look-zo\u00eb';
@@ -297,11 +407,61 @@ describe('engine parity: slug normal form', () => {
       rows: [stored], tags: ['added'], timeline: ['added entry'], changed: true, appended: true });
     return result;
   });
-  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision)', { methods: ['readPageSnapshot', 'readPageSnapshotsBatch'], ...SEED_PIN }, async (engine, backend) => {
+    const stored = 'Notes/Case-Report';
+    const lower = 'notes/case-report';
+    if (backend === 'rust') {
+      // A Rust put stores the slug lowercased; a seed keeps a primary's stored spelling (seed/core.rs), and a seed needs
+      // an empty store, so the capital row goes in first.
+      const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+      const now = new Date().toISOString();
+      await seedPages(store.brain, 'seed-case-collision', [{ id: '90021', source_id: 'default', slug: stored, type: 'note', title: 'Capital', compiled_truth: 'Capital.',
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
+    } else {
+      await engine.putPage('notes/case-report-seed', { type: 'note', title: 'Capital', compiled_truth: 'Capital.', timeline: '' });
+      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, 'notes/case-report-seed']);
+    }
+    await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Lower.', timeline: '' });
+    await engine.putPage('notes/only-lower', { type: 'note', title: 'Only', compiled_truth: 'Only.', timeline: '' });
+    // The batch reads each ref by its exact key: a capital spelling no page holds answers nothing, not the lowercase page.
+    const batch = await engine.readPageSnapshotsBatch([{ slug: 'Notes/Only-Lower', sourceId: 'default' }, { slug: stored, sourceId: 'default' }]);
+    const batchRead = [...batch.snapshots.values()].map(s => ({ slug: s.page.slug, body: s.page.compiled_truth }));
+    const lowerRead = await operationsByName.get_page!.handler(ctx(engine), { slug: lower }) as { slug: string; compiled_truth: string };
+    let capital: { slug: unknown; body: unknown };
+    try {
+      const page = await operationsByName.get_page!.handler(ctx(engine), { slug: stored }) as { slug: string; compiled_truth: string };
+      capital = { slug: page.slug, body: page.compiled_truth };
+    } catch (e) {
+      if (backend === 'rust') {
+        // The store reads the capital key exactly and refuses the page it holds there; the read never falls back to the
+        // lowercase page.
+        expect({ code: (e as { code?: unknown }).code, message: (e as Error).message, batchRead, lower: lowerRead.compiled_truth }).toEqual({ code: 'engine_capability_missing',
+          message: "This brain's engine does not support getPage (a page stored under a spelling with capitals) yet (it needs the pages capability), so nothing ran.",
+          batchRead: [{ slug: stored, body: 'Capital.' }], lower: 'Lower.' });
+      }
+      throw e;
+    }
+    const result = { batchRead, lower: { slug: lowerRead.slug, body: lowerRead.compiled_truth }, capital };
+    expect(result).toEqual({ batchRead: [{ slug: stored, body: 'Capital.' }], lower: { slug: lower, body: 'Lower.' }, capital: { slug: stored, body: 'Capital.' } });
+    return result;
+  });
+
+  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'], ...SEED_PIN }, async (engine, backend) => {
     const stored = 'Notes/Write-Cap';
     const lower = 'notes/write-cap';
-    if (backend === 'rust') await engine.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'Body.', timeline: '' });
-    else {
+    if (backend === 'rust') {
+      // A seed keeps a primary's stored spelling (seed/core.rs), and a seed needs an empty store, so the capital row goes in
+      // first, the way a seed stores it. A Rust put stores a slug lowercased, and an exact read of a capital spelling the store
+      // does not hold answers nothing, as on PGLite, never the lowercase page. The first write by the capital-stored spelling
+      // then refuses at its exact read (store-members/pages.ts exactSlug, RUST_ENGINE.md row 50) before it writes anything.
+      const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+      const now = new Date().toISOString();
+      await seedPages(store.brain, 'seed-write-cap', [{ id: '90041', source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Body.',
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
+      await engine.putPage('Notes/Other-Cap', { type: 'note', title: 'Other', compiled_truth: 'Other.', timeline: '' });
+      expect(await engine.readPageSnapshot('Notes/Other-Cap', { sourceId: 'default' })).toBeNull();
+      expect((await engine.readPageSnapshot('notes/other-cap', { sourceId: 'default' }))?.page.slug).toBe('notes/other-cap');
+    } else {
       await engine.putPage(lower, { type: 'note', title: 'Cap', compiled_truth: 'Body.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
       await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = $1', [stored]);
@@ -313,11 +473,14 @@ describe('engine parity: slug normal form', () => {
         const out = await operationsByName[op]!.handler(ctx(engine), { slug: stored, ...params }) as { slug?: unknown };
         outputs.push({ op, slug: out.slug });
       } catch (e) {
-        // The Rust store serves the journal here (persistence_journal released); the write by the capital-stored spelling then fails in
-        // its publication, because the store finds no page under that exact spelling (PageMissingError). Owner: lane 1 (pages).
+        // The Rust store holds the capital row by its exact spelling but cannot open it there (RUST_ENGINE.md row 50, a
+        // permanent named loss), so the first write refuses at its exact read, before it writes: no lowercase twin appears
+        // and the row is unchanged. The read never falls back to a lowercase page.
         if (backend === 'rust') {
-          expect((e as Error).message).toMatch(/^Publication failed on an unexpected owner exception\./);
-          throw capabilityMissing('pages', 'write by the exact capital spelling of a stored page (the Rust store finds no page under it)', 'partial');
+          const pages = (await engine.listPages({ includeDeleted: true })).map(p => ({ slug: p.slug, body: p.compiled_truth })).sort((a, b) => a.slug.localeCompare(b.slug));
+          expect({ op, code: (e as { code?: unknown }).code, message: (e as Error).message, pages }).toEqual({ op: 'add_tag', code: 'engine_capability_missing',
+            message: "This brain's engine does not support readPageSnapshot (a page stored under a spelling with capitals) yet (it needs the pages capability), so nothing ran.",
+            pages: [{ slug: stored, body: 'Body.' }, { slug: 'notes/other-cap', body: 'Other.' }].sort((a, b) => a.slug.localeCompare(b.slug)) });
         }
         throw e;
       }

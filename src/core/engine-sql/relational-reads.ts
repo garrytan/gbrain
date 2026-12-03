@@ -10,6 +10,7 @@ import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { retirementPrivacySql, type ResolverPrivacy } from './entity-reads.ts';
 
 /** A (source_id, slug) page reference. */
 export interface PageRefRow { source_id: string; slug: string }
@@ -92,12 +93,13 @@ export async function readPageSynopses(exec: LegacyUnscopedRead, refs: readonly 
 
 /**
  * At most two slugs of live, unretired (`retiredPageSql`) pages of `sourceId` whose type is one of `types` and whose
- * title equals `title` case-insensitively (`lower`), in no set order. The relational arm uses a lone match as the
+ * title equals `title` case-insensitively (`lower`) and that `privacy` admits (default `none`), in no set order; a page
+ * `privacy` hides never takes one of the two places. The relational arm uses a lone match as the
  * seed when entity resolution only slugified the phrase.
  */
-export async function readSeedTitleSlugs(exec: LegacyUnscopedRead, sourceId: string, types: readonly string[], title: string): Promise<string[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND type = ANY(${[...types]}::text[])
-           AND lower(title) = lower(${title}) AND NOT ${trustedSql(retiredPageSql('pages'))} LIMIT 2`);
+export async function readSeedTitleSlugs(exec: LegacyUnscopedRead, sourceId: string, types: readonly string[], title: string, privacy: ResolverPrivacy = 'none'): Promise<string[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.type = ANY(${[...types]}::text[])
+           AND lower(p.title) = lower(${title}) AND NOT ${trustedSql(retiredPageSql('p'))} ${retirementPrivacySql(privacy)} LIMIT 2`);
   const rows = await exec.executeRaw<{ slug: string }>(text, params);
   return rows.map(row => row.slug);
 }
