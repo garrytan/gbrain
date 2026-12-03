@@ -316,15 +316,6 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     return null;
   };
 
-  /** The refusal for a member key's call whose key was revoked, unbound or rescoped (its grant revision moved) since `prepared` was built, or null. */
-  const grantMovedSince = async (prepared: AuthenticatedPrincipal, member: string): Promise<Error | null> => {
-    try {
-      const now = await recheckToken(side.engine, token!, prepared, opts.verify);
-      const revision = (p: AuthenticatedPrincipal) => (p.grant as { grantRevision?: unknown } | undefined)?.grantRevision;
-      return revision(now) === revision(prepared) ? null : servedAuthRefused('grant_moved', member);
-    } catch { return servedAuthRefused('grant_moved', member); }
-  };
-
   // ---- the caller's engine scope ----
   // A call made in its engine's scope on the client runs in a scope here that answers what that one did: the schema
   // version the client's engine recorded. One scope object per version and session, keyed to itself (ENGINE_ROOT), so
@@ -337,8 +328,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   const replica = sessionReplica({ gate: state.gate, positions: state.positions, writeFrame, encodeErr }); // replica acks
 
   const prepareCall = async (sent: Record<string, unknown>, tail: Buffer | null, bytes: number): Promise<void> => {
-    const prepared = principal!; // the principal this frame is baked under (a recheck may replace `principal` while it waits)
-    const frame = principal!.claim ? { ...sent, claim: principal!.claim } : sent; // a member key: the stored claim (B3)
+    const prepared = principal!, frame = prepared.claim ? { ...sent, claim: prepared.claim } : sent; // `prepared`: what the frame is baked under; a member key: the stored claim (B3)
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
     const member = String(kind === 'fn' ? frame.name : frame.member);
@@ -434,13 +424,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         },
         wrapRun: fn => {
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
-          const run = () => (remote ? withRemoteCaller(true, inScope) : inScope());
-          if (prepared.kind !== 'member_token') return run();
-          // A member key's frame was baked under its grant when it was prepared; the call may have waited since (dequeue).
-          return grantMovedSince(prepared, member).then(moved => {
-            if (moved) { if (tracked) state.requests.abandon(tracked); throw moved; } // never ran: a retry runs fresh
-            return run();
-          }) as ReturnType<typeof fn>;
+          return runUnlessGrantMoved(side.engine, token!, prepared, opts.verify, member, () => tracked && state.requests.abandon(tracked), () => (remote ? withRemoteCaller(true, inScope) : inScope())) as ReturnType<typeof fn>;
         },
         staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call),
       };
@@ -508,6 +492,19 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       follower?.close();
     },
   };
+}
+
+/** Run `run`; for a member key's call unless its key was revoked, unbound or rescoped (its grant revision moved) since `prepared` was built; then `abandon` the call and refuse, so a retry runs fresh. */
+function runUnlessGrantMoved<T>(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string, abandon: () => void, run: () => T): T | Promise<Awaited<T>> {
+  if (prepared.kind !== 'member_token') return run(); // a member key's frame was baked at prepare and may have waited since
+  return grantHeld(engine, token, prepared, verify, member, abandon, run);
+}
+async function grantHeld<T>(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string, abandon: () => void, run: () => T): Promise<Awaited<T>> {
+  const revision = (p: AuthenticatedPrincipal) => (p.grant as { grantRevision?: unknown } | undefined)?.grantRevision;
+  let moved = true;
+  try { moved = revision(await recheckToken(engine, token, prepared, verify)) !== revision(prepared); } catch { /* a failed recheck is a moved grant */ }
+  if (moved) { abandon(); throw servedAuthRefused('grant_moved', member); }
+  return run() as Awaited<T>;
 }
 
 /**
