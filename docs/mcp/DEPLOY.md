@@ -59,19 +59,15 @@ the OAuth request when issuing my owner login link."*
 ### Local stdio (zero setup)
 
 ```bash
-gbrain serve --surface starter --advertise verbs   # what new Claude Code registrations pin (Codex gets --surface full); a bare serve defaults to the full catalog
+gbrain serve --surface starter --advertise verbs   # Claude Code default (Codex gets --surface core); bare serve defaults to full with a stderr warning
 ```
 
-Works with Claude Code, Cursor, Windsurf, and any MCP client that supports stdio.
-On Claude Code, `gbrain setup claude-code` writes and verifies this registration
-for you ([setup guide](../guides/setup.md)). No server, no tunnel, no token needed. Works on both PGLite and Postgres engines.
-`--surface full` serves every operation; `--advertise verbs` lists only the seven
-memory verbs, `correct` and `request_tools` in tools/list, and `request_tools` returns any
-other tool's schema. A bare `gbrain serve` lists everything. For a client that cannot hold the full
-catalog, `--surface verbs` exposes exactly the seven-verb memory protocol
-(`recall`, `remember`, `entity`, `synthesize`, `forget`, `context_pack`,
-`delta` — [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md)) and `--surface
-starter` sits between (49 ops: the verbs plus the daily-driver set).
+Works with Claude Code, Codex, Cursor, and any stdio MCP client on PGLite or Postgres
+([setup guide](../guides/setup.md)). Four surfaces stack monotonically: `verbs` (7 memory
+verbs — [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md)), `core` (25 pure memory tools,
+<5K tokens, Codex default), `starter` (daily-driver set; `--advertise verbs` lists the
+verbs plus `correct` and `request_tools`), and `full` (every op). Bare `gbrain serve`
+defaults to `full` and prints a stderr warning pointing at `--surface core`.
 
 On a Postgres brain, `gbrain serve --cli-socket` (off by default; or
 `gbrain config set serve.cli_socket true`) also lets this serve answer the
