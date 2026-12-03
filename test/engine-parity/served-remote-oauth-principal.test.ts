@@ -22,24 +22,52 @@
  *  - Seam: GBRAIN_HOME through withEnv (the local writer registration lives under it). Generated values are reduced to their shape.
  *  - S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
  */
-import { expect } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parityArms, type ParityBackend } from './harness.ts';
-import { servedOwnerOf } from './rust-arm.ts';
+import { rustServedRequested, servedOwnerOf } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
+import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
+import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
+import { addMember, bindCredential, getMember } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { STDIO, remoteCall } from './served-remote-read-fixtures.ts';
 import { setSharedSkillPolicy } from '../../src/core/shared-skills/policy.ts';
 import { registerServeLocalWriters } from '../../src/core/persistence/provider.ts';
 import { assertCurrentRemoteJobPrincipal, type RemoteJobAuthority } from '../../src/core/minions/submission-authority.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
+
+type Conn = { request(kind: 'call' | 'fn', member: string, args: unknown[], opts?: { txn: string }): Promise<unknown>; txn(op: 'begin' | 'commit' | 'rollback', opts: { txn?: string }): Promise<unknown> };
+
+/**
+ * Served routes only: each of `frames` sent as a raw remote client call frame, outside a transaction and inside one the client
+ * holds, ends in the same typed engine_capability_missing refusal, so the member lookups of a whole operation were not opened as
+ * served reads. The control that the frame is well formed is the in-process answer on the other arms (the member runs there).
+ */
+async function rawFrameOutcomes(engine: BrainEngine, frames: Array<[string, unknown[]]>): Promise<Record<string, string>> {
+  const conn = servedConnectionOf(engine) as unknown as Conn;
+  const outcome = async (member: string, args: unknown[], txn?: string): Promise<string> => {
+    try { await withRemoteCaller(true, () => conn.request('call', member, args, txn === undefined ? undefined : { txn })); return 'ok'; }
+    catch (error) { return (error as { code?: string }).code ?? 'error'; }
+  };
+  const seen: Record<string, string> = {};
+  for (const [member, args] of frames) seen[`${member} outside`] = await outcome(member, args);
+  const ref = String(await conn.txn('begin', {}));
+  try { for (const [member, args] of frames) seen[`${member} inside`] = await outcome(member, args, ref); }
+  finally { await conn.txn('rollback', { txn: ref }).catch(() => undefined); }
+  return seen;
+}
 
 const SECRET_MARKER = 'sha256-secret-marker-acme-example';
 const OPS = ['get_skill_policy'];
@@ -199,6 +227,7 @@ parityTest('a remote get_skill_policy refuses a read-only client, a deleted clie
   methods: ['readOAuthClientMemberGrant', 'readAccessTokenMemberGrant', 'readOAuthClientReceiptGrant'],
 }, (engine, backend) => inFreshHome(async () => {
   await storePolicy(engine, backend);
+  const served = backend === 'rust' && rustServedRequested();
   const seen: string[] = [];
   const ask = (auth: Auth) => http(engine, 'get_skill_policy', { source_id: 'default' }, auth, seen);
   const readOnly = authOf('oauth_client', 'client-reader-alice-example', ['read'], ['get_skill_policy']);
@@ -211,18 +240,80 @@ parityTest('a remote get_skill_policy refuses a read-only client, a deleted clie
   await revokeLegacyTokenById(engine, minted.id);
   const result = { readOnly: await ask(readOnly), deleted: await ask(deleted), narrowed: await ask(narrowed), dropped: await ask(dropped),
     revoked: await ask(authOf('legacy_token', minted.id)) };
-  // Every refusal is pinned by code and message, so a shared regression that changes either fails on every arm.
-  const REVOKED = { ok: false, code: 'permission_denied', message: 'The shared skill reader grant was revoked or narrowed.' };
+  // Every refusal is pinned by code and message, so a shared regression that changes either fails on every arm. On a served route
+  // get_skill_policy crosses whole and the brain server verifies the claimed credential against its stored grant first
+  // (served/session.ts verifyRemoteClaim): a deleted or revoked credential, and a stored grant that dropped a claimed scope, are refused there
+  // with the same permission_denied code and a narrower message (never an answer); a claim the grant still holds reaches the in-process check.
+  const REVOKED = { ok: false, code: 'permission_denied', message: served ? 'The credential this call claims is revoked or unknown, so nothing ran.' : 'The shared skill reader grant was revoked or narrowed.' };
   expect(result).toMatchObject({
     readOnly: { ok: false, code: 'insufficient_scope', message: 'This operation requires an explicit shared-skills grant.' },
     deleted: REVOKED,
-    narrowed: REVOKED,
-    dropped: { ok: false, code: 'permission_denied', message: 'The current grant lacks skill_publisher or its base scope.' },
-    revoked: { ok: false, code: 'permission_denied', message: 'The shared skill reader token was revoked.' },
+    narrowed: { ok: false, code: 'permission_denied', message: 'The shared skill reader grant was revoked or narrowed.' },
+    dropped: { ok: false, code: 'permission_denied', message: served ? 'The call claimed a scope its credential\'s stored grant does not hold, so nothing ran.' : 'The current grant lacks skill_publisher or its base scope.' },
+    revoked: { ok: false, code: 'permission_denied', message: served ? REVOKED.message : 'The shared skill reader token was revoked.' },
   });
   expect(seen.join('\n')).not.toContain(SECRET_MARKER);
-  return generic(result);
+  // The arms compare by code: the message differs by route, and is pinned above.
+  return generic(Object.fromEntries(Object.entries(result).map(([who, r]) => [who, { ok: r.ok, code: r.code }])));
 }));
+
+/** alice-example owns the brain (a no-op once it does); dana-member is a member who does not. */
+async function ensureMembers(engine: BrainEngine): Promise<void> {
+  if ((await getMember(engine, 'alice-example')) === null) { await addMember(engine, 'alice-example'); await setOwner(engine, 'alice-example'); }
+  if ((await getMember(engine, 'dana-member')) === null) await addMember(engine, 'dana-member');
+}
+
+/** A publisher token for `sources`, bound to `member` when given, as the server verifies it (the verified grant). */
+async function tokenAs(engine: BrainEngine, name: string, member: string | null, sources: string[]): Promise<Record<string, unknown>> {
+  const minted = await mintLegacyToken(engine, { name, scopes: PUBLISHER, sourceGrant: sources, takesHolders: ['world'], allowedOperations: OPS });
+  if (member !== null) await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+  return await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as Record<string, unknown>;
+}
+
+const POLICY_ANSWER = { ok: true, body: { schema_version: 2, source_id: 'default', source_incarnation: '<uuid>', policy_epoch: '<uuid>', publication_enabled: false, policy: POLICY } };
+
+/**
+ * What the same callers get in process, pinned (a served route, where get_skill_policy crosses whole, must give exactly this, never more):
+ * the no-claim caller (no grant at all) is refused, a token whose source grant does not hold the source is refused, and a publisher
+ * token reads the stored policy whether its member is the owner or not (the policy is the publisher's, not a member's page).
+ */
+const POLICY_NO_MORE_THAN_IN_PROCESS = {
+  'no claim': { ok: false, code: 'insufficient_scope' },
+  'owner member': POLICY_ANSWER,
+  'non-owner member': POLICY_ANSWER,
+  'outside source grant': { ok: false, code: 'permission_denied' },
+};
+
+parityTest('a remote get_skill_policy gives a no-claim caller, a non-owner member and a token outside its source grant no more than the same caller gets in process', {
+  methods: ['readAccessTokenMemberGrant', 'readSharedSkillPolicyRow'],
+}, (engine, backend) => inFreshHome(async () => {
+  await storePolicy(engine, backend);
+  await ensureMembers(engine);
+  const ctxOf = (auth: Record<string, unknown>) => ({ ...STDIO, transport: 'http', auth });
+  const callers: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+    ['no claim', STDIO, { source_id: 'default' }],
+    ['owner member', ctxOf(await tokenAs(engine, 'token-owner-alice-example', 'alice-example', ['default'])), { source_id: 'default' }],
+    ['non-owner member', ctxOf(await tokenAs(engine, 'token-member-dana-member', 'dana-member', ['default'])), { source_id: 'default' }],
+    ['outside source grant', ctxOf(await tokenAs(engine, 'token-outside-bob-example', 'dana-member', ['widget-co'])), { source_id: 'default' }],
+  ];
+  const view: Record<string, unknown> = {};
+  for (const [who, ctx, params] of callers) {
+    const reply = await remoteCall(engine, 'get_skill_policy', params, ctx);
+    view[who] = reply.error ? { ok: false, code: String(reply.body.code ?? reply.body.error) } : { ok: true, body: generic(reply.body) };
+  }
+  expect(view).toEqual(POLICY_NO_MORE_THAN_IN_PROCESS);
+  return view;
+}));
+
+test('the member lookups behind get_skill_policy are not served reads: raw remote readCredentialMemberId and listSourceRoutingRows frames still refuse, in and out of a held transaction', async () => {
+  for (const arm of arms()) {
+    if (arm.backend !== 'rust' || !rustServedRequested()) continue;
+    const seen = await rawFrameOutcomes(arm.engine, [['readCredentialMemberId', [{ kind: 'token', id: 'token-dana-member' }]], ['listSourceRoutingRows', []]]);
+    const refused = 'engine_capability_missing';
+    expect(seen).toEqual({ 'readCredentialMemberId outside': refused, 'listSourceRoutingRows outside': refused,
+      'readCredentialMemberId inside': refused, 'listSourceRoutingRows inside': refused });
+  }
+}, 240_000);
 
 /** A remote job's authority, as prepareRemoteJob builds it: only the principal and the grant fields the principal check reads. */
 function jobAuthority(kind: 'oauth_client' | 'legacy_token', id: string): RemoteJobAuthority {

@@ -13,6 +13,10 @@
  *      list_skills and get_skill cross only with `schema_version: 2`). Each may run again on a retry with no request
  *      record (replayableWholeRead), only while its definition says it writes nothing and only with the parameters
  *      named for it. wait_job and get_agent_job are not on the list.
+ *    - three more reads that write nothing (ruled 2026-12-03, lane L3 S5 merge), whose in-process path looks up the caller's member
+ *      (readCredentialMemberId, readLiveMember, listSourceRoutingRows: local-only members, never served reads, so the brain server
+ *      runs the whole operation): get_skill_policy (admin scope, publisher) and the write-receipt reads get_write_request and
+ *      list_write_requests (write scope). They cross in every form and replay on their own parameters only.
  *    A guest note's attribution (the X-Gbrain-Guest header and request-level _meta.guest) crosses with the operation,
  *    so the brain server's guest admission reads what the caller sent; any other attribution shape is refused.
  * 2. Fails on: a page lifecycle write (put_page, delete_page, restore_page) left off the list, an operation added to
@@ -41,9 +45,11 @@ describe('the closed list of remote whole operations', () => {
   // The named exception: a read-scope operation that writes in one parameter form only (Operation.mutating).
   const READ_SCOPE_WRITERS = ['request_tools'];
   // The named read: an admin-scope operation that writes nothing, run whole on the brain server.
-  const ADMIN_READS = ['run_doctor', 'get_job', 'get_job_progress', 'list_jobs', 'get_job_stats'];
+  const ADMIN_READS = ['run_doctor', 'get_job', 'get_job_progress', 'list_jobs', 'get_job_stats', 'get_skill_policy'];
   // The job reads among them: each carries no local-only mark and is read-only and idempotent (replayable).
-  const JOB_READS = ADMIN_READS.filter(name => name !== 'run_doctor');
+  const JOB_READS = ADMIN_READS.filter(name => name !== 'run_doctor' && name !== 'get_skill_policy');
+  // The named reads that look up the caller's member (ruled 2026-12-03): write-scope reads that write nothing, run whole on the brain server.
+  const WRITE_SCOPE_READS = ['get_write_request', 'list_write_requests'];
   // The named reads of the shared-skill catalog (ruled 2026-11-28, lane L3 S5): read-scope reads that write nothing. list_skills and
   // get_skill cross only with schema_version 2; get_skill_asset crosses in every form.
   const READ_SCOPE_READS = ['list_skills', 'get_skill', 'get_skill_asset'];
@@ -54,6 +60,7 @@ describe('the closed list of remote whole operations', () => {
       if (!op || op.cliOnly !== undefined) return true;
       if (ADMIN_READS.includes(name)) return op.scope !== 'admin' || op.mutating !== false;
       if (READ_SCOPE_READS.includes(name)) return op.scope !== 'read' || op.mutating !== false;
+      if (WRITE_SCOPE_READS.includes(name)) return op.scope !== 'write' || op.mutating !== false;
       return READ_SCOPE_WRITERS.includes(name) ? op.scope !== 'read' || op.mutating !== true : op.scope !== 'write';
     });
     expect(bad).toEqual([]);
@@ -92,7 +99,7 @@ describe('the closed list of remote whole operations', () => {
       leave: remoteWholeOperationForm('leave_brain', {}, null),
       sync: remoteWholeOperationForm('sync_brain_skills', {}, null),
     }).toEqual({ listV2: true, listV2Bare: true, listV1: false, listNone: false, listOne: false, listString: false, listNotAnObject: false,
-      getV2: true, getV1: false, getNotAnObject: false, asset: true, assetNoParams: true, policy: false, join: false, leave: false, sync: false });
+      getV2: true, getV1: false, getNotAnObject: false, asset: true, assetNoParams: true, policy: true, join: false, leave: false, sync: false });
   });
 
   // Value: protects=the three catalog reads replay with no request record only with the parameters their definition has; fails_when=a definition grows a parameter the row does not name, or a write replays; why_new=the first read-scope reads the server replays
@@ -118,7 +125,8 @@ describe('the closed list of remote whole operations', () => {
       const all = Object.fromEntries(Object.keys(op.params ?? {}).map(key => [key, 'x']));
       expect(replayableWholeRead(name, all, op)).toBe(true);
     }
-    expect(['get_skill_policy', 'join_brain', 'get_page'].map(name => replayableWholeRead(name, {}, operationsByName[name]))).toEqual([false, false, false]);
+    // Only a read on the closed list replays: a membership operation, and a read that is not on it, do not.
+    expect(['join_brain', 'get_page'].map(name => replayableWholeRead(name, {}, operationsByName[name]))).toEqual([false, false]);
   });
 
   test('a replayable runOperation frame is a catalog read, not a membership operation', async () => {
@@ -143,6 +151,44 @@ describe('the closed list of remote whole operations', () => {
       get_job: ['id'], get_job_progress: ['id'], get_job_stats: ['queue', 'since_hours'],
       list_jobs: ['cursor', 'fields', 'finished_since', 'limit', 'name', 'queue', 'status'],
     });
+  });
+
+  // Value: protects=the three member-lookup reads cross whole in every form, each with its own served parity file; fails_when=one is dropped from the list, gains a parameter form, or changes scope or mutating; why_new=ruled 2026-12-03, lane L3 S5 merge: trunk's member lookups in these reads are local-only members
+  test('get_skill_policy, get_write_request and list_write_requests are listed with their own served parity file and cross in every form; list_write_conflicts and get_write_attribution stay off', () => {
+    const files = { get_skill_policy: 'test/engine-parity/served-remote-oauth-principal.test.ts', get_write_request: 'test/engine-parity/served-remote-write-requests.test.ts',
+      list_write_requests: 'test/engine-parity/served-remote-write-requests.test.ts' };
+    expect(Object.fromEntries(Object.keys(files).map(name => [name, REMOTE_WHOLE_OPERATIONS[name]]))).toEqual(files);
+    // No parameter form: each crosses whole for any grant (the server checks the scope again).
+    expect(Object.keys(files).filter(name => Object.hasOwn(REMOTE_WHOLE_PARAM_FORMS, name))).toEqual([]);
+    expect({
+      policy: remoteWholeOperationForm('get_skill_policy', { source_id: 'default' }, { scopes: ['admin'] }),
+      policyBare: remoteWholeOperationForm('get_skill_policy', {}, null),
+      receipt: remoteWholeOperationForm('get_write_request', { request_id: 'r' }, { scopes: ['write'] }),
+      receiptApplied: remoteWholeOperationForm('get_write_request', { request_id: 'r', applied: true }, null),
+      receipts: remoteWholeOperationForm('list_write_requests', { limit: 2 }, null),
+      receiptsBare: remoteWholeOperationForm('list_write_requests', {}, { scopes: ['write'] }),
+    }).toEqual({ policy: true, policyBare: true, receipt: true, receiptApplied: true, receipts: true, receiptsBare: true });
+    // The sibling reads keep their own typed members (they pass on the served wire without a member lookup) and are not on the list.
+    expect(['list_write_conflicts', 'get_write_attribution'].filter(name => Object.hasOwn(REMOTE_WHOLE_OPERATIONS, name))).toEqual([]);
+    const ops = Object.fromEntries(Object.keys(files).map(name => [name, { scope: operationsByName[name]!.scope, mutating: operationsByName[name]!.mutating, idempotent: operationsByName[name]!.idempotent }]));
+    expect(ops).toEqual({ get_skill_policy: { scope: 'admin', mutating: false, idempotent: true }, get_write_request: { scope: 'write', mutating: false, idempotent: true },
+      list_write_requests: { scope: 'write', mutating: false, idempotent: true } });
+  });
+
+  test('the three member-lookup reads replay with no request record on their own parameters only, and only while they write nothing', () => {
+    const calls = { get_skill_policy: { source_id: 'default' }, get_write_request: { request_id: 'r', applied: true }, list_write_requests: { source_id: 'default', limit: 2, before: 'b' } } as const;
+    const seen: Record<string, unknown> = {};
+    for (const [name, params] of Object.entries(calls)) {
+      const op = operationsByName[name]!;
+      seen[name] = { read: replayableWholeRead(name, params, op), mutating: replayableWholeRead(name, params, { ...op, mutating: true }),
+        notIdempotent: replayableWholeRead(name, params, { ...op, idempotent: false }),
+        newDefinitionParam: replayableWholeRead(name, params, { ...op, params: { ...op.params, extra: { type: 'string' } } }),
+        frameParam: replayableWholeRead(name, { ...params, extra: 'x' }, op) };
+      const all = Object.fromEntries(Object.keys(op.params ?? {}).map(key => [key, 'x']));
+      expect(replayableWholeRead(name, all, op)).toBe(true);
+    }
+    const replays = { read: true, mutating: false, notIdempotent: false, newDefinitionParam: false, frameParam: false };
+    expect(seen).toEqual({ get_skill_policy: replays, get_write_request: replays, list_write_requests: replays });
   });
 
   test('request_tools crosses only as a persist for an OAuth client; the listing, descriptor, combined and stdio forms stay on the client', () => {

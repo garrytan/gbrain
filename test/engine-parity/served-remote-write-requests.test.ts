@@ -23,11 +23,12 @@
  *    members (test/helpers/persistence-typed-seed.ts), as the stdio caller's own principal or as another one. Journal ids, sequences
  *    and times are compared by shape, never by value.
  */
-import { expect } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parityArms } from './harness.ts';
+import { parityArms, type ParityBackend } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { seedTypedRequest, type TypedRequest } from '../helpers/persistence-typed-seed.ts';
@@ -38,10 +39,58 @@ import { FILE_DRIFT_MESSAGE } from '../../src/core/persistence/drift-conflicts.t
 import { submissionAuthority } from '../../src/core/persistence/authority.ts';
 import { requestPrincipalForContext } from '../../src/core/persistence/page-mutations.ts';
 import { registerServeLocalWriters } from '../../src/core/persistence/provider.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
+import { addMember, bindCredential, getMember } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
+import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { STDIO, remoteCall, seedNova, watched } from './served-remote-read-fixtures.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 
+type Conn = { request(kind: 'call' | 'fn', member: string, args: unknown[], opts?: { txn: string }): Promise<unknown>; txn(op: 'begin' | 'commit' | 'rollback', opts: { txn?: string }): Promise<unknown> };
+
+/**
+ * Served routes only: each of `frames` sent as a raw remote client call frame, outside a transaction and inside one the client
+ * holds, ends in the same typed engine_capability_missing refusal, so the member lookups of a whole operation were not opened as
+ * served reads. The control that the frame is well formed is the in-process answer on the other arms (the member runs there).
+ */
+async function rawFrameOutcomes(engine: BrainEngine, frames: Array<[string, unknown[]]>): Promise<Record<string, string>> {
+  const conn = servedConnectionOf(engine) as unknown as Conn;
+  const outcome = async (member: string, args: unknown[], txn?: string): Promise<string> => {
+    try { await withRemoteCaller(true, () => conn.request('call', member, args, txn === undefined ? undefined : { txn })); return 'ok'; }
+    catch (error) { return (error as { code?: string }).code ?? 'error'; }
+  };
+  const seen: Record<string, string> = {};
+  for (const [member, args] of frames) seen[`${member} outside`] = await outcome(member, args);
+  const ref = String(await conn.txn('begin', {}));
+  try { for (const [member, args] of frames) seen[`${member} inside`] = await outcome(member, args, ref); }
+  finally { await conn.txn('rollback', { txn: ref }).catch(() => undefined); }
+  return seen;
+}
+
+/**
+ * Whether the client process itself sends the receipt members of get_write_request and list_write_requests: on a served
+ * route both operations cross whole (served/remote-whole-ops.ts), so the brain server reads the receipt, effect, index and
+ * watermark members and the client sends none of them (its member lookups, readLiveMember among them, never leave the server).
+ */
+const sentByClient = (backend: ParityBackend): boolean => !(backend === 'rust' && rustServedRequested());
+
+/**
+ * What the same two callers get in process, pinned (the served route must give exactly this, never more): a member who is not the
+ * owner reads none of the stdio writer's receipts (not_found, the same text as a missing id; an empty list, also for another source),
+ * and a token bound to no member is refused with requester_scope_required on every call.
+ */
+const NO_MORE_THAN_IN_PROCESS = {
+  refused: [],
+  seen: {
+    'non-owner member': { get: 'not_found', missing: 'not_found', sameText: true, listed: [], elsewhere: [] },
+    'unbound token': { get: 'requester_scope_required', missing: 'requester_scope_required', sameText: true,
+      listed: expect.stringContaining('requester_scope_required'), elsewhere: 'requester_scope_required' },
+  },
+};
 const OWN = 'b0000000-0000-4000-8000-0000000000c1';
 const OWN_2 = 'b0000000-0000-4000-8000-0000000000c2';
 const OWN_3 = 'b0000000-0000-4000-8000-0000000000c3';
@@ -75,7 +124,7 @@ const codeOf = (reply: Awaited<ReturnType<typeof remoteCall>>) => (reply.error ?
 
 parityTest('a remote get_write_request answers the caller\'s own receipt and one not_found for a foreign and a missing id', {
   methods: ['readRequestEffects', 'readLocalWriterRow', 'readWriteRequest'], timeout: 240_000,
-}, (engine: BrainEngine) => inFreshHome(async () => {
+}, (engine: BrainEngine, backend: ParityBackend) => inFreshHome(async () => {
   const writer = await stdioWriter(engine);
   await ownReceipt(engine, writer, { slug: 'notes/own', state: 'committed', requestId: OWN });
   await seedTypedRequest(engine, { source: 'default', slug: 'notes/theirs', state: 'committed', principalId: 'someone-else-example', requestId: FOREIGN });
@@ -89,26 +138,26 @@ parityTest('a remote get_write_request answers the caller\'s own receipt and one
   };
   expect(view).toEqual({ own: { error: false, state: 'committed', slug: 'notes/own', operation: 'put_page', effects: [] }, foreign: 'not_found', missing: 'not_found', refused: [] });
   expect(foreign.text).toBe(missing.text);
-  expect(w.calls.has('readRequestEffects')).toBe(true);
+  expect(w.calls.has('readRequestEffects')).toBe(sentByClient(backend));
   return view;
 }));
 
 parityTest('a remote get_write_request adds the checkpoint timeout hint to a receipt that ended in checkpoint_validation_timeout', {
   methods: ['readRequestIndexStates', 'readRequestEffects'], timeout: 240_000,
-}, (engine: BrainEngine) => inFreshHome(async () => {
+}, (engine: BrainEngine, backend: ParityBackend) => inFreshHome(async () => {
   const writer = await stdioWriter(engine);
   await ownReceipt(engine, writer, { slug: 'notes/synced', state: 'failed', errorCode: CHECKPOINT_VALIDATION_TIMEOUT, errorMessage: 'The checkpoint validation timed out.', requestId: OWN });
   const w = watched(engine);
   const reply = await remoteCall(w.engine, 'get_write_request', { request_id: OWN });
   const view = { error: reply.error, state: reply.body.state, detail: reply.body.detail, retries: String(reply.body.suggestion ?? '').includes('gbrain sync --source default'), refused: w.refused() };
   expect(view).toEqual({ error: false, state: 'failed', detail: 'indexes_valid', retries: true, refused: [] });
-  expect(w.calls.has('readRequestIndexStates')).toBe(true);
+  expect(w.calls.has('readRequestIndexStates')).toBe(sentByClient(backend));
   return view;
 }));
 
 parityTest('a remote get_write_request with applied: true carries the watermark and not_written for a failed and a cancelled receipt', {
   methods: ['readWriteWatermarkRow'], timeout: 240_000,
-}, (engine: BrainEngine) => inFreshHome(async () => {
+}, (engine: BrainEngine, backend: ParityBackend) => inFreshHome(async () => {
   const writer = await stdioWriter(engine);
   await ownReceipt(engine, writer, { slug: 'notes/failed', state: 'failed', errorCode: 'internal_error', errorMessage: 'The write failed.', requestId: OWN });
   await ownReceipt(engine, writer, { slug: 'notes/cancelled', state: 'cancelled', errorCode: 'cancelled', errorMessage: 'Cancelled.', requestId: OWN_2 });
@@ -125,13 +174,13 @@ parityTest('a remote get_write_request with applied: true carries the watermark 
   expect(view).toEqual({ failed: settled('failed'), cancelled: settled('cancelled'), refused: [] });
   // Every request of the source has settled, so the watermark is the newest sequence: the cancelled receipt's own.
   expect(cancelled.body.applied.watermark.committed_through_request).toBe(cancelled.body.applied.sequence);
-  expect(w.calls.has('readWriteWatermarkRow')).toBe(true);
+  expect(w.calls.has('readWriteWatermarkRow')).toBe(sentByClient(backend));
   return view;
 }));
 
 parityTest('a remote list_write_requests answers the caller\'s own receipts newest first and none another principal holds', {
   methods: ['listWriteRequestRows', 'readRequestEffects'], timeout: 240_000,
-}, (engine: BrainEngine) => inFreshHome(async () => {
+}, (engine: BrainEngine, backend: ParityBackend) => inFreshHome(async () => {
   const writer = await stdioWriter(engine);
   await ownReceipt(engine, writer, { slug: 'notes/first', state: 'committed', requestId: OWN });
   await seedTypedRequest(engine, { source: 'default', slug: 'notes/theirs', state: 'committed', principalId: 'someone-else-example', requestId: FOREIGN });
@@ -144,9 +193,56 @@ parityTest('a remote list_write_requests answers the caller\'s own receipts newe
     { id: OWN_2, slug: 'notes/second', state: 'failed', effects: [] },
     { id: OWN, slug: 'notes/first', state: 'committed', effects: [] },
   ], next: null, refused: [] });
-  expect(w.calls.has('readRequestEffects')).toBe(true);
+  expect(w.calls.has('readRequestEffects')).toBe(sentByClient(backend));
   return view;
 }));
+
+/** alice-example owns the brain (a no-op once it does); dana-member is a member who does not. */
+async function ensureMembers(engine: BrainEngine): Promise<void> {
+  if ((await getMember(engine, 'alice-example')) === null) { await addMember(engine, 'alice-example'); await setOwner(engine, 'alice-example'); }
+  if ((await getMember(engine, 'dana-member')) === null) await addMember(engine, 'dana-member');
+}
+
+/** A legacy token of `scopes` on the default source, bound to `member` when given, as the server verifies it (the verified grant). */
+async function tokenAuth(engine: BrainEngine, name: string, member: string | null): Promise<Record<string, unknown>> {
+  const minted = await mintLegacyToken(engine, { name, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+  if (member !== null) await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+  return await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as Record<string, unknown>;
+}
+
+parityTest('a remote non-owner member token and a token bound to no member read none of the stdio writer\'s receipts: no more than the same caller in process', {
+  methods: ['readWriteRequest', 'listWriteRequestRows'], timeout: 240_000,
+}, (engine: BrainEngine, backend: ParityBackend) => inFreshHome(async () => {
+  const writer = await stdioWriter(engine);
+  await ownReceipt(engine, writer, { slug: 'notes/own', state: 'committed', requestId: OWN });
+  await ensureMembers(engine);
+  const nonOwner = { ...STDIO, transport: 'http', auth: await tokenAuth(engine, 'token-dana-member', 'dana-member') };
+  const unbound = { ...STDIO, transport: 'http', auth: await tokenAuth(engine, 'token-unbound-bob-example', null) };
+  const w = watched(engine);
+  const seen: Record<string, unknown> = {};
+  for (const [who, ctx] of [['non-owner member', nonOwner], ['unbound token', unbound]] as const) {
+    const get = await remoteCall(w.engine, 'get_write_request', { request_id: OWN }, ctx);
+    const missing = await remoteCall(w.engine, 'get_write_request', { request_id: MISSING }, ctx);
+    const list = await remoteCall(w.engine, 'list_write_requests', {}, ctx);
+    const elsewhere = await remoteCall(w.engine, 'list_write_requests', { source_id: 'widget-co' }, ctx);
+    expect(JSON.stringify([get.text, list.text, elsewhere.text])).not.toContain('notes/own');
+    seen[who] = { get: codeOf(get), missing: codeOf(missing), sameText: get.text === missing.text, listed: list.body.requests ?? list.text.slice(0, 80),
+      elsewhere: elsewhere.error ? codeOf(elsewhere) : elsewhere.body.requests ?? null };
+  }
+  const view = { seen, refused: w.refused() };
+  expect(view).toEqual(NO_MORE_THAN_IN_PROCESS);
+  expect(w.calls.has('readWriteRequest')).toBe(sentByClient(backend));
+  return view;
+}));
+
+test('the member lookups behind get_write_request and list_write_requests are not served reads: a raw remote readLiveMember frame still refuses, in and out of a held transaction', async () => {
+  for (const arm of arms()) {
+    if (arm.backend !== 'rust' || !rustServedRequested()) continue;
+    const seen = await rawFrameOutcomes(arm.engine, [['readLiveMember', ['token', 'token-dana-member']]]);
+    const refused = 'engine_capability_missing';
+    expect(seen).toEqual({ 'readLiveMember outside': refused, 'readLiveMember inside': refused });
+  }
+}, 240_000);
 
 parityTest('a remote list_write_conflicts groups the source_changed receipts of a live page and carries no request id', {
   methods: ['putPage', 'readDriftConflictBounds', 'listDriftConflictGroups', 'readDriftConflictDetails'], timeout: 240_000,
