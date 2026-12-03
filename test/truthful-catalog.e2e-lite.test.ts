@@ -347,10 +347,10 @@ function sortedArray(s: ReadonlySet<string>): string[] {
 
 // --- legacy bearer transport (real HTTP) helpers ---------------------------
 
-async function legacyRpc(method: string, params?: unknown): Promise<Record<string, unknown>> {
+async function legacyRpc(method: string, params?: unknown, extraHeaders?: Record<string, string>): Promise<Record<string, unknown>> {
   const res = await fetch(`${legacyUrl}/mcp`, {
     method: 'POST',
-    headers: { 'Authorization': `Bearer ${LEGACY_TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { 'Authorization': `Bearer ${LEGACY_TOKEN}`, 'Content-Type': 'application/json', ...extraHeaders },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params !== undefined ? { params } : {}) }),
   });
   expect(res.status).toBe(200);
@@ -451,6 +451,26 @@ describe('E5 truthful catalog — legacy bearer transport (real HTTP, PGLite)', 
     for (const gated of ['list_skills', 'get_skill', 'list_brain_skillpack', 'advisor']) {
       expect(listedOff.has(gated)).toBe(false);
     }
+  });
+
+  e5test('GST-4958: HTTP X-Gbrain-Client serves legacy {name, one_line}[] to pre-PR bridges and compact string[] to upgraded bridges and direct MCP', async () => {
+    const callWith = async (clientHeader?: string) => {
+      const rpc = await legacyRpc(
+        'tools/call',
+        { name: 'request_tools', arguments: {} },
+        clientHeader ? { 'X-Gbrain-Client': clientHeader } : undefined,
+      );
+      const result = rpc.result as ToolResult;
+      expect(result.isError ?? false).toBe(false);
+      return JSON.parse(result.content[0].text) as { catalog: Array<{ area: string; tools: unknown[] }> };
+    };
+    const legacy = await callWith('gbrain-stdio-bridge/0.60.700.0');
+    const upgraded = await callWith('gbrain-stdio-bridge/0.60.700.0+compact-catalog');
+    const direct = await callWith(undefined);
+    expect(typeof legacy.catalog[0]?.tools[0]).toBe('object');
+    expect(typeof (legacy.catalog[0]?.tools[0] as { name?: unknown })?.name).toBe('string');
+    expect(typeof upgraded.catalog[0]?.tools[0]).toBe('string');
+    expect(typeof direct.catalog[0]?.tools[0]).toBe('string');
   });
 
   e5test('FOV-6c: the ONE warn-mode case — a READ op accepts the garbage key with a warning, never a denial', async () => {
