@@ -24,10 +24,10 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
 
-import { chat } from '../../src/core/ai/gateway.ts';
+import { chat, thinkingOffOutputCap } from '../../src/core/ai/gateway.ts';
 import { isNativeAnthropicAdaptiveOnly } from '../../src/core/ai/thinking-off.ts';
 import { configureEvalGateway } from '../../src/eval/shared/gateway-bootstrap.ts';
-import { ANTHROPIC_PRICING } from '../../src/core/anthropic-pricing.ts';
+import { canonicalLookup } from '../../src/core/model-pricing.ts';
 import { DEFAULT_ALIASES } from '../../src/core/model-config.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -71,7 +71,7 @@ export interface RunRow {
   correct_lenient: 0 | 1;
   /** Provider finish reason when reported (e.g. 'stop', 'length'). */
   stop_reason?: string;
-  /** True when the reply hit the output token limit before emitting a slug (invalid trial, excluded from accuracy). */
+  /** True when the reply hit the output token limit before emitting a slug (counted as a miss, matching rescore.mjs). */
   truncated?: boolean;
   model: string;
   input_tokens: number;
@@ -249,17 +249,91 @@ export function meanAndCI95(values: number[]): { mean: number; halfWidthCI: numb
   return { mean, halfWidthCI: tCrit * stdErr };
 }
 
+function normalizeModelFull(spec: string): string {
+  const { full } = resolveModel(spec);
+  if (full.includes(':')) return full;
+  return full.startsWith('claude-') ? `anthropic:${full}` : full;
+}
+
+export function effectiveMaxOutputTokens(modelSpec: string): number {
+  const modelFull = normalizeModelFull(modelSpec);
+  const opts = buildCallModelOpts(modelFull);
+  return opts.thinking === 'off'
+    ? thinkingOffOutputCap(modelFull, opts.maxTokens)
+    : opts.maxTokens;
+}
+
 export function estimateCost(
   numCalls: number,
-  modelBare: string = resolveModel(MODEL_ID).bare,
+  modelSpec: string = MODEL_ID,
   inputTokensPerCall = 1000,
-  outputTokensPerCall = 50,
-): number {
-  const pricing = ANTHROPIC_PRICING[modelBare];
-  if (!pricing) return 0;
+  outputTokensPerCall?: number,
+): number | null {
+  const modelFull = normalizeModelFull(modelSpec);
+  const pricing = canonicalLookup(modelFull);
+  if (!pricing) return null;
+  const maxOut = outputTokensPerCall ?? effectiveMaxOutputTokens(modelFull);
   const input = (numCalls * inputTokensPerCall) / 1_000_000;
-  const output = (numCalls * outputTokensPerCall) / 1_000_000;
+  const output = (numCalls * maxOut) / 1_000_000;
   return input * pricing.input + output * pricing.output;
+}
+
+export function formatCostEstimate(
+  numCalls: number,
+  modelFull: string,
+): { costUsd: number | null; effectiveMaxTokens: number; line: string } {
+  const normalized = normalizeModelFull(modelFull);
+  const effectiveMaxTokens = effectiveMaxOutputTokens(normalized);
+  const costUsd = estimateCost(numCalls, normalized, 1000, effectiveMaxTokens);
+  if (costUsd === null) {
+    return {
+      costUsd: null,
+      effectiveMaxTokens,
+      line: `Estimated cost: unknown (${normalized} is not in canonical pricing; ${numCalls} LLM calls at up to ${effectiveMaxTokens} output tokens/call).`,
+    };
+  }
+  return {
+    costUsd,
+    effectiveMaxTokens,
+    line: `Estimated worst-case cost: ~$${costUsd.toFixed(2)} for ${numCalls} LLM calls via ${normalized} (up to ${effectiveMaxTokens} output tokens/call).`,
+  };
+}
+
+export interface RunSummary {
+  strictSummary: Record<string, { training: number[]; held_out: number[] }>;
+  lenientSummary: Record<string, { training: number[]; held_out: number[] }>;
+  truncatedByVariant: Record<string, number>;
+  truncatedTotal: number;
+}
+
+export function summarizeRuns(
+  runRows: readonly RunRow[],
+  variantBasenames: readonly string[],
+): RunSummary {
+  const strictSummary: Record<string, { training: number[]; held_out: number[] }> = {};
+  const lenientSummary: Record<string, { training: number[]; held_out: number[] }> = {};
+  const truncatedByVariant: Record<string, number> = {};
+
+  for (const variant of variantBasenames) {
+    strictSummary[variant] = { training: [], held_out: [] };
+    lenientSummary[variant] = { training: [], held_out: [] };
+    truncatedByVariant[variant] = runRows.filter(r => r.variant === variant && r.truncated).length;
+    for (const corpus of ['training', 'held_out'] as const) {
+      for (const seed of SEEDS) {
+        const subset = runRows.filter(r => r.variant === variant && r.corpus === corpus && r.seed === seed);
+        if (subset.length === 0) continue;
+        strictSummary[variant][corpus].push(subset.reduce((a, r) => a + r.correct, 0) / subset.length);
+        lenientSummary[variant][corpus].push(subset.reduce((a, r) => a + r.correct_lenient, 0) / subset.length);
+      }
+    }
+  }
+
+  return {
+    strictSummary,
+    lenientSummary,
+    truncatedByVariant,
+    truncatedTotal: runRows.filter(r => r.truncated).length,
+  };
 }
 
 export function hashContent(content: string): string {
@@ -393,10 +467,9 @@ Flags:
   --yes                Skip the cost-estimate confirmation prompt
   --help               Print this help
 
-Cost rough estimates (75 calls/variant × num-variants × 3 seeds):
-  Opus:   ~$1.70 per 225-call run (1 model × 3 variants × 25 fixtures × 3 seeds)
-  Sonnet: ~$1.02 per 225-call run
-  Haiku:  ~$0.34 per 225-call run
+Cost estimates are computed from canonical provider pricing and the effective
+output token cap before running (75 calls/variant × num-variants × 3 seeds;
+thinking models without an off switch reserve up to 2048–32000 output tokens).
 
 Output JSONL has each row scored TWICE: 'correct' (strict, predicted==expected)
 and 'correct_lenient' (predicted and expected are in the same dispatcher area).
@@ -404,9 +477,8 @@ Summary reports both.
 `;
 
 async function maybePromptCost(numCalls: number, modelFull: string, autoConfirm: boolean): Promise<boolean> {
-  const { bare } = resolveModel(modelFull);
-  const cost = estimateCost(numCalls, bare);
-  process.stderr.write(`Estimated cost: ~$${cost.toFixed(2)} for ${numCalls} LLM calls via ${modelFull}.\n`);
+  const { line } = formatCostEstimate(numCalls, modelFull);
+  process.stderr.write(`${line}\n`);
   if (autoConfirm) return true;
   if (!process.stdin.isTTY) {
     process.stderr.write('Non-TTY context; pass --yes to confirm.\n');
@@ -577,22 +649,7 @@ export async function main(argv: string[]): Promise<number> {
   // Compute per-variant accuracy. Both strict + lenient. Held-out is the
   // headline; training is reported separately.
   const runRows = rows.filter((r): r is RunRow => r.kind === 'run');
-  type CorpusKey = 'training' | 'held_out';
-  type Acc = { training: number[]; held_out: number[] };
-  const strictSummary: Record<string, Acc> = {};
-  const lenientSummary: Record<string, Acc> = {};
-  for (const variant of variantBasenames) {
-    strictSummary[variant] = { training: [], held_out: [] };
-    lenientSummary[variant] = { training: [], held_out: [] };
-    for (const corpus of ['training', 'held_out'] as const) {
-      for (const seed of SEEDS) {
-        const subset = runRows.filter(r => r.variant === variant && r.corpus === corpus && r.seed === seed && !r.truncated);
-        if (subset.length === 0) continue;
-        strictSummary[variant][corpus].push(subset.reduce((a, r) => a + r.correct, 0) / subset.length);
-        lenientSummary[variant][corpus].push(subset.reduce((a, r) => a + r.correct_lenient, 0) / subset.length);
-      }
-    }
-  }
+  const { strictSummary, lenientSummary, truncatedByVariant, truncatedTotal } = summarizeRuns(runRows, variantBasenames);
 
   // Print summary.
   const fmt = (vals: number[]) => {
@@ -612,9 +669,14 @@ export async function main(argv: string[]): Promise<number> {
   }
   process.stderr.write('\nLENIENT counts a prediction as correct if it shares a dispatcher area with the expected target.\n');
   process.stderr.write('For variants without "(dispatcher for: ...)" clauses (baseline, resolver-of-resolvers), LENIENT == STRICT.\n');
-  const truncatedCount = runRows.filter(r => r.truncated).length;
-  if (truncatedCount > 0) {
-    process.stderr.write(`\nWARNING: ${truncatedCount} trial(s) truncated at maxTokens with empty prediction (excluded from accuracy).\n`);
+  if (truncatedTotal > 0) {
+    const perVariant = variantBasenames
+      .filter(v => (truncatedByVariant[v] ?? 0) > 0)
+      .map(v => `${v}=${truncatedByVariant[v]}`)
+      .join(', ');
+    process.stderr.write(
+      `\nWARNING: ${truncatedTotal} trial(s) truncated at maxTokens with empty prediction (counted as misses, matching rescore.mjs${perVariant ? `: ${perVariant}` : ''}).\n`,
+    );
   }
   process.stderr.write('\nReceipt + runs written to: ' + outputPath + '\n');
 

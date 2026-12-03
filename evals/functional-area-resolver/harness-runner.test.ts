@@ -9,6 +9,11 @@
  */
 
 import { test, expect } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import {
   parseFixtures,
   buildPrompt,
@@ -18,6 +23,9 @@ import {
   parseDispatcherLists,
   meanAndCI95,
   estimateCost,
+  effectiveMaxOutputTokens,
+  formatCostEstimate,
+  summarizeRuns,
   hashContent,
   parseArgs,
   resolveModel,
@@ -27,6 +35,8 @@ import {
   PROMPT_TEMPLATE,
   MODEL_ID,
   MODEL_ALIASES,
+  type RunRow,
+  type ReceiptRow,
 } from './harness-runner.ts';
 
 test('parseFixtures: parses valid JSONL', () => {
@@ -124,24 +134,51 @@ test('meanAndCI95: three different values returns plausible CI', () => {
 
 test('estimateCost: uses default Opus pricing by default', () => {
   const cost = estimateCost(100, undefined, 1000, 50);
-  expect(cost).toBeGreaterThan(0);
-  expect(cost).toBeCloseTo(estimateCost(100, resolveModel('opus').bare, 1000, 50), 6);
+  expect(cost).not.toBeNull();
+  expect(cost!).toBeGreaterThan(0);
+  expect(cost!).toBeCloseTo(estimateCost(100, resolveModel('opus').bare, 1000, 50)!, 6);
 });
 
 test('estimateCost: Sonnet pricing differs from Opus', () => {
-  const opus = estimateCost(100, resolveModel('opus').bare, 1000, 50);
-  const sonnet = estimateCost(100, resolveModel('sonnet').bare, 1000, 50);
-  const haiku = estimateCost(100, resolveModel('haiku').bare, 1000, 50);
+  const opus = estimateCost(100, resolveModel('opus').bare, 1000, 50)!;
+  const sonnet = estimateCost(100, resolveModel('sonnet').bare, 1000, 50)!;
+  const haiku = estimateCost(100, resolveModel('haiku').bare, 1000, 50)!;
   expect(sonnet).toBeLessThan(opus);
   expect(haiku).toBeLessThan(sonnet);
 });
 
-test('estimateCost: zero calls returns zero', () => {
+test('estimateCost: zero calls returns zero for a priced model', () => {
   expect(estimateCost(0)).toBe(0);
 });
 
-test('estimateCost: unknown model returns zero', () => {
-  expect(estimateCost(100, 'unknown-model')).toBe(0);
+test('estimateCost: unknown model returns null instead of $0.00', () => {
+  expect(estimateCost(100, 'unknown-model')).toBeNull();
+  const formatted = formatCostEstimate(225, 'custom:unpriced-model');
+  expect(formatted.costUsd).toBeNull();
+  expect(formatted.line).toMatch(/unknown/i);
+  expect(formatted.line).not.toContain('$0.00');
+});
+
+test('estimateCost + formatCostEstimate price the effective output cap across providers', () => {
+  expect(effectiveMaxOutputTokens('google:gemini-4-neon')).toBe(32000);
+  expect(effectiveMaxOutputTokens('anthropic:claude-opus-5-5')).toBe(ADAPTIVE_CLASSIFIER_MAX_TOKENS);
+  expect(effectiveMaxOutputTokens('openai:gpt-6.2-sol')).toBe(64);
+
+  const neon = formatCostEstimate(225, 'google:gemini-4-neon');
+  expect(neon.effectiveMaxTokens).toBe(32000);
+  expect(neon.costUsd).not.toBeNull();
+  expect(neon.costUsd!).toBeCloseTo(108.675, 3);
+  expect(neon.line).toContain(`$${neon.costUsd!.toFixed(2)}`);
+  expect(neon.line).toContain('32000');
+
+  const opus = formatCostEstimate(225, 'anthropic:claude-opus-5-5');
+  expect(opus.effectiveMaxTokens).toBe(ADAPTIVE_CLASSIFIER_MAX_TOKENS);
+  expect(opus.costUsd!).toBeCloseTo(10.116, 3);
+  expect(opus.line).toContain('$10.12');
+
+  const sol = formatCostEstimate(225, 'openai:gpt-6.2-sol');
+  expect(sol.effectiveMaxTokens).toBe(64);
+  expect(sol.costUsd!).toBeCloseTo(0.594, 3);
 });
 
 test('hashContent: produces stable 16-char hex prefix', () => {
@@ -313,6 +350,78 @@ test('isTruncatedTrial flags length-truncated empty replies without misclassifyi
   expect(isTruncatedTrial('length', '')).toBe(true);
   expect(isTruncatedTrial('stop', '')).toBe(false);
   expect(isTruncatedTrial('length', 'enrich')).toBe(false);
+});
+
+test('summarizeRuns counts truncated trials as misses and matches rescore.mjs on the identical receipt', () => {
+  const receipt: ReceiptRow = {
+    kind: 'receipt',
+    model: 'anthropic:claude-opus-5-5',
+    prompt_template_hash: 'abcd0000deadbeef',
+    fixtures_hash: 'bcde1111cafebabe',
+    fixtures_held_out_hash: 'cdef2222feedface',
+    harness_sha: null,
+    ts: '2026-12-03T00:00:00.000Z',
+    cmd_args: [],
+  };
+  const runRows: RunRow[] = [
+    {
+      kind: 'run',
+      fixture_id: 0,
+      corpus: 'held_out',
+      variant: 'baseline',
+      seed: 1,
+      predicted: 'enrich',
+      expected: 'enrich',
+      correct: 1,
+      correct_lenient: 1,
+      stop_reason: 'stop',
+      model: 'anthropic:claude-opus-5-5',
+      input_tokens: 100,
+      output_tokens: 5,
+      latency_ms: 10,
+      ts: '2026-12-03T00:00:01.000Z',
+    },
+    {
+      kind: 'run',
+      fixture_id: 1,
+      corpus: 'held_out',
+      variant: 'baseline',
+      seed: 1,
+      predicted: '',
+      expected: 'enrich',
+      correct: 0,
+      correct_lenient: 0,
+      stop_reason: 'length',
+      truncated: true,
+      model: 'anthropic:claude-opus-5-5',
+      input_tokens: 100,
+      output_tokens: 2048,
+      latency_ms: 20,
+      ts: '2026-12-03T00:00:02.000Z',
+    },
+  ];
+
+  const summary = summarizeRuns(runRows, ['baseline']);
+  expect(summary.strictSummary.baseline.held_out).toEqual([0.5]);
+  expect(summary.lenientSummary.baseline.held_out).toEqual([0.5]);
+  expect(summary.truncatedTotal).toBe(1);
+  expect(summary.truncatedByVariant.baseline).toBe(1);
+
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-far-rescore-'));
+  try {
+    const file = join(dir, 'run.jsonl');
+    writeFileSync(file, [receipt, ...runRows].map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const evalDir = dirname(fileURLToPath(import.meta.url));
+    const res = spawnSync('node', [join(evalDir, 'rescore.mjs'), file], { encoding: 'utf8' });
+    expect(res.status).toBe(0);
+    const baselineLine = res.stdout.split('\n').find(l => l.startsWith('baseline')) ?? '';
+    const cells = baselineLine.split('|').map(c => c.trim());
+    // cells: [variant, strict held-out, strict training, lenient held-out, lenient training]
+    expect(cells[1]).toBe('50.0% ± 0.0%');
+    expect(cells[3]).toBe('50.0% ± 0.0%');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('PROMPT_TEMPLATE contains both placeholders', () => {
