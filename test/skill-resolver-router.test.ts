@@ -136,6 +136,7 @@ describe('parsePickerReply', () => {
     expect(parsePickerReply('No skills except ops/calendar apply.', slashIds)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('No skill needed: ops/calendar.', slashIds)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('No skills needed for café/résumé.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skills are required; run /calendar-sync.', realistic)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('No skill is strictly needed, but the assistant could prep for the meeting.', realistic)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('None of the skills fit exactly; maybe the calendar one.', realistic)).toEqual({ code: 'parse_failed' });
   });

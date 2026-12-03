@@ -100,7 +100,8 @@ const BARE_NONE_RE = /^none(?:$|[.,;:!]+$|\s*[\-\u2013\u2014:(])/i;
 const SKILL_ABSTAIN_RE = /^(?:no\s+(?:(?:relevant|matching|specific|suitable|applicable)\s+)?skills?|none\s+(?:needed|apply|applies|match|matches|are\s+needed)|none\s+of\s+(?:the|these)\s+(?:(?:listed|available)\s+)?skills?)(?:$|[\s.,;:!\-\u2013\u2014(])/i;
 const HEDGE_RE = /\b(?:but|however|though|although|except|unless|maybe|perhaps|possibly|probably|might|could|should|instead|actually|wait|try|consider|closest|similar|related)\b/i;
 const CONVERSATIONAL_ABSTAIN_MAX_CHARS = 240;
-const ID_CONT_RE = /[\p{L}\p{N}_/-]/u;
+const ID_CONT_RE = /[\p{L}\p{N}_-]/u;
+const ID_SEP_RE = /[.:/]/;
 const ALNUM_RE = /[\p{L}\p{N}]/u;
 
 function hasWholeId(haystack: string, needle: string): boolean {
@@ -111,8 +112,8 @@ function hasWholeId(haystack: string, needle: string): boolean {
     if (idx < 0) return false;
     const prev = idx > 0 ? haystack[idx - 1] : '';
     const next = haystack[idx + needle.length] ?? '';
-    const leftOk = !prev || (!ID_CONT_RE.test(prev) && !((prev === '.' || prev === ':') && ALNUM_RE.test(haystack[idx - 2] ?? '')));
-    const rightOk = !next || (!ID_CONT_RE.test(next) && !((next === '.' || next === ':') && ALNUM_RE.test(haystack[idx + needle.length + 1] ?? '')));
+    const leftOk = !prev || (!ID_CONT_RE.test(prev) && !(ID_SEP_RE.test(prev) && ALNUM_RE.test(haystack[idx - 2] ?? '')));
+    const rightOk = !next || (!ID_CONT_RE.test(next) && !(ID_SEP_RE.test(next) && ALNUM_RE.test(haystack[idx + needle.length + 1] ?? '')));
     if (leftOk && rightOk) return true;
     from = idx + 1;
   }

@@ -233,7 +233,7 @@ parentPort.on('message', async (m) => {
     const out = input.shadow ? (r.shadowOutput || r.output) : r.output;
     if (r.pending) pending.set(m.id, { key: r.pending.key, delta: r.pending.delta, at: now });
     const code = out.error ? out.error.code : null;
-    if (!code && sigBefore !== '-|-' && (!handle || handles.get(m.catalog) === handle)) resolvedSigs.set(m.catalog, sigBefore);
+    if (!code && sigBefore !== '-|-' && (!handle || handles.get(m.catalog) === handle) && catalogSig(m.catalog) === sigBefore) resolvedSigs.set(m.catalog, sigBefore);
     const router = out.router ? { by: out.router.answered_by, ...(out.router.fallback ? { code: out.router.fallback.code } : {}), ms: out.router.ms } : undefined;
     parentPort.postMessage({ id: m.id, block: out.block, names: out.suggestions.map((s) => s.name), paths: out.suggestions.map((s) => s.path || null), strengths: out.suggestions.map((s) => s.match_strength),
       no_skill_reason: out.no_skill_reason, budget_exhausted: out.budget_exhausted, deduped: out.deduped.length, code, version: out.gbrain_version, rank_ms: rankMs, cold, ...(router ? { router } : {}) });

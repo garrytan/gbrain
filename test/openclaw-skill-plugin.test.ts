@@ -2960,6 +2960,47 @@ process.exit(0);
     const mutRows = logLines(b).slice(beforeMut).filter((l) => l.session_class !== undefined);
     expect(mutRows.map((row) => row.cold)).toEqual([true, true, false]);
 
+    // Overlapping gen-A/gen-B turns: a slow gen-A turn finishing after a fast gen-B turn must not overwrite gen-B's signature.
+    const overlapLib = 'import { readFileSync, writeFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\nlet realCalls = 0;\n'
+      + 'export function openCatalog() { return { async resolve(input) { if (!input?.shadow) { realCalls++; if (realCalls === 1) { const p = ' + JSON.stringify(receipt) + '; writeFileSync(p, readFileSync(p, "utf8") + " "); await new Promise((r) => setTimeout(r, 150)); } } return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }, close() {} }; }\n'
+      + 'export async function resolveSkills() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const ovSha = createHash('sha256').update(overlapLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', ovSha + '.mjs'), overlapLib, { mode: 0o644 });
+    st.library_sha256 = ovSha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const beforeOv = logLines(b).length;
+    const ovScript = join(b.root, 'drive-overlap.mjs');
+    writeFileSync(ovScript, String.raw`
+import { pathToFileURL } from 'node:url';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [dir, fixturePath, logDir, targetLines] = process.argv.slice(2);
+const real = JSON.parse(readFileSync(fixturePath, 'utf8'));
+const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
+const h = {};
+m.register({ on: (e, f) => { h[e] = f; } });
+await new Promise((r) => setTimeout(r, 300));
+const turn = (text, s) => h.before_prompt_build({ prompt: text, messages: [] }, { ...real.first_turn.ctx, runId: 'ov-' + s, sessionKey: 'agent:main:' + s, inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } });
+const pA = turn('first turn slow gen A', 'ov-a');
+await new Promise((r) => setTimeout(r, 40));
+await turn('second turn fast gen B', 'ov-b');
+await pA;
+await turn('third turn warm gen B', 'ov-c');
+const lineCount = () => { try { return readdirSync(logDir).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(logDir, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
+const deadline = Date.now() + 10_000;
+while (lineCount() < Number(targetLines) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+process.exit(0);
+`);
+    const ovRun = Bun.spawnSync([NODE!, ovScript, pluginDir(b), join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'), join(gbrainHome(b), 'skill-index', 'logs'), String(beforeOv + 3)], {
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '2000' },
+      stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
+    });
+    expect(ovRun.exitCode, ovRun.stderr.toString()).toBe(0);
+    const ovRows = logLines(b).slice(beforeOv).filter((l) => l.session_class !== undefined);
+    expect(ovRows).toHaveLength(3);
+    expect(ovRows.at(-1)?.cold).toBe(false);
+
     // Live worker handle cache is LRU-bounded to 16 catalogs and closes evicted handles so agent churn cannot leak file descriptors.
     const lruMarker = join(b.root, 'lru-events.jsonl');
     const lruLib = 'import { appendFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\n'
