@@ -15,6 +15,7 @@ export { checkProjectionReadiness } from './doctor/checks/projection-readiness.t
 // original name so existing importers (tests, scripts/live-brain-first-check.ts,
 // the run_doctor op's dynamic import of doctorReportRemote) keep working
 // unchanged.
+import { explicitlyRequestedChecks, printDoctorCheckLines } from './doctor/render-human.ts';
 import { multiSourceDriftAdvice, multiSourceDriftGitRootSkipNote } from './doctor/schema-pack-checks.ts';
 import { bootstrapDoctorChecks } from './doctor/bootstrap-checks.ts';
 export { buildMemorableRelayCheck } from './doctor/checks/integrations-memorable.ts';
@@ -547,7 +548,8 @@ export async function runDoctor(
   const run = doctorRunSummary(args, deadline);
   const extras = { engine: engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args), parseDoctorPriority(args)), priority: parseDoctorPriority(args) };
   if (args.includes('--alert')) return setCliExitVerdict(printAlertReport(computeDoctorReport(checks, extras), jsonOutput));
-  const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all');
+  const showAll = args.includes('--verbose') || Boolean(parseOnlyChecks(args));
+  const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all', showAll, explicitlyRequestedChecks(args));
 
   // Features teaser (non-JSON, non-failing only; never under the ops deadline)
   if (!jsonOutput && !hasFail && engine && run?.tier !== 'ops') {
@@ -581,6 +583,8 @@ function outputResults(
   json: boolean,
   extras?: Parameters<typeof computeDoctorReport>[1],
   fullRun = false,
+  showAll = false,
+  alwaysShow?: ReadonlySet<string>,
 ): boolean {
   // v0.41.19.0 — render goes through computeDoctorReport so the human
   // output, JSON output, and remote MCP envelope all share one shape.
@@ -617,18 +621,7 @@ function outputResults(
   }
   for (const line of p0AlertLines(report)) console.log(line);
 
-  for (const c of report.checks) {
-    const icon = c.status === 'ok' ? (c.severity === 'info' ? 'INFO' : 'OK') : c.status === 'warn' ? 'WARN' : 'FAIL';
-    console.log(`  [${icon}] ${c.name}: ${c.message}`);
-    const fix = c.status === 'ok' ? null : fixLine(c.fix);
-    if (fix) console.log(`    Fix: ${fix}`);
-    if (c.issues) {
-      for (const issue of c.issues) {
-        console.log(`    → ${issue.type.toUpperCase()}: ${issue.skill}`);
-        console.log(`      ACTION: ${issue.action}`);
-      }
-    }
-  }
+  printDoctorCheckLines(report.checks, showAll, fixLine, alwaysShow);
 
   // v0.41.19.0 — brain-first headline. The user asked "is my brain ok?".
   // Lead with the brain-category score; show the legacy aggregate
