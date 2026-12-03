@@ -7,6 +7,7 @@
  * cron default) plus the decision between both routes, with an estimate stated at its basis.
  */
 import type { BrainEngine } from './engine.ts';
+import { currentStatementDeadline } from './statement-deadline.ts';
 import { withRequestConfigSnapshot } from './config-snapshot.ts';
 import { AGENT_TOOL_LIMIT_MS, type Action, type Decision } from './agent-output.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
@@ -58,6 +59,12 @@ export async function readExtractionLag(engine: BrainEngine, opts: { sourceId?: 
   });
 }
 
+/** The census's statement bound: 10 s, or what is left of the enclosing doctor entry's deadline (the engine wrapper caps it again). */
+function lagStatementBudgetMs(): number {
+  const deadlineAt = currentStatementDeadline()?.deadlineAt;
+  return deadlineAt == null ? 10_000 : Math.max(1, deadlineAt - Date.now());
+}
+
 async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeoutMs?: number }) {
   // #9295: count the wanted rows the configured sweep re-resolves (a managed or frontmatter sweep: every producer). The
   // managed-mode read needs no config, so it goes out with the config read rather than one round trip before the count.
@@ -65,7 +72,7 @@ async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeou
   const wantedProducers = managed || await resolveIncludeFrontmatter(engine) ? undefined : ['body'];
   const read = async (attendance: boolean, held: boolean, guests: boolean) => {
     const { text, params } = extractionLagStatement({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers });
-    return (await engine.executeRaw<{ total: number; stale: number; attendance_blocked: number; held: number }>(text, params, { timeoutMs: opts.timeoutMs ?? 10_000 }))[0];
+    return (await engine.executeRaw<{ total: number; stale: number; attendance_blocked: number; held: number }>(text, params, { timeoutMs: opts.timeoutMs ?? lagStatementBudgetMs() }))[0];
   };
   const readShape = async (guests: boolean) => {
     try { return await read(true, true, guests); } catch (e) {
