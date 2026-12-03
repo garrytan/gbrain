@@ -456,6 +456,27 @@ describe('brain-first block: text', () => {
     expect(block).not.toContain('- Outside actions:');
     expect(block.split(/\s+/).length).toBeLessThan(160);
   });
+
+  const REMOVED_POLICY_LINE_MODULE = '../src/core/setup/policy-line.ts';
+  test(`legacy brain_first.policy_line=on in config.json is ignored after removing ${REMOVED_POLICY_LINE_MODULE}`, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-legacy-policy-block-'));
+    try {
+      const targetFile = join(home, '.codex', 'AGENTS.md');
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(targetFile, '# house rules\n');
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', brain_first: { policy_line: 'on' } }));
+      await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
+        const { installerBrainFirst, brainFirstTargetAt } = await import('../src/core/setup/brain-first.ts');
+        installerBrainFirst({ target: brainFirstTargetAt('codex', targetFile), access: { kind: 'mcp', server: 'gbrain', surface: 'full' }, writer: 'test' });
+      });
+      const written = readFileSync(targetFile, 'utf8');
+      expect(written).toContain('# house rules');
+      expect(written).not.toContain('- Outside actions:');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('brain-first block: full setup and the installer lanes', () => {
