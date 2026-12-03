@@ -206,6 +206,29 @@ fn a_rebind_after_the_last_check_never_becomes_the_reader() {
 }
 
 #[test]
+fn an_owner_setting_with_a_byte_order_mark_names_the_same_owner_as_the_rest_of_gbrain() {
+    // JavaScript's trim, which the read policy uses, strips U+FEFF with the spaces around the owner id.
+    let s = store();
+    member(&s, "alice-example");
+    s.set_config(OWNER_MEMBER_KEY, "\u{feff} alice-example\u{feff}")
+        .unwrap();
+    token(&s, "alice-key", "secret-alice", Some("alice-example"));
+    let p = s.authenticate_bearer("secret-alice").unwrap();
+    let scope = Scope::from_principal(&s, &p).unwrap();
+    let ScopeKind::Principal { owner_member, .. } = &scope.kind else {
+        panic!("a principal scope");
+    };
+    assert_eq!(owner_member, "alice-example");
+    scope.revalidate(&s).unwrap();
+
+    // An owner that names nobody still refuses, byte-order mark or not.
+    s.set_config(OWNER_MEMBER_KEY, "\u{feff}nobody-example")
+        .unwrap();
+    denied(Scope::from_principal(&s, &p));
+    denied(scope.revalidate(&s));
+}
+
+#[test]
 fn the_embedded_caller_is_trusted_as_today() {
     let s = store();
     let scope = Scope::trusted_local(&serde_json::json!({ "identity": [] }));

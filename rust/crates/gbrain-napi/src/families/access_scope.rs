@@ -14,8 +14,8 @@
 //! Every refusal is `permission_denied` with the same message, whatever the cause.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use gbrain_store::access_record::RecordInputs;
 use gbrain_store::scope::Scope;
@@ -97,6 +97,32 @@ impl ScopeTable {
 /// Parses a handle the way TypeScript sends it (a decimal string, so no precision is lost).
 fn parse_handle(handle: &str) -> Result<u64, StoreError> {
     handle.parse::<u64>().map_err(|_| refused())
+}
+
+/// Drops the session `handle` from `table` (after the store refused it).
+pub(crate) fn forget_scope(table: &Mutex<ScopeTable>, handle: &str) {
+    if let Ok(h) = handle.parse::<u64>() {
+        table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .remove(&h);
+    }
+}
+
+impl Brain {
+    /// The scope of a live session `handle` minted on this handle's current store since the last close, for a
+    /// transaction that re-checks it inside itself (`beginTransaction`'s `scopeHandle`). A dead handle refuses.
+    pub(crate) fn session_scope(&self, handle: &str) -> Result<Scope, StoreError> {
+        let closes = self.closes.load(Ordering::SeqCst);
+        let id = self.current().as_ref().map(store_id).ok_or_else(refused)?;
+        let h = parse_handle(handle)?;
+        self.scopes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(h, id, closes)
+            .ok_or_else(refused)
+    }
 }
 
 #[napi]

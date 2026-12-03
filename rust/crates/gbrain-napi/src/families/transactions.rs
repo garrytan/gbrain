@@ -13,6 +13,7 @@ use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 use serde_json::Value;
 
+use crate::families::access_scope::forget_scope;
 use crate::store_binding::{Brain, instant_at, required};
 
 /// The options of `beginTransaction` (multi-user mode only; absent = today's transaction).
@@ -27,6 +28,9 @@ pub struct BeginTransactionOptions {
     pub retry_keys: Option<Vec<String>>,
     /// The single-flight age of an earlier run (`transactionAge()`), kept by a rerun.
     pub age: Option<f64>,
+    /// A multi-user session handle (`mintScope`) of the outer brain: the transaction re-checks the session inside
+    /// itself at begin, and its commit is refused when the owner or the session's key changed since (optimistic mode).
+    pub scope_handle: Option<String>,
 }
 
 /// Lowercase hex to bytes; `invalid_argument` for anything else.
@@ -58,6 +62,12 @@ impl Brain {
     ) -> napi::Result<Object<'env>> {
         let store = outer.current();
         let read_only = read_only.unwrap_or(false);
+        let handle = options.as_ref().and_then(|o| o.scope_handle.clone());
+        let scope = handle
+            .as_deref()
+            .map(|h| outer.session_scope(h))
+            .transpose();
+        let table = outer.scopes.clone();
         let options = options.map(|o| {
             let retry_keys = o.retry_keys.unwrap_or_default();
             (
@@ -75,6 +85,7 @@ impl Brain {
                         .age
                         .filter(|a| a.is_finite() && *a >= 0.0)
                         .map(|a| a as u64),
+                    scope: None,
                 },
                 retry_keys,
             )
@@ -88,13 +99,21 @@ impl Brain {
                 Some((mut options, keys)) => {
                     options.retry_keys =
                         keys.iter().map(|k| hex_key(k)).collect::<Result<_, _>>()?;
+                    options.scope = scope?;
                     Some(options)
                 }
             };
-            match options {
+            let begun = match options {
                 None => store.begin_transaction(read_only),
                 Some(options) => store.begin_bound(options),
+            };
+            // A session the store no longer admits is dropped, as `checkScope` drops it.
+            if let (Err(e), Some(h)) = (&begun, &handle) {
+                if e.code == "permission_denied" {
+                    forget_scope(&table, h);
+                }
             }
+            begun
         })
     }
 
