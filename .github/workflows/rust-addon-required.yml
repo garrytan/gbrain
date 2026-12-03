@@ -173,8 +173,8 @@ jobs:
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
           PG_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
         run: |
-          # GitHub starts this shell with -e; turn it off so a lane with no Bun summary is still reported.
-          set +e -uo pipefail
+          # Any setup or bookkeeping error stops the step. Only a lane's own exit code is collected instead.
+          set -euo pipefail
           pool="$RUNNER_TEMP/test-pool"
           mkdir -p "$pool"
           : > "$pool/order.txt"
@@ -248,8 +248,8 @@ jobs:
             fi
             ran=$((ran + 1))
             read -r rc secs < "$pool/$id.rc"
-            passed="$(grep -Eo '^ *[0-9]+ pass$' "$pool/$id.log" | tail -n 1 | tr -dc 0-9)"
-            fails="$(grep -Eo '^ *[0-9]+ fail$' "$pool/$id.log" | tail -n 1 | tr -dc 0-9)"
+            passed="$({ grep -Eo '^ *[0-9]+ pass$' "$pool/$id.log" || true; } | tail -n 1 | tr -dc 0-9)"
+            fails="$({ grep -Eo '^ *[0-9]+ fail$' "$pool/$id.log" || true; } | tail -n 1 | tr -dc 0-9)"
             passed="${passed:-0}"; fails="${fails:-0}"
             if [ "$rc" = 0 ] && [ "$fails" = 0 ] && [ "$passed" -gt 0 ]; then
               echo "::group::$name (${secs}s, $passed passed)"; cat "$pool/$id.log"; echo "::endgroup::"
@@ -262,6 +262,11 @@ jobs:
           echo "ran $ran of $total files; ${#failed[@]} failed"
           if [ "${#failed[@]}" -gt 0 ]; then
             printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
+          # A lane list that lost entries would report no failure, so the counts must agree.
+          if [ "$lanes" -eq 0 ] || [ "$total" -ne "$lanes" ] || [ "$ran" -ne "$lanes" ]; then
+            echo "::error::$lanes lanes were defined, $total were scheduled and $ran finished."
             exit 1
           fi
       # A lane that hangs until the step's or the job's timeout never reaches the printout above, so keep every
