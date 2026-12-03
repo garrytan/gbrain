@@ -34,7 +34,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { SQL } from 'bun';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -60,6 +60,8 @@ const ARMS = ['keyword', 'vector', 'hybrid'] as const;
 const ENGINES = ['pglite', 'postgres', 'rust'] as const;
 const CALL_TIMEOUT_MS = 180_000;
 const QUESTION_TIMEOUT_MS = 600_000;
+/** How long a timed-out question may keep running before the engine's run stops. */
+const DRAIN_TIMEOUT_MS = 120_000;
 /** SHA-256 of longmemeval_s_cleaned.json, the file every published LongMemEval-S run in gbrain-evals used. */
 const LME_S_SHA256 = 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442';
 
@@ -331,6 +333,8 @@ async function mcpClient(b: Brain, work: string): Promise<ConformanceClient & { 
  */
 /** The conformance case that checks remote callers never see private facts. */
 const FENCE_CASE = /never leaks private facts to remote callers/i;
+/** The one failure the trusted CLI is expected to give on the fence case: it sees the private fact. Any other detail stays a difference. */
+const FENCE_SEEN_PRIVATE = /^card\.open_threads: must not contain "PRIVATE-SENTINEL"$/;
 
 export function classifyCases(results: Array<{ name: string; verb: string; status: string; detail: string }>, calls: CallRecord[], surface: 'cli' | 'mcp'): CaseRow[] {
   const caseNames = new Set(CONFORMANCE_CASES.map(c => c.name));
@@ -344,7 +348,7 @@ export function classifyCases(results: Array<{ name: string; verb: string; statu
     if (call?.isError) return { ...row, status: 'refuse', detail: errorText({ stdout: call.text, stderr: '' }) } as CaseRow;
     // The CLI is a trusted local caller (OperationContext.remote=false): the fence case is written for remote callers, so
     // the CLI seeing the private fact is the expected answer there. Over MCP the same case is a real check.
-    if (surface === 'cli' && FENCE_CASE.test(r.name)) return { ...row, status: 'expected-difference', detail: `CLI transport is trusted: ${r.detail}` } as CaseRow;
+    if (surface === 'cli' && FENCE_CASE.test(r.name) && FENCE_SEEN_PRIVATE.test(r.detail)) return { ...row, status: 'expected-difference', detail: `CLI transport is trusted: ${r.detail}` } as CaseRow;
     return { ...row, status: 'differ', detail: r.detail } as CaseRow;
   });
 }
@@ -488,6 +492,14 @@ async function snapshotBrain(b: Brain, admin: SQL | null): Promise<Snapshot> {
 export interface QuestionRow { question_id: string; question_type: string; arms: Partial<Record<Arm, { retrieved: string[] } & Metrics>>; error?: string; ms: { restore: number; import: number; embed: number; search: number } }
 export interface LmeResult { questions: number; scored: number; errors: number; first_error?: string; stopped_early?: string; arms: Partial<Record<Arm, Metrics>>; rows: QuestionRow[]; ms: number }
 
+/** True when the promise settles (either way) within ms. */
+export async function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const done = p.then(() => true, () => true);
+  const late = new Promise<boolean>(res => { timer = setTimeout(() => res(false), ms); });
+  return Promise.race([done, late]).finally(() => clearTimeout(timer));
+}
+
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([p, new Promise<T>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout ${ms} ms: ${what}`)), ms); })]).finally(() => clearTimeout(timer));
@@ -581,11 +593,18 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
   let stopped: string | undefined;
   try {
     for (const [i, q] of questions.entries()) {
+      const pending = lmeQuestion(b, snap, q, work, mods.metrics);
       try {
-        rows.push(await withTimeout(lmeQuestion(b, snap, q, work, mods.metrics), QUESTION_TIMEOUT_MS, 'question'));
+        rows.push(await withTimeout(pending, QUESTION_TIMEOUT_MS, 'question'));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         rows.push({ question_id: q.question_id, question_type: q.question_type, arms: {}, error: msg.slice(0, 500), ms: { restore: 0, import: 0, embed: 0, search: 0 } });
+        // A timeout does not stop the question's work. The next restore must not overwrite a store it still uses,
+        // so wait for it to finish; when it does not finish in time, stop this engine's run.
+        if (msg.startsWith('timeout ') && !(await settlesWithin(pending, DRAIN_TIMEOUT_MS))) {
+          stopped = `stopped after question ${i + 1}: it was still running ${(QUESTION_TIMEOUT_MS + DRAIN_TIMEOUT_MS) / 1000} s after it started`;
+          break;
+        }
         // A capability refusal repeats on every question; one is enough to report it.
         if (/engine_capability_missing|does not support/.test(msg)) { stopped = `stopped after question ${i + 1}: the engine refused the import`; break; }
       }
@@ -648,7 +667,36 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike): { url
 
 // ─── Baseline and report ───────────────────────────────────────────
 
-type BaselineFile = { schema: string; recorded: Record<string, unknown>; sample: Record<string, unknown>; engines: Partial<Record<EngineKind, Partial<Record<Arm, Metrics>>>> };
+export type BaselineFile = { schema: string; recorded: Record<string, unknown>; sample: Record<string, unknown>; engines: Partial<Record<EngineKind, Partial<Record<Arm, Metrics>>>> };
+
+/**
+ * Where the scratch brains go: outside any Git worktree. gbrain init refuses to create a content directory inside
+ * another repository (local_conflict), and the report directory is inside the gbrain checkout in CI.
+ */
+export function workParent(env: Record<string, string | undefined> = process.env): string {
+  return env.RUNNER_TEMP?.trim() || tmpdir();
+}
+
+/** The fields that make two samples the same questions. */
+const SAMPLE_KEYS = ['dataset_sha256', 'per_type', 'seed', 'questions'] as const;
+export function sameSample(a: Record<string, unknown> | undefined, b: Record<string, unknown>): boolean {
+  return !!a && SAMPLE_KEYS.every(k => a[k] === b[k]);
+}
+
+/** The baseline metrics for one engine, only when the baseline was recorded on the same sample as this run. */
+export function baselineFor(file: BaselineFile | undefined, sample: Record<string, unknown>, kind: EngineKind): Partial<Record<Arm, Metrics>> | undefined {
+  return file && sameSample(file.sample, sample) ? file.engines[kind] : undefined;
+}
+
+/** A new baseline keeps the engines this run did not measure, when the old one has the same sample. */
+export function nextBaseline(old: BaselineFile | undefined, recorded: Record<string, unknown>, sample: Record<string, unknown>, measured: BaselineFile['engines']): BaselineFile {
+  return { schema: 'engine-pregate-baseline/1', recorded, sample, engines: { ...(old && sameSample(old.sample, sample) ? old.engines : {}), ...measured } };
+}
+
+/** The embedding endpoint as scheme, host and port: user information, path and query can hold a credential. */
+export function endpointLabel(url: string): string {
+  try { const u = new URL(url); return `${u.protocol}//${u.host}`; } catch { return 'unparsed URL'; }
+}
 
 export function compareToBaseline(now: Partial<Record<Arm, Metrics>>, base: Partial<Record<Arm, Metrics>> | undefined) {
   const out: Partial<Record<Arm, Partial<Record<keyof Metrics, { now: number; baseline: number | null; delta: number | null }>>>> = {};
@@ -668,6 +716,8 @@ export interface EngineReport {
   engine: EngineKind;
   ran: boolean;
   not_run_reason?: string;
+  /** An error that stopped this engine's checks; the other engines still run and report. */
+  error?: string;
   init_path?: string;
   init?: Step;
   init_note?: string;
@@ -682,21 +732,21 @@ const fmt = (n: number | null | undefined) => (n === null || n === undefined || 
 const fmtDelta = (n: number | null) => (n === null ? 'no baseline' : (n >= 0 ? '+' : '') + n.toFixed(3));
 const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ').slice(0, 300);
 
-export function renderMarkdown(r: { started_at: string; gbrain: Record<string, unknown>; addon: Record<string, unknown>; embedding: Record<string, unknown>; sample: Record<string, unknown>; engines: EngineReport[]; ms: number }): string {
+export function renderMarkdown(r: { started_at: string; gbrain: Record<string, unknown>; addon: Record<string, unknown>; embedding: Record<string, unknown>; sample: Record<string, unknown>; baseline?: { same_sample: boolean }; engines: EngineReport[]; ms: number }): string {
   const L: string[] = [];
   L.push('# Engine pre-gate', '');
   L.push(`Run ${r.started_at}, gbrain ${r.gbrain.version} at ${String(r.gbrain.commit).slice(0, 12)}, ${(r.ms / 60000).toFixed(1)} min. Report only: no quality threshold.`, '');
   L.push(`Rust addon: ${r.addon.present ? `present (${r.addon.path})` : '**missing**'}. Embedding: ${r.embedding.model}, ${r.embedding.cost}.`, '');
   L.push('## Summary', '', '| Engine | Init | Managed storage (information) | Import smoke | Verbs CLI (pass/refuse/differ/expected-difference/skip) | Verbs MCP | LME scored | LME errors |', '|---|---|---|---|---|---|---|---|');
   for (const e of r.engines) {
-    if (!e.ran) { L.push(`| ${e.engine} | not run: ${cell(e.not_run_reason ?? '')} | | | | | | |`); continue; }
+    if (!e.ran) { L.push(`| ${e.engine} | not run: ${cell(e.not_run_reason ?? e.error ?? '')} | | | | | | |`); continue; }
     const smoke = e.import_smoke ? (['import', 'get', 'search', 'list'] as const).map(k => `${k} ${e.import_smoke![k].status}`).join(', ') : 'not run';
     const tally = (s?: SurfaceResult) => s ? (s.error ? `error: ${cell(s.error)}` : (['pass', 'refuse', 'differ', 'expected-difference', 'skip'] as const).map(st => s.cases.filter(c => c.status === st).length).join('/')) : 'not run';
     L.push(`| ${e.engine} | ${e.init?.status}${e.init_note ? ' (fallback, see below)' : ''} | ${e.managed_storage ? (e.managed_storage.present ? 'yes' : 'none') : 'n/a'} | ${smoke} | ${tally(e.verbs?.cli)} | ${tally(e.verbs?.mcp)} | ${e.lme ? `${e.lme.scored}/${e.lme.questions}` : 'not run'} | ${e.lme?.errors ?? ''} |`);
   }
   L.push('');
   L.push('## LongMemEval-S retrieval (top 5, session level, abstention questions excluded)', '');
-  L.push(`Sample: ${r.sample.questions} questions (${r.sample.per_type} per type, seed ${r.sample.seed}), dataset sha256 ${String(r.sample.dataset_sha256).slice(0, 16)}.`, '');
+  L.push(`Sample: ${r.sample.questions} questions (${r.sample.per_type} per type, seed ${r.sample.seed}), dataset sha256 ${String(r.sample.dataset_sha256).slice(0, 16)}.${r.baseline && !r.baseline.same_sample ? ' The stored baseline was recorded on another sample, so no delta is shown.' : ''}`, '');
   L.push('| Engine | Arm | P@5 | R@5 | MRR | nDCG@5 | vs baseline (P@5 / R@5 / MRR / nDCG@5) |', '|---|---|---|---|---|---|---|');
   for (const e of r.engines) {
     if (!e.lme) continue;
@@ -712,6 +762,7 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
   for (const e of r.engines) {
     if (!e.ran) continue;
     L.push(`## ${e.engine}`, '', `Init path: ${e.init_path}.${e.init?.detail ? ` Init: ${e.init.status}: ${cell(e.init.detail)}` : ''}${e.init_note ? ` First init: ${cell(e.init_note.replace(/\.+$/, ''))}. Only the keyword arm runs.` : ''}`, '');
+    if (e.error) L.push(`Error that stopped this engine's checks: ${cell(e.error)}`, '');
     if (e.managed_storage) L.push(`Managed storage (information, not a check): ${e.managed_storage.present ? 'yes' : 'none'}, ${cell(e.managed_storage.detail)}.`, '');
     if (e.import_smoke) {
       L.push('| Import smoke step | Result | Detail |', '|---|---|---|');
@@ -750,7 +801,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const t0 = performance.now();
   const log = (s: string) => process.stderr.write(`[pregate] ${s}\n`);
   mkdirSync(o.out, { recursive: true });
-  const work = mkdtempSync(join(o.out, 'work-'));
+  const work = mkdtempSync(join(workParent(), 'engine-pregate-'));
   const tag = `${process.pid}_${Math.random().toString(36).slice(2, 6)}`;
 
   const mods: EvalsModules = {
@@ -769,6 +820,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
 
   const admin = o.pgUrl ? new SQL(o.pgUrl, { max: 1 }) : null;
   const engines: EngineReport[] = [];
+  const sample = { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256 };
+  const baselineFile = existsSync(BASELINE) ? (JSON.parse(readFileSync(BASELINE, 'utf8')) as BaselineFile) : undefined;
+  const baselineMatches = sameSample(baselineFile?.sample, sample);
   try {
     for (const kind of o.engines) {
       const te = performance.now();
@@ -776,33 +830,41 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       engines.push(rep);
       if (kind === 'postgres' && !admin) { rep.not_run_reason = 'no Postgres server (--pg-url)'; continue; }
       if (kind === 'rust' && !o.addon) { rep.not_run_reason = 'the Rust addon is missing (build it with bun run rust:build)'; continue; }
-      log(`${kind}: gbrain init`);
-      const b = await initBrain(kind, o, work, admin, tag);
-      rep.ran = true;
-      rep.init_path = b.init_path;
-      rep.init = b.init;
-      if (b.init_note) rep.init_note = b.init_note;
-      if (b.managed_storage) rep.managed_storage = b.managed_storage;
-      if (b.init.status === 'pass') {
-        log(`${kind}: import smoke`);
-        rep.import_smoke = await importSmoke(b, work);
-        log(`${kind}: verb cases over CLI and MCP`);
-        rep.verbs = { cli: await conformance(b, work, 'cli'), mcp: await conformance(b, work, 'mcp') };
-        log(`${kind}: LongMemEval-S retrieval`);
-        // A second fresh init for retrieval, so the smoke and verb writes never reach the LongMemEval stores.
-        const lmeBrain = await initBrain(kind, o, join(work, 'lme'), admin, `${tag}_lme`);
-        if (lmeBrain.init.status !== 'pass') {
-          rep.lme = { questions: questions.length, scored: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, arms: {}, ms: 0, vs_baseline: {} };
-        } else {
-          const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log);
-          const { rows, ...rest } = lme;
-          writeFileSync(join(o.out, `lme-rows-${kind}.json`), JSON.stringify(rows, null, 1));
-          const base = existsSync(BASELINE) ? (JSON.parse(readFileSync(BASELINE, 'utf8')) as BaselineFile).engines[kind] : undefined;
-          rep.lme = { ...rest, vs_baseline: compareToBaseline(lme.arms, base) };
+      try {
+        log(`${kind}: gbrain init`);
+        const b = await initBrain(kind, o, work, admin, tag);
+        rep.ran = true;
+        rep.init_path = b.init_path;
+        rep.init = b.init;
+        if (b.init_note) rep.init_note = b.init_note;
+        if (b.managed_storage) rep.managed_storage = b.managed_storage;
+        if (b.init.status === 'pass') {
+          log(`${kind}: import smoke`);
+          rep.import_smoke = await importSmoke(b, work);
+          log(`${kind}: verb cases over CLI and MCP`);
+          rep.verbs = { cli: await conformance(b, work, 'cli'), mcp: await conformance(b, work, 'mcp') };
+          log(`${kind}: LongMemEval-S retrieval`);
+          // A second fresh init for retrieval, so the smoke and verb writes never reach the LongMemEval stores.
+          const lmeBrain = await initBrain(kind, o, join(work, 'lme'), admin, `${tag}_lme`);
+          if (lmeBrain.init.status !== 'pass') {
+            rep.lme = { questions: questions.length, scored: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, arms: {}, ms: 0, vs_baseline: {} };
+          } else {
+            const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log);
+            const { rows, ...rest } = lme;
+            writeFileSync(join(o.out, `lme-rows-${kind}.json`), JSON.stringify(rows, null, 1));
+            rep.lme = { ...rest, vs_baseline: compareToBaseline(lme.arms, baselineFor(baselineFile, sample, kind)) };
+          }
+          if (lmeBrain.pgDatabase) await admin!.unsafe(`DROP DATABASE IF EXISTS "${lmeBrain.pgDatabase}" WITH (FORCE)`).catch(() => {});
         }
-        if (lmeBrain.pgDatabase) await admin!.unsafe(`DROP DATABASE IF EXISTS "${lmeBrain.pgDatabase}" WITH (FORCE)`).catch(() => {});
+      } catch (e) {
+        rep.error = (e instanceof Error ? e.message : String(e)).slice(0, 500);
+        log(`${kind}: error: ${rep.error}`);
+      } finally {
+        // initBrain names the databases from the tag; drop both even when an error skipped the drops above.
+        if (kind === 'postgres' && admin) {
+          for (const db of [`pregate_${tag}_pg`, `pregate_${tag}_lme_pg`]) await admin.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`).catch(() => {});
+        }
       }
-      if (b.pgDatabase) await admin!.unsafe(`DROP DATABASE IF EXISTS "${b.pgDatabase}" WITH (FORCE)`).catch(() => {});
       rep.ms = performance.now() - te;
       log(`${kind}: done in ${(rep.ms / 1000).toFixed(0)} s`);
     }
@@ -817,20 +879,19 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     gbrain: { version: readFileSync(join(REPO, 'VERSION'), 'utf8').trim(), commit: git(['rev-parse', 'HEAD']) },
     gbrain_evals: { commit: Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: o.evals }).stdout.toString().trim() || 'unknown', files: ['eval/runner/metrics.ts', 'eval/runner/longmemeval-cache.ts'] },
     addon: { present: !!o.addon, path: o.addon, target: detectAddonTarget() },
-    embedding: { model: EMBED_MODEL, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${ollamaUpstream}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() } },
-    sample: { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256 },
+    embedding: { model: EMBED_MODEL, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${endpointLabel(ollamaUpstream)}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() } },
+    sample,
+    baseline: { path: 'scripts/engine-pregate-baseline.json', same_sample: baselineMatches },
     engines,
     ms: performance.now() - t0,
   };
   writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   writeFileSync(join(o.out, 'report.md'), renderMarkdown(report));
   if (o.writeBaseline) {
-    const baseline: BaselineFile = {
-      schema: 'engine-pregate-baseline/1',
-      recorded: { at: report.started_at, gbrain_version: report.gbrain.version, gbrain_commit: report.gbrain.commit },
-      sample: { ...report.sample, embedding: EMBED_MODEL, top_k: TOP_K },
-      engines: Object.fromEntries(engines.filter(e => e.lme && Object.keys(e.lme.arms).length > 0).map(e => [e.engine, e.lme!.arms])),
-    };
+    const baseline = nextBaseline(baselineFile,
+      { at: report.started_at, gbrain_version: report.gbrain.version, gbrain_commit: report.gbrain.commit },
+      { ...report.sample, embedding: EMBED_MODEL, top_k: TOP_K },
+      Object.fromEntries(engines.filter(e => e.lme && Object.keys(e.lme.arms).length > 0).map(e => [e.engine, e.lme!.arms])));
     writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n');
   }
   rmSync(work, { recursive: true, force: true });

@@ -134,7 +134,12 @@ jobs:
           key: ${{ steps.cachename.outputs.cargo }}
           restore-keys: |
             rust-pregate-${{ runner.os }}-${{ runner.arch }}-
+      # The cache restores rust/target, which can hold an addon an older commit built. Remove it
+      # first, so a failed build leaves no addon and the last step fails.
+      - name: Remove a cached addon
+        run: rm -rf rust/target/addon
       - name: Build the Rust addon
+        id: rustbuild
         if: steps.toolchain.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 30
@@ -186,9 +191,11 @@ jobs:
             .context/engine-pregate/lme-rows-*.json
           if-no-files-found: warn
       - name: Fail when the Rust addon is missing
+        env:
+          BUILD_OUTCOME: ${{ steps.rustbuild.outcome }}
         run: |
           present="$(jq -r .addon.present "$OUT/report.json" 2>/dev/null || echo unknown)"
-          if [ "$present" != "true" ]; then
+          if [ "$BUILD_OUTCOME" != "success" ] || [ "$present" != "true" ]; then
             echo "::error::The Rust addon is missing (bun run rust:build failed or did not run), so the Rust engine was not checked."
             exit 1
           fi

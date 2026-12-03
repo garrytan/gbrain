@@ -9,11 +9,19 @@
  * 3. Protects: the stored baseline matches the sample the nightly workflow draws (same dataset hash, same questions
  *    per type) and holds every metric for every arm of the engines it compares.
  *    Regression: a workflow edit that changes the sample would compare the night's numbers with another sample's.
+ * 4. Protects: a question that timed out is waited for before the next restore, and the Rust check fails when this
+ *    run's build failed, even if the cache restored an addon an older commit built.
+ *    Regression: an overlapping restore would corrupt later scores; a stale addon would pass a broken build.
+ * 5. Protects: a delta is shown only against a baseline of the same sample, a partial baseline refresh keeps the
+ *    engines it did not measure, and the report names the embedding endpoint without user information or query.
+ *    Regression: deltas against other questions, a baseline that loses Postgres, or a credential in report.json.
+ * 6. Protects: the scratch brains are created outside the gbrain checkout, where gbrain init accepts them.
+ *    Regression: a work directory under the report directory makes every init refuse with local_conflict.
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { classifyCases, compareToBaseline, startEmbedProxy, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
+import { baselineFor, classifyCases, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 
 const fence = CONFORMANCE_CASES.find(c => /never leaks private facts to remote callers/.test(c.name))!;
@@ -37,6 +45,11 @@ describe('classifyCases', () => {
     expect(cli.status).toBe('expected-difference');
     expect(cli.detail).toStartWith('CLI transport is trusted');
     expect(classifyCases(results, call, 'mcp')[0].status).toBe('differ');
+  });
+
+  test('the fence case over the CLI stays a difference when it fails for any other reason', () => {
+    const results = [{ name: fence.name, verb: fence.verb, status: 'fail', detail: 'response is not JSON' }];
+    expect(classifyCases(results, [{ name: 'entity', isError: false, text: 'invalid' }], 'cli')[0].status).toBe('differ');
   });
 
   test('any other failing CLI case stays a difference', () => {
@@ -95,5 +108,57 @@ describe('scripts/engine-pregate-baseline.json', () => {
         }
       }
     }
+  });
+});
+
+describe('timeouts and the Rust build check', () => {
+  test('settlesWithin reports whether a question finished within the wait', async () => {
+    expect(await settlesWithin(Promise.resolve(1), 50)).toBe(true);
+    expect(await settlesWithin(Promise.reject(new Error('x')), 50)).toBe(true);
+    expect(await settlesWithin(new Promise(() => {}), 20)).toBe(false);
+  });
+
+  test('the workflow removes a cached addon before the build and fails unless this run built it', () => {
+    const wf = readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8');
+    const remove = wf.indexOf('rm -rf rust/target/addon');
+    const build = wf.indexOf('run: bun run rust:build');
+    expect(remove).toBeGreaterThan(wf.indexOf('rust/target\n'));
+    expect(remove).toBeLessThan(build);
+    expect(wf).toContain('id: rustbuild');
+    expect(wf).toContain('BUILD_OUTCOME: ${{ steps.rustbuild.outcome }}');
+    expect(wf).toContain('[ "$BUILD_OUTCOME" != "success" ]');
+  });
+});
+
+describe('baseline sample and report endpoint', () => {
+  const sample = { dataset_sha256: 'abc', per_type: 8, seed: 42, questions: 48 };
+  const m = { p_at_5: 0.3, r_at_5: 0.9, mrr: 0.8, ndcg_at_5: 0.8 };
+  const file: BaselineFile = { schema: 'engine-pregate-baseline/1', recorded: {}, sample, engines: { pglite: { keyword: m }, postgres: { keyword: m } } };
+
+  test('a baseline of another sample gives no comparison', () => {
+    expect(baselineFor(file, sample, 'pglite')).toEqual({ keyword: m });
+    expect(baselineFor(file, { ...sample, per_type: 2, questions: 12 }, 'pglite')).toBeUndefined();
+    expect(compareToBaseline({ keyword: m }, baselineFor(file, { ...sample, seed: 7 }, 'pglite')).keyword!.p_at_5!.delta).toBeNull();
+  });
+
+  test('a partial refresh keeps the engines it did not measure, only on the same sample', () => {
+    const fresh = { pglite: { keyword: { ...m, p_at_5: 0.4 } } };
+    expect(Object.keys(nextBaseline(file, {}, sample, fresh).engines).sort()).toEqual(['pglite', 'postgres']);
+    expect(nextBaseline(file, {}, sample, fresh).engines.pglite!.keyword!.p_at_5).toBe(0.4);
+    expect(Object.keys(nextBaseline(file, {}, { ...sample, seed: 7 }, fresh).engines)).toEqual(['pglite']);
+  });
+
+  test('the endpoint label drops user information, path and query', () => {
+    expect(endpointLabel('http://user:secret@host.example:8443/v1?token=x')).toBe('http://host.example:8443');
+    expect(endpointLabel('http://localhost:11434/v1')).toBe('http://localhost:11434');
+  });
+});
+
+describe('workParent', () => {
+  test('puts the scratch brains outside any Git worktree', () => {
+    expect(workParent({ RUNNER_TEMP: '/runner/_temp' })).toBe('/runner/_temp');
+    const dir = workParent({});
+    const git = Bun.spawnSync(['git', '-C', dir, 'rev-parse', '--show-toplevel']);
+    expect(git.exitCode).not.toBe(0);
   });
 });
