@@ -342,6 +342,8 @@ async function classifySubjectPages(ctx: OperationContext, sourceId: string, abo
  */
 export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: string, about?: readonly string[], opts: { pin?: boolean } = {}): Promise<{ checked: number; replaced: string[] }> {
   const wanted = about?.length ? new Set(aboutOf(about)) : null;
+  // A remote caller's preview places each record as its write will: a subject page the caller cannot read classifies nothing.
+  const subjectHidden = ctx.remote !== false ? (slug: string) => remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug) : undefined;
   const replaced: string[] = [];
   let checked = 0;
   for (let after: string | undefined; ;) {
@@ -355,7 +357,8 @@ export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: s
       const fm = { ...(snap.page.frontmatter ?? {}) };
       const before = JSON.stringify([fm.household_audience ?? null, fm.readable_by ?? null]);
       if (opts.pin && fm.household_audience !== 'adults') fm.audience = 'adults';
-      await placeHouseholdFrontmatter(ctx.engine, sourceId, fm, snap.tags, { slug: row.slug, type: snap.page.type, frontmatter: snap.page.frontmatter, deleted_at: snap.page.deleted_at });
+      await placeHouseholdFrontmatter(ctx.engine, sourceId, fm, snap.tags, { slug: row.slug, type: snap.page.type, frontmatter: snap.page.frontmatter, deleted_at: snap.page.deleted_at },
+        undefined, subjectHidden);
       if (JSON.stringify([fm.household_audience ?? null, fm.readable_by ?? null]) === before) continue;
       assertInlineBody(snap.page, 'household_replace');
       await submitPageMutation(ctx, { operation: 'put_page', params: { slug: row.slug, source_id: sourceId, expected_revision: snap.revision,
