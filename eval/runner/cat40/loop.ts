@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto';
 import { CHAT_PRICE_OVERRIDES, responseUsd } from '../budget-ledger.ts';
 import { compatDeadlineMs } from '../metering-proxy.ts';
-import { COMPAT_PROVIDERS, assertMetered, classifyCompatError, compatError, compatMayHaveBilled, compatRequest, parseCompatResponse, type CompatMessage, type CompatToolCall } from '../providers/openai-compatible.ts';
+import { COMPAT_PROVIDERS, assertMetered, classifyCompatError, compatError, compatMayHaveBilled, compatModelRow, compatRequest, parseCompatResponse, type CompatMessage, type CompatToolCall } from '../providers/openai-compatible.ts';
 import { normalizeUsage } from '../q1/usage.ts';
 import { normalizeFinish, normalizeUsage as receiptUsage, receipt, responseMeta, usageSourceOf, type ReceiptRequest, type UsageReceipt } from '../usage-receipt.ts';
 
@@ -168,6 +168,27 @@ export interface LoopConfig {
   effort?: string;
   /** Called once per provider attempt, retries included, with the parsed response or the error (for usage receipts). */
   onAttempt?: (a: ProviderAttempt) => void;
+  /**
+   * Opt-in shared prefix string for cross-question prompt caching (for example, a world id or system+world prefix).
+   * When set, prompt_cache_key hashes model + system + promptCachePrefix ONLY (excluding per-question user text)
+   * on both OpenAI Responses and OpenAI-compatible providers that support prompt_cache_key.
+   */
+  promptCachePrefix?: string;
+  /**
+   * Opt-in symmetric wrap-up turn: when maxTurns ends without submit_answer, run one extra turn with all tools still
+   * declared (preserving prompt cache prefix) and tool_choice: 'auto' across every provider, programmatically rejecting
+   * any non-submit_answer tool call with an immediate reminder to call submit_answer.
+   */
+  wrapUpTurn?: boolean;
+  /** Opt-in per-tool-call observer receiving turn and parallel batch metadata. */
+  onToolEvent?: (ev: ToolCallEvent) => void;
+}
+
+export interface ToolCallEvent extends ToolEvent {
+  turn: number;
+  batch_index: number;
+  batch_size: number;
+  submitted?: boolean;
 }
 
 export interface ProviderAttempt {
@@ -190,6 +211,25 @@ export type ScriptedModel = (history: Array<{ name: string; args: Record<string,
 export const DEFAULT_MAX_TURNS = 16;
 /** Sent once when a model stops without calling a tool; harnesses enforce structured output the same way. */
 export const NUDGE = 'Please call submit_answer now with your final answer.';
+export const WRAP_UP_PROMPT = 'Turn limit reached. Call submit_answer now with your best grounded answer based on the evidence you have gathered. Any other tool call will be rejected.';
+export const WRAP_UP_REJECT_MSG = 'Wrap-up turn: non-submit tools are disabled. Call submit_answer now with your final answer.';
+
+/** Effective output token limit enforcing Math.max(8192, provider.output_floor) across all four providers. */
+export function effectiveMaxOutputTokens(model: string, requested?: number): number {
+  const p = provider(model);
+  const base = Math.max(requested ?? 8192, 8192);
+  if (p === 'particle' || p === 'gemini') {
+    const floor = compatModelRow(p, model)?.row.output_floor ?? 16_000;
+    return Math.max(base, floor);
+  }
+  if (p === 'anthropic') return Math.max(base, 4096);
+  return base;
+}
+
+/** Shared-prefix-only prompt_cache_key when cfg.promptCachePrefix is set; null otherwise. */
+export function sharedPromptCacheKey(model: string, system: string, sharedPrefix: string): string {
+  return createHash('sha256').update(`cat40\u0000${model}\u0000${system}\u0000${sharedPrefix}`).digest('hex').slice(0, 32);
+}
 
 export function provider(model: string): 'anthropic' | 'openai' | 'particle' | 'gemini' {
   if (model.startsWith('claude')) return 'anthropic';
@@ -311,9 +351,19 @@ export async function runAgent(cfg: LoopConfig): Promise<AgentRun> {
   if (submitTool.name !== SUBMIT_TOOL.name) throw new Error(`submitTool must be named ${SUBMIT_TOOL.name}`);
   const specs = (): ToolSpec[] => [...cfg.arm.tools(), submitTool];
 
-  const execute = async (name: string, args: Record<string, unknown>): Promise<{ text: string; submitted: boolean }> => {
+  const execute: Exec = async (name, args, ctx) => {
+    const turn = ctx?.turn ?? run.turns;
+    const batch_index = ctx?.batchIndex ?? 0;
+    const batch_size = ctx?.batchSize ?? 1;
+    if (ctx?.wrapUp && name !== 'submit_answer') {
+      const ev: ToolEvent = { name, args, ms: 0, chars: WRAP_UP_REJECT_MSG.length, truncated: false, error: 'wrap_up_rejected', result: WRAP_UP_REJECT_MSG };
+      run.tools.push(ev);
+      cfg.onToolEvent?.({ ...ev, turn, batch_index, batch_size, submitted: false });
+      return { text: WRAP_UP_REJECT_MSG, submitted: false };
+    }
     if (name === 'submit_answer') {
       run.final = args as SubmitPayload;
+      cfg.onToolEvent?.({ name, args, ms: 0, chars: 17, truncated: false, result: 'Answer submitted.', turn, batch_index, batch_size, submitted: true });
       return { text: 'Answer submitted.', submitted: true };
     }
     const s = Date.now();
@@ -327,7 +377,9 @@ export async function runAgent(cfg: LoopConfig): Promise<AgentRun> {
     const ms = Date.now() - s;
     run.tool_ms += ms;
     const capped = cap(result, maxChars);
-    run.tools.push({ name, args, ms, chars: result.length, truncated: capped.truncated, error, result: capped.text });
+    const ev: ToolEvent = { name, args, ms, chars: result.length, truncated: capped.truncated, error, result: capped.text };
+    run.tools.push(ev);
+    cfg.onToolEvent?.({ ...ev, turn, batch_index, batch_size, submitted: false });
     return { text: capped.text, submitted: false };
   };
 
@@ -337,9 +389,18 @@ export async function runAgent(cfg: LoopConfig): Promise<AgentRun> {
       for (let turn = 0; turn < maxTurns; turn++) {
         run.turns++;
         const next = cfg.scripted(history);
-        const r = await execute(next.name, next.args);
+        const r = await execute(next.name, next.args, { turn: run.turns, batchIndex: 0, batchSize: 1 });
         history.push({ ...next, result: r.text });
         if (r.submitted) { run.stop = 'submitted'; break; }
+      }
+      if (cfg.wrapUpTurn && run.stop !== 'submitted') {
+        for (let w = 0; w < 2; w++) {
+          run.turns++;
+          const next = cfg.scripted(history);
+          const r = await execute(next.name, next.args, { turn: run.turns, batchIndex: 0, batchSize: 1, wrapUp: true });
+          history.push({ ...next, result: r.text });
+          if (r.submitted) { run.stop = 'submitted'; break; }
+        }
       }
     } else if (provider(cfg.model) === 'anthropic') {
       await anthropicLoop(cfg, run, specs, execute, maxTurns, fetchImpl);
@@ -378,7 +439,8 @@ function addUsage(run: AgentRun, usage: unknown) {
   run.usd += responseUsd(p, run.model, { usage }) ?? 0;
 }
 
-type Exec = (name: string, args: Record<string, unknown>) => Promise<{ text: string; submitted: boolean }>;
+type ExecCtx = { turn?: number; batchIndex?: number; batchSize?: number; wrapUp?: boolean };
+type Exec = (name: string, args: Record<string, unknown>, ctx?: ExecCtx) => Promise<{ text: string; submitted: boolean }>;
 
 /** cfg.onAttempt with billed non-2xx usage accounting and the loop's turn and sent request attached to every attempt. */
 function attemptHook(cfg: LoopConfig, run: AgentRun, request: () => ReceiptRequest): (a: ProviderAttempt) => void {
@@ -448,8 +510,44 @@ async function anthropicLoop(cfg: LoopConfig, run: AgentRun, specs: () => ToolSp
     }
     const results: Array<Record<string, unknown>> = [];
     let submitted = false;
-    for (const c of calls) {
-      const r = await execute(String(c.name), (c.input ?? {}) as Record<string, unknown>);
+    for (let i = 0; i < calls.length; i++) {
+      const c = calls[i]!;
+      const r = await execute(String(c.name), (c.input ?? {}) as Record<string, unknown>, { turn: run.turns, batchIndex: i, batchSize: calls.length });
+      results.push({ type: 'tool_result', tool_use_id: c.id, content: r.text });
+      submitted ||= r.submitted;
+    }
+    if (submitted) { run.stop = 'submitted'; return; }
+    messages.push({ role: 'user', content: results });
+  }
+  if (!cfg.wrapUpTurn) return;
+  messages.push({ role: 'user', content: [{ type: 'text', text: WRAP_UP_PROMPT }] });
+  for (let w = 0; w < 2; w++) {
+    run.turns++;
+    for (const m of messages) for (const c of m.content) delete c.cache_control;
+    const last = messages[messages.length - 1].content;
+    last[last.length - 1].cache_control = { type: 'ephemeral' };
+    const s = Date.now();
+    const res = await postJson(fetchImpl, 'https://api.anthropic.com/v1/messages', headers, {
+      model: cfg.model, max_tokens: cfg.maxOutputTokens ?? 8192,
+      system: [{ type: 'text', text: cfg.system, cache_control: { type: 'ephemeral' } }], tools: currentTools(), tool_choice: { type: 'auto' }, messages,
+      ...(cfg.effort !== undefined ? { output_config: { effort: cfg.effort } } : {}),
+    }, onAttempt);
+    run.model_ms += Date.now() - s;
+    addUsage(run, res.usage);
+    addServed(run, res.model);
+    const content = (res.content ?? []) as Array<Record<string, unknown>>;
+    messages.push({ role: 'assistant', content });
+    const calls = content.filter(c => c.type === 'tool_use');
+    if (!calls.length) {
+      run.text = content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+      if (w === 0) { messages.push({ role: 'user', content: [{ type: 'text', text: NUDGE }] }); continue; }
+      return;
+    }
+    const results: Array<Record<string, unknown>> = [];
+    let submitted = false;
+    for (let i = 0; i < calls.length; i++) {
+      const c = calls[i]!;
+      const r = await execute(String(c.name), (c.input ?? {}) as Record<string, unknown>, { turn: run.turns, batchIndex: i, batchSize: calls.length, wrapUp: true });
       results.push({ type: 'tool_result', tool_use_id: c.id, content: r.text });
       submitted ||= r.submitted;
     }
@@ -463,6 +561,7 @@ async function openaiLoop(cfg: LoopConfig, run: AgentRun, specs: () => ToolSpec[
   const headers = { authorization: `Bearer ${process.env.OPENAI_API_KEY ?? ''}` };
   const request = sentRequest(cfg.effort, 'max_output_tokens', cfg.maxOutputTokens ?? 16_000);
   const onAttempt = attemptHook(cfg, run, () => request);
+  const promptCacheKey = cfg.promptCachePrefix !== undefined ? sharedPromptCacheKey(cfg.model, cfg.system, cfg.promptCachePrefix) : undefined;
   let input: unknown[] = [{ role: 'user', content: cfg.user }];
   let nudged = false;
   for (let turn = 0; turn < maxTurns; turn++) {
@@ -470,7 +569,9 @@ async function openaiLoop(cfg: LoopConfig, run: AgentRun, specs: () => ToolSpec[
     const s = Date.now();
     const res = await postJson(fetchImpl, 'https://api.openai.com/v1/responses', headers, {
       model: cfg.model, instructions: cfg.system, input, tools: currentTools(), max_output_tokens: cfg.maxOutputTokens ?? 16_000,
-      ...(cfg.effort !== undefined ? { reasoning: { effort: cfg.effort } } : {}), store: false, include: ['reasoning.encrypted_content'],
+      ...(cfg.effort !== undefined ? { reasoning: { effort: cfg.effort } } : {}),
+      ...(promptCacheKey !== undefined ? { prompt_cache_key: promptCacheKey } : {}),
+      store: false, include: ['reasoning.encrypted_content'],
     }, onAttempt);
     run.model_ms += Date.now() - s;
     addUsage(run, res.usage);
@@ -486,10 +587,45 @@ async function openaiLoop(cfg: LoopConfig, run: AgentRun, specs: () => ToolSpec[
     }
     const outputs: unknown[] = [];
     let submitted = false;
-    for (const c of calls) {
+    for (let i = 0; i < calls.length; i++) {
+      const c = calls[i]!;
       let args: Record<string, unknown> = {};
       try { args = JSON.parse(String(c.arguments ?? '{}')); } catch { args = {}; }
-      const r = await execute(String(c.name), args);
+      const r = await execute(String(c.name), args, { turn: run.turns, batchIndex: i, batchSize: calls.length });
+      outputs.push({ type: 'function_call_output', call_id: c.call_id, output: r.text });
+      submitted ||= r.submitted;
+    }
+    if (submitted) { run.stop = 'submitted'; return; }
+    input = [...input, ...output, ...outputs];
+  }
+  if (!cfg.wrapUpTurn) return;
+  input = [...input, { role: 'user', content: WRAP_UP_PROMPT }];
+  for (let w = 0; w < 2; w++) {
+    run.turns++;
+    const s = Date.now();
+    const res = await postJson(fetchImpl, 'https://api.openai.com/v1/responses', headers, {
+      model: cfg.model, instructions: cfg.system, input, tools: currentTools(), tool_choice: 'auto', max_output_tokens: cfg.maxOutputTokens ?? 16_000,
+      ...(cfg.effort !== undefined ? { reasoning: { effort: cfg.effort } } : {}),
+      ...(promptCacheKey !== undefined ? { prompt_cache_key: promptCacheKey } : {}),
+      store: false, include: ['reasoning.encrypted_content'],
+    }, onAttempt);
+    run.model_ms += Date.now() - s;
+    addUsage(run, res.usage);
+    addServed(run, res.model);
+    const output = (res.output ?? []) as Array<Record<string, unknown>>;
+    const calls = output.filter(o => o.type === 'function_call');
+    if (!calls.length) {
+      run.text = output.filter(o => o.type === 'message').flatMap(o => (o.content as Array<Record<string, unknown>>) ?? []).map(c => c.text).join('\n');
+      if (w === 0) { input = [...input, ...output, { role: 'user', content: NUDGE }]; continue; }
+      return;
+    }
+    const outputs: unknown[] = [];
+    let submitted = false;
+    for (let i = 0; i < calls.length; i++) {
+      const c = calls[i]!;
+      let args: Record<string, unknown> = {};
+      try { args = JSON.parse(String(c.arguments ?? '{}')); } catch { args = {}; }
+      const r = await execute(String(c.name), args, { turn: run.turns, batchIndex: i, batchSize: calls.length, wrapUp: true });
       outputs.push({ type: 'function_call_output', call_id: c.call_id, output: r.text });
       submitted ||= r.submitted;
     }
@@ -501,7 +637,7 @@ async function openaiLoop(cfg: LoopConfig, run: AgentRun, specs: () => ToolSpec[
 /**
  * Particle: Chat Completions with tools as functions and `tool_choice: auto`, the system prompt as the first message,
  * assistant tool-call turns echoed without their `reasoning_content`, tool results as `role: tool`, and one
- * `prompt_cache_key` per conversation (the hash of its system prompt and first user message). The turn cap, nudge,
+ * `prompt_cache_key` per conversation (or shared-prefix-only when `cfg.promptCachePrefix` is set). The turn cap, nudge,
  * retries and stop rules are the other branches'. A tool call whose arguments are not a JSON object runs with `{}`, as
  * the OpenAI branch does, and its turn is counted in `unparseable_tool_turns`.
  */
@@ -512,7 +648,9 @@ async function compatLoop(prov: 'particle' | 'gemini', cfg: LoopConfig, run: Age
   }
   const currentTools = toolList(cfg, () => specs().map(s => ({ type: 'function' as const, function: { name: s.name, description: s.description, parameters: s.input_schema } })));
   const messages: CompatMessage[] = [{ role: 'system', content: cfg.system }, { role: 'user', content: cfg.user }];
-  const promptCacheKey = createHash('sha256').update(`cat40\u0000${cfg.model}\u0000${cfg.system}\u0000${cfg.user}`).digest('hex').slice(0, 32);
+  const promptCacheKey = cfg.promptCachePrefix !== undefined
+    ? sharedPromptCacheKey(cfg.model, cfg.system, cfg.promptCachePrefix)
+    : createHash('sha256').update(`cat40\u0000${cfg.model}\u0000${cfg.system}\u0000${cfg.user}`).digest('hex').slice(0, 32);
   let nudged = false;
   for (let turn = 0; turn < maxTurns; turn++) {
     run.turns++;
@@ -542,14 +680,58 @@ async function compatLoop(prov: 'particle' | 'gemini', cfg: LoopConfig, run: Age
     }
     let submitted = false;
     let unparseable = false;
-    for (const c of calls) {
+    for (let i = 0; i < calls.length; i++) {
+      const c = calls[i]!;
       let args: Record<string, unknown> = {};
       try {
         const parsed: unknown = JSON.parse(c.function.arguments || '{}');
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
         else unparseable = true;
       } catch { unparseable = true; }
-      const r = await execute(c.function.name, args);
+      const r = await execute(c.function.name, args, { turn: run.turns, batchIndex: i, batchSize: calls.length });
+      messages.push({ role: 'tool', tool_call_id: c.id, content: r.text });
+      submitted ||= r.submitted;
+    }
+    if (unparseable) run.unparseable_tool_turns = (run.unparseable_tool_turns ?? 0) + 1;
+    if (submitted) { run.stop = 'submitted'; return; }
+  }
+  if (!cfg.wrapUpTurn) return;
+  messages.push({ role: 'user', content: WRAP_UP_PROMPT });
+  for (let w = 0; w < 2; w++) {
+    run.turns++;
+    const req = compatRequest(`${prov}:${cfg.model}`, messages, { effort: cfg.effort ?? 'high', maxOutputTokens: cfg.maxOutputTokens ?? 16_000, tools: currentTools(), toolChoice: 'auto', promptCacheKey });
+    assertMetered(req);
+    const s = Date.now();
+    const onAttempt = attemptHook(cfg, run, () => req.sent);
+    const res = parseCompatResponse(await postJson(fetchImpl, req.url, req.headers, req.body, onAttempt, req.provider).catch(e => {
+      if (compatMayHaveBilled(e)) run.timed_out = true;
+      throw e;
+    }));
+    run.model_ms += Date.now() - s;
+    addUsage(run, res.usage);
+    const calls: CompatToolCall[] = res.tool_calls.map(c => ({
+      id: String(c.id),
+      type: 'function',
+      function: { name: String(c.function?.name), arguments: String(c.function?.arguments ?? '') },
+      ...(c.extra_content !== undefined ? { extra_content: c.extra_content } : {}),
+    }));
+    messages.push({ role: 'assistant', content: calls.length ? res.text || null : res.text, ...(calls.length ? { tool_calls: calls } : {}) });
+    if (!calls.length) {
+      run.text = res.text;
+      if (w === 0) { messages.push({ role: 'user', content: NUDGE }); continue; }
+      return;
+    }
+    let submitted = false;
+    let unparseable = false;
+    for (let i = 0; i < calls.length; i++) {
+      const c = calls[i]!;
+      let args: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(c.function.arguments || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+        else unparseable = true;
+      } catch { unparseable = true; }
+      const r = await execute(c.function.name, args, { turn: run.turns, batchIndex: i, batchSize: calls.length, wrapUp: true });
       messages.push({ role: 'tool', tool_call_id: c.id, content: r.text });
       submitted ||= r.submitted;
     }

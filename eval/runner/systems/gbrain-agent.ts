@@ -41,12 +41,12 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ScriptedModel } from '../cat40/loop.ts';
+import type { AgentRun, Arm, ScriptedModel, ToolCallEvent, ToolSpec } from '../cat40/loop.ts';
 import { gbrainSpecFrom, importGbrain, productIdentityFor, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
 import { renderSessionPage } from '../memory-qa/corpus.ts';
 import { hashEmbed } from '../memory-qa/run-systems.ts';
 import { FRONTIER_READERS } from './baselines.ts';
-import { AttemptReceipts, answerWithArm, FILE_AGENT_EFFORT, FILE_AGENT_MAX_TURNS, PROSE_ANSWER_TOOL, proxiedFetch, type AgentAnswer, type AnswerOptions, type AnsweringSystem } from './file-agent.ts';
+import { AttemptReceipts, answerWithArm, FILE_AGENT_EFFORT, FILE_AGENT_MAX_TURNS, PROSE_ANSWER_TOOL, proxiedFetch, type AgentAnswer, type AnswerOptions, type AnsweringSystem, type BlmSubmission, type DeliveryEvent } from './file-agent.ts';
 import { slugOf } from './gbrain.ts';
 import { mcpToolArm, type McpTool, type McpToolResult } from './mcp-tools.ts';
 import { SystemError, type CapabilityRecord, type DeleteResult, type FinishResult, type IngestResult, type PublicQuestion, type RetrieveResult, type SessionInput } from './types.ts';
@@ -82,7 +82,12 @@ export const AGENT_ARM_PARITY = {
 
 /** Keyless mode only: no reranker, since hash vectors stand in for the provider (the keyless convention of budgeted-delivery/c8k-product.ts). */
 const KEYLESS_SETTINGS: Readonly<Record<string, string>> = Object.freeze({ 'search.reranker.enabled': 'false' });
-const F6_POSTURE: Readonly<Record<string, string>> = Object.freeze({ 'facts.default_visibility': 'world' });
+export const F6_POSTURE: Readonly<Record<string, string>> = Object.freeze({ 'facts.default_visibility': 'world' });
+/** Explicit F6 posture pinning the conversation fact extractor model for reproducible Track B runs. */
+export const BLM_F6_POSTURE: Readonly<Record<string, string>> = Object.freeze({
+  'facts.default_visibility': 'world',
+  'facts.extraction_model': 'anthropic:claude-haiku-5-5',
+});
 const TRANSCRIPT_ANCHOR_RE = /^\*\*.+?\*\*\s*\(/;
 const TRANSCRIPT_DATE_HEADING_RE = /^#{1,3}\s+\d{4}-\d{2}-\d{2}/;
 
@@ -296,6 +301,28 @@ export interface GbrainAgentOptions {
   extractor?: (input: unknown) => Promise<unknown[]>;
   /** Environment source for proxy slot URLs and dummy tokens (default `process.env`). */
   env?: Record<string, string | undefined>;
+  /** Opt-in tool allowlist override (defaults to GBRAIN_AGENT_F6_TOOLS when f6=true, else GBRAIN_AGENT_TOOLS). */
+  tools?: readonly string[];
+  /** Opt-in system prompt override. */
+  systemPrompt?: string;
+  /** Opt-in F6 posture settings merged onto F6_POSTURE when f6=true (for example BLM_F6_POSTURE). */
+  f6Posture?: Readonly<Record<string, string>>;
+  /** Opt-in custom conversation page renderer (defaults to renderConversationTranscript / renderSessionPage). */
+  renderPage?: (s: SessionInput, eventTime: string | null) => string;
+  /** Opt-in submit_answer tool override forwarded to answerWithArm. */
+  submitTool?: ToolSpec;
+  /** Opt-in structured submission extractor forwarded to answerWithArm. */
+  structuredResult?: (run: AgentRun) => BlmSubmission | undefined;
+  /** Opt-in wrapper around the MCP tool arm (for example normalized evidence metering and entity-views logging). */
+  wrapArm?: (arm: Arm, slugs: ReadonlyMap<string, string>, q: PublicQuestion) => { arm: Arm; deliveryTrace?: (run: AgentRun) => DeliveryEvent[]; onToolEvent?: (ev: ToolCallEvent) => void };
+  /** Opt-in output token limit override forwarded to answerWithArm. */
+  maxOutputTokens?: number;
+  /** Opt-in shared prefix string for cross-question prompt caching. */
+  promptCachePrefix?: string;
+  /** Opt-in symmetric wrap-up turn after maxTurns. */
+  wrapUpTurn?: boolean;
+  /** Opt-in custom user message builder. */
+  userText?: (q: PublicQuestion) => string;
 }
 
 export class GbrainAgentSystem implements AnsweringSystem {
@@ -318,8 +345,9 @@ export class GbrainAgentSystem implements AnsweringSystem {
   }
 
   private get f6(): boolean { return this.opts.f6 === true; }
-  private get activeTools(): readonly string[] { return this.f6 ? GBRAIN_AGENT_F6_TOOLS : GBRAIN_AGENT_TOOLS; }
-  private get activeSystemPrompt(): string { return this.f6 ? GBRAIN_AGENT_F6_SYSTEM : GBRAIN_AGENT_SYSTEM; }
+  private get activeTools(): readonly string[] { return this.opts.tools ?? (this.f6 ? GBRAIN_AGENT_F6_TOOLS : GBRAIN_AGENT_TOOLS); }
+  private get activeSystemPrompt(): string { return this.opts.systemPrompt ?? (this.f6 ? GBRAIN_AGENT_F6_SYSTEM : GBRAIN_AGENT_SYSTEM); }
+  private get activeF6Posture(): Record<string, string> { return { ...F6_POSTURE, ...(this.opts.f6Posture ?? {}) }; }
   private get providerProxy(): string | null { return this.opts.providerProxy ? this.opts.providerProxy.replace(/\/+$/, '') : null; }
   private get defaultQueryTokenBudget(): number | null {
     if (this.opts.defaultQueryTokenBudget !== undefined) return this.opts.defaultQueryTokenBudget;
@@ -435,7 +463,7 @@ export class GbrainAgentSystem implements AnsweringSystem {
   private settings(): Record<string, string> {
     return {
       ...(this.opts.embed === 'hash' ? KEYLESS_SETTINGS : {}),
-      ...(this.f6 ? F6_POSTURE : {}),
+      ...(this.f6 ? this.activeF6Posture : {}),
     };
   }
 
@@ -500,9 +528,11 @@ export class GbrainAgentSystem implements AnsweringSystem {
     const m = await this.modules();
     this.syncGateway(m, 'gbrain-defaults');
     const slug = slugOf(s.source_id);
-    const page = this.f6
-      ? renderConversationTranscript(s, event_time)
-      : renderSessionPage({ id: s.source_id, date: event_time ?? undefined, turns: s.turns.map(t => ({ speaker: t.speaker, content: t.content })) }, { as: 'conversation' });
+    const page = this.opts.renderPage
+      ? this.opts.renderPage(s, event_time)
+      : this.f6
+        ? renderConversationTranscript(s, event_time)
+        : renderSessionPage({ id: s.source_id, date: event_time ?? undefined, turns: s.turns.map(t => ({ speaker: t.speaker, content: t.content })) }, { as: 'conversation' });
     const res = await m.importFromContent(engine, slug, page, {});
     slugs.set(slug, s.source_id);
     return res?.embedding_deferred
@@ -599,7 +629,7 @@ export class GbrainAgentSystem implements AnsweringSystem {
       spent_usd: Math.round(spent * 1e6) / 1e6,
       passes: passes.length,
       totals,
-      posture: { ...F6_POSTURE },
+      posture: this.activeF6Posture,
       safe_chunks: safeChunksSummary,
       ...(this.opts.recordF6Problems ? {
         recorded: problems.length > 0 && failing.length === 0,
@@ -640,7 +670,7 @@ export class GbrainAgentSystem implements AnsweringSystem {
     const dispatch = { remote: true, admissionOrigin: 'interactive', transport: 'stdio', inboundFrameBytes: m.frameBytes, takesHoldersAllowList: ['world'], sourceId: 'default', surface: 'full',
       allowedOps: new Set<string>(activeTools), config: { engine: 'pglite', database_path: this.databasePath(ns) }, logger: SILENT };
     const defaultBudget = this.defaultQueryTokenBudget;
-    const arm = await mcpToolArm('gbrain', {
+    const baseArm = await mcpToolArm('gbrain', {
       listTools: async () => m.tools,
       callTool: (name, args) => {
         this.syncGateway(m, 'agent');
@@ -650,12 +680,22 @@ export class GbrainAgentSystem implements AnsweringSystem {
         return m.dispatchToolCall(engine, name, effective, dispatch);
       },
     }, activeTools);
+    const wrapped = this.opts.wrapArm?.(baseArm, slugs, q);
+    const arm = wrapped?.arm ?? baseArm;
     const fetchImpl = this.providerProxy
       ? containedProxiedFetch(this.providerProxy, this.envSource(), this.opts.fetchImpl)
       : (this.opts.fetchImpl ?? proxiedFetch(this.envSource()));
     return answerWithArm(ns, q, opts, {
       arm, system: this.activeSystemPrompt, maxTurns: this.opts.maxTurns ?? FILE_AGENT_MAX_TURNS, effort: this.opts.effort ?? FILE_AGENT_EFFORT,
       fetchImpl, scripted: this.opts.scripted?.(q), receipts: this.receipts,
+      ...(this.opts.submitTool ? { submitTool: this.opts.submitTool } : {}),
+      ...(this.opts.structuredResult ? { structuredResult: this.opts.structuredResult } : {}),
+      ...(wrapped?.deliveryTrace ? { deliveryTrace: wrapped.deliveryTrace } : {}),
+      ...(wrapped?.onToolEvent ? { onToolEvent: wrapped.onToolEvent } : {}),
+      ...(this.opts.maxOutputTokens !== undefined ? { maxOutputTokens: this.opts.maxOutputTokens } : {}),
+      ...(this.opts.promptCachePrefix !== undefined ? { promptCachePrefix: this.opts.promptCachePrefix } : {}),
+      ...(this.opts.wrapUpTurn !== undefined ? { wrapUpTurn: this.opts.wrapUpTurn } : {}),
+      ...(this.opts.userText ? { userText: this.opts.userText(q) } : {}),
       opened: run => {
         const opened: string[] = [];
         for (const t of run.tools) {

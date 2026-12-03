@@ -47,7 +47,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CHAT_PRICE_OVERRIDES } from '../budget-ledger.ts';
 import { cleanPath, FileStore, FsArm, type GrepRequest, type UncappedGrep } from '../cat40/arms.ts';
-import { attemptReceipt, priceUsage, provider, runAgent, type AgentRun, type Arm, type ProviderAttempt, type ScriptedModel, type ToolSpec } from '../cat40/loop.ts';
+import { attemptReceipt, priceUsage, provider, runAgent, type AgentRun, type Arm, type ProviderAttempt, type ScriptedModel, type ToolCallEvent, type ToolSpec } from '../cat40/loop.ts';
 import { decideError } from '../decisions/errors.ts';
 import { FRONTIER_READERS } from './baselines.ts';
 import type { Outcome } from '../memory-qa/outcomes.ts';
@@ -55,6 +55,30 @@ import { COMPAT_PROVIDERS } from '../providers/openai-compatible.ts';
 import { SystemError, type CapabilityRecord, type DeleteResult, type FinishResult, type IngestResult, type MemorySystem, type PublicQuestion, type RetrieveResult, type SessionInput } from './types.ts';
 
 export interface AnswerUsage { input: number; output: number; cache_read: number; cache_write: number }
+
+export interface BlmSubmission {
+  canonical_value: string | number | string[] | null;
+  abstained: boolean;
+  answer_prose: string;
+  cited_sessions: string[];
+  cited_events?: string[];
+}
+
+export interface DeliveryEvent {
+  turn: number;
+  batch_index: number;
+  batch_size: number;
+  tool: string;
+  args: Record<string, unknown>;
+  raw_chars: number;
+  payload_tokens: number;
+  cumulative_payload_tokens: number;
+  truncated_at_cap: boolean;
+  delivered_sessions: string[];
+  delivered_events: string[];
+  ms: number;
+  error?: string;
+}
 
 export interface AgentAnswer {
   /** The full answer text, never truncated. */
@@ -76,6 +100,10 @@ export interface AgentAnswer {
   error?: string;
   /** The run ended on a particle turn the provider may have billed (AgentRun.timed_out), so the cell never asks the question again. */
   timed_out?: true;
+  /** Opt-in structured answer payload for bitter-lesson-memory (absent for legacy callers). */
+  blm_submission?: BlmSubmission;
+  /** Opt-in normalized content-payload delivery trace (absent for legacy callers). */
+  delivery_trace?: DeliveryEvent[];
 }
 
 export interface AnswerOptions {
@@ -338,6 +366,22 @@ export interface ArmAnswerConfig {
   receipts: AttemptReceipts;
   /** Evaluator-side: the ingested source ids the run opened, from its tool events. */
   opened: (run: AgentRun) => string[];
+  /** Opt-in replacement submit_answer tool schema (defaults to PROSE_ANSWER_TOOL). */
+  submitTool?: ToolSpec;
+  /** Opt-in extractor for structured submission payload (defaults to undefined for legacy callers). */
+  structuredResult?: (run: AgentRun) => BlmSubmission | undefined;
+  /** Opt-in per-tool-call hook forwarded to runAgent. */
+  onToolEvent?: (ev: ToolCallEvent) => void;
+  /** Opt-in delivery trace builder attached to AgentAnswer.delivery_trace. */
+  deliveryTrace?: (run: AgentRun) => DeliveryEvent[] | undefined;
+  /** Opt-in output token override passed to runAgent. */
+  maxOutputTokens?: number;
+  /** Opt-in shared prefix string for cross-question prompt caching. */
+  promptCachePrefix?: string;
+  /** Opt-in symmetric wrap-up turn after maxTurns. */
+  wrapUpTurn?: boolean;
+  /** Opt-in custom user message (defaults to fileAgentUser(q)). */
+  userText?: string;
 }
 
 /**
@@ -351,8 +395,15 @@ export async function answerWithArm(ns: string, q: PublicQuestion, opts: AnswerO
   const receipts: FileAgentReceipt[] = [];
   let run: AgentRun;
   try {
-    run = await runAgent({ model, system: cfg.system, user: fileAgentUser(q), arm: cfg.arm, maxTurns: cfg.maxTurns, maxToolChars: null,
-      submitTool: PROSE_ANSWER_TOOL, fetchImpl: cfg.fetchImpl, scripted: cfg.scripted, effort: cfg.effort, onAttempt: a => { receipts.push(cfg.receipts.record(model, a, ns, opts)); } });
+    run = await runAgent({
+      model, system: cfg.system, user: cfg.userText ?? fileAgentUser(q), arm: cfg.arm, maxTurns: cfg.maxTurns, maxToolChars: null,
+      submitTool: cfg.submitTool ?? PROSE_ANSWER_TOOL, fetchImpl: cfg.fetchImpl, scripted: cfg.scripted, effort: cfg.effort,
+      ...(cfg.maxOutputTokens !== undefined ? { maxOutputTokens: cfg.maxOutputTokens } : {}),
+      ...(cfg.promptCachePrefix !== undefined ? { promptCachePrefix: cfg.promptCachePrefix } : {}),
+      ...(cfg.wrapUpTurn !== undefined ? { wrapUpTurn: cfg.wrapUpTurn } : {}),
+      ...(cfg.onToolEvent !== undefined ? { onToolEvent: cfg.onToolEvent } : {}),
+      onAttempt: a => { receipts.push(cfg.receipts.record(model, a, ns, opts)); },
+    });
   } catch (e) {
     if ((e as Error).name !== 'BudgetExceededError') throw e;
     const billed = receipts.flatMap(r => r.usage ? [r.usage] : []);
@@ -362,8 +413,17 @@ export async function answerWithArm(ns: string, q: PublicQuestion, opts: AnswerO
       latency_ms: performance.now() - t0, turns: receipts.reduce((n, r) => Math.max(n, r.turn ?? 0), 0), usd: priceUsage(model, { ...usage, requests: receipts.length }), opened_source_ids: [] };
   }
   const { input, output, cache_read, cache_write } = run.usage;
-  return { ...classifyRun(run), usage: { input, output, cache_read, cache_write }, provider_input_tokens: input + cache_read + cache_write,
-    latency_ms: performance.now() - t0, turns: run.turns, usd: run.usd, opened_source_ids: cfg.opened(run), tool_calls: toolCalls(run), ...(run.timed_out ? { timed_out: true as const } : {}) };
+  const base = classifyRun(run);
+  const blmSubmission = cfg.structuredResult?.(run);
+  const deliveryTrace = cfg.deliveryTrace?.(run);
+  const text = run.stop === 'submitted' && blmSubmission ? blmSubmission.answer_prose : base.text;
+  return {
+    ...base, text, usage: { input, output, cache_read, cache_write }, provider_input_tokens: input + cache_read + cache_write,
+    latency_ms: performance.now() - t0, turns: run.turns, usd: run.usd, opened_source_ids: cfg.opened(run), tool_calls: toolCalls(run),
+    ...(run.timed_out ? { timed_out: true as const } : {}),
+    ...(blmSubmission !== undefined ? { blm_submission: blmSubmission } : {}),
+    ...(deliveryTrace !== undefined ? { delivery_trace: deliveryTrace } : {}),
+  };
 }
 
 /** A run's tool calls by tool name: how many, and how many failed (an error, or a grep result that is ripgrep's error). */
