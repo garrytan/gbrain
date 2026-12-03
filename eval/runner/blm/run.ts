@@ -767,6 +767,8 @@ export interface RunBlmPaidOptions {
   stage0aPlan?: boolean;
   includeS7Stale?: boolean;
   strata?: readonly BlmStratum[];
+  /** Only these question ids (after the strata filter), in world order. */
+  questionIds?: readonly string[];
   maxQuestions?: number;
   storeDir?: string;
   reuseStores?: boolean;
@@ -1248,6 +1250,12 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
       if (opts.strata?.length) {
         const sSet = new Set(opts.strata);
         qs = qs.filter(q => sSet.has(q.stratum));
+      }
+      if (opts.questionIds?.length) {
+        const idSet = new Set(opts.questionIds);
+        const unknown = [...idSet].filter(id => !world.questions.some(q => q.question_id === id));
+        if (unknown.length) throw new BlmGuardRefusal('UNKNOWN_QUESTION_IDS', `questionIds not in ${world.world_id}: ${unknown.join(', ')}`, 'pass question ids from the world file');
+        qs = qs.filter(q => idSet.has(q.question_id));
       }
       if (opts.maxQuestions !== undefined && opts.maxQuestions > 0) {
         qs = qs.slice(0, opts.maxQuestions);
@@ -1878,6 +1886,7 @@ if (import.meta.main) {
       stage0aPlan: stage0a,
       includeS7Stale: argv.includes('--include-s7-stale') || stage0a,
       strata,
+      questionIds: flag('--question-ids') ? flag('--question-ids')!.split(',').map(s => s.trim()).filter(Boolean) : undefined,
       maxQuestions: flag('--max-questions') ? Number(flag('--max-questions')) : undefined,
       storeDir: flag('--store-dir') ? resolve(flag('--store-dir')!) : undefined,
       reuseStores: argv.includes('--reuse-stores'),
