@@ -100,15 +100,19 @@ describeAddon('a call whose key or owner changed while it ran, on a real multi-u
 
 describe('a call whose owner changed while it ran, on a front with no store of its own', () => {
   const owner = { value: OWNER as string | null };
+  // The owner's own live legacy key, as the gate admits it: the credential the handler saw and the store's row for it.
+  const KEY = { kind: 'legacy_token', id: 'key-example' };
+  const liveKey = () => ({ id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 } as Record<string, unknown> | null);
   const front = (kind: 'served' | 'owner_client') => ({
     kind: 'rust', openStoreIfOpen: () => null, getConfig: async (k: string) => (k === 'access.owner_member' ? owner.value : null),
+    readActiveAccessTokenByHash: async () => liveKey(),
     ...(kind === 'served' ? { capabilities: new Set(['served', 'multi_writer']) } : { capabilities: new Set<string>(), ownerRole: 'client', brainMultiuser: true, ownerStoreMultiuser: true }),
   });
   for (const kind of ['served', 'owner_client'] as const) {
     test(`${kind}: the owner moves while the call runs: the tool result is the refusal envelope; an unchanged owner answers as before`, async () => {
       owner.value = OWNER;
-      const steady = await withHttpPrincipalSession(front(kind) as never, 'bearer', async () => done, { id: OWNER });
-      const changed = await withHttpPrincipalSession(front(kind) as never, 'bearer', async () => { owner.value = OTHER; return done; }, { id: OWNER }) as { isError?: boolean; content: Array<{ text: string }> };
+      const steady = await withHttpPrincipalSession(front(kind) as never, 'bearer', async () => done, { id: OWNER }, 3, KEY);
+      const changed = await withHttpPrincipalSession(front(kind) as never, 'bearer', async () => { owner.value = OTHER; return done; }, { id: OWNER }, 3, KEY) as { isError?: boolean; content: Array<{ text: string }> };
       owner.value = OWNER;
       expect({ steady, isError: changed.isError, text: changed.content[0]!.text }).toEqual({ steady: done, isError: true, text: expect.stringContaining('grant_moved_during_call') });
     });
@@ -120,7 +124,7 @@ describe('a call whose owner changed while it ran, on a front with no store of i
       owner.value = OWNER;
       row.value = { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 };
       const engine = { ...front(kind), readActiveAccessTokenByHash: async () => row.value };
-      const run = (change: () => void) => withHttpPrincipalSession(engine as never, 'bearer', async () => { change(); return done; }, { id: OWNER }, 3) as Promise<{ isError?: boolean }>;
+      const run = (change: () => void) => withHttpPrincipalSession(engine as never, 'bearer', async () => { change(); return done; }, { id: OWNER }, 3, KEY) as Promise<{ isError?: boolean }>;
       const steady = await run(() => {});
       const revoked = await run(() => { row.value = null; });
       row.value = { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 };
@@ -134,7 +138,7 @@ describe('a call whose owner changed while it ran, on a front with no store of i
 
   test('a result that is not a tool result is refused with the typed error instead', async () => {
     owner.value = OWNER;
-    const got = await failure(withHttpPrincipalSession(front('owner_client') as never, 'bearer', async () => { owner.value = OTHER; return 'ran'; }, { id: OWNER }));
+    const got = await failure(withHttpPrincipalSession(front('owner_client') as never, 'bearer', async () => { owner.value = OTHER; return 'ran'; }, { id: OWNER }, 3, KEY));
     owner.value = OWNER;
     expect({ code: got?.code, detail: got?.detail }).toEqual({ code: 'permission_denied', detail: expect.stringContaining('reason=grant_moved_during_call') });
   });

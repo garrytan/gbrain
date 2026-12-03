@@ -5,30 +5,37 @@
  * it succeeded: its result becomes `permission_denied` (reason `grant_moved_during_call`), as a call on the store's own
  * session does (principal-session.ts). A write that committed before the change was seen stays committed and is not
  * undone here, so the refusal says the call may have written (the store's transaction read set closes the write side).
- * Off the storeless fronts, or for a call the gate already refused, the result passes unchanged.
+ * http-session.ts calls it only for a call the owner-only gate admitted; a result that is already a tool error passes unchanged.
  */
-import { opError } from '../../ops/contract.ts';
 import { hashToken } from '../../utils.ts';
 
 type Engine = { getConfig(key: string): Promise<string | null>;
   readActiveAccessTokenByHash?: (hash: string, caller: 'transport') => Promise<Record<string, unknown> | null> };
 
-interface Held { engine: Engine; bearer: string | undefined; member: { id?: unknown } | null | undefined; grantRevision: number | undefined; storeless: () => boolean }
+/** What the owner-only gate admitted the call on: the owner's own legacy key (its bearer and row id), the member and the grant revision it saw. */
+interface Held { engine: Engine; bearer: string; member: { id?: unknown } | null | undefined; grantRevision: number | undefined; credentialId: string }
 
-/** True when the owner is still the credential's member and the key's row is still live at the revision the handler saw. */
-async function stillHeld({ engine, bearer, member, grantRevision }: Held): Promise<boolean> {
+/**
+ * Whether the key's row, just read, is still the owner's own live key: the id the handler saw, not revoked, bound to the owner,
+ * at the revision the handler saw. The owner-only gate (http-session.ts) and the check after the call share it.
+ */
+export function ownerKeyIsLive(row: Record<string, unknown> | null, owner: string, id: string, grantRevision: number | undefined): boolean {
+  return row !== null && String(row.id) === id && (row.revoked_at ?? null) === null && row.member_id === owner
+    && (grantRevision === undefined || Number(row.grant_revision ?? 0) === grantRevision);
+}
+
+/** True when the owner is still the credential's member and the key's row is still live at the revision the handler saw (ownerKeyIsLive). */
+async function stillHeld({ engine, bearer, member, grantRevision, credentialId }: Held): Promise<boolean> {
   const { readOwnerMemberId } = await import('../../access/owner.ts');
   const owner = await readOwnerMemberId(engine);
   if (!owner || typeof member?.id !== 'string' || member.id !== owner) return false;
-  if (!bearer || typeof engine.readActiveAccessTokenByHash !== 'function') return true;
-  const row = await engine.readActiveAccessTokenByHash(hashToken(bearer), 'transport');
-  return row !== null && (row.revoked_at ?? null) === null && row.member_id === owner
-    && (grantRevision === undefined || Number(row.grant_revision ?? 0) === grantRevision);
+  if (typeof engine.readActiveAccessTokenByHash !== 'function') return false;
+  return ownerKeyIsLive(await engine.readActiveAccessTokenByHash(hashToken(bearer), 'transport'), owner, credentialId, grantRevision);
 }
 
 /** `result` as it is, or (the owner or key moved while the call ran) the refusal in the tool error envelope, else thrown. */
 export async function withheldIfMoved<T>(result: T, held: Held): Promise<T> {
-  if (!held.storeless() || (result as { isError?: unknown } | null)?.isError === true) return result;
+  if ((result as { isError?: unknown } | null)?.isError === true) return result;
   if (await stillHeld(held)) return result;
   const { movedDuringCall } = await import('../principal-session.ts');
   const refusal = movedDuringCall(false); // the front cannot tell a read from a write: it says the call may have written

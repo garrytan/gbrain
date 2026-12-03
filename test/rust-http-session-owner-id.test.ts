@@ -173,7 +173,7 @@ describe('the owner-only front re-reads the owner\'s key at admission', () => {
       const engine = fakeEngine(front, 'owner-example', () => liveRow(), reads);
       expect(await run(engine, 'owner-example')).toBe('admitted');
       expect(await run(engine, 'owner-example')).toBe('admitted');
-      expect(reads.count).toBe(2); // each call reads the row again; nothing is cached across calls
+      expect(reads.count).toBe(4); // each call reads the row at admission and again when it ends (post-call-recheck.ts); nothing is cached across calls
     });
 
     test(`${front}: a revoked owner key is refused, even after it was admitted before`, async () => {

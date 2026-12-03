@@ -9,6 +9,7 @@
  */
 import { storeMultiuser } from '../access-self-check.ts';
 import { servedMultiuserClient } from './remote-whole-ops.ts';
+import { ownerKeyIsLive } from './post-call-recheck.ts';
 
 type HttpEngine = { kind?: unknown; openStoreIfOpen?: (member: string) => object | null; capabilities?: ReadonlySet<string>;
   ownerRole?: unknown; ownerStoreMultiuser?: unknown; storeFor?: (member: string) => Promise<object> };
@@ -54,10 +55,6 @@ type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRu
 export async function withHttpPrincipalSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
   member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null): Promise<T> {
   const rust = engine as HttpEngine & { addon?: object };
-  // A front with no store of its own checks the owner and the key again when the call ends (served/post-call-recheck.ts).
-  const gated = fn;
-  fn = async session => (await import('./post-call-recheck.ts')).withheldIfMoved(await gated(session),
-    { engine: rust as never, bearer, member, grantRevision, storeless: () => !rust.openStoreIfOpen?.('serveHttp') && storelessFront(rust) !== null });
   // A process taking the brain over is already the owner but has no store yet, so neither a store nor a storeless front
   // would decide: wait for the open, then decide on the store. A store that fails to open refuses with its own error.
   if (rust.kind === 'rust' && rust.ownerRole === 'owner' && !rust.openStoreIfOpen?.('serveHttp') && rust.storeFor) {
@@ -66,7 +63,13 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
   if (!rustHttpServing(rust)) return fn(undefined);
   const store = rust.openStoreIfOpen?.('serveHttp');
   const front = store ? null : storelessFront(rust);
-  if (front) return fn(await ownerOnlyGate(engine as OwnerGateEngine, front, member, bearer, grantRevision, credential));
+  if (front) {
+    const gate = await ownerOnlyGate(engine as OwnerGateEngine, front, member, bearer, grantRevision, credential);
+    const result = await fn(gate.session);
+    if (!gate.admitted) return result;
+    // The gate decided once, when the call started: check the owner and the key again now it has ended (served/post-call-recheck.ts).
+    return (await import('./post-call-recheck.ts')).withheldIfMoved(result, { engine: rust as never, bearer: bearer!, member, grantRevision, credentialId: String(credential!.id) });
+  }
   const { openPrincipalSession } = await import('../principal-session.ts');
   let opened: Awaited<ReturnType<typeof openPrincipalSession>> | null = null;
   let refusal: unknown = null;
@@ -115,23 +118,17 @@ export function resourceRefusal(error: unknown): { code: number; message: string
  * on the process that owns the store, which opens the store's session for them.
  */
 async function ownerOnlyGate(engine: OwnerGateEngine, front: 'served' | 'owner_client', member: { id?: unknown } | null | undefined,
-  bearer: string | undefined, grantRevision: number | undefined, credential: Credential | null | undefined): Promise<SessionLike | undefined> {
+  bearer: string | undefined, grantRevision: number | undefined, credential: Credential | null | undefined): Promise<{ session: SessionLike | undefined; admitted: boolean }> {
   const { readOwnerMemberId } = await import('../../access/owner.ts');
   let owner: string | null;
-  try { owner = await readOwnerMemberId(engine); } catch (error) { return { run: () => Promise.reject(error) }; }
+  try { owner = await readOwnerMemberId(engine); } catch (error) { return { session: { run: () => Promise.reject(error) }, admitted: false }; }
   let live = false;
   if (owner && typeof member?.id === 'string' && member.id === owner && credential?.kind === 'legacy_token' && typeof credential.id === 'string' && bearer && engine.readActiveAccessTokenByHash) {
     try { live = ownerKeyIsLive(await engine.readActiveAccessTokenByHash((await import('../../utils.ts')).hashToken(bearer), 'transport'), owner, credential.id, grantRevision); }
-    catch (error) { return { run: () => Promise.reject(error) }; }
+    catch (error) { return { session: { run: () => Promise.reject(error) }, admitted: false }; }
   }
-  if (live) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };
+  if (live) return { session: front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() }, admitted: true };
   const { denied } = await import('../principal-session.ts');
   const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);
-  return { run: () => Promise.reject(refusal) };
-}
-
-/** Whether the key's row, just read, is still the owner's own live key: the id the handler saw, not revoked, bound to the owner, at the revision the handler saw. */
-function ownerKeyIsLive(row: Record<string, unknown> | null, owner: string, id: string, grantRevision: number | undefined): boolean {
-  return row !== null && String(row.id) === id && (row.revoked_at ?? null) === null && row.member_id === owner
-    && (grantRevision === undefined || Number(row.grant_revision ?? 0) === grantRevision);
+  return { session: { run: () => Promise.reject(refusal) }, admitted: false };
 }
