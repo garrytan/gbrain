@@ -588,6 +588,24 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
         WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
         ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}
       `);
+      if (!filters?.listColumnsOnly && !filters?.omitBodies) {
+        const weighedIds = (rows as Array<Record<string, unknown>>)
+          .filter(r => Number(r.emotional_weight ?? 0) !== 0 || r.salience_touched_at != null)
+          .map(r => Number(r.id));
+        if (weighedIds.length > 0) {
+          const marked = await exec.run<{ page_id: number }>(sqlFragment`
+            SELECT DISTINCT t.page_id FROM takes t
+            JOIN needs_rederive nr ON nr.derived_table = 'takes' AND nr.derived_id = t.id::text
+            WHERE t.page_id = ANY(${weighedIds}::int[])
+          `);
+          if (marked.rows.length > 0) {
+            const maskedIds = new Set(marked.rows.map(r => Number(r.page_id)));
+            return (rows as Array<Record<string, unknown>>).map(row =>
+              rowToPage(maskedIds.has(Number(row.id)) ? { ...row, emotional_weight: 0, salience_touched_at: null } : row),
+            );
+          }
+        }
+      }
       return rows.map(rowToPage);
   }
 

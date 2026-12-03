@@ -33,6 +33,7 @@ import type { GlobalPurgeMarker, PageSnapshot, PageWithdrawal } from './page-sta
 import { REVISION_BACKFILL_PENDING } from './page-state/types.ts';
 import type { ReadQuery } from './search/read-enrichment.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
+import { pageHasMarkedTakeSql } from './eligibility/sql.ts';
 import { rowToPage } from './utils.ts';
 
 export const PAGE_SNAPSHOT_BATCH_MAX_BYTES = 32 * 1024 * 1024;
@@ -81,6 +82,7 @@ export async function readPageSnapshotsBatch(
     SELECT source_id, visibility, fact_hash, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
     WHERE subject='*' AND source_id IN (SELECT source_id FROM chosen WHERE id IS NOT NULL) GROUP BY source_id, visibility, fact_hash
   ) SELECT p.*,
+    (${pageHasMarkedTakeSql('p')}) AS snapshot_has_marked_take,
     (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
     COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
     wd.snapshot_withdrawals, wd.snapshot_global_purges,
@@ -115,7 +117,7 @@ export async function readPageSnapshotsBatch(
       if (snapshot) snapshots.set(key, snapshot);
       continue;
     }
-    const page = rowToPage(row);
+    const page = rowToPage(row.snapshot_has_marked_take ? { ...row, emotional_weight: 0, salience_touched_at: null } : row);
     const raw = (typeof row.snapshot_global_purges === 'string' ? JSON.parse(row.snapshot_global_purges) : row.snapshot_global_purges) as { count?: unknown; latest?: unknown } | null;
     const globalPurges: GlobalPurgeMarker = { count: Number(raw?.count ?? 0), latest: raw?.latest == null ? null : String(raw.latest), world_only: false };
     const withdrawals = [...withSourceWide(row.snapshot_withdrawals as PageWithdrawal[], sourceWide.get(page.source_id) ?? []), ...await resolveGlobalPurges(query, page.source_id, globalPurges,

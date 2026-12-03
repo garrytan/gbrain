@@ -624,6 +624,14 @@ mod tests {
             .unwrap();
         assert_eq!(recent()["emotional_weight"], 0.0);
         assert_eq!(score(), 0.0);
+        let read = store.read().unwrap();
+        let page_view = crate::pages::read_page(&*read, "default", slug)
+            .unwrap()
+            .unwrap()
+            .to_page_with_columns(&*read)
+            .unwrap();
+        assert!(page_view.get("emotional_weight").is_none());
+        assert!(page_view.get("salience_touched_at").is_none());
         assert!(
             store
                 .batch_load_emotional_inputs(Some(&[slug.to_string()]))

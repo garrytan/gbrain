@@ -713,6 +713,16 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
       const racedRecent = (await engine.getRecentSalience({ days: 30, limit: 10, slugPrefix: slug })).find(r => r.slug === slug)!;
       expect(racedRecent.emotional_weight).toBe(0);
       expect((await engine.getSalienceScores([{ slug, source_id: 'default' }])).get(`default::${slug}`)).toBe(0);
+      // get_page, getPage, and listPages also mask stale cached emotional_weight / salience_touched_at after a raced write.
+      const racedGetPageOp = await callOp(engine, 'get_page', { slug }) as { emotional_weight?: number; salience_touched_at?: unknown };
+      expect(racedGetPageOp.emotional_weight).toBe(0);
+      expect(racedGetPageOp.salience_touched_at ?? null).toBeNull();
+      const racedPage = await engine.getPage(slug, { sourceId: 'default' });
+      expect(racedPage?.emotional_weight).toBe(0);
+      expect(racedPage?.salience_touched_at ?? null).toBeNull();
+      const racedListed = (await engine.listPages({ slugPrefix: slug, sourceId: 'default' })).find(p => p.slug === slug);
+      expect(racedListed?.emotional_weight).toBe(0);
+      expect(racedListed?.salience_touched_at ?? null).toBeNull();
       // Pre-upgrade stale emotional_weight on a page with an already-marked take is also scrubbed in storage by v348.
       await engine.executeRaw(v348.sql);
       const [ewAfterV348] = await engine.executeRaw<{ emotional_weight: number }>('SELECT emotional_weight FROM pages WHERE source_id = $1 AND slug = $2', ['default', slug]);
@@ -908,11 +918,15 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
     ]);
     await dst.executeRaw('DELETE FROM timeline_entries WHERE event_page_id IS NOT NULL');
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-01', source: `life-chronicle:event:${MARKED}`, summary: `Marked event row ${SECRET_TOKEN}`, detail: '' }, { sourceId: 'default' });
-    // Old v2 copier also wrote plain rows for soft-deleted or hard-purged event pages: cleanup must remove them even when 0 event rows survive in source.
+    // Old v2 copier also wrote plain rows for soft-deleted or hard-purged event pages: cleanup removes target-only remnants
+    // even when 0 event rows land, while keeping a legitimate plain timeline entry whose caller-supplied source uses that prefix.
+    await src.addTimelineEntry(DEPTH, { date: '2026-05-10', source: 'life-chronicle:event:manual-plain', summary: 'Valid plain prefixed row', detail: '' }, { sourceId: 'default' });
+    await dst.addTimelineEntry(DEPTH, { date: '2026-05-10', source: 'life-chronicle:event:manual-plain', summary: 'Valid plain prefixed row', detail: '' }, { sourceId: 'default' });
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-02', source: `life-chronicle:event:${GONE}`, summary: 'Gone event row', detail: '' }, { sourceId: 'default' });
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-09', source: 'life-chronicle:event:events/hard-purged-event', summary: 'Hard purged event summary', detail: '' }, { sourceId: 'default' });
     expect(await copyMigrationEventTimeline(src, dst, new Set([MARKED, LIVE]))).toBe(0);
     expect(await dst.executeRaw("SELECT id FROM timeline_entries WHERE date IN ('2026-05-02', '2026-05-09')")).toEqual([]);
+    expect(await dst.executeRaw<{ summary: string }>("SELECT summary FROM timeline_entries WHERE date = '2026-05-10'")).toEqual([{ summary: 'Valid plain prefixed row' }]);
     expect(await copyMigrationEventTimeline(src, dst)).toBe(2);
     const reconciled = await dst.executeRaw<{ event_slug: string | null }>(
       `SELECT ep.slug AS event_slug FROM timeline_entries te LEFT JOIN pages ep ON ep.id = te.event_page_id WHERE te.date = '2026-05-01'`,

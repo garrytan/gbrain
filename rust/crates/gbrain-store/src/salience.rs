@@ -89,7 +89,9 @@ pub(crate) fn page_columns(
     page: &PageRecord,
     columns: &mut PageColumns,
 ) -> Result<()> {
-    if let Some(rec) = record(read, page.id)? {
+    if !page_has_marked_take(read, page.id)?
+        && let Some(rec) = record(read, page.id)?
+    {
         columns.set("emotional_weight", json!(real_out(rec.emotional_weight)));
         columns.set("salience_touched_at", json!(iso(rec.touched_at_us)));
     }

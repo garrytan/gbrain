@@ -147,23 +147,26 @@ function makeManifestKey(sourceId: string, slug: string): string {
  * plain event rows left by older copiers (including soft-deleted or hard-purged events) before inserting.
  */
 export async function copyMigrationEventTimeline(source: BrainEngine, target: BrainEngine, failedKeys: ReadonlySet<string> = new Set()): Promise<number> {
-  const allRows = await source.executeRaw<{
-    page_slug: string; page_source_id: string; event_slug: string; event_source_id: string;
-    date: string; source: string; summary: string; detail: string | null; event_deleted: boolean;
+  const scanned = await source.executeRaw<{
+    page_slug: string; page_source_id: string; event_slug: string | null; event_source_id: string | null;
+    date: string; source: string; summary: string; detail: string | null; is_event: boolean; event_deleted: boolean;
   }>(
     `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
-            te.date::text AS date, te.source, te.summary, te.detail, (ep.deleted_at IS NOT NULL) AS event_deleted
-       FROM timeline_entries te JOIN pages p ON p.id = te.page_id JOIN pages ep ON ep.id = te.event_page_id
-      WHERE p.deleted_at IS NULL ORDER BY te.id`);
+            te.date::text AS date, te.source, te.summary, te.detail,
+            (te.event_page_id IS NOT NULL) AS is_event, (ep.deleted_at IS NOT NULL) AS event_deleted
+       FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages ep ON ep.id = te.event_page_id
+      WHERE p.deleted_at IS NULL AND (te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%')
+      ORDER BY te.id`);
+  const allRows = scanned.filter(r => r.is_event && r.event_slug != null && r.event_source_id != null);
+  const sourcePlainPrefixed = scanned.filter(r => !r.is_event);
   // An older copier wrote event rows (including those whose event page was later soft-deleted or hard-purged) as plain
-  // rows (event_page_id IS NULL); always clear every legacy life-chronicle event plain row and any plain row matching a
-  // source event row before inserting, even when allRows is empty.
+  // rows (event_page_id IS NULL). Clear every plain row matching a source event row and every target-only
+  // life-chronicle:event:% plain row that does not exist as a plain row in source, preserving caller-supplied plain rows.
   await target.executeRaw(
     `DELETE FROM timeline_entries te
       WHERE te.event_page_id IS NULL
         AND (
-          te.source LIKE 'life-chronicle:event:%'
-          OR EXISTS (
+          EXISTS (
             SELECT 1
               FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, date text, source text, summary text)
               JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
@@ -171,12 +174,23 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
                AND te.date = r.date::date AND md5(te.summary) = md5(r.summary)
                AND te.source IS NOT DISTINCT FROM r.source
           )
-        )`, [JSON.stringify(allRows)]);
+          OR (
+            te.source LIKE 'life-chronicle:event:%'
+            AND NOT EXISTS (
+              SELECT 1
+                FROM jsonb_to_recordset($2::text::jsonb) AS k(page_slug text, page_source_id text, date text, source text, summary text)
+                JOIN pages p ON p.slug = k.page_slug AND p.source_id = k.page_source_id
+               WHERE te.page_id = p.id
+                 AND te.date = k.date::date AND md5(te.summary) = md5(k.summary)
+                 AND te.source IS NOT DISTINCT FROM k.source
+            )
+          )
+        )`, [JSON.stringify(allRows), JSON.stringify(sourcePlainPrefixed)]);
   if (allRows.length === 0) return 0;
   const rows = allRows.filter(
     r => !r.event_deleted
       && !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
-      && !failedKeys.has(makeManifestKey(r.event_source_id, r.event_slug)),
+      && !failedKeys.has(makeManifestKey(r.event_source_id!, r.event_slug!)),
   );
   if (rows.length === 0) return 0;
   return (await target.executeRaw(
