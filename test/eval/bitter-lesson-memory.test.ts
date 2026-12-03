@@ -1912,6 +1912,11 @@ describe('13. Step-11 voice audit regressions (17 findings)', () => {
     const m = buildBlmManifest({ sealedWorlds: 24, devWorlds: 3 });
     expect(m.cells.some(c => c.arm === 'baseline-none')).toBe(true);
     expect(m.cells.some(c => c.arm === 'baseline-full-context')).toBe(true);
+    const fullContextWorlds = [...new Set(m.cells.filter(c => c.arm === 'baseline-full-context').map(c => c.world_id))].sort();
+    expect(fullContextWorlds).toEqual(['blm-w01', 'blm-w02', 'blm-w03', 'blm-w13', 'blm-w14', 'blm-w15']);
+    for (const arm of ['baseline-none', 'L2-sql', 'L2-hybrid', 'L1-no-L2', 'L1+L2-pointers', 'L1+L2-full', 'gbrain-raw', 'gbrain-f6']) {
+      expect(new Set(m.cells.filter(c => c.arm === arm && c.reader === 'anthropic:claude-opus-5-5').map(c => c.world_id)).size).toBe(24);
+    }
     const c4OnlyReaders = new Set(['openai:gpt-6-luna', 'openai:gpt-6.1-terra', 'anthropic:claude-haiku-5-5']);
     const c4Cells = m.cells.filter(c => c4OnlyReaders.has(c.reader));
     expect(c4Cells.length).toBe(12 * 3 * 2);

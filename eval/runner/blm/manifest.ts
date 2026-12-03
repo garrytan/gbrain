@@ -32,6 +32,9 @@ export const BLM_PRIMARY_READERS = [
   'particle:particle-1',
 ] as const;
 
+/** Addendum 1b: the upper-reference baseline-full-context arm runs on these pre-designated sealed worlds only. */
+export const BLM_FULL_CONTEXT_WORLDS = ['blm-w01', 'blm-w02', 'blm-w03', 'blm-w13', 'blm-w14', 'blm-w15'] as const;
+
 export const BLM_PRIMARY_JUDGES = [
   'openai:gpt-6.2-astra',
   'gemini:gemini-4-neon',
@@ -322,6 +325,7 @@ export function buildBlmManifest(opts: BuildManifestOptions = {}): BlmManifest {
     for (const reader of BLM_PRIMARY_READERS) {
       const isParticle = reader.startsWith('particle:');
       for (const arm of coreTrackAArms) {
+        if (arm === 'baseline-full-context' && !(BLM_FULL_CONTEXT_WORLDS as readonly string[]).includes(wid)) continue;
         const usesL1 = arm.startsWith('L1');
         cells.push({
           cell_id: `${wid}.${arm}.${reader.replace(':', '_')}`,
