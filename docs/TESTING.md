@@ -802,8 +802,8 @@ Selected E2E direct-only run would duplicate it), persistence-validation.yml, th
 `openclaw-skill-resolver` job (it needs the OpenClaw CLI) and the live-key lanes.
 `test/scripts/e2e-wiring.test.ts` requires every excluded file to have a named
 owner. Locally, `ci:local:diff` and `ci:ubicloud:diff` run gitleaks and
-`scripts/ci-doc-checks.sh` (llms freshness, KEY_FILES byte caps, documented
-paths, skill references, privacy guards) on a doc-only diff and the full gate
+`scripts/ci-doc-checks.sh` (llms freshness, the Rust engine status page, KEY_FILES
+byte caps, documented paths, skill references, privacy guards) on a doc-only diff and the full gate
 otherwise.
 
 ### Refactor wave 1 goldens
