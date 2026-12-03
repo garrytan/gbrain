@@ -521,7 +521,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/topology-store.ts", "3e3f649fad0028787666241a3fb8a0c04dc697ef4f83cf4aa212e08348c53eaf"],
 
-  ["store-members/transactions.ts", "c62b43a201b196cd95640d17e7466c101c2d766f5ad843744751c5eba1dc7331"],
+  ["store-members/transactions.ts", "df61ed079468f7b5835ebc2e58c8bdb6c1d0addb634baf20992a0d3270d42410"],
 
   ["store-members/trust-fence.ts", "5bae89c9eca59405591690146a2beab95ea0ebd76c093bc98c4d9a8ccf61905a"],
 
