@@ -29,6 +29,7 @@ import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
 import { setDeadlineTimer } from './owner-ipc/timer.ts';
 import { nativeCallDeadline, nativeDeadlineAt, noteNativeDeadlineInstalled } from './native-call-deadline.ts';
+import { accessScopeHandle } from './access-self-check.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
@@ -240,6 +241,7 @@ async function runAttempt<T>(
 ): Promise<Attempt<T>> {
   const signal = opts?.signal;
   const rootBrain = (await engine.storeFor('transaction')).brain;
+  const scopeHandle = opts?.readOnly === true ? undefined : accessScopeHandle();
   const { Pool, Brain } = engine.addon as unknown as Executor;
   const pool = new Pool(1);
   // The attempt's handle reads as the root does: a shadow store's mark (store.ts markFoldersUnseeded) rides along.
@@ -253,6 +255,9 @@ async function runAttempt<T>(
         mode: 'optimistic', ...(deadlineAt !== undefined ? { deadlineAtMs: deadlineAt } : {}),
         ...(rerun.keys.length ? { retryKeys: rerun.keys } : {}),
         ...(rerun.age.value !== undefined ? { age: rerun.age.value } : {}),
+        // A principal session's write transaction re-reads the session's token, member and owner records inside itself:
+        // a change since the gate refuses it `permission_denied` here, or its commit as a conflict (the rerun refuses).
+        ...(scopeHandle !== undefined ? { scopeHandle } : {}),
       });
       rerun.age.value ??= await brain.transactionAge() as number;
     } catch (error) {

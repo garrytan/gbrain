@@ -112,7 +112,7 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
       const version = (record.remotePolicy as { schemaVersion?: unknown } | undefined)?.schemaVersion;
       const storeSchemaVersion = typeof version === 'number' && Number.isInteger(version) ? version : null;
       return withoutCallerAccess(() => withCallerAccess(record as Partial<CallerAccess>,
-        () => withAccessStore(store, addon, fn, { server: true, storeSchemaVersion })));
+        () => withAccessStore(store, addon, fn, { server: true, storeSchemaVersion, scopeHandle: handle })));
     },
     release() {
       if (released) return;

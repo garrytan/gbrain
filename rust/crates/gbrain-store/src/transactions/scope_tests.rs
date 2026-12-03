@@ -3,12 +3,12 @@
 //! nothing and refuses `permission_denied`.
 
 use super::*;
-use sha2::Digest as _;
 use crate::access_members::AccessMemberInsert;
 use crate::error::WRITE_CONFLICT;
 use crate::jobs::TokenInsert;
 use crate::scope::{OWNER_MEMBER_KEY, Scope};
 use crate::test_support::mu_store;
+use sha2::Digest as _;
 
 fn member(s: &Store, id: &str) {
     s.insert_access_member(&AccessMemberInsert {
@@ -93,7 +93,11 @@ fn an_owner_change_while_the_transaction_runs_refuses_its_commit_and_writes_noth
     t.write(|w| w.put(b"kc", b"written")).unwrap();
     s.set_config(OWNER_MEMBER_KEY, "alice-example").unwrap();
     assert_eq!(code(t.commit_transaction()), WRITE_CONFLICT);
-    assert_eq!(get(&s, b"kc"), None, "nothing the transaction wrote is kept");
+    assert_eq!(
+        get(&s, b"kc"),
+        None,
+        "nothing the transaction wrote is kept"
+    );
     // The run again that follows a conflict is refused at its begin, so the caller sees the typed refusal.
     assert_eq!(code(s.begin_bound(options(&owner))), "permission_denied");
 }
