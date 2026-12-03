@@ -18,9 +18,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine, Take } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/operations.ts';
-import { runPhaseGradeTakes, type EvidenceRetrieverFn, type JudgeFn } from '../src/core/cycle/grade-takes.ts';
+import { defaultEvidenceRetriever, defaultJudge, runPhaseGradeTakes, type EvidenceRetrieverFn, type JudgeFn } from '../src/core/cycle/grade-takes.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
 
 const monthsAgo = (n: number) => { const d = new Date(); d.setMonth(d.getMonth() - n); return d.toISOString().slice(0, 10); };
 
@@ -41,6 +42,8 @@ for (const kind of testBackends()) {
     beforeEach(async () => {
       await engine.executeRaw('DELETE FROM take_grade_cache');
       await engine.executeRaw('DELETE FROM takes');
+      await engine.executeRaw('DELETE FROM needs_rederive');
+      await engine.executeRaw("DELETE FROM config WHERE key = 'grade_takes.parse_backoff'");
     });
 
     const seed = async (rows: Array<{ claim: string; since: string | undefined }>) => {
@@ -84,6 +87,140 @@ for (const kind of testBackends()) {
       const again = await pass(50);
       expect(again.judged).toEqual([]);
       expect(again.details.cache_hits).toBe(3);
+    });
+
+    test('#10923: soft-deleted page takes are never scanned or sent to the judge', async () => {
+      const slug = `notes/deleted-grade-${++n}`;
+      const page = await engine.putPage(slug, { type: 'note', title: 'Deleted fixture', compiled_truth: 'Fixture body.', timeline: '' });
+      await engine.addTakesBatch([
+        { page_id: page.id, row_num: 1, claim: 'Walnut bins are emptied after closing', kind: 'take', holder: 'world', weight: 0.6, since_date: '2020-01-01' },
+      ]);
+      await engine.softDeletePage(slug, { sourceId: 'default' });
+      const res = await pass(50);
+      expect(res.details.takes_scanned).toBe(0);
+      expect(res.judged).toEqual([]);
+      expect(res.evidence).toEqual([]);
+    });
+
+    test('#10923: quarantined and needs_rederive pages/takes are never scanned or sent to the judge', async () => {
+      const qSlug = `notes/quarantined-grade-${++n}`;
+      const qPage = await engine.putPage(qSlug, {
+        type: 'note', title: 'Quarantined fixture', compiled_truth: 'Quarantined body.', timeline: '',
+        frontmatter: { quarantine: { reason: 'synthetic-fixture' } },
+      });
+      await engine.addTakesBatch([
+        { page_id: qPage.id, row_num: 1, claim: 'Quarantined take claim', kind: 'bet', holder: 'world', weight: 0.6, since_date: '2020-02-01' },
+      ]);
+
+      const nrTakeSlug = `notes/nr-take-grade-${++n}`;
+      const nrTakePage = await engine.putPage(nrTakeSlug, { type: 'note', title: 'Needs rederive take', compiled_truth: 'Body.', timeline: '' });
+      await engine.addTakesBatch([
+        { page_id: nrTakePage.id, row_num: 1, claim: 'Rederive take claim', kind: 'bet', holder: 'world', weight: 0.6, since_date: '2020-03-01' },
+      ]);
+      const [nrTakeRow] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id = $1', [nrTakePage.id]);
+      await engine.executeRaw(
+        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('takes', $1, 'default', 'fixture')",
+        [String(nrTakeRow!.id)],
+      );
+
+      const nrPageSlug = `notes/nr-page-grade-${++n}`;
+      const nrPage = await engine.putPage(nrPageSlug, { type: 'note', title: 'Needs rederive page', compiled_truth: 'Body.', timeline: '' });
+      await engine.addTakesBatch([
+        { page_id: nrPage.id, row_num: 1, claim: 'Rederive page claim', kind: 'bet', holder: 'world', weight: 0.6, since_date: '2020-04-01' },
+      ]);
+      await engine.executeRaw(
+        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_lowered')",
+        [String(nrPage.id)],
+      );
+
+      const res = await pass(50);
+      expect(res.details.takes_scanned).toBe(0);
+      expect(res.judged).toEqual([]);
+      expect(res.evidence).toEqual([]);
+    });
+
+    test('#10923: defaultEvidenceRetriever excludes deleted, quarantined, and needs_rederive pages from judge evidence', async () => {
+      const token = `cobaltlantern${++n}`;
+      const target = await engine.putPage(`notes/target-ev-${n}`, { type: 'note', title: 'Target', compiled_truth: 'Target page.', timeline: '' });
+      const liveEv = await engine.putPage(`notes/live-ev-${n}`, { type: 'note', title: 'Live evidence', compiled_truth: `Live ${token} outcome confirmed.`, timeline: '' });
+      const delEv = await engine.putPage(`notes/del-ev-${n}`, { type: 'note', title: 'Deleted evidence', compiled_truth: `Deleted ${token} secret.`, timeline: '' });
+      const nrEv = await engine.putPage(`notes/nr-ev-${n}`, { type: 'note', title: 'Rederive evidence', compiled_truth: `Rederive ${token} stale.`, timeline: '' });
+      for (const p of [liveEv, delEv, nrEv]) {
+        await installFixtureChunks(engine, p.slug, [{ chunk_index: 0, chunk_text: p.compiled_truth, chunk_source: 'compiled_truth', token_count: 10 }]);
+      }
+      await engine.softDeletePage(delEv.slug, { sourceId: 'default' });
+      await engine.executeRaw(
+        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_lowered')",
+        [String(nrEv.id)],
+      );
+      const fakeTake = { id: 999, page_id: target.id, page_slug: target.slug, claim: token, kind: 'bet', holder: 'world', weight: 0.7, since_date: '2020-01-01' } as Take;
+      const evidence = await defaultEvidenceRetriever(engine, fakeTake, { sourceId: 'default' });
+      expect(evidence).toContain(liveEv.slug);
+      expect(evidence).not.toContain(delEv.slug);
+      expect(evidence).not.toContain(nrEv.slug);
+    });
+
+    test('#10938: repeated unparseable judge replies record backoff, skip next cycle with 0 LLM calls, log stop_reason+output_tokens, and re-enable on evidence/model/prompt change', async () => {
+      await seed([{ claim: 'Unparseable forecast claim', since: '2020-01-01' }]);
+      let chatCalls = 0;
+      const truncatedChat: NonNullable<Parameters<typeof defaultJudge>[1]> = async () => {
+        chatCalls += 1;
+        return {
+          text: '',
+          blocks: [],
+          stopReason: 'length',
+          usage: { input_tokens: 2185, output_tokens: 600, cache_read_tokens: 0, cache_creation_tokens: 0, reasoning_tokens: 600 },
+          model: 'anthropic:claude-sonnet-5-5',
+          providerId: 'anthropic',
+        };
+      };
+      const failingJudge: JudgeFn = (input) => defaultJudge(input, truncatedChat);
+      const evA: EvidenceRetrieverFn = async () => 'evidence snapshot A';
+      const evB: EvidenceRetrieverFn = async () => 'evidence snapshot B';
+
+      // Cycle 1: fails to parse, writes NO cache row (#3910), logs stop_reason + output_tokens
+      const r1 = await runPhaseGradeTakes(ctx(), { judge: failingJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5' });
+      expect(chatCalls).toBe(1);
+      expect((r1.details as Record<string, unknown>).verdicts_written).toBe(0);
+      const warnings1 = (r1.details as Record<string, unknown>).warnings as string[];
+      expect(warnings1[0]).toContain('stop_reason=length');
+      expect(warnings1[0]).toContain('output_tokens=600');
+      const cacheRows = await engine.executeRaw('SELECT * FROM take_grade_cache');
+      expect(cacheRows).toHaveLength(0);
+
+      // Cycle 2 (same evidence, model, prompt): backed off -> 0 LLM calls
+      const r2 = await runPhaseGradeTakes(ctx(), { judge: failingJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5' });
+      expect(chatCalls).toBe(1);
+      expect((r2.details as Record<string, unknown>).backoff_skipped).toBe(1);
+      expect((r2.details as Record<string, unknown>).cache_hits).toBe(0);
+
+      // Cycle 3a (changed promptVersion): immediately re-enabled -> calls judge
+      let okCalls = 0;
+      const okJudge: JudgeFn = async () => {
+        okCalls += 1;
+        return { verdict: 'correct', confidence: 0.9, reasoning: 'confirmed' };
+      };
+      const rPrompt = await runPhaseGradeTakes(ctx(), { judge: okJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5', promptVersion: 'hybrid-evidence-v3' });
+      expect(okCalls).toBe(1);
+      expect((rPrompt.details as Record<string, unknown>).verdicts_written).toBe(1);
+
+      // Re-seed failure on default prompt, then verify changed evidence re-enables immediately
+      await engine.executeRaw('DELETE FROM take_grade_cache');
+      await engine.executeRaw("DELETE FROM config WHERE key = 'grade_takes.parse_backoff'");
+      await runPhaseGradeTakes(ctx(), { judge: failingJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5' });
+      expect(chatCalls).toBe(2);
+      const rEv = await runPhaseGradeTakes(ctx(), { judge: okJudge, evidenceRetriever: evB, model: 'anthropic:claude-sonnet-5-5' });
+      expect(okCalls).toBe(2);
+      expect((rEv.details as Record<string, unknown>).verdicts_written).toBe(1);
+
+      // Re-seed failure on default prompt, then verify changed model re-enables immediately
+      await engine.executeRaw('DELETE FROM take_grade_cache');
+      await engine.executeRaw("DELETE FROM config WHERE key = 'grade_takes.parse_backoff'");
+      await runPhaseGradeTakes(ctx(), { judge: failingJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5' });
+      expect(chatCalls).toBe(3);
+      const rModel = await runPhaseGradeTakes(ctx(), { judge: okJudge, evidenceRetriever: evA, model: 'openai:gpt-6.1-sol' });
+      expect(okCalls).toBe(3);
+      expect((rModel.details as Record<string, unknown>).verdicts_written).toBe(1);
     });
   });
 }

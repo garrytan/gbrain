@@ -39,7 +39,8 @@ import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type Bas
 import { hybridSearch } from '../search/hybrid.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import type { SearchResult } from '../types.ts';
-import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
+import { chat as gatewayChat, getChatModel, thinkingOffOutputCap } from '../ai/gateway.ts';
+import { GradeParseBackoff, JudgeParseError, isJudgeParseError } from './grade-takes-backoff.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { GBrainError } from '../types.ts';
@@ -59,6 +60,8 @@ import { isConfigTruthy } from '../config.ts';
  * LLM tokens.
  */
 export const GRADE_TAKES_PROMPT_VERSION = 'hybrid-evidence-v2';
+/** Requested output cap for the single-JSON judge reply (with thinking: 'off' so reasoning cannot starve the verdict). */
+export const GRADE_TAKES_JUDGE_MAX_TOKENS = 800;
 
 export const GRADE_TAKE_PROMPT = `[hybrid-evidence-v2] You are grading a single forecasting take. The author
 made this claim on the given date. Based on the evidence provided, did the
@@ -196,6 +199,8 @@ export interface GradeTakesOpts extends BasePhaseOpts {
   deadlineMs?: number;
   /** Minimum age in months before a take is eligible for grading. Default 6. */
   minAgeMonths?: number;
+  /** Clock override in epoch ms (tests). Default: Date.now(). */
+  nowMs?: number;
   /** Limit takes processed in this cycle. Default 50. */
   takeLimit?: number;
   /** Inject the judge model call (tests). */
@@ -261,6 +266,7 @@ export interface GradeTakesOpts extends BasePhaseOpts {
 export interface GradeTakesResult {
   takes_scanned: number;
   cache_hits: number;
+  backoff_skipped: number;
   verdicts_written: number;
   auto_applied: number;
   too_recent: number;
@@ -442,8 +448,15 @@ export async function defaultEvidenceRetriever(
           : {}),
       ...(take.page_slug ? { exclude_slugs: [take.page_slug] } : {}),
     });
-    // Belt-and-suspenders on top of exclude_slugs.
-    const filtered = hits.filter((h) => h.slug !== take.page_slug);
+    // Belt-and-suspenders on top of exclude_slugs, plus drop pages awaiting re-derivation (#10923).
+    const nonSelf = hits.filter((h) => h.slug !== take.page_slug);
+    let filtered = nonSelf;
+    if (typeof engine.pageAwaitsRederive === 'function' && nonSelf.length > 0) {
+      const checks = await Promise.all(
+        nonSelf.map(async (h) => (typeof h.page_id === 'number' ? !(await engine.pageAwaitsRederive(h.page_id)) : true)),
+      );
+      filtered = nonSelf.filter((_, i) => checks[i]);
+    }
     return formatEvidenceBlock(take, filtered);
   } catch (err) {
     return (
@@ -477,34 +490,37 @@ export async function defaultJudge(input: {
   const result = await chatFn({
     messages: [{ role: 'user', content: prompt }],
     ...(input.modelHint ? { model: input.modelHint } : {}),
-    maxTokens: 600,
+    maxTokens: GRADE_TAKES_JUDGE_MAX_TOKENS,
+    thinking: 'off',
     allowFallback: false,
   });
   const parsed = parseJudgeOutput(result.text);
   if (!parsed) {
-    // Throw, don't mint a verdict: a synthetic 'unresolvable' row would be
-    // cached under the deterministic evidence signature and skipped forever,
-    // indistinguishable from a genuine evidence-based verdict (#3910). The
-    // per-take catch turns this into a warning and retries next cycle — the
-    // same policy the loop already applies to thrown judge errors.
-    throw new Error(`judge output parse failed: unparseable judge response (${result.text.length} chars)`);
+    // Never cache a synthetic verdict (#3910); the phase catch records per-take
+    // exponential backoff (#10938) and logs stop_reason + output_tokens.
+    throw new JudgeParseError({
+      stopReason: result.stopReason,
+      outputTokens: result.usage?.output_tokens,
+      reasoningTokens: result.usage?.reasoning_tokens,
+      responseChars: result.text.length,
+    });
   }
   return parsed;
 }
 
 /**
- * The phase's work window: unresolved active takes, oldest-first. Takes too
- * recent to grade are left out in SQL so they cannot fill the window, and
- * takes with no verdict for this prompt and judge come first, so graded takes
- * (which stay unresolved while auto-resolve is off) leave room for the ones
- * behind them. takeIsOldEnough still runs on each take for dates SQL cannot read.
+ * The phase's work window: eligible unresolved active takes (excluding
+ * soft-deleted, quarantined, and needs_rederive pages/takes, #10923),
+ * oldest-first. Ungraded takes come before cached ones so graded takes leave
+ * room for the ones behind them.
  */
-function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; promptVersion: string; judgeModelId: string; limit: number }): Promise<Take[]> {
-  const cutoff = new Date();
+function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; promptVersion: string; judgeModelId: string; limit: number; now: Date }): Promise<Take[]> {
+  const cutoff = new Date(opts.now);
   cutoff.setMonth(cutoff.getMonth() - opts.minAgeMonths);
   return engine.listTakes({
     resolved: false, active: true, sortBy: 'since_date', oldestFirst: true, sinceOnOrBefore: utcDate(cutoff),
     ungradedFirst: { promptVersion: opts.promptVersion, judgeModelId: opts.judgeModelId }, limit: opts.limit,
+    eligibility: {},
   });
 }
 
@@ -600,6 +616,7 @@ class GradeTakesPhase extends BaseCyclePhase {
     const result: GradeTakesResult = {
       takes_scanned: 0,
       cache_hits: 0,
+      backoff_skipped: 0,
       verdicts_written: 0,
       auto_applied: 0,
       too_recent: 0,
@@ -637,27 +654,22 @@ class GradeTakesPhase extends BaseCyclePhase {
     // rateLimitedThisTake). A take that completes without one resets the
     // streak; auth/billing halt on the first hit.
     const llmHalt = createGlobalLlmHaltTracker();
+    const nowMs = opts.nowMs ?? Date.now();
+    const now = new Date(nowMs);
+    const backoff = await GradeParseBackoff.load(engine);
+    const maxJudgeOutputTokens = thinkingOffOutputCap(judgeModelFull, GRADE_TAKES_JUDGE_MAX_TOKENS);
+    const fetchLimit = Math.min(500, takeLimit + backoff.activeCount(promptVersion, judgeModelId, nowMs));
+    const takes = await listGradeWindow(engine, { minAgeMonths, promptVersion, judgeModelId, limit: fetchLimit, now });
+    if (opts.reporter) opts.reporter.start('grade_takes.takes' as never, takes.length);
 
-    const takes = await listGradeWindow(engine, { minAgeMonths, promptVersion, judgeModelId, limit: takeLimit });
-
-    if (opts.reporter) {
-      opts.reporter.start('grade_takes.takes' as never, takes.length);
-    }
-
-    // #5280: a managed brain refuses the raw takes update; resolutions go
-    // through the coordinated, markdown-canonical takes_resolve mutation.
+    // #5280: managed brains route resolutions through the coordinated takes_resolve mutation.
     const managed = await managedPersistenceEnabled(engine);
-    const now = new Date();
+    let nonBackedOff = 0;
     for (const take of takes) {
-      // Phase deadline check (gbrain#4168). Break, not throw: verdicts
-      // already cached stay banked, and the phase reports partial cleanly
-      // before the worker's kill switch fires.
+      if (nonBackedOff >= takeLimit) break;
       const elapsedMs = Date.now() - phaseStartMs;
       if (elapsedMs > deadlineMs) {
-        result.warnings.push(
-          `phase deadline hit at take ${result.takes_scanned}/${takes.length} ` +
-          `after ${(elapsedMs / 1000).toFixed(0)}s (cap ${(deadlineMs / 1000).toFixed(0)}s); partial completion`,
-        );
+        result.warnings.push(`phase deadline hit at take ${result.takes_scanned}/${takes.length} after ${(elapsedMs / 1000).toFixed(0)}s (cap ${(deadlineMs / 1000).toFixed(0)}s); partial completion`);
         result.deadline_hit = true;
         break;
       }
@@ -666,15 +678,15 @@ class GradeTakesPhase extends BaseCyclePhase {
       this.tick(opts);
 
       if (!takeIsOldEnough(take, minAgeMonths, now)) {
+        nonBackedOff += 1;
         result.too_recent += 1;
         continue;
       }
 
-      // Retrieve evidence first — the signature depends on it.
       const evidence = await evidenceRetriever(take, scope);
       const sig = evidenceSignature(evidence, judgeModelId);
+      const backoffKey = { takeId: take.id, evidenceSig: sig, judgeModelId, promptVersion };
 
-      // Idempotency: skip when (take_id, prompt_version, judge_model_id, evidence_signature) exists.
       const cached = await engine.executeRaw<{ verdict: string; confidence: number; applied: boolean }>(
         `SELECT verdict, confidence, applied FROM take_grade_cache
          WHERE take_id = $1 AND prompt_version = $2 AND judge_model_id = $3 AND evidence_signature = $4
@@ -682,32 +694,28 @@ class GradeTakesPhase extends BaseCyclePhase {
         [take.id, promptVersion, judgeModelId, sig],
       );
       if (cached.length > 0) {
+        nonBackedOff += 1;
         result.cache_hits += 1;
         continue;
       }
 
-      // Budget pre-check. #2811: the input estimate is size-derived — real
-      // evidence blocks vary from a one-line no-evidence note to the 4k cap,
-      // and the old fixed 1200 underestimated a full block by ~2x.
+      if (backoff.backoffUntil(backoffKey, nowMs) !== null) {
+        result.backoff_skipped += 1;
+        continue;
+      }
+      nonBackedOff += 1;
+
       const budget = this.checkBudget({
-        modelId: judgeModelId,
-        estimatedInputTokens: Math.ceil(
-          (GRADE_TAKE_PROMPT.length + take.claim.length + evidence.length) / 4,
-        ),
-        maxOutputTokens: 400,
+        modelId: judgeModelFull,
+        estimatedInputTokens: Math.ceil((GRADE_TAKE_PROMPT.length + take.claim.length + evidence.length) / 4),
+        maxOutputTokens: maxJudgeOutputTokens,
       });
       if (!budget.allowed) {
         result.budget_exhausted = true;
-        result.warnings.push(
-          `budget exhausted at take ${result.takes_scanned}/${takes.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`,
-        );
+        result.warnings.push(`budget exhausted at take ${result.takes_scanned}/${takes.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`);
         break;
       }
 
-      // Call the single-model judge. Per-take errors log a warning and
-      // continue — UNLESS they classify as a whole-run condition (#3044):
-      // auth/billing halts on the first hit; a bare rate_limit halts only
-      // after RATE_LIMIT_HALT_STREAK consecutive hits.
       let rateLimitedThisTake = false;
       let verdict: JudgeVerdict;
       try {
@@ -719,16 +727,19 @@ class GradeTakesPhase extends BaseCyclePhase {
         const decision = llmHalt.observe(err);
         if (decision !== 'continue') {
           result.aborted_global_error = haltedClassOf(decision)!;
-          result.warnings.push(
-            `aborting phase at take ${result.takes_scanned}/${takes.length}: ` +
-            `${llmHalt.note()} (${detail})`,
-          );
+          result.warnings.push(`aborting phase at take ${result.takes_scanned}/${takes.length}: ${llmHalt.note()} (${detail})`);
           break;
+        }
+        if (isJudgeParseError(err)) {
+          backoff.recordFailure(backoffKey, err, nowMs);
+          await backoff.save(engine, nowMs);
         }
         result.warnings.push(detail);
         continue;
       }
       result.judge_calls_succeeded += 1;
+      backoff.clear(take.id);
+      await backoff.save(engine, nowMs);
 
       // T5 — ensemble tiebreaker for borderline single-model verdicts.
       let recordedJudgeModelId = judgeModelId;
@@ -936,8 +947,9 @@ class GradeTakesPhase extends BaseCyclePhase {
       result.aborted_global_error !== undefined && result.judge_calls_succeeded === 0;
     const summary =
       `grade_takes: scanned ${result.takes_scanned} takes ` +
-      `(${result.too_recent} too recent, ${result.cache_hits} cached, ` +
-      `${result.verdicts_written} new verdicts, ${result.auto_applied} auto-applied)` +
+      `(${result.too_recent} too recent, ${result.cache_hits} cached` +
+      (result.backoff_skipped > 0 ? `, ${result.backoff_skipped} backed off` : '') +
+      `, ${result.verdicts_written} new verdicts, ${result.auto_applied} auto-applied)` +
       (result.deadline_hit ? ' [deadline hit — partial]' : '') +
       (result.aborted_global_error
         ? `; aborted on ${result.aborted_global_error} error after ${result.takes_scanned} take(s)`
