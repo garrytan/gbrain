@@ -57,7 +57,7 @@ import { disabledOpsForPublishGates } from './publish-gates.ts';
 import { loadServeConfigs } from './serve-config.ts';
 import { buildDefaultLimiters, type RateLimiter } from './rate-limit.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
-import { rustHttpServing, withHttpPrincipalSession } from '../core/rust-engine/served/http-session.ts';
+import { resourceRefusal, rustHttpServing, withHttpPrincipalSession, withHttpResourceSession } from '../core/rust-engine/served/http-session.ts';
 import { degradedLastError, isEngineDegraded } from '../core/degraded-marker.ts';
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
@@ -504,19 +504,29 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       }
 
       if (method === 'resources/list' || method === 'resources/read') {
-        const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http',
-          auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));
+        // A multi-user Rust brain gates a resource request as it gates a tool call: the refusal comes before anything is listed or read.
         try {
-          const result = method === 'resources/list'
-            ? { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] }
-            : params?.uri === CAPABILITIES_URI
-              ? { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth.auth!, engine, fileConfig ?? { engine: engine.kind })) }] }
-              : await resources.read(params?.uri);
-          logRequest(auth.tokenName!, method, 'success', Date.now() - startedMs);
-          return Response.json({ jsonrpc: '2.0', id, result }, { headers: corsHeaders(origin) });
-        } catch {
-          logRequest(auth.tokenName!, method, 'error', Date.now() - startedMs);
-          return Response.json({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown or unavailable resource' } }, { headers: corsHeaders(origin) });
+          return await withHttpResourceSession(engine, auth.auth?.token, async principalSession => {
+            const resources = createSkillResources(engine, async () => ({ ...(principalSession ? { principalSession } : {}), remote: true, transport: 'http',
+              auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));
+            try {
+              const result = method === 'resources/list'
+                ? { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] }
+                : params?.uri === CAPABILITIES_URI
+                  ? { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth.auth!, engine, fileConfig ?? { engine: engine.kind })) }] }
+                  : await resources.read(params?.uri, principalSession);
+              logRequest(auth.tokenName!, method, 'success', Date.now() - startedMs);
+              return Response.json({ jsonrpc: '2.0', id, result }, { headers: corsHeaders(origin) });
+            } catch {
+              logRequest(auth.tokenName!, method, 'error', Date.now() - startedMs);
+              return Response.json({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown or unavailable resource' } }, { headers: corsHeaders(origin) });
+            }
+          }, auth.auth?.member, auth.auth?.principal?.kind === 'legacy_token' ? auth.auth.grantRevision : undefined, auth.auth?.principal);
+        } catch (error) {
+          const refused = resourceRefusal(error);
+          if (!refused) throw error;
+          logRequest(auth.tokenName!, method, 'denied', Date.now() - startedMs);
+          return Response.json({ jsonrpc: '2.0', id, error: refused }, { headers: corsHeaders(origin) });
         }
       }
 

@@ -76,6 +76,24 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
 }
 
 /**
+ * Runs one MCP resources/list or resources/read of a multi-user Rust brain behind the gate a tool call takes: the same principal
+ * session (or, on a front with no store, the owner-only gate) decides first, so an unbound, non-owner or revoked credential
+ * is refused `permission_denied` before anything is listed or read, and `fn` gets the session its own reads run in. Off, `fn` runs with no session.
+ */
+export async function withHttpResourceSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
+  member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null): Promise<T> {
+  return withHttpPrincipalSession(engine, bearer, async session => { await session?.run('whoami', { readOnly: true }, async () => undefined); return fn(session); },
+    member, grantRevision, credential);
+}
+
+/** The JSON-RPC error a resource request answers when the gate refused it (the shape the other refusals of a resource request use), or null for any other error. */
+export function resourceRefusal(error: unknown): { code: number; message: string; data: Record<string, unknown> } | null {
+  const e = error as { code?: unknown; message?: unknown; detail?: unknown } | null;
+  if (e?.code !== 'permission_denied') return null;
+  return { code: -32600, message: `permission_denied: ${String(e.message)}`, data: { code: 'permission_denied', message: e.message, ...(e.detail ? { detail: e.detail } : {}) } };
+}
+
+/**
  * The owner-only gate (A1) on a front with no store to open a principal session in: a served client, or a second
  * process on the brain host that is the owner's client. The request's credential gets in only when it is a legacy
  * access token (never an OAuth client's) bound to the brain's owner member (`access.owner_member`, read from the store's owner and normalized as every other owner check
