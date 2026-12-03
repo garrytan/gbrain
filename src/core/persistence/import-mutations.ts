@@ -16,7 +16,7 @@ import { assertPersistenceAccepting, waitForWrites } from './service.ts';
 import type { WriteAdmission } from './journal.ts';
 import type { WriteRequest } from './model.ts';
 import { digest, sha256 } from './digest.ts';
-import { assertImportPaths, managedImportContent, managedStreamedIdentity, prepareManagedImportMutation, readImportBytes, type ImportPack, type ManagedImportBodyRef,
+import { assertImportPaths, managedImportContent, managedStreamedIdentity, prepareManagedImportMutation, readImportBytes, reservedSkillPathRefusal, type ImportPack, type ManagedImportBodyRef,
   type ManagedImportIntent } from './import-prepare.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { submissionAuthority } from './authority.ts';
@@ -139,6 +139,9 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
       const canonicalInput = canonicalRelative && !isAbsolute(canonicalRelative) && canonicalRelative !== '..' && !canonicalRelative.startsWith(`..${sep}`);
       if (canonicalInput && !opts.slugRoot) sourcePath = canonicalRelative;
       const path = canonicalInput ? canonicalRelative : sourcePath;
+      // The slug path can differ from the path written into the checkout (slugRoot); neither may be a reserved skill path.
+      const reserved = path === sourcePath ? null : reservedSkillPathRefusal(path);
+      if (reserved) throw reserved;
       const target = resolve(root, path);
       await assertImportPaths(reads, sourceId, root, inputPath, target);
       const streamed = await managedStreamedIdentity(sourcePath, inputPath, target, bodyPolicy, sourceId);

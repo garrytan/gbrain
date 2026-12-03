@@ -4330,6 +4330,7 @@
       {
         "kind": "interface",
         "members": [
+          "abortSignal?: AbortSignal | undefined",
           "inputType?: \"query\" | \"document\" | undefined"
         ],
         "name": "EmbedMultimodalOpts"

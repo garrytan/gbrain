@@ -170,11 +170,11 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
         });
         await (hooks.clone??cloneTopologyCheckout)(url,recovery.stage,recovery.cloneBudget,{skipLfs:lfsDownloadsOff(lockedConfig)});
         const stageBytes=await topologyDirectoryBytes(recovery.stage,recovery.cloneBudget);
-        const candidate=worktreeManifest(recovery.stage,{progress:humanManifestProgress(),scope:recovery.hashScope});
+        const {files,...candidate}=worktreeManifest(recovery.stage,{progress:humanManifestProgress(),scope:recovery.hashScope,withFiles:true});
         if(recovery.manifest&&candidate.digest!==recovery.manifest.digest)throw opError('writer_manifest_mismatch','The cloned checkout differs from the verified canonical manifest, including deletions.',
           `A fresh clone from the remote does not match source ${input.sourceId}'s canonical content exactly (including deletions), so the clone is rolled back and the original kept. Make sure every canonical commit is pushed to the remote, then run gbrain sources reclone ${input.sourceId} again under a new request id.`,
           {fix:writerStatusFix(input.sourceId)});
-        flushTopologyTree(recovery.stage);flushTopologyDirectory(dirname(recovery.stage));
+        flushTopologyTree(recovery.stage,{allowedSymlinks:new Set(Object.entries(files??{}).filter(([,hash])=>hash.startsWith('symlink:')).map(([rel])=>rel))});flushTopologyDirectory(dirname(recovery.stage));
         recovery.afterHash=candidate.digest;recovery.hashScope=candidate.scope??'tree';recovery.phase='prepared';recovery.manifest={...candidate,canonical_stamp:recovery.canonicalStamp};
         if(oldBytes+stageBytes+Buffer.byteLength(JSON.stringify(recovery))+65_536>Number(admission.recovery_bytes))
           throw opError('request_too_large','The complete staged clone and recovery metadata exceed the reserved capacity.',
