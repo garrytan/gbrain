@@ -64,9 +64,25 @@ fn parse_int_prefix(text: &str) -> Option<i64> {
     Some(if neg { -n } else { n })
 }
 
-/// JavaScript's `String.prototype.trim` for the values config holds.
+/// JavaScript's `String.prototype.trim` for the values config holds: it strips ECMAScript WhiteSpace and
+/// LineTerminator, which is not Rust's `char::is_whitespace` (that one also takes U+0085, which JavaScript keeps).
 pub(crate) fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+    s.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\u{9}'..='\u{d}'
+                | '\u{20}'
+                | '\u{a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
+    })
 }
 
 /// The brain's remote read policy (`remotePolicyFrom`), as JSON.
