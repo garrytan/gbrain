@@ -157,6 +157,9 @@ parityTest('a remote caller reads exact-identity and name-variant candidates and
   await engine.putPage('people/jane-mail', { type: 'person', title: 'Jane Mail', compiled_truth: 'Mail.', timeline: '', frontmatter: { email: 'jane@example.com' } });
   await engine.putPage('people/jane-mail-zqprivmark', { type: 'person', title: 'Jane Mail', compiled_truth: 'zqprivmark.', timeline: '',
     frontmatter: { email: 'jane@example.com', visibility: 'private' } });
+  // A readers-only meeting: a title seed for alice (a named reader), none for the world caller.
+  await engine.putPage('meetings/2026-01-03-zqreadersmark', { type: 'meeting', title: 'Acme sync zqreadersmark',
+    compiled_truth: 'Readers meeting with [Acme](companies/acme). zqreadersmark.', timeline: '', frontmatter: { readable_by: ['alice-example'] } });
   const exact = (as: typeof asWorld, excludePrivate: boolean) => as(() => engine.listExactIdentityCandidates({
     probes: { titleKeys: ['jane mail', 'jane zqprivmark'], titleRaw: 'Jane Mail', basenames: ['jane-zqreadersmark'], aliasKeys: [], emails: ['jane@example.com'] },
     sourceIds: ['default'], types: { types: ['person'], per_source: [] }, remote: { excludePrivate }, limit: 10,
@@ -171,24 +174,37 @@ parityTest('a remote caller reads exact-identity and name-variant candidates and
     seed: {
       open: sorted(await as(() => engine.readSeedTitleSlugs('default', ['meeting'], 'ACME SYNC'))),
       hidden: sorted(await as(() => engine.readSeedTitleSlugs('default', ['meeting'], 'Acme sync zqprivmark'))),
+      readers: sorted(await as(() => engine.readSeedTitleSlugs('default', ['meeting'], 'Acme sync zqreadersmark'))),
     },
   });
   const answer = { world: await read(granted(asWorld, 'client-world', ['default'])), alice: await read(granted(asAlice, 'client-alice', ['default'])) };
   if (rustServedRequested()) {
     // A named difference (docs/research/served-remote-proof-overrides.tsv, privacy floor): the server keeps its privacy floor
     // when the client turns the flag off (remote-arg-scope.ts listExactIdentityCandidates, listNameVariantCardCandidates), so
-    // the served lists hold no page the caller may not read, where the in-process ones (not caller-scoped) do. Both sides
-    // are then cut to the rows the caller may read and compared as is: served drops nothing the caller may read.
+    // the served lists hold no page the caller may not read, where the in-process ones (not caller-scoped) do. The title
+    // seed is a second named difference (readSeedTitleSlugs). Both sides are then cut to the rows the caller may read and
+    // compared as is: served drops nothing the caller may read.
     const served = backend === 'rust';
     for (const who of ['world', 'alice'] as const) {
       const at = answer[who];
       const hidden = (rows: ReadonlyArray<{ slug?: unknown }>) => rows.filter(r => UNREADABLE[who].test(String(r.slug))).length;
       const counts = { exactKeepPrivate: hidden(at.exactKeepPrivate), cardsKeepPrivate: hidden(at.cardsKeepPrivate) };
-      if (served) expect({ who, ...counts }).toEqual({ who, exactKeepPrivate: 0, cardsKeepPrivate: 0 });
-      else expect({ who, exact: counts.exactKeepPrivate > 0, cards: counts.cardsKeepPrivate > 0 }).toEqual({ who, exact: true, cards: true });
+      // The relational title seed (readSeedTitleSlugs, its own named difference): the server reads it under the caller's
+      // page policy (remote-arg-scope.ts readSeedTitleSlugs, privacy `caller`), so a private meeting is no seed for either
+      // caller and a readers-only meeting is none for the world caller. Every seed list is counted before any is cut.
+      const unreadable = (slugs: readonly string[]) => slugs.filter(s => UNREADABLE[who].test(s)).length;
+      const seedHidden = { open: unreadable(at.seed.open), hidden: unreadable(at.seed.hidden), readers: unreadable(at.seed.readers) };
+      if (served) {
+        expect({ who, ...counts, seedHidden }).toEqual({ who, exactKeepPrivate: 0, cardsKeepPrivate: 0, seedHidden: { open: 0, hidden: 0, readers: 0 } });
+      } else {
+        expect({ who, exact: counts.exactKeepPrivate > 0, cards: counts.cardsKeepPrivate > 0, seedHidden })
+          .toEqual({ who, exact: true, cards: true, seedHidden: { open: 0, hidden: 1, readers: who === 'world' ? 1 : 0 } });
+      }
       for (const k of ['exact', 'exactKeepPrivate', 'variants', 'cards', 'cardsKeepPrivate'] as const) {
         (at as Record<string, unknown>)[k] = (at[k] as Array<Record<string, unknown>>).filter(r => !UNREADABLE[who].test(String(r.slug)));
       }
+      const readable = (slugs: readonly string[]) => slugs.filter(s => !UNREADABLE[who].test(s));
+      at.seed = { open: readable(at.seed.open), hidden: readable(at.seed.hidden), readers: readable(at.seed.readers) };
     }
   }
   if (backend === 'rust' && rustServedRequested()) {
