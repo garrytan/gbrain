@@ -62,7 +62,7 @@ export interface RowReferences {
 export interface ReferencesRequest {
   remote: boolean;
   excludePrivate: boolean;
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   eligibility?: ReadEligibility;
   /**
    * `names`: count and card `next` under `entity.names_references`, records when enrolled.

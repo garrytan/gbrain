@@ -294,8 +294,8 @@ uncommitted edits included; see "Ubicloud fan-out" in
 
 E2E selection runs every E2E file for any change that is not doc-only; diff
 narrowing is retired because a typical E2E file imports most of `src/`. A
-doc-only diff still runs llms freshness, the KEY_FILES byte caps, documented
-paths, skill references and the privacy guards (`scripts/ci-doc-checks.sh`).
+doc-only diff still runs llms freshness, the KEY_FILES byte caps, the README
+growth guard, documented paths, skill references and the privacy guards (`scripts/ci-doc-checks.sh`).
 See [E2E selection](docs/TESTING.md#e2e-selection).
 
 ### Memory-trust smoke (trust tiers, write gate, purge)

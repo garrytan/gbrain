@@ -78,7 +78,7 @@ const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   // Engine graduation opt-out: the pre-connect migrate router reads it engine-free.
   'migrate.graduation', 'doctor.default_budget_ms', // #6803: the CLI doctor reads it pre-connect (commands/doctor/default-budget.ts)
   'minions.terminal_hook', // #7242: a command the worker runs; local file plane only, never the shared DB plane (minions/terminal-hook.ts)
-  'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: gbrain setup reads them engine-free (registrationProfile)
+  'mcp_surface', 'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: serve / setup read them engine-free
   // GST-3849: the Google token socket reads them engine-free; the broker's own uid owns this file (core/google-socket/config.ts)
   'google.mint_socket', 'google.broker_act', 'google.broker_allow_root_gateway', 'google.socket_peers', 'google.broker_joint_probe',
 ]);
@@ -124,6 +124,7 @@ async function unsetFilePlaneKey(key: string): Promise<boolean> {
   const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
   const cfg = loadConfigFileOnly();
   const dot = key.indexOf('.');
+  if (dot < 0) { if (key === 'mcp_surface' && !(await hostBrainSelected())) (await import('./config/mcp-surface.ts')).refuseMountedMcpSurfaceUnset(); if (!cfg || !(key in cfg)) return false; delete (cfg as unknown as Record<string, unknown>)[key]; saveConfig(cfg); return true; }
   const top = key.slice(0, dot);
   const leaf = key.slice(dot + 1);
   const root = cfg as unknown as Record<string, Record<string, unknown> | undefined> | null;
@@ -152,8 +153,6 @@ const MEMORY_DUAL_PLANE_KEYS: ReadonlySet<string> = new Set(
  * audience must be readable by the ENGINE-FREE bootstrap-harness lane so a
  * shared-declared brain never gets the enable-nudge advisory. */
 const BRAIN_AUDIENCE_KEY = 'brain.audience';
-
-
 /** `embedding_disabled` is dual-plane too: the DB row is authoritative (a
  * mounted brain has no other plane) and the host's file mirror keeps the
  * engine-free readers in step. Runtime gates treat `true` on EITHER plane as
@@ -609,6 +608,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
   } else if (key.startsWith('google.')) {
     try { console.log((await import('../core/google-socket/config.ts')).setGoogleSocketConfigKey(cfg, key, value, saveConfig)); }
     catch (e) { console.error(`[config] ${(e as Error).message}. Nothing was written.`); process.exit(1); }
+  } else if (key === 'mcp_surface') { (await import('./config/mcp-surface.ts')).setMcpSurfaceConfig(cfg, value, saveConfig, await hostBrainSelected());
   } else if (key === 'doctor.default_budget_ms') { (await import('./doctor/default-budget.ts')).setDoctorDefaultBudget(cfg, value, saveConfig);
   } else if (key === 'migrate.graduation') {
     const on = isConfigTruthy(value);
@@ -626,8 +626,8 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
     saveConfig(cfg);
     console.log(`Set ${key} = ${n} (file plane: ~/.gbrain/config.json)`);
   } else if (isDefaultSurfaceKey(key)) {
-    if (value !== 'full' && value !== 'starter') {
-      console.error(`[config] ${key} must be full (serve --surface full) or starter (serve --surface starter --advertise verbs); nothing was written`);
+    if (value !== 'core' && value !== 'starter' && value !== 'full') {
+      console.error(`[config] ${key} must be core (serve --surface core), starter (serve --surface starter --advertise verbs) or full (serve --surface full); nothing was written`);
       process.exit(1);
     }
     cfg.mcp = { ...(cfg.mcp ?? {}), [key.slice('mcp.'.length)]: value };
