@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { tagImportOriginUri } from '../duplicate-import-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page } from '../types.ts';
@@ -268,9 +269,9 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ? pathToFileURL(realpathOrResolve(p.inputPath)).href
     : undefined;
   const result = image
-    ? await importImageFile(engine, p.inputPath, p.sourcePath, { ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare, ...(externalOriginUri ? { source_uri: externalOriginUri } : {}) })
+    ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
-    ? await importCodeFile(engine, p.sourcePath, content, { ...source, noEmbed: true, prepare, ...(externalOriginUri ? { source_uri: externalOriginUri } : {}) })
+    ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
     : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),

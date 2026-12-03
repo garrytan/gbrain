@@ -884,4 +884,129 @@ describe('GST-4957 Pass 2 review hardening regressions', () => {
       expect(refusal.suggestion ?? '').not.toContain('gbrain delete');
       expect(formatDuplicateImportWarning('hash-notes', sampleMatch)).not.toContain('gbrain delete');
     }));
+
+  test('Astra recheck regressions: remote attribution redaction, deferred append receipt hint, POSIX backslash + symlink confinement, 3-source order invariance, and plain-dir first-sync warning', () =>
+    managedBrain(async ({ engine, root }) => {
+      const parent = join(root, '..');
+
+      // 1. POSIX literal backslash file vs subdir file & symlink escape confinement
+      const bsDir = join(parent, 'backslash-check');
+      mkdirSync(join(bsDir, 'a'), { recursive: true });
+      const literalBs = join(bsDir, 'a\\b.md');
+      const subFile = join(bsDir, 'a', 'b.md');
+      writeFileSync(literalBs, 'literal backslash file');
+      writeFileSync(subFile, 'subdir file');
+      expect(sameImportedFile(`file://${literalBs}`, bsDir, 'a/b.md')).toBe(false);
+      expect(sameImportedFile(`file://${subFile}`, bsDir, 'a/b.md')).toBe(true);
+
+      const outsideFile = join(parent, 'outside-secret.md');
+      writeFileSync(outsideFile, 'outside');
+      symlinkSync(outsideFile, join(bsDir, 'escaped.md'));
+      expect(sameImportedFile(`file://${outsideFile}`, bsDir, 'escaped.md')).toBe(false);
+
+      // 2. Remote get_write_attribution strips file: source_uri from write_origin while preserving local attribution & non-file URIs
+      const attrDir = makeNotesDir(parent, 'attr-notes');
+      writeFileSync(join(attrDir, 'people', 'alice-example.md'), personDoc('Alice Example', 'World bio for attribution check.', 'visibility: world\n'));
+      await runImport(engine, [attrDir, '--no-embed']);
+      await engine.executeRaw(
+        `UPDATE pages SET write_origin = jsonb_build_object('channel', 'import', 'source_uri', $1::text) WHERE source_id = 'default' AND slug = 'people/alice-example'`,
+        [`file://${join(attrDir, 'people', 'alice-example.md')}`],
+      );
+      const localCtx = await makeCtx(engine, false);
+      const remoteAdminCtx: OperationContext = {
+        ...(await makeCtx(engine, true)),
+        auth: { token: 'tok-admin', clientId: 'admin-test', scopes: ['read', 'write', 'admin'] },
+      };
+      const localAttr = await executeOperation('get_write_attribution', { slug: 'people/alice-example', source_id: 'default' }, localCtx) as { write_origin?: { source_uri?: string } | null };
+      expect(localAttr.write_origin?.source_uri).toMatch(/^file:\/\//);
+      const remoteAttr = await executeOperation('get_write_attribution', { slug: 'people/alice-example', source_id: 'default' }, remoteAdminCtx) as { write_origin?: { source_uri?: string } | null };
+      expect(remoteAttr.write_origin?.source_uri).toBeUndefined();
+      await engine.executeRaw(
+        `UPDATE pages SET write_origin = jsonb_build_object('channel', 'capture', 'source_uri', 'https://example.com/ref') WHERE source_id = 'default' AND slug = 'people/alice-example'`,
+      );
+      const remoteHttpAttr = await executeOperation('get_write_attribution', { slug: 'people/alice-example', source_id: 'default' }, remoteAdminCtx) as { write_origin?: { source_uri?: string } | null };
+      expect(remoteHttpAttr.write_origin?.source_uri).toBe('https://example.com/ref');
+
+      // 3. Plain-directory first sync carries firstSync=true and emits overlap warning, while 2nd sync stays quiet
+      const plainDir = makeNotesDir(parent, 'plain-first-warn');
+      writeFileSync(join(plainDir, 'people', 'alice-example.md'), personDoc('Alice Example', 'Initial January text for 3-source and deferred append checks.', 'visibility: world\n'));
+      await runImport(engine, [plainDir, '--no-embed']);
+      await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'copy-a', localPath: plainDir, federated: true, force: true }));
+      const firstSyncRes = await performSync(engine, { sourceId: 'copy-a', noPull: true, noEmbed: true });
+      expect(firstSyncRes.status).toBe('synced');
+      expect(firstSyncRes.firstSync).toBe(true);
+      const firstWarnLines: string[] = [];
+      const spy1 = spyOn(console, 'error').mockImplementation((...args: unknown[]) => { firstWarnLines.push(args.join(' ')); });
+      try {
+        await maybeDuplicateImportNotice(engine, 'copy-a', firstSyncRes.status, firstSyncRes.firstSync === true);
+      } finally { spy1.mockRestore(); }
+      expect(firstWarnLines.join('\n')).toContain('[gbrain sync] Warning:');
+      expect(firstWarnLines.join('\n')).toContain("source 'default'");
+
+      const secondSyncRes = await performSync(engine, { sourceId: 'copy-a', noPull: true, noEmbed: true });
+      expect(secondSyncRes.firstSync).toBeUndefined();
+      const secondWarnLines: string[] = [];
+      const spy2 = spyOn(console, 'error').mockImplementation((...args: unknown[]) => { secondWarnLines.push(args.join(' ')); });
+      try {
+        await maybeDuplicateImportNotice(engine, 'copy-a', secondSyncRes.status, secondSyncRes.firstSync === true);
+      } finally { spy2.mockRestore(); }
+      expect(secondWarnLines).toHaveLength(0);
+
+      // 4. Deferred append_page (wait_ms: 0) failed receipt names copy-a on get_write_request
+      await new Promise(r => setTimeout(r, 25));
+      writeFileSync(join(plainDir, 'people', 'alice-example.md'), personDoc('Alice Example', 'February synced text in copy-a.', 'visibility: world\n'));
+      await performSync(engine, { sourceId: 'copy-a', noPull: true, noEmbed: true });
+      const copyASnap = await engine.readPageSnapshot('people/alice-example', { sourceId: 'copy-a' });
+      const reqId = '00000000-0000-4000-8000-000000004958';
+      const ctxNow = await makeCtx(engine, false);
+      let deferredErr: unknown;
+      try {
+        await executeOperation('append_page', {
+          slug: 'people/alice-example',
+          expected_revision: copyASnap!.revision,
+          request_id: reqId,
+          text: 'Deferred append note.',
+          wait_ms: 0,
+        }, ctxNow);
+      } catch (e) { deferredErr = e; }
+      if ((deferredErr as { code?: string })?.code === 'write_pending') {
+        // Wait briefly for background worker to settle the failed receipt
+        let receipt: Record<string, unknown> = {};
+        for (let i = 0; i < 40; i++) {
+          receipt = await executeOperation('get_write_request', { request_id: reqId }, ctxNow) as Record<string, unknown>;
+          if (receipt.state === 'failed' || receipt.state === 'conflict') break;
+          await new Promise(r => setTimeout(r, 50));
+        }
+        expect(receipt.state).toBe('failed');
+        expect(String(receipt.suggestion ?? '')).toContain('source copy-a');
+        expect((receipt.diagnosis as { fix?: { mcp?: { arguments?: Record<string, unknown> } } } | undefined)?.fix?.mcp?.arguments).toMatchObject({
+          slug: 'people/alice-example',
+          source_id: 'copy-a',
+        });
+      } else {
+        expect((deferredErr as { code?: string })?.code).toBe('revision_changed');
+        expect((deferredErr as { suggestion?: string })?.suggestion).toContain('source copy-a');
+      }
+
+      // 5. Three-source copy-group ordering invariance (default Jan unsynced, copy-a Feb synced, copy-b Mar unsynced)
+      await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'copy-b', federated: true }));
+      await executeOperation('put_page', {
+        slug: 'people/alice-example',
+        source_id: 'copy-b',
+        content: personDoc('Alice Example', 'March latest edit in copy-b. February synced text in copy-a.', 'visibility: world\n'),
+      }, ctxNow);
+      await engine.executeRaw(`UPDATE pages SET updated_at = '2026-01-15T00:00:00Z' WHERE source_id = 'default' AND slug = 'people/alice-example'`);
+      await engine.executeRaw(`UPDATE pages SET updated_at = '2026-02-15T00:00:00Z' WHERE source_id = 'copy-a' AND slug = 'people/alice-example'`);
+      await engine.executeRaw(`UPDATE pages SET updated_at = '2026-03-15T00:00:00Z' WHERE source_id = 'copy-b' AND slug = 'people/alice-example'`);
+
+      const order1 = await executeOperation('get_page', { slug: 'people/alice-example' }, { ...ctxNow, localFederatedSourceIds: ['default', 'copy-a', 'copy-b'] }) as { source_id: string; compiled_truth: string };
+      const order2 = await executeOperation('get_page', { slug: 'people/alice-example' }, { ...ctxNow, localFederatedSourceIds: ['copy-a', 'default', 'copy-b'] }) as { source_id: string; compiled_truth: string };
+      const order3 = await executeOperation('get_page', { slug: 'people/alice-example' }, { ...ctxNow, localFederatedSourceIds: ['copy-b', 'copy-a', 'default'] }) as { source_id: string; compiled_truth: string };
+      expect(order1.source_id).toBe('copy-b');
+      expect(order2.source_id).toBe('copy-b');
+      expect(order3.source_id).toBe('copy-b');
+      expect(order1.compiled_truth).toContain('March latest edit in copy-b');
+      expect(order2.compiled_truth).toContain('March latest edit in copy-b');
+      expect(order3.compiled_truth).toContain('March latest edit in copy-b');
+    }));
 });

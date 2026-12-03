@@ -90,61 +90,62 @@ export async function resolvePreferredPageSnapshot(
   const current = candidates.find(c => c.source_id === currentSource);
   if (!current) return snapshot;
 
-  const currentSynced = isSynced(current);
-  const currentMs = toMs(current.updated_at);
-  const betterCandidates = candidates.filter(c => {
-    if (c.source_id === currentSource || isSynced(c) === currentSynced) return false;
-    const candMs = toMs(c.updated_at);
-    return currentSynced ? candMs > currentMs : candMs >= currentMs;
-  });
-  if (!betterCandidates.length) return snapshot;
-
-  const qualifying: TwinCandidateRow[] = [];
-  const needBodyCheck: TwinCandidateRow[] = [];
-  for (const cand of betterCandidates) {
-    const sameFile = currentSynced
-      ? sameImportedFile(cand.source_uri, current.local_path, current.source_path)
-      : sameImportedFile(current.source_uri, cand.local_path, cand.source_path);
-    if (sameFile) {
-      qualifying.push(cand);
-    } else {
-      needBodyCheck.push(cand);
-    }
-  }
-
-  if (needBodyCheck.length > 0 && typeof ctx.engine.pageCollapseFacts === 'function') {
-    const curId = Number(current.id);
-    const ids = [curId, ...needBodyCheck.map(c => Number(c.id))].filter(id => Number.isSafeInteger(id) && id > 0);
+  // Load collapse facts once for all same-slug candidates so we can resolve the
+  // full proven copy component containing `current` independently of `sourceIds` order.
+  const factsById = new Map<number, { body: string | null; words: Set<string> | null }>();
+  if (typeof ctx.engine.pageCollapseFacts === 'function') {
+    const ids = candidates.map(c => Number(c.id)).filter(id => Number.isSafeInteger(id) && id > 0);
     if (ids.length >= 2) {
       try {
         const factRows = await ctx.engine.pageCollapseFacts(ids, ids);
-        const byId = new Map(factRows.map(r => [Number(r.id), { body: r.body, words: wordSet(r.lead) }]));
-        const curFacts = byId.get(curId);
-        for (const cand of needBodyCheck) {
-          const candFacts = byId.get(Number(cand.id));
-          const sameBody = !!curFacts?.body && curFacts.body === candFacts?.body;
-          if (sameBody || overlap(curFacts?.words, candFacts?.words) >= TWIN_OVERLAP) {
-            qualifying.push(cand);
-          }
-        }
-      } catch (err) { // silent-read-ok: stub engines without collapse facts fail closed to primary snapshot
+        for (const r of factRows) factsById.set(Number(r.id), { body: r.body, words: wordSet(r.lead) });
+      } catch (err) { // silent-read-ok: stub engines without collapse facts rely on exact file identity
         rethrowCapabilityRefusal(err);
       }
     }
   }
-  if (!qualifying.length) return snapshot;
 
-  const scopeRank = new Map((sourceOpts.sourceIds ?? []).map((id, idx) => [id, idx]));
-  qualifying.sort((a, b) => {
+  const areProvenCopies = (a: TwinCandidateRow, b: TwinCandidateRow): boolean => {
+    const sa = isSynced(a);
+    const sb = isSynced(b);
+    if (sa !== sb) {
+      const sameFile = sa
+        ? sameImportedFile(b.source_uri, a.local_path, a.source_path)
+        : sameImportedFile(a.source_uri, b.local_path, b.source_path);
+      if (sameFile) return true;
+    }
+    const fa = factsById.get(Number(a.id));
+    const fb = factsById.get(Number(b.id));
+    const sameBody = !!fa?.body && fa.body === fb?.body;
+    return sameBody || overlap(fa?.words, fb?.words) >= TWIN_OVERLAP;
+  };
+
+  // Connected component of proven copies starting from `current`.
+  const visited = new Set<string>([current.source_id]);
+  const component: TwinCandidateRow[] = [current];
+  for (let i = 0; i < component.length; i++) {
+    const node = component[i]!;
+    for (const other of candidates) {
+      if (visited.has(other.source_id)) continue;
+      if (areProvenCopies(node, other)) {
+        visited.add(other.source_id);
+        component.push(other);
+      }
+    }
+  }
+  if (component.length < 2 || !component.some(isSynced) || !component.some(c => !isSynced(c))) return snapshot;
+
+  // Order-independent total ranking: freshest timestamp wins; synced beats unsynced on tie; lexical source_id tiebreaker.
+  component.sort((a, b) => {
     const dt = toMs(b.updated_at) - toMs(a.updated_at);
     if (dt !== 0) return dt;
-    const ra = scopeRank.get(a.source_id) ?? Number.MAX_SAFE_INTEGER;
-    const rb = scopeRank.get(b.source_id) ?? Number.MAX_SAFE_INTEGER;
-    if (ra !== rb) return ra - rb;
+    const ds = (isSynced(b) ? 1 : 0) - (isSynced(a) ? 1 : 0);
+    if (ds !== 0) return ds;
     return a.source_id.localeCompare(b.source_id);
   });
 
-  for (const cand of qualifying) {
+  for (const cand of component) {
+    if (cand.source_id === currentSource) return snapshot;
     try {
       const next = await ctx.engine.readPageSnapshot(slug, {
         includeDeleted,

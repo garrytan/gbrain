@@ -30,11 +30,11 @@ import { underGitCheckout } from '../../core/git-remote.ts';
  * `sync_not_applicable` (`checkout_missing`): importing it as plain would overwrite database-only edits and stop
  * deletions from propagating.
  */
-export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts, managed: boolean): Promise<string | null> {
+export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts, managed: boolean): Promise<{ root: string; firstSync: boolean } | null> {
   if (opts.githubItem || opts.srcSubpath) return null;
   const sourceId = opts.sourceId ?? 'default';
-  const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null; config: { kind?: unknown } | null }>(
-    'SELECT local_path,last_commit,config FROM sources WHERE id=$1 AND NOT archived', [sourceId]);
+  const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null; last_sync_at: Date | string | null; config: { kind?: unknown } | null }>(
+    'SELECT local_path,last_commit,last_sync_at,config FROM sources WHERE id=$1 AND NOT archived', [sourceId]);
   const registered = source?.local_path;
   if (!registered || !isAbsolute(registered) || source.config?.kind != null) return null;
   let root: string;
@@ -52,7 +52,7 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
       fix: { argv: ['gbrain', 'sources', 'status', sourceId], consent: [], actor: 'user', ask_user: true, requires_exclusive: false,
         user_message: `Source ${sourceId} used to sync from a Git checkout at ${root}, but that folder is no longer a Git checkout. Was it moved or deleted? Restore it (or tell me where it lives now) and I will sync again.`,
         why: 'Shows the source and its registered path; nothing changes until the checkout is back.' } });
-  return root;
+  return { root, firstSync: source.last_sync_at == null };
 }
 
 /**
@@ -60,7 +60,7 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
  * brain, reserved skill-bundle paths (the pack the 0.53.0 export installs) stay with the shared skill publisher, as in
  * managed Git sync discovery, so the importer never refuses them and blocks the source.
  */
-export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean, deferredSlugs?: string[]): Promise<SyncResult> {
+export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean, deferredSlugs?: string[], firstSync = false): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
   const exclude = await syncExcludePatterns(engine, opts.exclude);
   const empty = { fromCommit: null, toCommit: '', modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
@@ -92,6 +92,6 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     const attribution = await maintenanceAttribution(engine);
     await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1', [sourceId]), attribution));
   }
-  return { ...empty, status: 'synced', added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
+  return { ...empty, status: 'synced', ...(firstSync ? { firstSync: true } : {}), added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
     ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}) };
 }

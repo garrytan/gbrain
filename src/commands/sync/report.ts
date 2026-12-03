@@ -73,9 +73,9 @@ export async function maybeExtractionNudge(engine: BrainEngine, sourceId?: strin
   } catch { /* nudge is best-effort — never block sync on it */ }
 }
 
-export async function maybeDuplicateImportNotice(engine: BrainEngine, sourceId?: string, status?: string): Promise<void> {
+export async function maybeDuplicateImportNotice(engine: BrainEngine, sourceId?: string, status?: string, firstSync = false): Promise<void> {
   if (!sourceId || sourceId === 'default') return;
-  if (status !== undefined && status !== 'first_sync') return;
+  if (status !== undefined && status !== 'first_sync' && !(status === 'synced' && firstSync)) return;
   try {
     const { findDuplicateSourceOverlap, formatDuplicateImportWarning } = await import('../../core/duplicate-import-check.ts');
     const overlap = await findDuplicateSourceOverlap(engine, sourceId);

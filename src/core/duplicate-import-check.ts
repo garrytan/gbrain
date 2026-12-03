@@ -8,7 +8,7 @@
  * each page records its file atomically on commit (surviving interrupted imports),
  * and subtree overlap checks the actual file paths inside the requested directory.
  */
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { realpathOrResolve } from './path-confine.ts';
@@ -29,13 +29,26 @@ const MAX_RECEIPT_SOURCES = 5;
 const MAX_RECEIPT_PATH_CHARS = 256;
 const MAX_RECEIPT_SLUG_CHARS = 128;
 
-function toSlash(p: string): string {
-  const s = p.replace(/\\/g, '/');
+const IMPORT_ORIGIN_URI = Symbol('gbrain.importOriginUri');
+
+/** Internal carrier threading file:// origin provenance via a non-enumerable symbol without altering public export signatures. */
+export function tagImportOriginUri<T extends object>(opts: T, uri: string | undefined): T {
+  if (uri) Object.defineProperty(opts, IMPORT_ORIGIN_URI, { value: uri, enumerable: false, configurable: true });
+  return opts;
+}
+
+export function getImportOriginUri(opts: object | undefined): string | undefined {
+  return opts ? (opts as Record<symbol, string | undefined>)[IMPORT_ORIGIN_URI] : undefined;
+}
+
+function normalizeComparablePath(p: string): string {
+  const isWin = process.platform === 'win32' || /^[A-Za-z]:[\\/]/.test(p);
+  const s = isWin ? p.replace(/\\/g, '/') : p;
   return s.length > 1 ? s.replace(/\/+$/, '') : s;
 }
 
 function canonicalForms(p: string): [string, string] {
-  return [toSlash(resolve(p)), toSlash(realpathOrResolve(p))];
+  return [normalizeComparablePath(resolve(p)), normalizeComparablePath(realpathOrResolve(p))];
 }
 
 function pairOverlaps(a: string, b: string): boolean {
@@ -58,12 +71,12 @@ export function pathsOverlap(a: string, b: string): boolean {
   return pairOverlaps(aRes, bRes) || pairOverlaps(aReal, bReal) || pairOverlaps(aRes, bReal) || pairOverlaps(aReal, bRes);
 }
 
-/** True when `childDir` equals `parentDir` or lives inside it (symlink-aware). */
+/** True when `childDir` equals `parentDir` or lives physically inside it (symlink-aware). */
 export function dirIsUnderOrEqual(childDir: string, parentDir: string): boolean {
   if (!childDir || !parentDir) return false;
-  const [cRes, cReal] = canonicalForms(childDir);
-  const [pRes, pReal] = canonicalForms(parentDir);
-  return pairUnderOrEqual(cRes, pRes) || pairUnderOrEqual(cReal, pReal) || pairUnderOrEqual(cRes, pReal) || pairUnderOrEqual(cReal, pRes);
+  const cReal = normalizeComparablePath(realpathOrResolve(childDir));
+  const pReal = normalizeComparablePath(realpathOrResolve(parentDir));
+  return pairUnderOrEqual(cReal, pReal);
 }
 
 function decodeRawFileUri(raw: string, allowBareDrive: boolean): string | null {
@@ -109,11 +122,15 @@ export function sameImportedFile(
 ): boolean {
   const originFile = filePathFromSourceUri(unsyncedSourceUri);
   if (!originFile || !syncedLocalPath || !syncedSourcePath) return false;
-  const syncedFile = resolve(syncedLocalPath, syncedSourcePath);
-  if (!dirIsUnderOrEqual(dirname(syncedFile), syncedLocalPath)) return false;
-  const [oRes, oReal] = canonicalForms(originFile);
-  const [sRes, sReal] = canonicalForms(syncedFile);
-  return oRes === sRes || oReal === sReal || oRes === sReal || oReal === sRes;
+  const rootLex = normalizeComparablePath(resolve(syncedLocalPath));
+  const rootReal = normalizeComparablePath(realpathOrResolve(syncedLocalPath));
+  const syncedRaw = resolve(syncedLocalPath, syncedSourcePath);
+  const syncedLex = normalizeComparablePath(syncedRaw);
+  const syncedReal = normalizeComparablePath(realpathOrResolve(syncedRaw));
+  if (syncedLex === rootLex || syncedReal === rootReal) return false;
+  if (!pairUnderOrEqual(syncedLex, rootLex) || !pairUnderOrEqual(syncedReal, rootReal)) return false;
+  const originReal = normalizeComparablePath(realpathOrResolve(originFile));
+  return originReal === syncedReal;
 }
 
 function isMissingTableStubError(err: unknown): boolean {
