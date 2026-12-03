@@ -139,6 +139,36 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     } finally { await live.close(); }
   });
 
+  // A team record the member filed about a child page it cannot read went to the team, as for a missing page; a mark on it
+  // answers as for the missing-page twin and keeps the team's readers.
+  parityTest('household_mark on a team record the member filed about a child page it cannot read answers as for a missing page', {
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const CHILD = 'people/child-example';
+    const TEAM = 'team-a-example';
+    await put(engine, CHILD, { visibility: 'private', household_role: 'child' }, { title: 'Child Example' });
+    await memberKey(engine);
+    await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const marks = [];
+      for (const [subject, tail] of [[CHILD, 'tickets-example'], [MISSING, 'jerseys-example']] as const) {
+        const added = await rawCall(live.base, 'household_add', { kind: 'deadline', title: tail, due: '2027-01-15', team: TEAM, about: [subject], request_id: randomUUID() });
+        expect({ subject, ok: added.ok, code: added.code, audience: added.body?.audience }).toEqual({ subject, ok: true, code: '', audience: 'team' });
+        const slug = added.body!.slug as string;
+        const before = await engine.getPage(slug);
+        const reply = await rawCall(live.base, 'household_mark', { slug, event: 'done' });
+        const after = await engine.getPage(slug);
+        expect({ subject, audience: after?.frontmatter?.household_audience, readers: after?.frontmatter?.readable_by })
+          .toEqual({ subject, audience: before?.frontmatter?.household_audience, readers: before?.frontmatter?.readable_by });
+        marks.push({ ok: reply.ok, code: reply.code, text: normalized(reply.text, [subject, slug, tail]).replace(/\d{4}-\d\d-\d\d/g, '<day>') });
+      }
+      expect(marks[0]).toEqual(marks[1]!);
+      expect(marks[0]!.ok).toBe(true);
+      return marks;
+    } finally { await live.close(); }
+  });
+
   // The owner speaking for itself through a one-member audience reads its private subject page when household_add places
   // the record, and the stored record carries the placement the reply named. A multi-user Rust session runs each call as its
   // own key's member and refuses an on-behalf-of header by design (session-dispatch.ts, reason=session_identity_header), so
