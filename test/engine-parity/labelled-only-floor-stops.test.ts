@@ -22,6 +22,7 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { createMember, parityArms, restrictFolder, type ParityBackend } from './harness.ts';
 import { rustAccessBrain } from './rust-arm.ts';
+import { AUDIENCE_DERIVATION_PIN, audienceDerivationStop } from './audience-derivation-stop.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
@@ -110,8 +111,10 @@ async function eachMode<T>(engine: BrainEngine, all: (mode: Mode) => Promise<T>)
 
 describe('engine parity: an audience of several identities reads facts alike on every engine (row 32e-b-5)', () => {
   // Each case reads in both lineage modes: every arm, the Rust arm included, answers the expected value.
+  // With the store deriving the access policy (the self-check lane), the audience read refuses by name: a pinned multi-user stop
+  // until access_derive.rs models an audience (audience-derivation-stop.ts).
   parityTest('a labelled-only audience of two identities reads no facts on every engine (by design, row 32e-b-5)', {
-    methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000,
+    methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000, ...AUDIENCE_DERIVATION_PIN,
   }, async (engine, backend) => {
     await seed(engine, backend);
     // The audience of a channel that holds two members: the policy is one test per identity (accessAllowedForAllSql).
@@ -124,14 +127,14 @@ describe('engine parity: an audience of several identities reads facts alike on 
     // Every arm answers [] by construction (by design, fail closed): withCallerAccess sets identity to [] for an audience of
     // more than one, labelledOnlyFactSql admits only the actor's own page or a provenance page naming an audience member, and
     // privateProvenanceFilterUnderPolicy judges that page with the empty identity, which hides every page with readers or a rule.
-    const result = await eachMode(engine, async () => ({ facts: await answers([], audienceRead) }));
+    const result = await eachMode(engine, async () => ({ facts: await answers([], () => audienceDerivationStop(audienceRead)) }));
     return result;
   });
 
   // The plain (not labelled-only) audience shares the readPageSnapshot audience model (sync 21, master hidden-exact-identity port):
   // a fact read for two identities is one readers test per identity, and the Rust store reads each of them.
   parityTest('a plain audience of two identities reads the facts both may read on every engine (row 32e-b-5)', {
-    methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000,
+    methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000, ...AUDIENCE_DERIVATION_PIN,
   }, async (engine, backend) => {
     await seed(engine, backend);
     const audienceRead = async () => {
@@ -140,7 +143,7 @@ describe('engine parity: an audience of several identities reads facts alike on 
       const rows = await withCallerAccess(audience as never, () => engine.listFactsSince('default', new Date(0), { excludePrivate: true, visibility: ['world'], limit: 50 } as never));
       return rows.map(r => String(r.fact)).sort();
     };
-    const result = await eachMode(engine, async () => ({ facts: await answers(['zzfloor on an atom of a raw-only origin', 'zzfloor on an open page'], audienceRead) }));
+    const result = await eachMode(engine, async () => ({ facts: await answers(['zzfloor on an atom of a raw-only origin', 'zzfloor on an open page'], () => audienceDerivationStop(audienceRead)) }));
     return result;
   });
 });

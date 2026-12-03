@@ -44,7 +44,7 @@
  *    readPageSnapshot of the lowercased spelling).
  */
 import { describe, expect } from 'bun:test';
-import { MultiuserStopError, parityArms, rustArmMultiuser } from './harness.ts';
+import { MultiuserStopError, parityArms, rustMultiuserView } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -66,14 +66,18 @@ const parityTest: typeof arms.parityTest = (name, opts, scenario) => arms.parity
  * A multi-user Rust store keeps a commit log from the open that made it, so a shadow seed refuses it by design (seed.rs: "a seed
  * needs a new store"). The four cases that plant a stored spelling by seeding (a Rust put never stores one) end there on a
  * multi-user arm, as a pinned known gap of that run (SEED_ON_LOG_STOP), until a log store has a seed route for tests.
+ * The pin is armed only where the commit log is on: the rust-mu view's two routes. The ambient lane (the process started with
+ * GBRAIN_RUST_MULTIUSER=1, the CI self-check lane) keeps the commit log off for this file, so its seed runs and each case is
+ * checked as on the plain Rust arm.
  */
 const SEED_REFUSAL = 'shadow_seed: the store is not empty';
 const SEED_ON_LOG_STOP = { code: 'invalid_state', message: SEED_REFUSAL, owner: 'multi-user trunk: a test seed route for a commit-log store', due: '2026-12-09' };
+const SEED_PIN = rustMultiuserView() !== 'off' ? { rustMultiuserStop: SEED_ON_LOG_STOP } : {};
 async function seedPages(brain: { importRelation(...args: unknown[]): Promise<unknown> }, seedId: string, rows: unknown[]): Promise<void> {
   try {
     await brain.importRelation(seedId, 'pages', rows, null);
   } catch (e) {
-    if (rustArmMultiuser() !== 'off' && e instanceof Error && e.message.includes(SEED_REFUSAL)) throw new MultiuserStopError('invalid_state', e.message);
+    if (rustMultiuserView() !== 'off' && e instanceof Error && e.message.includes(SEED_REFUSAL)) throw new MultiuserStopError('invalid_state', e.message);
     throw e;
   }
 }
@@ -263,7 +267,7 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ deleted: { slug, status: 'soft_deleted', noop: false }, restored: { slug, status: 'restored' }, live: true, body: 'Body.' });
     return result;
   });
-  parityTest('two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one', { methods: ['readPageSnapshot', 'getPage'], rustMultiuserStop: SEED_ON_LOG_STOP }, async (engine, backend) => {
+  parityTest('two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one', { methods: ['readPageSnapshot', 'getPage'], ...SEED_PIN }, async (engine, backend) => {
     // One lowercase decomposed row and one composed row with a capital accent: both normalize to the asked slug, and the
     // caller's spelling matches neither exactly.
     const nfd = 'notes/pair-cafe\u0301';
@@ -301,7 +305,7 @@ describe('engine parity: slug normal form', () => {
       .toEqual({ code: 'invalid_params', detail: 'ambiguous_slug', namesBoth: true });
     return answer;
   });
-  parityTest('a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written', { methods: ['readPageSnapshot', 'listPages'], rustMultiuserStop: SEED_ON_LOG_STOP }, async (engine, backend) => {
+  parityTest('a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written', { methods: ['readPageSnapshot', 'listPages'], ...SEED_PIN }, async (engine, backend) => {
     const stored = 'Notes/Seed-Cap';
     const lower = 'notes/seed-cap';
     if (backend === 'rust') {
@@ -403,7 +407,7 @@ describe('engine parity: slug normal form', () => {
       rows: [stored], tags: ['added'], timeline: ['added entry'], changed: true, appended: true });
     return result;
   });
-  parityTest('a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision)', { methods: ['readPageSnapshot', 'readPageSnapshotsBatch'], rustMultiuserStop: SEED_ON_LOG_STOP }, async (engine, backend) => {
+  parityTest('a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision)', { methods: ['readPageSnapshot', 'readPageSnapshotsBatch'], ...SEED_PIN }, async (engine, backend) => {
     const stored = 'Notes/Case-Report';
     const lower = 'notes/case-report';
     if (backend === 'rust') {
@@ -442,7 +446,7 @@ describe('engine parity: slug normal form', () => {
     return result;
   });
 
-  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'], rustMultiuserStop: SEED_ON_LOG_STOP }, async (engine, backend) => {
+  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'], ...SEED_PIN }, async (engine, backend) => {
     const stored = 'Notes/Write-Cap';
     const lower = 'notes/write-cap';
     if (backend === 'rust') {

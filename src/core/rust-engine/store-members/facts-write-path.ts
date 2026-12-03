@@ -38,7 +38,7 @@ export const listLivePersonTitles: Member<'listLivePersonTitles'> = async (brain
 /** The no-caller page policy, whatever the caller: `world_readable` is whether every reader of the source can read the page. */
 export const listLiveEntityPages: Member<'listLiveEntityPages'> = async (brain, sourceId, slugs) => {
   if (!slugs.length) return [];
-  const policy = withoutCallerAccess(() => storePageTextPolicy('listLiveEntityPages', () => privatePagesFilterFragment('p'), { noReaders: true }));
+  const policy = withoutCallerAccess(() => storePageTextPolicy('listLiveEntityPages', () => privatePagesFilterFragment('p'), { noReaders: true, fragment: 'plain' }));
   return storeCall({ member: 'listLiveEntityPages', sourceId }, () => brain.listLiveEntityPages({ sourceId, slugs: [...slugs], policy }));
 };
 

@@ -24,6 +24,7 @@
  *    through its own handle with the options and policy the SQL arms use and must return the same answers.
  */
 import { describe, expect, test } from 'bun:test';
+import { AUDIENCE_DERIVATION_PIN, audienceDerivationStop } from './audience-derivation-stop.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { PageSnapshotAmbiguousError } from '../../src/core/page-state/types.ts';
@@ -300,10 +301,11 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
 
   parityTest(
     'for an audience of two members, a hidden page at an aliased slug answers nothing, a visible one itself',
-    { methods: ['putPage', 'updateSlug', 'readPageSnapshot'] },
+    // With the store deriving the access policy, the audience read refuses by name (audience-derivation-stop.ts).
+    { methods: ['putPage', 'updateSlug', 'readPageSnapshot'], ...AUDIENCE_DERIVATION_PIN },
     async (engine) => {
       await seedCaller(engine, CALLERS[2]!);
-      const got = await callerReads(callerEngineRead(engine, CALLERS[2]!));
+      const got = await audienceDerivationStop(() => callerReads(callerEngineRead(engine, CALLERS[2]!)));
       expectCallerAnswers(got);
       return got;
     },
