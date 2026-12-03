@@ -27,7 +27,8 @@
  * Fencing and replay: the owner's persistence journal and claim fences, unchanged; a journaled operation reuses the wire
  * request id (served/session.ts), so a retry after a restart is answered by the journal's own receipt, never a second
  * write. Reads cross whole too: run_doctor, the admin-scope job reads (get_job, get_job_progress, list_jobs and
- * get_job_stats) and the shared-skill catalog reads. A retry of one with no request record runs it again
+ * get_job_stats), the shared-skill catalog reads, get_skill_policy, and the write-receipt reads get_write_request and
+ * list_write_requests (their member lookups never reach a client). A retry of one with no request record runs it again
  * (replayableWholeRead), and only while its definition still says it writes nothing.
  */
 import { opError, type Operation, type OperationContext } from '../../ops/contract.ts';
@@ -87,6 +88,13 @@ export const REMOTE_WHOLE_OPERATIONS: Readonly<Record<string, string>> = {
   list_skills: 'test/engine-parity/served-remote-skills-catalog.test.ts',
   get_skill: 'test/engine-parity/served-remote-skills-catalog.test.ts',
   get_skill_asset: 'test/engine-parity/served-remote-skills-catalog.test.ts',
+  // Ruled 2026-12-03 (lane L3 S5 merge): reads that write nothing and now resolve the caller's member on the way (trunk's
+  // owner-only skill sources, per-member receipt visibility). Those lookups (readCredentialMemberId, readLiveMember,
+  // listSourceRoutingRows) are never sent to a client, so the brain server runs the whole operation instead. get_skill_policy
+  // is the publisher's stored-policy read (admin scope with skill_publisher); the two receipt reads are write-scope.
+  get_skill_policy: 'test/engine-parity/served-remote-oauth-principal.test.ts',
+  get_write_request: 'test/engine-parity/served-remote-write-requests.test.ts',
+  list_write_requests: 'test/engine-parity/served-remote-write-requests.test.ts',
 };
 
 /**
@@ -107,6 +115,9 @@ const REPLAYABLE_WHOLE_READS: Readonly<Record<string, ReadonlySet<string>>> = {
   list_skills: new Set(['schema_version', 'limit', 'cursor', 'source_id', 'section', 'query']),
   get_skill: new Set(['schema_version', 'qualified_id', 'expected_brain_id', 'source_incarnation', 'pack_id', 'revision', 'name', 'source_id']),
   get_skill_asset: new Set(['source_id', 'source_incarnation', 'name', 'pack_id', 'qualified_id', 'expected_brain_id', 'revision', 'path']),
+  get_skill_policy: new Set(['source_id']),
+  get_write_request: new Set(['request_id', 'applied']),
+  list_write_requests: new Set(['source_id', 'limit', 'before']),
 };
 
 /**

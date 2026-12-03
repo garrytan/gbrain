@@ -224,7 +224,9 @@ parityTest('a live OAuth publisher client and a live legacy-token publisher read
 }));
 
 parityTest('a remote get_skill_policy refuses a read-only client, a deleted client, a client whose stored grant dropped the operation or the publisher scope, and a revoked token', {
-  methods: ['readOAuthClientMemberGrant', 'readAccessTokenMemberGrant', 'readOAuthClientReceiptGrant'],
+  // Only the OAuth client grant read is reached on every route: on a served route a revoked token and a deleted client are refused by the
+  // brain server's claim check before the handler reads their grants (the token and receipt grant reads are called by the cases above and below).
+  methods: ['readOAuthClientMemberGrant'],
 }, (engine, backend) => inFreshHome(async () => {
   await storePolicy(engine, backend);
   const served = backend === 'rust' && rustServedRequested();

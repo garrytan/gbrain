@@ -437,8 +437,11 @@ a remote `submit_job` (mutating, not a whole operation), `sources_status` (raw S
 (`buildSyncStatusReport`, sync-status-report.ts) reads raw SQL whenever a source exists, so it answers on no Rust arm. A named
 limit: remote `get_status_snapshot` is refused on multi-user Rust (buildSyncStatusReport is executeRaw).
 
-**The write-receipt, conflict, attribution and watch reads (S5).** A remote `get_write_request`, `list_write_requests`,
-`list_write_conflicts`, `get_write_attribution` and `list_watches` run on the client and cross as eight typed reads:
+**The write-receipt, conflict, attribution and watch reads (S5).** `get_write_request` and `list_write_requests` cross whole
+(ruled 2026-12-03, lane L3 S5 merge; see "The member-lookup reads" below). A remote `list_write_conflicts`,
+`get_write_attribution` and `list_watches` run on the client and cross as typed reads; the list below is the eight typed reads
+the S5 slice first opened, three of which (`readRequestIndexStates`, `readRequestEffects`, `readWriteWatermarkRow`) the two
+receipt reads no longer send from a served client:
 `readRequestIndexStates`, `readRequestEffects`, `readWriteWatermarkRow`, `listDriftConflictGroups`, `readDriftConflictBounds`,
 `readDriftConflictDetails`, `readRowAttribution` and `listWakeWatches`. Each but `readRequestIndexStates` (which carries no row
 data) takes a scope argument the client chose and is an A1 row. `served-remote-write-requests` and `served-remote-watches`
@@ -452,14 +455,27 @@ reads that write nothing. Their handlers read the catalog's cursor key (the brai
 which never crosses to a remote caller, so they cross whole like `run_doctor`: the brain server runs the handler, the key stays on
 the server, and no answer, notice or log line carries it. The other forms of `list_skills` and `get_skill` (no `schema_version: 2`)
 run on the client as before. Each may run again on a retry with no request record, on the same terms as `run_doctor`; the replay
-row of each lists every parameter of its definition. `served-remote-skills-catalog` proves them. `get_skill_policy` stays a
-client-run read: it crosses as five typed reads (`readSharedSkillPolicyRow`, `readOAuthClientMemberGrant`,
-`readAccessTokenMemberGrant`, `readOAuthClientReceiptGrant`, `readAccessTokenReceiptGrant`), each with an A1 row, and an OAuth
-client's grant is read through `readOAuthClientMemberGrant` and, for a queued job, `readJobPrincipal` (which now also carries
-`bound_tools` and `bound_source_id`), never through the whole client row, whose secret hash a remote caller must not receive
-(`readOauthClient` stays refused). `served-remote-oauth-principal` proves it. `join_brain`, `leave_brain` and `sync_brain_skills`
+row of each lists every parameter of its definition. `served-remote-skills-catalog` proves them. `get_skill_policy` crosses whole
+too (ruled 2026-12-03; below). An OAuth client's grant is read through `readOAuthClientMemberGrant` and, for a queued job,
+`readJobPrincipal` (which now also carries `bound_tools` and `bound_source_id`), never through the whole client row, whose secret
+hash a remote caller must not receive (`readOauthClient` stays refused). `served-remote-oauth-principal` proves it. `join_brain`, `leave_brain` and `sync_brain_skills`
 stay refused on a served client: they stop at `readSharedSkillServingEpoch`, the member authority's epoch read, and nothing runs
 (`served-remote-skills-membership`). S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
+
+**The member-lookup reads (S5, ruled 2026-12-03).** Merging trunk's multi-user guards made three reads resolve the caller's member
+on the way: `get_skill_policy` (the owner-only skill-source filter reads `readCredentialMemberId` and `listSourceRoutingRows`) and
+`get_write_request` and `list_write_requests` (per-member receipt visibility reads `readLiveMember`). Those three members are local-only
+and stay so: no `OWNER_IPC_REMOTE_READS` entry, no `a1-arg-guards.tsv` row. The three operations cross whole instead, as `list_skills`
+does, in every parameter form (no `REMOTE_WHOLE_PARAM_FORMS` entry): `get_skill_policy` is an admin-scope read that needs `skill_publisher`;
+the two receipt reads are write-scope reads. The brain server verifies the caller's claim against its stored grant, runs the handler
+in process under it, so the handler's own authorization (the principal and grant checks, the owner-only source filter, the per-member
+receipt fence) applies exactly as for an in-process caller, and answers. A caller with no claim, a non-owner member and a token outside
+its source grant get no more than the same caller in process (`served-remote-oauth-principal`, `served-remote-write-requests`, each on
+PGLite, Postgres and the Rust arm, call frame and in-transaction). A raw remote client frame of `readCredentialMemberId`,
+`listSourceRoutingRows` or `readLiveMember`, outside or inside a held transaction, still refuses `engine_capability_missing`. On a
+served route a deleted, revoked or narrowed credential is refused first by the server's claim check with the same `permission_denied`
+code and a narrower message. Each replays with no request record on its own parameters only. `list_write_conflicts` and
+`get_write_attribution` do not look up a member, pass on their typed members, and stay as they were.
 
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
