@@ -807,9 +807,9 @@ on. Callers that cannot rate see no new fields. Pass the id to the `rate_answer`
 operation to rate how useful the answer's evidence was; see
 [retrieval feedback](../guides/retrieval-feedback.md).
 
-### forget(id, reason?, request_id?) — write
+### forget(fact_id | id, reason?, request_id?) — write
 
-Expire a fact by its opaque string id (from `remember` or
+Expire a fact by its opaque string `fact_id` (alias `id`, from `remember` or
 `recall.facts[].fact_id` — never a page slug). Idempotent: re-forgetting an
 already-expired fact returns `expired: false` (success); unknown id ⇒
 `not_found`. Facts are expired with an audit trail, never deleted.
@@ -1021,7 +1021,7 @@ entities — entity cards + open threads + hot facts. Built for **session
 boundaries**: call it at session start and right after compaction. Never
 calls an LLM.
 
-`entities` is comma-separated, capped at 8 (the response echoes the capped list). `budget_tokens` packs
+`entities` accepts a string array or comma-separated string, capped at 8 (the response echoes the capped list). `budget_tokens` packs
 server-side (cards first, then facts; each item costs its rendered line after the
 envelope and headers are reserved, so `text` fits) and reports `budget_used`
 (tokens of `text`) + `dropped_count`. `since` filters

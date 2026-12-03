@@ -24,7 +24,7 @@ import { readHolders } from './context.ts';
  * from '../operations.ts' here (cycle).
  */
 
-import type { Operation, OperationContext } from './contract.ts';
+import type { Operation, OperationContext, ParamDef } from './contract.ts';
 import type { Notice } from '../agent-output.ts';
 import { OperationError, opError, verbError } from './contract.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
@@ -691,16 +691,15 @@ async function readEntityFacts<R extends { valid_from?: Date | string | null; cr
 
 const AMBIGUOUS_ENTITY_SUGGESTION = 'These are different entities in different sources. Pass source_id to read one, or link them with entity_identity_link if they are the same.';
 
-/** Parse an `entities` param (comma-string or array) to a trimmed name list. */
-function parseEntityList(v: unknown): string[] {
-  if (Array.isArray(v)) return v.filter((x) => typeof x === 'string' && x.trim()).map((x) => (x as string).trim());
+const ENTITIES_ANY_OF: ParamDef[] = [{ type: 'array', items: { type: 'string' } }, { type: 'string' }];
+function parseEntityList(v: unknown, op = 'context_pack'): string[] {
+  if (v === undefined || v === null) return [];
   if (typeof v === 'string') return v.split(',').map((s) => s.trim()).filter(Boolean);
-  return [];
+  if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v.map((x) => x.trim()).filter(Boolean);
+  throw verbError('invalid_params', `${op}: entities must be an array of strings or a comma-separated string.`, 'Pass entities as a string array or comma-separated string.');
 }
 
-// #4761: the budget packers price the RENDERED line (+ its newline), never the
-// raw fields — see renderCardLine & co. in context/turn-context.ts. packToBudget
-// treats budget <= 0 as NO CAP, so a sub-floor budget must drop explicitly.
+// #4761: price the RENDERED line (+ newline), never raw fields; packToBudget treats <= 0 as uncapped, so drop explicitly.
 const lineCost = (line: string) => estimateTokens(line + '\n');
 const dropAll = <T>(items: T[]) => ({ items: [] as T[], meta: { budget: 0, used: 0, dropped: items.length, kept: 0 } });
 
@@ -727,10 +726,10 @@ const context_pack: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { retrieval: { localVerbatim: ['facts'] } },
-  description: 'Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.',
+  description: 'Core memory, cards, threads, facts (max 8 entities, zero LLM). Call at session start or compaction.',
   params: {
-    entities: { type: 'string', description: 'Comma-separated names or slugs (max 8).' },
-    budget_tokens: { type: 'number', description: 'Token budget; cards pack first.' },
+    entities: { type: 'string', anyOf: ENTITIES_ANY_OF, description: 'Slugs/names as array or CSV (max 8).' },
+    budget_tokens: { type: 'number', description: 'Token cap.' },
     since: { type: 'string', description: 'Open-thread events after this ISO time.', fullSurfaceOnly: true },
     session_id: { type: 'string', description: 'Opaque session id.', fullSurfaceOnly: true },
     include_private: { type: 'boolean', description: 'Local trusted callers only.', fullSurfaceOnly: true },
@@ -980,7 +979,7 @@ const delta: Operation = {
     since: { type: 'string', description: 'ISO 8601 start time.' },
     since_slug: { type: 'string', description: 'Legacy: next_cursor.slug.', fullSurfaceOnly: true },
     cursor: { type: 'string', description: 'next_cursor.cursor (exact).' },
-    entities: { type: 'string', description: 'Entities for thread events (max 8).', fullSurfaceOnly: true },
+    entities: { type: 'string', anyOf: ENTITIES_ANY_OF, description: 'Entities for thread events (array or CSV, max 8).', fullSurfaceOnly: true },
     budget_tokens: { type: 'number', description: 'Token budget; pages pack first.' },
     session_id: { type: 'string', description: 'Session id; keeps a cursor.' },
     include_private: { type: 'boolean', description: 'Local trusted callers only.', fullSurfaceOnly: true },
@@ -1044,10 +1043,7 @@ const delta: Operation = {
     // gets the shared 'remote' sentinel — never collapsed into 'local'. GST-359: plus the person an attested or audience call serves.
     const clientId = ctx.remote === false ? null : callerSessionKey(ctx.auth?.clientId?.trim() || 'remote');
     const includePrivate = p.include_private === true && ctx.remote === false;
-    const budgetTokens =
-      typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
-        ? Math.floor(p.budget_tokens)
-        : null;
+    const budgetTokens = typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0 ? Math.floor(p.budget_tokens) : null;
     const explicitSlug = typeof p.since_slug === 'string' ? p.since_slug : undefined;
     const read = sessionId ? await readDeltaSessionState(ctx.engine, sourceId, clientId, sessionId) : null;
 
@@ -1057,9 +1053,10 @@ const delta: Operation = {
     type Pos = import('../context/delta-cursor.ts').DeltaPosition;
     const start: Pos | null = cur.resolveDeltaStart({ cursorPos, explicitSince, explicitSlug, session: read?.status === 'loaded' ? read.state : null });
     const stateful = sessionId !== null;
+    const entityNames = parseEntityList(p.entities, 'delta');
     const retryArgs: Record<string, unknown> = {
       ...(stateful ? { session_id: sessionId } : { cursor: start ? cur.encodeDeltaCursor(start) : undefined }),
-      ...(typeof p.entities === 'string' ? { entities: p.entities } : {}),
+      ...(typeof p.entities === 'string' || Array.isArray(p.entities) ? { entities: p.entities } : {}),
       ...(budgetTokens !== null ? { budget_tokens: budgetTokens } : {}),
       ...(includePrivate ? { include_private: true } : {}),
     };
@@ -1115,7 +1112,7 @@ const delta: Operation = {
       since: effectiveSince,
       ...(start.pages.slug !== undefined ? { sinceSlug: start.pages.slug } : {}),
       factsAfter: start.facts,
-      entities: parseEntityList(p.entities),
+      entities: entityNames,
       sessionId: sessionId ?? undefined,
       includePrivate,
       maxEntities: PACK_DEFAULT_MAX_ENTITIES,

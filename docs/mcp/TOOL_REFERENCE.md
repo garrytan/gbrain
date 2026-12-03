@@ -76,7 +76,7 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 
 | Parameter | Type | Guidance |
 | --- | --- | --- |
-| `entities` (required) | string | Comma-separated entity names/slugs to bundle. Capped at 8. |
+| `entities` | string[] \| string | Entity names/slugs as a string array or comma-separated string. Capped at 8. |
 | `budget_tokens` | number | Server-side token budget (char/4). Cards pack first, then facts; each item costs its rendered line and the envelope + section headers are reserved, so `text` fits the budget. Response adds budget_tokens, budget_used (tokens of `text`), dropped_count. |
 | `since` | string | ISO 8601 datetime. When set, open-thread events are filtered to those after this cursor. |
 | `session_id` | string | Opaque session id; keys the hot-memory cache and (on the push path) the session cursor. |
@@ -136,7 +136,7 @@ MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `
 | Parameter | Type | Guidance |
 | --- | --- | --- |
 | `request_id` | string | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
-| `id` (required) | string | Opaque fact id from remember/recall (facts[].fact_id). Never a page slug. |
+| `fact_id` / `id` | string | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
 | `reason` | string | Optional reason, written to the fact's audit trail. Default: "forgotten". |
 
 ## `get_agent_job`

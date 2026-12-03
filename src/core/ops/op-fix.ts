@@ -86,6 +86,10 @@ export function hostOnlyError(
 function exampleValue(def: ParamDef | undefined, choices: readonly string[] | undefined): unknown {
   if (choices?.length) return choices[0];
   if (def?.default !== undefined) return def.default;
+  if (def?.anyOf?.length) {
+    const first = def.anyOf[0]!;
+    return first.type === 'array' && first.items?.type === 'string' ? ['value'] : exampleValue(first, undefined);
+  }
   switch (def?.type) {
     case 'number': case 'integer': return 10;
     case 'boolean': return true;
@@ -93,6 +97,17 @@ function exampleValue(def: ParamDef | undefined, choices: readonly string[] | un
     case 'object': return {};
     default: return 'value';
   }
+}
+
+function paramTypePhrase(def: ParamDef | undefined): string {
+  if (def?.anyOf?.length) {
+    return def.anyOf.map(b =>
+      b.type === 'array' && b.items ? `an array of ${b.items.type}s`
+        : b.type === 'integer' ? 'a whole number'
+          : `${/^[aeiou]/i.test(b.type) ? 'an' : 'a'} ${b.type}`,
+    ).join(' or ');
+  }
+  return `a ${def?.type ?? 'value'}`;
 }
 
 /**
@@ -114,7 +129,7 @@ export function invalidParam(
   const name = cli ? `--${param.replace(/_/g, '-')}` : `\`${param}\``;
   const what = choices?.length
     ? `one of: ${choices.join(', ')}`
-    : `a ${opts.def?.type ?? 'value'}${opts.def?.description ? ` (${opts.def.description.replace(/\.$/, '')})` : ''}`;
+    : `${paramTypePhrase(opts.def)}${opts.def?.description ? ` (${opts.def.description.replace(/\.$/, '')})` : ''}`;
   const call = opts.call ?? (cli ? paramUse(ctx, param, example) : `${tool} {"${param}": ${JSON.stringify(example)}}`);
   return opError('invalid_params', message, `Pass ${name} as ${what}. Example: ${call}.`, {
     ...(opts.legacy_error ? { legacy_error: opts.legacy_error } : {}),

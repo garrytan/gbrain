@@ -501,11 +501,12 @@ const forget: Operation = {
   name: 'forget',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Expire a remembered fact by its fact_id (never a page slug). Idempotent; the audit trail is kept.',
+  description: 'Expire a fact by fact_id (not slug). Idempotent; audit kept.',
   params: {
     request_id: WRITE_REQUEST_PARAM,
-    id: { type: 'string', required: true, description: 'fact_id from remember or recall.' },
-    reason: { type: 'string', description: 'Audit note (default "forgotten").' },
+    fact_id: { type: 'string', description: 'From remember/recall.' },
+    id: { type: 'string', description: 'fact_id alias.' },
+    reason: { type: 'string', description: 'Audit note.' },
     semantic_review: { type: 'boolean', description: 'false: skip overnight rewording review.', fullSurfaceOnly: true },
   },
   mutating: true,
@@ -514,12 +515,29 @@ const forget: Operation = {
   annotations: { title: 'forget (expire a fact)', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     const { verbError } = await import('./ops/contract.ts');
-    const rawId = typeof p.id === 'string' ? p.id.trim() : typeof p.id === 'number' ? String(p.id) : '';
+    const toId = (v: unknown) => typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
+    const rawFactId = toId(p.fact_id);
+    const rawAliasId = toId(p.id);
+    if (rawFactId && rawAliasId && rawFactId !== rawAliasId) {
+      throw verbError(
+        'invalid_params',
+        'Conflicting fact_id and id parameters.',
+        'Pass `fact_id` or `id` (or identical values for both) — never two different fact ids.',
+      );
+    }
+    const rawId = rawFactId || rawAliasId;
+    if (!rawId) {
+      throw verbError(
+        'invalid_params',
+        'Missing required parameter: fact_id (or id).',
+        'Pass `fact_id` (or legacy `id`) as a string from remember or recall. Example: forget {"fact_id": "42"}.',
+      );
+    }
     const numericId = Number(rawId);
-    if (!rawId || !Number.isInteger(numericId) || numericId <= 0) {
+    if (!Number.isInteger(numericId) || numericId <= 0) {
       throw verbError(
         'not_found',
-        `No fact with id "${String(p.id)}".`,
+        `No fact with id "${rawId}".`,
         'Pass the opaque string id returned by remember or recall (facts[].fact_id) — page slugs are not fact ids.',
       );
     }
@@ -529,9 +547,10 @@ const forget: Operation = {
       return { dry_run: true, action: 'forget', id: rawId, protocol_version: MEMORY_VERBS_VERSION };
     }
 
+    const { fact_id: _factId, ...rest } = p;
     const { submitForgetMutation } = await import('./persistence/memory-mutations.ts');
     const { runMemoryWrite } = await import('./persistence/verb-errors.ts');
-    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...p, id: rawId, ...(reason ? { reason } : {}) }));
+    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...rest, id: rawId, ...(reason ? { reason } : {}) }));
     recordFunnelEvent('withdrawal');
     return out;
   },

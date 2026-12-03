@@ -236,20 +236,23 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "forget",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Expire a remembered fact by its fact_id (never a page slug). Idempotent; the audit trail is kept.",
+    "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
     "params": {
       "request_id": {
         "type": "string",
         "description": "Reuse only to retry."
       },
+      "fact_id": {
+        "type": "string",
+        "description": "From remember/recall."
+      },
       "id": {
         "type": "string",
-        "required": true,
-        "description": "fact_id from remember or recall."
+        "description": "fact_id alias."
       },
       "reason": {
         "type": "string",
-        "description": "Audit note (default \"forgotten\")."
+        "description": "Audit note."
       },
       "semantic_review": {
         "type": "boolean",
@@ -7483,15 +7486,26 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         ]
       }
     },
-    "description": "Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.",
+    "description": "Core memory, cards, threads, facts (max 8 entities, zero LLM). Call at session start or compaction.",
     "params": {
       "entities": {
         "type": "string",
-        "description": "Comma-separated names or slugs (max 8)."
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Slugs/names as array or CSV (max 8)."
       },
       "budget_tokens": {
         "type": "number",
-        "description": "Token budget; cards pack first."
+        "description": "Token cap."
       },
       "since": {
         "type": "string",
@@ -7624,7 +7638,18 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "entities": {
         "type": "string",
-        "description": "Entities for thread events (max 8).",
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Entities for thread events (array or CSV, max 8).",
         "fullSurfaceOnly": true
       },
       "budget_tokens": {
