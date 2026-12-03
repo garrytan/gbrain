@@ -282,7 +282,7 @@ Triggers are abbreviated. Runner labels are Ubicloud unless noted. Timeouts are 
 | `ci-health.yml` | cron `0 10 * * 1`, dispatch | `ci-cost-ledger.ts` report, weekly | none | none | ubicloud 2 | 15 min |
 | `nightly-watch.yml` | workflow_run (completed, master) for 16 named workflows including Test, E2E Tests and Rust engine, dispatch (`run_id`) | Evaluates run results and reports | none | none | ubicloud 2 | 5 and 15 min |
 | `fix-wave-gate.yml` | pull_request_target (labels) | Fix-wave gate | none | none | ubicloud 2 | 5 min |
-| `fix-wave-closeout.yml` | pull_request_target closed | Fix-wave closeout | none | none | ubicloud 2 | 10 min |
+| `fix-wave-closeout.yml` | pull_request closed | Fix-wave closeout | none | none | ubicloud 2 | 10 min |
 | `vorflux-notify.yml` | cron `5,35 * * * *`, PR and review events, workflow_run, dispatch | Sends a notification to an agent hook for pull-request events. It checks out no code | none | `VORFLUX_HOOK_URL` | ubicloud 2 | 5 and 10 min |
 
 Notes:

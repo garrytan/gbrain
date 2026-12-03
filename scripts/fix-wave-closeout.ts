@@ -15,10 +15,11 @@
  * issue number or an already-closed PR on a Supersedes line is harmless. The
  * comment is keyed by COMMENT_MARKER, so a re-run never comments twice.
  *
- * The workflow runs on pull_request_target, so this file and the workflow come
- * from the default branch. It reads only the event payload and the REST API; it
- * never checks out or runs PR code, and imports nothing outside the runtime so
- * the workflow can sparse-check-out this one file.
+ * The workflow runs on pull_request (closed) only after a same-repo PR merges
+ * into master, and sparse-checks-out this file explicitly from ref: master. It
+ * reads only the event payload and the REST API; it never checks out or runs PR
+ * code, and imports nothing outside the runtime so the workflow can
+ * sparse-check-out this one file.
  *
  *   bun scripts/fix-wave-closeout.ts [--event <payload.json>] [--dry-run]
  *

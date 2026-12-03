@@ -246,12 +246,15 @@ describe('skill-resolver lane: deadline, measured outside the process', () => {
     });
   }
 
-  test('500 skills or fewer (or an unknown count) keep the 50 ms warm deadline; more get 100 ms', () => {
+  test('200 skills or fewer (or an unknown count) keep the 50 ms warm deadline; more get 100 ms', () => {
     expect(LANE_DEADLINE_MS).toBe(WARM_DEADLINE_MS);
+    expect(LARGE_CATALOG_SKILLS).toBe(200);
+    expect(warmDeadlineMs(200)).toBe(50);
+    expect(warmDeadlineMs(201)).toBe(100);
     expect([0, 3, LARGE_CATALOG_SKILLS, LARGE_CATALOG_SKILLS + 1, 2000].map(warmDeadlineMs)).toEqual([50, 50, 50, 100, 100]);
   });
 
-  test('catalogs of more than 500 skills in all (by their receipts) give the turn 100 ms; a wedged worker still ends there with no output and no dedupe commit', async () => {
+  test('catalogs of more than 200 skills in all (by their receipts) give the turn 100 ms; a wedged worker still ends there with no output and no dedupe commit', async () => {
     const b = box();
     seedSkills(claudeSkills(b));
     await setup(b, 'claude-code');
@@ -547,14 +550,14 @@ describe('skill-resolver lane: fail open', () => {
     const long = (w: string) => `Deploy the widget ${w}: ${'deploy widget release steps and checks '.repeat(5)}`;
     for (const n of ['deploy-widget-a', 'deploy-widget-b', 'deploy-widget-c']) skill(claudeSkills(b), n, long(n));
     await setup(b, 'claude-code');
-    const set = await runCli(['config', 'set', 'skills.resolver.lane_payload_chars', '500'], { env: b.env, cwd: b.project });
+    const set = await runCli(['config', 'set', 'skills.resolver.lane_payload_chars', '500'], { env: b.env, cwd: b.project }); // pregate-literal: LARGE_CATALOG_SKILLS=500 lane_payload_chars minimum is 500 chars
     expect(set.exitCode, set.stderr).toBe(0);
     expect((await runCli(['config', 'set', 'skills.resolver.top_gate', '0'], { env: b.env, cwd: b.project })).exitCode).toBe(0);
     const r = await hook(b, wired(b, 'claude-code'), { prompt: 'deploy the widget please', session_id: 's' }, WIDE);
     expect(r).toMatchObject({ exitCode: 0, stdout: '' });
     const last = laneLog(b).at(-1);
     expect(last.outcome).toBe('payload_dropped');
-    expect(last.dropped_chars).toBeGreaterThan(500);
+    expect(last.dropped_chars).toBeGreaterThan(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 lane_payload_chars budget of 500 chars
     expect(sessions(b)).toEqual([]);
   });
   test('one owner per event: user scope, workspace and plugin wired at once give exactly one block and one dedupe commit', async () => {
@@ -915,7 +918,7 @@ describe('skill-resolver lane: hermes', () => {
   });
 
   test('skills.resolver.lane_payload_chars caps the Hermes JSON too', async () => {
-    const b = await hermesBox({ lane_payload_chars: 500 });
+    const b = await hermesBox({ lane_payload_chars: 500 }); // pregate-literal: LARGE_CATALOG_SKILLS=500 lane_payload_chars minimum is 500 chars
     const r = await hook(b, hermesCmd(b), { session_id: 'h4', extra: { user_message: 'deploy the widget, write the changelog and triage the bug' } }, WIDE);
     expect(r).toMatchObject({ exitCode: 0, stdout: '' });
     expect(laneLog(b).at(-1).outcome).toBe('payload_dropped');
@@ -1126,7 +1129,7 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
     const b = box();
     seedSkills(claudeSkills(b));
     await setup(b, 'claude-code');
-    expect((await cli(b, ['config', 'set', 'skills.resolver.lane_payload_chars', '500'])).exitCode).toBe(0);
+    expect((await cli(b, ['config', 'set', 'skills.resolver.lane_payload_chars', '500'])).exitCode).toBe(0); // pregate-literal: LARGE_CATALOG_SKILLS=500 lane_payload_chars minimum is 500 chars
     expect((await cli(b, ['skills', 'pin', 'add', 'deploy-widget', '--catalog', 'claude-code-user'])).exitCode).toBe(0);
     const note = `Quote ${'"\\'.repeat(1190)} end`;
     expect((await cli(b, ['config', 'set', 'skills.resolver.per_harness.claude-code.session_start', note])).exitCode).toBe(0);
