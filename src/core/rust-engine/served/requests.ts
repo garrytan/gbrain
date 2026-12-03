@@ -37,7 +37,7 @@ export type Admission =
   | { kind: 'fresh'; entry: Entry }
   | { kind: 'replay'; entry: Entry }
   | { kind: 'attach'; outcome: Promise<StoredOutcome | null> }
-  | { kind: 'wait'; settled: Promise<void> }
+  | { kind: 'wait'; settled: Promise<void>; detach: () => void }
   | { kind: 'stored'; outcome: StoredOutcome }
   | { kind: 'conflict' }
   | { kind: 'busy' }
@@ -72,7 +72,7 @@ export class RequestTable {
    * id the caller binds to `req`. `reauthorize` is true for a whole read: a finished record of it is dropped, so the
    * resend runs again under the caller's current authorization and is never answered from the stored outcome (a
    * revoked credential or a page that stopped being readable must not be read through a record). A whole read that is
-   * still running is not attached to either: the resend gets `wait` (`settled` resolves when the running call ends), and the
+   * still running is not attached to either: the resend gets `wait` (`settled` resolves when the running call ends; `detach` takes the resend off the call when it is cancelled, past its deadline or closed), and the
    * caller admits it again then, so it runs under the authorization of that moment. A running write or journaled call
    * still answers its attached resends.
    */
@@ -80,18 +80,25 @@ export class RequestTable {
     this.expire();
     const key = `${principal}\u0000${req}`;
     const found = this.entries.get(key);
+    let known = false; // the server held a finished record of this request: a whole read re-authorizes and runs again, whatever its parameters carry
     if (found) {
       if (found.ph !== ph || found.member !== member) return { kind: 'conflict' };
       if (found.done && !reauthorize) return { kind: 'stored', outcome: found.outcome! };
       if (!found.done) {
         if (found.waiters.length >= MAX_REQUEST_WAITERS) return { kind: 'busy' };
-        if (reauthorize) return { kind: 'wait', settled: new Promise(resolve => found.waiters.push(() => resolve())) };
+        if (reauthorize) {
+          let wake!: () => void;
+          const settled = new Promise<void>(resolve => { wake = () => resolve(); });
+          found.waiters.push(wake);
+          return { kind: 'wait', settled, detach: () => { const at = found.waiters.indexOf(wake); if (at >= 0) found.waiters.splice(at, 1); } };
+        }
         return { kind: 'attach', outcome: new Promise(resolve => found.waiters.push(resolve)) };
       }
       this.entries.delete(key);
       this.bytes -= found.bytes;
+      known = true;
     }
-    if (retry && !rerunnable) return { kind: 'unknown' };
+    if (retry && !rerunnable && !known) return { kind: 'unknown' };
     const entry: Entry = { key, ph, member, done: false, waiters: [], at: this.now(), bytes: 0 };
     this.entries.set(key, entry);
     return { kind: retry ? 'replay' : 'fresh', entry };

@@ -77,6 +77,8 @@ export interface SessionCallsContext {
   callOpen?(id: number): boolean;
   /** True while a call frame with `id` waits to be prepared (session.ts): a transaction frame does not wait behind it. */
   callQueued?(id: number): boolean;
+  /** True while a resent whole read waits for its running original (session-wait.ts): its id stays reserved. */
+  waiting?(id: number): boolean;
 }
 
 export function sessionCalls(ctx: SessionCallsContext) {
@@ -239,7 +241,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
   const reusedId = (id: number, member: string) => ownerIpcProtocol('duplicate_id', member, `id=${id} is still open on this connection`);
   /** Refuses (`duplicate_id`) a call whose id a call in a transaction the client holds still runs under; true when it did. */
   const refusedReusedId = (id: number, member: string): boolean => {
-    if (!txnCalls.has(id)) return false;
+    if (!txnCalls.has(id) && !ctx.waiting?.(id)) return false;
     replyDirect(id, member, reusedId(id, member));
     return true;
   };

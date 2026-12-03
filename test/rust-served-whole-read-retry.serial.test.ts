@@ -339,7 +339,7 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
       pause.release();
       const resend = outcomeOf(await second.next());
       expect({ duplicateId: duplicate.id, duplicate: refusal(outcomeOf(duplicate)), original: stateOf(await original), resend: stateOf(resend), runs: pause.runs() })
-        .toEqual({ duplicateId: resendId, duplicate: 'DUPLICATE_PLACEHOLDER', original: 'committed', resend: 'committed', runs: 2 });
+        .toEqual({ duplicateId: resendId, duplicate: 'owner_ipc_protocol/duplicate_id', original: 'committed', resend: 'committed', runs: 2 });
     } finally { pause.restore(); }
   });
 
@@ -368,8 +368,8 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     const req = Bun.randomUUIDv7();
     const before = stateOf(await whole(p, req, 'get_write_request', params, who.claim));
     await owner.revokeAccessToken(who.id);
+    const retried = refusal(await whole(p, req, 'get_write_request', params, who.claim, true)); // the finished record is dropped, the read runs again
     const resent = refusal(await whole(p, req, 'get_write_request', params, who.claim));
-    const retried = refusal(await whole(p, req, 'get_write_request', params, who.claim, true));
     expect({ before, resent, retried }).toEqual({ before: 'committed', resent: 'permission_denied/credential_revoked', retried: 'permission_denied/credential_revoked' });
   });
 

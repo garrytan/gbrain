@@ -146,6 +146,19 @@ export async function replayableWholeCall(kind: unknown, member: unknown, args: 
 }
 
 /**
+ * True when a frame is a whole read of REPLAYABLE_WHOLE_READS whose definition still writes nothing: a resend of it is
+ * re-authorized, never answered from a stored or a running result. Unlike replayableWholeCall this does not look at the
+ * parameter keys: the handler ignores a key it does not know, so a call with one is still the same read and must be
+ * authorized again (review G7). The key check stays with replay when the server has no record.
+ */
+export async function rerunWholeRead(kind: unknown, member: unknown, args: unknown): Promise<boolean> {
+  if (kind !== 'fn' || member !== OWNER_RUN_OPERATION || !Array.isArray(args) || typeof args[0] !== 'string') return false;
+  if (!Object.hasOwn(REPLAYABLE_WHOLE_READS, args[0])) return false;
+  const { operationsByName } = await import('../../operations.ts');
+  return operationsByName[args[0]]?.mutating === false;
+}
+
+/**
  * The whole operations that answer only a caller with a credential, as the brain server sees it: the receipt reads resolve the
  * caller's principal (its stdio writer, or its member) from the claim, and a frame with no claim would be resolved from the SERVER's
  * own stdio registration and configured stdio member, another installation's identity. So the client refuses them for a caller with no

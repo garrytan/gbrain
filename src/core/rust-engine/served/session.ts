@@ -39,7 +39,8 @@ import {
 import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_TXN_SETTINGS, frameMemberClaim, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { OWNER_RUN_OPERATION } from '../owner-ipc/whole-op.ts';
 import { frameAccessWire } from '../owner-ipc/frame-access.ts';
-import { remoteWholeOperationCall, replayableWholeCall } from './remote-whole-ops.ts';
+import { remoteWholeOperationCall, replayableWholeCall, rerunWholeRead } from './remote-whole-ops.ts';
+import { waitForRunningRead } from './session-wait.ts';
 import { LOCAL_OWNER, RECHECK_MS, authenticateToken, probeCallRefusal, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
 import {
   servedAdminPath, servedAuthRefused, servedPositionNotReached, servedPositionRefused, servedProtocol, servedReqConflict,
@@ -368,14 +369,14 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       const ph = replayHash(kind, member, args, access, remote, frame);
       // A retry with no record runs again only when that cannot write twice: a member-only read, a journaled operation
       // (its receipt answers), or a whole read with no write of its own (remote-whole-ops.ts replayableWholeRead).
-      const replayableRead = await replayableWholeCall(kind, member, args); // a whole read is re-authorized on every resend, never answered from its record
-      const rerunnable = ownerMemberOnlyReads(member) || journaled || (frame.retry === true && replayableRead);
-      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable, replayableRead);
+      const rerunnable = ownerMemberOnlyReads(member) || journaled || (frame.retry === true && await replayableWholeCall(kind, member, args));
+      // Every whole read is re-authorized on every resend, whatever parameters it carries, never answered from its record (review G7).
+      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable, await rerunWholeRead(kind, member, args));
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
       if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome); return; }
-      if (entry.kind === 'wait') { void entry.settled.then(() => onFrame(sent, tail, bytes)); return; } // a read still running: admitted again when it ends, never handed its outcome
+      if (entry.kind === 'wait') { waitForRunningRead({ sent, id, member, entry, preparing, closed: () => closed, readmit: () => onFrame(sent, tail, bytes), replyDirect }); return; } // admitted again when the running read ends, never handed its outcome
       if (entry.kind === 'attach') {
         // Answered when the running call ends; later frames of this connection do not wait for it.
         void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome)
@@ -441,7 +442,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 
   // Returning callbacks and transactions over the wire (session-calls.ts).
   const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls } = sessionCalls({
-    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
+    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id), waiting: id => preparing.has(id),
     afterCommit: position => replica.afterCommit(position),
   });
 
