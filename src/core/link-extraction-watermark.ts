@@ -42,6 +42,9 @@ export function linkExtractorWatermarkFor(generation: string | null | undefined)
   return laterInstant(LINK_EXTRACTOR_VERSION_TS, generation);
 }
 
+/** Follow-up command for finishing link extraction with frontmatter edges enabled. */
+export const STALE_EXTRACT_WITH_FRONTMATTER_CMD = 'gbrain extract --stale --include-frontmatter';
+
 /** Format doctor's small-brain link-extraction backlog note from an already-computed actionable count. */
 export function formatSmallBrainBacklogNote(pending: number): string {
   return pending ? `; ${pending} page(s) pending link extraction (gbrain extract --stale finishes them)` : '';

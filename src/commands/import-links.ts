@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { lacksRawSql } from '../core/engine-capabilities.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { STALE_EXTRACT_WITH_FRONTMATTER_CMD } from '../core/link-extraction-watermark.ts';
 import { requestSignal } from '../core/request-signal.ts';
 import { extractManagedStaleLinks } from '../core/persistence/links-maintenance.ts';
 import { withNonResidentEffectsPaused } from '../core/persistence/service.ts';
@@ -89,7 +90,7 @@ export async function extractImportLinks(
     if (requestSignal()?.aborted) throw e;
     const sourceFlag = opts.sourceId && opts.sourceId !== 'default' ? ` --source-id ${opts.sourceId}` : '';
     console.error(
-      `  Warning: post-import link extraction did not finish (${e instanceof Error ? e.message : String(e)}); run 'gbrain extract --stale --include-frontmatter${sourceFlag}' to retry.`,
+      `  Warning: post-import link extraction did not finish (${e instanceof Error ? e.message : String(e)}); run '${STALE_EXTRACT_WITH_FRONTMATTER_CMD}${sourceFlag}' to retry.`,
     );
     return null;
   }
@@ -112,7 +113,7 @@ export function importLinksSummaryLines(links: ImportLinkExtractionSummary | nul
   const lines = [`  ${links.linksCreated} links extracted (${links.pagesProcessed} pages)`];
   if (links.staleRemaining > 0) {
     lines.push(
-      `  ${links.staleRemaining} page(s) still pending link extraction — run 'gbrain extract --stale --include-frontmatter${sourceId ? ` --source-id ${sourceId}` : ''}' to finish`,
+      `  ${links.staleRemaining} page(s) still pending link extraction — run '${STALE_EXTRACT_WITH_FRONTMATTER_CMD}${sourceId ? ` --source-id ${sourceId}` : ''}' to finish`,
     );
   }
   return lines;
