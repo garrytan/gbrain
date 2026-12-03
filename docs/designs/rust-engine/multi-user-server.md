@@ -782,6 +782,50 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     `get_write_attribution` read refuse, and so does a request of a page the caller may not read or has deleted.
     Versions are not mapped: no member names the page of a principal's version, so the attribution is provable through
     requests only.
+- Slice g4, part 2 (groups C and E, thirteen rows of a1-arg-guards.tsv removed, 143 left; the same test file, both routes and
+  both call paths, red first) guards the reads that name the hits of a search and the reads of the fact pool.
+  - Group C (served/remote-hit-scope.ts, and three members in the page-id guard of served/remote-member-policy.ts):
+    - `readPageTitlesById`, `readReferrerRecordPages` and `readPageRevisionAttribution` refuse the whole call
+      `permission_denied`/`read_out_of_scope` when any page id names a page the caller may not read.
+    - `readHeldHitRows(query)` keeps the page ids of readable pages and the granted source ids, and sends no page type and no title
+      word, so the `could_affect` count cannot show whether an unreadable page is held or what its title says. A call with no granted
+      source answers the zero count row alone.
+    - `readSegmentRegions(hits)` keeps the hits whose page the caller may read; no hit left answers no row. The store already
+      drops a chunk that is not on its named page.
+    - The brain owner's credential is not exempt from the page check, as in process: it reads what its page policy reads.
+  - Group E (served/remote-pool-scope.ts, served/remote-fact-readable.ts, and two members in the fact-id guard of
+    served/remote-fact-guard.ts):
+    - `countUncomparableFacts`, `listNearestFacts`, `listCallOffCueFacts`, `listPoolEntityPairs`, `listPoolUnbackedKeys` take a
+      pool scope the client chose. The server sets it: the sources the client named (else `default`) that the grant holds,
+      `worldOnly` and `excludePrivate` as in process (the owner's credential reads private facts), and the strictest of the
+      brain's read floor and the client's `minTrust`. A call-off pair outside the grant is dropped.
+    - `listTypedClaimFactsAtPages` answers by its output: a row stays only when its source is granted, its page is readable and
+      the fact is readable for the caller (not a private fact, an audit row or a fact below the trust floor).
+    - `listFactHoldingRefs` and `listFactSourcePages` join the fact-id guard with the pool form (the owner's any-visibility form
+      and the brain's page privacy floor), because their ids come from the caller's own pool.
+    - A fact on a page that names readers (`readable_by`) is in no pool and passes no fact-id guard, for every caller, the owner
+      included, as in process.
+  - Mutation check: with the `readPageTitlesById` guard removed, the group C tests fail (4 of 54 across both routes); with the
+    `listNearestFacts` scope removed, the pool tests fail (6 of 54).
+  - Losses, each failing closed:
+    - A page-id or fact-id guard refuses the whole call when any id is unreadable.
+    - A soft-deleted page is refused by `readPageTitlesById`, `readReferrerRecordPages` and `readPageRevisionAttribution`, since
+      they carry no deleted flag; `entity-anchor` degrades silently on such a refusal.
+    - The `could_affect` count of a remote held-hit read covers only the holds of the readable pages the query names, not every
+      held file of the granted sources by type and title word, so the stamp understates what could affect the read.
+    - A typed-claim read with more than 1024 slugs in a list (`too_many_slugs`) or more than 4096 facts to check
+      (`probe_too_large`) is refused. A row whose source is outside the grant, whose page is unreadable or whose fact is private,
+      an audit row or below the trust floor is dropped.
+    - A pool scope that names no granted source reads nothing. A bad key list or pair list reads nothing; a limit that is not a
+      safe integer becomes 0.
+  - Guesses, not rulings:
+    - The server cannot know a connection's own `auth.minTrust` or the proactive `suppressFlagged` flag of an in-process caller:
+      it applies the brain's floor and a stricter client floor, and keeps the client's `suppressFlagged`.
+    - The `pool` form of the two fact-id guards, and the 1024 and 4096 caps.
+    - Whether `factReadableUnder` is stricter than the pool for an id the pool admits (the parity tests show it).
+  - Not guarded, observed only: `listPooledFactRows`, `listSlotRows`, `listFactsForRelevance` and `matchSavedFacts` read the fact
+    pool too and have no row in this slice. `readFactWrittenDates` and `readOwnMemberFactIds` keep the strictest form, which can
+    refuse the owner's own private recall ids, as before.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:

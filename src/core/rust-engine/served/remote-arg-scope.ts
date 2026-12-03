@@ -65,6 +65,11 @@
  * coverage of granted sources only, the member directory read answers one member by id (the caller's own row, or a member
  * a page the caller may read names, without the email), and the write attribution names answer only a request of a page
  * the caller may read and the principals of those requests and the caller's own credential; any other id refuses the call.
+ * Part 2 of slice g4 adds group C, the reads that name the hits of a search (remote-hit-scope.ts: the held-hit read keeps the page
+ * ids of readable pages and sends no type or title word, the segment region read keeps the hits whose page is readable; three more
+ * reads join the page-id guard of remote-member-policy.ts), and group E, the reads of the fact pool (remote-pool-scope.ts: the
+ * pool scope is set by the server, the typed claim read answers by its output; `listFactHoldingRefs` and `listFactSourcePages`
+ * join the fact-id guard of remote-fact-guard.ts, whose readable-fact check is remote-fact-readable.ts).
  * Every list of a remote call is bounded before a scope reads for it (`boundedClientLists`): at most 16384 distinct entries, no
  * string in a list over 4096 bytes and 16 MiB of strings in all; a prefix read takes at most 64 patterns and the seed read at most 64 types.
  * A belief history read is judged by the store in the read itself (by the rule the caller's own reader applies, belief/history.ts

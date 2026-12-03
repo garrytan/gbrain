@@ -205,7 +205,9 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // the reads whose scope comes from arguments the client chose: the entity card and identity list, the fact recall and
   // dedup reads, the exact-phrase rescan, the relational name lookups, open loops, pinned questions and the page-lead
   // overlay's global purges. A server guard sets the scope of the group-A reads (served/remote-arg-scope.ts ARG_SCOPES);
-  // each other read answers at in-process parity with no server guard (test/fixtures/served-member-lists/a1-arg-guards.tsv).
+  // each other read answers at in-process parity with no server guard (test/fixtures/served-member-lists/a1-arg-guards.tsv,
+  // which lists the members that still have none). The hit reads (served/remote-hit-scope.ts) and the fact pool reads
+  // (served/remote-pool-scope.ts) are group-C and group-E scopes of ARG_SCOPES.
   'countInboundLinks', 'countUncomparableFacts', 'countWorldFacts', 'findExactBasenameCandidates', 'listCallOffCueFacts',
   'listCorePageRows', 'listEntityIdentityRows', 'listExactRescanChunks', 'listFactHoldingRefs', 'listFactSourcePages',
   'listGlobalPurgeWithdrawals', 'listLivePageTitles', 'listNameVariantCandidates', 'listNearestFacts', 'listOpenLoops',
