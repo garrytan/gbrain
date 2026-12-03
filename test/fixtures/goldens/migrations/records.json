@@ -5690,8 +5690,8 @@
         "idempotent": true,
         "name": "backfill_needs_rederive_source_id",
         "sql": {
-          "length": 1158,
-          "sha256": "55c8bd5305a5f8f141d5057aac1d768d10d8ba7f2e1c6ccb38eb33072259ebb7"
+          "length": 1482,
+          "sha256": "7244ac067230a763328112a3bc771418800d7753d4c8d3d96b9d96fadb12383e"
         },
         "sqlFor": "absent",
         "transaction": "absent",

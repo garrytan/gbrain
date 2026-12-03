@@ -675,21 +675,23 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
       const slug = 'notes/cedar-salience-example';
       await importFromContent(engine, slug, `---\ntitle: Cedar Salience\ntype: note\n---\n\nCedar salience note.\n`, { noEmbed: true, sourceId: 'default' });
       await callOp(engine, 'takes_add', { slug, claim: 'Cedar salience claim', kind: 'take', holder: 'world', weight: 0.8, source: 'fixture' });
-      const recent = async () => (await engine.getRecentSalience({ days: 30, limit: 10, slugPrefix: slug })).find(r => r.slug === slug)!;
-      const score = async () => (await engine.getSalienceScores([{ slug, source_id: 'default' }])).get(`default::${slug}`)!;
-      const before = await recent();
-      expect(before.take_count).toBe(1);
-      expect(before.take_avg_weight).toBeCloseTo(0.8, 5);
-      const scoreBefore = await score();
+      await engine.transaction(async tx => {
+        const recent = async () => (await tx.getRecentSalience({ days: 30, limit: 10, slugPrefix: slug })).find(r => r.slug === slug)!;
+        const score = async () => (await tx.getSalienceScores([{ slug, source_id: 'default' }])).get(`default::${slug}`)!;
+        const before = await recent();
+        expect(before.take_count).toBe(1);
+        expect(before.take_avg_weight).toBeCloseTo(0.8, 5);
+        const scoreBefore = await score();
 
-      const [take] = await engine.listTakes({ page_slug: slug, active: true });
-      await engine.markNeedsRederive('takes', [String(take!.id)], 'default', null, 'input_purged', []);
+        const [take] = await tx.listTakes({ page_slug: slug, active: true });
+        await tx.markNeedsRederive('takes', [String(take!.id)], 'default', null, 'input_purged', []);
 
-      const after = await recent();
-      expect(after.take_count).toBe(0);
-      expect(after.take_avg_weight).toBe(0);
-      expect(before.score - after.score).toBeCloseTo(Math.log(2), 6);
-      expect(scoreBefore - await score()).toBeCloseTo(Math.log(2), 6);
+        const after = await recent();
+        expect(after.take_count).toBe(0);
+        expect(after.take_avg_weight).toBe(0);
+        expect(before.score - after.score).toBeCloseTo(Math.log(2), 6);
+        expect(scoreBefore - await score()).toBeCloseTo(Math.log(2), 6);
+      });
     }
   }), 120_000);
 
@@ -709,6 +711,21 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
     const hits = await structuralExactLookup(engine, slug, {});
     expect(hits.map(h => [h.slug, h.source_id])).toEqual([[slug, 'fixture-cedar-b']]);
     expect(JSON.stringify(hits)).not.toContain(SECRET_TOKEN);
+
+    // Exhausting more than 5 marked sources still reaches a live 7th-source exact sibling.
+    const sevenSlug = 'notes/cedar-seventh-sibling';
+    for (let i = 1; i <= 6; i++) {
+      const sid = `fixture-marked-${i}`;
+      await callOp(engine, 'sources_add', { id: sid, federated: true });
+      await importFromContent(engine, sevenSlug, `---\ntitle: Marked ${i}\ntype: note\n---\n\nMarked ${i} ${SECRET_TOKEN}.\n`, { noEmbed: true, sourceId: sid });
+      const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sid, sevenSlug]);
+      await engine.executeRaw("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, $2, 'input_purged')", [String(row!.id), sid]);
+    }
+    await callOp(engine, 'sources_add', { id: 'fixture-z-seventh-live', federated: true });
+    await importFromContent(engine, sevenSlug, `---\ntitle: Live Seventh\ntype: note\n---\n\nPublic seventh note.\n`, { noEmbed: true, sourceId: 'fixture-z-seventh-live' });
+    const sevenHits = await structuralExactLookup(engine, sevenSlug, {});
+    expect(sevenHits.map(h => [h.slug, h.source_id])).toEqual([[sevenSlug, 'fixture-z-seventh-live']]);
+    expect(JSON.stringify(sevenHits)).not.toContain(SECRET_TOKEN);
   }), 120_000);
 
   test('a failed column probe stops the facts and open-loop copies instead of reading as a missing table', async () => {
@@ -721,6 +738,12 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
     await expect(copyMigrationSimpleTable(withTable, failing, 'open_loops')).rejects.toThrow('statement timeout');
     expect(await copyMigrationFacts(noTable, noTable)).toMatchObject({ copied: 0, table_missing: true });
     expect(await copyMigrationSimpleTable(noTable, noTable, 'open_loops')).toMatchObject({ copied: 0, table_missing: true });
+    const failingLinks = { executeRaw: failing.executeRaw, getLinks: async () => [] } as unknown as BrainEngine;
+    await expect(copyPageLinksToTarget(failingLinks, noTable, { slug: 'notes/a', source_id: 'default' })).rejects.toThrow('statement timeout');
+    const missingFacts = { executeRaw: async () => { throw Object.assign(new Error('relation "facts" does not exist'), { code: '42P01' }); } } as unknown as BrainEngine;
+    const missingRederive = { executeRaw: async () => { throw Object.assign(new Error('relation "needs_rederive" does not exist'), { code: '42P01' }); } } as unknown as BrainEngine;
+    await expect(copyMigrationNeedsRederive(missingFacts, noTable)).rejects.toThrow('facts');
+    expect(await copyMigrationNeedsRederive(missingRederive, noTable)).toBe(0);
   });
 
   test('engine migration keeps link origins and event pages, drops soft-deleted ones, and repairs a stale mark owner', async () => withEnv({ GBRAIN_HOME: home }, async () => {
@@ -804,6 +827,35 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
     expect(await count(dst)).toBe(await count(src));
     // A page that did not land takes its event rows with it.
     expect(await copyMigrationEventTimeline(src, dst, new Set([LIVE]))).toBe(1);
+
+    // Resuming an old v2 manifest that left an originless link and a plain event row reconciles both cleanly
+    // and preserves a distinct SQL NULL link_source row alongside 'markdown'.
+    await src.executeRaw(
+      `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source)
+       SELECT f.id, t.id, 'legacy-null', 'null source ctx', NULL FROM pages f, pages t WHERE f.slug = $1 AND t.slug = $2`,
+      [DEPTH, PEER],
+    );
+    await src.addLink(DEPTH, PEER, 'markdown ctx', 'legacy-null', 'markdown', undefined, undefined, same);
+    await dst.executeRaw(
+      `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id)
+       SELECT f.id, t.id, 'stale-originless', 'leftover', 'markdown', NULL FROM pages f, pages t WHERE f.slug = $1 AND t.slug = $2`,
+      [DEPTH, PEER],
+    );
+    await copyPageLinksToTarget(src, dst, { slug: DEPTH, source_id: 'default' });
+    const nullRows = await dst.executeRaw<{ link_type: string; link_source: string | null; context: string }>(
+      `SELECT link_type, link_source, context FROM links WHERE link_type IN ('legacy-null', 'stale-originless') ORDER BY link_type, link_source NULLS FIRST`,
+    );
+    expect(nullRows).toEqual([
+      { link_type: 'legacy-null', link_source: null, context: 'null source ctx' },
+      { link_type: 'legacy-null', link_source: 'markdown', context: 'markdown ctx' },
+    ]);
+    await dst.executeRaw('DELETE FROM timeline_entries WHERE event_page_id IS NOT NULL');
+    await dst.addTimelineEntry(DEPTH, { date: '2026-05-01', source: `life-chronicle:event:${MARKED}`, summary: `Marked event row ${SECRET_TOKEN}`, detail: '' }, { sourceId: 'default' });
+    expect(await copyMigrationEventTimeline(src, dst)).toBe(2);
+    const reconciled = await dst.executeRaw<{ event_slug: string | null }>(
+      `SELECT ep.slug AS event_slug FROM timeline_entries te LEFT JOIN pages ep ON ep.id = te.event_page_id WHERE te.date = '2026-05-01'`,
+    );
+    expect(reconciled).toEqual([{ event_slug: MARKED }]);
   }), 120_000);
 
   test('a mark an older release filed under another source is re-homed by v348 and by deleteSourceRow', async () => withEnv({ GBRAIN_HOME: home }, async () => {
@@ -818,21 +870,27 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
       const [entry] = await engine.executeRaw<{ id: number }>('SELECT id FROM timeline_entries WHERE page_id = $1', [page!.id]);
       const [fact] = await engine.executeRaw<{ id: number }>(
         "INSERT INTO facts(source_id, fact, entity_slug, visibility, source) VALUES ('default', 'Cedar stale mark fact', $1, 'world', 'extract') RETURNING id", [slug]);
+      // Valid 19-digit signed 64-bit BIGSERIAL fact id must also re-home; int64 overflow 9223372036854775808 must not fail the cast.
+      const bigFactId = '1000000000000000000';
+      await engine.executeRaw(
+        "INSERT INTO facts(id, source_id, fact, entity_slug, visibility, source) VALUES ($1::bigint, 'default', 'Cedar 19-digit fact', $2, 'world', 'extract') ON CONFLICT (id) DO NOTHING",
+        [bigFactId, slug]);
       const stale = async () => engine.executeRaw(
         `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES
            ('pages', $1, 'fixture-stale-a', 'input_purged'), ('takes', $2, 'fixture-stale-a', 'input_purged'),
            ('timeline_entries', $3, 'fixture-stale-a', 'input_purged'), ('facts', $4, 'fixture-stale-a', 'input_purged'),
-           ('pages', 'not-a-row-id', 'fixture-stale-a', 'input_purged'), ('facts', '99999999999999999999999999', 'fixture-stale-a', 'input_purged')
+           ('facts', $5, 'fixture-stale-a', 'input_purged'),
+           ('pages', 'not-a-row-id', 'fixture-stale-a', 'input_purged'), ('facts', '9223372036854775808', 'fixture-stale-a', 'input_purged')
          ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id`,
-        [String(page!.id), String(take!.id), String(entry!.id), String(fact!.id)]);
+        [String(page!.id), String(take!.id), String(entry!.id), String(fact!.id), bigFactId]);
       const owners = async () => (await engine.executeRaw<{ derived_table: string; derived_id: string; source_id: string | null }>(
         `SELECT derived_table, derived_id, source_id FROM needs_rederive
           WHERE (derived_table, derived_id) IN (SELECT * FROM unnest($1::text[], $2::text[]))`,
-        [['pages', 'takes', 'timeline_entries', 'facts', 'pages', 'facts'],
-          [String(page!.id), String(take!.id), String(entry!.id), String(fact!.id), 'not-a-row-id', '99999999999999999999999999']]))
-        .map(r => `${r.derived_table}:${/^\d{1,18}$/.test(r.derived_id) ? 'row' : r.derived_id}=${r.source_id}`);
+        [['pages', 'takes', 'timeline_entries', 'facts', 'facts', 'pages', 'facts'],
+          [String(page!.id), String(take!.id), String(entry!.id), String(fact!.id), bigFactId, 'not-a-row-id', '9223372036854775808']]))
+        .map(r => `${r.derived_table}:${r.derived_id === bigFactId ? 'big19' : /^\d{1,18}$/.test(r.derived_id) ? 'row' : r.derived_id}=${r.source_id}`);
       const rehomed = [
-        'facts:99999999999999999999999999=fixture-stale-a', 'facts:row=default', 'pages:not-a-row-id=fixture-stale-a', 'pages:row=default',
+        'facts:9223372036854775808=fixture-stale-a', 'facts:big19=default', 'facts:row=default', 'pages:not-a-row-id=fixture-stale-a', 'pages:row=default',
         'takes:row=default', 'timeline_entries:row=default',
       ];
 
@@ -847,7 +905,7 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
         await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
         expect(await deleteSourceRow(tx, 'fixture-stale-a')).toBe(true);
       });
-      expect((await owners()).sort()).toEqual(['facts:row=default', 'pages:row=default', 'takes:row=default', 'timeline_entries:row=default']);
+      expect((await owners()).sort()).toEqual(['facts:big19=default', 'facts:row=default', 'pages:row=default', 'takes:row=default', 'timeline_entries:row=default']);
       await expect(callOp(engine, 'get_page', { slug })).rejects.toThrow();
     }
   }), 120_000);

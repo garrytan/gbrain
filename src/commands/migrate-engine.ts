@@ -14,7 +14,6 @@ import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import type { EffectiveDateSource, EngineConfig, Page, PageKind } from '../core/types.ts';
 import { writeFileSync, readFileSync, existsSync, unlinkSync, statSync, mkdirSync, renameSync } from 'fs';
 import { createHash } from 'crypto';
@@ -424,39 +423,57 @@ export async function copyPageLinksToTarget(
   page: MigratePageRef,
   failedKeys: ReadonlySet<string> = new Set(),
 ): Promise<number> {
-  let rawLinks: Array<{ from_slug: string; to_slug: string; to_source_id?: string; context?: string | null; link_type: string;
-    link_source?: string | null; origin_slug?: string | null; origin_source_id?: string | null; origin_field?: string | null }> | null = null;
+  let links: Array<{ from_slug: string; to_slug: string; to_source_id?: string; context?: string | null; link_type: string;
+    link_source?: string | null; origin_slug?: string | null; origin_source_id?: string | null; origin_field?: string | null }>;
   if (typeof source.executeRaw === 'function') {
-    try {
-      const [rawPage] = await source.executeRaw<{ links: unknown }>(
-        `SELECT COALESCE((SELECT json_agg(json_build_object('from_slug', f.slug, 'to_slug', t.slug, 'to_source_id', t.source_id, 'context', pl.context, 'link_type', pl.link_type,
-                                    'link_source', pl.link_source, 'origin_slug', o.slug, 'origin_source_id', o.source_id, 'origin_field', pl.origin_field) ORDER BY pl.id)
-                            FROM links pl JOIN pages f ON f.id = pl.from_page_id JOIN pages t ON t.id = pl.to_page_id
-                            LEFT JOIN pages o ON o.id = pl.origin_page_id
-                           WHERE pl.from_page_id = p.id AND t.deleted_at IS NULL AND (pl.origin_page_id IS NULL OR o.deleted_at IS NULL)), '[]'::json) AS links
-           FROM pages p WHERE p.slug = $1 AND p.source_id = $2 AND p.deleted_at IS NULL`,
-        [page.slug, page.source_id],
-      );
-      if (rawPage) {
-        rawLinks = (typeof rawPage.links === 'string' ? JSON.parse(rawPage.links) : rawPage.links) as typeof rawLinks;
-      }
-    } catch (err) { // silent-read-ok: mock engines without full SQL support fall back to source.getLinks below
-      rethrowCapabilityRefusal(err);
-    }
+    const [rawPage] = await source.executeRaw<{ links: unknown }>(
+      `SELECT COALESCE((SELECT json_agg(json_build_object('from_slug', f.slug, 'to_slug', t.slug, 'to_source_id', t.source_id, 'context', pl.context, 'link_type', pl.link_type,
+                                  'link_source', pl.link_source, 'origin_slug', o.slug, 'origin_source_id', o.source_id, 'origin_field', pl.origin_field) ORDER BY pl.id)
+                          FROM links pl JOIN pages f ON f.id = pl.from_page_id JOIN pages t ON t.id = pl.to_page_id
+                          LEFT JOIN pages o ON o.id = pl.origin_page_id
+                         WHERE pl.from_page_id = p.id AND t.deleted_at IS NULL AND (pl.origin_page_id IS NULL OR o.deleted_at IS NULL)), '[]'::json) AS links
+         FROM pages p WHERE p.slug = $1 AND p.source_id = $2 AND p.deleted_at IS NULL`,
+      [page.slug, page.source_id],
+    );
+    const parsed = rawPage ? (typeof rawPage.links === 'string' ? JSON.parse(rawPage.links) : rawPage.links) : [];
+    links = Array.isArray(parsed) ? parsed : [];
+  } else {
+    links = await source.getLinks(page.slug, { sourceId: page.source_id });
   }
-  const links = Array.isArray(rawLinks) ? rawLinks : await source.getLinks(page.slug, { sourceId: page.source_id });
+  if (typeof target.executeRaw === 'function') {
+    await target.executeRaw(
+      `DELETE FROM links WHERE from_page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2)`,
+      [page.slug, page.source_id],
+    );
+  }
   let copied = 0;
   for (const link of links) {
     const toSourceId = link.to_source_id ?? page.source_id;
     if (failedKeys.has(makeManifestKey(toSourceId, link.to_slug))) continue;
     const originSourceId = link.origin_source_id ?? page.source_id;
     if (link.origin_slug && failedKeys.has(makeManifestKey(originSourceId, link.origin_slug))) continue;
-    await target.addLink(
-      link.from_slug, link.to_slug,
-      link.context ?? undefined, link.link_type,
-      link.link_source ?? undefined, link.origin_slug ?? undefined, link.origin_field ?? undefined,
-      { fromSourceId: page.source_id, toSourceId, originSourceId },
-    );
+    if (link.link_source === null && typeof target.executeRaw === 'function') {
+      await target.executeRaw(
+        `WITH ep AS (
+           SELECT (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AS from_id,
+                  (SELECT id FROM pages WHERE slug = $3 AND source_id = $4) AS to_id,
+                  (SELECT id FROM pages WHERE slug = $5 AND source_id = $6) AS origin_id
+         )
+         INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field)
+         SELECT ep.from_id, ep.to_id, $7, $8, NULL, ep.origin_id, $9 FROM ep
+          WHERE ep.from_id IS NOT NULL AND ep.to_id IS NOT NULL AND ($5::text IS NULL OR ep.origin_id IS NOT NULL)
+         ON CONFLICT (from_page_id, to_page_id, link_type, link_source, origin_page_id) DO UPDATE SET
+           context = EXCLUDED.context, origin_field = EXCLUDED.origin_field`,
+        [link.from_slug, page.source_id, link.to_slug, toSourceId, link.origin_slug ?? null, originSourceId, link.link_type || '', link.context ?? null, link.origin_field ?? null],
+      );
+    } else {
+      await target.addLink(
+        link.from_slug, link.to_slug,
+        link.context ?? undefined, link.link_type,
+        link.link_source ?? undefined, link.origin_slug ?? undefined, link.origin_field ?? undefined,
+        { fromSourceId: page.source_id, toSourceId, originSourceId },
+      );
+    }
     copied++;
   }
   // Temporal typed edges: manual dated statements (add_link valid_from /
@@ -492,6 +509,17 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
       WHERE p.deleted_at IS NULL AND ep.deleted_at IS NULL ORDER BY te.id`))
     .filter(r => !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug)) && !failedKeys.has(makeManifestKey(r.event_source_id, r.event_slug)));
   if (rows.length === 0) return 0;
+  const payload = JSON.stringify(rows);
+  // A resumed v2 manifest from an older copier may have written these event rows as plain rows (event_page_id IS NULL),
+  // which would collide with idx_timeline_dedup on the event insert below; clear those legacy rows first.
+  await target.executeRaw(
+    `DELETE FROM timeline_entries te
+      USING jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, event_slug text, event_source_id text,
+                                                     date text, source text, summary text, detail text),
+            pages p
+      WHERE p.slug = r.page_slug AND p.source_id = r.page_source_id
+        AND te.page_id = p.id AND te.event_page_id IS NULL
+        AND te.date = r.date::date AND md5(te.summary) = md5(r.summary) AND te.source = r.source`, [payload]);
   return (await target.executeRaw(
     `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
      SELECT p.id, r.date::date, r.source, r.summary, r.detail, ep.id
@@ -501,7 +529,7 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
        JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
      ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
      DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
-     RETURNING id`, [JSON.stringify(rows)])).length;
+     RETURNING id`, [payload])).length;
 }
 
 /**

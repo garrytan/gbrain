@@ -148,12 +148,14 @@ export async function structuralExactLookup(
           : await engine.getPage(q, { excludePrivate: opts.excludePrivate }); // gbrain-allow-unscoped-getpage — read-only first-match; no paired write
         if (page && await isPageHiddenByRederive(engine, page)) {
           // A marked first match must not shadow the same slug in another source: read that exact slug in the
-          // remaining sources, leaving out each source whose page is marked too.
+          // remaining active sources until a live sibling answers or every remaining source is exhausted.
           let others = scope == null && typeof engine.listAllSources === 'function' ? (await engine.listAllSources()).map(s => s.id) : [];
           let live: Awaited<ReturnType<BrainEngine['getPage']>> = null;
-          for (let probe = 0; !live && page && probe < MAX_SLUG_PROBE_SOURCES; probe++) {
+          while (!live && page) {
             const markedIn = page.source_id ?? 'default';
-            others = others.filter(id => id !== markedIn);
+            const next = others.filter(id => id !== markedIn);
+            if (next.length === others.length) break;
+            others = next;
             page = others.length ? await engine.getPage(q, { sourceIds: others, excludePrivate: opts.excludePrivate }) : null;
             if (page && !(await isPageHiddenByRederive(engine, page))) live = page;
           }

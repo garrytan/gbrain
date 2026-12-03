@@ -87,8 +87,8 @@ CREATE TABLE IF NOT EXISTS needs_rederive (
 ${RLS('needs_rederive')}
 `;
 
-/** `needs_rederive.derived_id` as a bigint when it is a row id of at most 18 digits, else NULL: the cast never fails. */
-export const rederiveRowIdSql = (alias: string) => `CASE WHEN ${alias}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' THEN ${alias}.derived_id::bigint END`;
+/** `needs_rederive.derived_id` as a bigint when it is a non-negative signed 64-bit row id (0..=9223372036854775807), else NULL: the cast never fails. */
+export const rederiveRowIdSql = (alias: string) => `CASE WHEN ${alias}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${alias}.derived_id ~ '^[1-9][0-9]{18}$' AND ${alias}.derived_id <= '9223372036854775807') THEN ${alias}.derived_id::bigint END`;
 
 /** The source of the row a `needs_rederive` mark names (a take's and a timeline row's is its page's); NULL when the row is gone or is not in one of these four tables. */
 export function rederiveOwnerSql(alias: string): string {

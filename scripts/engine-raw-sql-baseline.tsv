@@ -207,7 +207,7 @@ src/commands/jobs/work.ts	execute_raw	1
 src/commands/loops.ts	execute_raw	1
 src/commands/mcp-provision.ts	sql_template	4
 src/commands/migrate-embeddings.ts	execute_raw	6
-src/commands/migrate-engine.ts	execute_raw	26
+src/commands/migrate-engine.ts	execute_raw	29	#10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL without collapsing into markdown, +1 delete legacy plain event rows before copyMigrationEventTimeline insert on v2 resume
 src/commands/migrate-needs-rederive.ts	execute_raw	2	#10924: copyMigrationNeedsRederive, moved from migrate-engine.ts to keep that file under the 1500-line cap; the net +2 in the tree is copyMigrationEventTimeline (one read of the source's event timeline rows, one batch insert that keeps event_page_id, which addTimelineEntry cannot write)
 src/commands/migrations/v0_14_0.ts	execute_raw	2
 src/commands/migrations/v0_16_0.ts	execute_raw	1

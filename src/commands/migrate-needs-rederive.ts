@@ -30,9 +30,8 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
     );
   } catch (err) { // silent-read-ok: older pre-needs_rederive schema has no table to copy; real read errors still throw
     rethrowCapabilityRefusal(err);
-    const code = (err as { code?: string })?.code;
     const msg = err instanceof Error ? err.message : String(err);
-    if (code === '42P01' || /relation .*needs_rederive.* does not exist/i.test(msg)) return 0;
+    if (/relation ["']?(?:[^"'\s.]+\.)?needs_rederive["']? does not exist/i.test(msg)) return 0;
     throw err;
   }
   if (rows.length === 0) return 0;

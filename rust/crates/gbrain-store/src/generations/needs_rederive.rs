@@ -115,15 +115,19 @@ pub(crate) fn marked_at(read: &dyn KvRead, table: &str, id: u64) -> Result<Optio
     Ok(get_json::<RederiveRecord>(read, &row_key(table, &id.to_string()))?.map(|r| r.marked_at_us))
 }
 
+/// `rederiveRowIdSql` (`src/core/facts/purge-schema.ts`): canonical non-negative signed 64-bit row id (`0..=i64::MAX`).
+fn parse_row_id(id: &str) -> Option<u64> {
+    id.parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0 && n.to_string() == id)
+        .map(|n| n as u64)
+}
+
 /// `rederiveOwnerSql` (`src/core/facts/purge-schema.ts`): the source of the row a mark names. A page's and a fact's
 /// is its own; a take's and a timeline row's is its page's. `None` when the row is gone, the table is another, or the
-/// id is not a row id of at most 18 digits.
+/// id is not a non-negative signed 64-bit row id.
 fn owner_source(read: &dyn KvRead, table: &str, id: &str) -> Result<Option<String>> {
-    let Some(row_id) = id
-        .parse::<u64>()
-        .ok()
-        .filter(|n| id.len() <= 18 && n.to_string() == id)
-    else {
+    let Some(row_id) = parse_row_id(id) else {
         return Ok(None);
     };
     let page_id = match table {
@@ -623,10 +627,20 @@ mod tests {
             ("timeline_entries", entry.to_string()),
             ("facts", fact.to_string()),
         ];
+        assert_eq!(parse_row_id("0"), Some(0));
+        assert_eq!(
+            parse_row_id("1000000000000000000"),
+            Some(1_000_000_000_000_000_000)
+        );
+        assert_eq!(parse_row_id("9223372036854775807"), Some(i64::MAX as u64));
+        assert_eq!(parse_row_id("9223372036854775808"), None);
+        assert_eq!(parse_row_id("007"), None);
+        assert_eq!(parse_row_id("+1"), None);
+        assert_eq!(parse_row_id("-1"), None);
         let removed = [
             ("pages", own.to_string()),
             ("pages", "not-a-row-id".to_string()),
-            ("facts", "99999999999999999999999999".to_string()),
+            ("facts", "9223372036854775808".to_string()),
         ];
         // Every mark is filed under fixture-a, as releases before #10924 filed a cross-source mark.
         for (table, id) in kept.iter().chain(&removed) {
