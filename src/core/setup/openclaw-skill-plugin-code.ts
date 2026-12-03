@@ -212,8 +212,8 @@ parentPort.on('message', async (m) => {
   const rankStart = performance.now();
   try {
     const routerOn = m.router === true;
-    const opts = {
-      home, catalogs: [m.catalog], failOpen: true, deadlineMs: m.deadlineMs,
+    const turnOpts = {
+      deadlineMs: m.deadlineMs,
       env: routerOn && m.routerEnv && typeof m.routerEnv === 'object' ? m.routerEnv : {},
       ...(routerOn ? { router: 'openclaw' } : {}),
       ...(typeof m.readRoot === 'string' ? { readRoot: m.readRoot } : {}),
@@ -221,7 +221,7 @@ parentPort.on('message', async (m) => {
       ...(Array.isArray(m.hidden) ? { hidden: m.hidden } : {}),
     };
     const handle = getHandle(lib, m.catalog);
-    const r = handle ? await handle.resolve(input, opts) : await lib.resolveSkills(input, opts);
+    const r = handle ? await handle.resolve(input, turnOpts) : await lib.resolveSkills(input, { home, catalogs: [m.catalog], failOpen: true, ...turnOpts });
     const rankMs = Math.round(Math.max(0, performance.now() - rankStart) * 10) / 10;
     const out = input.shadow ? (r.shadowOutput || r.output) : r.output;
     if (r.pending) pending.set(m.id, { key: r.pending.key, delta: r.pending.delta, at: now });

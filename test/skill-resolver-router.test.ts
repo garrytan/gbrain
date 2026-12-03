@@ -126,6 +126,11 @@ describe('parsePickerReply', () => {
     expect(parsePickerReply('None of the above are true about Lisbon.', realistic)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('No, I cannot help with that.', realistic)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('No skill ' + 'explanation '.repeat(30), realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nActually, use calendar-sync.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```text\n[]\n```\nWait, {"needed": true, "skills": ["calendar-sync"', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\n[]\n```\nWait, {"needed": true, "skills": ["calendar-sync"', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nActually try something else.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nMore text\n```\nDone\n```', realistic)).toEqual({ code: 'parse_failed' });
   });
 });
 

@@ -153,28 +153,36 @@ export function parsePickerReply(text: string, known: ReadonlySet<string>): { ne
   candidates.sort((a, b) => b.end - a.end);
   for (const candidate of candidates) {
     try {
-      const r = evalPickerJson(JSON.parse(candidate.text), known);
+      const parsed: unknown = JSON.parse(candidate.text);
+      if (Array.isArray(parsed) && /[{[]/.test(trimmed.slice(candidate.end))) continue;
+      const r = evalPickerJson(parsed, known);
       if (r) return r;
     } catch { /* try previous candidate in source order */ }
   }
   if (EMPTY_ARRAY_PREFIX_RE.test(trimmed) && !/[{[]/.test(trimmed.slice(trimmed.indexOf(']') + 1))) {
     return { needed: false, ids: [] };
   }
-  const fencedBody = /^```(?:[a-z0-9_-]*)?\s*([\s\S]*?)(?:```|$)/i.exec(trimmed);
-  const plain = (fencedBody ? fencedBody[1]! : trimmed)
+  const fencedBody = /^```(?:[a-z0-9_-]*)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  const unwrapped = fencedBody && !fencedBody[1]!.includes('```') ? fencedBody[1]! : trimmed;
+  const plain = unwrapped
     .trim()
-    .replace(/^`+([\s\S]*?)`+$/, '$1')
-    .replace(/^["']([\s\S]*?)["']$/, '$1')
+    .replace(/^`([^`]+)`$/, '$1')
+    .replace(/^"([^"]+)"$/, '$1')
+    .replace(/^'([^']+)'$/, '$1')
     .trim();
-  if (EMPTY_ARRAY_PREFIX_RE.test(plain) && !/[{[]/.test(plain.slice(plain.indexOf(']') + 1))) {
+  if (
+    EMPTY_ARRAY_PREFIX_RE.test(plain)
+    && !/[{[]/.test(plain.slice(plain.indexOf(']') + 1))
+    && !/[{[]/.test(trimmed.slice(trimmed.indexOf(']') + 1))
+  ) {
     return { needed: false, ids: [] };
   }
   if (
     plain.length > 0
-    && plain.length <= CONVERSATIONAL_ABSTAIN_MAX_CHARS
+    && trimmed.length <= CONVERSATIONAL_ABSTAIN_MAX_CHARS
     && !/[{}[]/.test(trimmed)
     && (BARE_NONE_RE.test(plain) || SKILL_ABSTAIN_RE.test(plain))
-    && !mentionsKnownSkill(plain, known)
+    && !mentionsKnownSkill(trimmed, known)
   ) {
     return { needed: false, ids: [] };
   }
