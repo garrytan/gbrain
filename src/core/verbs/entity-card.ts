@@ -784,13 +784,20 @@ async function assembleCard(
   } catch {
     /* pre-v144 brains have no open_loops table — facts path below covers it */
   }
+  const pageTrust = (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }]).catch(err => { rethrowCapabilityRefusal(err); return null; }))?.byKey.get(`${sourceId}\u0000${pageSlug}`);
   for (const f of facts) {
     if (openThreads.length >= OPEN_THREADS_CAP) break;
     if (f.kind !== 'commitment') continue;
     if (f.id !== undefined && loopFactIds.has(f.id)) continue; // already surfaced via its loop
-    openThreads.push({ kind: 'commitment', text: f.fact, date: (f.valid_from ?? f.created_at).toISOString(), ...trustFields(f.trust_tier, f.write_origin) });
+    openThreads.push({
+      kind: 'commitment',
+      text: f.fact,
+      date: (f.valid_from ?? f.created_at).toISOString(),
+      ...(pageTrust?.guest
+        ? { slug: pageSlug, source_id: sourceId, trust_tier: pageTrust.trust_tier, origin: pageTrust.origin, guest: pageTrust.guest }
+        : trustFields(f.trust_tier, f.write_origin)),
+    });
   }
-  const pageTrust = (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }]).catch(() => null))?.byKey.get(`${sourceId}\u0000${pageSlug}`);
   if (openThreads.length < OPEN_THREADS_CAP) {
     const cutoff = Date.now() - OPEN_THREAD_TIMELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
     for (const t of timeline) {

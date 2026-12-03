@@ -515,9 +515,14 @@ const forget: Operation = {
   annotations: { title: 'forget (expire a fact)', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     const { verbError } = await import('./ops/contract.ts');
-    const toId = (v: unknown) => typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
-    const rawFactId = toId(p.fact_id);
-    const rawAliasId = toId(p.id);
+    const toId = (key: 'fact_id' | 'id', v: unknown) => {
+      if (v === undefined || v === null) return '';
+      if (typeof v === 'string') return v.trim();
+      if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+      throw verbError('invalid_params', `Parameter "${key}" must be a string.`, 'Pass `fact_id` (or legacy `id`) as a string from remember or recall.');
+    };
+    const rawFactId = toId('fact_id', p.fact_id);
+    const rawAliasId = toId('id', p.id);
     if (rawFactId && rawAliasId && rawFactId !== rawAliasId) {
       throw verbError(
         'invalid_params',
@@ -534,23 +539,24 @@ const forget: Operation = {
       );
     }
     const numericId = Number(rawId);
-    if (!Number.isInteger(numericId) || numericId <= 0) {
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
       throw verbError(
         'not_found',
         `No fact with id "${rawId}".`,
         'Pass the opaque string id returned by remember or recall (facts[].fact_id) — page slugs are not fact ids.',
       );
     }
+    const canonicalId = String(numericId);
     const reason = typeof p.reason === 'string' && p.reason.trim() ? p.reason.trim() : null;
 
     if (ctx.dryRun) {
-      return { dry_run: true, action: 'forget', id: rawId, protocol_version: MEMORY_VERBS_VERSION };
+      return { dry_run: true, action: 'forget', id: canonicalId, protocol_version: MEMORY_VERBS_VERSION };
     }
 
     const { fact_id: _factId, ...rest } = p;
     const { submitForgetMutation } = await import('./persistence/memory-mutations.ts');
     const { runMemoryWrite } = await import('./persistence/verb-errors.ts');
-    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...rest, id: rawId, ...(reason ? { reason } : {}) }));
+    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...rest, id: canonicalId, ...(reason ? { reason } : {}) }));
     recordFunnelEvent('withdrawal');
     return out;
   },

@@ -121,9 +121,11 @@ function retryWithValidParam(op: Operation, failure: ParamValidationFailure, par
   const args: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(params)) {
     if (key === failure.param || !(key in op.params)) continue;
+    if (val === undefined || val === null) continue;
     const scalar = typeof val === 'number' || typeof val === 'boolean' || (typeof val === 'string' && val.length <= 200);
-    if (scalar) args[key] = val;
-    else if (op.params[key]?.required) return undefined;
+    const stringList = Array.isArray(val) && val.length <= 20 && val.every(x => typeof x === 'string' && x.length <= 200);
+    if (scalar || stringList) args[key] = val;
+    else if (op.params[key]?.required || (Array.isArray(val) && val.length > 0)) return undefined;
   }
   args[failure.param] = value;
   return {

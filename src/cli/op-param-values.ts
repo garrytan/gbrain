@@ -78,13 +78,18 @@ export function opStructuredValue(key: string, def: ParamDef, value: unknown): u
   const text = def.cliKeyValue && Array.isArray(value) ? value[0] : value;
   if (def.anyOf?.some(b => b.type === 'array' && b.items?.type === 'string') && typeof text === 'string' && text.trimStart().startsWith('[')) {
     let parsed: unknown;
-    try { parsed = JSON.parse(text); } catch {
-      throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
+    let isJson = false;
+    try { parsed = JSON.parse(text); isJson = true; } catch {
+      if (/^\s*\[\s*["']/.test(text) || text.trim() === '[') {
+        throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
+      }
     }
-    if (!Array.isArray(parsed) || !parsed.every(v => typeof v === 'string')) {
-      throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
+    if (isJson) {
+      if (!Array.isArray(parsed) || !parsed.every(v => typeof v === 'string')) {
+        throw usageError(`${flag} requires a comma-separated string or a JSON array of strings.`, `Pass ${flag} a,b or ${flag} '["a","b"]'.`);
+      }
+      return parsed;
     }
-    return parsed;
   }
   if ((def.type !== 'object' && def.type !== 'array') || typeof text !== 'string') return value;
   const range = def.cliRange && /^\s*(\d+)(?:\s*-\s*(\d+))?\s*$/.exec(text);

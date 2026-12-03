@@ -373,10 +373,13 @@ describe('context_pack and delta: array and CSV entities handling', () => {
     expect(bad.body.protocol_version).toBe(1);
   });
 
-  test('CLI parseOpArgs accepts both CSV and JSON array for context-pack --entities and rejects malformed arrays', () => {
+  test('CLI parseOpArgs accepts CSV, bracket-prefixed literal CSV, and JSON array for --entities while rejecting malformed JSON arrays', () => {
     const op = operationsByName.context_pack!;
     expect(parseOpArgs(op, ['--entities', 'people/alice-example,companies/acme-example'])).toEqual({
       entities: 'people/alice-example,companies/acme-example',
+    });
+    expect(parseOpArgs(op, ['--entities', '[Draft] Q1,Acme'])).toEqual({
+      entities: '[Draft] Q1,Acme',
     });
     expect(parseOpArgs(op, ['--entities', '["people/alice-example","companies/acme-example"]'])).toEqual({
       entities: ['people/alice-example', 'companies/acme-example'],
@@ -392,23 +395,60 @@ describe('context_pack and delta: array and CSV entities handling', () => {
     );
   });
 
-  test('delta budget-floor retry fix.argv round-trips array entities with commas and leading brackets', async () => {
-    const notices: Array<{ code?: string; fix?: { argv?: string[] } }> = [];
-    const entities = ['Acme, Inc.', '[Draft] Q1'];
-    await operationsByName.delta!.handler(
-      {
-        engine,
-        config: {} as never,
-        remote: false,
-        sourceId: 'default',
-        emitNotice: (n: { code?: string; fix?: { argv?: string[] } }) => { notices.push(n); },
-      } as never,
-      { since: '2000-01-01T00:00:00Z', entities, budget_tokens: 1 },
-    );
-    const incomplete = notices.find(n => n.code === 'delta_incomplete');
-    expect(incomplete?.fix?.argv).toBeDefined();
-    const parsed = parseOpArgs(operationsByName.delta!, incomplete!.fix!.argv!.slice(2));
-    expect(parsed.entities).toEqual(entities);
+  test('MCP validation auto-retry preserves bounded entities string[] and declines retry if array cannot be preserved', async () => {
+    const readAuth = { auth: { token: 't', clientId: 'test-client', scopes: ['read'], principal: { kind: 'oauth_client', id: 'test-client' } } };
+    const res = await callRemote('delta', {
+      entities: ['companies/acme-example'],
+      session_id: 'retry-keep-entities',
+      beliefs: true,
+      budget_tokens: 'not-a-number',
+    }, readAuth);
+    expect(res.isError).toBe(true);
+    expect(res.body.error).toBe('invalid_params');
+    const fixArgs = (res.body.fix as { mcp?: { arguments?: Record<string, unknown> } } | undefined)?.mcp?.arguments;
+    expect(fixArgs?.entities).toEqual(['companies/acme-example']);
+    expect(fixArgs?.session_id).toBe('retry-keep-entities');
+
+    const packRes = await callRemote('context_pack', {
+      entities: ['companies/acme-example'],
+      budget_tokens: 'not-a-number',
+    }, readAuth);
+    expect(packRes.isError).toBe(true);
+    expect(packRes.body.error).toBe('invalid_params');
+    const packFixArgs = (packRes.body.fix as { mcp?: { arguments?: Record<string, unknown> } } | undefined)?.mcp?.arguments;
+    expect(packFixArgs?.entities).toEqual(['companies/acme-example']);
+
+    const huge = await callRemote('delta', {
+      entities: Array.from({ length: 25 }, (_, i) => `entity-${i}`),
+      session_id: 'retry-decline-huge',
+      budget_tokens: 'not-a-number',
+    }, readAuth);
+    expect(huge.isError).toBe(true);
+    expect((huge.body.fix as { mcp?: unknown } | undefined)?.mcp).toBeUndefined();
+  });
+
+  test('delta budget-floor retry fix.argv round-trips array and bracket-prefixed CSV entities and caps at 8', async () => {
+    for (const [input, expected] of [
+      [['Acme, Inc.', '[Draft] Q1'], ['Acme, Inc.', '[Draft] Q1']],
+      ['[Draft] Q1,Acme', ['[Draft] Q1', 'Acme']],
+      [Array.from({ length: 10 }, (_, i) => `e-${i}`), Array.from({ length: 8 }, (_, i) => `e-${i}`)],
+    ] as const) {
+      const notices: Array<{ code?: string; fix?: { argv?: string[] } }> = [];
+      await operationsByName.delta!.handler(
+        {
+          engine,
+          config: {} as never,
+          remote: false,
+          sourceId: 'default',
+          emitNotice: (n: { code?: string; fix?: { argv?: string[] } }) => { notices.push(n); },
+        } as never,
+        { since: '2000-01-01T00:00:00Z', entities: input, budget_tokens: 1 },
+      );
+      const incomplete = notices.find(n => n.code === 'delta_incomplete');
+      expect(incomplete?.fix?.argv).toBeDefined();
+      const parsed = parseOpArgs(operationsByName.delta!, incomplete!.fix!.argv!.slice(2));
+      expect(parsed.entities).toEqual([...expected]);
+    }
   });
 });
 

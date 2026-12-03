@@ -1053,10 +1053,10 @@ const delta: Operation = {
     type Pos = import('../context/delta-cursor.ts').DeltaPosition;
     const start: Pos | null = cur.resolveDeltaStart({ cursorPos, explicitSince, explicitSlug, session: read?.status === 'loaded' ? read.state : null });
     const stateful = sessionId !== null;
-    const entityNames = parseEntityList(p.entities, 'delta');
+    const entityNames = parseEntityList(p.entities, 'delta').slice(0, PACK_DEFAULT_MAX_ENTITIES);
     const retryArgs: Record<string, unknown> = {
       ...(stateful ? { session_id: sessionId } : { cursor: start ? cur.encodeDeltaCursor(start) : undefined }),
-      ...(typeof p.entities === 'string' || Array.isArray(p.entities) ? { entities: p.entities } : {}),
+      ...(entityNames.length ? { entities: entityNames } : {}),
       ...(budgetTokens !== null ? { budget_tokens: budgetTokens } : {}),
       ...(includePrivate ? { include_private: true } : {}),
     };
@@ -1247,7 +1247,7 @@ const delta: Operation = {
     // structured arrays reflect — the assembler's render predates both.
     let text = renderDelta(pages, facts, threads, effectiveSince);
     const diff = p.beliefs === true ? await (await import('../belief/changes.ts')).deltaBeliefs(ctx.engine, { sourceId, since: effectiveSince, until: horizon,
-      remote: !includePrivate, worldOnly: (await import('../search/private-visibility.ts')).worldOnlyFacts(ctx.remote), takesHolders: readHolders(ctx), entities: parseEntityList(p.entities) }, budgetTokens !== null ? beliefBudget : null, text, TURN_CONTEXT_ENVELOPE) : null;
+      remote: !includePrivate, worldOnly: (await import('../search/private-visibility.ts')).worldOnlyFacts(ctx.remote), takesHolders: readHolders(ctx), entities: entityNames }, budgetTokens !== null ? beliefBudget : null, text, TURN_CONTEXT_ENVELOPE) : null;
     if (diff) text = diff.text;
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
 
