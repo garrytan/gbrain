@@ -84,18 +84,29 @@ beforeAll(() => {
 
 afterAll(async () => {
   embedder?.stop(true);
-  for (const drop of drops) await drop();
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    // Every drop runs, even after one fails; the temp tree goes either way.
+    const failed = (await Promise.allSettled(drops.map(drop => drop()))).filter(r => r.status === 'rejected');
+    if (failed.length) throw (failed[0] as PromiseRejectedResult).reason;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 interface Run { code: number; stdout: string; stderr: string }
 
+// The child sees only these variables from this process: no provider key, database URL or gbrain setting can reach it.
+const PASSED_ENV = ['PATH', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'];
+
 /** The real CLI in `home` (spawned without blocking, so the embedder in this process can answer it). */
 async function gbrain(home: string, args: string[]): Promise<Run> {
-  const env: Record<string, string> = { ...process.env as Record<string, string>, HOME: home, GBRAIN_HOME: '', OLLAMA_BASE_URL: embedderUrl };
-  for (const key of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_EMBEDDING_MODEL', 'OPENAI_API_KEY', 'VOYAGE_API_KEY', 'OPENAI_BASE_URL']) delete env[key];
+  // GBRAIN_INIT_SKIP_FIRST_RUN as the test preload sets it: init leaves its setup migrations and memory check to setup,
+  // so the receipts compare the brain init made, not those later steps.
+  const env: Record<string, string> = { HOME: home, GBRAIN_HOME: '', OLLAMA_BASE_URL: embedderUrl, GBRAIN_INIT_SKIP_FIRST_RUN: '1' };
+  for (const key of PASSED_ENV) if (process.env[key] !== undefined) env[key] = process.env[key]!;
   if (HAVE_ADDON) env.GBRAIN_RUST_ENGINE_ADDON = ADDON;
-  const child = Bun.spawn(['bun', '--no-env-file', CLI, ...args], { cwd: home, env, stdout: 'pipe', stderr: 'pipe' });
+  // A hung child is killed before the test's own timeout, so no child outlives the file.
+  const child = Bun.spawn(['bun', '--no-env-file', CLI, ...args], { cwd: home, env, stdout: 'pipe', stderr: 'pipe', timeout: 150_000, killSignal: 'SIGKILL' });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { code, stdout, stderr };
 }
@@ -104,8 +115,15 @@ async function scratchPostgres(): Promise<string> {
   assertSafeE2eDatabaseUrl(DATABASE_URL!);
   const database = `gbrain_test_rust_init_width_${randomUUID().replace(/-/g, '')}`;
   const admin = postgres(DATABASE_URL!, { max: 1, prepare: false });
-  await admin.unsafe(`CREATE DATABASE ${database}`);
-  drops.push(async () => { await admin.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`); await admin.end(); });
+  try {
+    await admin.unsafe(`CREATE DATABASE ${database}`);
+  } finally {
+    await admin.end();
+  }
+  drops.push(async () => {
+    const dropper = postgres(DATABASE_URL!, { max: 1, prepare: false });
+    try { await dropper.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`); } finally { await dropper.end(); }
+  });
   const url = new URL(DATABASE_URL!);
   url.pathname = `/${database}`;
   return url.toString();
@@ -163,7 +181,8 @@ describe(`gbrain init --embedding-model ${MODEL} records ${DIMS} on every engine
       const args = await initArgs(arm, ['--embedding-model', MODEL]);
       const init = await gbrain(home, args);
       expect({ code: init.code, stdout: init.code === 0 ? '' : init.stdout.slice(0, 600) }).toEqual({ code: 0, stdout: '' });
-      expect(JSON.parse(init.stdout)).toMatchObject({ status: 'success', engine: arm });
+      // The live probe reached the 384-wide embedder: the receipt says so, not only the exit code.
+      expect(JSON.parse(init.stdout)).toMatchObject({ status: 'success', engine: arm, embedding_check: { ok: true, live_ok: true } });
       const target = arm === 'postgres' ? args[2]! : join(home, '.gbrain', arm === 'rust' ? 'brain.rust' : 'brain.pglite');
       fresh[arm] = { home, target, init };
       expect(await identity(home)).toEqual({ db: { model: MODEL, dims: String(DIMS) }, column: DIMS });
@@ -182,6 +201,9 @@ describe(`gbrain init --embedding-model ${MODEL} records ${DIMS} on every engine
       const vector = await ranked(brain!.home, VECTOR_QUERY) as { meaningOnly: boolean; rows: Array<{ slug: string }> };
       const hybrid = await ranked(brain!.home, HYBRID_QUERY) as { meaningOnly: boolean; rows: Array<{ slug: string }> };
       expect(vector.meaningOnly).toBe(true);
+      // Every vector row carries a cosine, so the comparison with PGLite below compares numbers, not NaN with NaN.
+      expect(vector.rows.length).toBeGreaterThan(0);
+      for (const row of vector.rows as Array<{ cosine: number }>) expect(Number.isFinite(row.cosine)).toBe(true);
       expect(vector.rows[0]?.slug).toBe('notes/bicycle');
       expect(hybrid.meaningOnly).toBe(false);
       expect(hybrid.rows[0]?.slug).toBe('notes/sourdough');
@@ -194,7 +216,7 @@ describe(`gbrain init --embedding-model ${MODEL} records ${DIMS} on every engine
   for (const { arm, skip } of ARMS) {
     test.skipIf(skip)(`${arm}: case 3, init on an existing 1024-wide brain with the ${DIMS}-wide model still refuses`, async () => {
       const owner = mkdtempSync(join(scratch, `${arm}-wide-`));
-      const args = await initArgs(arm, []);
+      const args = await initArgs(arm, ['--no-embedding']);
       const keyless = await gbrain(owner, args);
       expect({ code: keyless.code, stderr: keyless.code === 0 ? '' : keyless.stderr.slice(-2000) }).toMatchObject({ code: 0 });
       const target = arm === 'postgres' ? args[2]! : join(owner, '.gbrain', arm === 'rust' ? 'brain.rust' : 'brain.pglite');
