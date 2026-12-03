@@ -13,6 +13,8 @@
 import type { BrainEngine } from './engine.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
 import { buildGatewayConfig } from './ai/build-gateway-config.ts';
+import { existsSync, readFileSync } from 'node:fs';
+import { claudeUserMcpConfigPath } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
 import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
 
@@ -55,8 +57,23 @@ export interface EngineConnectOptions {
   oneShotRead?: boolean;
 }
 
-/** No config on this machine: the classified error with the keyless-init fix. */
+/** True when Claude Code's user config registers a `gbrain` MCP server over http: the brain is reached remotely. */
+function hasHttpGbrainMcpServer(): boolean {
+  try {
+    const path = claudeUserMcpConfigPath();
+    if (!existsSync(path)) return false;
+    const cfg = JSON.parse(readFileSync(path, 'utf8')) as { mcpServers?: Record<string, { url?: unknown } | undefined> };
+    return typeof cfg?.mcpServers?.gbrain?.url === 'string';
+    // silent-read-ok: an unreadable harness config means no MCP server is known, so the init fix stays
+  } catch { return false; }
+}
+
+/** No config on this machine: the classified error with the keyless-init fix (none when the brain is reached over MCP). */
 export function noBrainError() {
+  if (hasHttpGbrainMcpServer()) {
+    return opError('no_brain', 'No local brain is configured; this machine reaches its brain through the gbrain MCP server.',
+      'Use the gbrain MCP tools instead of the CLI. Do not run `gbrain init`: it would create an empty local brain beside the real one.');
+  }
   return opError('no_brain', 'No brain configured. Run: gbrain init', 'Run `gbrain init --pglite --no-embedding` for a local keyless brain, or `gbrain init --help` for hosted and Postgres options.', {
     fix: { argv: ['gbrain', 'init', '--pglite', '--no-embedding'], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Creates a local PGLite brain with no API keys; nothing leaves this machine.' },
