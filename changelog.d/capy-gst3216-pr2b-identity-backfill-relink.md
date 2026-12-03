@@ -1,8 +1,0 @@
-**Added preview-first `gbrain identity backfill` and `gbrain facts relink --owner` to mark older Google and iMessage pages and move owner facts safely without re-extracting.**
-
-### Added
-- Added `gbrain identity backfill --source <id>` to preview and stamp `speaker_owner` on stored Google Mail and iMessage pages where the stored page proves which speaker is the owner. The preview shows eligible counts, skip reasons, sample slugs, zero estimated spend, and a hash that `--apply --expect <hash>` requires. Applying keeps extraction watermarks in place so no paid re-extraction runs, writes git-tracked files through `gbrain git commit-push` (untracked or non-Git Google files atomically in place with `0600`) or the managed writer coordinator, retries `commit_lock_busy` once, and returns structured `fix.argv` recovery commands for `writer_coordinator_required`, `commit_lock_busy`, and pending writes (exit 10).
-- Added `gbrain facts relink --owner --source <id>` to preview and link previously `speaker unknown` conversation facts onto the owner entity once their page carries a trusted `speaker_owner` marker, without calling a model.
-- Added `gbrain facts relink --owner --move-entity --source <id>` with `--apply --expect <hash>` to move active derived conversation facts onto the current owner entity after an owner-page change, paired with a read-only `owner_identity` warning in `gbrain doctor` that reports the flip and prints the preview command.
-
-<!-- public-surface: no-behavior-change: adding internal ./core/cli-options.ts import to the identity CLI dispatch case does not alter any existing command, flag, tool, config key, or exit code -->
