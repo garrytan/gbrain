@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 334/581
+# covered: 335/581
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -20,7 +20,7 @@
 # belief_ledger: 0/6
 # persistence_journal: 1/35
 # facts_recall: 0/1
-# facts_trust: 0/6
+# facts_trust: 1/6
 # purge_plan: 0/3
 # facts_purge: 0/42
 # reflex_reads: 0/2
@@ -161,7 +161,7 @@ listFactProvenance	facts_trust	no	0	no	-	-	-
 expireDerivedFacts	facts_trust	no	0	no	-	-	-
 deactivateDerivedTakes	facts_trust	no	0	no	-	-	-
 softDeleteDerivedPages	facts_trust	no	0	no	-	-	-
-markNeedsRederive	facts_trust	no	0	no	-	-	-
+markNeedsRederive	facts_trust	yes	1	no	yes	yes	refuses:pages
 listRequestsHoldingStagings	purge_plan	no	0	no	-	-	-
 countPurgeProbe	purge_plan	no	0	no	-	-	-
 listPurgeProbeItems	purge_plan	no	0	no	-	-	-
@@ -243,13 +243,13 @@ getPage	pages	yes	59	yes	yes	yes	serves
 readPageSnapshot	pages	yes	31	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	218	yes	yes	yes	serves
+putPage	pages	yes	219	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	55	yes	yes	yes	serves
+softDeletePage	pages	yes	56	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	8	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -394,11 +394,11 @@ upsertFile	raw_files	yes	5	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	1	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	26	yes	yes	yes	serves
-updateTakeEmbeddings	takes	yes	2	no	yes	yes	serves
-listTakes	takes	yes	14	no	yes	yes	serves
-searchTakes	takes	yes	1	no	yes	yes	serves
-searchTakesVector	takes	yes	2	no	yes	yes	serves
+addTakesBatch	takes	yes	27	yes	yes	yes	serves
+updateTakeEmbeddings	takes	yes	3	no	yes	yes	serves
+listTakes	takes	yes	15	no	yes	yes	serves
+searchTakes	takes	yes	2	no	yes	yes	serves
+searchTakesVector	takes	yes	3	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
 countStaleTakes	takes	yes	1	no	yes	yes	serves
 listStaleTakes	takes	yes	1	no	yes	yes	serves
