@@ -24,7 +24,7 @@ import { contentSetupKey } from './shared-skills/setup.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
 import { hasTrackedContent, inGitCheckout, underGitCheckout } from './git-remote.ts';
 import { isValidSourceId } from './source-id.ts';
-import { assessDefaultWriteGuard } from './source-resolver.ts';
+import { assessDefaultWriteGuard, readDotfileWalk } from './source-resolver.ts';
 import { shellQuote } from './shell-quote.ts';
 
 /** A source whose sync root is a gbrain-owned content directory with no Git checkout. */
@@ -447,6 +447,41 @@ export async function assertManagedRepoPathApplicable(
       `Sync path ${checkPath} encloses multiple registered sources (${ids.join(', ')}).`,
       `Pick one of the enclosed sources (for example ${exampleOne}; enclosed: ${ids.join(', ')}).`,
       { fix: readOnlySourcesFix('Lists registered sources and their local paths so you can choose a target without changing anything.') });
+  }
+
+  const activeIds = new Set(allActiveSources.map(s => s.id));
+  const archivedSources = allSources.filter(s => !activeIds.has(s.id));
+  if (archivedSources.length > 0) {
+    const archivedEntries = archivedSources
+      .map(source => ({ source, root: safeRealpath(source.local_path) }))
+      .filter((entry): entry is { source: typeof archivedSources[number]; root: string } => entry.root !== null);
+    const archivedOwner = archivedEntries
+      .filter(entry => {
+        const rel = relative(realpathSync.native(entry.root), nativeCheck);
+        return rel === '' || !relativeEscapesRoot(rel);
+      })
+      .sort((a, b) => b.root.length - a.root.length)[0];
+    if (archivedOwner) {
+      throw opError('source_changed',
+        `Sync path ${checkPath} belongs to archived source "${archivedOwner.source.id}".`,
+        `Restore source "${archivedOwner.source.id}" with gbrain sources restore ${archivedOwner.source.id} before syncing it, or list sources with gbrain sources list --json.`,
+        { fix: readOnlySourcesFix(`Lists registered sources without changing anything (source "${archivedOwner.source.id}" is archived, so no import or registration fix is auto-run).`) });
+    }
+    const archivedChildren = archivedEntries.filter(entry => entry.root.startsWith(prefix));
+    if (archivedChildren.length > 0) {
+      const ids = archivedChildren.map(e => e.source.id).sort();
+      throw opError('source_changed',
+        `Sync path ${checkPath} encloses archived source(s) (${ids.join(', ')}).`,
+        `Sync or import an active source path outside the archived directory, or restore an archived source explicitly with gbrain sources restore.`,
+        { fix: readOnlySourcesFix('Lists registered sources without changing anything (the requested directory encloses an archived source, so no import or registration fix is auto-run).') });
+    }
+    const dotSource = readDotfileWalk(checkPath);
+    if (dotSource && archivedSources.some(s => s.id === dotSource)) {
+      throw opError('source_changed',
+        `Sync path ${checkPath} is marked by .gbrain-source for archived source "${dotSource}".`,
+        `Restore source "${dotSource}" with gbrain sources restore ${dotSource} before syncing it, or update .gbrain-source.`,
+        { fix: readOnlySourcesFix(`Lists registered sources without changing anything (.gbrain-source targets archived source "${dotSource}", so no import or registration fix is auto-run).`) });
+    }
   }
 
   const inGit = inGitCheckout(checkPath);

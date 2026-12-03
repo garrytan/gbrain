@@ -532,6 +532,63 @@ describe('GST-4897: gbrain sync --repo <path> on managed brains', () => {
     expect(relEnv.code).toBe('sync_anchor_relative');
   }, 240_000);
 
+  test('archived source path (direct, subdir, --src-subpath, enclosing parent, or .gbrain-source marker) refuses source_changed with read-only Fix instead of importing into default', () => {
+    const { root, home } = initFreshHome();
+    const archParent = join(root, 'archived-wrap');
+    mkdirSync(archParent, { recursive: true });
+    const archDir = makePlainDir(archParent, 'old-notes', 'Alice Example', 'alice-example');
+
+    expect(runCli(home, ['sources', 'add', 'old-notes', '--path', archDir]).status).toBe(0);
+    expect(runCli(home, ['sources', 'archive', 'old-notes']).status).toBe(0);
+
+    // 0. Bare direct archived path refuses unknown_source at resolver (never offers import)
+    const bareDirect = runCli(home, ['sync', '--repo', archDir, '--json']);
+    expect(bareDirect.status).toBe(1);
+    expect(bareDirect.stdout).not.toContain('gbrain import');
+
+    // 1. Direct archived source path with explicit --source default
+    const direct = runCli(home, ['sync', '--source', 'default', '--repo', archDir, '--json']);
+    expect(direct.status).toBe(1);
+    const directEnv = parseJsonEnvelope(direct.stdout);
+    expect(directEnv.code).toBe('source_changed');
+    expect(directEnv.message).toContain('old-notes');
+    expect(directEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // 2. Subdirectory of archived source with explicit --source default
+    const subdir = runCli(home, ['sync', '--source', 'default', '--repo', join(archDir, 'people'), '--json']);
+    expect(subdir.status).toBe(1);
+    const subdirEnv = parseJsonEnvelope(subdir.stdout);
+    expect(subdirEnv.code).toBe('source_changed');
+    expect(subdirEnv.message).toContain('old-notes');
+    expect(subdirEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // 3. --repo <parent> --src-subpath <archived-name> (exact Astra repro)
+    const viaSubpath = runCli(home, ['sync', '--repo', archParent, '--src-subpath', 'old-notes', '--json']);
+    expect(viaSubpath.status).toBe(1);
+    const viaSubpathEnv = parseJsonEnvelope(viaSubpath.stdout);
+    expect(viaSubpathEnv.code).toBe('source_changed');
+    expect(viaSubpathEnv.message).toContain('old-notes');
+    expect(viaSubpathEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // 4. Enclosing parent of archived source
+    const parent = runCli(home, ['sync', '--repo', archParent, '--json']);
+    expect(parent.status).toBe(1);
+    const parentEnv = parseJsonEnvelope(parent.stdout);
+    expect(parentEnv.code).toBe('source_changed');
+    expect(parentEnv.message).toContain('old-notes');
+    expect(parentEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // 5. Unrelated dir with .gbrain-source marker naming archived source (explicit --source default)
+    const dotArchived = makePlainDir(root, 'dot-archived', 'Bob Example', 'bob-example');
+    writeFileSync(join(dotArchived, '.gbrain-source'), 'old-notes\n');
+    const dotRes = runCli(home, ['sync', '--source', 'default', '--repo', dotArchived, '--json']);
+    expect(dotRes.status).toBe(1);
+    const dotEnv = parseJsonEnvelope(dotRes.stdout);
+    expect(dotEnv.code).toBe('source_changed');
+    expect(dotEnv.message).toContain('old-notes');
+    expect(dotEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+  }, 180_000);
+
   test('CLI help accurately documents sync --source and sync --repo', () => {
     const home = makeTempDir('gbrain-gst4897-help-');
     const topHelp = runCli(home, ['--help']);
