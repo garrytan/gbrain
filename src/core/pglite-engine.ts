@@ -1763,6 +1763,9 @@ export class PGLiteEngine implements BrainEngine {
   listUnlinkedConversationSlugs(opts: { sourceId: string; auditSources: string[]; windowPerSource: number; fix: factsDoctorImpl.ConversationFixKind; hasAttempts: boolean }) { return factsDoctorImpl.listUnlinkedConversationSlugs(this.rawRead, opts); }
   countFactEmbeddingCoverage(opts: { sourceId?: string | null; model: string; dims: number }) { return factsDoctorImpl.countFactEmbeddingCoverage(this.rawRead, opts); }
   countStaleFactEmbeddings(opts: { model: string; dims: number; sourceId?: string | null }) { return factsDoctorImpl.countStaleFactEmbeddings(this.rawRead, opts); }
+  readStaleFactEmbeddingCensus(opts: factsDoctorImpl.StaleFactQuery) { return factsDoctorImpl.readStaleFactEmbeddingCensus(this.rawRead, opts); }
+  listStaleFactEmbeddingBatch(opts: factsDoctorImpl.StaleFactQuery & { afterId: string; lastId: string; limit: number }) { return factsDoctorImpl.listStaleFactEmbeddingBatch(this.rawRead, opts); }
+  installFactEmbeddings(opts: factsDoctorImpl.FactEmbeddingInstall) { return factsDoctorImpl.installFactEmbeddings(this.engineSql, opts); }
   countSegmentedCensusPages(sourceIds: string[], checkedOutSourceIds: string[]) { return factsDoctorImpl.countSegmentedCensusPages(this.rawRead, sourceIds, checkedOutSourceIds); }
   readFactTableCatalog() { return factsDoctorImpl.readFactTableCatalog(this.rawRead); }
   readChunkVectorColumn(column: string) { return embeddingCatalogImpl.readChunkVectorColumn(this.rawRead, column); }

@@ -15,7 +15,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "c21998d17eaab2901f572b2b8f41554a6dc248785bab6af4b1b66437b53ed3c7"],
 
-  ["members/facts.ts", "6148e9bc4a27a88be9e0020de706f16866f706a671d637e03a13f1fd413c9aa2"],
+  ["members/facts.ts", "8ad006101443dd05b5fd45fa163e9fba1c5f40125700bea0ab48e182d8b9ee7f"],
 
   ["members/foundation.ts", "b40096dc48242456b5dfcb6c0eb695ffcaa5c943ae09e31314e8a4a8589bbd9e"],
 
@@ -169,7 +169,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/embed-stale-work.ts", "650c994e4f91a0d0ca09ce14abf26647e0a714bfb55e78bd1507275b2ca7faf4"],
 
-  ["store-members/embedding-catalog.ts", "252c1d964631a56e9cbb892784e9362608eafb5fb59a878305eaa159ac105a45"],
+  ["store-members/embedding-catalog.ts", "ebeec190aac30eece595b2d36850e9c162120f9dd74680361483ca5c5ebde934"],
 
   ["store-members/embedding-install.ts", "bc01909944e9c5fc74207351687232dda2f4124724823a8c70767a3f3d53c53f"],
 

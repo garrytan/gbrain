@@ -95,6 +95,10 @@ const VETTED_BUILDERS: Record<string, string> = {
   partiallyEmbeddedFactSql: 'src/core/engine-sql/facts-doctor.ts: returns the constant partiallyEmbeddedFact predicate (embedding-identity.ts, EMBED_MAX_CHARS literal); no values',
   eligibleFactEmbeddingSql: 'src/core/engine-sql/facts-doctor.ts: returns the constant eligibleFactEmbedding predicate (embedding-identity.ts, placeholder $2 audit sources bound by the caller); no values',
   factSourceScopeSql: 'src/core/engine-sql/facts-doctor.ts: constant optional-source scope over the facts alias f with the hand-numbered $1 source id bound by the caller; no values',
+  factBackfillSourceSql: 'src/core/engine-sql/facts-doctor.ts: constant source scope of the stale-fact backfill over the facts alias f, the hand-numbered $1 source id bound by the caller; no values',
+  factBackfillWindowSql: 'src/core/engine-sql/facts-doctor.ts: constant id window and LIMIT of the stale-fact backfill batch, hand-numbered $5/$6/$7 bound by the caller; no values',
+  factBackfillSetSql: 'src/core/engine-sql/facts-doctor.ts: one of two string literals (the vector or halfvec cast of the facts column, the FactVectorColumnType union), hand-numbered $7 vector and $3 model bound by the caller; no values',
+  factBackfillMatchSql: 'src/core/engine-sql/facts-doctor.ts: constant id and xmin match of the stale-fact install, hand-numbered $5/$6 bound by the caller; no values',
 
   // doctor-derived.ts builders
   withEmbeddingColumn: 'src/core/engine-sql/doctor-derived.ts: constant statement with one "__COL__" marker replaced by an embedding column that matches COLUMN_NAME_REGEX (^[a-z_][a-z0-9_]*$) or throws; no values',
