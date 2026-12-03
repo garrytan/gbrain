@@ -1318,6 +1318,9 @@ impl Store {
                     && (!eligible_page(page)
                         || crate::generations::needs_rederive::is_marked(
                             &*read, "takes", take.id,
+                        )?
+                        || crate::generations::needs_rederive::is_marked(
+                            &*read, "pages", page.id,
                         )?))
                 || private_take(&*read, &take, page, &options.exclude_private)?
                 || options.holder.as_ref().is_some_and(|h| *h != take.holder)
@@ -1445,6 +1448,9 @@ impl Store {
                     && (!eligible_page(page)
                         || crate::generations::needs_rederive::is_marked(
                             &*read, "takes", take.id,
+                        )?
+                        || crate::generations::needs_rederive::is_marked(
+                            &*read, "pages", page.id,
                         )?))
                 || private_take(&*read, &take, page, &options.exclude_private)?
                 || !trust.admits(&*read, TAKES, take.id, take.trust.tier())?

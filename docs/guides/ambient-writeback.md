@@ -640,7 +640,7 @@ gbrain config set memory.auto_writeback salient
 gbrain config set memory.auto_writeback_transient_ttl 3d   # optional; default
 gbrain bootstrap harness --harness codex --yes
 grep -n "gbrain:ambient-writeback" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
-gbrain doctor | grep -A6 memory_writeback
+gbrain doctor --only memory_writeback
 # In a NEW agent session, say: "I prefer dark mode in every editor." Then:
 gbrain recall --grep "dark mode"
 gbrain sweep --once   # drives the sweep backstop extraction immediately
