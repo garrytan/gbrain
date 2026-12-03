@@ -13,6 +13,7 @@ use crate::cli_reads::pg_text::pg_lower;
 use crate::cli_reads::reads::retired;
 use crate::error::Result;
 use crate::facts::OwnerOnlyCache;
+use crate::generations::needs_rederive::page_marked;
 use crate::pages::{PageRecord, all_pages, read_page};
 use crate::trust::TrustPolicy;
 use serde_json::{Value, json};
@@ -130,17 +131,21 @@ impl Store {
         }
         let read = self.read()?;
         let wanted = pg_lower(title);
-        Ok(all_pages(&*read)?
-            .into_iter()
-            .filter(|p| {
-                p.source_id == source_id
-                    && p.deleted_at_us.is_none()
-                    && types.contains(&p.page_type)
-                    && pg_lower(&p.title) == wanted
-                    && !retired(&p.frontmatter)
-            })
-            .take(2)
-            .map(|p| p.slug)
-            .collect())
+        let mut slugs = Vec::new();
+        for p in all_pages(&*read)? {
+            if p.source_id == source_id
+                && p.deleted_at_us.is_none()
+                && types.contains(&p.page_type)
+                && pg_lower(&p.title) == wanted
+                && !retired(&p.frontmatter)
+                && !page_marked(&*read, p.id)?
+            {
+                slugs.push(p.slug);
+                if slugs.len() == 2 {
+                    break;
+                }
+            }
+        }
+        Ok(slugs)
     }
 }

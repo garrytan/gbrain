@@ -30,6 +30,7 @@ use crate::chunks::{
 };
 use crate::error::Result;
 use crate::facts::{OwnerOnlySources, PrivacyPolicy, page_hidden, page_hidden_with};
+use crate::generations::needs_rederive::page_marked;
 use crate::keyword::served;
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, all_pages, find_in_scope, read_page_by_id};
@@ -219,7 +220,10 @@ impl Store {
             let Some(page) = find_in_scope(&*read, slug, &Some(source), &None, true)? else {
                 continue;
             };
-            if !served(&page) || (options.require_safe_chunks && !safe_chunks(&page)) {
+            if !served(&page)
+                || (options.require_safe_chunks && !safe_chunks(&page))
+                || page_marked(&*read, page.id)?
+            {
                 continue;
             }
             if let Some(policy) = &options.exclude_private
@@ -324,6 +328,7 @@ impl Store {
                 .is_some_and(|s| !s.contains(&page.source_id.as_str()))
                 || page.deleted_at_us.is_some()
                 || !served(&page)
+                || page_marked(&*read, page.id)?
                 || source_archived(&*read, &mut archived, &page.source_id)?
                 || page.frontmatter.contains_key(QUARANTINE_KEY)
             {

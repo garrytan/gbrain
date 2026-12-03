@@ -36,6 +36,7 @@ import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 
 export type CollapseReason = 'twin' | 'redirect' | 'family';
 export interface CollapsedRef { slug: string; source_id?: string; reason: CollapseReason }
@@ -191,7 +192,7 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
   if (opts.sourceId && opts.sourceId !== sourceId) return null;
   try {
     const page = await engine.getPage(slug, { sourceId, excludePrivate: opts.excludePrivate });
-    if (!page || (opts.excludePrivate && isPrivatePageForCaller(page))) return null;
+    if (!page || (opts.excludePrivate && isPrivatePageForCaller(page)) || await isPageHiddenByRederive(engine, page)) return null;
     const lead = await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? sourceId, compiled_truth: await pageLeadSource(engine, page) });
     if (!lead.trim()) return null;
     return {
