@@ -8,7 +8,7 @@ import type { CatalogProvenance } from '../grants/profiles.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { EXECUTION_PREREQUISITES, addedOnlyByName, requiresExplicitApproval } from '../ops/execution-prerequisites.ts';
 
-type GrantSurface = 'verbs' | 'starter' | 'full';
+type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 
 /** Keep valid bindings implicit so a repair preview cannot replace unrelated
  * restrictions. Missing authority is an operator choice, never a default. */

@@ -37,7 +37,7 @@ export async function instructionReadiness(
 /** HTTP (OAuth and legacy bearer): the same filters tools/list applies, publish gates read on initialize. */
 export async function httpInstructionTools(
   engine: BrainEngine, config: GBrainConfig | null | undefined,
-  opts: { ops: readonly OperationMeta[]; surface: 'verbs' | 'starter' | 'full'; auth: AuthInfo; allowedOps?: ReadonlySet<string>; cache?: ReadinessCache; advertise?: 'verbs' | 'starter' | 'full' | null },
+  opts: { ops: readonly OperationMeta[]; surface: 'verbs' | 'core' | 'starter' | 'full'; auth: AuthInfo; allowedOps?: ReadonlySet<string>; cache?: ReadinessCache; advertise?: 'verbs' | 'core' | 'starter' | 'full' | null },
 ): Promise<InstructionTools> {
   const gateDisabled = await disabledOpsForPublishGates(engine, config ?? undefined).catch(() => new Set(opts.ops.map(o => o.name)));
   const publishGates = publishGatesFromDisabled(opts.ops, gateDisabled);

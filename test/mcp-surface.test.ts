@@ -303,7 +303,7 @@ describe('stdio surface resolution: GBRAIN_SURFACE > --surface > config > full',
     expect(r).toEqual({ surface: 'starter', source: 'flag', invalidEnv: 'everything' });
     const notice = surfaceEnvInvalidNotice('everything', r.surface, r.source);
     expect(notice).toMatchObject({ code: 'surface_env_invalid', kind: 'info' });
-    expect(notice.why).toContain('use verbs, starter or full');
+    expect(notice.why).toContain('use verbs, core, starter or full');
     expect(notice.why).toContain("serves 'starter' (source: --surface)");
   });
 
@@ -342,4 +342,81 @@ describe('stdio surface resolution: GBRAIN_SURFACE > --surface > config > full',
     expect(ro.allowedOps?.has('put_page')).toBe(false);
     expect(ro.allowedOps?.has('get_timeline')).toBe(true);
   });
+
+  it('core surface sits strictly between verbs and starter with pure memory ops and no request_tools', async () => {
+    const { CORE_OPS, STARTER_OPS, allowedOpNames, defaultFullSurfaceWarning, filterOpsForSurface, minSurface, parseSurfaceFlag, surfaceWiderThan } = await import('../src/mcp/surface.ts');
+    const verbs = allowedOpNames(operations, 'verbs');
+    const core = allowedOpNames(operations, 'core');
+    const starter = allowedOpNames(operations, 'starter');
+    const full = allowedOpNames(operations, 'full');
+    expect(core.size).toBe(CORE_OPS.size);
+    expect(core.size).toBeGreaterThanOrEqual(18);
+    expect(core.size).toBeLessThanOrEqual(26);
+    for (const op of verbs) expect(core.has(op)).toBe(true);
+    for (const op of core) expect(starter.has(op)).toBe(true);
+    for (const op of starter) expect(full.has(op)).toBe(true);
+    for (const excluded of ['request_tools', 'list_skills', 'get_skill', 'put_skill', 'household_due', 'at_risk', 'policy_check', 'log_action', 'submit_agent', 'get_agent_job', 'get_chunks']) {
+      expect(core.has(excluded)).toBe(false);
+    }
+    expect(minSurface('core', 'starter')).toBe('core');
+    expect(minSurface('verbs', 'core')).toBe('verbs');
+    expect(minSurface('core', 'full')).toBe('core');
+    expect(surfaceWiderThan('core', 'verbs')).toBe(true);
+    expect(surfaceWiderThan('starter', 'core')).toBe(true);
+    expect(surfaceWiderThan('core', 'starter')).toBe(false);
+    expect(parseSurfaceFlag(['--surface', 'core'])).toBe('core');
+    expect(parseSurfaceFlag(['--surface', 'full', '--surface', 'core'])).toBe('core');
+    expect(filterOpsForSurface(operations, 'core').every(op => !op.publishGateKey && !op.localOnly)).toBe(true);
+    expect(core.has('add_timeline_entry')).toBe(true);
+    expect(defaultFullSurfaceWarning()).toContain('--surface core');
+    expect(defaultFullSurfaceWarning()).toContain('<5K tokens');
+  });
+
+  it('advertisedOps never narrows core below core because core omits request_tools', async () => {
+    const { advertisedOps, filterOpsForSurface } = await import('../src/mcp/surface.ts');
+    const coreOps = filterOpsForSurface(operations, 'core');
+    expect(advertisedOps(coreOps, 'core', 'verbs').map(op => op.name)).toEqual(coreOps.map(op => op.name));
+    expect(advertisedOps(coreOps, 'core', 'core').map(op => op.name)).toEqual(coreOps.map(op => op.name));
+  });
+
+  it('grants rescope, validateClientGrant, and parseSubmissionAuthority accept surface core', async () => {
+    const { rescopeOAuthClient } = await import('../src/core/grants/rescope.ts');
+    const { validateClientGrant, grantFromRow } = await import('../src/core/grants/model.ts');
+    const { parseSubmissionAuthority } = await import('../src/core/minions/submission-authority.ts');
+    const { GBrainOAuthProvider } = await import('../src/core/oauth-provider.ts');
+    const { sqlQueryForEngine } = await import('../src/core/sql-query.ts');
+
+    const sql = sqlQueryForEngine(engine);
+    const provider = new GBrainOAuthProvider({ sql, transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+    const client = await provider.clientsStore.registerClient!({ client_name: 'Core Client', redirect_uris: ['http://127.0.0.1/cb'] });
+    const first = await rescopeOAuthClient(sql, client.client_id, { surface: 'core' });
+    expect(first.surface).toBe('core');
+    // Subsequent grant edit leaving surface='core' intact must still pass validateClientGrant.
+    const second = await rescopeOAuthClient(sql, client.client_id, { tokenTtlSeconds: 7200 });
+    expect(second.clientId).toBe(client.client_id);
+    const [row] = await sql`SELECT * FROM oauth_clients WHERE client_id = ${client.client_id}`;
+    const grant = grantFromRow(row as Record<string, unknown>);
+    expect(grant.surface).toBe('core');
+    expect(() => validateClientGrant(grant, {
+      activeSourceIds: new Set(['default']),
+      operationNames: new Set(operations.map(o => o.name)),
+      delegateToolNames: new Set(),
+    })).not.toThrow();
+
+    const parsed = parseSubmissionAuthority({
+      version: 1,
+      kind: 'remote_agent',
+      principal: { kind: 'oauth_client', id: 'client-core-test' },
+      grant: {
+        scopes: ['agent'],
+        sourceId: 'default',
+        sourceCreatedAt: '2026-01-01T00:00:00Z',
+        allowedTools: ['search'],
+        allowedSlugPrefixes: ['notes/'],
+        surface: 'core',
+      },
+      payloadHash: 'a'.repeat(64),
+    });
+    expect(parsed).not.toBeNull();
+  }, 60_000);
 });
