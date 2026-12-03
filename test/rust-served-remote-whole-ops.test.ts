@@ -307,4 +307,27 @@ describe('the receipt reads need a credential on the brain server', () => {
     // The closed claim-required set is these two: the others keep running with no claim, as in process (a stdio caller's own grant).
     expect(['get_skill_policy', 'list_skills', 'get_job', 'run_doctor', 'put_page'].map(name => outcome(name, null))).toEqual(['runs', 'runs', 'runs', 'runs', 'runs']);
   });
+
+  // Value: protects=a grant that carries scopes but no well-formed legacy_token or oauth_client principal is never run as get_write_request or list_write_requests (the server would resolve it as its own stdio writer); fails_when=remoteOperationContext accepts an auth object whose principal is omitted, null or malformed for those two operations; why_new=the round 1 gate refused only a missing grant, and a scope-bearing grant with no principal passed it and verifyRemoteClaim returned early for it
+  test('get_write_request and list_write_requests refuse a grant whose principal is omitted, null or malformed, and still run for a legacy_token or oauth_client principal', () => {
+    const scopes = ['read', 'write'];
+    const shapes: Array<[string, unknown]> = [
+      ['omitted', { auth: { scopes } }],
+      ['null', { auth: { scopes, principal: null } }],
+      ['undefined', { auth: { scopes, principal: undefined } }],
+      ['empty object', { auth: { scopes, principal: {} } }],
+      ['no id', { auth: { scopes, principal: { kind: 'legacy_token' } } }],
+      ['empty id', { auth: { scopes, principal: { kind: 'oauth_client', id: '' } } }],
+      ['numeric id', { auth: { scopes, principal: { kind: 'legacy_token', id: 7 } } }],
+      ['stdio kind', { auth: { scopes, principal: { kind: 'local_stdio', id: 'writer-1' } } }],
+      ['string', { auth: { scopes, principal: 'legacy_token:token-dana-member' } }],
+    ];
+    const refused = Object.fromEntries(shapes.map(([label]) => [label, 'permission_denied/credential_required']));
+    for (const name of ['get_write_request', 'list_write_requests']) {
+      expect({ name, ...Object.fromEntries(shapes.map(([label, c]) => [label, outcome(name, c)])) }).toEqual({ name, ...refused });
+    }
+    const named = (kind: string) => ({ auth: { scopes, principal: { kind, id: 'credential-1' } } });
+    expect(['get_write_request', 'list_write_requests'].flatMap(name => ['legacy_token', 'oauth_client'].map(kind => outcome(name, named(kind)))))
+      .toEqual(['runs', 'runs', 'runs', 'runs']);
+  });
 });

@@ -352,6 +352,16 @@ test('a no-claim get_skill_policy is refused, whole or as a raw frame, though th
         { sourceId: 'default', transport: 'stdio', admissionOrigin: 'interactive' }, ...claim])).then(() => 'answered', (e: { code?: string }) => e.code ?? 'error');
       expect({ claim: claim.length, outcome: outcome === 'answered' ? outcome : 'refused' }).toEqual({ claim: claim.length, outcome: 'refused' });
     }
+    // The same for a grant with the publisher's scopes and no credential principal (omitted or null): the skill reads need the grant's own principal,
+    // so none of them falls back to the brain's stdio writer or configured member (shared-skills/policy.ts authorizeSkillRead).
+    const publisher = { token: '', clientId: 'relay', scopes: ['read', 'write', 'admin', 'skill_publisher'] };
+    for (const [label, name, params] of [['policy', 'get_skill_policy', { source_id: 'default' }], ['catalog', 'list_skills', { schema_version: 2 }]] as const) {
+      for (const extra of [{}, { principal: null }]) {
+        const outcome = await withRemoteCaller(true, () => conn.request('fn', OWNER_RUN_OPERATION, [name, params,
+          { sourceId: 'default', transport: 'stdio', admissionOrigin: 'interactive' }, { auth: { ...publisher, ...extra } }])).then(() => 'answered', (e: { code?: string }) => e.code ?? 'error');
+        expect({ label, principal: 'principal' in extra ? 'null' : 'omitted', outcome: outcome === 'answered' ? outcome : 'refused' }).toEqual({ label, principal: 'principal' in extra ? 'null' : 'omitted', outcome: 'refused' });
+      }
+    }
   });
 }, 240_000);
 

@@ -18,6 +18,9 @@
  *    - a write (add_tag) resent under its request id still answers its stored outcome and runs once (the dedup is unchanged);
  *    - a member key's get_write_request / list_write_requests run under the stored grant, never the grant the frame claims: a frame
  *      that claims another member's token principal reads none of that member's receipts, and the key's own receipt reads normally.
+ *    - (round 2) a resend that arrives while the original whole read is still RUNNING does not get the original's answer: it waits for the
+ *      read to settle and runs again under the current authorization, so a revocation between the two is honoured; a running write still
+ *      answers its attached resend and runs once.
  * 2. Fails on: a retry answered from a stored record after a revocation or a visibility change, a write that runs twice, a member
  *    key that is answered as the principal its frame names.
  * 3. Seam: none below the engine: a real owner, a real v3 listener, raw peers sending hand-built frames. The handler counter is a
@@ -63,7 +66,7 @@ const peers: Socket[] = [];
 
 type Claim = Record<string, unknown>;
 type Who = { token: string; id: string; claim: Claim };
-const people: Record<'dana' | 'danaRevoked' | 'danaPage' | 'danaSkills' | 'danaTag' | 'bob' | 'memberKey', Who> = {} as never;
+const people: Record<'dana' | 'danaRevoked' | 'danaPage' | 'danaSkills' | 'danaTag' | 'danaRace' | 'bob' | 'memberKey', Who> = {} as never;
 
 const engineOf = () => owner as unknown as BrainEngine;
 const ctxOf = (auth: Claim) => ({ engine: engineOf(), config: { engine: 'rust' }, remote: true, dryRun: false, sourceId: 'default', auth, logger: { info() {}, warn() {}, error() {} } }) as unknown as OperationContext;
@@ -139,13 +142,16 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     people.danaPage = await mint('token-dana-page', MEMBER, ['read', 'write']);
     people.danaSkills = await mint('token-dana-skills', MEMBER, publisher);
     people.danaTag = await mint('token-dana-tag', MEMBER, ['read', 'write']);
+    people.danaRace = await mint('token-dana-race', MEMBER, ['read', 'write']);
     people.bob = await mint('token-bob-example', OTHER, ['read', 'write']);
     people.memberKey = await mint('key-dana-member', MEMBER, ['read', 'write']);
     await owner.putPage('notes/dana-page', { type: 'note', title: 'Dana page', compiled_truth: 'A page dana-member writes.', timeline: '', frontmatter: {} } as never);
+    await owner.putPage('notes/dana-race', { type: 'note', title: 'Dana race', compiled_truth: 'A page for the running-read race.', timeline: '', frontmatter: {} } as never);
     await owner.putPage('notes/key-page', { type: 'note', title: 'Key page', compiled_truth: 'A page a member key writes.', timeline: '', frontmatter: {} } as never);
     await owner.putPage('notes/tagged', { type: 'note', title: 'Tagged', compiled_truth: 'Tag me.', timeline: '', frontmatter: {} } as never);
     await receiptOf(people.danaRevoked, 'notes/dana-page', RECEIPT(1));
     await receiptOf(people.danaPage, 'notes/dana-page', RECEIPT(2));
+    await receiptOf(people.danaRace, 'notes/dana-race', RECEIPT(5));
     await receiptOf(people.bob, 'notes/key-page', RECEIPT(3));
     await receiptOf(people.memberKey, 'notes/key-page', RECEIPT(4));
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
@@ -228,6 +234,55 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
       expect({ first: refusal(first), again: refusal(again), sameAgain: refusal(sameAgain), runs, tags: (await owner.getTags('notes/tagged')).filter(t => t === 'retried').length })
         .toEqual({ first: 'answered', again: 'answered', sameAgain: 'answered', runs: 1, tags: 1 });
     } finally { op.handler = handler; }
+  });
+
+  // Value: protects=a resend that arrives while the original whole read is still running is re-authorized, not handed the original's answer; fails_when=the resend attaches to the running read and is answered after its credential was revoked; why_new=RequestTable.begin attached every resend of a running call, a read included, so a revocation between the original's authorization and its answer was never seen by the resend
+  test('a whole read resent while the original is still running waits for it and then runs again: the resend is refused once the credential is revoked, the original is answered', async () => {
+    const op = operationsByName.get_write_request!;
+    const handler = op.handler;
+    let entered!: () => void; const reached = new Promise<void>(r => { entered = r; });
+    let release!: () => void; const gate = new Promise<void>(r => { release = r; });
+    let runs = 0;
+    // The read has passed every authorization check and holds its answer: it pauses before returning (the test-local wrapper, no product seam).
+    op.handler = async (ctx, params) => { runs++; const result = await handler(ctx, params); if (runs === 1) { entered(); await gate; } return result; };
+    try {
+      const first = await rawPeer(OWNER_TOKEN);
+      const second = await rawPeer(OWNER_TOKEN);
+      const who = people.danaRace;
+      const req = Bun.randomUUIDv7();
+      const original = whole(first, req, 'get_write_request', { request_id: RECEIPT(5) }, who.claim);
+      await reached;
+      await owner.revokeAccessToken(who.id);
+      const resend = whole(second, req, 'get_write_request', { request_id: RECEIPT(5) }, who.claim, true);
+      await new Promise(r => setTimeout(r, 300)); // the resend has reached the server and found the read running
+      release();
+      expect({ original: stateOf(await original), resend: refusal(await resend), runs })
+        .toEqual({ original: 'committed', resend: 'permission_denied/credential_revoked', runs: 1 });
+    } finally { release(); op.handler = handler; }
+  });
+
+  // Value: protects=a write resent while the original is still running keeps the attach rule (answered with the original's outcome, run once); fails_when=the wait-and-rerun rule of reads is applied to a write; why_new=the running-read change must not touch the write dedup
+  test('a write resent while the original is still running still attaches: it answers the original outcome and the write runs once', async () => {
+    const op = operationsByName.add_tag!;
+    const handler = op.handler;
+    let entered!: () => void; const reached = new Promise<void>(r => { entered = r; });
+    let release!: () => void; const gate = new Promise<void>(r => { release = r; });
+    let runs = 0;
+    op.handler = async (ctx, params) => { runs++; entered(); await gate; return handler(ctx, params); };
+    try {
+      const first = await rawPeer(OWNER_TOKEN);
+      const second = await rawPeer(OWNER_TOKEN);
+      const who = people.danaTag;
+      const req = Bun.randomUUIDv7();
+      const params = { slug: 'notes/tagged', tag: 'attached' };
+      const original = whole(first, req, 'add_tag', params, who.claim);
+      await reached;
+      const resend = whole(second, req, 'add_tag', params, who.claim, true);
+      await new Promise(r => setTimeout(r, 300));
+      release();
+      expect({ original: refusal(await original), resend: refusal(await resend), runs, tags: (await owner.getTags('notes/tagged')).filter(t => t === 'attached').length })
+        .toEqual({ original: 'answered', resend: 'answered', runs: 1, tags: 1 });
+    } finally { release(); op.handler = handler; }
   });
 
   // Value: protects=a member key's whole read runs under the stored grant and never the grant its frame claims; fails_when=the frame's claimed principal (another member's token) or auth decides whose receipts are read; why_new=no test sent a member key's whole receipt read with a forged claim

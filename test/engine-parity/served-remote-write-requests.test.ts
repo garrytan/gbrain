@@ -311,6 +311,19 @@ test('on a served client a caller with no credential, and a stdio caller naming 
         expect({ op, claim: claim.length, outcome }).toEqual({ op, claim: claim.length, outcome: { ok: false, code: 'permission_denied', reason: 'credential_required' } });
       }
     }
+    // A grant with write scope and NO credential principal (omitted, null or malformed) is not a credential either: it would resolve to the
+    // server's stdio writer the same way (receipt lookup, verifyRemoteClaim returns early for it), so every such frame is refused too.
+    const scopes = ['read', 'write'];
+    const principals: Array<[string, Record<string, unknown>]> = [
+      ['omitted', {}], ['null', { principal: null }], ['empty', { principal: {} }], ['no id', { principal: { kind: 'legacy_token' } }],
+      ['stdio writer', { principal: { kind: 'local_stdio', id: writer } }], ['string', { principal: `local_stdio:${writer}` }],
+    ];
+    for (const [label, extra] of principals) {
+      for (const [op, params] of [['get_write_request', { request_id: STDIO_OWN }], ['list_write_requests', {}]] as const) {
+        const outcome = await rawWholeOutcome(engine, op, params, [{ auth: { token: '', clientId: 'relay', scopes, ...extra } }]);
+        expect({ op, principal: label, outcome }).toEqual({ op, principal: label, outcome: { ok: false, code: 'permission_denied', reason: 'credential_required' } });
+      }
+    }
   });
 }, 240_000);
 
