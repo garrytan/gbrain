@@ -212,6 +212,26 @@ export async function resetPgliteStateNarrow(
  * there is an in-memory operation. No ALTER SEQUENCE is issued, so event
  * triggers see nothing on either path.
  */
+/**
+ * Repro seam (test-only, off unless GBRAIN_TEST_REPRO_DELETE_PAUSE_MS is set): the row reset sleeps right after it deletes
+ * `pages`, inside its transaction, so background work that starts then (and locks a `sources` row before it touches a
+ * page) meets the reset's later `DELETE FROM sources`: the 40P01 the timeline-add flake hit, on demand.
+ */
+function pauseAfterPages(): string {
+  const ms = Number(process.env.GBRAIN_TEST_REPRO_DELETE_PAUSE_MS ?? '0');
+  return ms > 0 ? `\n          IF target::text = 'pages' THEN PERFORM pg_sleep(${ms / 1000}); END IF;` : '';
+}
+
+/**
+ * Repro seam (test-only, off unless GBRAIN_TEST_REPRO_RESET_DEADLOCK_TIMEOUT_MS is set): the row reset checks for a
+ * deadlock after this many ms of waiting instead of the server's deadlock_timeout (1 s), so when its deletes close a lock
+ * cycle with background work the reset is the side Postgres aborts (the flake's 40P01), not the background transaction.
+ */
+function resetDeadlockTimeout(): string {
+  const ms = Number(process.env.GBRAIN_TEST_REPRO_RESET_DEADLOCK_TIMEOUT_MS ?? '0');
+  return ms > 0 ? `\n        PERFORM set_config('deadlock_timeout', '${Math.floor(ms)}ms', true);` : '';
+}
+
 export async function truncateCascade(engine: NarrowResetEngine, tables: string[]): Promise<void> {
   if (tables.length === 0) throw new Error('truncateCascade: table list must be non-empty');
   for (const t of tables) {
@@ -238,9 +258,9 @@ export async function truncateCascade(engine: NarrowResetEngine, tables: string[
       ) THEN
         EXECUTE 'TRUNCATE ${quoted} CASCADE';
       ELSE
-        PERFORM set_config('session_replication_role', 'replica', true);
+        PERFORM set_config('session_replication_role', 'replica', true);${resetDeadlockTimeout()}
         FOREACH target IN ARRAY tables LOOP
-          EXECUTE format('DELETE FROM %s', target);
+          EXECUTE format('DELETE FROM %s', target);${pauseAfterPages()}
         END LOOP;
         PERFORM set_config('session_replication_role', original_role, true);
       END IF;

@@ -32,7 +32,7 @@
  */
 import { describe, expect } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parityArms } from './harness.ts';
@@ -350,6 +350,16 @@ describe('engine parity: the history repair kinds of batch 6a', () => {
     const id = Number(res.ids[0]);
     const run = await previewThenApply(engine, backend, 'redacted-facts', null);
     const after = await factTexts(engine, { abs: id });
+    if (process.env.GBRAIN_TEST_REPRO_TRACE) {
+      // Repro trace (test-only): the apply's own answer, and whether the fact row converges later (a late projection) or never.
+      const page = await engine.getPage(ACME, { sourceId: 'default' }).catch(() => null);
+      const later: Array<{ ms: number; abs: string | null }> = [];
+      if (after.abs !== 'restored-or-inactive') {
+        for (const ms of [50, 200, 1000, 3000]) { await new Promise(resolve => setTimeout(resolve, ms)); later.push({ ms, abs: (await factTexts(engine, { abs: id })).abs ?? null }); }
+      }
+      appendFileSync(process.env.GBRAIN_TEST_REPRO_TRACE, JSON.stringify({ t: new Date().toISOString(), event: 'rhk_fenced', backend, after, later,
+        body_has_restored: (page?.compiled_truth ?? '').includes(ABS_DAMAGED) ? 'still_redacted' : 'rewritten', run }) + '\n');
+    }
     expect(after).toEqual({ abs: 'restored-or-inactive' });
     return { run, after };
   }));

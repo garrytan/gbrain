@@ -23,7 +23,8 @@
  * member `probeProjectionWindowCandidates` (it was a raw-SQL probe in selectWindowJobs, refused on Rust). Each tool case checks the
  * committed bullet and row and that no arm caught a raw-SQL refusal, so the Rust arm is equal to PGLite.
  */
-import { describe, expect } from 'bun:test';
+import { afterEach, describe, expect } from 'bun:test';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { parityArms } from './harness.ts';
 import { isCapabilityRefusal } from './arm-capabilities.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -39,7 +40,24 @@ const STDIO = { remote: true, admissionOrigin: 'interactive', transport: 'stdio'
 const addTimelineEntry = operations.find(op => op.name === 'add_timeline_entry')!;
 
 /** `engine`, keeping every raw-SQL refusal a call on it (or on a transaction handle it opens) raised, caught or not. */
+/**
+ * Repro control (test-only, off unless GBRAIN_TEST_REPRO_DISPOSE_WRAPPERS=1): the wrappers below are a third engine object
+ * the harness's stopWriteQueue never sees; a write through one starts a persistence consumer keyed on it. With the switch on,
+ * each case's wrappers have their consumer disposed when the case ends, which is the control arm of the reset-deadlock repro.
+ */
+const wrappers: BrainEngine[] = [];
+afterEach(async () => {
+  const made = wrappers.splice(0);
+  if (process.env.GBRAIN_TEST_REPRO_DISPOSE_WRAPPERS === '1') for (const w of made) await disposePersistenceConsumer(w);
+});
+
 function keepingRefusals(engine: BrainEngine, refusals: unknown[]): BrainEngine {
+  const wrapper = keepingRefusalsProxy(engine, refusals);
+  wrappers.push(wrapper);
+  return wrapper;
+}
+
+function keepingRefusalsProxy(engine: BrainEngine, refusals: unknown[]): BrainEngine {
   return new Proxy(engine, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -47,7 +65,7 @@ function keepingRefusals(engine: BrainEngine, refusals: unknown[]): BrainEngine 
       return (...args: unknown[]) => {
         if ((prop === 'transaction' || prop === 'transactionDirect') && typeof args[0] === 'function') {
           const fn = args[0] as (tx: BrainEngine) => unknown;
-          args = [(tx: BrainEngine) => fn(keepingRefusals(tx, refusals)), ...args.slice(1)];
+          args = [(tx: BrainEngine) => fn(keepingRefusalsProxy(tx, refusals)), ...args.slice(1)];
         }
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         if (!(result instanceof Promise)) return result;

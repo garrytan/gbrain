@@ -33,6 +33,8 @@
  * string literals.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { appendFileSync } from 'node:fs';
+import postgres from '#postgres';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
@@ -360,6 +362,45 @@ async function openArm(backend: ParityBackend, muRoute?: RustMuRoute): Promise<P
   }
 }
 
+/**
+ * Repro instrumentation (test-only, off unless GBRAIN_TEST_REPRO_TRACE names a log file): every Postgres transaction or
+ * text-projection seal that STARTS while a parity reset is past its open-transaction wait is logged with its JS stack, so a
+ * flake run names the code path that raced the reset. GBRAIN_TEST_REPRO_RESET_GAP_MS widens the reset's window (a sleep
+ * between the open-transaction wait and the row delete) to make the race reproducible on demand.
+ */
+const REPRO_TRACE = process.env.GBRAIN_TEST_REPRO_TRACE;
+const REPRO_SEAL_HOLD_MS = Number(process.env.GBRAIN_TEST_REPRO_SEAL_HOLD_MS ?? '0');
+const REPRO_RESET_GAP_MS = Number(process.env.GBRAIN_TEST_REPRO_RESET_GAP_MS ?? '0');
+let reproResetInFlight: string | null = null;
+let reproCase = '';
+let reproOrderLogged = false;
+function reproLog(event: Record<string, unknown>): void {
+  if (!REPRO_TRACE) return;
+  appendFileSync(REPRO_TRACE, JSON.stringify({ t: new Date().toISOString(), case: reproCase, ...event }) + '\n');
+}
+if (REPRO_TRACE) {
+  Error.stackTraceLimit = 60;
+  const proto = PostgresEngine.prototype as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+  for (const member of ['writeTextProjectionSeal', 'transaction'] as const) {
+    const original = proto[member]!;
+    proto[member] = function (this: unknown, ...args: unknown[]) {
+      if (reproResetInFlight === null) return original.apply(this, args);
+      reproLog({ event: `${member}_during_reset`, reset: reproResetInFlight, slug: typeof args[0] === 'string' ? args[0] : undefined, stack: new Error().stack });
+      // GBRAIN_TEST_REPRO_SEAL_HOLD_MS: a seal that starts inside the reset window holds its transaction (and the source
+      // row's FOR SHARE lock its lockPageKeys took) this long before its UPDATE pages, so the reset's row delete runs under it.
+      if (member === 'writeTextProjectionSeal' && REPRO_SEAL_HOLD_MS > 0) {
+        return new Promise(resolve => setTimeout(resolve, REPRO_SEAL_HOLD_MS)).then(() => {
+          reproLog({ event: 'seal_hold_done', slug: args[0] });
+          return original.apply(this, args);
+        }).then(
+          (value) => { reproLog({ event: 'seal_committed_statement', slug: args[0] }); return value; },
+          (error: unknown) => { reproLog({ event: 'seal_failed', slug: args[0], error: String((error as Error)?.message ?? error), code: (error as { code?: string })?.code }); throw error; });
+      }
+      return original.apply(this, args);
+    };
+  }
+}
+
 /** Infrastructure rows every reset keeps (mirrors test/helpers/reset-pglite.ts). */
 const PRESERVED_TABLES = ['schema_version', 'page_generation_clock', 'persistence_brain'];
 
@@ -393,12 +434,55 @@ async function waitForOpenTransactions(engine: BrainEngine, timeoutMs = 30_000):
 export async function resetPostgres(engine: BrainEngine): Promise<void> {
   await disposePersistenceConsumer(engine);
   await waitForOpenTransactions(engine);
+  reproResetInFlight = `${reproCase} @ ${new Date().toISOString()}`;
+  reproLog({ event: 'reset_window_open' });
+  // Lock-wait monitor (trace only): on its own connection (the arm's pool can be full), every 40 ms while the reset runs,
+  // the backends of this database that wait on a lock, what they wait for, and who blocks them.
+  let monitorOn = REPRO_TRACE !== undefined && process.env.GBRAIN_TEST_REPRO_MONITOR === '1';
+  const monitor = monitorOn ? (async () => {
+    const [{ db }] = await engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+    const url = new URL(process.env.DATABASE_URL!); url.pathname = `/${db}`;
+    const side = postgres(url.toString(), { max: 1, prepare: false, onnotice: () => undefined });
+    try {
+      while (monitorOn) {
+        const rows = await side.unsafe(`SELECT a.pid, pg_blocking_pids(a.pid) AS blocked_by, a.wait_event_type, a.wait_event, a.state,
+            left(regexp_replace(a.query, '\\s+', ' ', 'g'), 120) AS query,
+            (SELECT json_agg(json_build_object('type', l.locktype, 'rel', l.relation::regclass::text, 'mode', l.mode, 'tuple', l.page || ',' || l.tuple, 'xid', l.transactionid::text))
+               FROM pg_locks l WHERE l.pid = a.pid AND NOT l.granted) AS waiting_for
+          FROM pg_stat_activity a WHERE a.datname = current_database() AND a.pid <> pg_backend_pid() AND a.backend_type = 'client backend'
+            AND a.xact_start IS NOT NULL`).catch((error: unknown) => [{ monitor_error: String(error) }]);
+        if (rows.some((r: Record<string, unknown>) => r.wait_event_type === 'Lock')) reproLog({ event: 'lock_waits', rows });
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+    } finally { await side.end({ timeout: 1 }); }
+  })() : Promise.resolve();
+  try {
+  if (REPRO_RESET_GAP_MS > 0) await new Promise(resolve => setTimeout(resolve, REPRO_RESET_GAP_MS));
   const tables = await engine.executeRaw<{ relname: string }>(
     `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT (c.relname = ANY($1::text[]))`,
     [PRESERVED_TABLES],
   );
+  if (REPRO_TRACE && !reproOrderLogged && tables.length > 0) {
+    reproOrderLogged = true;
+    const [order] = await engine.executeRaw<{ tables: string[] }>(`WITH RECURSIVE closure(oid) AS (
+        SELECT unnest($1::text[]::regclass[])::oid
+        UNION
+        SELECT c.conrelid FROM pg_constraint c JOIN closure ON c.confrelid = closure.oid WHERE c.contype = 'f'
+      ) SELECT array_agg(oid::regclass::text) AS tables FROM closure`, [tables.map((t) => `"${t.relname}"`)]);
+    const list = order?.tables ?? [];
+    reproLog({ event: 'delete_order', count: list.length, page_projection_jobs: list.indexOf('page_projection_jobs'), sources: list.indexOf('sources'), pages: list.indexOf('pages'), page_write_guards: list.indexOf('page_write_guards'), content_chunks: list.indexOf('content_chunks') });
+  }
   if (tables.length > 0) await truncateCascade(engine, tables.map((t) => t.relname));
+  } catch (error) {
+    reproLog({ event: 'reset_failed', error: String((error as Error)?.message ?? error) });
+    throw error;
+  } finally {
+    monitorOn = false;
+    await monitor;
+    reproResetInFlight = null;
+    reproLog({ event: 'reset_window_closed' });
+  }
   await engine.executeRaw(
     `UPDATE persistence_brain SET brain_id = gen_random_uuid(), enabled = false, activated_at = NULL WHERE singleton = 1`,
   );
@@ -1020,6 +1104,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
         return;
       }
       for (const arm of arms) {
+        reproCase = `${name} [${arm.backend}]`;
         await resetArm(arm);
         const calls = new Set<string>();
         const refusals: unknown[] = [];
