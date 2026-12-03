@@ -1072,7 +1072,6 @@ readFactVisibility	run_doctor and write path only: run_doctor crosses whole and 
 readFactWithdrawalClaim	ruling A default
 readFactWithdrawnBacking	no caller in src outside the engine and its tests: no operation reaches it
 readFactWithdrawnRow	no caller in src outside the engine and its tests: no operation reaches it
-readFactWrittenDates	sync 26 (from main 2808fc141b): a remote memory_recall reaches it (its date column and own_page flag); no served parity file proves it for a remote caller yet, so it stays local-only until one does
 readFactsFtsIndexState	not reached: only the owner CLI reindex-search-vector reads it (facts/fts-index.ts ensureFactsKeywordIndex)
 readFalseStampedChunkCounts	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
 readFederationExposedPages	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
@@ -1247,7 +1246,6 @@ readOpenBeliefLifetimes	think save and take paths and write path only: a remote 
 readOpenPassWork	ruling A default
 readOriginIndexState	ruling A default
 readOrphanedManagedSyncFailureRows	ruling A default
-readOwnMemberFactIds	sync 26 (from main 2808fc141b): a remote memory_recall reaches it (its date column and own_page flag); no served parity file proves it for a remote caller yet, so it stays local-only until one does
 readOwnedLinks	ruling A default
 readOwnerHostBinding	ruling A default
 readPageAccessAllowed	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused

@@ -113,7 +113,7 @@ type Call = { route: CallRoute | undefined; floor: boolean };
 type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[], call: Call) => Promise<Verdict> | Verdict;
 
 /** The source grant of the current claim: its non-empty allowlist, else its scalar source; null with no claim. */
-function grantedSources(): Grant | null {
+export function grantedSources(): Grant | null {
   const claim = currentMemberClaim();
   if (!claim) return null;
   const allowed = claim.allowedSources;

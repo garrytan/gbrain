@@ -177,6 +177,9 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'listPoolEntityPairs',
   // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read).
   'listPooledFactRows',
+  // follow-up B (EMBER-mu-sync-go:0507-PST): a remote memory_recall dates the facts it read and flags its own member-page facts;
+  // served/remote-fact-guard.ts refuses the call unless every fact id names a fact the caller may read (memory-recall-dates).
+  'readFactWrittenDates', 'readOwnMemberFactIds',
   // ... and a remote query that matches facts dates their evidence under its read policy (readAdmittedPageDateFields).
   'readAdmittedPageDateFields',
   // ... and stamps the claims its matched facts supersede by reading the typed claim facts held on its result pages.
