@@ -258,10 +258,14 @@ function stopOnSessionRefusal(reply: unknown, detail: string, mustNotContain: re
   throw new MultiuserStopError(SESSION_REFUSAL_CODE, `${SESSION_REFUSAL_CODE}: ${SESSION_REFUSAL_MESSAGE}`);
 }
 
-/** Call where a scenario sees the reply of a call made with an OAuth token; throws `MultiuserStopError` on the host's `reason=mint` refusal or the served front's OAuth refusal (see `OAUTH_TOKEN_HOST_STOP`). */
-export function stopOnOauthTokenRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
-  stopOnSessionRefusal(reply, OAUTH_TOKEN_DETAIL, mustNotContain, mode);
-  stopOnSessionRefusal(reply, OAUTH_TOKEN_SERVED_DETAIL, mustNotContain, mode);
+/**
+ * Call where a scenario sees the reply of a call made with an OAuth token; throws `MultiuserStopError` on the refusal of the
+ * arm's own gate (see `OAUTH_TOKEN_HOST_STOP`): the served front's OAuth refusal on the served arm, the host's `reason=mint`
+ * refusal elsewhere. A refusal from the other gate is not taken, so the case fails when the wrong gate answers.
+ */
+export function stopOnOauthTokenRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser(),
+  served = rustServedRequested()): void {
+  stopOnSessionRefusal(reply, served ? OAUTH_TOKEN_SERVED_DETAIL : OAUTH_TOKEN_DETAIL, mustNotContain, mode);
 }
 
 /** Whether `pin` is armed on this run: the store is multi-user, and a served-only pin needs the served arm. */
