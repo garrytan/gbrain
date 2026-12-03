@@ -4,7 +4,9 @@
  *
  *   fresh `req`                          -> runs
  *   retry, same principal, still running -> attaches: answered with the running call's outcome
- *   retry, same principal, finished      -> the stored outcome, nothing runs
+ *   retry, same principal, finished      -> the stored outcome, nothing runs (a whole read is the exception: its
+ *                                           finished record is dropped and it runs again under the caller's current
+ *                                           authorization, so a revoked credential is never answered from a record)
  *   retry, no record (restart, eviction) -> a read runs again; a journaled operation runs again with its journal
  *                                           request id bound to `req`, so the write journal answers with its recorded
  *                                           receipt and never writes twice; any other write ends `outcome_unknown`
@@ -65,17 +67,24 @@ export class RequestTable {
 
   /**
    * Admits `req` for `principal`. `rerunnable` is true for a read, or for a journaled operation whose journal request
-   * id the caller binds to `req`.
+   * id the caller binds to `req`. `reauthorize` is true for a whole read: a finished record of it is dropped, so the
+   * resend runs again under the caller's current authorization and is never answered from the stored outcome (a
+   * revoked credential or a page that stopped being readable must not be read through a record). A running call still
+   * answers its attached resends.
    */
-  begin(principal: string, req: string, ph: string, member: string, retry: boolean, rerunnable: boolean): Admission {
+  begin(principal: string, req: string, ph: string, member: string, retry: boolean, rerunnable: boolean, reauthorize = false): Admission {
     this.expire();
     const key = `${principal}\u0000${req}`;
     const found = this.entries.get(key);
     if (found) {
       if (found.ph !== ph || found.member !== member) return { kind: 'conflict' };
-      if (found.done) return { kind: 'stored', outcome: found.outcome! };
-      if (found.waiters.length >= MAX_REQUEST_WAITERS) return { kind: 'busy' };
-      return { kind: 'attach', outcome: new Promise(resolve => found.waiters.push(resolve)) };
+      if (found.done && !reauthorize) return { kind: 'stored', outcome: found.outcome! };
+      if (!found.done) {
+        if (found.waiters.length >= MAX_REQUEST_WAITERS) return { kind: 'busy' };
+        return { kind: 'attach', outcome: new Promise(resolve => found.waiters.push(resolve)) };
+      }
+      this.entries.delete(key);
+      this.bytes -= found.bytes;
     }
     if (retry && !rerunnable) return { kind: 'unknown' };
     const entry: Entry = { key, ph, member, done: false, waiters: [], at: this.now(), bytes: 0 };

@@ -368,9 +368,10 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       const ph = replayHash(kind, member, args, access, remote, frame);
       // A retry with no record runs again only when that cannot write twice: a member-only read, a journaled operation
       // (its receipt answers), or a whole read with no write of its own (remote-whole-ops.ts replayableWholeRead).
-      const rerunnable = ownerMemberOnlyReads(member) || journaled
-        || (frame.retry === true && await replayableWholeCall(kind, member, args));
-      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable);
+      // A whole read is re-authorized on every resend (finished or not retried): it never answers from its stored outcome.
+      const replayableRead = await replayableWholeCall(kind, member, args);
+      const rerunnable = ownerMemberOnlyReads(member) || journaled || (frame.retry === true && replayableRead);
+      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable, replayableRead);
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
