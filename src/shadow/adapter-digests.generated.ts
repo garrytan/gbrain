@@ -413,7 +413,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "24c04e866975edd9c1eabd65b84a460e2b691a304826a4760197a66ab5e36cfa"],
 
-  ["store-members/pages.ts", "e3d5e75d87f06207ca95332bac70eff22033173772e5ec17642ddaa808f132c0"],
+  ["store-members/pages.ts", "c59b4db097c8a620df16b23506c16b26d022d779cea93219676644c6fa7fb164"],
 
   ["store-members/persistence-admission.ts", "26229901938b1899e7320a221b6ead98f1494bae771d959ad770b3302e0c6a4b"],
 
@@ -425,7 +425,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 
-  ["store-members/private-provenance.ts", "bff2abcb6e26ab08ef367aff0e12d826a2fab4adfbf9161129b766638f97b57b"],
+  ["store-members/private-provenance.ts", "2ce95eee2901ed8c74a676398b9dc1a52fe419e9315251508907487e1608a3d9"],
 
   ["store-members/projection-rebuild.ts", "150a4eb89fa832a4b1308e55aaf3871457e4bf63ee36eb52b1b9140462536f0a"],
 
