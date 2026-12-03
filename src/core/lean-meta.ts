@@ -275,10 +275,11 @@ export function recallDeliveredField(delivered: unknown, fullMeta: boolean): Rec
 
 /**
  * Resolve `fullMeta` and whether `metaHook` (`_meta.brain_hot_memory`) should
- * run for an MCP dispatch call. Model-controlled tool arg `include_meta` restores
- * full card/delivery/retrieval/access diagnostics without enabling hot memory;
- * hot memory stays harness-controlled via request `_meta.hot_memory: "on"`,
- * request `_meta.include_meta: true`, or local/thin-client defaults.
+ * run for an MCP dispatch call. Model-controlled tool arguments (`include_meta`
+ * or argument `_meta`) restore card/delivery/retrieval/access diagnostics only;
+ * positive hot-memory opt-in stays transport/harness-controlled via request
+ * `_meta.hot_memory: "on"`, request `_meta.include_meta: true`, or local/thin-
+ * client defaults, while either location can still force hot memory off.
  */
 export function resolveDispatchMetaMode(
   opts: LeanMetaContext & { hotMemoryOff?: boolean; hotMemoryOn?: boolean },
@@ -286,23 +287,24 @@ export function resolveDispatchMetaMode(
 ): { fullMeta: boolean; wantHotMemory: boolean } {
   const fullMeta = includeFullMeta({ remote: opts.remote ?? true, thinClient: opts.thinClient, includeMeta: opts.includeMeta }, params);
   const hotOff = opts.hotMemoryOff === true || (params as { _meta?: { hot_memory?: unknown } } | undefined)?._meta?.hot_memory === 'off';
-  const hotOn = opts.hotMemoryOn === true || hotMemoryOnIn(params);
-  const inMeta = includeMetaIn(params);
-  const harnessFullMeta = opts.includeMeta === true
-    || inMeta === true
-    || (opts.includeMeta !== false && inMeta !== false && (opts.remote === false || opts.thinClient === true));
-  return { fullMeta, wantHotMemory: !hotOff && (harnessFullMeta || hotOn) };
+  const argOptOut = params?.include_meta === false || includeMetaIn(params) === false;
+  const harnessHotOn = opts.hotMemoryOn === true
+    || opts.includeMeta === true
+    || (opts.includeMeta !== false && !argOptOut && (opts.remote === false || opts.thinClient === true));
+  return { fullMeta, wantHotMemory: !hotOff && harnessHotOn };
 }
 
 /**
- * Remove response-preference keys (`include_meta`, `hot_memory`) from
- * `params._meta` after dispatch resolves them so managed write handlers do not
- * hash them into idempotency digests, while preserving `_meta.session_id`.
+ * Remove response-preference keys (`include_meta`, `hot_memory`) and empty
+ * `_meta: {}` shells from `params._meta` after dispatch resolves them so managed
+ * write handlers compute identical idempotency digests, while preserving
+ * `_meta.session_id` and other non-response keys.
  */
 export function stripResponseMetaParams(params: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!params || !params._meta || typeof params._meta !== 'object' || Array.isArray(params._meta)) return params;
   const meta = params._meta as Record<string, unknown>;
-  if (!Object.prototype.hasOwnProperty.call(meta, 'include_meta') && !Object.prototype.hasOwnProperty.call(meta, 'hot_memory')) return params;
+  const hasRespKey = Object.prototype.hasOwnProperty.call(meta, 'include_meta') || Object.prototype.hasOwnProperty.call(meta, 'hot_memory');
+  if (!hasRespKey && Object.keys(meta).length > 0) return params;
   const { include_meta: _im, hot_memory: _hm, ...restMeta } = meta;
   const { _meta: _m, ...restParams } = params;
   return Object.keys(restMeta).length > 0 ? { ...restParams, _meta: restMeta } : restParams;

@@ -119,12 +119,12 @@ recall rides content/hooks, not `_meta`.
 
 Adding a key: register it in the table above, one producer, additive-forever.
 
-**Opting in or forcing off.** Pass `include_meta: true` (on `entity`,
-`search`, `query`, or `recall`), request `_meta.include_meta: true`, or
-`_meta.hot_memory: "on"` to receive `brain_hot_memory`. For shared channels
-using a member token whose first source is private, pass `_meta.hot_memory:
-"off"` (at request level or inside tool arguments) to force it off even when
-`include_meta: true` is set. The opt-out affects only this `_meta` key
+**Opting in or forcing off.** Pass request-level `_meta.include_meta: true` or
+`_meta.hot_memory: "on"` (sibling of `arguments`, harness-controlled) to
+receive `brain_hot_memory`. Tool-argument `include_meta: true` restores
+card/delivery/retrieval diagnostics only. For shared channels using a member
+token whose first source is private, pass `_meta.hot_memory: "off"` (request
+level or tool arguments) to force it off even when `_meta.include_meta` is true. The opt-out affects only this `_meta` key
 (`context_pack` and `delta` still return recent facts in their body).
 
 ```json

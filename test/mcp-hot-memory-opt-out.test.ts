@@ -60,12 +60,13 @@ async function callWithRequestMeta(meta: Record<string, unknown>): Promise<ToolR
 }
 
 describe('_meta.brain_hot_memory lean default, opt-in and opt-out (serve-http, member token)', () => {
-  test('by default lean MCP omits the block; tool-arg include_meta keeps it off while request _meta restores it', async () => {
+  test('by default lean MCP omits the block; model tool args (include_meta or argument _meta) never enable it, while request-level _meta restores it', async () => {
     __resetHotMemoryCacheForTests();
     expect(hotFacts(await callTool(app.base, token, 'search', { query: 'standups' }))).toBeNull();
     expect(hotFacts(await callTool(app.base, token, 'list_pages', {}))).toBeNull();
     expect(hotFacts(await callTool(app.base, token, 'search', { query: 'standups', include_meta: true }))).toBeNull();
-    expect(hotFacts(await callTool(app.base, token, 'list_pages', { _meta: { include_meta: true } }))).toContain(FACT);
+    expect(hotFacts(await callTool(app.base, token, 'list_pages', { _meta: { include_meta: true } }))).toBeNull();
+    expect(hotFacts(await callTool(app.base, token, 'list_pages', { _meta: { hot_memory: 'on' } }))).toBeNull();
     expect(hotFacts(await callWithRequestMeta({ include_meta: true }))).toContain(FACT);
   });
 
@@ -75,8 +76,14 @@ describe('_meta.brain_hot_memory lean default, opt-in and opt-out (serve-http, m
     expect(hotFacts(r)).toBeNull();
   });
 
-  test('_meta.hot_memory "off" inside the tool arguments drops the block even when _meta.include_meta is true', async () => {
-    const r = await callTool(app.base, token, 'search', { query: 'standups', _meta: { include_meta: true, hot_memory: 'off' } });
+  test('_meta.hot_memory "off" inside the tool arguments drops the block even when request-level _meta.include_meta is true', async () => {
+    const res = await rpc(app.base, token, 'tools/call', {
+      name: 'search',
+      arguments: { query: 'standups', _meta: { hot_memory: 'off' } },
+      _meta: { include_meta: true },
+    });
+    expect(res.status).toBe(200);
+    const r = res.body.result as ToolResultWire;
     expect(r.isError).toBeFalsy();
     expect(hotFacts(r)).toBeNull();
   });

@@ -366,22 +366,30 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
     expect(rFullBody.results.every((r: { delivered?: Record<string, unknown> }) => typeof r.delivered?.tokens === 'number')).toBe(true);
     expect(JSON.stringify(recallLean).length).toBeLessThan(JSON.stringify(recallFull).length);
 
-    // Harness opt-in via _meta.hot_memory: "on" / _meta.include_meta: true enables hot memory; "off" still wins.
+    // Harness opt-in via request-level _meta (opts.includeMeta / opts.hotMemoryOn) enables hot memory; tool-arg _meta never does; "off" in either place still wins.
+    const argMetaOnly = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: 'pricing', _meta: { include_meta: true, hot_memory: 'on' } }, starterOpts()));
+    expect(argMetaOnly._meta?.brain_hot_memory).toBeUndefined();
+    expect((argMetaOnly._meta?.retrieval as Record<string, unknown>)?.timings).toBeDefined();
     const harnessOn = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: 'pricing', _meta: { include_meta: true } }, starterOpts()));
+      dispatchToolCall(engine, 'search', { query: 'pricing' }, { ...starterOpts(), includeMeta: true }));
     expect(harnessOn._meta?.brain_hot_memory).toBeDefined();
     const channelOff = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: 'pricing', _meta: { include_meta: true, hot_memory: 'off' } }, starterOpts()));
+      dispatchToolCall(engine, 'search', { query: 'pricing', _meta: { hot_memory: 'off' } }, { ...starterOpts(), includeMeta: true }));
     expect(channelOff._meta?.brain_hot_memory).toBeUndefined();
     expect((channelOff._meta?.retrieval as Record<string, unknown>)?.timings).toBeDefined();
   });
 
-  test('Option A regressions: hot memory decoupled from tool-arg include_meta, source_id preserved on names next, conversation_over_budget, paired keyword_zero, token_budget.truncated, and _meta stripped from write params', async () => {
-    // 1. Decoupling: tool-arg include_meta restores diagnostics/card without enabling hot memory.
+  test('Option A regressions: hot memory harness-only, source_id preserved on names next, conversation_over_budget, paired keyword_zero, token_budget.truncated, and _meta stripped from write params', async () => {
+    // 1. Decoupling: neither tool-arg include_meta nor tool-arg _meta can enable hot memory on remote MCP; only transport/harness opts can, while either location forces off.
     expect(resolveDispatchMetaMode({ remote: true }, { include_meta: true })).toEqual({ fullMeta: true, wantHotMemory: false });
-    expect(resolveDispatchMetaMode({ remote: true }, { _meta: { include_meta: true } })).toEqual({ fullMeta: true, wantHotMemory: true });
-    expect(resolveDispatchMetaMode({ remote: true }, { _meta: { hot_memory: 'on' } })).toEqual({ fullMeta: false, wantHotMemory: true });
+    expect(resolveDispatchMetaMode({ remote: true }, { _meta: { include_meta: true } })).toEqual({ fullMeta: true, wantHotMemory: false });
+    expect(resolveDispatchMetaMode({ remote: true }, { _meta: { hot_memory: 'on' } })).toEqual({ fullMeta: false, wantHotMemory: false });
+    expect(resolveDispatchMetaMode({ remote: true, includeMeta: true }, {})).toEqual({ fullMeta: true, wantHotMemory: true });
+    expect(resolveDispatchMetaMode({ remote: true, hotMemoryOn: true }, {})).toEqual({ fullMeta: false, wantHotMemory: true });
     expect(resolveDispatchMetaMode({ remote: true, includeMeta: true }, { _meta: { hot_memory: 'off' } })).toEqual({ fullMeta: true, wantHotMemory: false });
+    expect(resolveDispatchMetaMode({ remote: true, hotMemoryOn: true, hotMemoryOff: true }, {})).toEqual({ fullMeta: false, wantHotMemory: false });
+    expect(resolveDispatchMetaMode({ remote: true, thinClient: true }, { include_meta: false })).toEqual({ fullMeta: false, wantHotMemory: false });
 
     // Following entity(names, source_id) preserves source_id and never leaks hot memory.
     const pinnedBatch = await withEnv(KEYLESS_ENV, () =>
@@ -418,12 +426,13 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
       token_budget: { budget: 100, used: 100, dropped: 0, kept: 1, truncated: true },
     });
 
-    // 5. Response-only _meta keys are stripped before handlers compute write requestIntent while _meta.session_id stays.
+    // 5. Response-only _meta keys and empty _meta: {} canonicalize identically before handlers compute write requestIntent while _meta.session_id stays.
+    expect(stripResponseMetaParams({ fact: 'x', _meta: {} })).toEqual({ fact: 'x' });
     expect(stripResponseMetaParams({ fact: 'x', _meta: { include_meta: true, hot_memory: 'off' } })).toEqual({ fact: 'x' });
     expect(stripResponseMetaParams({ fact: 'x', _meta: { include_meta: true, session_id: 's1' } })).toEqual({ fact: 'x', _meta: { session_id: 's1' } });
     const reqId = '11111111-1111-4111-8111-111111111111';
     const w1 = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'remember', { fact: 'Replay test fact', provenance: 'test', request_id: reqId }, { remote: true, transport: 'stdio', sourceId: 'default' }));
+      dispatchToolCall(engine, 'remember', { fact: 'Replay test fact', provenance: 'test', request_id: reqId, _meta: {} }, { remote: true, transport: 'stdio', sourceId: 'default' }));
     const w2 = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'remember', { fact: 'Replay test fact', provenance: 'test', request_id: reqId, _meta: { include_meta: true, hot_memory: 'off' } }, { remote: true, transport: 'stdio', sourceId: 'default' }));
     expect(w1.isError).toBeFalsy();
