@@ -238,9 +238,15 @@ export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'execu
   const team = frontmatter.audience !== 'team' ? null : sameTeam ? teamOf(frontmatter) : await assertTeamPlacement(engine, frontmatter.team);
   if (team) frontmatter.team = team;
   // A subject the write adds to the record and its writer cannot read classifies nothing; one already in the stored
-  // record keeps its class, so an edit (household_mark) never moves a record because of a page its writer cannot read.
-  const storedAbout = previous?.type === HOUSEHOLD_TYPE && !previous.deleted_at ? aboutOf(previous.frontmatter?.about) : [];
+  // record keeps its class, so an edit (household_mark) never moves a record because of a page its writer cannot read,
+  // except that it never widens a record kept to adults: the writer cannot see the page, so its edit answers as for a
+  // record about a missing page.
+  const storedLive = previous?.type === HOUSEHOLD_TYPE && !previous.deleted_at;
+  const storedAbout = storedLive ? aboutOf(previous.frontmatter?.about) : [];
   const classes = await classifySubjects(engine, sourceId, about, { hidden: subjectHidden && (async slug => !storedAbout.includes(slug) && await subjectHidden(slug)) });
+  if (subjectHidden && storedLive && previous.frontmatter?.household_audience === 'adults') {
+    for (const slug of storedAbout) if (classes.get(slug) === 'not_child' && await subjectHidden(slug)) classes.set(slug, 'unclassified');
+  }
   const decision = placeRecord({ kind: frontmatter.kind, school: tags.map(t => t.toLowerCase()).includes('school'), subjects: [...classes.values()], requested: frontmatter.audience, team });
   frontmatter.household_audience = decision.audience;
   const owner = await ownerMemberId(engine);
