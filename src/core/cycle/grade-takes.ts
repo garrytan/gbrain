@@ -22,8 +22,10 @@
  *
  * Evidence retrieval (#2811):
  *   The default evidence retriever runs a real hybrid search on the take's
- *   claim (expansion off, source-scoped, the take's own page excluded) and
- *   formats the hits via the pure `formatEvidenceBlock` — each item carries
+ *   claim (expansion off, source-scoped, the take's own page excluded), drops
+ *   hits whose page is soft-deleted, quarantined, or awaiting re-derivation
+ *   (#10923, `servableEvidenceHits`), and
+ *   formats the rest via the pure `formatEvidenceBlock` — each item carries
  *   its slug + effective_date and is annotated relative to the take's
  *   since_date (evidence dated BEFORE the claim is context, not outcome).
  *   Items clamp at ~500 chars; the whole block caps at 4k. Zero hits and
@@ -40,7 +42,8 @@ import { hybridSearch } from '../search/hybrid.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import type { SearchResult } from '../types.ts';
 import { chat as gatewayChat, getChatModel, thinkingOffOutputCap } from '../ai/gateway.ts';
-import { GradeParseBackoff, JudgeParseError, isJudgeParseError, takeClaimSig } from './grade-takes-backoff.ts';
+import { GRADE_TAKES_MAX_PARSE_ATTEMPTS, GradeParseBackoff, JudgeParseError, isJudgeParseError, takeClaimSig } from './grade-takes-backoff.ts';
+import { QUARANTINE_KEY } from '../quarantine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
 import { splitProviderModelId } from '../model-id.ts';
@@ -63,30 +66,50 @@ import { isConfigTruthy } from '../config.ts';
 export const GRADE_TAKES_PROMPT_VERSION = 'hybrid-evidence-v2';
 /** Requested output cap for the single-JSON judge reply (with thinking: 'off' so reasoning cannot starve the verdict). */
 export const GRADE_TAKES_JUDGE_MAX_TOKENS = 800;
-/** Output cap for native Anthropic Opus 5.5, which rejects thinking: { type: 'disabled' } (thinking-off.ts). */
-const GRADE_TAKES_OPUS_55_MAX_TOKENS = 4096;
-const NATIVE_ANTHROPIC_OPUS_55_RE = /^claude-opus-5-5(?:-\d{8})?$/;
+/** Output cap for the native Anthropic models that always think (Opus 5.5, Fable 5.x); their reasoning bills against it. */
+const GRADE_TAKES_ADAPTIVE_MAX_TOKENS = 4096;
+/** Native Anthropic ids that reject thinking `disabled` and `enabled`: adaptive thinking only, steered by effort. */
+const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-5|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
 const MAX_WINDOW_SCAN_OFFSET = 10_000;
+const TAKE_RECHECK_PAGE = 500;
+
+export interface GradeJudgeCallOptions {
+  maxTokens: number;
+  thinking?: 'off';
+  providerOptions?: { anthropic: { thinking: { type: 'adaptive' }; effort: 'low' } };
+  budgetedOutputTokens: number;
+}
 
 /**
  * Resolve the gateway chat options and matching budget cap for the grade_takes judge.
- * Native Anthropic claude-opus-5-5 rejects `thinking: { type: 'disabled' }`, so we omit
- * `thinking: 'off'` and give it explicit headroom budgeted at the exact same cap.
+ * Native Anthropic claude-opus-5-5 and claude-fable-5* always use adaptive thinking and reject
+ * `thinking: { type: 'disabled' }`, so they get no `thinking: 'off'`: the call pins adaptive
+ * thinking at effort low (replacing any configured budget or effort) with explicit headroom,
+ * and the budget prices that exact cap.
  */
-export function resolveGradeJudgeCallOptions(modelStr: string): {
-  maxTokens: number;
-  thinking?: 'off';
-  budgetedOutputTokens: number;
-} {
+export function resolveGradeJudgeCallOptions(modelStr: string): GradeJudgeCallOptions {
   const { provider, model } = splitProviderModelId(modelStr);
-  if (provider === 'anthropic' && NATIVE_ANTHROPIC_OPUS_55_RE.test(model.trim().toLowerCase())) {
-    return { maxTokens: GRADE_TAKES_OPUS_55_MAX_TOKENS, budgetedOutputTokens: GRADE_TAKES_OPUS_55_MAX_TOKENS };
+  if (provider === 'anthropic' && NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE.test(model.trim().toLowerCase())) {
+    return {
+      maxTokens: GRADE_TAKES_ADAPTIVE_MAX_TOKENS,
+      providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
+      budgetedOutputTokens: GRADE_TAKES_ADAPTIVE_MAX_TOKENS,
+    };
   }
   return {
     maxTokens: GRADE_TAKES_JUDGE_MAX_TOKENS,
     thinking: 'off',
     budgetedOutputTokens: thinkingOffOutputCap(modelStr, GRADE_TAKES_JUDGE_MAX_TOKENS),
   };
+}
+
+/**
+ * Short fingerprint of the judge call options a parse failure happened under: the
+ * transmitted output cap, the thinking switch and the effort. Stored on the backoff
+ * entry, so changing any of them retries a parked take without clearing the ledger.
+ */
+export function gradeJudgeCallOptsSig(callOpts: GradeJudgeCallOptions): string {
+  return `${callOpts.budgetedOutputTokens}:${callOpts.thinking ?? '-'}:${callOpts.providerOptions?.anthropic.effort ?? '-'}`;
 }
 
 export const GRADE_TAKE_PROMPT = `[hybrid-evidence-v2] You are grading a single forecasting take. The author
@@ -446,11 +469,52 @@ export function formatEvidenceBlock(take: Take, hits: EvidenceHit[]): string {
 }
 
 /**
+ * Whether an evidence hit's page may reach the judge (#10923): 'hidden' when the
+ * page is soft-deleted or gone, quarantined, or awaiting re-derivation, and
+ * 'unreadable' when its state could not be read. A capability refusal rethrows.
+ */
+async function evidencePageState(
+  engine: Pick<BrainEngine, 'readLivePageFrontmatter' | 'pageAwaitsRederive'>,
+  hit: Pick<SearchResult, 'slug' | 'page_id' | 'source_id'>,
+): Promise<'servable' | 'hidden' | 'unreadable'> {
+  try {
+    const page = await engine.readLivePageFrontmatter(hit.source_id ?? 'default', hit.slug);
+    if (!page || (page.frontmatter != null && QUARANTINE_KEY in Object(page.frontmatter))) return 'hidden';
+    return (await engine.pageAwaitsRederive(hit.page_id)) ? 'hidden' : 'servable';
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return 'unreadable';
+  }
+}
+
+/**
+ * The evidence hits whose page is live, not quarantined and not awaiting
+ * re-derivation, in their ranked order. Each page is read once and fails closed
+ * on its own: an unreadable page loses its hits and the other pages keep theirs.
+ */
+export async function servableEvidenceHits<H extends Pick<SearchResult, 'slug' | 'page_id' | 'source_id'>>(
+  engine: Pick<BrainEngine, 'readLivePageFrontmatter' | 'pageAwaitsRederive'>,
+  hits: H[],
+): Promise<H[]> {
+  const states = new Map<number, ReturnType<typeof evidencePageState>>();
+  for (const hit of hits) {
+    if (!states.has(hit.page_id)) states.set(hit.page_id, evidencePageState(engine, hit));
+  }
+  const kept: H[] = [];
+  for (const hit of hits) {
+    if ((await states.get(hit.page_id)) === 'servable') kept.push(hit);
+  }
+  return kept;
+}
+
+/**
  * Default evidence retriever (#2811) — real hybrid search on the take's
  * claim text: expansion off (deterministic, no extra LLM spend), source
  * scope threaded (federated array beats scalar per sourceScopeOpts), and
  * the take's OWN page excluded (its body restates the claim — feeding it
- * back in would let the judge grade a claim against itself). Fail-open:
+ * back in would let the judge grade a claim against itself). Hits on a
+ * soft-deleted, quarantined, or needs_rederive page are dropped before
+ * formatting (`servableEvidenceHits`, #10923). Fail-open on the search:
  * a retrieval error degrades to a claim-only note steering the judge to
  * 'unresolvable' rather than aborting the phase.
  *
@@ -467,7 +531,6 @@ export async function defaultEvidenceRetriever(
       ...INTERNAL_BREADTH_SEARCH_OPTS,
       limit: EVIDENCE_SEARCH_LIMIT,
       expansion: false,
-      excludeRederivePages: true,
       ...(scope.sourceIds && scope.sourceIds.length > 0
         ? { sourceIds: scope.sourceIds }
         : scope.sourceId
@@ -477,7 +540,7 @@ export async function defaultEvidenceRetriever(
     });
     // Belt-and-suspenders on top of exclude_slugs.
     const filtered = hits.filter((h) => h.slug !== take.page_slug);
-    return formatEvidenceBlock(take, filtered);
+    return formatEvidenceBlock(take, await servableEvidenceHits(engine, filtered));
   } catch (err) {
     rethrowCapabilityRefusal(err);
     return (
@@ -514,6 +577,7 @@ export async function defaultJudge(input: {
     ...(input.modelHint ? { model: input.modelHint } : {}),
     maxTokens: callOpts.maxTokens,
     ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
+    ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
     allowFallback: false,
   });
   const parsed = parseJudgeOutput(result.text);
@@ -547,10 +611,24 @@ function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; prom
   });
 }
 
-/** Revalidate immediately before retrieval/judging so a page deleted, quarantined, or marked needs_rederive mid-run never leaks (#10923). */
+/**
+ * Revalidate immediately before retrieval and before each judge dispatch so a page deleted, quarantined, or marked
+ * needs_rederive mid-run never leaks (#10923). Reads the page's eligible takes oldest-first, as the window does, and
+ * pages through all of them, so a take is found however many newer takes share its page.
+ */
 async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boolean> {
-  const live = await engine.listTakes({ page_id: take.page_id, active: true, resolved: false, eligibility: {}, limit: 500 });
-  return live.some((t) => t.id === take.id && t.claim === take.claim);
+  const seen = new Set<number>();
+  for (let offset = 0; offset < MAX_WINDOW_SCAN_OFFSET; offset += TAKE_RECHECK_PAGE) {
+    const live = await engine.listTakes({
+      page_id: take.page_id, active: true, resolved: false, eligibility: {}, sortBy: 'since_date', oldestFirst: true,
+      limit: TAKE_RECHECK_PAGE, ...(offset ? { offset } : {}),
+    });
+    if (live.some((t) => t.id === take.id && t.claim === take.claim)) return true;
+    const before = seen.size;
+    for (const t of live) seen.add(t.id);
+    if (live.length < TAKE_RECHECK_PAGE || seen.size === before) return false;
+  }
+  return false;
 }
 
 async function maybeWriteGstackCoupling(take: Take, verdict: JudgeVerdict, warnings: string[]): Promise<void> {
@@ -715,22 +793,35 @@ class GradeTakesPhase extends BaseCyclePhase {
     const nowMs = opts.nowMs ?? Date.now();
     const now = new Date(nowMs);
     const backoff = await GradeParseBackoff.load(engine);
-    const maxJudgeOutputTokens = resolveGradeJudgeCallOptions(judgeModelFull).budgetedOutputTokens;
+    if (backoff.loadFailed) {
+      // The parked set is unknown: grading now could pay again for takes already parked.
+      result.warnings.push(`phase skipped: parse backoff state (grade_takes.parse_backoff) could not be read: ${backoff.loadError}`);
+      return {
+        summary: 'grade_takes: skipped — parse backoff state could not be read',
+        details: { ...result, prompt_version: promptVersion, auto_resolve: autoResolve, auto_resolve_threshold: autoResolveThreshold },
+        status: 'warn',
+      };
+    }
+    const judgeCallOpts = resolveGradeJudgeCallOptions(judgeModelFull);
+    const callOptsSig = gradeJudgeCallOptsSig(judgeCallOpts);
+    const maxJudgeOutputTokens = judgeCallOpts.budgetedOutputTokens;
     const managed = await managedPersistenceEnabled(engine);
     const pageSize = Math.min(500, Math.max(takeLimit + Math.min(backoff.activeCount(promptVersion, judgeModelId, nowMs), 450), 50));
     const seenIds = new Set<number>();
     let nonBackedOff = 0;
+    let parkedSkipped = 0;
     let offset = 0;
     let stopLoop = false;
     while (!stopLoop && nonBackedOff < takeLimit && offset < MAX_WINDOW_SCAN_OFFSET) {
       const takes = await listGradeWindow(engine, { minAgeMonths, promptVersion, judgeModelId, limit: pageSize, offset, now });
       if (takes.length === 0) break;
-      if (offset === 0 && opts.reporter) opts.reporter.start('grade_takes.takes' as never, takes.length);
-      let sawNew = false;
+      if (seenIds.size === 0 && opts.reporter) opts.reporter.start('grade_takes.takes' as never, takes.length);
+      // Rows of this page that left their place in the window: a cached verdict moves a take behind the ungraded
+      // ones and an ineligible take drops out, and either shifts every later row one place toward the front.
+      let leftWindowPlace = 0;
       for (const take of takes) {
         if (seenIds.has(take.id)) continue;
         seenIds.add(take.id);
-        sawNew = true;
         if (nonBackedOff >= takeLimit) { stopLoop = true; break; }
         const elapsedMs = Date.now() - phaseStartMs;
         if (elapsedMs > deadlineMs) {
@@ -740,12 +831,14 @@ class GradeTakesPhase extends BaseCyclePhase {
           break;
         }
 
-        if (backoff.shouldSkipBeforeRetrieval(take, judgeModelId, promptVersion, nowMs)) {
+        const backoffSkip = backoff.skipReason(take, judgeModelId, promptVersion, nowMs, callOptsSig);
+        if (backoffSkip) {
           result.takes_scanned += 1;
           result.backoff_skipped += 1;
+          if (backoffSkip === 'parked') parkedSkipped += 1;
           continue;
         }
-        if (!(await takeStillEligible(engine, take))) continue;
+        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
 
         result.takes_scanned += 1;
         this.tick(opts);
@@ -767,7 +860,7 @@ class GradeTakesPhase extends BaseCyclePhase {
 
         const evidence = await evidenceRetriever(take, scope);
         const sig = evidenceSignature(evidence, judgeModelId);
-        const backoffKey = { takeId: take.id, evidenceSig: sig, judgeModelId, promptVersion, claimSig: takeClaimSig(take) };
+        const backoffKey = { takeId: take.id, evidenceSig: sig, judgeModelId, promptVersion, claimSig: takeClaimSig(take), callOptsSig };
 
         const cached = await engine.executeRaw<{ verdict: string; confidence: number; applied: boolean }>(
           `SELECT verdict, confidence, applied FROM take_grade_cache
@@ -781,6 +874,8 @@ class GradeTakesPhase extends BaseCyclePhase {
           continue;
         }
         nonBackedOff += 1;
+        // The page can be deleted, quarantined or marked needs_rederive while evidence was retrieved (#10923).
+        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
 
         const budget = this.checkBudget({
           modelId: judgeModelFull,
@@ -830,6 +925,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         verdict.verdict !== 'unresolvable';
 
       if (useEnsemble && inBorderlineBand && opts.ensembleJudges && opts.ensembleJudges.length > 0) {
+        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
         result.ensemble_invoked += 1;
         const ensembleResults = await Promise.allSettled(
           opts.ensembleJudges.map(j => j.fn({ take, evidence, modelHint: j.modelId })),
@@ -930,6 +1026,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         [take.id, promptVersion, recordedJudgeModelId, recordedSig, recordedVerdict.verdict, recordedVerdict.confidence, shouldApply],
       );
       result.verdicts_written += 1;
+      leftWindowPlace += 1;
 
       // Apply to canonical takes if eligible.
       if (shouldApply && resolution) {
@@ -981,8 +1078,13 @@ class GradeTakesPhase extends BaseCyclePhase {
       // Tally is silent — the caller surfaces it via the GradeTakesResult.
       void recordedVerdict;
       }
-      if (!sawNew || takes.length < pageSize) break;
-      offset += takes.length;
+      if (takes.length < pageSize) break;
+      // Advance only past the rows that kept their place, so a verdict cached on this page never skips a later take;
+      // a row read twice is dropped by seenIds.
+      offset += takes.length - leftWindowPlace;
+    }
+    if (parkedSkipped > 0) {
+      result.warnings.push(`${parkedSkipped} take(s) parked after ${GRADE_TAKES_MAX_PARSE_ATTEMPTS} unparseable judge replies were skipped; they retry when the judge model, prompt, call options or claim changes, or after \`gbrain config unset grade_takes.parse_backoff\``);
     }
 
     if (opts.reporter) opts.reporter.finish();

@@ -10,11 +10,14 @@
  * State lives in the internal DB config key `grade_takes.parse_backoff`
  * (zero schema migration, works across PGLite/Postgres/Rust, clearable via
  * `gbrain config unset grade_takes.parse_backoff`). Each entry is keyed by
- * take_id and bound to (evidence_sig, judge_model_id, prompt_version).
- * Backoff progresses 24h -> 48h -> 96h, and after GRADE_TAKES_MAX_PARSE_ATTEMPTS
- * (4) consecutive parse failures on the same tuple the take is parked (no more
- * paid evidence searches or judge calls) until the model, prompt, or take
- * changes, or an operator clears the config key.
+ * take_id and bound to (evidence_sig, judge_model_id, prompt_version,
+ * claim_sig, call_opts_sig). Backoff progresses 24h -> 48h -> 96h, and after
+ * GRADE_TAKES_MAX_PARSE_ATTEMPTS (4) consecutive parse failures on the same
+ * tuple the take is parked (no more paid evidence searches or judge calls)
+ * until the model, prompt, judge call options (output cap, thinking, effort),
+ * or take changes, or an operator clears the config key. Parked entries are
+ * never evicted by the retention cap, and a storage error reading the key
+ * marks the ledger `loadFailed` so the phase stops before any paid call.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine, Take } from '../engine.ts';
@@ -27,7 +30,8 @@ export const GRADE_TAKES_BACKOFF_BASE_MS = 24 * HOUR_MS;
 export const GRADE_TAKES_BACKOFF_MAX_MS = 7 * 24 * HOUR_MS;
 export const GRADE_TAKES_MAX_PARSE_ATTEMPTS = 4;
 const RETENTION_AFTER_EXPIRY_MS = 30 * 24 * HOUR_MS;
-const MAX_BACKOFF_ENTRIES = 2000;
+/** Cap on cooldown (not parked) entries kept per save; parked entries are kept on top of it. */
+const MAX_COOLDOWN_ENTRIES = 2000;
 
 export interface GradeBackoffKey {
   takeId: number;
@@ -35,6 +39,8 @@ export interface GradeBackoffKey {
   judgeModelId: string;
   promptVersion: string;
   claimSig?: string;
+  /** Fingerprint of the judge call options (output cap, thinking, effort); a change retries a parked take. */
+  callOptsSig?: string;
 }
 
 export interface GradeBackoffEntry {
@@ -42,6 +48,7 @@ export interface GradeBackoffEntry {
   judge_model_id: string;
   prompt_version: string;
   claim_sig?: string;
+  call_opts_sig?: string;
   attempts: number;
   last_failed_at: string;
   backoff_until: string | null;
@@ -107,8 +114,13 @@ function matchesTuple(entry: GradeBackoffEntry, key: GradeBackoffKey): boolean {
     entry.evidence_sig === key.evidenceSig &&
     entry.judge_model_id === key.judgeModelId &&
     entry.prompt_version === key.promptVersion &&
-    (!entry.claim_sig || !key.claimSig || entry.claim_sig === key.claimSig)
+    (!entry.claim_sig || !key.claimSig || entry.claim_sig === key.claimSig) &&
+    (!entry.call_opts_sig || !key.callOptsSig || entry.call_opts_sig === key.callOptsSig)
   );
+}
+
+function isParked(entry: GradeBackoffEntry): boolean {
+  return entry.parked === true || entry.attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS;
 }
 
 function parseStoredEntries(raw: string | null): Record<string, GradeBackoffEntry> {
@@ -117,6 +129,7 @@ function parseStoredEntries(raw: string | null): Record<string, GradeBackoffEntr
   try {
     parsed = JSON.parse(raw);
   } catch {
+    console.error('[grade_takes] stored parse backoff state is not valid JSON; starting from an empty ledger');
     return {};
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -140,6 +153,7 @@ function parseStoredEntries(raw: string | null): Record<string, GradeBackoffEntr
         judge_model_id: v.judge_model_id,
         prompt_version: v.prompt_version,
         ...(typeof v.claim_sig === 'string' ? { claim_sig: v.claim_sig } : {}),
+        ...(typeof v.call_opts_sig === 'string' ? { call_opts_sig: v.call_opts_sig } : {}),
         attempts: v.attempts,
         last_failed_at: v.last_failed_at,
         backoff_until: parked ? null : v.backoff_until!,
@@ -154,10 +168,14 @@ function parseStoredEntries(raw: string | null): Record<string, GradeBackoffEntr
 
 function mergeTwoEntries(existing: GradeBackoffEntry | undefined, incoming: GradeBackoffEntry): GradeBackoffEntry {
   if (!existing) return incoming;
-  const sameTuple =
-    existing.evidence_sig === incoming.evidence_sig &&
-    existing.judge_model_id === incoming.judge_model_id &&
-    existing.prompt_version === incoming.prompt_version;
+  const sameTuple = matchesTuple(existing, {
+    takeId: 0,
+    evidenceSig: incoming.evidence_sig,
+    judgeModelId: incoming.judge_model_id,
+    promptVersion: incoming.prompt_version,
+    claimSig: incoming.claim_sig,
+    callOptsSig: incoming.call_opts_sig,
+  });
   if (!sameTuple) {
     return Date.parse(incoming.last_failed_at) >= Date.parse(existing.last_failed_at) ? incoming : existing;
   }
@@ -177,7 +195,19 @@ export class GradeParseBackoff {
   private readonly upserts = new Map<string, GradeBackoffEntry>();
   private readonly clears = new Set<string>();
 
-  private constructor(private readonly entries: Record<string, GradeBackoffEntry>) {}
+  /**
+   * `loadError` is set when the stored ledger could not be read (a thrown
+   * storage error, not an absent key or corrupt JSON): the parked set is
+   * unknown, so the phase must not retrieve evidence or call a judge.
+   */
+  private constructor(
+    private readonly entries: Record<string, GradeBackoffEntry>,
+    readonly loadError?: string,
+  ) {}
+
+  get loadFailed(): boolean {
+    return this.loadError !== undefined;
+  }
 
   static async load(engine: Pick<BrainEngine, 'getConfig'>): Promise<GradeParseBackoff> {
     if (typeof engine.getConfig !== 'function') return new GradeParseBackoff({});
@@ -186,30 +216,46 @@ export class GradeParseBackoff {
       return new GradeParseBackoff(parseStoredEntries(raw));
     } catch (err) {
       rethrowCapabilityRefusal(err);
-      console.error(`[grade_takes] could not read parse backoff state: ${err instanceof Error ? err.message : String(err)}`);
-      return new GradeParseBackoff({});
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[grade_takes] could not read parse backoff state: ${message}`);
+      return new GradeParseBackoff({}, message || 'unknown storage error');
     }
   }
 
   /**
-   * Pre-retrieval gate: skip BEFORE paid evidence search (embeddings/rerank)
-   * when this take is parked or inside its cooldown for the same model, prompt,
-   * and claim. Changing the model, prompt, or take immediately bypasses it.
+   * Pre-retrieval gate: why this take is skipped BEFORE paid evidence search
+   * (embeddings/rerank), or null when it may run. 'parked' after
+   * GRADE_TAKES_MAX_PARSE_ATTEMPTS failures, 'cooldown' inside a backoff window,
+   * both only for the same model, prompt, claim and judge call options.
+   * Changing any of them bypasses it; an entry stored without a call-options
+   * fingerprint matches every fingerprint.
    */
+  skipReason(
+    take: Pick<Take, 'id' | 'claim' | 'holder' | 'since_date'>,
+    judgeModelId: string,
+    promptVersion: string,
+    nowMs = Date.now(),
+    callOptsSig?: string,
+  ): 'parked' | 'cooldown' | null {
+    const entry = this.entries[String(take.id)];
+    if (!entry) return null;
+    if (entry.judge_model_id !== judgeModelId || entry.prompt_version !== promptVersion) return null;
+    if (entry.claim_sig && entry.claim_sig !== takeClaimSig(take)) return null;
+    if (entry.call_opts_sig && callOptsSig && entry.call_opts_sig !== callOptsSig) return null;
+    if (isParked(entry)) return 'parked';
+    if (!entry.backoff_until) return null;
+    const untilMs = Date.parse(entry.backoff_until);
+    return Number.isFinite(untilMs) && untilMs > nowMs ? 'cooldown' : null;
+  }
+
   shouldSkipBeforeRetrieval(
     take: Pick<Take, 'id' | 'claim' | 'holder' | 'since_date'>,
     judgeModelId: string,
     promptVersion: string,
     nowMs = Date.now(),
+    callOptsSig?: string,
   ): boolean {
-    const entry = this.entries[String(take.id)];
-    if (!entry) return false;
-    if (entry.judge_model_id !== judgeModelId || entry.prompt_version !== promptVersion) return false;
-    if (entry.claim_sig && entry.claim_sig !== takeClaimSig(take)) return false;
-    if (entry.parked === true || entry.attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS) return true;
-    if (!entry.backoff_until) return false;
-    const untilMs = Date.parse(entry.backoff_until);
-    return Number.isFinite(untilMs) && untilMs > nowMs;
+    return this.skipReason(take, judgeModelId, promptVersion, nowMs, callOptsSig) !== null;
   }
 
   /** ISO instant when backoff expires for this exact tuple, 'parked' when capped, or null when allowed now. */
@@ -253,6 +299,7 @@ export class GradeParseBackoff {
       judge_model_id: key.judgeModelId,
       prompt_version: key.promptVersion,
       ...(key.claimSig ? { claim_sig: key.claimSig } : {}),
+      ...(key.callOptsSig ? { call_opts_sig: key.callOptsSig } : {}),
       attempts,
       last_failed_at: new Date(nowMs).toISOString(),
       backoff_until: parked ? null : new Date(nowMs + gradeBackoffMs(attempts)).toISOString(),
@@ -301,18 +348,21 @@ export class GradeParseBackoff {
       merged[id] = mergeTwoEntries(merged[id], entry);
     }
 
+    // Parked entries are never evicted: dropping one would re-enable paid
+    // retries of a take that already failed four times. Cooldown entries are
+    // pruned once expired past the retention window, then capped newest-first.
     const cutoffMs = nowMs - RETENTION_AFTER_EXPIRY_MS;
-    const kept = Object.entries(merged).filter(([, entry]) => {
-      if (entry.parked === true || entry.attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS) return true;
-      if (!entry.backoff_until) return false;
+    const parked = Object.entries(merged).filter(([, entry]) => isParked(entry));
+    const cooling = Object.entries(merged).filter(([, entry]) => {
+      if (isParked(entry) || !entry.backoff_until) return false;
       const untilMs = Date.parse(entry.backoff_until);
       return Number.isFinite(untilMs) && untilMs > cutoffMs;
     });
-    if (kept.length > MAX_BACKOFF_ENTRIES) {
-      kept.sort((a, b) => Date.parse(b[1].last_failed_at) - Date.parse(a[1].last_failed_at));
-      kept.length = MAX_BACKOFF_ENTRIES;
+    if (cooling.length > MAX_COOLDOWN_ENTRIES) {
+      cooling.sort((a, b) => Date.parse(b[1].last_failed_at) - Date.parse(a[1].last_failed_at));
+      cooling.length = MAX_COOLDOWN_ENTRIES;
     }
-    const payload = Object.fromEntries(kept);
+    const payload = Object.fromEntries([...parked, ...cooling]);
     try {
       await engine.setConfig(GRADE_TAKES_PARSE_BACKOFF_KEY, JSON.stringify(payload));
       for (const k of Object.keys(this.entries)) delete this.entries[k];

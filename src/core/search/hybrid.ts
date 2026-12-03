@@ -55,7 +55,7 @@ import { prepareSemanticCache, resolveCacheSearchMode, semanticCacheSkipped, ser
 import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
 import { searchVectorFallback, searchWithoutEmbeddings } from './hybrid/keyword-only.ts';
 import { factEmbeddingDisabled } from '../embedding-disabled.ts';
-import { capSessionPool, collapsePool, dropRederivePages, expandStructuralNeighbors, finalizeHybridResults, fuseArms, rerankAndPin, sizeReturnPool } from './hybrid/rank.ts';
+import { capSessionPool, collapsePool, expandStructuralNeighbors, finalizeHybridResults, fuseArms, rerankAndPin, sizeReturnPool } from './hybrid/rank.ts';
 import { type StageTimer, UNTIMED } from './stage-timings.ts';
 import { needsEngineScope, withEngineScope } from '../engine-scope.ts';
 
@@ -947,8 +947,6 @@ export interface HybridSearchOpts extends SearchOpts {
    * per-call deadline. Not part of the public contract.
    */
   _queryEmbedDeadline?: () => QueryEmbedDeadline;
-  /** Exclude pages marked needs_rederive before hosted reranking and limit slicing (#10923). */
-  excludeRederivePages?: boolean;
   /**
    * #5691 INTERNAL — the brain's `embedding_query_prefix`, read once per
    * request (by `hybridSearchCached`, or by `hybridSearch` when undefined) and
@@ -1162,9 +1160,7 @@ export async function hybridSearch(
   // aliasing in the postFusionOpts resolver near line ~256.
 
   // Dedup
-  const rawDeduped = await timer.stage('post_fusion', async () => collapsePool(req, capSessionPool(req, dedupResults(fused, { ...dedupOpts, regions: await segmentRegions(req.engine, fused) }))));
-  const deduped = opts?.excludeRederivePages ? await dropRederivePages(engine, rawDeduped) : rawDeduped;
-  const safeRelational = opts?.excludeRederivePages ? await dropRederivePages(engine, relationalList) : relationalList;
+  const deduped = await timer.stage('post_fusion', async () => collapsePool(req, capSessionPool(req, dedupResults(fused, { ...dedupOpts, regions: await segmentRegions(req.engine, fused) }))));
   opts?.explainTarget?.observe('deduped', deduped);
 
   // Auto-escalate: if detail=low returned 0, retry with high. The inner
@@ -1174,12 +1170,12 @@ export async function hybridSearch(
     return hybridSearch(engine, query, { ...opts, detail: 'high' });
   }
 
-  const { rerankPinned, relationalRerankPin, rerankGate, identityLookups } = await timer.stage('rerank', () => rerankAndPin(req, deduped, safeRelational, effectiveModality, {
+  const { rerankPinned, relationalRerankPin, rerankGate, identityLookups } = await timer.stage('rerank', () => rerankAndPin(req, deduped, relationalList, effectiveModality, {
     exactLookupOpts: lexical.exactLookupOpts, multimodal: effectiveModality !== 'text' || unifiedDone,
   }));
   opts?.explainTarget?.observe('reranked', rerankPinned);
   const { returnPool, adaptiveDecision, autocutDecision, relationalSlotDecision } = await timer.stage('post_fusion', () => sizeReturnPool(req, {
-    rerankPinned, deduped, relationalList: safeRelational, effectiveModality, identityLookups,
+    rerankPinned, deduped, relationalList, effectiveModality, identityLookups,
   }));
   opts?.explainTarget?.observe('return_pool', returnPool);
   return timer.stage('post_fusion', () => finalizeHybridResults(req, returnPool, {
@@ -1224,7 +1220,7 @@ export async function hybridSearchCached(
   const embeddingOptedOut = opts?._embeddingOptedOut ?? await timer.stage('setup', () => factEmbeddingDisabled(engine));
   // Result caching is off (semanticResultCacheAvailable() === false): skip the
   // key/config setup entirely so the wrapper costs no round-trips of its own.
-  const semanticCache = semanticResultCacheAvailable() && !opts?.excludeRederivePages
+  const semanticCache = semanticResultCacheAvailable()
     ? await prepareSemanticCache(engine, query, opts, resolvedForCache, knobsHash, queryPrefix)
     : null;
   const skipCache = semanticCacheSkipped(opts, semanticCache);

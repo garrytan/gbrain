@@ -18,7 +18,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine, Take } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/operations.ts';
-import { defaultEvidenceRetriever, defaultJudge, runPhaseGradeTakes, type EvidenceRetrieverFn, type JudgeFn } from '../src/core/cycle/grade-takes.ts';
+import { defaultEvidenceRetriever, defaultJudge, runPhaseGradeTakes, servableEvidenceHits, GRADE_TAKES_PROMPT_VERSION, type EvidenceRetrieverFn, type JudgeFn } from '../src/core/cycle/grade-takes.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
@@ -145,7 +145,11 @@ for (const kind of testBackends()) {
       const liveEv = await engine.putPage(`notes/live-ev-${n}`, { type: 'note', title: 'Live evidence', compiled_truth: `Live ${token} outcome confirmed.`, timeline: '' });
       const delEv = await engine.putPage(`notes/del-ev-${n}`, { type: 'note', title: 'Deleted evidence', compiled_truth: `Deleted ${token} secret.`, timeline: '' });
       const nrEv = await engine.putPage(`notes/nr-ev-${n}`, { type: 'note', title: 'Rederive evidence', compiled_truth: `Rederive ${token} stale.`, timeline: '' });
-      for (const p of [liveEv, delEv, nrEv]) {
+      const quarEv = await engine.putPage(`notes/quar-ev-${n}`, {
+        type: 'note', title: 'Quarantined evidence', compiled_truth: `Quarantined ${token} junk.`, timeline: '',
+        frontmatter: { quarantine: { reason: 'synthetic-fixture' } },
+      });
+      for (const p of [liveEv, delEv, nrEv, quarEv]) {
         await installFixtureChunks(engine, p.slug, [{ chunk_index: 0, chunk_text: p.compiled_truth, chunk_source: 'compiled_truth', token_count: 10 }]);
       }
       await engine.softDeletePage(delEv.slug, { sourceId: 'default' });
@@ -158,7 +162,61 @@ for (const kind of testBackends()) {
       expect(evidence).toContain(liveEv.slug);
       expect(evidence).not.toContain(delEv.slug);
       expect(evidence).not.toContain(nrEv.slug);
+      expect(evidence).not.toContain(quarEv.slug);
+      expect(evidence).not.toContain('secret');
+      expect(evidence).not.toContain('stale');
+      expect(evidence).not.toContain('junk');
+      // The retriever's own page filter, apart from what search already hides: only the live page's hit survives.
+      const asHit = (page: { id: number; slug: string }) => ({ page_id: page.id, slug: page.slug, source_id: 'default' });
+      expect(await servableEvidenceHits(engine, [delEv, quarEv, liveEv, nrEv].map(asHit))).toEqual([asHit(liveEv)]);
     });
+
+    test('#10923: a page deleted while its take\'s evidence is retrieved never reaches the judge and writes no verdict', async () => {
+      const slug = `notes/mid-retrieval-${++n}`;
+      const page = await engine.putPage(slug, { type: 'note', title: 'Mid-retrieval fixture', compiled_truth: 'Fixture body.', timeline: '' });
+      await engine.addTakesBatch([
+        { page_id: page.id, row_num: 1, claim: 'Deleted while evidence was read', kind: 'bet', holder: 'alice-example', weight: 0.6, since_date: '2020-01-01' },
+      ]);
+      const judged: string[] = [];
+      const result = await runPhaseGradeTakes(ctx(), {
+        minAgeMonths: 6, model: 'anthropic:claude-sonnet-4-6',
+        evidenceRetriever: async () => { await engine.softDeletePage(slug, { sourceId: 'default' }); return 'evidence read before the delete'; },
+        judge: async ({ take }) => { judged.push(take.claim); return { verdict: 'correct', confidence: 0.99, reasoning: 'stub' }; },
+      });
+      expect(judged).toEqual([]);
+      expect((result.details as Record<string, unknown>).verdicts_written).toBe(0);
+      expect(await engine.executeRaw('SELECT take_id FROM take_grade_cache')).toHaveLength(0);
+    });
+
+    test('#10923: the oldest take on a page with more than 500 newer unresolved takes is still graded', async () => {
+      await seed([
+        { claim: 'oldest-on-crowded-page', since: '2019-01-01' },
+        ...Array.from({ length: 501 }, (_, i) => ({ claim: `crowding-recent-${i}`, since: monthsAgo(1) })),
+      ]);
+      const res = await pass(50);
+      expect(res.judged).toEqual(['oldest-on-crowded-page']);
+      expect(res.details.verdicts_written).toBe(1);
+    }, 60_000);
+
+    test('#10938: a verdict cached on one window page does not skip the fresh take on the next page', async () => {
+      await seed([
+        ...Array.from({ length: 451 }, (_, i) => ({ claim: `parked-${i}`, since: '2019-01-01' })),
+        { claim: 'fresh-1', since: '2020-01-01' }, { claim: 'fresh-2', since: '2020-02-01' },
+      ]);
+      const parkedRows = await engine.executeRaw<{ id: number | string }>("SELECT id FROM takes WHERE claim LIKE 'parked-%'");
+      expect(parkedRows).toHaveLength(451);
+      await engine.setConfig('grade_takes.parse_backoff', JSON.stringify(Object.fromEntries(parkedRows.map(r => [String(r.id), {
+        evidence_sig: 'fixture-sig', judge_model_id: 'claude-sonnet-4-6', prompt_version: GRADE_TAKES_PROMPT_VERSION,
+        attempts: 4, last_failed_at: '2026-06-01T00:00:00.000Z', backoff_until: null, parked: true,
+      }]))));
+      // 451 parked + takeLimit 2 makes a 452-row window page: the page ends on fresh-1, and caching its verdict
+      // moves it behind fresh-2.
+      const res = await pass(2);
+      expect(res.judged).toEqual(['fresh-1', 'fresh-2']);
+      expect(res.evidence).toEqual(['fresh-1', 'fresh-2']);
+      expect(res.details.backoff_skipped).toBe(451);
+      expect(res.details.verdicts_written).toBe(2);
+    }, 60_000);
 
     test('#10938: repeated unparseable judge replies record backoff, skip next cycle with 0 LLM calls, log stop_reason+output_tokens, and re-enable on evidence/model/prompt change', async () => {
       await seed([{ claim: 'Unparseable forecast claim', since: '2020-01-01' }]);

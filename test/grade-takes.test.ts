@@ -722,32 +722,66 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     expect(JSON.parse(store.get('grade_takes.parse_backoff') ?? '{}')['903']).toBeUndefined();
   });
 
-  test('native anthropic:claude-opus-5-5 omits thinking:off and budgets 4096 output tokens while sonnet keeps thinking:off', async () => {
-    const { resolveGradeJudgeCallOptions, GRADE_TAKES_JUDGE_MAX_TOKENS } = await import('../src/core/cycle/grade-takes.ts');
-    expect(resolveGradeJudgeCallOptions('anthropic:claude-opus-5-5')).toEqual({
+  test('native anthropic claude-opus-5-5 and claude-fable-5* send adaptive thinking at effort low with a 4096 cap, never thinking:off, while sonnet keeps thinking:off', async () => {
+    const { resolveGradeJudgeCallOptions, gradeJudgeCallOptsSig, GRADE_TAKES_JUDGE_MAX_TOKENS } = await import('../src/core/cycle/grade-takes.ts');
+    const adaptive = {
       maxTokens: 4096,
+      providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
       budgetedOutputTokens: 4096,
-    });
-    expect(resolveGradeJudgeCallOptions('anthropic:claude-sonnet-5-5')).toEqual({
+    } as const;
+    const adaptiveOnly = ['anthropic:claude-opus-5-5', 'anthropic:claude-opus-5-5-20261015', 'anthropic:claude-fable-5', 'anthropic:claude-fable-5-1', 'anthropic:claude-fable-5-2'];
+    for (const model of adaptiveOnly) {
+      const callOpts = resolveGradeJudgeCallOptions(model);
+      expect(callOpts).toEqual(adaptive);
+      expect(callOpts.budgetedOutputTokens).toBe(callOpts.maxTokens);
+      expect(gradeJudgeCallOptsSig(callOpts)).toBe('4096:-:low');
+    }
+    const sonnet = resolveGradeJudgeCallOptions('anthropic:claude-sonnet-5-5');
+    expect(sonnet).toEqual({
       thinking: 'off',
       maxTokens: GRADE_TAKES_JUDGE_MAX_TOKENS,
       budgetedOutputTokens: GRADE_TAKES_JUDGE_MAX_TOKENS,
     });
+    expect(gradeJudgeCallOptsSig(sonnet)).toBe(`${GRADE_TAKES_JUDGE_MAX_TOKENS}:off:-`);
+    // A Claude 5 id on another route is not the native API: it keeps the thinking-off path.
+    expect(resolveGradeJudgeCallOptions('openrouter:anthropic/claude-fable-5-2').thinking).toBe('off');
 
-    const captured: Array<{ thinking?: string; maxTokens?: number }> = [];
-    const opusChat: NonNullable<Parameters<typeof defaultJudge>[1]> = async (req) => {
-      captured.push({ thinking: req.thinking, maxTokens: req.maxTokens });
-      return {
-        text: JSON.stringify({ verdict: 'correct', confidence: 0.9, reasoning: 'ok' }),
-        blocks: [],
-        stopReason: 'end',
-        usage: { input_tokens: 100, output_tokens: 40, cache_read_tokens: 0, cache_creation_tokens: 0 },
-        model: 'anthropic:claude-opus-5-5',
-        providerId: 'anthropic',
+    for (const model of ['anthropic:claude-fable-5-2', 'anthropic:claude-opus-5-5', 'anthropic:claude-sonnet-5-5']) {
+      const captured: Array<{ thinking?: string; maxTokens?: number; providerOptions?: unknown }> = [];
+      const chat: NonNullable<Parameters<typeof defaultJudge>[1]> = async (req) => {
+        captured.push({ thinking: req.thinking, maxTokens: req.maxTokens, providerOptions: req.providerOptions });
+        return {
+          text: JSON.stringify({ verdict: 'correct', confidence: 0.9, reasoning: 'ok' }),
+          blocks: [],
+          stopReason: 'end',
+          usage: { input_tokens: 100, output_tokens: 40, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          model,
+          providerId: 'anthropic',
+        };
       };
+      await defaultJudge({ take: buildTake({ id: 904, sinceDate: '2024-01-01' }), evidence: 'ev', modelHint: model }, chat);
+      expect(captured).toEqual(model === 'anthropic:claude-sonnet-5-5'
+        ? [{ thinking: 'off', maxTokens: GRADE_TAKES_JUDGE_MAX_TOKENS, providerOptions: undefined }]
+        : [{ thinking: undefined, maxTokens: 4096, providerOptions: adaptive.providerOptions }]);
+    }
+  });
+
+  test('the phase budgets claude-fable-5-2 at the exact 4096 cap the judge call sends', async () => {
+    const { engine } = buildMockEngine({ takes: [buildTake({ id: 905, sinceDate: '2025-01-01' })] });
+    const checked: number[] = [];
+    const spyMeter = {
+      check: (est: { maxOutputTokens: number }) => {
+        checked.push(est.maxOutputTokens);
+        return { allowed: true, estimatedCostUsd: 0.001, cumulativeCostUsd: 0.001, budgetUsd: 3 };
+      },
     };
-    await defaultJudge({ take: buildTake({ id: 904, sinceDate: '2024-01-01' }), evidence: 'ev', modelHint: 'anthropic:claude-opus-5-5' }, opusChat);
-    expect(captured).toEqual([{ thinking: undefined, maxTokens: 4096 }]);
+    await runPhaseGradeTakes(buildCtx(engine), {
+      model: 'anthropic:claude-fable-5-2',
+      meter: spyMeter as never,
+      evidenceRetriever: async () => 'evidence-fable',
+      judge: async () => ({ verdict: 'correct', confidence: 0.9, reasoning: 'confirmed' }),
+    });
+    expect(checked).toEqual([4096]);
   });
 
   test('paginates past >500 backed-off takes to grade fresh take #501', async () => {
@@ -938,5 +972,233 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     expect(judged).toEqual([910, 911]);
     expect(r2.details.backoff_skipped).toBe(1);
     expect(r2.details.verdicts_written).toBe(1);
+  });
+});
+
+describe('grade_takes Pass-2 regressions (#10923, #10938)', () => {
+  const withConfigStore = (engine: BrainEngine, initial?: Record<string, unknown>) => {
+    const store = new Map<string, string>();
+    if (initial) store.set('grade_takes.parse_backoff', JSON.stringify(initial));
+    (engine as unknown as Record<string, unknown>).getConfig = async (k: string) => store.get(k) ?? null;
+    (engine as unknown as Record<string, unknown>).setConfig = async (k: string, v: string) => { store.set(k, v); };
+    return store;
+  };
+  const savedBackoff = (store: Map<string, string>) =>
+    JSON.parse(store.get('grade_takes.parse_backoff') ?? '{}') as Record<string, Record<string, unknown>>;
+  const SONNET = 'anthropic:claude-sonnet-5-5';
+  const parkedEntry = (over: Record<string, unknown> = {}) => ({
+    evidence_sig: evidenceSignature('stable-ev', 'claude-sonnet-5-5'),
+    judge_model_id: 'claude-sonnet-5-5',
+    prompt_version: GRADE_TAKES_PROMPT_VERSION,
+    attempts: 4,
+    last_failed_at: '2026-05-01T00:00:00.000Z',
+    backoff_until: null,
+    parked: true,
+    ...over,
+  });
+
+  test('servableEvidenceHits drops deleted, quarantined and needs_rederive pages, fails closed per page, and rethrows a capability refusal', async () => {
+    const { servableEvidenceHits } = await import('../src/core/cycle/grade-takes.ts');
+    const hit = (page_id: number, slug: string, chunk: number) => ({ page_id, slug, source_id: 'default', chunk_text: `chunk ${chunk}` });
+    const hits = [hit(1, 'notes/live', 1), hit(2, 'notes/deleted', 2), hit(3, 'notes/quarantined', 3), hit(4, 'notes/rederive', 4),
+      hit(5, 'notes/unreadable', 5), hit(6, 'notes/rederive-unreadable', 6), hit(1, 'notes/live', 7), hit(7, 'notes/live-two', 8)];
+    const frontmatterReads: string[] = [];
+    const engine = {
+      async readLivePageFrontmatter(sourceId: string, slug: string) {
+        frontmatterReads.push(`${sourceId}:${slug}`);
+        if (slug === 'notes/deleted') return null;
+        if (slug === 'notes/unreadable') throw new Error('statement timeout');
+        if (slug === 'notes/quarantined') return { type: 'note', frontmatter: { quarantine: { reason: 'junk_pattern' } } };
+        return { type: 'note', frontmatter: {} };
+      },
+      async pageAwaitsRederive(pageId: number) {
+        if (pageId === 6) throw new Error('connection reset');
+        return pageId === 4;
+      },
+    };
+    const kept = await servableEvidenceHits(engine as never, hits);
+    expect(kept.map(h => h.chunk_text)).toEqual(['chunk 1', 'chunk 7', 'chunk 8']);
+    // One state read per page, not per hit.
+    expect(frontmatterReads.filter(r => r === 'default:notes/live')).toHaveLength(1);
+
+    const refusing = {
+      async readLivePageFrontmatter() { throw Object.assign(new Error('not served by this engine'), { code: 'engine_capability_missing' }); },
+      async pageAwaitsRederive() { return false; },
+    };
+    await expect(servableEvidenceHits(refusing as never, [hit(1, 'notes/live', 1)])).rejects.toThrow('not served by this engine');
+  });
+
+  test('a page deleted or quarantined while evidence is retrieved prevents the judge call and writes no cache row', async () => {
+    const t1 = buildTake({ id: 940, page_id: 40, page_slug: 'page-40', sinceDate: '2024-01-01', claim: 'Hidden during retrieval' });
+    const t2 = buildTake({ id: 941, page_id: 41, page_slug: 'page-41', sinceDate: '2024-01-02', claim: 'Still live' });
+    const livePages = new Set([40, 41]);
+    const { engine, captured } = buildMockEngine({ takes: [t1, t2] });
+    engine.listTakes = async (o?: { page_id?: number }) => {
+      if (o?.page_id !== undefined) return [t1, t2].filter((t) => t.page_id === o.page_id && livePages.has(t.page_id));
+      return [t1, t2];
+    };
+    const judged: number[] = [];
+    const checked: number[] = [];
+    const spyMeter = {
+      check: () => { checked.push(1); return { allowed: true, estimatedCostUsd: 0.001, cumulativeCostUsd: 0.001, budgetUsd: 3 }; },
+    };
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      meter: spyMeter as never,
+      evidenceRetriever: async (t) => { if (t.id === 940) livePages.delete(40); return `ev-${t.id}`; },
+      judge: async ({ take }) => { judged.push(take.id); return { verdict: 'correct', confidence: 0.99, reasoning: 'ok' }; },
+    });
+    expect(judged).toEqual([941]);
+    // The hidden take is never priced against the budget either.
+    expect(checked).toHaveLength(1);
+    const inserts = captured.filter(c => c.sql.includes('INSERT INTO take_grade_cache'));
+    expect(inserts.map(c => c.params[0])).toEqual([941]);
+    expect(res.details.verdicts_written).toBe(1);
+  });
+
+  test('a page deleted while the first judge runs prevents the ensemble dispatch and writes no cache row', async () => {
+    const take = buildTake({ id: 942, page_id: 42, page_slug: 'page-42', sinceDate: '2024-01-01', claim: 'Hidden during the first judge call' });
+    let live = true;
+    const { engine, captured } = buildMockEngine({ takes: [take] });
+    engine.listTakes = async (o?: { page_id?: number }) => (o?.page_id !== undefined && !live ? [] : [take]);
+    let ensembleCalls = 0;
+    const ensembleJudge: JudgeFn = async () => { ensembleCalls += 1; return { verdict: 'correct', confidence: 0.9, reasoning: 'ok' }; };
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      useEnsemble: true,
+      ensembleJudges: ['model-a', 'model-b', 'model-c'].map(modelId => ({ modelId, fn: ensembleJudge })),
+      evidenceRetriever: async () => 'ev-942',
+      judge: async () => { live = false; return { verdict: 'correct', confidence: 0.8, reasoning: 'borderline' }; },
+    });
+    expect(ensembleCalls).toBe(0);
+    expect(res.details.ensemble_invoked).toBe(0);
+    expect(captured.filter(c => c.sql.includes('INSERT INTO take_grade_cache'))).toHaveLength(0);
+    expect(res.details.verdicts_written).toBe(0);
+  });
+
+  test('editing a parked take\'s claim and failing once persists attempts 1, not the old parked entry', async () => {
+    const { JudgeParseError, takeClaimSig } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const original = buildTake({ id: 950, sinceDate: '2024-01-01', claim: 'Original parked claim' });
+    const edited = { ...original, claim: 'Edited claim after parking' };
+    const { engine } = buildMockEngine({ takes: [edited] });
+    const store = withConfigStore(engine, { '950': parkedEntry({ claim_sig: takeClaimSig(original), call_opts_sig: '800:off:-' }) });
+    let judgeCalls = 0;
+    await runPhaseGradeTakes(buildCtx(engine), {
+      model: SONNET,
+      nowMs: Date.parse('2026-06-01T00:00:00.000Z'),
+      evidenceRetriever: async () => 'stable-ev',
+      judge: async () => { judgeCalls += 1; throw new JudgeParseError({ stopReason: 'length', outputTokens: 800, responseChars: 10 }); },
+    });
+    expect(judgeCalls).toBe(1);
+    const entry = savedBackoff(store)['950']!;
+    expect(entry.attempts).toBe(1);
+    expect(entry.parked).toBeUndefined();
+    expect(entry.claim_sig).toBe(takeClaimSig(edited));
+    expect(entry.backoff_until).toBe('2026-06-02T00:00:00.000Z');
+  });
+
+  test('a changed judge call-options fingerprint unparks a parked entry, and an entry stored without one stays parked', async () => {
+    const { takeClaimSig } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const changed = buildTake({ id: 951, sinceDate: '2024-01-01', claim: 'Parked under the old output cap' });
+    const legacy = buildTake({ id: 952, sinceDate: '2024-01-02', claim: 'Parked before fingerprints existed' });
+    const { engine } = buildMockEngine({ takes: [changed, legacy] });
+    const store = withConfigStore(engine, {
+      '951': parkedEntry({ claim_sig: takeClaimSig(changed), call_opts_sig: '600:off:-' }),
+      '952': parkedEntry({ claim_sig: takeClaimSig(legacy) }),
+    });
+    const judged: number[] = [];
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      model: SONNET,
+      evidenceRetriever: async () => 'stable-ev',
+      judge: async ({ take }) => { judged.push(take.id); return { verdict: 'correct', confidence: 0.9, reasoning: 'parses now' }; },
+    });
+    expect(judged).toEqual([951]);
+    expect(res.details.backoff_skipped).toBe(1);
+    expect(Object.keys(savedBackoff(store))).toEqual(['952']);
+  });
+
+  test('a parse failure records the call-options fingerprint, and a later failure under new options starts at attempt 1', async () => {
+    const { GradeParseBackoff, JudgeParseError, takeClaimSig } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const store = new Map<string, string>();
+    const fakeEngine = {
+      async getConfig(k: string) { return store.get(k) ?? null; },
+      async setConfig(k: string, v: string) { store.set(k, v); },
+    } as unknown as BrainEngine;
+    const err = new JudgeParseError({ stopReason: 'length', outputTokens: 800, responseChars: 10 });
+    const take = { id: 953, claim: 'x', holder: 'world', since_date: '2024-01-01' };
+    const key = { takeId: 953, evidenceSig: 's', judgeModelId: 'm', promptVersion: 'v', claimSig: takeClaimSig(take) };
+    const nowMs = Date.parse('2026-06-01T00:00:00.000Z');
+    const first = await GradeParseBackoff.load(fakeEngine);
+    for (let i = 0; i < 4; i++) first.recordFailure({ ...key, callOptsSig: '800:off:-' }, err, nowMs + i);
+    await first.save(fakeEngine, nowMs);
+    expect(savedBackoff(store)['953']).toMatchObject({ attempts: 4, parked: true, call_opts_sig: '800:off:-' });
+
+    const second = await GradeParseBackoff.load(fakeEngine);
+    expect(second.skipReason(take, 'm', 'v', nowMs, '800:off:-')).toBe('parked');
+    expect(second.skipReason(take, 'm', 'v', nowMs, '4096:-:low')).toBeNull();
+    second.recordFailure({ ...key, callOptsSig: '4096:-:low' }, err, nowMs + 10);
+    await second.save(fakeEngine, nowMs + 10);
+    const entry = savedBackoff(store)['953']!;
+    expect(entry.attempts).toBe(1);
+    expect(entry.parked).toBeUndefined();
+    expect(entry.call_opts_sig).toBe('4096:-:low');
+  });
+
+  test('skipping parked takes appends one warning and the run reports warn, not ok', async () => {
+    const { takeClaimSig } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const takes = [960, 961].map(id => buildTake({ id, sinceDate: '2024-01-01', claim: `Parked claim ${id}` }));
+    const { engine } = buildMockEngine({ takes });
+    withConfigStore(engine, Object.fromEntries(takes.map(t => [String(t.id), parkedEntry({ claim_sig: takeClaimSig(t) })])));
+    let calls = 0;
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      model: SONNET,
+      evidenceRetriever: async () => { calls += 1; return 'stable-ev'; },
+      judge: async () => { calls += 1; return { verdict: 'correct', confidence: 0.9, reasoning: 'never runs' }; },
+    });
+    expect(calls).toBe(0);
+    expect(res.status).toBe('warn');
+    const warnings = res.details.warnings as string[];
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('2 take(s) parked');
+    expect(warnings[0]).toContain('grade_takes.parse_backoff');
+  });
+
+  test('saving failure 2,001 beside 2,000 parked entries evicts no parked entry and keeps the new cooldown', async () => {
+    const { GradeParseBackoff, JudgeParseError } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const parked: Record<string, unknown> = {};
+    for (let id = 1; id <= 2000; id++) parked[String(id)] = parkedEntry({ last_failed_at: '2025-01-01T00:00:00.000Z' });
+    const store = new Map<string, string>([['grade_takes.parse_backoff', JSON.stringify(parked)]]);
+    const fakeEngine = {
+      async getConfig(k: string) { return store.get(k) ?? null; },
+      async setConfig(k: string, v: string) { store.set(k, v); },
+    } as unknown as BrainEngine;
+    const nowMs = Date.parse('2026-06-01T00:00:00.000Z');
+    const backoff = await GradeParseBackoff.load(fakeEngine);
+    backoff.recordFailure(
+      { takeId: 2001, evidenceSig: 's', judgeModelId: 'claude-sonnet-5-5', promptVersion: GRADE_TAKES_PROMPT_VERSION, claimSig: 'c' },
+      new JudgeParseError({ stopReason: 'length', outputTokens: 800, responseChars: 10 }), nowMs);
+    await backoff.save(fakeEngine, nowMs);
+    const saved = savedBackoff(store);
+    expect(Object.keys(saved)).toHaveLength(2001);
+    expect(Object.values(saved).filter(e => e.parked === true)).toHaveLength(2000);
+    expect(saved['2001']).toMatchObject({ attempts: 1, backoff_until: '2026-06-02T00:00:00.000Z' });
+  });
+
+  test('an unreadable parse backoff key stops the phase before any evidence retrieval or judge call, with a clear warning', async () => {
+    const { engine, captured } = buildMockEngine({ takes: [buildTake({ id: 970, sinceDate: '2024-01-01' })] });
+    (engine as unknown as Record<string, unknown>).getConfig = async (k: string) => {
+      if (k === 'grade_takes.parse_backoff') throw new Error('transient DB timeout');
+      return null;
+    };
+    let retrievalCalls = 0;
+    let judgeCalls = 0;
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      evidenceRetriever: async () => { retrievalCalls += 1; return 'ev'; },
+      judge: async () => { judgeCalls += 1; return { verdict: 'correct', confidence: 0.9, reasoning: 'never runs' }; },
+    });
+    expect(retrievalCalls).toBe(0);
+    expect(judgeCalls).toBe(0);
+    expect(res.status).toBe('warn');
+    expect(res.details.takes_scanned).toBe(0);
+    expect(res.details.warnings).toEqual(['phase skipped: parse backoff state (grade_takes.parse_backoff) could not be read: transient DB timeout']);
+    expect(captured.filter(c => c.sql.includes('take_grade_cache'))).toHaveLength(0);
   });
 });
