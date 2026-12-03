@@ -65,10 +65,11 @@ name: Rust engine
 #     schedule. It compares committed files with PostgreSQL 18.6 output, which does not drift.
 #     Covered by every push to master.
 #   - The shadow-follow jobs run on every event this workflow runs on except the schedule. The pull_request
-#     path list also names the shadow seed and follow test files and their helpers, and src/commands/init.ts with
-#     the two init test files (the init lane), so a pull request that changes only those files runs it. The push
-#     list does not: the scope job turns the macOS addon cell on for every push, so a push path would start macOS
-#     runs for a Linux-only job. Master pushes that already match
+#     path list also names the shadow seed and follow test files and their helpers, src/commands/init.ts with
+#     the two init test files (the init lane), and init's first-run step, the setup-migration runner, the two setup
+#     migrations that read the catalog and their init test (the init first-run lane), so a pull request that changes
+#     only those files runs it. The push list does not: the scope job turns the macOS addon cell on for every push,
+#     so a push path would start macOS runs for a Linux-only job. Master pushes that already match
 #     (src/shadow/**, rust/** and the others) run it. Covered by those pushes and by every pull request that
 #     changes the test files.
 
@@ -113,6 +114,11 @@ on:
       - 'src/commands/init.ts'
       - 'test/rust-init-db-only.serial.test.ts'
       - 'test/rust-init-embedding-width.serial.test.ts'
+      - 'src/commands/init-first-value.ts'
+      - 'src/commands/setup-migrations.ts'
+      - 'src/commands/migrations/v0_14_0.ts'
+      - 'src/commands/migrations/v0_28_0.ts'
+      - 'test/rust-init-first-run-migrations.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -832,6 +838,42 @@ jobs:
         with:
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
           key: ${{ matrix.target == 'linux-x64-glibc' && needs.linux-addon.outputs.key || steps.addonkey.outputs.value }}
+      # The memory-verb conformance suite on a fresh Rust brain, as test.yml runs it on a fresh PGLite brain. It fails,
+      # never skips: on a missing addon, on a brain init did not make on Rust, on any failed or skipped check, and on a
+      # migrations_pending notice (a fresh brain must start with its migrations done). --synthesize asserts the clean
+      # `unavailable` error, because no LLM key reaches this step.
+      - name: MEMORY_VERBS conformance on a fresh Rust brain (stdio)
+        if: matrix.target == 'linux-x64-glibc'
+        shell: bash
+        run: |
+          set -euo pipefail
+          addon="$PWD/rust/target/addon/gbrain_engine.${{ matrix.target }}.node"
+          if [ ! -f "$addon" ]; then echo "::error::The Rust addon is missing ($addon); this step fails instead of skipping."; exit 1; fi
+          # A new empty home each run, and no provider key from the environment or from a .env file Bun would load
+          # (the parent runs with --no-env-file; the stdio server it spawns would read one from this directory).
+          home=$(mktemp -d "$RUNNER_TEMP/gbrain-conformance-rust.XXXXXX")
+          export GBRAIN_RUST_ENGINE_ADDON="$addon" GBRAIN_HOME="$home"
+          for name in $(compgen -e | grep -E '_API_(KEY|TOKEN)' || true); do unset "$name"; done
+          for f in .env .env.local .env.test .env.production .env.development; do
+            if [ -e "$f" ]; then echo "::error::$f exists; this step must run with no .env file."; exit 1; fi
+          done
+          init="$RUNNER_TEMP/conformance-rust-init.txt" out="$RUNNER_TEMP/conformance-rust.txt" err="$RUNNER_TEMP/conformance-rust-stderr.txt"
+          if ! bun --no-env-file run src/cli.ts init --rust --no-embedding --non-interactive > "$init" 2>&1; then cat "$init"; echo "::error::gbrain init --rust failed."; exit 1; fi
+          if ! grep -Eq '"engine": *"rust"' "$GBRAIN_HOME/.gbrain/config.json"; then cat "$init"; echo "::error::init did not make a Rust brain."; exit 1; fi
+          # Results are read from stdout alone, so server diagnostics on stderr can never count as a passed check.
+          rc=0; bun --no-env-file run src/cli.ts protocol conformance --synthesize > "$out" 2> "$err" || rc=$?
+          cat "$out"; cat "$err" >&2
+          fail=0
+          [ "$rc" = 0 ] || { echo "::error::protocol conformance exited $rc."; fail=1; }
+          if grep -h migrations_pending "$init" "$out" "$err"; then echo "::error::A fresh Rust brain printed a migrations_pending notice."; fail=1; fi
+          summary=$(grep -E '^[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped$' "$out" || true)
+          checks=$(grep -cE '^  [✓✗−] ' "$out" || true)
+          ticks=$(grep -cE '^  ✓ ' "$out" || true)
+          passed=${summary%% passed*}
+          if ! [[ "$summary" =~ ^[1-9][0-9]*\ passed,\ 0\ failed,\ 0\ skipped$ ]] || [ "$checks" != "$passed" ] || [ "$ticks" != "$passed" ] || ! grep -qx CONFORMANT "$out"; then
+            echo "::error::Every conformance check must pass, none skipped (summary: '${summary:-none}', check lines: $checks, passed lines: $ticks)."; fail=1
+          fi
+          exit "$fail"
       # Every engine test file against the built addon, each in its own Bun process (the four store files share one
       # lane, as their step did), as many at once as the runner has CPUs, longest files first. Each lane keeps the
       # environment its own step had before the pool:
@@ -1200,13 +1242,26 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
         run: bash scripts/run-with-receipt.sh rust-cli-init init -- bun test --timeout=240000 test/rust-init-db-only.serial.test.ts test/rust-init-embedding-width.serial.test.ts
-      - name: Fail the PostgreSQL shadow, put and init lanes when no test ran
+      # gbrain init with its first-run step on PGLite, PostgreSQL and Rust brains: each applies the five setup migrations
+      # and prints the same receipt. Here for the same reason as the put lane: the PostgreSQL arm needs the service container.
+      - name: gbrain init first-run setup migrations on PGLite, PostgreSQL and Rust brains
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+        run: bash scripts/run-with-receipt.sh rust-cli-init-first-run init-first-run -- bun test --timeout=300000 test/rust-init-first-run-migrations.serial.test.ts
+      - name: Fail the PostgreSQL shadow, put, init and init first-run lanes when no test ran
         shell: bash
         run: |
           set -euo pipefail
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" shadow-follow-pg
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-put
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-init
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-init-first-run
 
   # Event parity (docs/TESTING.md#event-parity): the schedule runs only `checks`.
   # Check mode only: each command exits 1 if a committed file differs from what PostgreSQL 18.6 produces.
