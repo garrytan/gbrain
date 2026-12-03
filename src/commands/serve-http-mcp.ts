@@ -32,7 +32,7 @@ import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { scopeDeniedError } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
-import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
+import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
 import { buildToolDefs } from '../mcp/tool-defs.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import {
@@ -78,6 +78,8 @@ interface McpRequestState {
   resultRows: ResultRowsMode;
   /** Large pages: the same header marks gbrain's thin client, whose default get_page mode stays whole. Never authority. */
   thinClient: boolean;
+  /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog; keeps legacy request_tools {} object entries. Shape only. */
+  legacyBridgeCatalog: boolean;
   /** GBRA-231: the X-Gbrain-On-Behalf-Of header (a shared agent's audience); bounded by the credential's may_act_for in dispatch. */
   onBehalfOfHeader: string | undefined;
   /** GBRA-498: the X-Gbrain-Room header (the room an answer goes into); it only marks results, never narrows or widens them. */
@@ -210,8 +212,10 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     authInfo.effectiveSurface = surface;
     const surfaceAllowedOps: ReadonlySet<string> | undefined =
       surface === 'full' && authInfo.allowedOperations == null ? undefined : new Set(mcpOperations.map(o => o.name));
-    const thinClient = isGbrainThinClient(req.get(GBRAIN_CLIENT_HEADER));
-    const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient,
+    const clientHeader = req.get(GBRAIN_CLIENT_HEADER);
+    const thinClient = isGbrainThinClient(clientHeader);
+    const legacyBridgeCatalog = isLegacyBridgeCatalogClient(clientHeader);
+    const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog,
       onBehalfOfHeader: req.get(ON_BEHALF_OF_HEADER), roomHeader: req.get(ROOM_HEADER), guestHeader: req.get(GUEST_HEADER), actorHeader: req.get(ACTOR_HEADER), audienceHeader: req.get(QM_AUDIENCE_HEADER),
       userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)) };
     const server = createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
@@ -359,7 +363,7 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
 
 async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, request: CallToolRequest, notifyToolListChanged?: () => Promise<void>): Promise<ToolResult> {
   const { engine, broadcastEvent, logFullParams } = ctx;
-  const { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient } = state;
+  const { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog } = state;
   const { name, arguments: params } = request.params;
   // A server that recovered from status-only mode answers clients still holding the status tool list (never listed).
   const statusMode = name === STATUS_TOOL_NAME ? statusModeOf(engine) : null;
@@ -489,6 +493,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       isListed: async op => advertisedOps([op], surface, await clientAdvertisedSurface(authInfo, engine, ctx.config, ctx.advertise ?? null)).length > 0,
       resultRows,
       ...(thinClient ? { thinClient: true } : {}),
+      ...(legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
       // v0.31 follow-up fix: thread auth so the whoami op (and any
       // future scope-aware handlers) can introspect the caller. The
       // original D12/eE1 refactor moved dispatch into dispatchToolCall

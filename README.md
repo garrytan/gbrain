@@ -1,8 +1,10 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/brand/gbrain-wordmark-light.svg"><img src="docs/images/brand/gbrain-wordmark.svg" alt="GBrain" height="52"></picture></h1>
 
-**GBrain gives your AI agents shared, cited memory over plain Markdown.** Save a decision in Claude Code and find it in Codex, Cursor, or ChatGPT: GBrain indexes Markdown into local PGLite or Postgres with keyword + vector search and a typed knowledge graph—returning cited answers that flag gaps instead of isolated search chunks, over MCP and a CLI.
+**GBrain gives your AI agents shared, cited memory over plain Markdown.** Save a decision in Claude Code and find it in Codex, Cursor, or ChatGPT over MCP or the CLI. The default keyless brain retrieves and cites with keyword search and a typed knowledge graph; synthesis needs a connected agent or a chat API key.
 
-MIT-licensed and free to self-host (starts keyless with local keyword + graph search; add an embedding key for vectors), or managed at [gbrain.io](https://gbrain.io).
+MIT-licensed and free to self-host, or managed at [gbrain.io](https://gbrain.io).
+
+**Status:** `0.x` with frequent releases; `#stable` tracks soaked builds with a 14-day / 2-release deprecation window for documented CLI, MCP, and page contracts ([stability](docs/STABILITY.md)); the opt-in Rust engine is experimental and off by default.
 
 ## What it looks like
 
@@ -20,7 +22,7 @@ Ask a connected agent *(illustrative)*:
 
 > *"What do I need to know before my meeting with Alice tomorrow?"*
 
-GBrain follows links across Alice, Acme, and past meetings—and flags where the record stops:
+Your agent retrieves linked pages across Alice, Acme, and past meetings—returning cited answers that flag gaps:
 
 ```text
 Alice leads engineering at Acme, a Series B fintech [people/alice, companies/acme].
@@ -36,9 +38,9 @@ assuming these items are still open.
 
 | | [Self-hosted](#self-hosted) | [Hosted (gbrain.io)](#hosted-gbrainio) |
 |---|---|---|
-| **Best for** | Local-first ownership, offline keyword + graph search, or your own Postgres + pgvector | Always-on memory across Claude, ChatGPT, Codex, and Cursor with nothing to host |
-| **Storage & keys** | Local PGLite (zero API keys; add an embedding key for vector search) or Postgres + pgvector | Managed Postgres + pgvector (hybrid search included; paid plans) |
-| **Access** | Local stdio MCP, or remote HTTPS via [Tailscale](docs/guides/remote-mcp.md) | Native HTTPS OAuth (notes hosted on gbrain.io) |
+| **Best for** | Local-first ownership, offline keyword + graph retrieval, or your own Postgres | Always-on memory across Claude, ChatGPT, Codex, and Cursor with nothing to host |
+| **Engine & keys** | Local PGLite (default, zero keys: keyword + typed graph) or Postgres + pgvector; add an embedding key for hybrid search on either, or a chat key for CLI `think` | Managed Postgres + pgvector (hybrid keyword + vector search and typed graph included; paid plans) |
+| **Access** | Local stdio MCP + CLI, or remote HTTPS via [Tailscale](docs/guides/remote-mcp.md) | Native HTTPS OAuth (notes hosted on gbrain.io) |
 
 *Prefer your coding agent to handle setup? Point it at [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md).*
 
@@ -101,18 +103,13 @@ Client guides: [Claude Desktop](docs/mcp/CLAUDE_DESKTOP.md) · [OpenClaw](docs/m
 # Isolated offline sample brain: 15 company pages, prints cited answers, touches no personal files
 gbrain sources demo company-brain
 
-# Index a Markdown folder keyless (--no-embed skips vector embeddings) and search it
+# Index a Markdown folder keyless (--no-embed skips embeddings), search it, and inspect graph edges
 gbrain import <path-to-markdown-folder> --no-embed
 gbrain search "pricing"
+gbrain backlinks <slug>    # typed incoming links from [[wikilinks]] & frontmatter (e.g. companies/acme)
 ```
 
-Optional—for standalone CLI synthesis, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in your environment (over MCP, your agent uses its own model):
-
-```bash
-gbrain think "what did we decide about pricing?"
-```
-
-For vector embeddings, Git sync, or Postgres + pgvector, see [docs/INSTALL.md](docs/INSTALL.md) and [move to Postgres](docs/guides/move-to-postgres.md).
+The default keyless brain retrieves and cites (`search`, `backlinks`, `get`); synthesis needs a connected agent over MCP (uses its own model) or a chat key (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) for standalone CLI `gbrain think "what did we decide about pricing?"`. For vector embeddings, Git sync, or Postgres + pgvector, see [docs/INSTALL.md](docs/INSTALL.md) and [move to Postgres](docs/guides/move-to-postgres.md).
 
 ### Hosted (gbrain.io)
 
@@ -141,6 +138,7 @@ Cursor and other HTTP MCP clients connect to `https://gbrain.io/mcp` ([client co
 | **Raw Markdown + grep** | Zero setup; strong on single-user exact text lookups | Hybrid keyword + vector ranking, typed entity graph, and server-enforced team permissions |
 | **Plain RAG** | Simple chunk-embed-retrieve pipeline | Graph traversal across linked pages, gap-aware synthesis, and source trust labels (separating your notes from untrusted email/web text) |
 | **Standalone vector DB** | Fast semantic similarity search | Plain Markdown files stay on disk, Git-diffable and rebuildable alongside full-text search and typed links |
+| **Memory products (Mem0, Zep, Letta)** | Managed APIs and SDKs for conversational agent memory | Plain Markdown on disk (Git-diffable, rebuildable), keyless local PGLite, and per-page permissions; published LongMemEval scores aren't comparable across vendors (different readers, judges, and budgets, self-reported—see [docs/proof.md](docs/proof.md#not-comparable-other-memory-systems-longmemeval-numbers)) |
 
 ### Measured benchmarks
 
@@ -154,6 +152,8 @@ Six comparisons from [gbrain-evals](https://github.com/garrytan/gbrain-evals) (c
 | **Planted false claims** (100 scenarios, 600 sessions) | 10.2% adopted (plain Postgres) | **2.8% adopted** | −7.3 pts (paired) with trust labels |
 | **Very long chat logs — BEAM-10M** (199 questions) | **67.4%** (agent with grep) | 55.2% | **GBrain behind by 12.2 pts** |
 | **Window-sized chats — LoCoMo** (200 questions) | **84.2%** (whole conversation pasted) | 80.0% | **GBrain behind by 4.2 pts** |
+
+**Builds & caveats:** Measured across separate builds—row 1 on `v0.60.613.0` (one person's private brain), row 2 on `v0.60.95.0` (LongMemEval-S was a development set, not held-out), row 3 on `51f865d78`, row 4 on `v0.60.110.0`, row 5 on `v0.60.748.0`, and row 6 on `v0.60.138.0` (LoCoMo also informed tuning). Full dates, judges, and 95% intervals live in [docs/proof.md](docs/proof.md).
 
 **When not to use GBrain:** Skip it if your notes fit inside one prompt window, or if you are a single user grepping huge chat logs with no need for shared access or permissions ([what you'd build without GBrain](docs/guides/what-youd-build.md)).
 

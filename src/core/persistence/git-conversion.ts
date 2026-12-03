@@ -332,7 +332,7 @@ function unreadableRoot(root: string): UnreadableRootReason | null {
  * read (gone, unmounted, not a directory, no permission, a symlink loop) refuses source_root_unreadable, never a raw
  * filesystem or Git error and never a checkout refusal whose fix would create a repository there.
  */
-async function assertConversionCheckout(sourceId: string, root: string): Promise<void> {
+async function assertConversionCheckout(sourceId: string, root: string, worktreeRoot: string): Promise<void> {
   const unreadable = unreadableRoot(root);
   if (unreadable) {
     throw opError('source_root_unreadable', `Source ${sourceId}'s registered root ${root} ${ROOT_STATE[unreadable]}, so nothing was read or written.`,
@@ -342,7 +342,7 @@ async function assertConversionCheckout(sourceId: string, root: string): Promise
   }
   if (classifyGitCheckout(root) === 'unknown') return;
   let code: 'git_checkout_required' | 'git_branch_unborn';
-  try { await inspectDurabilityCheckout(root); return; }
+  try { await inspectDurabilityCheckout(root, worktreeRoot); return; }
   catch (error) {
     if (!(error instanceof OperationError)) throw error;
     if (error.code === 'git_detached_head') return;
@@ -371,7 +371,7 @@ const strictContext = (context: ManagedSyncContext): ManagedSyncContext => ({ ..
 export async function planGitConversion(engine: BrainEngine, sourceId: string, opts: { decisions?: ConversionDecision[] } = {}): Promise<GitConversionPlan> {
   const [source, binding] = await readManagedSyncRows(engine, sourceId);
   const owned = syncOwnerBinding(source, binding, hostIdFor(engine));
-  if (owned) await assertConversionCheckout(sourceId, resolve(owned.local_path, owned.relative_path));
+  if (owned) await assertConversionCheckout(sourceId, resolve(owned.local_path, owned.relative_path), owned.local_path);
   const context = await resolveManagedSyncContext(engine, { sourceId, noPull: true, dryRun: true });
   const pages: GitGapPage[] = [];
   const equal = new Map<string, PageRevision>();

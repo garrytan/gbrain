@@ -8,6 +8,7 @@
 import { normalizeSlug } from '../utils.ts';
 import type { Operation, OperationContext } from './contract.ts';
 import { fenceTranscriptText, quotesStored, unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { loadOperatorMeetings } from '../search/operator-meetings.ts';
 import { enforceClientSlugFence, readPolicyOpts } from './context.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
@@ -88,10 +89,12 @@ const get_tags: Operation = {
     });
     if (ctx.remote === false || tags.length === 0) return tags;
     // #8384: a remote reader gets a quoted page's tags quoted, as get_page and fetch return them.
-    const pages = await ctx.engine.executeRaw<{ type: string | null; trust_tier: string | null }>(
-      'SELECT type, trust_tier FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) AND deleted_at IS NULL',
+    const pages = await ctx.engine.executeRaw<{ id: number | string; source_id: string; slug: string; type: string | null; trust_tier: string | null }>(
+      'SELECT id, source_id, slug, type, trust_tier FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) AND deleted_at IS NULL',
       [p.slug, policy.sourceIds?.length ? policy.sourceIds : [policy.sourceId ?? 'default']]);
-    return pages.length && pages.every(r => !quotesStored(r.type, r.trust_tier)) ? tags : tags.map(t => fenceTranscriptText(t, p.slug as string));
+    // GST-4961: a verified operator-authored meeting's tags are the operator's, quoted by the page's tier alone.
+    const own = await loadOperatorMeetings(ctx.engine, pages.map(r => ({ ...r, page_id: Number(r.id) })));
+    return pages.length && pages.every(r => !quotesStored(r.type, r.trust_tier, own.ids.has(Number(r.id)))) ? tags : tags.map(t => fenceTranscriptText(t, p.slug as string));
   },
   scope: 'read',
   cliHints: { name: 'tags', positional: ['slug'] },
