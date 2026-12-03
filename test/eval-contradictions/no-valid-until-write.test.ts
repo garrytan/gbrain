@@ -100,6 +100,7 @@ const VALID_UNTIL_WRITE_ALLOWLIST: ReadonlySet<string> = new Set([
   'src/core/persistence/prepared-maintenance.ts',
   'src/core/postgres-engine.ts',
   'src/core/pglite-engine.ts',
+  'src/core/pglite-fresh-schema.generated.ts', // GST-4901: generated fresh-PGLite SQL mirror of allow-listed facts/withdrawal-schema.ts and facts/insert-guard-schema.ts triggers
   'src/core/repair/consolidate-ties.ts',
   'src/core/repair/unwithdrawn-facts.ts',
 ]);

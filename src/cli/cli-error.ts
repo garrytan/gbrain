@@ -10,6 +10,7 @@
  */
 import { cliRenderContext, renderCliError, renderNotice, type Action, type AgentEnvelope, type Notice } from '../core/agent-output.ts';
 import { renderCliNotices } from '../core/agent-markers.ts';
+import { isHumanStderr } from '../core/interaction.ts';
 import { jsonGuardActive, jsonRequested, noteRenderedErrorCode, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { opError, type OpErrorOpts, type OperationError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
@@ -111,7 +112,7 @@ export async function exitOnRepairFailed<T>(open: () => Promise<T>): Promise<T> 
  * stderr, as `Note [code]` lines on a TTY or an `[AGENT]` block otherwise.
  */
 export function writeCliNotice(n: Notice): void {
-  const out = renderCliNotices([renderNotice(n, cliRenderContext())], { json: false, tty: process.stderr.isTTY === true, stdoutIsData: true });
+  const out = renderCliNotices([renderNotice(n, cliRenderContext())], { json: false, tty: isHumanStderr(), stdoutIsData: true });
   try { if (out.stderr) process.stderr.write(out.stderr); } catch { /* stderr gone */ }
 }
 
