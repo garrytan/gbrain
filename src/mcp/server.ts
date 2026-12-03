@@ -293,6 +293,10 @@ function stdioSurfaceSession(
       process.stderr.write(`[gbrain-serve] surface_widened from=${from} to=${to} op=request_tools added=${added.length}\n`);
       Promise.resolve(server()?.sendToolListChanged()).catch(() => { /* best-effort */ });
     },
+    onEnablePack: ({ pack, added }) => {
+      process.stderr.write(`[gbrain-serve] pack_enabled pack=${pack} op=request_tools added=${added.length}\n`);
+      Promise.resolve(server()?.sendToolListChanged()).catch(() => { /* best-effort */ });
+    },
   });
   let pending: Notice | null = opts.invalidSurfaceEnv ? surfaceEnvInvalidNotice(opts.invalidSurfaceEnv, session.surface, session.source) : null;
   const finishResult = (result: ToolResult, dispatchRenderContext: DispatchModule['dispatchRenderContext']): ToolResult => {
@@ -430,7 +434,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
         if (verified.remote) scopes = verified.grant.scopes;
       } catch {}
     }
-    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId,
+    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId, ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
       available_operations: available,
       administration: mcpAdministrationGuidance(),
       shared_skills: { protocol_version: 2, catalog: available.includes('list_skills') && available.includes('get_skill'),

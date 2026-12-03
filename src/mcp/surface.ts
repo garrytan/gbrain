@@ -39,6 +39,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
 import { isMcpSurface, type McpSurface } from '../core/mcp-surface-names.ts';
 export { isMcpSurface, type McpSurface };
+import { isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec } from './packs.ts';
+export { isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec };
 import { opError } from '../core/ops/contract.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../core/minions/tools/brain-tool-allowlist.ts';
 import { flagValues } from '../core/direct-pool-profile.ts';
@@ -119,22 +121,12 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   // capture, so subagents do not gain a new write tool).
   'edit_page',
   'get_write_request', 'list_write_requests', 'cancel_write_request',
-  'list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset',
-  'join_brain', 'sync_brain_skills', 'leave_brain', 'put_skill', 'delete_skill',
   // The dismissal for the coaching notices starter sessions receive (onboarding, features).
   'mute_notice',
   // GBRA-219: the per-conversation memory switch rides next to remember.
   'memory_conversation_mode',
-  // Agent platform H1: "what's at risk at home" is a daily-driver read (a direct literal, so subagents gain nothing).
-  'household_due',
-  // Three-features PR 1: what needs the user this week at home and on their teams (a direct literal, so subagents gain nothing).
-  'at_risk',
   // Agent platform C2: the user's correction saves a standing rule and fixes the fact (a direct literal, so subagents gain nothing).
   'correct',
-  // Value ledger (GST-4183): read one action back by action_id or request_id, the reconciliation step after a lost response (read-only, a direct literal).
-  'get_action',
-  // Three-features PR 3b (decision F): ask the agent policy before an outside action, and record it after (direct literals, so subagents gain nothing).
-  'policy_check', 'log_action',
   // GST-4628: deterministic zero-LLM entity conflict and timeline views join starter (direct literals, so subagents gain nothing).
   'find_conflicts', 'entity_timeline',
 ]);
@@ -158,8 +150,6 @@ export const ALWAYS_INCLUDED_STARTER_OPS: ReadonlySet<string> = new Set([
   // evicting it as a zero-usage newcomer.
   'capture',
   'get_write_request', 'list_write_requests', 'cancel_write_request',
-  'list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset',
-  'join_brain', 'sync_brain_skills', 'leave_brain', 'put_skill', 'delete_skill',
 ]);
 
 /**
@@ -287,7 +277,6 @@ function starterParams<T extends OperationMeta>(op: T): T {
 }
 
 const WINDOW = 'A window or part of the same page body that get_page already returns whole; gbrain\'s own large-page reads, next calls and refusals name it.';
-const SKILL = 'Sent by gbrain\'s shared-skill follower and named in its fixes; catalog reads stay confined to the grant.';
 const NARROW = 'Only narrows the read to sources the grant already reads, as search\'s listed source_ids does.';
 const LIST_FILTER = 'The starter list_pages description names it; it only filters pages the caller can already list.';
 const FULL_ROWS = 'The starter tool description and the lean-row contract name fields: "full" to restore every row field.';
@@ -340,9 +329,6 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE,
     profile: 'The brain-ops skill names it and gbrain profile on a thin client sends it; it adds only the caller\'s own profile, read at the caller\'s scope.',
   },
-  list_skills: { schema_version: SKILL, cursor: SKILL, source_id: SKILL },
-  get_skill: { schema_version: SKILL, qualified_id: SKILL, expected_brain_id: SKILL, source_incarnation: SKILL, pack_id: SKILL, revision: SKILL },
-  get_skill_asset: { source_incarnation: SKILL, pack_id: SKILL, qualified_id: SKILL, expected_brain_id: SKILL },
 };
 
 /**
@@ -650,18 +636,38 @@ export interface StdioSurfaceState {
   readonly readOnly: boolean;
   /** `mcp.allow_session_widen` as last resolved (boot, then each request_tools call). */
   widenAllowed: boolean;
+  /** Opt-in tool packs loaded into this stdio session via `request_tools { pack }`. */
+  readonly enabledPacks: ReadonlySet<ToolPackName>;
   surfacedOps: OperationMeta[];
   allowedOps: ReadonlySet<string> | undefined;
   widen(to: McpSurface): { from: McpSurface; to: McpSurface; added: string[] };
+  enablePack(pack: ToolPackName): { pack: ToolPackName; alreadyEnabled: boolean; added: string[] };
 }
 
 export function createStdioSurfaceState(
   ops: OperationMeta[],
-  init: { surface: McpSurface; source: SurfaceSource; readOnly: boolean; onWiden?: (change: { from: McpSurface; to: McpSurface; added: string[] }) => void },
+  init: {
+    surface: McpSurface;
+    source: SurfaceSource;
+    readOnly: boolean;
+    onWiden?: (change: { from: McpSurface; to: McpSurface; added: string[] }) => void;
+    onEnablePack?: (change: { pack: ToolPackName; added: string[] }) => void;
+  },
 ): StdioSurfaceState {
+  const enabledPacks = new Set<ToolPackName>();
   const compute = (surface: McpSurface) => {
-    const surfacedOps = filterOpsForSurface(ops, surface).filter(op => !init.readOnly || isReadOnlyOperation(op));
-    const allowedOps = init.readOnly ? new Set(surfacedOps.map(op => op.name)) : surface === 'full' ? undefined : allowedOpNames(ops, surface);
+    const base = filterOpsForSurface(ops, surface);
+    const merged = surface !== 'full' && enabledPacks.size > 0
+      ? (() => {
+          const baseNames = new Set(base.map(op => op.name));
+          const packNames = new Set<string>();
+          for (const p of enabledPacks) for (const name of packOps(p)) packNames.add(name);
+          const extras = ops.filter(op => packNames.has(op.name) && !baseNames.has(op.name));
+          return [...base, ...extras];
+        })()
+      : base;
+    const surfacedOps = merged.filter(op => !init.readOnly || isReadOnlyOperation(op));
+    const allowedOps = init.readOnly ? new Set(surfacedOps.map(op => op.name)) : surface === 'full' ? undefined : new Set(surfacedOps.map(op => op.name));
     return { surface, surfacedOps, allowedOps };
   };
   const state: StdioSurfaceState = {
@@ -669,6 +675,7 @@ export function createStdioSurfaceState(
     registered: init.surface,
     readOnly: init.readOnly,
     widenAllowed: true,
+    enabledPacks,
     ...compute(init.surface),
     widen(to) {
       const from = state.surface;
@@ -677,6 +684,15 @@ export function createStdioSurfaceState(
       const change = { from, to, added: state.surfacedOps.filter(op => !before.has(op.name)).map(op => op.name) };
       init.onWiden?.(change);
       return change;
+    },
+    enablePack(pack) {
+      const alreadyEnabled = enabledPacks.has(pack);
+      const before = new Set(state.surfacedOps.map(op => op.name));
+      enabledPacks.add(pack);
+      Object.assign(state, compute(state.surface));
+      const added = state.surfacedOps.filter(op => !before.has(op.name)).map(op => op.name);
+      if (added.length > 0) init.onEnablePack?.({ pack, added });
+      return { pack, alreadyEnabled, added };
     },
   };
   return state;

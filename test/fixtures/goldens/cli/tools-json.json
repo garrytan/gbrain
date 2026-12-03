@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348451,
-    "stdoutSha256": "0ef8c24f27c4e1558bd626419595928e8dbaeb964b61edc86b5490a5fa7c903a",
+    "stdoutBytes": 348564,
+    "stdoutSha256": "6dd457410ca53da8d76cf05f04fcc8643d7298e93d8184c34bd69aec98f6e723",
     "toolNames": [
       "remember",
       "entity",
@@ -7307,20 +7307,30 @@
         "scope": "read"
       },
       {
-        "description": "More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).",
+        "description": "Tools: {} lists catalog; {tools} schemas; {pack} opt-in pack; {surface} widens.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
         "name": "request_tools",
         "parameters": {
+          "pack": "string?",
           "surface": "string?",
           "tools": "array?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "pack": {
+              "description": "Opt-in pack.",
+              "enum": [
+                "household",
+                "action-policy",
+                "skills"
+              ],
+              "type": "string"
+            },
             "surface": {
-              "description": "stdio: this session only.",
+              "description": "Surface.",
               "enum": [
                 "verbs",
                 "starter",
@@ -7329,7 +7339,7 @@
               "type": "string"
             },
             "tools": {
-              "description": "Tool names to fetch.",
+              "description": "Tool names.",
               "items": {
                 "type": "string"
               },

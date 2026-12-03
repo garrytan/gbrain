@@ -20,7 +20,7 @@ import type { Action, McpCall } from '../core/agent-output.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
 import { cliEquivalent } from '../core/ops/cli-equivalent.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
-import { clampSurface, filterOpsForSurface, isReadOnlyOperation, itemParamKeys, paramCallable, paramCeiling, paramValueOffSurface, surfaceWiderThan, type McpSurface } from './surface.ts';
+import { clampSurface, filterOpsForSurface, isReadOnlyOperation, itemParamKeys, packForOp, paramCallable, paramCeiling, paramValueOffSurface, surfaceWiderThan, type McpSurface } from './surface.ts';
 
 export { itemParamKeys, paramCallable };
 
@@ -86,6 +86,15 @@ export function hiddenToolHint(
     return { suggestion: `${why} CLI equivalent: \`${argv.join(' ')}\`.`, fix: { argv, consent: [], actor: 'agent', requires_exclusive: false, why, ...inputs } };
   }
   if (route.kind === 'widen') {
+    const pack = packForOp(name);
+    if (pack) {
+      const why = `${name} is in the opt-in '${pack}' pack, which is not loaded on this session's ${surface} tool surface. `
+        + `Call request_tools {"pack":"${pack}"} to load the ${pack} pack into this session (no restart; nothing is written), then call ${name} by name. ${PERSISTENT_ROUTE}`;
+      return {
+        suggestion: `${why} CLI equivalent: \`${argv.join(' ')}\`.`,
+        fix: { mcp: { tool: 'request_tools', arguments: { pack } }, argv, consent: [], actor: 'agent', requires_exclusive: false, why, ...inputs },
+      };
+    }
     const why = `${name} exists, but this session serves the ${surface} tool surface, which does not include it. `
       + `Call request_tools {"surface":"${route.surface}"} to add it to this session (no restart; nothing is written), then call ${name} by name. ${PERSISTENT_ROUTE}`;
     return {
