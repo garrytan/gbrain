@@ -16,7 +16,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { extractPageLinks, inferLinkType, type SlugResolver } from '../src/core/link-extraction.ts';
 import { extractNerLinks } from '../src/core/extract-ner.ts';
 import { extractLinksFromFile, runExtract } from '../src/commands/extract.ts';
-import { setCliOptions } from '../src/core/cli-options.ts';
+import { _resetCliOptionsForTest, setCliOptions } from '../src/core/cli-options.ts';
+import { _resetPackCacheForTests } from '../src/core/schema-pack/registry.ts';
 
 const ALICE = 'people/alice-example';
 const FUND = 'companies/fund-a';
@@ -103,6 +104,93 @@ describe('inferred link edge direction and type — person works at fund that in
       expect(edges).toContain(`${ALICE} --works_at-> ${FUND}`);
       expect(edges).not.toContain(`${ALICE} --invested_in-> ${FUND}`);
       expect(edges).not.toContain(`${ALICE} --invested_in-> ${ACME}`);
+    });
+
+    test('comma-separated and parenthetical person bio clauses keep founded, works_at, advises, and invested_in', async () => {
+      expect(await extractEdges(ALICE, 'person', `After leaving [[${FUND}]], founded [[${ACME}]].`))
+        .toContain(`${ALICE} --founded-> ${ACME}`);
+      expect(await extractEdges(ALICE, 'person', `Previously at [[${FUND}]], now CEO of [[${ACME}]].`))
+        .toContain(`${ALICE} --works_at-> ${ACME}`);
+      expect(await extractEdges(ALICE, 'person', `Co-founded [[${FUND}]], advises [[${ACME}]].`))
+        .toContain(`${ALICE} --advises-> ${ACME}`);
+      expect(await extractEdges(ALICE, 'person', `Worked at [Fund A](${FUND}.md), invested in [Acme](${ACME}.md).`))
+        .toContain(`${ALICE} --invested_in-> ${ACME}`);
+      expect(await extractEdges(ALICE, 'person', `Partner at [[${FUND}]] (previously worked at [[${ACME}]]).`))
+        .toContain(`${ALICE} --works_at-> ${ACME}`);
+      expect(await extractEdges(ALICE, 'person', `Introduced by [[people/bob-example]], invested in [[${ACME}]].`))
+        .toContain(`${ALICE} --invested_in-> ${ACME}`);
+    });
+
+    test('unlinked org in delegated relative clause does not leak outer works_at or founded onto portfolio company', async () => {
+      expect(await extractEdges(ALICE, 'person', `Alice Example is a partner at Other Fund, which invested in [[${ACME}]].`))
+        .toEqual([`${ALICE} --mentions-> ${ACME}`]);
+      expect(await extractEdges(ALICE, 'person', `Alice Example works at a venture firm that invested in [[${ACME}]].`))
+        .toEqual([`${ALICE} --mentions-> ${ACME}`]);
+      expect(await extractEdges(ALICE, 'person', `Alice Example works at Fund A, whose portfolio includes [[${ACME}]].`))
+        .toEqual([`${ALICE} --mentions-> ${ACME}`]);
+      expect(await extractEdges(ALICE, 'person', `Alice Example founded a fund that invested in [[${ACME}]].`))
+        .toEqual([`${ALICE} --mentions-> ${ACME}`]);
+    });
+
+    test('fund-employment titles near investor or board wording keep works_at instead of falling through to invested_in', async () => {
+      for (const line of [
+        `Alice Example is an investing partner at [[${FUND}]].`,
+        `Alice Example is an investor and partner at [[${FUND}]].`,
+        `Alice Example is an angel investor and partner at [[${FUND}]].`,
+        `Alice Example is a board member and partner at [[${FUND}]].`,
+        `Alice Example is an investing principal at [[${FUND}]].`,
+      ]) {
+        const edges = await extractEdges(ALICE, 'person', line);
+        expect(edges).toEqual([`${ALICE} --works_at-> ${FUND}`]);
+      }
+    });
+
+    test('aliased wikilinks and heading or bullet prefixes still suppress company-subject investments on person page', async () => {
+      for (const body of [
+        `Alice Example is a partner at [[${FUND}|Fund A]]. [[${FUND}|Fund A]] invested in [[${ACME}|Acme Example]].`,
+        `## Notes\n[[${FUND}]] invested in [[${ACME}]].`,
+        `## Investments\n- [[${FUND}]] invested in [[${ACME}]].`,
+        `Alice Example works at [[${FUND}]].\n- [[${FUND}]] invested in [[${ACME}]].`,
+      ]) {
+        const edges = await extractEdges(ALICE, 'person', body);
+        expect(edges).not.toContain(`${ALICE} --invested_in-> ${ACME}`);
+        expect(edges).not.toContain(`${ALICE} --invested_in-> ${FUND}`);
+      }
+    });
+
+    test('post-link first check, into, portfolio company of other fund, and passive backed-by-other-fund do not emit invested_in', async () => {
+      expect(await extractEdges(ALICE, 'person', `Alice Example is a partner at [[${FUND}]], which wrote the first check into [[${ACME}]].`))
+        .toEqual(expect.arrayContaining([`${ALICE} --works_at-> ${FUND}`, `${ALICE} --mentions-> ${ACME}`]));
+      expect(await extractEdges(ALICE, 'person', `Alice Example works at [[${ACME}]], a portfolio company of Other Fund.`))
+        .toEqual([`${ALICE} --works_at-> ${ACME}`]);
+      expect(await extractEdges(ALICE, 'person', `Met with [[${ACME}]], which is backed by Other Fund.`))
+        .toEqual([`${ALICE} --mentions-> ${ACME}`]);
+      expect(await extractEdges('companies/fund-b', 'company', `[[${ACME}]] is backed by Other Fund.`))
+        .toEqual([`companies/fund-b --mentions-> ${ACME}`]);
+      expect(await extractEdges('companies/fund-b', 'company', `[[${ACME}]] raised from Other Fund.`))
+        .toEqual([`companies/fund-b --mentions-> ${ACME}`]);
+    });
+
+    test('org page relative-clause delegation distinguishes self-link vs other-org link and blocks org->person founded/advises', async () => {
+      expect(await extractEdges(FUND, 'company', `[[companies/other-fund]], which invested in [[${ACME}]].`))
+        .toEqual(expect.arrayContaining([`${FUND} --mentions-> ${ACME}`]));
+      expect(await extractEdges(FUND, 'company', `[[companies/other-fund]], which invested in [[${ACME}]].`))
+        .not.toContain(`${FUND} --invested_in-> ${ACME}`);
+      expect(await extractEdges(FUND, 'company', `[[${FUND}]], which invested in [[${ACME}]].`))
+        .toContain(`${FUND} --invested_in-> ${ACME}`);
+      expect(await extractEdges(FUND, 'company', `[[${ALICE}]] founded Fund A.`))
+        .toEqual([`${FUND} --mentions-> ${ALICE}`]);
+      expect(await extractEdges(FUND, 'company', `Advised by [[${ALICE}]].`))
+        .toEqual([`${FUND} --mentions-> ${ALICE}`]);
+      expect(await extractEdges(FUND, 'company', `[[${ALICE}]] (board advisor).`))
+        .toEqual([`${FUND} --mentions-> ${ALICE}`]);
+      const fsSelfLinks = await extractLinksFromFile(
+        `# Fund A\n\n[[${FUND}]], which invested in [[${ACME}]].\n`,
+        `${FUND}.md`,
+        ALL_SLUGS,
+        { pageTypes },
+      );
+      expect(fsSelfLinks.map(l => `${l.from_slug} --${l.link_type}-> ${l.to_slug}`)).toContain(`${FUND} --invested_in-> ${ACME}`);
     });
 
     test('bare mixed-case wikilink locates the link by anchor instead of falling back to window precedence', async () => {
@@ -238,6 +326,8 @@ describe('inferred link edge direction and type — person works at fund that in
     }, 60_000);
 
     afterAll(async () => {
+      _resetCliOptionsForTest();
+      _resetPackCacheForTests();
       await engine.disconnect();
     });
 
@@ -362,6 +452,83 @@ describe('inferred link edge direction and type — person works at fund that in
       expect(edges).not.toContain(`${FUND} --works_at-> ${ALICE}`);
       expect(edges).not.toContain(`${ACME} --invested_in-> ${FUND}`);
       expect(edges).not.toContain(`${ALICE} --invested_in-> ${ACME}`);
+    });
+
+    test('typed NER handles aliases with shorter surface spans, unlinked org relative clauses, and shared-offset siblings', async () => {
+      await engine.putPage(FUND, {
+        type: 'company',
+        title: 'Fund A Capital Management Partners',
+        compiled_truth: 'A venture firm.',
+        timeline: '',
+        frontmatter: {},
+      });
+      await engine.setPageAliases(FUND, 'default', ['Fund A']);
+      await engine.putPage(ACME, {
+        type: 'company',
+        title: 'Acme Example',
+        compiled_truth: 'A startup.',
+        timeline: '',
+        frontmatter: {},
+      });
+      await engine.putPage(ALICE, {
+        type: 'person',
+        title: 'Alice Example',
+        compiled_truth: 'Alice met with Fund A, which invested in Acme Example. Fund A invested in Acme Example.',
+        timeline: '',
+        frontmatter: {},
+      });
+      await engine.putPage('people/bob-example', {
+        type: 'person',
+        title: 'Bob Example',
+        compiled_truth: 'Bob works at Fund A and invested in Acme Example.',
+        timeline: '',
+        frontmatter: {},
+      });
+      await engine.putPage('people/dana-example', {
+        type: 'person',
+        title: 'Dana Example',
+        compiled_truth: 'Dana works at Unlisted Ventures, which invested in Acme Example.',
+        timeline: '',
+        frontmatter: {},
+      });
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(edges).not.toContain(`${ALICE} --invested_in-> ${ACME}`);
+      expect(edges).toContain(`people/bob-example --works_at-> ${FUND}`);
+      expect(edges).toContain(`people/bob-example --invested_in-> ${ACME}`);
+      expect(edges).not.toContain(`people/dana-example --works_at-> ${ACME}`);
+      expect(edges).not.toContain(`people/dana-example --invested_in-> ${ACME}`);
+    });
+
+    test('typed NER respects rule.target_type and rule.page_type on company-brain pack', async () => {
+      await engine.setConfig('schema_pack', 'company-brain');
+      _resetPackCacheForTests();
+      try {
+        await engine.putPage('meetings/q1-review-example', {
+          type: 'meeting',
+          title: 'Q1 Review Example',
+          compiled_truth: 'Quarterly review.',
+          timeline: '',
+          frontmatter: {},
+        });
+        await engine.putPage(ACME, {
+          type: 'company',
+          title: 'Acme Example',
+          compiled_truth: 'Acme Example discussed Q1 Review Example.',
+          timeline: '',
+          frontmatter: {},
+        });
+
+        await extractNerLinks(engine);
+
+        const edges = await allEdges();
+        expect(edges).not.toContain(`${ACME} --attended-> meetings/q1-review-example`);
+      } finally {
+        await engine.setConfig('schema_pack', 'gbrain-base-v2');
+        _resetPackCacheForTests();
+      }
     });
   });
 });

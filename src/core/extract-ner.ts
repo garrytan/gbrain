@@ -21,7 +21,7 @@ import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-ment
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
 import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
 import { runRegexBounded } from './schema-pack/redos-guard.ts';
-import { edgeTakesVerb, endsWithOtherOrgName, isDelegatedRelativeClause, isPassiveNerBefore, nerClauseBeforeMention } from './link-target-roles.ts';
+import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isDelegatedRelativeClause, isPassiveNerBefore, nerClauseBeforeMention } from './link-target-roles.ts';
 import { loadActivePackForLocalEngine, packSupportsNerInference } from './schema-pack/best-effort.ts';
 import { isQuarantined } from './quarantine.ts';
 import { renderFragment, sqlFragment } from './engine-sql/fragment.ts';
@@ -111,7 +111,12 @@ function inferScopedNerVerb(
   for (const lt of rules) {
     const rule = lt.inference;
     if (!rule || (!rule.page_type && !rule.target_type && !rule.regex)) continue;
-    if (rule.page_type && rule.page_type !== targetType) continue;
+    if (rule.target_type) {
+      if (rule.target_type !== targetType) continue;
+      if (rule.page_type && rule.page_type !== sourceType) continue;
+    } else if (rule.page_type) {
+      if (rule.regex ? rule.page_type !== targetType : rule.page_type !== sourceType) continue;
+    }
     if (!edgeTakesVerb(sourceType, lt.name, targetSlug, targetType)) continue;
     if (!rule.regex) return lt.name;
     let match: RegExpMatchArray | null = null;
@@ -130,7 +135,8 @@ function inferScopedNerVerb(
     const end = start + lastMatch[0].length;
     if (isPassiveNerBefore(lt.name, clause.slice(start))) continue;
     const beforeVerb = clause.slice(0, start);
-    if (isDelegatedRelativeClause(sourceType, beforeVerb, sourceSlug)) continue;
+    if (isDelegatedRelativeClause(sourceType, beforeVerb, sourceSlug, lastMatch[0])) continue;
+    if (crossesDelegatedClause(clause.slice(end))) continue;
     if (sourceType === 'person' && endsWithOtherOrgName(beforeVerb, otherOrgNames)) continue;
     if (!best || end > best.end) best = { verb: lt.name, end };
   }
@@ -229,27 +235,40 @@ export async function extractNerLinks(
     const ordered = [...mentions].sort((a, b) => a.offset - b.offset);
     const seenOrgNames: string[] = [];
     let prevEnd = 0;
-    for (const m of ordered) {
-      const targetType = targetTypeMap.get(`${m.source_id}::${m.slug}`);
-      const clause = nerClauseBeforeMention(body, m.offset, prevEnd, CONTEXT_WINDOW_CHARS);
-      prevEnd = Math.max(prevEnd, m.offset + m.name.length);
-      const verb = inferScopedNerVerb(pack.manifest, page.type, slug, m.slug, targetType, clause, seenOrgNames);
-      if (targetType === 'company' || targetType === 'fund' || (!targetType && m.slug.startsWith('companies/'))) {
-        seenOrgNames.push(m.name);
-      }
-      if (!verb) continue;
+    for (let idx = 0; idx < ordered.length; ) {
+      const groupOffset = ordered[idx]!.offset;
+      let groupEnd = idx + 1;
+      while (groupEnd < ordered.length && ordered[groupEnd]!.offset === groupOffset) groupEnd++;
+      const clause = nerClauseBeforeMention(body, groupOffset, prevEnd, CONTEXT_WINDOW_CHARS);
+      let nextPrevEnd = prevEnd;
+      const groupOrgNames: string[] = [];
+      for (let g = idx; g < groupEnd; g++) {
+        const m = ordered[g]!;
+        const targetType = targetTypeMap.get(`${m.source_id}::${m.slug}`);
+        const spanLen = m.matchLength ?? m.name.length;
+        nextPrevEnd = Math.max(nextPrevEnd, m.offset + spanLen);
+        const verb = inferScopedNerVerb(pack.manifest, page.type, slug, m.slug, targetType, clause, seenOrgNames);
+        if (targetType === 'company' || targetType === 'fund' || (!targetType && m.slug.startsWith('companies/'))) {
+          groupOrgNames.push(m.name);
+          if (m.matchedText && m.matchedText !== m.name) groupOrgNames.push(m.matchedText);
+        }
+        if (!verb) continue;
 
-      batch.push({
-        from_slug: slug,
-        to_slug: m.slug,
-        link_type: verb,
-        link_source: 'mentions',
-        link_kind: 'typed_ner',
-        context: m.name,
-        from_source_id: source_id,
-        to_source_id: m.source_id,
-      });
-      if (batch.length >= BATCH_SIZE) await flush();
+        batch.push({
+          from_slug: slug,
+          to_slug: m.slug,
+          link_type: verb,
+          link_source: 'mentions',
+          link_kind: 'typed_ner',
+          context: m.name,
+          from_source_id: source_id,
+          to_source_id: m.source_id,
+        });
+        if (batch.length >= BATCH_SIZE) await flush();
+      }
+      prevEnd = nextPrevEnd;
+      seenOrgNames.push(...groupOrgNames);
+      idx = groupEnd;
     }
   }
 

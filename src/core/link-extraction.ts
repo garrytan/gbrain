@@ -16,7 +16,7 @@ import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 import { maskLinksFence } from './links-fence.ts';
-import { edgeTakesVerb, hasSentenceBreak, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, locateLinkSpan } from './link-target-roles.ts';
+import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isActiveSubjectBeforeVerb, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, locateLinkSpan } from './link-target-roles.ts';
 import { inSuppressedRange, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
@@ -1421,15 +1421,16 @@ function attachedVerb(context: string, targetSlug?: string, anchor?: number, exp
     if (!ruleOn(r)) continue;
     for (const m of context.matchAll(r.re)) {
       const start = m.index ?? 0; const end = start + m[0].length;
-      if ((end <= linkStart && LINK_MARK_RE.test(context.slice(end, linkStart)) && !coordinated(context.slice(end, linkStart)))
-        || (start >= linkEnd && (LINK_MARK_RE.test(context.slice(linkEnd, start)) || /^\s*(?:(?:with|at|to|for|of|in|on)\s+)?\[/i.test(context.slice(end))))) {
+      const between = end <= linkStart ? context.slice(end, linkStart) : start >= linkEnd ? context.slice(linkEnd, start) : '';
+      if ((end <= linkStart && LINK_MARK_RE.test(between) && !coordinated(between))
+        || (start >= linkEnd && (LINK_MARK_RE.test(between) || /^\s*(?:(?:with|at|to|for|of|in|into|on)\s+)?\[/i.test(context.slice(end))))) {
+        if (start >= linkEnd && !LINK_MARK_RE.test(between) && isActiveSubjectBeforeVerb(r.verb, m[0], between)) otherSubject = true;
         otherLink = true; if (explain) suppressed.push(`${r.id}:other-link`); continue;
       }
-      const between = end <= linkStart ? context.slice(end, linkStart) : start >= linkEnd ? context.slice(linkEnd, start) : '';
       if (between && hasSentenceBreak(between)) { if (explain) suppressed.push(`${r.id}:other-sentence`); continue; }
       if (end <= linkStart && isPassiveInvestmentBefore(r.verb, m[0])) { if (explain) suppressed.push(`${r.id}:passive-direction`); continue; }
-      if (start >= linkEnd && isPostLinkObjectVerb(r.verb, m[0], between, context.slice(end))) { if (explain) suppressed.push(`${r.id}:post-link-object`); continue; }
-      if (end <= linkStart && isDelegatedRelativeClause(pageType, clauseBefore(context, start), pageSlug)) { otherSubject = true; if (explain) suppressed.push(`${r.id}:other-subject`); continue; }
+      if (start >= linkEnd && isPostLinkObjectVerb(r.verb, m[0], between, context.slice(end), pageSlug)) { if (isActiveSubjectBeforeVerb(r.verb, m[0], between)) otherSubject = true; if (explain) suppressed.push(`${r.id}:post-link-object`); continue; }
+      if (end <= linkStart && (isDelegatedRelativeClause(pageType, clauseBefore(context, start), pageSlug, m[0]) || (between && crossesDelegatedClause(between)))) { otherSubject = true; if (explain) suppressed.push(`${r.id}:other-subject`); continue; }
       const veto = unitVerbVeto({ rule: r, context, start, end, investorPrior, linkStart, linkEnd });
       if (veto) { suppressed.push(veto); continue; }
       if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { if (explain) suppressed.push(`${r.id}:target-role`); continue; }
@@ -1499,7 +1500,7 @@ function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: 
   // (then the Chinese rules), over the verbs that belong to this link: in
   // "works at [A] and also advises [B]", A is works_at and B advises.
   const investorPrior = () => pageType === 'person' && PARTNER_ROLE_RE.test(pageText ?? globalContext ?? '');
-  const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType, pageType, pageSlug);
+  const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType, pageType, pageSlug ?? currentPageSlug());
   if (attached?.rule) return out(attached.rule.verb, attached.rule.id, 'attached', attached.suppressed);
   const suppressed = attached?.suppressed ?? [];
   if (attached === undefined) {

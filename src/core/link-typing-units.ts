@@ -144,7 +144,9 @@ export function unitVerbVeto(v: VetoInput): string | null {
   if (typingUnitEnabled('U3')) {
     if (v.rule.id === 'verb.invested_in.board_seat' && !v.investorPrior?.()
       && !U3_INVESTMENT_STATED.test(`${clauseBefore(v.context, v.start)}${v.context.slice(v.start, v.end + 100).split(BREAK)[0]}`)) return 'unit.u3.board_seat_without_investment';
-    if (v.rule.verb === 'works_at' && (boardRoleBeforeLink(v)
+    const matchedText = v.context.slice(v.start, v.end);
+    const isFundRoleTitle = /^(?:(?:(?:general|managing|founding|venture|operating|investment|VC|senior) )?partner (?:at|of)|(?:principal|associate) at)$/i.test(matchedText);
+    if (v.rule.verb === 'works_at' && !isFundRoleTitle && (boardRoleBeforeLink(v)
       || (sameClauseAsLink(v) && boardNearMatch(v.context, v.start, v.end)))) return 'unit.u3.board_wording';
   }
   return null;
