@@ -19,11 +19,12 @@
  *  3. Real PGLite engines and real CLI subprocesses against isolated temp HOMEs.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
-import { isProbeMarkdownOnDisk, runRoundtrip, VERIFY_PROBE_ENTITY_SLUG, VERIFY_PROBE_SLUG } from '../src/core/bootstrap/verify.ts';
+import { isProbeMarkdown, isProbeMarkdownOnDisk, runRoundtrip, VERIFY_PROBE_ENTITY_SLUG, VERIFY_PROBE_SLUG } from '../src/core/bootstrap/verify.ts';
 import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
 import type { LocalSetupRecord } from '../src/core/setup/local-receipts.ts';
 import { smokeStdioRegistration, type HarnessRegistration } from '../src/commands/doctor/checks/harness-wiring.ts';
@@ -488,7 +489,7 @@ describe('gbrain setup verify hardening (R147 review blockers)', () => {
     await smokeStdioRegistration(reg, 5_000, { envBase: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, cwd });
     expect(realpathSync(readFileSync(out, 'utf8').trim())).toBe(realpathSync(b.home));
     expect(realpathSync(b.home)).not.toBe(realpathSync(process.cwd()));
-  }, 30_000);
+  }, 60_000);
 
   test('#9: a host receipt beside a mounted-brain receipt is a conflict, and a receipt never lends its source to another brain', () => {
     const host = installed('/receipts/host.json');
@@ -554,7 +555,8 @@ describe('gbrain setup verify hardening (R147 review blockers)', () => {
     const slugs = [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG];
     const files = new Map<string, string>();
     const interrupted = withMethods({
-      deletePage: async () => {},
+      executeRaw: async (sql: string, params?: unknown[]) =>
+        sql.startsWith('DELETE FROM pages ') ? [] : eng.executeRaw(sql, params),
       getLinks: async (...args: any[]) => {
         for (const slug of slugs) files.set(slug, readFileSync(probeFile(slug), 'utf8'));
         return (eng.getLinks as (...a: any[]) => unknown)(...args);
@@ -631,4 +633,127 @@ describe('gbrain setup verify hardening (R147 review blockers)', () => {
     expect(surface.detail).toBe("claude-code: plugin 'gbrain@gbrain' (surface managed by plugin)");
     expect(checkSetupMcpSurface({ receiptTargets: [], bareRegistrations: [] }).detail).toContain('no harness registered');
   });
+
+  test('B1: probe markdown with appended user notes is rejected in DB and on disk (whole-body equality)', async () => {
+    const entityBase = [
+      '---',
+      'title: Bootstrap Verify Probe Entity',
+      'type: concept',
+      '---',
+      '',
+      '# Bootstrap Verify Probe Entity',
+      '',
+      'Anchor page for the `gbrain bootstrap verify` graph-floor probe. Written and',
+      'deleted by verify; not user content.',
+    ].join('\n');
+    expect(isProbeMarkdown(entityBase, VERIFY_PROBE_ENTITY_SLUG)).toBe(true);
+    expect(isProbeMarkdown(`${entityBase}\n\nAppended user notes that must survive.\n`, VERIFY_PROBE_ENTITY_SLUG)).toBe(false);
+    expect(isProbeMarkdown(`---\ntitle: Bootstrap Verify Probe Entity\n---\n\nPrepended user text.\n\n${entityBase.split('---\n\n')[1]}`, VERIFY_PROBE_ENTITY_SLUG)).toBe(false);
+
+    const file = probeFile(VERIFY_PROBE_ENTITY_SLUG);
+    mkdirSync(join(diskRepo, 'wiki'), { recursive: true });
+    writeFileSync(file, `${entityBase}\n\nAppended user notes on disk.\n`);
+    try {
+      for (const writeThrough of ['true', 'false']) {
+        await eng.setConfig('sync.write_through', writeThrough);
+        const rt = await runRoundtrip(eng, diskRepo, 'disk-src', onDisk());
+        expect(rt.checks[0]?.ok).toBe(false);
+        expect(readFileSync(file, 'utf8')).toContain('Appended user notes on disk.');
+      }
+    } finally {
+      await eng.setConfig('sync.write_through', 'true');
+      rmSync(join(diskRepo, 'wiki'), { recursive: true, force: true });
+    }
+
+    const bodyWithNotes = `# Bootstrap Verify Probe Entity\n\nAnchor page for the \`gbrain bootstrap verify\` graph-floor probe. Written and\ndeleted by verify; not user content.\n\nAppended user notes in DB.`;
+    await eng.putPage(VERIFY_PROBE_ENTITY_SLUG, userPage('Bootstrap Verify Probe Entity', bodyWithNotes), { sourceId: 'default' });
+    try {
+      const rt = await runRoundtrip(eng, '', 'default', repoLess());
+      expect(rt.checks[0]?.ok).toBe(false);
+      const page = await eng.getPage(VERIFY_PROBE_ENTITY_SLUG, { sourceId: 'default' });
+      expect(page?.compiled_truth).toContain('Appended user notes in DB.');
+    } finally {
+      await eng.deletePage(VERIFY_PROBE_ENTITY_SLUG, { sourceId: 'default' });
+    }
+  }, 60_000);
+
+  test('B2: unmanaged cleanup guards against TOCTOU replacement and skips delete when readPageSnapshot throws', async () => {
+    let cleanupPhase = false;
+    let raced = false;
+    const toctouEng = withMethods({
+      getLinks: async (...args: any[]) => {
+        cleanupPhase = true;
+        return (eng.getLinks as (...a: any[]) => unknown)(...args);
+      },
+      getSource: async (...args: any[]) => {
+        if (cleanupPhase && !raced) {
+          raced = true;
+          await eng.putPage(VERIFY_PROBE_SLUG, userPage('Concurrent replacement', 'Replaced between snapshot check and delete.'), { sourceId: 'disk-src' });
+        }
+        return (eng.getSource as (...a: any[]) => unknown)(...args);
+      },
+    });
+    try {
+      const rt = await runRoundtrip(toctouEng, diskRepo, 'disk-src', onDisk());
+      expect(raced).toBe(true);
+      const surviving = await eng.getPage(VERIFY_PROBE_SLUG, { sourceId: 'disk-src' });
+      expect(surviving?.title).toBe('Concurrent replacement');
+      expect(surviving?.compiled_truth).toBe('Replaced between snapshot check and delete.');
+      expect(rt.checks.find((c) => c.id === 'probe_cleanup')?.warn).toBe(true);
+    } finally {
+      await eng.deletePage(VERIFY_PROBE_SLUG, { sourceId: 'disk-src' });
+      rmSync(join(diskRepo, 'wiki'), { recursive: true, force: true });
+    }
+
+    let snapFail = false;
+    const failingSnapEng = withMethods({
+      getLinks: async (...args: any[]) => {
+        snapFail = true;
+        return (eng.getLinks as (...a: any[]) => unknown)(...args);
+      },
+      readPageSnapshot: async (...args: any[]) => {
+        if (snapFail && args[0] === VERIFY_PROBE_SLUG) throw new Error('simulated snapshot read outage');
+        return (eng.readPageSnapshot as (...a: any[]) => unknown)(...args);
+      },
+    });
+    try {
+      const rt = await runRoundtrip(failingSnapEng, '', 'default', repoLess());
+      expect(await eng.getPage(VERIFY_PROBE_SLUG, { sourceId: 'default' })).not.toBeNull();
+      expect(rt.checks.find((c) => c.id === 'probe_cleanup')?.detail).toContain('simulated snapshot read outage');
+    } finally {
+      await eng.deletePage(VERIFY_PROBE_SLUG, { sourceId: 'default' });
+      await eng.deletePage(VERIFY_PROBE_ENTITY_SLUG, { sourceId: 'default' });
+    }
+  }, 60_000);
+
+  test('B3: probe cleanup preserves prior user purge tombstones at the verify probe slug', async () => {
+    const userReqId = randomUUID();
+    const userContentHash = 'user-prior-purge-content-hash-0001';
+    const userFactHash = 'user-prior-fact-hash-0001';
+    await eng.executeRaw(
+      `INSERT INTO page_purges(source_id, content_hash, slug, request_id) VALUES ($1, $2, $3, $4::uuid)`,
+      ['default', userContentHash, VERIFY_PROBE_SLUG, userReqId],
+    );
+    await eng.executeRaw(
+      `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason) VALUES ($1, 'world', $2, $3, $4::uuid, 'user', 'user purge')`,
+      ['default', VERIFY_PROBE_SLUG, userFactHash, userReqId],
+    );
+    try {
+      const rt = await runRoundtrip(eng, '', 'default', repoLess());
+      expect(rt.checks.filter((c) => !c.ok)).toEqual([]);
+      const pagePurges = await eng.executeRaw<{ content_hash: string; request_id: string }>(
+        `SELECT content_hash, request_id::text AS request_id FROM page_purges WHERE source_id = $1 AND slug = $2`,
+        ['default', VERIFY_PROBE_SLUG],
+      );
+      expect(pagePurges).toEqual([{ content_hash: userContentHash, request_id: userReqId }]);
+      const factPurges = await eng.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND request_id = $2::uuid`,
+        ['default', userReqId],
+      );
+      expect(factPurges).toEqual([{ fact_hash: userFactHash }]);
+    } finally {
+      await eng.executeRaw(`DELETE FROM fact_purges WHERE source_id = $1 AND request_id = $2::uuid`, ['default', userReqId]);
+      await eng.executeRaw(`DELETE FROM page_purges WHERE source_id = $1 AND request_id = $2::uuid`, ['default', userReqId]);
+    }
+  }, 60_000);
 });

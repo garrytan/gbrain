@@ -40,7 +40,19 @@ import { execFileSync } from '../spawn.ts';
 import { join, relative, resolve } from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import { operations, type Operation, type OperationContext } from '../operations.ts';
+import {
+  isProbeMarkdown,
+  PROBE_CONTENT,
+  PROBE_ENTITY_CONTENT,
+  PROBE_PROOF,
+  probeHashesFor,
+  VERIFY_MAGIC_TOKEN,
+  VERIFY_PROBE_ENTITY_SLUG,
+  VERIFY_PROBE_SLUG,
+} from './verify-probe.ts';
 import { loadConfigFileOnly, type GBrainConfig } from '../config.ts';
 import { detectExecutionEnvironment } from '../execution-env.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
@@ -117,11 +129,7 @@ export interface VerifyOpts {
   log?: (line: string) => void;
 }
 
-/** Fixed probe slugs [G13]. */
-export const VERIFY_PROBE_SLUG = 'wiki/bootstrap-verify-probe';
-export const VERIFY_PROBE_ENTITY_SLUG = 'wiki/bootstrap-verify-probe-entity';
-/** Deterministic magic-moment token the fence fact carries [CX-P0.5]. */
-export const VERIFY_MAGIC_TOKEN = 'verify-lighthouse-passphrase';
+export { isProbeMarkdown, VERIFY_MAGIC_TOKEN, VERIFY_PROBE_ENTITY_SLUG, VERIFY_PROBE_SLUG } from './verify-probe.ts';
 
 /** The three scripted first-run prompts [D3.6] — pinned by the A4 snapshot test.
  *  Exactly three (the count is copy-pinned here, in BOOTSTRAP_FOR_AGENTS.md,
@@ -166,59 +174,7 @@ export function putPageFailureDetail(error: unknown, waitMs: number | undefined)
     + `check it with \`${pollCommand(receipt.request_id)}\`, or raise ${WRITE_WAIT_ENV} and rerun gbrain bootstrap verify`;
 }
 
-// ---------------------------------------------------------------------------
-// Probe content
-// ---------------------------------------------------------------------------
-
-const PROBE_ENTITY_CONTENT = `---
-title: Bootstrap Verify Probe Entity
-type: concept
----
-
-# Bootstrap Verify Probe Entity
-
-Anchor page for the \`gbrain bootstrap verify\` graph-floor probe. Written and
-deleted by verify; not user content.
-`;
-
-const PROBE_CONTENT = `---
-title: Bootstrap Verify Probe
-type: concept
----
-
-# Bootstrap Verify Probe
-
-Written and deleted by \`gbrain bootstrap verify\` (fixed slug, swept on every
-run). It links to [[${VERIFY_PROBE_ENTITY_SLUG}]] so the graph floor has a
-deterministic edge to extract.
-
-## Facts
-
-<!--- gbrain:facts:begin -->
-| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
-|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
-| 1 | The bootstrap verify magic-moment token is ${VERIFY_MAGIC_TOKEN} | fact | 1.0 | world | low | | | bootstrap-verify | |
-<!--- gbrain:facts:end -->
-`;
-
-/** Everything after the frontmatter block: the text put_page stores and write-through materializes verbatim. */
-const probeBody = (content: string): string => content.slice(content.indexOf('\n---\n', 3) + 5).trim();
-
-/** What proves a page or file is a verify probe: this slug's exact title AND its whole body, which holds the unique marker
- * (the magic token; the entity's "Anchor page for the `gbrain bootstrap verify` graph-floor probe" line). Never the title alone. */
-const PROBE_PROOF: Readonly<Record<string, { title: string; body: string }>> = {
-  [VERIFY_PROBE_SLUG]: { title: 'Bootstrap Verify Probe', body: probeBody(PROBE_CONTENT) },
-  [VERIFY_PROBE_ENTITY_SLUG]: { title: 'Bootstrap Verify Probe Entity', body: probeBody(PROBE_ENTITY_CONTENT) },
-};
 const PROBE_FILE_MAX_BYTES = 64 * 1024;
-
-/** True when markdown text carries the probe title of `slug` and its whole probe body. */
-export function isProbeMarkdown(text: string, slug: string): boolean {
-  const proof = PROBE_PROOF[slug];
-  if (!proof) return false;
-  const norm = text.replace(/\r\n/g, '\n');
-  return /^title:[ \t]*(['"]?)(.*?)\1[ \t]*$/m.exec(norm)?.[2] === proof.title && norm.includes(proof.body);
-}
 
 /** True when `filePath` is a regular file holding the verify probe of `slug`; a symlink, directory, oversized or unreadable entry is not. */
 export function isProbeMarkdownOnDisk(filePath: string, slug: string): boolean {
@@ -340,54 +296,75 @@ async function removeProbes(
     let snapshot: Awaited<ReturnType<BrainEngine['readPageSnapshot']>> = null;
     try {
       snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-    } catch { // silent-read-ok: pre-migration brain without pages snapshot falls through to best-effort delete
+    } catch (e) {
+      warnings.push(`${slug}: could not verify page ownership (${(e as Error).message}); skipped delete`);
+      continue;
     }
     if (snapshot && !(await stillVerifyProbe(engine, sourceId, slug, snapshot, written?.get(slug)))) {
       warnings.push(`${slug}: preserved a page that is not a verify probe${written?.has(slug) ? ' (it replaced the probe during this run)' : ''}`);
       continue;
     }
-    cleanedSlugs.push(slug);
     const fileToUnlink = managed ? null : await probeFileTarget(engine, slug, sourceId, probeDir);
+    let deleteReqId: string | undefined;
+    let preserved = false;
     try {
-      if (managed) {
-        if (snapshot) await submitPageMutation(localCtx(engine, sourceId), { operation: 'delete_page', params: {
-          slug, source_id: sourceId, purge: true, expected_revision: snapshot.revision, request_id: randomUUID() } });
-      } else {
-        await engine.deletePage(slug, { sourceId });
+      if (managed && snapshot) {
+        deleteReqId = randomUUID();
+        await submitPageMutation(localCtx(engine, sourceId), { operation: 'delete_page', params: {
+          slug, source_id: sourceId, purge: true, expected_revision: snapshot.revision, request_id: deleteReqId } });
+      } else if (!managed && snapshot) {
+        if (lacksRawSql(engine)) {
+          warnings.push(`${slug}: engine lacks conditional delete; skipped unmanaged probe delete`);
+          preserved = true;
+        } else {
+          const rev = snapshot.revision === REVISION_BACKFILL_PENDING ? null : snapshot.revision;
+          const deleted = await engine.executeRaw<{ id: number }>(
+            `DELETE FROM pages WHERE slug = $1 AND source_id = $2 AND (($3::text IS NOT NULL AND knowledge_revision::text = $3) OR ($3::text IS NULL AND knowledge_revision IS NULL AND content_hash IS NOT DISTINCT FROM $4)) RETURNING id`,
+            [slug, sourceId, rev, snapshot.page.content_hash ?? null],
+          );
+          if (deleted.length === 0) {
+            let stillPresent = true;
+            try {
+              stillPresent = (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true })) !== null;
+            } catch { // silent-read-ok: unreadable post-delete snapshot fails closed and preserves facts/file
+              stillPresent = true;
+            }
+            if (stillPresent) {
+              warnings.push(`${slug}: preserved page that changed before delete`);
+              preserved = true;
+            }
+          }
+        }
       }
     } catch (e) {
       warnings.push(`${slug}: ${(e as Error).message}`);
+      preserved = true;
     }
+    if (preserved) continue;
+    cleanedSlugs.push(slug);
     try {
-      await unpurgePage(localCtx(engine, sourceId), { slug, source_id: sourceId });
-    } catch {
-      /* page_purges may not exist on a pre-migration brain — doctor_green names that */
-    }
+      const contentHashes = probeHashesFor(slug, snapshot?.page.content_hash);
+      await unpurgePage(localCtx(engine, sourceId), { slug, source_id: sourceId }, { ...(deleteReqId ? { requestId: deleteReqId } : {}), contentHashes });
+    } catch { /* page_purges may not exist on a pre-migration brain — doctor_green names that */ }
     if (!fileToUnlink) continue;
     if (nonProbeFileAt(fileToUnlink, slug)) {
       warnings.push(`${slug}: preserved ${fileToUnlink}, which is not a verify probe file`);
       continue;
     }
-    try {
-      rmSync(fileToUnlink, { force: true });
-    } catch {
-      /* best effort */
-    }
+    try { rmSync(fileToUnlink, { force: true }); } catch { /* best effort */ }
   }
-  if (cleanedSlugs.length > 0) {
+  if (cleanedSlugs.length > 0 && !lacksRawSql(engine)) {
     try {
-      const placeholders = cleanedSlugs.map((_, i) => `$${i + 2}`).join(', ');
-      const sql = `DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug IN (${placeholders})`;
+      const sql = `DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug IN (${cleanedSlugs.map((_, i) => `$${i + 2}`).join(', ')})`;
       const params = [sourceId, ...cleanedSlugs];
+      const runDelete = (db: Pick<BrainEngine, 'executeRaw'>) => db.executeRaw(sql, params);
       if (managed) {
         const attribution = await maintenanceAttribution(engine);
-        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw(sql, params), attribution));
+        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => runDelete(tx), attribution));
       } else {
-        await engine.executeRaw(sql, params);
+        await runDelete(engine);
       }
-    } catch {
-      /* facts table may not exist on a pre-migration brain — doctor_green names that */
-    }
+    } catch { /* facts table may not exist on a pre-migration brain — doctor_green names that */ }
   }
   return warnings;
 }
