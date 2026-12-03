@@ -13,6 +13,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENGINE_CAPABILITIES } from '../src/core/engine-capabilities.ts';
+import { RustEngine } from '../src/core/rust-engine.ts';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { servedCapabilities } from '../src/core/rust-engine/store-capabilities.ts';
@@ -31,6 +32,8 @@ export interface EngineFacts {
   /** member name -> 'implemented' or its capability class */
   members: Readonly<Record<string, string>>;
   storeMembers: ReadonlySet<string>;
+  /** `implemented` members the engine leaves undefined (optional BrainEngine members), so callers take their fallback */
+  undefinedOnEngine: ReadonlySet<string>;
   reported: ReadonlySet<string>;
   allCapabilities: readonly string[];
 }
@@ -57,17 +60,22 @@ export function validateInputs(raw: unknown): StatusInputs {
   for (const p of v!.parts!) if (!Number.isInteger(p.pr)) fail(`part ${p.part} needs a PR number`);
   for (const m of v!.must_fix!) if (!m.source) fail(`must_fix "${m.item}" needs a source`);
   for (const f of v!.open_findings!) if (!f.source || !Number.isInteger(f.count)) fail('each open finding needs a source and a count');
-  const g = v!.latest_gate;
-  if (!g || !g.repo || !g.path || !g.status) fail('latest_gate needs repo, path and status');
+  const g = v!.latest_gate as Record<string, unknown> | undefined;
+  if (!g || typeof g !== 'object') fail('latest_gate must be an object');
+  for (const key of ['repo', 'path', 'status', 'build', 'generated_at', 'verdicts', 'headline'] as const) {
+    if (typeof g![key] !== 'string' || !g![key]) fail(`latest_gate needs a non-empty ${key}`);
+  }
   return v as StatusInputs;
 }
 
 export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
   const entries = Object.entries(facts.members);
-  const implemented = entries.filter(([, c]) => c === 'implemented').length;
+  const undefinedMembers = entries.filter(([m, c]) => c === 'implemented' && facts.undefinedOnEngine.has(m)).map(([m]) => m).sort();
+  const implemented = entries.filter(([m, c]) => c === 'implemented' && !facts.undefinedOnEngine.has(m)).length;
   const stored = entries.filter(([m, c]) => c !== 'implemented' && facts.storeMembers.has(m)).length;
   const served = implemented + stored;
   const total = entries.length;
+  const refused = total - served - undefinedMembers.length;
 
   const byCap = new Map<string, { total: number; served: number }>();
   for (const [m, c] of entries) {
@@ -93,7 +101,10 @@ export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
   out.push('');
   out.push('## BrainEngine members served');
   out.push('');
-  out.push(`**${served} of ${total} members (${pct(served, total)})** run on the Rust engine: ${implemented} lifecycle members the engine class handles itself and ${stored} served by the store. The other ${total - served} refuse with \`engine_capability_missing\`.`);
+  const undefinedLine = undefinedMembers.length
+    ? ` ${undefinedMembers.length} optional ${undefinedMembers.length === 1 ? 'member is' : 'members are'} left undefined on purpose, so callers take their own fallback: ${undefinedMembers.map((m) => `\`${m}\``).join(', ')}.`
+    : '';
+  out.push(`**${served} of ${total} members (${pct(served, total)})** run on the Rust engine: ${implemented} lifecycle members the engine class handles itself and ${stored} served by the store. ${refused} refuse with \`engine_capability_missing\`.${undefinedLine}`);
   out.push('');
   out.push('Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.');
   out.push('');
@@ -114,8 +125,10 @@ export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
   for (const w of inputs.watched) {
     if (w.member) {
       const cls = facts.members[w.member];
-      const ok = cls === 'implemented' || facts.storeMembers.has(w.member);
-      out.push(`| \`${w.member}\` | ${cls ?? 'not in table'} | ${cls === undefined ? 'unknown' : ok ? 'yes' : 'no'} | ${cell(w.blocks)} |`);
+      const served = cls === undefined ? 'unknown'
+        : cls === 'implemented' ? (facts.undefinedOnEngine.has(w.member) ? 'undefined' : 'yes')
+        : facts.storeMembers.has(w.member) ? 'yes' : 'no';
+      out.push(`| \`${w.member}\` | ${cls ?? 'not in table'} | ${served} | ${cell(w.blocks)} |`);
     } else {
       out.push(`| capability \`${w.capability}\` | - | ${facts.reported.has(w.capability!) ? 'yes' : 'no'} | ${cell(w.blocks)} |`);
     }
@@ -158,10 +171,22 @@ export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
   return out.join('\n');
 }
 
+/** `implemented` members the RustEngine class body sets as instance fields, not prototype methods. */
+const INSTANCE_FIELDS: ReadonlySet<string> = new Set(['kind', 'capabilities']);
+
+/** `implemented` members with nothing on RustEngine.prototype and no instance field: optional members it leaves undefined. */
+export function undefinedImplementedMembers(): Set<string> {
+  const proto = RustEngine.prototype as unknown as Record<string, unknown>;
+  return new Set(Object.entries(RUST_ENGINE_MEMBERS as Record<string, string>)
+    .filter(([m, c]) => c === 'implemented' && !INSTANCE_FIELDS.has(m) && !(m in proto))
+    .map(([m]) => m));
+}
+
 export function currentFacts(): EngineFacts {
   return {
     members: RUST_ENGINE_MEMBERS as Readonly<Record<string, string>>,
     storeMembers: new Set(Object.keys(STORE_MEMBERS)),
+    undefinedOnEngine: undefinedImplementedMembers(),
     reported: servedCapabilities() as ReadonlySet<string>,
     allCapabilities: ENGINE_CAPABILITIES,
   };

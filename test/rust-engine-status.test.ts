@@ -2,17 +2,20 @@
  * The Rust engine status page generator (scripts/build-rust-engine-status.ts).
  *
  * 1. Protects: the page's served share, per-capability counts and watched-member verdicts match the member table.
- * 2. Fails if the generator counts a refusing member as served, or drops lifecycle members from the share.
+ * 2. Fails if the generator counts a refusing member or an undefined optional member as served, drops lifecycle members
+ *    from the share, or disagrees with what RustEngine.prototype actually holds.
  * 3. check:rust-engine-status only proves the committed page equals the generator's output, not that the output is right.
  * 4. No production seam: the generator takes plain data.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { renderStatus, validateInputs, type EngineFacts, type StatusInputs } from '../scripts/build-rust-engine-status.ts';
+import { currentFacts, renderStatus, validateInputs, type EngineFacts, type StatusInputs } from '../scripts/build-rust-engine-status.ts';
+import { RustEngine } from '../src/core/rust-engine.ts';
 
 const facts: EngineFacts = {
-  members: { connect: 'implemented', getPage: 'pages', putPage: 'pages', executeRaw: 'raw_sql' },
+  members: { connect: 'implemented', holdLock: 'implemented', getPage: 'pages', putPage: 'pages', executeRaw: 'raw_sql' },
   storeMembers: new Set(['getPage']),
+  undefinedOnEngine: new Set(['holdLock']),
   reported: new Set<string>(),
   allCapabilities: ['raw_sql', 'pages', 'telemetry'],
 };
@@ -24,6 +27,7 @@ const inputs: StatusInputs = {
     { member: 'executeRaw', blocks: 'remember' },
     { member: 'getPage', blocks: 'get' },
     { capability: 'pages', blocks: 'list' },
+    { member: 'holdLock', blocks: 'migrations' },
   ],
   parts: [{ part: '1 of 9', title: 'core', pr: 1, state: 'merged', date: '2026-12-02', commit: 'abc' }],
   latest_gate: { repo: 'r', path: 'p.json', status: 'FINAL', build: 'b', generated_at: '2026-11-27', verdicts: 'E1 FAIL', headline: 'h' },
@@ -34,7 +38,9 @@ const inputs: StatusInputs = {
 describe('renderStatus', () => {
   test('counts lifecycle and store-served members, and only those, as served', () => {
     const page = renderStatus(facts, inputs);
-    expect(page).toContain('**2 of 4 members (50.0%)**');
+    expect(page).toContain('**2 of 5 members (40.0%)**');
+    expect(page).toContain('1 lifecycle members the engine class handles itself and 1 served by the store. 2 refuse');
+    expect(page).toContain('1 optional member is left undefined on purpose, so callers take their own fallback: `holdLock`.');
     expect(page).toContain('| pages | 1 | 2 | no |');
     expect(page).toContain('| raw_sql | 0 | 1 | no |');
     expect(page).toContain('never reported: `telemetry`.');
@@ -45,6 +51,7 @@ describe('renderStatus', () => {
     expect(page).toContain('| `executeRaw` | raw_sql | no | remember |');
     expect(page).toContain('| `getPage` | pages | yes | get |');
     expect(page).toContain('| capability `pages` | - | no | list |');
+    expect(page).toContain('| `holdLock` | implemented | undefined | migrations |');
   });
 });
 
@@ -59,10 +66,34 @@ describe('validateInputs', () => {
     expect(() => validateInputs(bad)).toThrow('exactly one');
   });
 
+  test('refuses a gate file with no verdicts', () => {
+    const { verdicts: _dropped, ...gate } = inputs.latest_gate;
+    expect(() => validateInputs({ ...inputs, latest_gate: gate })).toThrow('non-empty verdicts');
+  });
+
   test('accepts the committed docs/designs/rust-engine/status-inputs.json', () => {
     const raw = JSON.parse(readFileSync('docs/designs/rust-engine/status-inputs.json', 'utf8'));
     const parsed = validateInputs(raw);
     expect(parsed.schema_version).toBe(1);
     expect(parsed.watched.length).toBeGreaterThan(0);
+  });
+});
+
+describe('currentFacts', () => {
+  test('matches what RustEngine.prototype holds for every member', () => {
+    const facts = currentFacts();
+    const proto = RustEngine.prototype as unknown as Record<string, unknown>;
+    const fields = new Set(['kind', 'capabilities']);
+    for (const [member, cls] of Object.entries(facts.members)) {
+      const value = proto[member];
+      if (facts.undefinedOnEngine.has(member)) {
+        expect(cls).toBe('implemented');
+        expect(member in proto).toBe(false);
+      } else if (cls === 'implemented') {
+        expect(fields.has(member) || typeof value === 'function').toBe(true);
+      } else {
+        expect((value as { name?: string }).name).toBe(facts.storeMembers.has(member) ? 'served' : 'refuse');
+      }
+    }
   });
 });

@@ -25,11 +25,11 @@
     },
     {
       "member": "transaction",
-      "blocks": "multi-statement writes"
+      "blocks": "multi-statement writes; a second process that reaches the brain over the owner socket always refuses transaction callbacks, so a page write, a memory write or an import cannot run from it"
     },
     {
       "member": "getLinks",
-      "blocks": "graph reads, including temporal link reads"
+      "blocks": "graph reads: the get_links operation passes the keyset page option, and the page option and temporal reads still refuse with engine_capability_missing, so gbrain get_links stops even though the member is served"
     },
     {
       "member": "listPages",
