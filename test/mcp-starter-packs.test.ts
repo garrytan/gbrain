@@ -36,7 +36,7 @@ import {
   allowedOpNames,
   createStdioSurfaceState,
   filterOpsForSurface,
-  grantedPacksForAuth,
+  grantedCompatOpsForAuth,
   packForOp,
   stdioToolListing,
 } from '../src/mcp/surface.ts';
@@ -44,8 +44,11 @@ import { dispatchRenderContext, dispatchToolCall } from '../src/mcp/dispatch.ts'
 import { isCallable } from '../src/core/ops/callable.ts';
 import { httpInstructionTools } from '../src/mcp/initialize-context.ts';
 import { sharedSkillToolAccess } from '../src/core/shared-skills/tool-access.ts';
+import { grantOperationGaps, resolveAuthCapabilities } from '../src/core/harness/capabilities.ts';
+import { stdioVisibleTools } from '../src/mcp/server.ts';
 import { hiddenToolHint } from '../src/mcp/hidden-tool-hint.ts';
 import { startRemoteStdioBridge } from '../src/mcp/remote-bridge.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import type { RemoteToolDefs } from '../src/core/mcp-client.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -382,35 +385,120 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
     expect(capped.content[0]!.text).not.toContain('household_due');
   });
 
-  test('explicit skills_member_self grant on starter keeps granted follow ops callable without widening default starter', async () => {
+  test('explicit skills_member_self grant on starter keeps only granted former-starter skill ops (never set_skill_policy)', async () => {
+    // get_skill_policy and set_skill_policy stay full-only (never in skills pack)
+    expect(TOOL_PACKS.skills.ops.has('get_skill_policy')).toBe(false);
+    expect(TOOL_PACKS.skills.ops.has('set_skill_policy')).toBe(false);
+
     const followOps = ['list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset', 'join_brain', 'sync_brain_skills', 'leave_brain'];
-    const followAuth: AuthInfo = { token: 't', clientId: 'deleg-1', scopes: ['read', 'write', 'agent', 'skills_member_self'], allowedOperations: [...STARTER_OPS, ...followOps] };
+    const followAuth: AuthInfo = {
+      token: 't', clientId: 'deleg-1',
+      scopes: ['read', 'write', 'agent', 'skills_member_self', 'skill_publisher', 'admin'],
+      allowedOperations: [...STARTER_OPS, ...followOps, 'set_skill_policy', 'get_skill_policy'],
+      surface: 'starter', surfaceSetBy: 'operator',
+    };
     const plainAuth: AuthInfo = { token: 't', clientId: 'plain-1', scopes: ['read', 'write'] };
-    expect(grantedPacksForAuth(followAuth, 'starter', 'full')).toEqual(['skills']);
-    expect(grantedPacksForAuth(followAuth, 'starter', 'starter')).toEqual([]);
-    expect(grantedPacksForAuth({ scopes: ['read', 'skills_member_self'], allowedOperations: null }, 'starter', 'full')).toEqual([]);
-    expect(grantedPacksForAuth({ scopes: ['read', 'skills_member_self'], allowedOperations: [...STARTER_OPS] }, 'starter', 'full')).toEqual([]);
+    const granted = grantedCompatOpsForAuth(followAuth, 'starter', 'full');
+    expect([...granted].sort()).toEqual([...followOps].sort());
+    expect(granted.has('set_skill_policy')).toBe(false);
+    expect(granted.has('get_skill_policy')).toBe(false);
+    expect(granted.has('put_skill')).toBe(false);
+    expect(grantedCompatOpsForAuth(followAuth, 'starter', 'starter').size).toBe(0);
+    expect(grantedCompatOpsForAuth({ scopes: ['read', 'skills_member_self'], allowedOperations: null }, 'starter', 'full').size).toBe(0);
+    expect(grantedCompatOpsForAuth({ scopes: ['read', 'skills_member_self'], allowedOperations: [...STARTER_OPS] }, 'starter', 'full').size).toBe(0);
     await withEnv({ GBRAIN_MCP_FORCE_SURFACE: 'starter' }, () => {
-      expect(grantedPacksForAuth(followAuth, 'starter', 'full')).toEqual([]);
+      expect(grantedCompatOpsForAuth(followAuth, 'starter', 'full').size).toBe(0);
     });
-    expect(grantedPacksForAuth(plainAuth, 'starter', 'full')).toEqual([]);
-    expect(grantedPacksForAuth(followAuth, 'verbs', 'full')).toEqual([]);
-    expect(grantedPacksForAuth(followAuth, 'core', 'full')).toEqual([]);
+    expect(grantedCompatOpsForAuth(plainAuth, 'starter', 'full').size).toBe(0);
+    expect(grantedCompatOpsForAuth(followAuth, 'verbs', 'full').size).toBe(0);
+    expect(grantedCompatOpsForAuth(followAuth, 'core', 'full').size).toBe(0);
+
     const inst = await httpInstructionTools(engine, { engine: 'pglite' } as GBrainConfig, {
-      ops: filterOpsForSurface(operations, 'starter', grantedPacksForAuth(followAuth, 'starter', 'full')),
+      ops: filterOpsForSurface(operations, 'starter', undefined, granted),
       surface: 'starter', surfaceCeiling: 'full', auth: followAuth, allowedOps: new Set([...STARTER_OPS, ...followOps]),
     });
     expect(inst.callable('get_skill')).toBe(true);
     expect(inst.callable('put_skill')).toBe(false);
+    expect(inst.callable('set_skill_policy')).toBe(false);
+
     const listSkillsOp = operations.find(o => o.name === 'list_skills')!;
-    const putSkillOp = operations.find(o => o.name === 'put_skill')!;
-    expect(isCallable(listSkillsOp, { transport: 'http', surface: 'starter', scopes: followAuth.scopes, publishGates: { 'mcp.publish_skills': true }, enabledPacks: grantedPacksForAuth(followAuth, 'starter') })).toBe(true);
-    expect(isCallable(putSkillOp, { transport: 'http', surface: 'starter', scopes: followAuth.scopes, publishGates: { 'mcp.publish_skills': true }, enabledPacks: grantedPacksForAuth(followAuth, 'starter') })).toBe(false);
+    const setPolicyOp = operations.find(o => o.name === 'set_skill_policy')!;
+    expect(isCallable(listSkillsOp, { transport: 'http', surface: 'starter', scopes: followAuth.scopes, publishGates: { 'mcp.publish_skills': true }, extraOps: granted })).toBe(true);
+    expect(isCallable(setPolicyOp, { transport: 'http', surface: 'starter', scopes: followAuth.scopes, publishGates: { 'mcp.publish_skills': true }, extraOps: granted })).toBe(false);
+
+    // Capabilities resource respects surfaceCeiling ('starter' hides skills ops; 'full' exposes them)
+    const capsFull = await resolveAuthCapabilities(followAuth, engine, { engine: 'pglite' } as GBrainConfig, { surfaceCeiling: 'full' });
+    const capsStarter = await resolveAuthCapabilities(followAuth, engine, { engine: 'pglite' } as GBrainConfig, { surfaceCeiling: 'starter' });
+    expect(capsFull.available_operations).toContain('join_brain');
+    expect(capsFull.available_operations).not.toContain('set_skill_policy');
+    expect(capsStarter.available_operations).not.toContain('join_brain');
+
+    // DCR client on starter effectiveSurface behind full ceiling: grantOperationGaps agrees with tools/list
+    const gapsFull = await grantOperationGaps({
+      scopes: ['read', 'write', 'skills_member_self'],
+      allowedOperations: [...STARTER_OPS, ...followOps],
+      clientSurface: null, serverSurface: 'starter', surfaceCeiling: 'full', disabled: new Set(),
+    });
+    for (const opName of followOps) {
+      expect(gapsFull.serverExcluded).not.toContain(opName);
+      expect(gapsFull.unreachable).not.toContain(opName);
+    }
+    const gapsStarter = await grantOperationGaps({
+      scopes: ['read', 'write', 'skills_member_self'],
+      allowedOperations: [...STARTER_OPS, ...followOps],
+      clientSurface: null, serverSurface: 'starter', surfaceCeiling: 'starter', disabled: new Set(),
+    });
+    for (const opName of followOps) {
+      expect(gapsStarter.serverExcluded).toContain(opName);
+    }
+
     const packRes = parsed(await dispatchToolCall(engine, 'request_tools', { pack: 'skills' }, {
       remote: true, transport: 'http', sourceId: 'default', surface: 'starter', surfaceCeiling: 'full', auth: followAuth,
     }));
     expect(packRes.enabled).toBe(true);
     expect(packRes.already_available).toBe(true);
+  });
+
+  test('A2: operator-pinned starter delegating-agent keeps explicitly granted former-starter household/action-policy ops without full-only escalation', async () => {
+    const delegAuth: AuthInfo = {
+      token: 't', clientId: 'deleg-a2', grantProfile: 'delegating-agent',
+      scopes: ['read', 'write', 'agent'],
+      surface: 'starter', surfaceSetBy: 'operator',
+      allowedOperations: [
+        ...STARTER_OPS,
+        'household_due', 'at_risk', 'household_add', 'household_mark',
+        'policy_check', 'log_action', 'get_action', 'policy_reserve', 'agent_policy', 'ledger', 'ledger_entries',
+      ],
+    };
+    const granted = grantedCompatOpsForAuth(delegAuth, 'starter', 'full');
+    expect([...granted].sort()).toEqual(['at_risk', 'get_action', 'household_due', 'log_action', 'policy_check']);
+    // Full-only ops stay excluded even when present in allowedOperations
+    expect(granted.has('household_add')).toBe(false);
+    expect(granted.has('household_mark')).toBe(false);
+    expect(granted.has('policy_reserve')).toBe(false);
+    expect(granted.has('agent_policy')).toBe(false);
+    expect(granted.has('ledger')).toBe(false);
+    expect(granted.has('ledger_entries')).toBe(false);
+    // Narrowed allowedOperations only retains what was explicitly granted
+    const narrowed = grantedCompatOpsForAuth({ ...delegAuth, allowedOperations: ['policy_check', 'log_action'] }, 'starter', 'full');
+    expect([...narrowed].sort()).toEqual(['log_action', 'policy_check']);
+    // Starter ceiling & kill switch still block compat ops
+    expect(grantedCompatOpsForAuth(delegAuth, 'starter', 'starter').size).toBe(0);
+    await withEnv({ GBRAIN_MCP_FORCE_SURFACE: 'starter' }, () => {
+      expect(grantedCompatOpsForAuth(delegAuth, 'starter', 'full').size).toBe(0);
+    });
+    // Non-agent operator-pinned starter client (e.g. memory-writer) stays strictly on STARTER_OPS
+    const writerPinned = grantedCompatOpsForAuth({
+      scopes: ['read', 'write'], surface: 'starter', surfaceSetBy: 'operator',
+      allowedOperations: delegAuth.allowedOperations,
+    }, 'starter', 'full');
+    expect(writerPinned.size).toBe(0);
+    // HTTP request_tools {pack:'household'} reports partial compat (enabled:false while household_add/mark need full)
+    const hhRes = parsed(await dispatchToolCall(engine, 'request_tools', { pack: 'household' }, {
+      remote: true, transport: 'http', sourceId: 'default', surface: 'starter', surfaceCeiling: 'full', auth: delegAuth,
+    }));
+    expect(hhRes.enabled).toBe(false);
+    expect(hhRes.note).toContain('household_due');
   });
 
   test('dispatchRenderContext.isCallable honors enabledPacks while keeping starter param confinement', async () => {
@@ -534,6 +622,114 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
       }
     } finally {
       rmSync(bridgeHome, { recursive: true, force: true });
+    }
+  });
+
+  test('bridge: host enabled:false overrides host tools/list (minTrust), augments strict pre-pack schema, and rejects bogus pack before widen', async () => {
+    const bridgeHome = mkdtempSync(join(tmpdir(), 'gbrain-b2-bridge-edge-'));
+    try {
+      const cfg = { engine: 'postgres', remote_mcp: { issuer_url: 'https://host.example', mcp_url: 'https://host.example/mcp',
+        oauth_client_id: 'cl-b2-e', oauth_client_secret: 'sec-b2-e' } } as unknown as GBrainConfig;
+      // Full-surface host lists household_due/at_risk, and strict pre-pack request_tools schema has no `pack` property
+      const hostTools: RemoteToolDefs = {
+        server: { name: 'gbrain', version: '9.0.0.0' },
+        tools: [
+          { name: 'query', inputSchema: { type: 'object' as const } },
+          { name: 'household_due', inputSchema: { type: 'object' as const } },
+          { name: 'at_risk', inputSchema: { type: 'object' as const } },
+          {
+            name: 'request_tools',
+            inputSchema: {
+              type: 'object' as const,
+              additionalProperties: false,
+              properties: { tools: { type: 'array' }, surface: { type: 'string' } },
+            },
+          },
+        ],
+      };
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      await withEnv({ GBRAIN_HOME: bridgeHome, GBRAIN_SURFACE: undefined, GBRAIN_MCP_FORCE_SURFACE: undefined }, () => startRemoteStdioBridge(cfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, surface: 'starter',
+        transport: () => serverSide,
+        lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never, log: () => {}, exit: () => {}, getParentPid: () => 1, probeWatchdog: () => false },
+        list: async () => hostTools,
+        forward: async (_c, name, rawArgs) => {
+          if (name === 'request_tools' && rawArgs?.pack === 'household') {
+            // Host with minTrust floor returns enabled:false even though household_due/at_risk were listed
+            return { content: [{ type: 'text', text: JSON.stringify({ enabled: false, pack: 'household', tools: [] }) }] };
+          }
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: name }) }] };
+        },
+      }));
+      const client = new Client({ name: 'b2-bridge-edge', version: '1' }, { capabilities: {} });
+      await client.connect(clientSide);
+      try {
+        // 1. Bridge augments request_tools schema with `pack` even on strict pre-pack host
+        const initialTools = (await client.listTools()).tools;
+        const reqDef = initialTools.find(t => t.name === 'request_tools')!;
+        const props = (reqDef.inputSchema as { properties?: Record<string, unknown> }).properties!;
+        expect(props.pack).toBeDefined();
+
+        // 2. Host enabled:false is authoritative over host tools/list (minTrust floor)
+        const hh = await client.callTool({ name: 'request_tools', arguments: { pack: 'household' } });
+        expect(hh.isError).toBeFalsy();
+        expect(JSON.parse((hh.content as Array<{ text: string }>)[0]!.text).enabled).toBe(false);
+        expect((await client.listTools()).tools.map(t => t.name)).not.toContain('household_due');
+
+        // 3. Combined {surface:'full', pack:'bogus'} rejects WITHOUT widening session (both live and dry_run)
+        const badDry = await client.callTool({ name: 'request_tools', arguments: { surface: 'full', pack: 'bogus', dry_run: true } });
+        expect(badDry.isError).toBe(true);
+        const badLive = await client.callTool({ name: 'request_tools', arguments: { surface: 'full', pack: 'bogus' } });
+        expect(badLive.isError).toBe(true);
+        expect((await client.listTools()).tools.map(t => t.name)).not.toContain('household_due');
+      } finally {
+        await client.close().catch(() => {});
+      }
+    } finally {
+      rmSync(bridgeHome, { recursive: true, force: true });
+    }
+  });
+
+  test('local stdio: combined {pack, tools, dry_run:true} suppresses revealTools, and localWriter operations scope only requiredScopes ops', async () => {
+    const s = makeStdioSession();
+    const revealed: string[] = [];
+    const dryCombined = await s.call('request_tools', { pack: 'household', tools: ['get_page'], dry_run: true }, {
+      revealTools: (names: readonly string[]) => revealed.push(...names),
+    });
+    expect(dryCombined.isError ?? false).toBe(false);
+    expect(revealed).toEqual([]);
+    expect(s.session.enabledPacks.size).toBe(0);
+
+    // Local stdio writer registered for skills_member_self with only join_brain approved (not leave_brain)
+    const regHome = mkdtempSync(join(tmpdir(), 'gbrain-b2-local-writer-'));
+    try {
+      await withEnv({ GBRAIN_HOME: regHome }, async () => {
+        await registerLocalWriter(engine, 'stdio', {
+          scopes: ['read', 'skills_member_self'],
+          operations: ['join_brain'],
+          sourceIds: ['default'],
+          slugPrefixes: null,
+        });
+        const sw = makeStdioSession();
+        // Ordinary non-scoped pack (household) remains callable and loadable despite localWriter.operations
+        const hhLoad = parsed(await sw.call('request_tools', { pack: 'household' }));
+        expect(hhLoad.enabled).toBe(true);
+        expect(hhLoad.tools.map((t: { name: string }) => t.name)).toContain('household_due');
+
+        // Skills pack admits join_brain and excludes unapproved leave_brain in both request_tools and stdioVisibleTools
+        const skLoad = parsed(await sw.call('request_tools', { pack: 'skills' }));
+        expect(skLoad.enabled).toBe(true);
+        const skNames = skLoad.tools.map((t: { name: string }) => t.name);
+        expect(skNames).toContain('join_brain');
+        expect(skNames).not.toContain('leave_brain');
+        expect(sw.session.allowedOps!.has('join_brain')).toBe(true);
+        expect(sw.session.allowedOps!.has('leave_brain')).toBe(false);
+        const listedNames = (await stdioVisibleTools(engine, sw.session.surfacedOps)).map(op => op.name);
+        expect(listedNames).toContain('join_brain');
+        expect(listedNames).not.toContain('leave_brain');
+      });
+    } finally {
+      rmSync(regHome, { recursive: true, force: true });
     }
   });
 });

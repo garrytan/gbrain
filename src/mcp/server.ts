@@ -217,10 +217,14 @@ export async function stdioVisibleTools<T extends OperationMeta>(
   surfacedOps: T[],
 ): Promise<T[]> {
   let scopes: readonly string[] = [];
+  let scopedAllowedOps: readonly string[] | null = null;
   if (surfacedOps.some(op => op.requiredScopes?.length) && !isEngineDegraded(engine)) {
     try {
       const verified = await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'));
-      if (verified.remote) scopes = verified.grant.scopes;
+      if (verified.remote) {
+        scopes = verified.grant.scopes;
+        scopedAllowedOps = verified.grant.operations;
+      }
     } catch {}
   }
   // Degraded serve (db-availability 4c): fail-closed WITHOUT touching the
@@ -243,7 +247,10 @@ export async function stdioVisibleTools<T extends OperationMeta>(
   // Agent contract v1 (A2): the one callability predicate. The surface was
   // applied by the caller (surfacedOps), so 'full' here adds no filter.
   const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled);
-  return surfacedOps.filter(op => isCallable(op, { transport: 'stdio', surface: 'full', scopes, publishGates }));
+  return surfacedOps.filter(op =>
+    isCallable(op, { transport: 'stdio', surface: 'full', scopes, publishGates })
+    && (!op.requiredScopes?.length || scopedAllowedOps == null || scopedAllowedOps.includes(op.name)),
+  );
 }
 
 // ─── #4409: in-flight stdio RPC tracking ────────────────────────────────

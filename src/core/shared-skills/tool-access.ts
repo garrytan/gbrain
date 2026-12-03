@@ -2,7 +2,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { enforceBoundClientOpAllowList } from '../ops/context.ts';
 import { operationScopesAllowed } from '../scope.ts';
 import { currentVerifiedLocalWriter } from '../persistence/identity.ts';
-import { allowedOpNames, grantedPacksForAuth } from '../../mcp/surface.ts';
+import { allowedOpNames, grantedCompatOpsForAuth } from '../../mcp/surface.ts';
 import { disabledOpsForPublishGates } from '../../mcp/publish-gates.ts';
 
 export async function sharedSkillToolAccess(ctx: OperationContext): Promise<string[]> {
@@ -11,10 +11,10 @@ export async function sharedSkillToolAccess(ctx: OperationContext): Promise<stri
   const scopes = ctx.auth?.scopes ?? currentVerifiedLocalWriter()?.grant.scopes ?? [];
   const grant = ctx.auth?.allowedOperations ?? currentVerifiedLocalWriter()?.grant.operations;
   const effectiveSurface = ctx.auth?.effectiveSurface ?? ctx.stdioSurface?.surface ?? 'full';
-  const enabledPacks = ctx.stdioSurface?.enabledPacks.size
-    ? ctx.stdioSurface.enabledPacks
-    : grantedPacksForAuth(ctx.auth, effectiveSurface, ctx.surfaceCeiling);
-  const surface = allowedOpNames(operations, effectiveSurface, enabledPacks);
+  const extraOps = ctx.stdioSurface
+    ? ctx.stdioSurface.enabledPackOps
+    : grantedCompatOpsForAuth(ctx.auth, effectiveSurface, ctx.surfaceCeiling);
+  const surface = allowedOpNames(operations, effectiveSurface, undefined, extraOps);
   const sessionAllowed = ctx.stdioSurface?.allowedOps;
   const disabled = await disabledOpsForPublishGates(ctx.engine, ctx.config, { transport: ctx.transport });
   return operations.filter(op => {

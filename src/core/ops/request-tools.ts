@@ -123,15 +123,16 @@ async function visibleOpsForCaller(
   // either) skip scope filtering for ordinary ops, while still honoring
   // verified local writer scopes for capability-scoped ops.
   const scopes = ctx.auth?.scopes && ctx.auth.scopes.length > 0 ? ctx.auth.scopes : stdioScopes;
-  const allowedOps = ctx.auth?.allowedOperations ?? stdioAllowedOps;
+  const authAllowedOps = ctx.auth?.allowedOperations ?? null;
   const minTrust = ctx.auth?.minTrust;
 
-  return filterOpsForSurface(operations, ceiling, ctx.stdioSurface?.enabledPacks.size ? ctx.stdioSurface.enabledPacks : undefined).filter(op =>
+  return filterOpsForSurface(operations, ceiling, undefined, ctx.stdioSurface?.enabledPackOps.size ? ctx.stdioSurface.enabledPackOps : undefined).filter(op =>
     (canSeeLocalOnly || !op.localOnly)
     && (ctx.remote === false || (scopes === null && !op.requiredScopes?.length)
       || (ctx.transport === 'stdio' && !ctx.auth && !op.requiredScopes?.length)
       || operationScopesAllowed(scopes ?? [], op))
-    && (allowedOps == null || allowedOps.includes(op.name))
+    && (authAllowedOps == null || authAllowedOps.includes(op.name))
+    && (!op.requiredScopes?.length || ctx.auth != null || stdioAllowedOps == null || stdioAllowedOps.includes(op.name))
     && !(minTrust && (op.scope ?? 'read') === 'read' && readTrustHandling(op) === 'labeled')
     && opAllowedForBoundClient(ctx.auth, op)
     && !gateDisabled.has(op.name),
@@ -262,8 +263,9 @@ async function enableStdioPack(ctx: OperationContext, pack: import('../../mcp/pa
       note: `No tools from the '${pack}' pack are callable on this connection right now (check publish gates, read-only access, or granted scopes).`,
     };
   }
-  session.enablePack(pack);
-  ctx.revealTools?.(visiblePackOps.map(op => op.name));
+  const grantedNames = visiblePackOps.map(op => op.name);
+  session.enablePack(pack, grantedNames);
+  ctx.revealTools?.(grantedNames);
   return {
     persisted: false, scope: 'session', pack, enabled: true, surface: session.surface,
     enabled_packs: [...session.enabledPacks],
@@ -304,7 +306,7 @@ const request_tools: Operation = {
   // self-enforces ceiling + operator lock + scopes + rate limit.
   mutating: true,
   handler: async (ctx, p) => {
-    const { grantedPacksForAuth, surfaceWiderThan, isMcpSurface, clampSurface, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS } = await import('../../mcp/surface.ts');
+    const { grantedCompatOpsForAuth, surfaceWiderThan, isMcpSurface, clampSurface, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS } = await import('../../mcp/surface.ts');
     // Unset ceiling (local CLI / direct dispatch) = 'full' — trusted-local
     // callers were never surface-bounded.
     const ceiling = ctx.surfaceCeiling ?? 'full';
@@ -338,13 +340,19 @@ const request_tools: Operation = {
       const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
       const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
       const effectiveSurface = ctx.surface ?? (ctx.remote === false ? 'full' : ceiling);
-      const alreadyAvailable = effectiveSurface === 'full' || ctx.remote === false || grantedPacksForAuth(ctx.auth, effectiveSurface, ceiling).includes(pack);
+      const grantedCompat = grantedCompatOpsForAuth(ctx.auth, effectiveSurface, ceiling);
+      const alreadyAvailable = effectiveSurface === 'full' || ctx.remote === false
+        || (visiblePackOps.length > 0 && visiblePackOps.every(op => grantedCompat.has(op.name)));
       if (visiblePackOps.length === 0) {
         return {
           persisted: false, pack, enabled: false, surface: effectiveSurface, tools: [],
           note: `No tools from the '${pack}' pack are available within this connection's '${ceiling}' ceiling and current scopes or publish gates.`,
         };
       }
+      const compatNames = alreadyAvailable ? [] : visiblePackOps.filter(op => grantedCompat.has(op.name)).map(op => op.name);
+      const partialPrefix = compatNames.length > 0
+        ? `Granted starter-compatible tools from '${pack}' (${compatNames.join(', ')}) are already callable on this connection. `
+        : '';
       return {
         persisted: false, pack, enabled: alreadyAvailable,
         ...(alreadyAvailable ? { already_available: true } : {}),
@@ -352,7 +360,7 @@ const request_tools: Operation = {
         tools: buildToolDefs(visiblePackOps, { strictParams }),
         note: alreadyAvailable
           ? `This connection already serves '${effectiveSurface}', which includes every callable tool in the '${pack}' pack.`
-          : `Opt-in pack '${pack}' is outside this connection's '${effectiveSurface}' surface; call request_tools {"surface":"full"} to persist the full surface for this client (within the server ceiling), then re-issue tools/list.`,
+          : `${partialPrefix}The rest of opt-in pack '${pack}' is outside this connection's '${effectiveSurface}' surface; call request_tools {"surface":"full"} to persist the full surface for this client (within the server ceiling), then re-issue tools/list.`,
       };
     }
 
@@ -513,7 +521,7 @@ const request_tools: Operation = {
       const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
       const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
       const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
-      if (ctx.revealTools) {
+      if (ctx.revealTools && !ctx.dryRun) {
         // A widenable session's catalog reaches past what it serves; only tools it can call now are listed.
         const baseCallable = catalogCeiling === ceiling ? visibleSet : new Set((await visibleOpsForCaller(ctx, ceiling)).map(o => o.name));
         const callable = session?.allowedOps
@@ -526,7 +534,7 @@ const request_tools: Operation = {
         const outsidePacks = [...new Set(outsideOps.map(o => packForOp(o.name)).filter((n): n is NonNullable<typeof n> => n !== null))];
         const packHint = outsideOps.length > 0 && outsidePacks.length === 1 && outsideOps.every(o => packForOp(o.name) === outsidePacks[0])
           ? `request_tools {"pack":"${outsidePacks[0]}"} loads the ${outsidePacks[0]} pack (or request_tools {"surface":"full"} adds all tools)`
-          : 'request_tools {"surface":"full"} adds them';
+          : `request_tools {"surface":"full"} adds ${outside.length === 1 ? 'it' : 'them'}`;
         const reload = midTurnReloadNote(ctx);
         if (reload) {
           // Only a tool the client's latest tools/list answer carried is callable now; anything else waits for its next tool list.

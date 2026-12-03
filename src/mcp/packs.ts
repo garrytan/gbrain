@@ -54,14 +54,25 @@ export const TOOL_PACKS: Readonly<Record<ToolPackName, ToolPackSpec>> = {
       'get_skill_asset',
       'put_skill',
       'delete_skill',
-      'get_skill_policy',
-      'set_skill_policy',
       'join_brain',
       'sync_brain_skills',
       'leave_brain',
     ]),
   },
 };
+
+/**
+ * Former-starter household and action-policy ops preserved for operator-pinned
+ * `delegating-agent` HTTP clients behind a `full` ceiling so existing pinned
+ * agent grants keep their explicitly granted ops without exposing full-only ops.
+ */
+export const FORMER_STARTER_AGENT_PACK_OPS: ReadonlySet<string> = new Set([
+  'household_due',
+  'at_risk',
+  'policy_check',
+  'log_action',
+  'get_action',
+]);
 
 const OP_TO_PACK: ReadonlyMap<string, ToolPackName> = new Map(
   TOOL_PACK_NAMES.flatMap(name => [...TOOL_PACKS[name].ops].map(op => [op, name] as const)),

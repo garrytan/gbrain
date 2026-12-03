@@ -19,14 +19,16 @@ export interface CallableContext {
   publishGates: Record<string, boolean>;
   /** Extra fail-closed allow-set (read-only stdio, bound-client tool list). */
   allowedOps?: ReadonlySet<string>;
-  /** Opt-in packs enabled on this session or implied by its explicit grant. */
+  /** Opt-in packs enabled on this session. */
   enabledPacks?: Iterable<ToolPackName>;
+  /** Exact extra operations admitted by session pack loading or HTTP grant compatibility. */
+  extraOps?: ReadonlySet<string>;
 }
 
 /** The one predicate behind tools/list AND dispatch. */
 export function isCallable(op: OperationMeta, ctx: CallableContext): boolean {
   if (ctx.allowedOps && !ctx.allowedOps.has(op.name)) return false;
-  if (filterOpsForSurface([op], ctx.surface, ctx.enabledPacks).length === 0) return false;
+  if (filterOpsForSurface([op], ctx.surface, ctx.enabledPacks, ctx.extraOps).length === 0) return false;
   if (ctx.transport === 'cli') return true;
   if (op.cliOnly) return false;
   if (op.localOnly && ctx.transport !== 'stdio') return false;

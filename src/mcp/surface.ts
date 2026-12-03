@@ -39,8 +39,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
 import { isMcpSurface, type McpSurface } from '../core/mcp-surface-names.ts';
 export { isMcpSurface, type McpSurface };
-import { isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec } from './packs.ts';
-export { isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec };
+import { FORMER_STARTER_AGENT_PACK_OPS, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec } from './packs.ts';
+export { FORMER_STARTER_AGENT_PACK_OPS, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec };
 import { opError } from '../core/ops/contract.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../core/minions/tools/brain-tool-allowlist.ts';
 import { flagValues } from '../core/direct-pool-profile.ts';
@@ -255,27 +255,59 @@ export function resolveStdioSurface(
   return { ...resolveSurfaceWithSource(flag, config), invalidEnv: env };
 }
 
-/**
- * Opt-in packs implied on `starter` by an explicit remote grant: an OAuth/token
- * client granted `skills_member_self` (such as `delegating-agent` with
- * `shared_skills: follow`) keeps its explicitly permitted skills-pack ops
- * callable without widening the default starter surface.
- */
-export function grantedPacksForAuth(
-  auth: { scopes?: readonly string[]; allowedOperations?: readonly string[] | null } | undefined,
-  surface: McpSurface,
-  ceiling?: McpSurface,
-): readonly ToolPackName[] {
-  if (surface !== 'starter') return [];
-  if (ceiling !== undefined && ceiling !== 'full') return [];
-  const forced = readForceSurfaceEnv();
-  if (forced && forced !== 'full') return [];
-  if (!auth?.scopes?.includes('skills_member_self')) return [];
-  if (!Array.isArray(auth.allowedOperations) || !auth.allowedOperations.some(name => packOps('skills').has(name))) return [];
-  return ['skills'];
+export interface GrantedCompatAuth {
+  scopes?: readonly string[];
+  allowedOperations?: readonly string[] | null;
+  surface?: string | null;
+  surfaceSetBy?: string | null;
+  grantProfile?: string | null;
 }
 
-export function filterOpsForSurface<T extends OperationMeta>(ops: T[], surface: McpSurface, enabledPacks?: Iterable<ToolPackName>): T[] {
+const EMPTY_OP_SET: ReadonlySet<string> = new Set();
+
+/**
+ * Former-starter pack operations kept callable on `starter` for explicit HTTP
+ * grants behind a `full` server ceiling (never past a narrower ceiling or
+ * `GBRAIN_MCP_FORCE_SURFACE`, and never exposing previously `full`-only ops):
+ * - `skills_member_self` grants keep their explicitly permitted former-starter
+ *   `skills`-pack ops (9 ops; `get_skill_policy`/`set_skill_policy` stay full-only).
+ * - Operator-pinned `starter` delegating-agent grants keep their explicitly
+ *   permitted former-starter `household` (`household_due`, `at_risk`) and
+ *   `action-policy` (`policy_check`, `log_action`, `get_action`) ops.
+ */
+export function grantedCompatOpsForAuth(
+  auth: GrantedCompatAuth | undefined,
+  surface: McpSurface,
+  ceiling?: McpSurface,
+): ReadonlySet<string> {
+  if (surface !== 'starter') return EMPTY_OP_SET;
+  if (ceiling !== undefined && ceiling !== 'full') return EMPTY_OP_SET;
+  const forced = readForceSurfaceEnv();
+  if (forced && forced !== 'full') return EMPTY_OP_SET;
+  if (!auth || !Array.isArray(auth.allowedOperations) || auth.allowedOperations.length === 0) return EMPTY_OP_SET;
+  const out = new Set<string>();
+  if (auth.scopes?.includes('skills_member_self')) {
+    const skillsOps = packOps('skills');
+    for (const name of auth.allowedOperations) {
+      if (skillsOps.has(name)) out.add(name);
+    }
+  }
+  const pinnedAgentStarter = auth.surface === 'starter' && auth.surfaceSetBy === 'operator'
+    && (auth.grantProfile === 'delegating-agent' || auth.scopes?.includes('agent') === true);
+  if (pinnedAgentStarter) {
+    for (const name of auth.allowedOperations) {
+      if (FORMER_STARTER_AGENT_PACK_OPS.has(name)) out.add(name);
+    }
+  }
+  return out.size > 0 ? out : EMPTY_OP_SET;
+}
+
+export function filterOpsForSurface<T extends OperationMeta>(
+  ops: T[],
+  surface: McpSurface,
+  enabledPacks?: Iterable<ToolPackName>,
+  extraOps?: Iterable<string>,
+): T[] {
   if (surface === 'full') return ops;
   // FROZEN: 'verbs' is EXACTLY `op.verb === true` (MEMORY_VERBS v1) — core and
   // starter extend the ladder above it and must never alter these semantics.
@@ -284,9 +316,14 @@ export function filterOpsForSurface<T extends OperationMeta>(ops: T[], surface: 
     : surface === 'core'
       ? ops.filter(op => CORE_OPS.has(op.name)).map(starterParams)
       : ops.filter(op => STARTER_OPS.has(op.name)).map(starterParams);
-  if (!enabledPacks) return base;
+  if (!enabledPacks && !extraOps) return base;
   const packNames = new Set<string>();
-  for (const p of enabledPacks) for (const name of packOps(p)) packNames.add(name);
+  if (enabledPacks) {
+    for (const p of enabledPacks) for (const name of packOps(p)) packNames.add(name);
+  }
+  if (extraOps) {
+    for (const name of extraOps) packNames.add(name);
+  }
   if (packNames.size === 0) return base;
   const baseNames = new Set(base.map(op => op.name));
   const extras = ops.filter(op => packNames.has(op.name) && !baseNames.has(op.name));
@@ -420,8 +457,13 @@ export function paramCeiling(op: OperationMeta, param: string, surface: McpSurfa
 }
 
 /** The fail-closed allow-set handed to dispatchToolCall. */
-export function allowedOpNames(ops: OperationMeta[], surface: McpSurface, enabledPacks?: Iterable<ToolPackName>): ReadonlySet<string> {
-  return new Set(filterOpsForSurface(ops, surface, enabledPacks).map(o => o.name));
+export function allowedOpNames(
+  ops: OperationMeta[],
+  surface: McpSurface,
+  enabledPacks?: Iterable<ToolPackName>,
+  extraOps?: Iterable<string>,
+): ReadonlySet<string> {
+  return new Set(filterOpsForSurface(ops, surface, enabledPacks, extraOps).map(o => o.name));
 }
 
 // ---------------------------------------------------------------------------
@@ -667,10 +709,12 @@ export interface StdioSurfaceState {
   widenAllowed: boolean;
   /** Opt-in tool packs loaded into this stdio session via `request_tools { pack }`. */
   readonly enabledPacks: ReadonlySet<ToolPackName>;
+  /** Exact pack operations admitted into this stdio session (bounded by caller grants/host confirmation). */
+  readonly enabledPackOps: ReadonlySet<string>;
   surfacedOps: OperationMeta[];
   allowedOps: ReadonlySet<string> | undefined;
   widen(to: McpSurface): { from: McpSurface; to: McpSurface; added: string[] };
-  enablePack(pack: ToolPackName): { pack: ToolPackName; alreadyEnabled: boolean; added: string[] };
+  enablePack(pack: ToolPackName, allowedNames?: Iterable<string>): { pack: ToolPackName; alreadyEnabled: boolean; added: string[] };
 }
 
 export function createStdioSurfaceState(
@@ -684,8 +728,9 @@ export function createStdioSurfaceState(
   },
 ): StdioSurfaceState {
   const enabledPacks = new Set<ToolPackName>();
+  const enabledPackOps = new Set<string>();
   const compute = (surface: McpSurface) => {
-    const merged = filterOpsForSurface(ops, surface, enabledPacks);
+    const merged = filterOpsForSurface(ops, surface, undefined, enabledPackOps);
     const surfacedOps = merged.filter(op => !init.readOnly || isReadOnlyOperation(op));
     const allowedOps = init.readOnly ? new Set(surfacedOps.map(op => op.name)) : surface === 'full' ? undefined : new Set(surfacedOps.map(op => op.name));
     return { surface, surfacedOps, allowedOps };
@@ -696,6 +741,7 @@ export function createStdioSurfaceState(
     readOnly: init.readOnly,
     widenAllowed: true,
     enabledPacks,
+    enabledPackOps,
     ...compute(init.surface),
     widen(to) {
       const from = state.surface;
@@ -705,9 +751,13 @@ export function createStdioSurfaceState(
       init.onWiden?.(change);
       return change;
     },
-    enablePack(pack) {
+    enablePack(pack, allowedNames) {
       const alreadyEnabled = enabledPacks.has(pack);
       const before = new Set(state.surfacedOps.map(op => op.name));
+      const packSet = packOps(pack);
+      for (const name of allowedNames ? allowedNames : packSet) {
+        if (packSet.has(name)) enabledPackOps.add(name);
+      }
       enabledPacks.add(pack);
       Object.assign(state, compute(state.surface));
       const added = state.surfacedOps.filter(op => !before.has(op.name)).map(op => op.name);

@@ -109,7 +109,7 @@ interface BridgePackDeps {
   relay: (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) => Promise<CallToolResult>;
 }
 
-/** Confirm host-callable pack tools on the host's effective surface (even under --advertise verbs) via relay, preserving audience admission. */
+/** Confirm host-callable pack tools authoritatively via host `request_tools {pack}`; fall back to host tools/list only for older pre-pack hosts. */
 async function resolveBridgePackTools(
   pack: import('./packs.ts').ToolPackName,
   packSet: ReadonlySet<string>,
@@ -119,35 +119,34 @@ async function resolveBridgePackTools(
   signal: AbortSignal | undefined,
 ): Promise<{ ok: true; tools: Tool[] } | { ok: false; refusal: CallToolResult }> {
   const { byName, revealedDefs, relay } = deps;
-  const found = new Map<string, Tool>();
   const remoteAllowed = (name: string) => packSet.has(name) && !byName.get(name)?.localOnly && !byName.get(name)?.cliOnly;
-  for (const t of defs.tools) if (remoteAllowed(t.name)) found.set(t.name, t);
-  const missing = [...packSet].filter(n => remoteAllowed(n) && !found.has(n));
-  if (missing.length > 0) {
-    const res = await relay('request_tools', { pack }, meta, signal);
-    if (res.isError) {
-      const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
-      let errCode: string | undefined;
-      try { const j = text ? JSON.parse(text) as { code?: string; error?: string } : null; errCode = j?.code ?? j?.error; } catch {}
-      // Older hosts that do not recognize `pack` return invalid_params; fall back strictly to host tools/list.
-      if (errCode !== 'invalid_params') return { ok: false, refusal: res };
-    } else {
-      const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
-      try {
-        const parsed = text ? JSON.parse(text) as { enabled?: unknown; tools?: unknown } : null;
-        // Only accept tools the host confirmed are enabled on this client's effective surface (never ceiling-only descriptors).
-        if (parsed?.enabled === true && Array.isArray(parsed.tools)) {
-          for (const t of parsed.tools as Tool[]) {
-            if (typeof t?.name === 'string' && remoteAllowed(t.name) && isPlainObject(t.inputSchema)) {
-              found.set(t.name, t);
-              revealedDefs.set(t.name, t);
-            }
-          }
-        }
-      } catch { /* fall back to defs.tools */ }
-    }
+  const fallbackListed = () => defs.tools.filter(t => remoteAllowed(t.name));
+  if (!defs.tools.some(t => t.name === 'request_tools')) return { ok: true, tools: fallbackListed() };
+  const res = await relay('request_tools', { pack }, meta, signal);
+  if (res.isError) {
+    const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
+    let errCode: string | undefined;
+    try { const j = text ? JSON.parse(text) as { code?: string; error?: string } : null; errCode = j?.code ?? j?.error; } catch { /* non-JSON error text */ }
+    // Older hosts that reject `pack` with invalid_params fall back to their advertised tools/list; real refusals propagate.
+    return errCode === 'invalid_params' ? { ok: true, tools: fallbackListed() } : { ok: false, refusal: res };
   }
-  return { ok: true, tools: [...found.values()] };
+  const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
+  let parsed: { enabled?: unknown; tools?: unknown } | null = null;
+  try { parsed = text ? JSON.parse(text) as { enabled?: unknown; tools?: unknown } : null; } catch { /* non-JSON body */ }
+  // Modern pack-aware host response: `enabled` boolean is authoritative (honors minTrust, starter surface, publish gates).
+  if (parsed && typeof parsed.enabled === 'boolean') {
+    if (!parsed.enabled) return { ok: true, tools: [] };
+    const confirmed: Tool[] = [];
+    for (const t of (Array.isArray(parsed.tools) ? parsed.tools : []) as Tool[]) {
+      if (typeof t?.name === 'string' && remoteAllowed(t.name) && isPlainObject(t.inputSchema)) {
+        confirmed.push(t);
+        revealedDefs.set(t.name, t);
+      }
+    }
+    return { ok: true, tools: confirmed };
+  }
+  // Older pre-pack host in warn mode ignored `pack` and returned catalog/non-pack output: fall back to host tools/list.
+  return { ok: true, tools: fallbackListed() };
 }
 
 /** `request_tools {pack}` enables an opt-in pack for this bridge session only (never writes to the host). */
@@ -175,8 +174,8 @@ async function runBridgeEnablePack(
     const resolved = await resolveBridgePackTools(pack, packSet, defs, deps, meta, signal);
     if (!resolved.ok) return resolved.refusal;
     if (resolved.tools.length > 0) listing.reveal(resolved.tools.map(t => t.name));
-    const tools = callableTools(defs).filter(t => packSet.has(t.name));
-    change = { persisted: false, scope: 'session', pack, enabled: resolved.tools.length > 0, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools,
+    callableTools(defs);
+    change = { persisted: false, scope: 'session', pack, enabled: resolved.tools.length > 0, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: resolved.tools,
       note: resolved.tools.length > 0
         ? `This bridge session already serves 'full', which includes every host-granted tool in the '${pack}' pack.`
         : `No tools from the '${pack}' pack are served by the remote brain host for this credential.` };
@@ -201,10 +200,11 @@ async function runBridgeEnablePack(
         change = { persisted: false, scope: 'session', pack, enabled: false, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: [],
           note: `No tools from the '${pack}' pack are served by the remote brain host for this credential.` };
       } else {
-        session.enablePack(pack);
-        listing.reveal(resolved.tools.map(t => t.name));
-        const tools = callableTools(defs).filter(t => packSet.has(t.name));
-        change = { persisted: false, scope: 'session', pack, enabled: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools,
+        const names = resolved.tools.map(t => t.name);
+        session.enablePack(pack, names);
+        listing.reveal(names);
+        callableTools(defs);
+        change = { persisted: false, scope: 'session', pack, enabled: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: resolved.tools,
           note: `Opt-in pack '${pack}' is now enabled for this session (tools/list_changed was sent). Call its tools by name now; their schemas are above. Only tools the brain host grants this client are added. ${persistent}` };
       }
     }
@@ -215,6 +215,24 @@ async function runBridgeEnablePack(
 }
 
 const STRICT_PASSTHROUGH_KEYS = new Set(['_meta', 'dry_run', 'room']);
+
+/** Advertise the bridge-handled `pack` parameter on `request_tools` even when connected to a pre-pack strict host. */
+function augmentBridgeRequestToolsSchema(tool: Tool): Tool {
+  if (tool.name !== 'request_tools') return tool;
+  const schema = tool.inputSchema;
+  if (!schema || typeof schema !== 'object' || !schema.properties || typeof schema.properties !== 'object') return tool;
+  if (Object.hasOwn(schema.properties, 'pack')) return tool;
+  return {
+    ...tool,
+    inputSchema: {
+      ...schema,
+      properties: {
+        ...schema.properties,
+        pack: { type: 'string', enum: [...TOOL_PACK_NAMES], description: 'Opt-in pack.' },
+      },
+    },
+  };
+}
 
 /** Intersect a host tool schema's properties/required with the core surface params (keeping strict-host passthrough keys). */
 function narrowCoreToolSchema(tool: Tool, op: OperationMeta | undefined, surface: McpSurface): Tool {
@@ -302,7 +320,9 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     const all = [...defs.tools, ...[...revealedDefs.values()].filter(r => !defs.tools.some(t => t.name === r.name))];
     hostNames.clear();
     for (const t of all) hostNames.add(t.name);
-    const hostTools = all.filter(t => !byName.get(t.name)?.localOnly && !byName.get(t.name)?.cliOnly);
+    const hostTools = all
+      .filter(t => !byName.get(t.name)?.localOnly && !byName.get(t.name)?.cliOnly)
+      .map(augmentBridgeRequestToolsSchema);
     if (!listingNarrowed()) return hostTools;
     const unknown = hostTools.filter(t => !byName.has(t.name) && !warnedUnknown.has(t.name)).map(t => t.name);
     if (unknown.length) {
@@ -371,6 +391,10 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       return bridgeRefusal({ code: 'invalid_params', message: 'request_tools surface must be one of: verbs, starter, full.', why: 'The bridge widens its own session surface and knows only these three.',
         suggestion: 'Call request_tools {"surface":"starter"} or {"surface":"full"}.' }, render) as CallToolResult;
     }
+    if (args.pack !== undefined && !isToolPackName(args.pack)) {
+      return bridgeRefusal({ code: 'invalid_params', message: `request_tools pack must be one of: ${TOOL_PACK_NAMES.join(', ')}.`, why: 'The bridge loads opt-in packs into its own session and knows only these packs.',
+        suggestion: `Call request_tools {"pack":"${TOOL_PACK_NAMES[0]}"}.` }, render) as CallToolResult;
+    }
     const persistent = `For a lasting change, set GBRAIN_SURFACE=${requested} in the env of this harness's MCP server entry for gbrain (or edit its --surface) and start a new session.`;
     session.widenAllowed = await sessionWidenAllowed(null, cfg);
     if (!session.widenAllowed) {
@@ -380,12 +404,14 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     }
     const target = clampSurface(requested);
     let change: Record<string, unknown>;
-    if (args.dry_run === true) {
-      return { content: [{ type: 'text', text: JSON.stringify({ persisted: false, scope: 'session', dry_run: true, surface: target, previous: session.surface, ...(args.pack !== undefined ? { pack: args.pack } : {}) }, null, 2) }] };
-    }
     if (!surfaceWiderThan(target, session.surface)) {
-      change = { persisted: false, scope: 'session', surface: session.surface, widened: false,
+      change = { persisted: false, scope: 'session', ...(args.dry_run === true ? { dry_run: true } : {}), surface: session.surface, widened: false,
         note: target !== requested ? `GBRAIN_MCP_FORCE_SURFACE caps this bridge at '${target}', so this session stays at '${session.surface}'.` : `This session already serves '${session.surface}', which includes everything in '${requested}'.` };
+      if (args.dry_run === true) {
+        return { content: [{ type: 'text', text: JSON.stringify({ ...change, ...(args.pack !== undefined ? { pack: args.pack } : {}) }, null, 2) }] };
+      }
+    } else if (args.dry_run === true) {
+      return { content: [{ type: 'text', text: JSON.stringify({ persisted: false, scope: 'session', dry_run: true, surface: target, previous: session.surface, ...(args.pack !== undefined ? { pack: args.pack } : {}) }, null, 2) }] };
     } else {
       const widened = session.widen(target);
       render.surface = session.surface;
