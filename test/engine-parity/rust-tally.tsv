@@ -86,6 +86,7 @@ test/engine-parity/database-only-page-checks.test.ts	1	0
 test/engine-parity/decide-proposals.test.ts	8	0
 test/engine-parity/decide-store.test.ts	44	0
 test/engine-parity/delegated-grant.test.ts	2	0
+test/engine-parity/delete-page-if-unchanged.test.ts	5	0
 test/engine-parity/delete-page.test.ts	5	0
 test/engine-parity/derivation-inputs.test.ts	5	0
 test/engine-parity/derivation-purge-record.test.ts	5	0
@@ -113,6 +114,7 @@ test/engine-parity/effect-scans.test.ts	3	0
 test/engine-parity/embed-stale-work.test.ts	10	0
 test/engine-parity/embedding-catalog.test.ts	8	0
 test/engine-parity/embedding-install.test.ts	3	0
+test/engine-parity/enclosed-plain-root.test.ts	6	0
 test/engine-parity/enforced-member-reads.test.ts	8	0
 test/engine-parity/entity-anchor-reads.test.ts	2	0
 test/engine-parity/entity-basename.test.ts	3	0
