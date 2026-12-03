@@ -390,5 +390,21 @@ fn a_cursor_swap_compares_its_header_the_way_postgres_jsonb_does() {
         1,
         "2.50 is 2.5"
     );
+    assert_eq!(
+        swap(
+            r#"[{"index":3.0000000000000001,"done":true}]"#,
+            r#"[{"index":7,"done":true}]"#
+        ),
+        0,
+        "every digit of the expected header counts, though it reads as the same f64"
+    );
+    assert_eq!(
+        swap(
+            r#"[{"done":true,"index":3}]"#,
+            r#"[{"index":4,"done":true}]"#
+        ),
+        1,
+        "the refused swap left the header unchanged"
+    );
     assert_eq!(swap(r#"[{"index":3,"done":false}]"#, r#"[{"index":4}]"#), 0);
 }
