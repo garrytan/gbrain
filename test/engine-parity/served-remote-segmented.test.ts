@@ -24,6 +24,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parityArms } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 import { chunk } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -121,7 +122,10 @@ parityTest('a remote caller reads the occurrence position of each live chunk of 
   expect(chunks.length).toBeGreaterThan(2);
   if (engine.readSegmentRegions) {
     const rows = await withRemoteCaller(true, () => engine.readSegmentRegions!(chunks.map(c => ({ pageId: Number(page.id), chunkId: Number(c.id) }))));
-    expect(rows.length).toBe(chunks.length);
+    // A named difference (docs/research/served-remote-proof-overrides.tsv): the server keeps only the hits of a page the caller may
+    // read in its source grant, and this caller carries no member claim, so it has no grant and the served arm reads no region.
+    const served = backend === 'rust' && rustServedRequested();
+    expect(rows.length).toBe(served ? 0 : chunks.length);
     expect(rows.every(r => Number.isSafeInteger(Number(r.byte_start)))).toBe(true);
   }
   return { chunks: chunks.length };
