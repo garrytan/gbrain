@@ -378,10 +378,10 @@ fn remove_guest_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<boo
 /// row whose entry names the tuple. When only rows with no tuple are left, any of them may be a row of another
 /// promotion, so the record keeps its id and is marked unproven (`PromotionRecord::holder_unproven`) instead of naming
 /// one of them. An entry with no tuple finds the tuple of the row to remove from the record that names the row; one
-/// whose row names no record is a row that may hold a marked record, so its delete takes away each marked record no
-/// row may hold any more. A promotion may therefore stay longer than the primary's rows hold it (until a row of its
+/// whose row names no record is a row that may hold a marked record, so its delete or replacement takes away each marked
+/// record no other row may hold. A promotion may therefore stay longer than the primary's rows hold it (until a row of its
 /// tuple is stored again or the last row with no tuple goes), never shorter.
-fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, mode: Mode) -> Result<bool> {
+fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
     use crate::guest_promotions::remove_promotion_at;
     let promotion = need!(id, "id", u64);
     let records = crate::guest_promotions::stored_promotions(&*tx)?;
@@ -397,8 +397,8 @@ fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, mode: Mode) -> Re
         Some(tuple) => tuple,
         None => match records.iter().find(|(_, r)| r.id == promotion) {
             Some((tuple, _)) => tuple.clone(),
-            // A row being replaced is stored again at once: only a delete may take a marked record away.
-            None if mode == Mode::Replace => return Ok(false),
+            // Its row may hold marked records: each is checked without it. A row being replaced is stored again
+            // at once, so a record its new version holds comes back naming it.
             None => {
                 let mut removed = false;
                 for (tuple, record) in records.iter().filter(|(_, r)| r.holder_unproven) {

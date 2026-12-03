@@ -449,3 +449,29 @@ fn a_promotion_kept_for_rows_with_no_tuple_goes_once_none_of_them_is_left() {
     delete_row_at(&s, 11, 9);
     assert!(!holds_at(&s, "notes/b"));
 }
+
+#[test]
+fn a_marked_promotion_goes_when_its_last_row_with_no_tuple_is_changed_to_another_promotion() {
+    let s = replayed_by_an_older_build();
+    delete_row_at(&s, 5, 5);
+    assert!(
+        holds_at(&s, SLUG) && unproven(&s),
+        "row 6 may still hold the tuple"
+    );
+    replay_other(&s, 7, 6);
+    assert!(
+        !holds_at(&s, SLUG),
+        "no row is left that may hold the tuple"
+    );
+    assert!(holds_at(&s, "notes/b"), "row 6 now holds notes/b");
+}
+
+#[test]
+fn a_marked_promotion_is_held_again_when_its_last_row_with_no_tuple_is_stored_again() {
+    let s = replayed_by_an_older_build();
+    delete_row_at(&s, 5, 5);
+    replay_by(&s, 7, 6, "six again");
+    assert_eq!(record(&s), Some(6));
+    assert!(!unproven(&s));
+    assert_eq!(promoted_by(&s).as_deref(), Some("six again"));
+}
