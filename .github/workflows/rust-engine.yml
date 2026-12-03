@@ -119,6 +119,7 @@ on:
       - 'src/commands/migrations/v0_14_0.ts'
       - 'src/commands/migrations/v0_28_0.ts'
       - 'test/rust-init-first-run-migrations.serial.test.ts'
+      - 'test/rust-remember-embedding-config.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -143,6 +144,7 @@ on:
       - 'src/core/persistence/journal.ts'
       - 'src/core/persistence/limits.ts'
       - 'src/core/persistence/links-preparation.ts'
+      - 'src/core/persistence/memory-prepare.ts'
       - 'src/core/persistence/memory-proposals.ts'
       - 'src/core/persistence/ownership.ts'
       - 'src/core/persistence/page-mutations.ts'
@@ -211,6 +213,7 @@ on:
       - 'test/rust-mcp-receipts.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/rust-cli-put.test.ts'
+      - 'test/rust-remember-embedding-config.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -1254,7 +1257,19 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
         run: bash scripts/run-with-receipt.sh rust-cli-init-first-run init-first-run -- bun test --timeout=300000 test/rust-init-first-run-migrations.serial.test.ts
-      - name: Fail the PostgreSQL shadow, put, init and init first-run lanes when no test ran
+      # remember then recall over the CLI and MCP on PGLite, PostgreSQL and Rust brains that init made with an embedding
+      # model. Here for the same reason as the put lane: the PostgreSQL arm needs the service container.
+      - name: gbrain remember and recall with an embedding model on PGLite, PostgreSQL and Rust brains
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+        run: bash scripts/run-with-receipt.sh rust-cli-remember-embedding remember-embedding -- bun test --timeout=300000 test/rust-remember-embedding-config.serial.test.ts
+      - name: Fail the PostgreSQL shadow, put, init, init first-run and remember lanes when no test ran
         shell: bash
         run: |
           set -euo pipefail
@@ -1262,6 +1277,7 @@ jobs:
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-put
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-init
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-init-first-run
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-remember-embedding
 
   # Event parity (docs/TESTING.md#event-parity): the schedule runs only `checks`.
   # Check mode only: each command exits 1 if a committed file differs from what PostgreSQL 18.6 produces.
