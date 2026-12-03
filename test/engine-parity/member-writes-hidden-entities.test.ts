@@ -25,6 +25,8 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { callTool, startServeHttp } from '../helpers/live-mcp-servers.ts';
 import { hashToken } from '../../src/core/utils.ts';
 import { placedReaders } from '../../src/core/household/placement.ts';
+import { storedWriterCannotRead } from '../../src/core/persistence/page-visibility.ts';
+import type { WriteAuthority } from '../../src/core/persistence/model.ts';
 import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -246,6 +248,9 @@ describe('a member\'s calls that find a private page by name or by subject', () 
             audience: after?.frontmatter?.household_audience ?? null });
         }
         expect({ kind: shape.fm.kind, hidden: marks[0] }).toEqual({ kind: shape.fm.kind, hidden: marks[1]! });
+        // The shared supply narrows to the adults; the kids-folder team record is refused rather than widened.
+        expect({ kind: shape.fm.kind, ok: marks[0]!.ok, code: marks[0]!.code || null, audience: marks[0]!.audience })
+          .toEqual(shape.fm.kind === 'supply' ? { kind: 'supply', ok: true, code: null, audience: 'adults' } : { kind: 'deadline', ok: false, code: 'household_reclassify', audience: 'adults' });
         out.push(marks[0]);
       }
       return out;
@@ -340,6 +345,70 @@ describe('a member\'s calls that find a private page by name or by subject', () 
           audience: after?.frontmatter?.household_audience ?? null, rewritten: String(after?.updated_at) !== String(before?.updated_at) });
       }
       expect(out[0]).toEqual(out[1]!);
+      expect({ isError: out[0]!.isError, code: out[0]!.code, replaced: out[0]!.replaced }).toEqual({ isError: false, code: null, replaced: [] });
+      return out;
+    } finally { await live.close(); }
+  });
+
+  // A stored write reads owner-only lineage as the owner only when its request did: a key bound to the owner after the
+  // write was admitted (or a request that could not read the owner policy) gains nothing at storage. Lineage rows are
+  // written by SQL, which the Rust arm refuses (requires raw_sql).
+  parityTest('a stored write reads a page still marked owner-only as the owner only when its request read as the owner', {
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken'], timeout: 120_000,
+  }, async (engine) => {
+    const CHILD = 'people/child-example';
+    const OWNER_KEY = 'tok-owner-ceiling';
+    await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
+    const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
+    const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
+    await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')`,
+      [String(child!.id), String(origin!.id)]);
+    await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+      source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+    await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
+    (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = async () => false;
+    const ref = await legacyTokenByName(engine, `owner-${OWNER_KEY}`);
+    const authority: WriteAuthority = { version: 1, principal: { kind: 'legacy_token', id: String(ref.id) }, remote: true, sourceId: 'default', sourceIncarnation: '', excludePrivate: true,
+      scopes: ['read', 'write'], operations: null, slugPrefixes: null, takesHolders: ['world'], autoLinkTrusted: false };
+    const hidden = { asMember: await storedWriterCannotRead(engine, authority, 'default', CHILD),
+      asOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD) };
+    expect(hidden).toEqual({ asMember: true, asOwner: false });
+    return hidden;
+  });
+
+  // A role change re-places only the records the caller can read: a record it cannot read is left as it is, so the call
+  // answers as it would with no such record.
+  parityTest('household_add with about_role leaves a record the caller cannot read as it is and answers as if it were not there', {
+    rustMultiuserStop: { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: unbound keys', due: '2026-12-31',
+      noEffect: async (engine) => { expect(await engine.getPage('household/supplies/rope-0')).toBeNull(); } },
+    methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const HIDDEN = 'people/hal-example';
+    const RECORD = 'household/supplies/twine-example';
+    const CALLER_KEY = 'tok-role-writer-2';
+    await put(engine, HIDDEN, { visibility: 'private', household_role: 'adult' }, { title: 'Hal Example' });
+    const twins = ['people/rae-example', 'people/ron-example'];
+    for (const subject of twins) await put(engine, subject, { household_role: 'helper' }, { title: subject });
+    await putRecord(engine, RECORD, { kind: 'supply', cadence: '30d', visibility: 'private', household_audience: 'shared',
+      readable_by: await placedReaders(engine, 'shared'), about: [twins[0], HIDDEN] });
+    await engine.insertAccessToken({ name: `writer-${CALLER_KEY}`, token_hash: hashToken(CALLER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+      source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const before = await engine.getPage(RECORD);
+      const out = [];
+      for (const [i, subject] of twins.entries()) {
+        const result = await callTool(live.base, CALLER_KEY, 'household_add', { kind: 'supply', title: `rope-${i}`, cadence: '30d', about: [subject], about_role: 'adult',
+          request_id: randomUUID(), _meta: { hot_memory: 'off' } });
+        const body = JSON.parse(result.content[0]?.text || '{}');
+        if (result.isError && rustArmMultiuser() !== 'off' && body.code === SESSION_REFUSAL_CODE && body.message === SESSION_REFUSAL_MESSAGE) throw new MultiuserStopError(body.code, body.message);
+        out.push({ isError: result.isError ?? false, code: body.code ?? null, replaced: body.records_replaced ?? null, role: (await engine.getPage(subject))?.frontmatter?.household_role ?? null });
+      }
+      expect(out[0]).toEqual({ isError: false, code: null, replaced: [], role: 'adult' });
+      expect(out[0]).toEqual(out[1]!);
+      const after = await engine.getPage(RECORD);
+      expect({ fm: after?.frontmatter, updated: String(after?.updated_at) }).toEqual({ fm: before?.frontmatter, updated: String(before?.updated_at) });
       return out;
     } finally { await live.close(); }
   });

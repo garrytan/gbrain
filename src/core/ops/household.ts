@@ -351,6 +351,9 @@ export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: s
     after = rows.at(-1)?.slug;
     for (const row of rows) {
       if (wanted && !aboutOf(row.frontmatter?.about).some(s => wanted.has(s))) continue;
+      // A remote role change re-places only the records its caller can read, so a record it cannot read is left as
+      // it is and the call answers as if it were not there. A pin (a subject now a child) still narrows every record.
+      if (subjectHidden && !opts.pin && await subjectHidden(row.slug)) continue;
       checked++;
       const snap = await ctx.engine.readPageSnapshot(row.slug, { sourceId });
       if (!snap) continue;

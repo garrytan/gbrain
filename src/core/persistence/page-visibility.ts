@@ -112,18 +112,20 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
  * row that policy fails (readPageHiddenFromWriter). The owner is held to member access only, as its own page writes are,
  * and so is the owner speaking for an audience of itself alone while its live may_act_for still covers that audience.
  * Both read owner-only lineage, as their request-time reads did (the caller access owner flag), whether or not an
- * owner-only source is still registered.
+ * owner-only source is still registered, but only when the request read as the owner (WriteAuthority.ownerReads).
  * No row reads as not hidden.
  */
 export async function storedWriterCannotRead(engine: VisibilityEngine, authority: WriteAuthority, sourceId: string, slug: string): Promise<boolean> {
   if (!authority.remote) return false;
   const policy = await readRemotePolicyNow(engine);
+  const held = await writerReadPolicy(engine, authority, policy.restricted);
+  // One resolution of the audience decides both the override and the identities the policy reads.
+  const identities = policy.restricted ? held.identities : await writerIdentities(engine, authority);
   const selfAudience = Array.isArray(authority.actingFor) && await storedWriterReadsHeld(engine, authority)
-    && (await writerIdentities(engine, authority)).every(identity => identity.length > 0);
+    && identities.every(identity => identity.length > 0);
   const ownerWrite = !selfAudience && await storedOwnerWrite(engine, authority);
   const hide = ((authority.excludePrivate ?? true) || !policy.privacyRelaxed) && !(selfAudience || ownerWrite);
-  const held = await writerReadPolicy(engine, authority, policy.restricted);
-  const ownerReads = selfAudience || ownerWrite || await storedOwnerSpeaksForItself(engine, authority);
+  const ownerReads = authority.ownerReads === true && (selfAudience || ownerWrite || await storedOwnerSpeaksForItself(engine, authority));
   const writer = ownerReads && !held.owner ? { ...held, owner: true } : held;
   const [row] = await engine.readLinkTargetPages(sourceId, [slug], writer);
   if (row) return !(row.readable && (!hide || row.visible));
