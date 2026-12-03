@@ -392,10 +392,7 @@ export async function assertManagedRepoPathApplicable(
   const explicitTarget = opts.explicitSource ?? Boolean(opts.sourceId);
   const hostId = explicitTarget ? existingHostIdFor(engine) : null;
   const [targetRow, binding] = await Promise.all([
-    engine.executeRaw<{ incarnation: string | null; archived: boolean | null; local_path: string | null }>(
-      'SELECT incarnation, archived, local_path FROM sources WHERE id=$1',
-      [sourceId],
-    ).then(rows => rows[0] ?? null),
+    engine.readSourceState(sourceId),
     hostId ? getWorktreeBinding(engine, sourceId, hostId) : Promise.resolve(null),
   ]);
   if (explicitTarget) {
