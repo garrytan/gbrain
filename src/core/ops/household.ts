@@ -475,7 +475,8 @@ const household_add: Operation = {
     const prior = requestId ? await getWriteRequest(ctx.engine, await requestPrincipalForContext(ctx), requestId) : null;
     const replay = !!prior && prior.operation === 'put_page' && prior.slug === slug && prior.source_id === sourceId;
     if (prior && !replay) throw opError('idempotency_conflict', 'The request_id already belongs to a different write, so nothing was written.', 'Use a new request_id for a new household_add.');
-    if (existing && !replay && await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) throw pageNotVisibleError();
+    // A page the caller cannot read may read as no row here (a Rust brain's member read hides it), so the check does not wait for a row.
+    if (!replay && await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) throw pageNotVisibleError();
     if (existing && !existing.page.deleted_at && !replay) {
       throw opError('household_exists', `A page already exists at ${slug}, so nothing was written.`,
         'Record an event on the existing record with household_mark, or pass slug to name this one differently.',
@@ -490,7 +491,7 @@ const household_add: Operation = {
     if (placed) assertRemoteReadersValid({ readable_by: placed }, callerIdentities(), currentCallerAccess().audience);
     if (role) for (const subject of about) {
       const snap = await ctx.engine.readPageSnapshot(subject, { sourceId, includeDeleted: true });
-      if (snap && await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, subject)) throw opError('page_not_found', `Page not found: ${subject}`, 'Name a subject page this connection can read.');
+      if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, subject)) throw opError('page_not_found', `Page not found: ${subject}`, 'Name a subject page this connection can read.');
       const live = snap && !snap.page.deleted_at ? snap.page : null;
       if (live && String(live.frontmatter?.household_role ?? '') === role) continue;
       if (placed && !callerIsOwner()) throw nonOwnerRoleRefusal(subject, role);
