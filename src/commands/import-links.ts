@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../core/engine.ts';
+import { lacksRawSql } from '../core/engine-capabilities.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { requestSignal } from '../core/request-signal.ts';
 import { extractManagedStaleLinks } from '../core/persistence/links-maintenance.ts';
@@ -38,7 +39,7 @@ export async function extractImportLinks(
     maxPages?: number;
   },
 ): Promise<ImportLinkExtractionSummary | null> {
-  if (opts.noExtract || opts.company || opts.importedSlugs.length === 0) return null;
+  if (opts.noExtract || opts.company || opts.importedSlugs.length === 0 || lacksRawSql(engine)) return null;
   if (opts.signal?.aborted || requestSignal()?.aborted) return null;
   const timeBudgetMs = opts.timeBudgetMs ?? IMPORT_LINKS_BUDGET_MS;
   const maxPages = opts.maxPages ?? Math.max(IMPORT_LINKS_MAX_PAGES, opts.importedSlugs.length);

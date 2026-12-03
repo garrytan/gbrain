@@ -37,6 +37,7 @@ import { extractStaleFromDB } from '../src/commands/extract.ts';
 import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
 import { PersistenceConsumer } from '../src/core/persistence/consumer.ts';
 import { effectiveLinkExtractorWatermark } from '../src/core/link-extraction-watermark.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 
@@ -550,5 +551,28 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
     expect(res.pagesProcessed).toBe(0);
     expect(res.skippedAttendanceIncomplete).toBe(2);
     expect(res.staleRemaining).toBe(5);
+  }, 60_000);
+
+  test('extractImportLinks returns null cleanly when engine lacks raw_sql (Rust engine)', async () => {
+    const rawlessCaps = new Set([...(engine.capabilities ?? [])].filter(c => c !== 'raw_sql'));
+    const rawless = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'capabilities') return rawlessCaps;
+        if (prop === 'executeRaw') return () => { throw capabilityMissing('raw_sql', 'executeRaw'); };
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const notes = makeTempDir('gbrain-imp-rawless-');
+    seedFixtureNotes(notes);
+    const home = makeTempDir('gbrain-imp-rawless-home-');
+    await withEnv({ GBRAIN_HOME: home }, () => runImport(engine, [notes, '--no-embed', '--json'], { noExtract: true }));
+
+    const res = await extractImportLinks(rawless, {
+      sourceId: 'default',
+      managed: false,
+      importedSlugs: ['companies/acme-example', 'people/alice-example'],
+    });
+    expect(res).toBeNull();
   }, 60_000);
 });
