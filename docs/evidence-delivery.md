@@ -15,7 +15,7 @@
 > (`docs/benchmarks/2026-09-30-evidence-auto-v2.md`). Earlier history: whole
 > sessions beat chunks 361/400 against 253/400 while neighbor windows reached
 > only 285–292, and a lexical excerpt selector lost 53/60 → 48/60 (see
-> [`docs/eval/ANSWER_PACKET_RESULTS.md`](eval/ANSWER_PACKET_RESULTS.md)).
+> [`internal/docs/eval/ANSWER_PACKET_RESULTS.md`](../internal/docs/eval/ANSWER_PACKET_RESULTS.md)).
 
 Search returns ranked **chunks**. An agent that needs the surrounding
 conversation or section has to call `get_page` for each hit. Evidence delivery

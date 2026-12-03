@@ -127,6 +127,12 @@ export const SECTIONS: DocSection[] = [
         description: "Project overview, benchmarks, 30-minute setup.",
         path: "README.md",
       },
+      {
+        title: "docs/README.md",
+        description: "One-screen map of GBrain documentation with reading orders for new users, agent/MCP setup, operators, and contributors.",
+        path: "docs/README.md",
+        includeInFull: false,
+      },
     ],
   },
   {
@@ -581,12 +587,6 @@ export const SECTIONS: DocSection[] = [
     heading: "Optional",
     optional: true,
     entries: [
-      {
-        title: "docs/designs/",
-        description: "Forward-looking designs.",
-        path: "docs/designs/",
-        includeInFull: false,
-      },
       {
         title: "docs/architecture/generations.md",
         description:

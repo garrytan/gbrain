@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 /**
- * Generate docs/designs/rust-engine/status.md: how much of the BrainEngine contract the Rust engine serves.
+ * Generate internal/docs/designs/rust-engine/status.md: how much of the BrainEngine contract the Rust engine serves.
  *
  * Computed from the tree: the member table (src/core/rust-engine/members.ts), the store members
  * (src/core/rust-engine/store-members/) and the capabilities the engine reports (store-capabilities.ts).
- * Hand-kept: docs/designs/rust-engine/status-inputs.json (parts landed, latest gate file, must-fix items,
+ * Hand-kept: internal/docs/designs/rust-engine/status-inputs.json (parts landed, latest gate file, must-fix items,
  * open review findings, and which members to watch).
  *
  *   bun run build:rust-engine-status          write the page
@@ -217,7 +217,7 @@ export function currentFacts(): EngineFacts {
 }
 
 if (import.meta.main) {
-  const dir = join(import.meta.dir, '..', 'docs', 'designs', 'rust-engine');
+  const dir = join(import.meta.dir, '..', 'internal', 'docs', 'designs', 'rust-engine');
   const page = join(dir, 'status.md');
   const inputs = validateInputs(JSON.parse(readFileSync(join(dir, 'status-inputs.json'), 'utf8')));
   const fresh = renderStatus(currentFacts(), inputs);
@@ -225,7 +225,7 @@ if (import.meta.main) {
     let current = '';
     try { current = readFileSync(page, 'utf8'); } catch { /* missing */ }
     if (current !== fresh) {
-      console.error('docs/designs/rust-engine/status.md is stale. Run: bun run build:rust-engine-status');
+      console.error('internal/docs/designs/rust-engine/status.md is stale. Run: bun run build:rust-engine-status');
       process.exit(1);
     }
     console.log('rust-engine status.md: up to date');
