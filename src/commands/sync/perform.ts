@@ -138,12 +138,11 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   if (opts.signal?.aborted) return finish(await interruptedBeforeWork());
   if (opts.repoPath) assertNotOwnedRoot(opts.repoPath, 'gbrain sync refuses the root');
   if (managed && opts.repoPath) await assertManagedRepoPathApplicable(engine, opts);
-  const plainDir = await plainDirectorySyncRoot(engine, opts, managed);
-  const plainRoot = plainDir?.root ?? null;
+  const plainRoot = await plainDirectorySyncRoot(engine, opts, managed);
   if (plainRoot) assertNotOwnedRoot(plainRoot, 'gbrain sync refuses the root');
   // #8362: a plain-directory import takes the same source lease as a Git sync (a dry run only reads, so it takes none).
-  if (plainDir && (opts.dryRun || managed)) return finish(opts.dryRun ? await performPlainDirectorySync(engine, opts, plainDir.root, managed)
-    : await performManagedPlainDirectorySync(engine, opts, plainDir.root, plainDir.firstSync), true);
+  if (plainRoot && (opts.dryRun || managed)) return finish(opts.dryRun ? await performPlainDirectorySync(engine, opts, plainRoot, managed)
+    : await performManagedPlainDirectorySync(engine, opts, plainRoot), true);
   if (managed) return performManagedBranch(engine, opts);
   const filesystemRoot = plainRoot || opts.repoPath || await readSyncAnchor(engine, opts.sourceId, 'repo_path');
   if (filesystemRoot) assertNotOwnedRoot(filesystemRoot, 'gbrain sync refuses the root');
@@ -168,7 +167,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   }
   // Per-source leases protect the commit/bookmark window. A caller may
   // skip this lease only when its broader scope already serializes the work.
-  const work = (options: SyncOpts) => plainDir ? performPlainDirectorySync(engine, options, plainDir.root, false, undefined, plainDir.firstSync) : performSyncInner(engine, options);
+  const work = (options: SyncOpts) => plainRoot ? performPlainDirectorySync(engine, options, plainRoot, false) : performSyncInner(engine, options);
   if (opts.skipLock) {
     return finish(await work(opts), true);
   }
@@ -194,7 +193,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
  * autopilot sync and a manual one never import the same directory at once. The lease is reentrant, so a caller that already
  * drains this source (a worktree refresh) runs the import inside its own lease; a busy lease refuses as the Git branch does.
  */
-async function performManagedPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, firstSync = false): Promise<SyncResult> {
+async function performManagedPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
   const { currentDrainLease, withDrainLease } = await import('../../core/persistence/sync-lease.ts');
   const deferredSlugs: string[] = [];
@@ -203,7 +202,7 @@ async function performManagedPlainDirectorySync(engine: BrainEngine, opts: SyncO
     syncResult = await withDrainLease(engine, sourceId, {
       holder: opts.drainHolder ?? { kind: 'cli', id: null }, remote: currentSubmissionAuthority()?.kind === 'remote_generic',
       ...(opts.followDrainLease ? { follow: { signal: opts.signal, deadlineAtMs: opts.deadlineAtMs } } : {}),
-    }, signal => performPlainDirectorySync(engine, signal ? { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, signal]) : signal } : opts, root, true, opts.noExtract ? undefined : deferredSlugs, firstSync));
+    }, signal => performPlainDirectorySync(engine, signal ? { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, signal]) : signal } : opts, root, true, opts.noExtract ? undefined : deferredSlugs));
   } catch (err) {
     const lockKey = syncLockId(sourceId);
     if (err instanceof LockUnavailableError && err.lockId === lockKey) throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey);

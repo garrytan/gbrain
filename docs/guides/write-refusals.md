@@ -825,14 +825,12 @@ another brain refuses `recovery_required` ("The physical checkout identity
 changed or belongs to another owner"), because removing a live brain's marker
 to claim its files would let two brains write the same checkout.
 
-A marker left behind by a brain that no longer exists (a PGLite brain later
-moved to Postgres with `gbrain migrate`, a `gbrain init` that was
-redone, a database dropped by hand) refuses the same way, and the refusal does
-not say which file or which brain. `gbrain doctor` reports the
-`foreign_ownership_marker` check for every source checkout and owner binding
-on this host: the marker's path, the brain id it records, and whether this
-brain knows the worktree. The check is read-only and runs only on the brain
-host.
+A local `gbrain sources add` or `gbrain sources writer claim` (and dry-run)
+refusal (`foreign_ownership_marker`) names the blocking marker path(s), the
+owning brain id, and safe exits (`gbrain import` read-only, deactivating the
+live owner, or clearing markers once a retired brain is gone). `gbrain doctor`
+reports the same read-only `foreign_ownership_marker` check across every
+source checkout and owner binding on this host.
 
 Clearing it is the operator's decision, in this order:
 
