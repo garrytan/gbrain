@@ -160,8 +160,8 @@ function conflictKey(error: unknown): string | null {
  * Before a principal session's transaction gives up on contention: a key revoked (or an owner changed) during the last
  * run is a refusal, not contention, so the caller gets `permission_denied` and not a retryable `revision_conflict`.
  */
-async function refuseIfSessionLost(engine: RustEngine, handle: string | undefined, opts: TransactionOptions | undefined): Promise<void> {
-  if (handle === undefined || opts?.readOnly === true) return;
+export async function refuseIfSessionLost(engine: RustEngine, handle: string | undefined, deadlineAt?: number, readOnly = false): Promise<void> {
+  if (handle === undefined || readOnly) return;
   const root = (await engine.storeFor('transaction')).brain as unknown as { checkScope(handle: string): Promise<unknown> };
   try { await root.checkScope(handle); } catch (error) {
     if (storeErrorCode(mapStoreError(error, { member: 'transaction' })) === 'permission_denied') throw denied('reason=transaction');
@@ -240,7 +240,7 @@ export async function runOptimisticTransaction<T>(
     const lost = conflictHex(outcome.error);
     if (lost) retryKeys.add(lost);
     if (attempt > OPTIMISTIC_TRANSACTION_RETRIES) {
-      await refuseIfSessionLost(engine, accessScopeHandle(), opts);
+      await refuseIfSessionLost(engine, accessScopeHandle(), deadlineAt, opts?.readOnly === true);
       throw contentionExhausted(attempt, outcome.error);
     }
     if (signal?.aborted) throw transactionAborted(signal);
