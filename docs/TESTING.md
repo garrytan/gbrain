@@ -455,7 +455,10 @@ self-test" below).
 `node_modules/.cache/gbrain-typecheck.tsbuildinfo`. Every invocation still runs
 the compiler; source, root-file, configuration and dependency changes invalidate
 the affected analysis, and cached diagnostics remain failures. CI's `typecheck`
-job restores and always saves it (#6056), as `ci:ubicloud` does.
+job restores it and saves it only when `scripts/ci-typecheck.sh` reports
+`state_written=true` (skipping save on abort or timeout). On a warm abort
+(exit >128) or warm timeout (exit 124), `scripts/ci-typecheck.sh` deletes
+the stale cache and retries once cold; `ci:ubicloud` restores and saves it too.
 
 The local Docker runner isolates root and admin `node_modules`, plus the generated
 admin bundle, in named volumes. Admin build dependencies, Vite's generated cache
@@ -687,8 +690,9 @@ filter as `test.yml`'s darwin cells) or when it sets the `macos` input
 (`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
 pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
 uses no secrets; the validation job has a 90-minute cap and the typecheck job a
-15-minute one (one 750-second tsc attempt, bounded by `scripts/ci-typecheck.sh`
-itself, since the runner has no `timeout` binary). It checks
+15-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
+750 seconds inside a 13-minute step timeout, since the runner has no
+`timeout` binary, and retries once cold on a warm abort or exit-124 timeout). It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change
 stays simulated: runners never reboot), runs the PGLite checkpoint
@@ -732,8 +736,9 @@ each workflow restores its lane's rolling cache (`shard-weights-v1-<lane>-`)
 once in its planning job, freezes it as a workflow artifact so every matrix
 shard and rerun sees the exact same partition, and updates a 5-run sliding-window
 median on `master` push/schedule runs via `scripts/ci-shard-weights.ts`
-(non-blocking; harvests passing shards even on partial failures so cold caches
-warm on the first non-reused master push or nightly schedule run). Untracked/deleted files prune automatically; new files
+(non-blocking; `test.yml`, `e2e.yml`, and `persistence-validation.yml` harvest
+passing shards even on partial failures while `stress.yml` updates on success,
+so cold caches warm on the first non-reused master push or nightly schedule run). Untracked/deleted files prune automatically; new files
 fall back to corpus p75; a cold cache falls back deterministically to uniform
 partitioning. Locally, `bun run weights:mine` writes to `.context/shard-weights/`
 (gitignored) and `GBRAIN_SHARD_WEIGHTS_DIR` overrides the lookup directory.

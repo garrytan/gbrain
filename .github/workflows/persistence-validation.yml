@@ -277,7 +277,8 @@ jobs:
             .context/shard-weights/postgres-arm-weights.history.json
             .context/shard-weights/postgres-arm-weights.metadata.json
           key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
-          restore-keys: shard-weights-v1-pg-arms-
+          restore-keys: |
+            shard-weights-v1-pg-arms-
       - name: Freeze pg-arms shard weights for this run
         run: |
           mkdir -p .context/shard-weights
@@ -756,7 +757,8 @@ jobs:
             .context/shard-weights/postgres-arm-weights.history.json
             .context/shard-weights/postgres-arm-weights.metadata.json
           key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
-          restore-keys: shard-weights-v1-pg-arms-
+          restore-keys: |
+            shard-weights-v1-pg-arms-
       - name: Download pg-arms timings
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0

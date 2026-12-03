@@ -197,7 +197,8 @@ jobs:
             .context/shard-weights/e2e-weights.history.json
             .context/shard-weights/e2e-weights.metadata.json
           key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
-          restore-keys: shard-weights-v1-e2e-
+          restore-keys: |
+            shard-weights-v1-e2e-
       - name: Restore unit shard weights
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
@@ -206,7 +207,8 @@ jobs:
             .context/shard-weights/test-weights.history.json
             .context/shard-weights/test-weights.metadata.json
           key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
-          restore-keys: shard-weights-v1-unit-
+          restore-keys: |
+            shard-weights-v1-unit-
       - name: Restore serial shard weights
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
@@ -215,7 +217,8 @@ jobs:
             .context/shard-weights/serial-weights.history.json
             .context/shard-weights/serial-weights.metadata.json
           key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
-          restore-keys: shard-weights-v1-serial-
+          restore-keys: |
+            shard-weights-v1-serial-
       - name: Freeze shard weights for this run
         run: mkdir -p .context/shard-weights && touch .context/shard-weights/.frozen
       - name: Upload frozen shard weights
@@ -1758,7 +1761,8 @@ jobs:
             .context/shard-weights/e2e-weights.history.json
             .context/shard-weights/e2e-weights.metadata.json
           key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
-          restore-keys: shard-weights-v1-e2e-
+          restore-keys: |
+            shard-weights-v1-e2e-
       - name: Download selected E2E timing logs
         if: github.event_name == 'push'
         continue-on-error: true

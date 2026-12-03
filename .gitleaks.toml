@@ -93,3 +93,11 @@ condition = "AND"
 paths = ['''^src/core/skills/resolver/tokenize\.ts$''', '''^test/fixtures/skill-resolver/tokenizer-vectors\.json$''', '''^test/skill-resolver\.test\.ts$''', '''^test/skill-resolver-hook-lane\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^gbrain-skill-lex-v[12]$''']
+
+[[allowlists]]
+description = "GitHub Actions cache restore-keys prefixes for CI shard weights"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^\.github/workflows/(test|e2e|persistence-validation|stress)\.yml$''']
+regexTarget = "secret"
+regexes = ['''^shard-weights-v1-(unit|serial|e2e|pg-arms|stress)-$''']
