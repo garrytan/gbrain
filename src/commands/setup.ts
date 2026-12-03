@@ -39,6 +39,7 @@ import { writeCliNotices } from '../core/interop-notices.ts';
 import { BOT_HARNESSES, renderedExposure, sharedTokenNotice, writeExposureNotice, type ExposureServes } from '../core/grants/shared-exposure.ts';
 import { claudeCodeChannelPlugins } from './shared-exposure-local.ts';
 import { setupFirstRunNotices } from './init-first-run.ts';
+import { detectHarnessBinary, harnessFinishLines, harnessUnchangedLine, rewriteMissingHarnessNotices, type HarnessBinaryCheck } from './setup-harness-binary.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
 import { findOpenclawBin, installWakeshiftOpenclaw, networkHooksQuestion, openclawGatewayBind, wakeshiftOpenclawInstallArgv, WAKESHIFT_OPENCLAW_PACKAGE, WAKESHIFT_OPENCLAW_VERSION, type OpenclawRun } from './setup-openclaw-wakeshift.ts';
 import { requireConsent } from '../core/consent.ts';
@@ -550,6 +551,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const refusal = teamPreflight(launcher, { ...flags.teamRun, owner: flags.owner ?? loginOwnerId(), source: teamSource, ownerKey: teamOnOneServer(flags, cfg) }, { ...process.env, ...chosenBrainEnv() });
     if (refusal) return refuse(refusal, out);
   }
+  const harnessBinary = detectHarnessBinary(flags.harness as SetupHarnessId);
   if (teamOnOneServer(flags, cfg)) {
     const harness = flags.harness as SetupHarnessId;
     const plugin = harness === 'codex' ? codexPluginProvidesName(codexSetupPaths(flags.name).configPath, flags.name) : flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
@@ -559,8 +561,8 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     return runTeamServerSetup({ harness, label: HARNESS_LABEL[harness], name: flags.name, scope: flags.scope ?? 'user', launcher, source: teamSource, fresh: !cfg, dryRun: flags.dryRun, plugin,
       hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted', consentNotes, noInstructions: flags.instructions === false, shared: sharedStdioHarness() ?? (harness === 'claude-code' ? claudeCodeChannelPlugins().map((p) => `Claude Code's chat-channel plugin ${p}`)[0] ?? null : null), brainHome }, {
       layout: () => layoutFor(harness, withKey, launcher, null, !cfg, teamSource),
-      init: () => runBrainInit([launcher, 'init', '--pglite', '--no-embedding', '--json'], out, harness),
-      finish: (doc) => finish(out, { ...doc, harness, launcher }),
+      init: () => runBrainInit([launcher, 'init', '--pglite', '--no-embedding', '--json'], out, harness, harnessBinary),
+      finish: (doc) => finish(out, { ...doc, harness, launcher, harnessBinary }),
       refuse: (e) => refuse(e, out),
     });
   }
@@ -569,7 +571,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
       process.stderr.write('gbrain setup: codex is wired at user scope only (its hooks.json and config.toml live in CODEX_HOME); drop --scope project.\n');
       return 2;
     }
-    return runCodexSetup(flags, launcher, cfg, brainHome, out);
+    return runCodexSetup(flags, launcher, cfg, brainHome, out, harnessBinary);
   }
   const scope: WiringScope = flags.scope ?? 'user';
   const projectDir = scope === 'project' ? realpathSync(process.cwd()) : undefined;
@@ -667,20 +669,20 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
       const resolver = await resolverFor('claude-code', flags, launcher);
       const layout = await layoutFor('claude-code', flags, launcher, instructions, brainCreate, sourceId);
       const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
-      return finish(out, { dryRun: true, target, consent, steps, states: [], verify: null, notices: layout.notices([]), notes, instructions, skills, resolver, serves: servesDone, launcher, layout: layout.outcome });
+      return finish(out, { dryRun: true, target, consent, steps, states: [], verify: null, notices: layout.notices([]), notes, instructions, skills, resolver, serves: servesDone, launcher, layout: layout.outcome, harnessBinary });
     }
 
     let notices: Notice[] = [];
     const result = await applyClaudeSetup(plan, consent, {
       pluginOwner, brainCreated: brainCreate, abortAfter: process.env.GBRAIN_SETUP_ABORT_AFTER,
-      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'claude-code'); historyReceipt(launcher, 'claude-code', flags, out); } : undefined,
+      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'claude-code', harnessBinary); historyReceipt(launcher, 'claude-code', flags, out); } : undefined,
     });
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
     const serves = servesApply(servesFlags, launcher, 'claude-code', servesPlan, true, binding);
     const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, plan.advertise ?? surface, serves), { scope, projectDir });
     const skills = skillsFor('claude-code', flags, launcher, { scope, projectDir }, instructions);
     const resolver = await resolverFor('claude-code', flags, launcher);
-    if (!result.changed && !instructionsChanged(instructions) && !instructionsChanged(skills) && !resolverChanged(resolver)) say(out, 'Nothing changed: this install is already wired.');
+    if (!result.changed && !instructionsChanged(instructions) && !instructionsChanged(skills) && !resolverChanged(resolver)) say(out, harnessUnchangedLine('claude-code', harnessBinary));
 
     let verify: { ok: boolean; reason: string; message: string } | null;
     if (pluginOwner) verify = { ok: false, reason: 'plugin_lane', message: `The '${pluginOwner}' plugin serves MCP; start a new Claude Code session and check /mcp lists gbrain.` };
@@ -696,7 +698,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const history = await historyStep('claude-code', flags, launcher, brainCreate, !!liveOwner, scope === 'project' ? ['--scope', 'project'] : []);
     const suggestion = suggestionFor({ launcher, noSuggestion: flags.noSuggestion, dryRun: flags.dryRun, liveServe: liveOwner });
     const code = await finish(out, { dryRun: false, target: { ...target, registration_owner: pluginOwner ? 'plugin' : 'setup' }, consent: result.receipt.consent, steps: result.steps, states, verify, notices: withHistoryDecision(layout.notices(notices), history), notes,
-      preserved: Object.keys(result.edited).map((event) => ({ kind: 'hook', event, reason: 'edited' })), instructions, skills, turnHook, resolver, serves: servesDone, launcher, layout: layout.outcome, history, suggestion });
+      preserved: Object.keys(result.edited).map((event) => ({ kind: 'hook', event, reason: 'edited' })), instructions, skills, turnHook, resolver, serves: servesDone, launcher, layout: layout.outcome, history, suggestion, harnessBinary });
     if (turnHook && !turnHook.ok) return out.json ? 1 : refuse(turnHookNotLoaded('claude-code', turnHook, ['gbrain', 'setup', 'claude-code', ...(scope === 'project' ? ['--scope', 'project'] : [])]), out);
     if (suggestion?.failed) { process.stderr.write(`gbrain setup: --no-suggestion was not applied. ${suggestion.marker.why}\n`); return 1; }
     return verify.ok || pluginOwner ? code : 1;
@@ -789,7 +791,7 @@ async function runHouseholdReceipt(flags: SetupFlags, launcher: string, out: Out
 const teamOnOneServer = (flags: SetupFlags, cfg: GBrainConfig | null): boolean => !!flags.teamRun && hostBrainChosen() && (!cfg || (!!liveOwnerOf(cfg, false).dataDir && !cfg.remote_mcp));
 
 /** Run the `gbrain init --json` child that creates a new keyless brain; returns setup's form of its first-run bundle. */
-function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId): Notice[] {
+function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId, harnessBinary?: HarnessBinaryCheck): Notice[] {
   say(out, `Creating the brain: ${initArgv.join(' ')}`);
   const child = Bun.spawnSync(initArgv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env });
   const initOut = child.stdout?.toString() ?? '';
@@ -805,7 +807,7 @@ function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId): No
     const doc = JSON.parse(initOut) as { path?: string; notices?: unknown[]; first_value?: { memory_check?: MemoryCheck } };
     if (doc.path) say(out, `Brain ready at ${doc.path}`);
     if (doc.first_value?.memory_check) say(out, `Memory check: ${memoryLine(doc.first_value.memory_check)}.`);
-    return [...setupFirstRunNotices(doc.notices ?? [], HARNESS_LABEL[harness], { reportBack: wakeshiftPublished() }), ...(hosted ? [hosted] : [])];
+    return [...setupFirstRunNotices(doc.notices ?? [], HARNESS_LABEL[harness], { reportBack: wakeshiftPublished(), ...(harnessBinary ? { harnessInstalled: harnessBinary.found, harnessBinary: harnessBinary.binary } : {}) }), ...(hosted ? [hosted] : [])];
   } catch { process.stderr.write(initOut); return hosted ? [hosted] : []; }
 }
 
@@ -835,7 +837,7 @@ const setupChoices = (f: SetupFlags): string[] => [
   ...(f.noStdioMember ? ['--no-stdio-member'] : []),
 ];
 
-async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainConfig | null, brainHome: string, out: Out): Promise<number> {
+async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainConfig | null, brainHome: string, out: Out, harnessBinary: HarnessBinaryCheck): Promise<number> {
   const paths = codexSetupPaths(flags.name);
   try {
     const receiptRead = readCodexSetupReceipt(paths.receiptPath);
@@ -947,13 +949,13 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
       const resolver = await resolverFor('codex', flags, launcher);
       const layout = await layoutFor('codex', flags, launcher, instructions, brainCreate, sourceId);
       const servesDone = servesAfterLayout(serves, servesFlags, launcher, servesPlan, layout.outcome);
-      return finish(out, { harness: 'codex', dryRun: true, target, consent, steps, states: [], verify: null, notices: layout.notices([]), notes, instructions, skills, resolver, serves: servesDone, layout: layout.outcome });
+      return finish(out, { harness: 'codex', dryRun: true, target, consent, steps, states: [], verify: null, notices: layout.notices([]), notes, instructions, skills, resolver, serves: servesDone, layout: layout.outcome, harnessBinary });
     }
 
     let notices: Notice[] = [];
     const result = await applyCodexSetup(plan, consent, {
       pluginOwner, brainCreated: brainCreate, abortAfter: process.env.GBRAIN_SETUP_ABORT_AFTER,
-      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'codex'); historyReceipt(launcher, 'codex', flags, out); } : undefined,
+      beforeMcp: brainCreate ? async () => { notices = runBrainInit(initArgv, out, 'codex', harnessBinary); historyReceipt(launcher, 'codex', flags, out); } : undefined,
     });
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
     for (const n of result.notes) say(out, `note: ${n}`);
@@ -961,7 +963,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, plan.advertise ?? plan.surface, serves), {});
     const skills = skillsFor('codex', flags, launcher, {}, instructions);
     const resolver = await resolverFor('codex', flags, launcher);
-    if (!result.changed && !instructionsChanged(instructions) && !instructionsChanged(skills) && !resolverChanged(resolver)) say(out, 'Nothing changed: this install is already wired.');
+    if (!result.changed && !instructionsChanged(instructions) && !instructionsChanged(skills) && !resolverChanged(resolver)) say(out, harnessUnchangedLine('codex', harnessBinary));
 
     let verify: { ok: boolean; reason: string; message: string };
     if (pluginOwner) verify = { ok: false, reason: 'plugin_lane', message: `The '${pluginOwner}' plugin serves MCP; start a new Codex session and check /mcp lists gbrain.` };
@@ -978,7 +980,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const history = await historyStep('codex', flags, launcher, brainCreate, !!liveOwner, []);
     const suggestion = suggestionFor({ launcher, noSuggestion: flags.noSuggestion, dryRun: flags.dryRun, liveServe: liveOwner });
     const code = await finish(out, { harness: 'codex', dryRun: false, target: { ...target, registration_owner: pluginOwner ? 'plugin' : 'setup' }, consent: result.receipt.consent,
-      steps: result.steps, states, verify, notices: withHistoryDecision(layout.notices(notices), history), notes: [...notes, ...result.notes], preserved: result.preserved, instructions, skills, turnHook, resolver, serves: servesDone, layout: layout.outcome, history, suggestion });
+      steps: result.steps, states, verify, notices: withHistoryDecision(layout.notices(notices), history), notes: [...notes, ...result.notes], preserved: result.preserved, instructions, skills, turnHook, resolver, serves: servesDone, layout: layout.outcome, history, suggestion, harnessBinary });
     if (turnHook && !turnHook.ok) return out.json ? 1 : refuse(turnHookNotLoaded('codex', turnHook, ['gbrain', 'setup', 'codex']), out);
     if (suggestion?.failed) { process.stderr.write(`gbrain setup: --no-suggestion was not applied. ${suggestion.marker.why}\n`); return 1; }
     return verify.ok || pluginOwner ? code : 1;
@@ -1499,7 +1501,7 @@ async function finish(out: Out, doc: {
   launcher?: string;
   layout?: LayoutOutcome | null;
   history?: HistoryOutcome | null;
-  suggestion?: { marker: SuggestionMarker; line: string } | null;
+  suggestion?: { marker: SuggestionMarker; line: string } | null; harnessBinary?: HarnessBinaryCheck;
 }): Promise<number> {
   const harness = doc.harness ?? 'claude-code';
   const state = doc.states.at(-1) ?? null;
@@ -1516,12 +1518,12 @@ async function finish(out: Out, doc: {
   const code = skillsFailed(doc.skills ?? null) || doc.resolver?.error || !servesOk(doc.serves ?? null) || importsFailed.length || householdFailed || teamFailed ? 1 : doc.history?.exit ?? 0;
   const plugins = harness === 'claude-code' && !doc.remove ? claudeCodeChannelPlugins() : [];
   const exposure = plugins.length ? sharedTokenNotice({ kind: 'stdio', harness }, { channelPlugins: plugins, serves: exposureServesVia(doc.launcher) }) : null;
-  const notices = exposure ? [...doc.notices, exposure] : doc.notices;
+  const notices = rewriteMissingHarnessNotices(exposure ? [...doc.notices, exposure] : doc.notices, harness, doc.harnessBinary);
   if (out.json) {
     await writeJsonDocument(`${JSON.stringify({
       harness, dry_run: doc.dryRun, remove: doc.remove ?? false,
       ...(doc.target ? { target: doc.target } : {}), ...(doc.consent ? { consent: doc.consent } : {}),
-      steps: doc.steps, preserved: doc.preserved ?? [], instructions: doc.instructions ?? null, skills: doc.skills ?? null, ...(doc.resolver ? { skill_resolver: doc.resolver } : {}), ...(doc.turnHook ? { turn_hook_check: doc.turnHook } : {}), states: doc.states, state, verify: doc.verify,
+      steps: doc.steps, preserved: doc.preserved ?? [], instructions: doc.instructions ?? null, skills: doc.skills ?? null, ...(doc.resolver ? { skill_resolver: doc.resolver } : {}), ...(doc.turnHook ? { turn_hook_check: doc.turnHook } : {}), ...(doc.harnessBinary ? { harness_binary: doc.harnessBinary } : {}), states: doc.states, state, verify: doc.verify,
       ...(doc.serves ? { serves: doc.serves } : {}),
       ...(doc.layout ? { brain_layout: doc.layout } : {}),
       ...(doc.history ? { history: { ...doc.history, lines: undefined } } : {}),
@@ -1539,9 +1541,7 @@ async function finish(out: Out, doc: {
   if (doc.verify) say(out, `Verify: ${doc.verify.ok ? 'ok' : 'not verified'} (${doc.verify.reason}): ${doc.verify.message}`);
   if (doc.turnHook?.ok) say(out, `Turn hook: ok (${doc.turnHook.reason}): ${doc.turnHook.message}`);
   if (state) say(out, `State: ${state} (${doc.states.join(' -> ')}).${state === 'native-verified' ? '' : ' Native push is not claimed until an observed event reaches a fresh session.'}`);
-  if (state && !doc.remove) say(out, harness === 'codex'
-    ? 'Next: start a new Codex session (config and hooks are read at session start) and check that /mcp lists gbrain.'
-    : 'Next: open a new Claude Code session (config is read at session start) and check that /mcp lists gbrain.');
+  for (const line of harnessFinishLines(harness, doc.harnessBinary, { state: !!state, remove: !!doc.remove, dryRun: doc.dryRun })) say(out, line);
   if (state && !doc.remove) say(out, 'Memory: save what the user asks you to remember as a fact with gbrain remember "<fact>", naming its entity and provenance (MCP tool: remember). '
     + 'World-visible facts (the default) are pushed into new sessions; a private fact is not (local CLI recall only). capture writes a page, not a fact.');
   if (state && !doc.remove) say(out, `Opt-ins (nothing is on until you turn it on): keys and embeddings, autopilot, dream schedule, connectors, auto-upgrade, release channel: ${docsUrl('INSTALL_FOR_AGENTS.md#opt-ins')}`);
