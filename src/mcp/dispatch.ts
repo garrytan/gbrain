@@ -322,7 +322,7 @@ export interface DispatchOpts {
    * per-request EFFECTIVE surface (D2 ceiling resolution, recomputed per
    * request — amendment 20).
    */
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * WP4 (D2): the SERVER surface ceiling for this transport (force-clamped),
    * threaded into `OperationContext.surfaceCeiling` for the request_tools
@@ -330,7 +330,7 @@ export interface DispatchOpts {
    * branch rejects widening past it. Unset (local CLI / direct dispatch) is
    * treated as 'full'.
    */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** The stdio session surface (OperationContext.stdioSurface); its allow-set is the one `allowedOps` mirrors. */
   stdioSurface?: OperationContext['stdioSurface'];
   /** GST-363: OperationContext.stdioMember, from the stdio server's own argv (serve --stdio-member); no other transport sets it. */

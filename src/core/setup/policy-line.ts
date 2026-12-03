@@ -30,7 +30,7 @@ const code = (s: string) => '`' + s + '`';
 export function renderPolicyLine(access: BrainFirstAccess): string | null {
   let call: string | null;
   if (access.kind === 'cli') call = `run ${code(`${access.launcher} policy check <verb>`)} (add ${code('--amount 60 --currency USD')}, ${code('--merchant <name>')} or ${code('--to new')} when they apply)`;
-  else if (access.surface === 'verbs') call = null;
+  else if (access.surface === 'verbs' || access.surface === 'core') call = null;
   else if (access.surface === 'starter') call = `call ${code('policy_check')} on the ${code(access.server)} MCP server (if it is not in your tool list, ${code('request_tools {"surface":"full"}')} adds it)`;
   else call = `call ${code('policy_check')} on the ${code(access.server)} MCP server`;
   if (!call) return null;

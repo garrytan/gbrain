@@ -5,7 +5,7 @@ import { pgArray } from './encoding.ts';
 
 export const GRANT_PROFILES = ['memory-reader', 'memory-writer', 'coding-agent', 'operator', 'delegating-agent', 'full'] as const;
 export type GrantProfileId = typeof GRANT_PROFILES[number];
-export type GrantSurface = 'verbs' | 'starter' | 'full';
+export type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 /**
  * GBRA-156: whether a remote caller reads `visibility: private` pages in the
  * sources its grant names explicitly (`granted_sources`) or in none (`none`,

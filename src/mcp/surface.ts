@@ -43,16 +43,16 @@ import { flagValues } from '../core/direct-pool-profile.ts';
 import { SUBMIT_AGENT_DEFAULT_MAX_TURNS } from '../core/ops/jobs.ts';
 import { sessionWidenOff } from '../core/mcp-registration.ts';
 
-export type McpSurface = 'verbs' | 'starter' | 'full';
+export type McpSurface = 'verbs' | 'core' | 'starter' | 'full';
 
-/** Widening order for the D2 ceiling math: verbs < starter < full. */
-const SURFACE_RANK: Record<McpSurface, number> = { verbs: 0, starter: 1, full: 2 };
+/** Widening order for the D2 ceiling math: verbs < core < starter < full. */
+const SURFACE_RANK: Record<McpSurface, number> = { verbs: 0, core: 1, starter: 2, full: 3 };
 
 export function isMcpSurface(v: unknown): v is McpSurface {
-  return v === 'verbs' || v === 'starter' || v === 'full';
+  return v === 'verbs' || v === 'core' || v === 'starter' || v === 'full';
 }
 
-/** The narrower of two surfaces (verbs < starter < full). */
+/** The narrower of two surfaces (verbs < core < starter < full). */
 export function minSurface(a: McpSurface, b: McpSurface): McpSurface {
   return SURFACE_RANK[a] <= SURFACE_RANK[b] ? a : b;
 }
@@ -74,6 +74,22 @@ export function surfaceWiderThan(a: McpSurface, b: McpSurface): boolean {
  * stranded). Corrected later by `scripts/derive-starter-ops.ts` + the E3
  * advisor drift check once the histogram pull lands.
  */
+/**
+ * The 'core' surface membership set: ~24 pure memory tools for hosts that do
+ * not reload tool lists after `request_tools` (such as Codex), keeping the
+ * serialized tools/list schema well under 5K tokens while listing every
+ * everyday memory, search, page, graph, timeline, conflict and correction op
+ * directly. Strictly a subset of STARTER_OPS (`verbs ⊂ core ⊂ starter ⊂ full`)
+ * and contains no household, skill-management, action-policy or job ops.
+ */
+export const CORE_OPS: ReadonlySet<string> = new Set([
+  ...VERB_NAMES,
+  'search', 'query',
+  'get_page', 'put_page', 'edit_page', 'list_pages', 'capture', 'resolve_slugs',
+  'get_backlinks', 'traverse_graph', 'entity_timeline', 'find_conflicts', 'correct',
+  'whoami', 'memory_conversation_mode', 'get_recent_salience', 'get_write_request',
+]);
+
 const FALLBACK_DAILY_OPS: readonly string[] = [
   ...BRAIN_TOOL_ALLOWLIST,
   'submit_agent',
@@ -159,11 +175,11 @@ export function parseSurfaceFlag(args: string[]): McpSurface | null {
   if (!values.length) return null;
   for (const raw of values) {
     if (!raw || raw.startsWith('--')) {
-      throw opError('invalid_params', `--surface requires a value: verbs | starter | full`, 'Pass --surface verbs, --surface starter or --surface full (default full).');
+      throw opError('invalid_params', `--surface requires a value: verbs | core | starter | full`, 'Pass --surface verbs, --surface core, --surface starter or --surface full (default full).');
     }
     if (!isMcpSurface(raw)) {
-      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | starter (the ~20 daily-driver ops) | full (all operations, default)`,
-        'Pass --surface verbs (the 7 memory verbs), --surface starter (the ~20 daily-driver ops) or --surface full (all operations, default).');
+      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | core (the ~24 core memory ops, <5K tokens) | starter (the daily-driver ops) | full (all operations, default)`,
+        'Pass --surface verbs (the 7 memory verbs), --surface core (the ~24 core memory ops), --surface starter or --surface full (all operations, default).');
     }
   }
   return (values as McpSurface[]).reduce(minSurface);
@@ -180,8 +196,8 @@ export function parseAdvertiseFlag(args: string[]): McpSurface | null {
   if (inline === undefined && idx < 0) return null;
   const raw = inline !== undefined ? inline.slice('--advertise='.length) : args[idx + 1];
   if (raw === undefined || raw.startsWith('--') || !isMcpSurface(raw)) {
-    throw opError('invalid_params', `gbrain serve --advertise takes verbs, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
-      'Run gbrain serve --advertise verbs (list the 7 memory verbs, correct and request_tools), gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
+    throw opError('invalid_params', `gbrain serve --advertise takes verbs, core, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
+      'Run gbrain serve --advertise verbs (list the 7 memory verbs, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
   }
   return raw;
 }
@@ -255,9 +271,10 @@ export function resolveStdioSurface(
 
 export function filterOpsForSurface<T extends OperationMeta>(ops: T[], surface: McpSurface): T[] {
   if (surface === 'full') return ops;
-  // FROZEN: 'verbs' is EXACTLY `op.verb === true` (MEMORY_VERBS v1) — starter
-  // extends the ladder above it and must never alter these semantics.
+  // FROZEN: 'verbs' is EXACTLY `op.verb === true` (MEMORY_VERBS v1) — core and
+  // starter extend the ladder above it and must never alter these semantics.
   if (surface === 'verbs') return ops.filter(op => op.verb === true);
+  if (surface === 'core') return ops.filter(op => CORE_OPS.has(op.name)).map(starterParams);
   return ops.filter(op => STARTER_OPS.has(op.name)).map(starterParams);
 }
 
@@ -418,7 +435,7 @@ export function readForceSurfaceEnv(
   if (isMcpSurface(raw)) return raw;
   if (!warnedBadForceValue) {
     warnedBadForceValue = true;
-    warn(`[mcp] ignoring unknown GBRAIN_MCP_FORCE_SURFACE="${raw}" (use verbs | starter | full); surface stays as configured`);
+    warn(`[mcp] ignoring unknown GBRAIN_MCP_FORCE_SURFACE="${raw}" (use verbs | core | starter | full); surface stays as configured`);
   }
   return null;
 }
@@ -460,7 +477,7 @@ export function resolveClientRowSurface(
   if (!warnedUnknownRowSurface.has(clientId)) {
     if (warnedUnknownRowSurface.size >= WARNED_CLIENTS_CAP) warnedUnknownRowSurface.clear();
     warnedUnknownRowSurface.add(clientId);
-    warn(`[mcp] client ${clientId} carries unrecognized oauth_clients.surface value; ignoring it and falling back to the server/config surface (rescope with: gbrain auth rescope-client ${clientId} --surface verbs|starter|full|clear)`);
+    warn(`[mcp] client ${clientId} carries unrecognized oauth_clients.surface value; ignoring it and falling back to the server/config surface (rescope with: gbrain auth rescope-client ${clientId} --surface verbs|core|starter|full|clear)`);
   }
   return null;
 }
@@ -679,7 +696,22 @@ export async function sessionWidenAllowed(engine: BrainEngine | null, config: GB
 export function surfaceEnvInvalidNotice(raw: string, served: McpSurface, source: SurfaceSource): Notice {
   return {
     code: 'surface_env_invalid', kind: 'info',
-    why: `GBRAIN_SURFACE="${raw}" is not a tool surface (use verbs, starter or full), so this server ignored it and serves '${served}' (source: ${SURFACE_SOURCE_LABEL[source]}).`,
-    user_message: `The gbrain MCP server's GBRAIN_SURFACE setting ("${raw}") is not valid; it takes verbs, starter or full. Can you fix it in the env of your agent app's MCP server entry for gbrain?`,
+    why: `GBRAIN_SURFACE="${raw}" is not a tool surface (use verbs, core, starter or full), so this server ignored it and serves '${served}' (source: ${SURFACE_SOURCE_LABEL[source]}).`,
+    user_message: `The gbrain MCP server's GBRAIN_SURFACE setting ("${raw}") is not valid; it takes verbs, core, starter or full. Can you fix it in the env of your agent app's MCP server entry for gbrain?`,
   };
+}
+
+/**
+ * Stderr warning printed when `gbrain serve` runs without `--surface`,
+ * `GBRAIN_SURFACE` (stdio), or `config mcp_surface` and therefore falls back
+ * to the ~200-tool `full` surface (~45K-50K tokens per tools/list).
+ */
+export function defaultFullSurfaceWarning(opts: { isHttp?: boolean; advertise?: McpSurface | null } = {}): string {
+  if (opts.isHttp) {
+    return `[gbrain serve] WARNING: no --surface or config mcp_surface given; defaulting HTTP ceiling to full (all operations). Pass --surface core|starter|full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
+  }
+  if (opts.advertise) {
+    return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting callable surface to full (all operations, advertising ${opts.advertise}). Pass --surface core|starter|full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
+  }
+  return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting to full (~200 tools, ~45K-50K tokens per tools/list). Pass --surface core (${CORE_OPS.size} memory tools, <5K tokens), --surface starter, or --surface full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
 }

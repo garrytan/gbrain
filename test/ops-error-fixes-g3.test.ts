@@ -77,7 +77,7 @@ describe('sync_brain', () => {
 describe('request_tools', () => {
   test('an out-of-range surface lists the choices', async () => {
     const env = await envelopeOf('request_tools', ctx('http'), { surface: 'everything' });
-    expect(env.suggestion).toContain('one of: verbs, starter, full');
+    expect(env.suggestion).toContain('one of: verbs, core, starter, full');
   });
 
   test('above the ceiling: the host restart command, not a bare --surface', async () => {

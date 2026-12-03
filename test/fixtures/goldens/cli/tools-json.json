@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348870,
-    "stdoutSha256": "b9543447a3e114f000d24e96390ac93231e20a982ca776e6a05fe14ac8f5b685",
+    "stdoutBytes": 348890,
+    "stdoutSha256": "40d6ca486fa24d3825cfc915e86089ec945700d7a759df35a73e924821573bf1",
     "toolNames": [
       "remember",
       "entity",
@@ -7323,6 +7323,7 @@
               "description": "stdio: this session only.",
               "enum": [
                 "verbs",
+                "core",
                 "starter",
                 "full"
               ],

@@ -414,6 +414,7 @@ const MEMORY_VERBS_INSTALL = 'docs/protocol/MEMORY_VERBS_v1.md#install-the-4-com
 
 const SURFACE_GLOSS: Record<McpSurface, string> = {
   verbs: 'the seven memory verbs',
+  core: 'the core memory tools (verbs, search, query, pages and graph)',
   starter: 'the seven memory verbs plus page, timeline-write, skill and agent tools',
   full: 'every operation',
 };

@@ -32,7 +32,7 @@ export interface RemoteAgentAuthority {
     actor?: { system: string; external_id: string; member: string };
     /** #9669: the tool surface of the connection that submitted the job; every tool call is confined to it. Absent on a
      *  job accepted before it was recorded, which keeps the full surface it was accepted under. */
-    surface?: 'verbs' | 'starter' | 'full' };
+    surface?: 'verbs' | 'core' | 'starter' | 'full' };
   payloadHash: string;
 }
 export interface RemoteJobAuthority {

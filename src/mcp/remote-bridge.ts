@@ -106,7 +106,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
 
   const resolved = resolveStdioSurface(opts.surface ?? null, cfg);
   if (resolved.invalidEnv !== undefined) {
-    log(`${BRIDGE_LOG_PREFIX} surface_env_invalid: ignoring GBRAIN_SURFACE="${resolved.invalidEnv}" (use verbs | starter | full); serving '${resolved.surface}' (source: ${SURFACE_SOURCE_LABEL[resolved.source]})`);
+    log(`${BRIDGE_LOG_PREFIX} surface_env_invalid: ignoring GBRAIN_SURFACE="${resolved.invalidEnv}" (use verbs | core | starter | full); serving '${resolved.surface}' (source: ${SURFACE_SOURCE_LABEL[resolved.source]})`);
   }
   let server: Server | null = null;
   const notify = () => { Promise.resolve(server?.sendToolListChanged()).catch(() => { /* best-effort */ }); };
@@ -189,8 +189,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const widenSession = async (args: Record<string, unknown>): Promise<CallToolResult> => {
     const requested = args.surface;
     if (!isMcpSurface(requested)) {
-      return bridgeRefusal({ code: 'invalid_params', message: 'request_tools surface must be one of: verbs, starter, full.', why: 'The bridge widens its own session surface and knows only these three.',
-        suggestion: 'Call request_tools {"surface":"starter"} or {"surface":"full"}.' }, render) as CallToolResult;
+      return bridgeRefusal({ code: 'invalid_params', message: 'request_tools surface must be one of: verbs, core, starter, full.', why: 'The bridge widens its own session surface and knows only these four.',
+        suggestion: 'Call request_tools {"surface":"core"}, {"surface":"starter"} or {"surface":"full"}.' }, render) as CallToolResult;
     }
     const persistent = `For a lasting change, set GBRAIN_SURFACE=${requested} in the env of this harness's MCP server entry for gbrain (or edit its --surface) and start a new session.`;
     session.widenAllowed = await sessionWidenAllowed(null, cfg);

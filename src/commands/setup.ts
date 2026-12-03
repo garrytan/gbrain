@@ -227,13 +227,13 @@ function parseFlags(args: string[]): SetupFlags | string {
   };
   const positionals = args.filter((a, i) => !a.startsWith('-') && !VALUE_FLAGS.has(args[i - 1] ?? ''));
   const surface = value('--surface');
-  if (surface !== undefined && !isRegistrationSurface(surface)) return `unknown --surface '${surface}'; pass verbs, starter or full`;
+  if (surface !== undefined && !isRegistrationSurface(surface)) return `unknown --surface '${surface}'; pass verbs, core, starter or full`;
   const advertise = value('--advertise');
   if (advertise !== undefined) {
-    if (!isRegistrationSurface(advertise)) return `unknown --advertise '${advertise}'; pass verbs, starter or full`;
+    if (!isRegistrationSurface(advertise)) return `unknown --advertise '${advertise}'; pass verbs, core, starter or full`;
     if (surface === undefined) return '--advertise narrows the listing of the surface --surface pins; pass both (for example --surface starter --advertise verbs)';
     if (!['claude-code', 'codex'].includes(positionals[0] ?? '')) return '--advertise applies to the MCP entry setup writes for claude-code or codex';
-    if (['verbs', 'starter', 'full'].indexOf(advertise) > ['verbs', 'starter', 'full'].indexOf(surface)) return `--advertise ${advertise} lists more than --surface ${surface} serves; pass a listing no wider than the surface`;
+    if (['verbs', 'core', 'starter', 'full'].indexOf(advertise) > ['verbs', 'core', 'starter', 'full'].indexOf(surface)) return `--advertise ${advertise} lists more than --surface ${surface} serves; pass a listing no wider than the surface`;
   }
   const scope = value('--scope');
   if (scope !== undefined && scope !== 'user' && scope !== 'project') return `unknown --scope '${scope}'; pass user or project`;
@@ -593,7 +593,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const notes: string[] = [];
     const consent = resolveConsent(flags, prior, cfg, scope, notes);
     const envSurface = process.env.GBRAIN_SURFACE;
-    if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, starter or full; ignored.`);
+    if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, core, starter or full; ignored.`);
     const chosenSurface = flags.surface ?? (isRegistrationSurface(envSurface) ? envSurface : undefined);
     const profile = registrationProfile('claude-code', cfg);
     let surface: McpSurface = chosenSurface ?? prior?.surface ?? profile.surface;
@@ -855,7 +855,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const notes: string[] = [];
     const consent = resolveConsent(flags, prior, cfg, 'user', notes);
     const envSurface = process.env.GBRAIN_SURFACE;
-    if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, starter or full; ignored.`);
+    if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, core, starter or full; ignored.`);
     const chosenSurface = flags.surface ?? (isRegistrationSurface(envSurface) ? envSurface : undefined);
     // I1: an explicit --surface (or GBRAIN_SURFACE) pins the registration (origin explicit); otherwise a new entry, or one
     // a receipt records as default-origin, follows the Codex default; an explicit or pre-origin receipt keeps its entry.
@@ -873,9 +873,9 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
       events: hookEvents<CodexSetupEvent>(consent, 'codex'),
     };
     let found = inspectCodexSetup(plan);
-    // An entry identical to one setup writes in an earlier profile (starter, listing the verbs or everything) is adopted as it is.
+    // An entry identical to one setup writes in an earlier profile (starter or full) is adopted as it is.
     if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined) {
-      for (const candidate of [STARTER_PROFILE, { surface: 'starter' as const, advertise: null }]) {
+      for (const candidate of [STARTER_PROFILE, { surface: 'starter' as const, advertise: null }, { surface: 'full' as const, advertise: null }]) {
         if (sameProfile(candidate, picked.profile)) continue;
         const listed: CodexSetupPlan = { ...plan, surface: candidate.surface, advertise: candidate.advertise };
         const again = inspectCodexSetup(listed);

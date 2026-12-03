@@ -16,7 +16,7 @@ export interface RescopeClientOptions {
    * surface_set_by go NULL), value = set + surface_set_by='operator'
    * (the operator lock: request_tools persist cannot override it).
    */
-  surface?: 'verbs' | 'starter' | 'full' | null;
+  surface?: 'verbs' | 'core' | 'starter' | 'full' | null;
   /** Who set a non-null surface; default 'operator'. INSTALL_SURFACE_SET_BY marks an install default. */
   surfaceSetBy?: 'operator' | typeof INSTALL_SURFACE_SET_BY;
   scopes?: string[];

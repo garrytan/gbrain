@@ -442,7 +442,7 @@ describe('request_tools {surface} persist branch', () => {
     expect(res.isError).toBe(true);
     const body = parsed(res);
     expect(body.error).toBe('invalid_params');
-    expect(body.message).toContain('verbs, starter, full');
+    expect(body.message).toContain('verbs, core, starter, full');
     const rows = await engine.executeRaw(
       `SELECT surface FROM oauth_clients WHERE client_id = $1`, ['cl-garbage'],
     );
