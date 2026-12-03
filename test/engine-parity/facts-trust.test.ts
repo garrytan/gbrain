@@ -288,6 +288,25 @@ describe('engine parity: facts relevance and trust statements', () => {
     return out;
   });
 
+  parityTest('listFactsForRelevance entity_dated arm matches a scoped dimension by its base slot', { methods: ['listFactsForRelevance'] }, async (engine) => {
+    await engine.insertFacts([
+      { fact: 's role scoped', dimension: 'role:acme-example', value: 'lead', valid_from: at('2021-03-01T00:00:00Z') },
+      { fact: 's role plain', dimension: 'role', value: 'cashier', valid_from: at('2020-03-01T00:00:00Z') },
+      { fact: 's city scoped', dimension: 'city:acme-example', value: 'lisbon', valid_from: at('2021-04-01T00:00:00Z') },
+    ].map(r => ({ ...r, entity_slug: 'people/s', kind: 'fact' as const, visibility: 'private' as const, source: 'cli:extract-conversation-facts' })) as never, { source_id: SRC });
+    await remember(engine, [{ fact: 's undated slot-free', entity_slug: 'people/s', valid_from: at('2019-01-01T00:00:00Z') }]);
+    const dated = (allowedDimensions: string[]) => engine.listFactsForRelevance({
+      arm: 'entity_dated', scope: scope(), vector: null, entity: { sourceId: SRC, slug: 'people/s' }, limit: 50, dated: { slugs: ['people/s'], allowedDimensions },
+    }).then(fullRows);
+    const out = { base: await dated(['role']), exact: await dated(['role:acme-example']), city: await dated(['city']) };
+    const names = (rows: Array<{ fact: string }>) => rows.map(r => r.fact);
+    // A scoped dimension (`base:scope`) counts as its base slot; an exact scoped name matches only itself.
+    expect(names(out.base)).toEqual(['s role scoped', 's role plain', 's undated slot-free']);
+    expect(names(out.exact)).toEqual(['s role scoped', 's undated slot-free']);
+    expect(names(out.city)).toEqual(['s city scoped', 's undated slot-free']);
+    return out;
+  });
+
   parityTest('countUncomparableFacts counts, per source, the pool facts the cosine arm cannot compare', { methods: ['countUncomparableFacts'] }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     await remember(engine, [
