@@ -32,7 +32,8 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
-import { recordManagedRoots } from '../src/core/persistence/root-registry.ts';
+import { enclosingRepoHasCommit, recordManagedRoots } from '../src/core/persistence/root-registry.ts';
+import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { claimedWorktreeRoot } from '../src/core/persistence/topology-locks.ts';
@@ -478,6 +479,193 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
       // Parent reservation stays untouched in dirname(notes).
       expect(existsSync(reservationPath)).toBe(true);
       await disposePersistenceConsumer(engineB);
+    });
+  }, 180_000);
+
+  test('(d) Step 11 hardening: refresh isolation, no orphan reservation on foreign ancestor, no foreign git anchor adoption, upgraded re-claim idempotency, child marker verification, strict UUID/schema validation, and classic sync freshness', async () => {
+    const dir = join(scratch, `hardening-${randomUUID().slice(0, 8)}`);
+    mkdirSync(dir, { recursive: true });
+    const homeA = join(dir, 'home-a');
+    const homeB = join(dir, 'home-b');
+    const homeC = join(dir, 'home-c');
+    mkdirSync(homeA, { recursive: true });
+    mkdirSync(homeB, { recursive: true });
+    mkdirSync(homeC, { recursive: true });
+
+    // 1. Worktree refresh refuses an untracked subdir under an enclosing repo with an upstream remote and leaves outer HEAD untouched.
+    const upstream = join(dir, 'upstream.git');
+    const outer = join(dir, 'outer-home');
+    mkdirSync(upstream, { recursive: true });
+    git(upstream, 'init', '--bare', '-q');
+    git(dir, 'clone', '-q', upstream, outer);
+    git(outer, 'config', 'user.email', 'example@example.invalid');
+    git(outer, 'config', 'user.name', 'Example');
+    git(outer, 'config', 'commit.gpgsign', 'false');
+    writeFileSync(join(outer, '.bashrc'), 'export PATH=$PATH\n');
+    git(outer, 'add', '.bashrc');
+    git(outer, 'commit', '-qm', 'init');
+    git(outer, 'push', '-qu', 'origin', 'HEAD');
+    const initialOuterHead = git(outer, 'rev-parse', 'HEAD');
+    const pusher = join(dir, 'pusher');
+    git(dir, 'clone', '-q', upstream, pusher);
+    git(pusher, 'config', 'user.email', 'example@example.invalid');
+    git(pusher, 'config', 'user.name', 'Example');
+    git(pusher, 'config', 'commit.gpgsign', 'false');
+    writeFileSync(join(pusher, '.bashrc'), 'export PATH=$PATH:/extra\n');
+    git(pusher, 'add', '.bashrc');
+    git(pusher, 'commit', '-qm', 'advance upstream');
+    git(pusher, 'push', '-q');
+
+    const untracked = join(outer, 'notes');
+    mkdirSync(untracked, { recursive: true });
+    writeFileSync(join(untracked, 'alice-example.md'), noteMd('Alice Example', 'Untracked note.'));
+
+    const srcRefresh = `ref-${randomUUID().slice(0, 6)}`;
+    await withEnv({ GBRAIN_HOME: homeA }, async () => {
+      await registerLocalWriter(engineA, 'cli');
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcRefresh, path: untracked, requireGitContent: false });
+      const refreshErr = await refusalOf(refreshWorktree(engineA, srcRefresh));
+      expect(refreshErr).toMatchObject({ code: 'refresh_no_upstream' });
+      expect(git(outer, 'rev-parse', 'HEAD')).toBe(initialOuterHead);
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcRefresh, confirmDestructive: true });
+    });
+
+    // 2. Refusing a child claim under a foreign-owned ancestor leaves NO orphan reservation and names the foreign ancestor.
+    const ownedParent = makeDotfilesHome(join(dir, 'owned-parent'));
+    const childUnderOwned = join(ownedParent, 'child-notes');
+    mkdirSync(childUnderOwned, { recursive: true });
+    writeFileSync(join(childUnderOwned, 'bob-example.md'), noteMd('Bob Example', 'Child note.'));
+    const srcParent = `par-${randomUUID().slice(0, 6)}`;
+    const srcChild = `chi-${randomUUID().slice(0, 6)}`;
+    const childResPath = physicalRootReservationPath(childUnderOwned);
+    await withEnv({ GBRAIN_HOME: homeA }, async () => {
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcParent, path: ownedParent, requireGitContent: false });
+    });
+    await withEnv({ GBRAIN_HOME: homeB }, async () => {
+      await registerLocalWriter(engineB, 'cli');
+      for (const dryRun of [true, false]) {
+        const err = await refusalOf(runManagedSourceLifecycle(engineB, {
+          operation: 'add', sourceId: srcChild, path: childUnderOwned, requireGitContent: false, dryRun,
+        }));
+        expect(err).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+        expect(err!.message).toContain(brainIdA);
+        expect(err!.message).toContain(physicalRootReservationPath(ownedParent));
+      }
+      expect(existsSync(childResPath)).toBe(false);
+    });
+    // Parent owner remains healthy and upgraded hoisted bindings re-claim idempotently (Fix #4).
+    await withEnv({ GBRAIN_HOME: homeA }, async () => {
+      const binding = await getWorktreeBinding(engineA, srcParent);
+      expect(binding?.local_path).toBe(ownedParent);
+      const srcHoisted = `hoi-${randomUUID().slice(0, 6)}`;
+      await engineA.transaction(async (tx) => {
+        await tx.executeRaw(`SELECT set_config('gbrain.topology_change', 'on', true)`);
+        await tx.executeRaw(
+          `INSERT INTO sources(id, name, local_path, config, archived) VALUES($1, $1, $2, '{}', false)`,
+          [srcHoisted, childUnderOwned],
+        );
+        const [srcRow] = await tx.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id=$1`, [srcHoisted]);
+        await tx.executeRaw(
+          `INSERT INTO persistence_source_bindings(source_id, source_incarnation, worktree_id, relative_path, topology_generation)
+           VALUES($1, $2::uuid, $3::uuid, 'child-notes', $4)`,
+          [srcHoisted, srcRow!.incarnation, binding!.worktree_id, binding!.topology_generation],
+        );
+      });
+      await expect(runManagedSourceLifecycle(engineA, { operation: 'claim', sourceId: srcHoisted, path: childUnderOwned })).resolves.toMatchObject({ operation: 'claim' });
+      await expect(claimWorktree(engineA, srcHoisted, childUnderOwned)).resolves.toMatchObject({ local_path: ownedParent, relative_path: 'child-notes' });
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcHoisted, confirmDestructive: true });
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcParent, confirmDestructive: true });
+    });
+
+    // 3. Fresh classic brain importing a foreign managed Git repo does NOT adopt sync.repo_path / sync.last_commit (Fix #3),
+    //    enclosingRepoHasCommit ignores refs/replace (Fix #5), classic plain import stamps last_sync_at (Fix #8),
+    //    parent enclosing registered foreign child verifies child markers (Fix #6), and malformed markers refuse (Fix #7).
+    const foreignGitRepo = makeDotfilesHome(join(dir, 'foreign-git'));
+    writeFileSync(join(foreignGitRepo, 'acme-example.md'), noteMd('Acme Example', 'Foreign repo page.'));
+    git(foreignGitRepo, 'add', 'acme-example.md');
+    git(foreignGitRepo, 'commit', '-qm', 'add acme');
+    const fakeSha = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+    git(foreignGitRepo, 'update-ref', `refs/replace/${fakeSha}`, git(foreignGitRepo, 'rev-parse', 'HEAD'));
+    const subForReplace = join(foreignGitRepo, 'untracked-sub');
+    mkdirSync(subForReplace, { recursive: true });
+    expect(enclosingRepoHasCommit(subForReplace, fakeSha)).toBe(false);
+
+    const srcForeignGit = `fgit-${randomUUID().slice(0, 6)}`;
+    const encParent = join(dir, 'enc-parent');
+    const encChild = join(encParent, 'foreign-child');
+    mkdirSync(encChild, { recursive: true });
+    writeFileSync(join(encChild, 'dave-example.md'), noteMd('Dave Example', 'Child under parent.'));
+    const srcEnc = `enc-${randomUUID().slice(0, 6)}`;
+    await withEnv({ GBRAIN_HOME: homeA }, async () => {
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcForeignGit, path: foreignGitRepo, requireGitContent: false });
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcEnc, path: encChild, requireGitContent: false });
+    });
+
+    await withEnv({ GBRAIN_HOME: homeC }, async () => {
+      // Clear any prior bootstrap anchor so this tests fresh classic bootstrap adoption.
+      await engineClassic.executeRaw(`DELETE FROM config WHERE key IN ('sync.repo_path', 'sync.last_commit')`);
+      const fgRes = await runImport(engineClassic, ['--no-embed', foreignGitRepo]);
+      expect(fgRes.errors).toBe(0);
+      expect(await engineClassic.getConfig('sync.repo_path')).toBeNull();
+      expect(await engineClassic.getConfig('sync.last_commit')).toBeNull();
+
+      // Fix #8: classic named source on an untracked subdir under an enclosing Git repo stamps last_sync_at on import.
+      const classicOuter = makeDotfilesHome(join(dir, 'classic-outer'));
+      const classicPlain = join(classicOuter, 'plain-notes');
+      mkdirSync(classicPlain, { recursive: true });
+      writeFileSync(join(classicPlain, 'carol-example.md'), noteMd('Carol Example', 'Freshness check.'));
+      const srcClassic = `cls-${randomUUID().slice(0, 6)}`;
+      await engineClassic.executeRaw(
+        `INSERT INTO sources(id, name, local_path, config, archived) VALUES($1, $1, $2, '{}', false)`,
+        [srcClassic, classicPlain],
+      );
+      try {
+        const clsRes = await runImport(engineClassic, ['--no-embed', '--source', srcClassic, classicPlain]);
+        expect(clsRes.errors).toBe(0);
+        const [synced] = await engineClassic.executeRaw<{ last_sync_at: unknown }>(`SELECT last_sync_at FROM sources WHERE id=$1`, [srcClassic]);
+        expect(synced?.last_sync_at).not.toBeNull();
+      } finally {
+        await engineClassic.executeRaw('DELETE FROM sources WHERE id=$1', [srcClassic]);
+      }
+
+      // Fix #6: importing a parent enclosing a registered foreign child verifies the child's markers too.
+      const encSrc = `imp-enc-${randomUUID().slice(0, 6)}`;
+      await engineClassic.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,NULL)', [encSrc]);
+      recordManagedRoots(brainIdA, [{ local_path: encChild, source_id: srcEnc }]);
+      const parentOk = await runImport(engineClassic, ['--no-embed', '--source', encSrc, encParent]);
+      expect(parentOk.errors).toBe(0);
+      expect(parentOk.imported).toBe(1);
+      const childStamp = join(encChild, PHYSICAL_ROOT_MARKER);
+      chmodSync(childStamp, 0o644);
+      try {
+        const tamperedParentErr = await refusalOf(runImport(engineClassic, ['--no-embed', '--source', encSrc, encParent]));
+        expect(tamperedParentErr).toBeInstanceOf(ImportAbortError);
+        expect(tamperedParentErr!.message).toContain('writer_coordinator_required');
+      } finally {
+        chmodSync(childStamp, 0o600);
+      }
+
+      // Fix #7: malformed ownership markers (36 hyphens or incomplete stamp) MUST refuse classic import.
+      const badHyphens = join(dir, 'bad-hyphens');
+      mkdirSync(badHyphens, { recursive: true });
+      writeFileSync(join(badHyphens, 'eve-example.md'), noteMd('Eve Example', 'Bad hyphens.'));
+      writeFileSync(join(badHyphens, '.gbrain-managed'), JSON.stringify({ version: 1, managed: true, brain_id: '------------------------------------' }), { mode: 0o600 });
+      const badHyphenErr = await refusalOf(runImport(engineClassic, ['--no-embed', '--source', encSrc, badHyphens]));
+      expect(badHyphenErr).toBeInstanceOf(ImportAbortError);
+      expect(badHyphenErr!.message).toContain('writer_coordinator_required');
+
+      const badStamp = join(dir, 'bad-stamp');
+      mkdirSync(badStamp, { recursive: true });
+      writeFileSync(join(badStamp, 'frank-example.md'), noteMd('Frank Example', 'Incomplete stamp.'));
+      writeFileSync(join(badStamp, PHYSICAL_ROOT_MARKER), JSON.stringify({ version: 1, brainId: randomUUID(), worktreeId: randomUUID() }), { mode: 0o600 });
+      const badStampErr = await refusalOf(runImport(engineClassic, ['--no-embed', '--source', encSrc, badStamp]));
+      expect(badStampErr).toBeInstanceOf(ImportAbortError);
+      expect(badStampErr!.message).toContain('writer_coordinator_required');
+    });
+
+    await withEnv({ GBRAIN_HOME: homeA }, async () => {
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcForeignGit, confirmDestructive: true });
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcEnc, confirmDestructive: true });
     });
   }, 180_000);
 });

@@ -62,6 +62,10 @@ export async function reservePhysicalRoot(tx: SqlEngine, path: string, opts: Phy
   // #10260: a stamp that still identifies this exact directory lost only its reservation, which the plain self-transfer re-creates.
   if (!previous && existsSync(join(root, PHYSICAL_ROOT_MARKER))) throw await movedPhysicalRoot(tx, root, opts.hostId) ? physicalRootMovedError()
     : lostReservationStamp(root, { brainId }) ? ownershipReservationMissingError() : describeForeignPhysicalRoot(root, brainId) ? foreignPhysicalRootError() : physicalRootError();
+  if (!previous) {
+    if (describeForeignPhysicalRoot(root, brainId)) throw foreignPhysicalRootError();
+    assertNoPhysicalRootOverlap(root);
+  }
   const reservation = previous ?? reservePhysicalRootRecord(root, { brainId, worktreeId, hostId: opts.hostId, coordinationPath });
   if (reservation.brainId !== brainId) throw foreignPhysicalRootError();
   if (reservation.worktreeId !== worktreeId || reservation.coordinationPath !== coordinationPath) throw physicalRootError();

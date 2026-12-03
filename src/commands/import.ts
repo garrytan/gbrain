@@ -4,7 +4,7 @@ import { cliRenderContext, renderNotice } from '../core/agent-output.ts';
 import { ignoredPrivacyLabelRunNotice } from '../core/search/ignored-privacy-labels.ts';
 import { importFenceTally, type FencesNormalized } from '../core/fence-repair/report.ts';
 import { opError } from '../core/ops/contract.ts';
-import { hasSourceFilesystemLock, withSourceFilesystemLock, currentSourceFilesystemSignal } from '../core/minions/source-filesystem.ts';
+import { hasSourceFilesystemLock, withSourceFilesystemLock, currentSourceFilesystemSignal, isForeignManagedRead } from '../core/minions/source-filesystem.ts';
 import { readdirSync, lstatSync, existsSync, mkdirSync } from 'fs';
 import { recordFunnelEvent } from '../core/funnel.ts';
 import { execFileSync } from '../core/spawn.ts';
@@ -1092,7 +1092,7 @@ export async function runImport(
     // rule live in ownsGlobalSyncAnchor (shared with writeSyncAnchor's
     // legacy branch in sync.ts, so the two layers cannot drift).
     const { ownsGlobalSyncAnchor } = await import('../core/sync.ts');
-    const { owns, configured } = await ownsGlobalSyncAnchor(engine, sourceId, dir);
+    const { owns, configured } = isForeignManagedRead() ? { owns: false, configured: null } : await ownsGlobalSyncAnchor(engine, sourceId, dir);
     throwIfInterrupted();
 
     if (owns) {
@@ -1107,7 +1107,7 @@ export async function runImport(
       }
       await engine.setConfig('sync.last_run', new Date().toISOString());
       await engine.setConfig('sync.repo_path', dir);
-    } else if ((sourceId ?? 'default') === 'default') {
+    } else if ((sourceId ?? 'default') === 'default' && !isForeignManagedRead()) {
       console.error(
         `\n[import] sync.repo_path stays at ${configured ?? '(unset)'} — NOT repointing to "${dir}". ` +
         `Sync bookmarks were not advanced. If this directory IS your brain repo, run: ` +
@@ -1173,13 +1173,8 @@ export async function runImport(
       }
       let isGitTracked = false;
       if (row?.local_path) {
-        try {
-          const { discoverGitRoot } = await import('../core/sync-git.ts');
-          discoverGitRoot(row.local_path);
-          isGitTracked = true;
-        } catch {
-          isGitTracked = false;
-        }
+        const { belongsToGitCheckout } = await import('../core/persistence/root-registry.ts');
+        isGitTracked = belongsToGitCheckout(row.local_path);
       }
       if (row?.local_path && coversRegisteredRoot && !sourceConfigHasRemoteUrl(row.config) && !isGitTracked && !isConnectorManaged) {
         throwIfInterrupted();

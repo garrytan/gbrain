@@ -299,7 +299,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     if(missingCheckout) await assertRetirableWithoutCheckout(tx,input.sourceId,missingCheckout);
     const worktrees=bindings.map(binding=>binding.worktree_id);
     const currentBinding=bindings.find(binding=>binding.source_id===input.sourceId);
-    const sameBinding=!!root&&!!currentBinding?.local_path&&currentBinding.local_path===root.worktree
+    const sameBinding=!!root&&!!currentBinding?.local_path&&containsPath(currentBinding.local_path,root.worktree)
       &&nativeFilesystemPath(join(currentBinding.local_path,currentBinding.relative_path))===nativeFilesystemPath(root.source);
     if(input.operation==='claim'&&currentBinding&&!sameBinding)
       throw opError('writer_transfer_required','The source already has a different canonical binding. Use rebind or verified ownership transfer.',

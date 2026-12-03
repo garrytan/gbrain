@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { gitChildEnv } from '../git-env.ts';
+import { HARDENED_GIT_ARGS, noLazyFetchEnv } from '../hardened-git.ts';
 import { execFileSync } from '../spawn.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 
@@ -48,7 +49,7 @@ export function checkoutGitMetadata(root: string): string | null {
   if (own && isGitDirectory(own)) return own;
   const enclosing = enclosingGitMetadata(dirname(root));
   if (!enclosing) return null;
-  try { execFileSync('git', ['-C', root, 'rev-parse', '--verify', '--quiet', 'HEAD:./'], { stdio: 'ignore', timeout: 10_000, env: gitChildEnv() }); }
+  try { execFileSync('git', [...HARDENED_GIT_ARGS, '-C', root, 'rev-parse', '--verify', '--quiet', 'HEAD:./'], { stdio: 'ignore', timeout: 10_000, env: gitChildEnv(noLazyFetchEnv()) }); }
   catch (error) { if ((error as { status?: unknown }).status === 1 || existsSync(join(root, '.git')) || !isGitDirectory(enclosing)) return null; }
   return enclosing;
 }
@@ -59,7 +60,7 @@ export function belongsToGitCheckout(root: string): boolean {
 export function enclosingRepoHasCommit(root: string, commit: string | null | undefined): boolean {
   if (!commit || !/^[0-9a-f]{7,64}$/i.test(commit) || !enclosingGitMetadata(dirname(root))) return false;
   try {
-    execFileSync('git', ['-C', root, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore', timeout: 10_000, env: gitChildEnv() });
+    execFileSync('git', [...HARDENED_GIT_ARGS, '-C', root, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore', timeout: 10_000, env: gitChildEnv(noLazyFetchEnv()) });
     return true;
   } catch (error) { return (error as { status?: unknown }).status === 0; }
 }
@@ -124,8 +125,12 @@ function* coveringRootMarkers(path: string): Generator<{ root: string; marker: s
     current = parent;
   }
 }
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UNSIGNED_INT = /^\d+$/;
+const SIGNED_INODE = /^-?\d+$/;
+const nullableInt = (value: unknown, signed = false) => value === null || typeof value === 'string' && (signed ? SIGNED_INODE : UNSIGNED_INT).test(value);
 export function isRootBrainId(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
+  return typeof value === 'string' && CANONICAL_UUID.test(value);
 }
 function readVerifiedRecord(file: string, privateMode: boolean) {
   if (!lstatSync(file).isFile() || constants.O_NOFOLLOW === undefined) throw new Error('Not a verifiable regular file');
@@ -145,20 +150,44 @@ function readVerifiedRecord(file: string, privateMode: boolean) {
     return JSON.parse(bytes.toString('utf8', 0, info.size));
   } finally { closeSync(fd); }
 }
-export function verifiedForeignRootEvidence(path: string, brainId: string, registeredOwners: unknown[]): boolean {
+function validForeignMarker(kind: 'reservation' | 'stamp' | 'managed', root: string, value: Record<string, unknown> | null, foreign: (id: unknown) => boolean): boolean {
+  if (!value || value.version !== 1) return false;
+  if (kind === 'managed') return value.managed === true && foreign(value.brain_id);
+  if (!isRootBrainId(value.token) || !foreign(value.brainId) || !isRootBrainId(value.worktreeId)) return false;
+  if (kind === 'stamp') {
+    return typeof value.root === 'string' && isAbsolute(value.root)
+      && typeof value.device === 'string' && UNSIGNED_INT.test(value.device)
+      && typeof value.inode === 'string' && SIGNED_INODE.test(value.inode)
+      && typeof value.birth === 'string' && UNSIGNED_INT.test(value.birth);
+  }
+  return isRootBrainId(value.hostId) && value.root === root
+    && typeof value.coordinationPath === 'string' && isAbsolute(value.coordinationPath) && !value.coordinationPath.includes('\0')
+    && nullableInt(value.initialDevice) && nullableInt(value.initialInode, true) && nullableInt(value.initialBirth);
+}
+export function verifiedForeignRootEvidence(path: string, brainId: string, registeredOwners: unknown[], matchedRoots: readonly string[] = []): boolean {
   const foreign = (id: unknown) => isRootBrainId(id) && id.toLowerCase() !== brainId.toLowerCase();
   if (!registeredOwners.every(foreign)) return false;
-  let found = registeredOwners.length > 0;
-  for (const { root, marker, kind } of coveringRootMarkers(path)) {
-    let value;
-    try { value = readVerifiedRecord(marker, kind !== 'managed'); }
-    catch (error) { if (error instanceof Error) return false; throw error; }
-    if (value?.version !== 1 || (kind === 'managed'
-      ? value.managed !== true || !foreign(value.brain_id)
-      : !foreign(value.brainId) || !isRootBrainId(value.worktreeId) || kind === 'reservation' && value.root !== root)) return false;
-    found = true;
+  const canonicalTarget = canonicalFilesystemPath(path);
+  const targets = new Set<string>([canonicalTarget]);
+  for (const matched of matchedRoots) targets.add(canonicalFilesystemPath(matched));
+  const seen = new Set<string>();
+  let totalVerified = 0;
+  for (const target of targets) {
+    let targetVerified = 0;
+    for (const { root, marker, kind } of coveringRootMarkers(target)) {
+      if (!seen.has(marker)) {
+        let value: unknown;
+        try { value = readVerifiedRecord(marker, kind !== 'managed'); }
+        catch (error) { if (error instanceof Error) return false; throw error; }
+        if (!validForeignMarker(kind, root, value && typeof value === 'object' ? value as Record<string, unknown> : null, foreign)) return false;
+        seen.add(marker);
+      }
+      targetVerified += 1;
+      totalVerified += 1;
+    }
+    if (target !== canonicalTarget && targetVerified === 0) return false;
   }
-  return found;
+  return totalVerified > 0;
 }
 /** Resolve existing ancestors too, so an alias to a managed tree cannot bypass the fence. */
 export function canonicalFilesystemPath(path: string): string {

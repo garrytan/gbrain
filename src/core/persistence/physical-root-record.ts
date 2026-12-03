@@ -299,18 +299,21 @@ export interface ForeignPhysicalRoot {
   ownerBrainId: string; worktreeId: string; thisBrainId: string;
 }
 export function describeForeignPhysicalRoot(path: string, thisBrainId: string): ForeignPhysicalRoot | null {
-  const root = canonicalFilesystemPath(path);
-  try {
-    const reservation = readPhysicalRootReservation(root), stamp = readPhysicalRootStamp(root);
-    const owner = reservation ?? (stamp?.root === root ? stamp : null);
-    if (!owner || owner.brainId === thisBrainId) return null;
-    const reservationPath = reservation ? physicalRootReservationPath(root) : null;
-    const stampPath = stamp?.root === root && stamp.brainId === owner.brainId ? join(root, PHYSICAL_ROOT_MARKER) : null;
-    const markers = [reservationPath, stampPath].filter((marker): marker is string => marker !== null);
-    return { root, markers, reservationPath, stampPath, ownerBrainId: owner.brainId, worktreeId: owner.worktreeId, thisBrainId };
-  } catch (error) {
-    if (error instanceof OperationError && error.detail !== 'ownership_record_not_private') return null;
-    throw error;
+  const start = canonicalFilesystemPath(path);
+  for (let current = start; ; current = dirname(current)) {
+    try {
+      const reservation = readPhysicalRootReservation(current), stamp = readPhysicalRootStamp(current);
+      const owner = reservation ?? (stamp?.root === current ? stamp : null);
+      if (owner && owner.brainId !== thisBrainId) {
+        const reservationPath = reservation ? physicalRootReservationPath(current) : null;
+        const stampPath = stamp?.root === current && stamp.brainId === owner.brainId ? join(current, PHYSICAL_ROOT_MARKER) : null;
+        const markers = [reservationPath, stampPath].filter((marker): marker is string => marker !== null);
+        return { root: current, markers, reservationPath, stampPath, ownerBrainId: owner.brainId, worktreeId: owner.worktreeId, thisBrainId };
+      }
+    } catch (error) {
+      if (current === start && error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
+    }
+    if (dirname(current) === current) return null;
   }
 }
 export function foreignPhysicalRootError(): OperationError {
