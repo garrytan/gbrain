@@ -31,8 +31,10 @@ const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 
 /** Every engine object a case wrote through, with the arm it ran on. */
 const received: Array<{ backend: ParityBackend; engine: BrainEngine }> = [];
+/** Wrappers a case built around the engine it received (as keepingRefusals in timeline-add.test.ts does), with their arm. */
+const wrapped: Array<{ backend: ParityBackend; engine: BrainEngine }> = [];
 /** What each consumer was doing the moment its case had ended, before the next reset. */
-const afterCase: Array<{ case: string; backend: ParityBackend; engine: 'received' | 'arm'; state: string }> = [];
+const afterCase: Array<{ case: string; backend: ParityBackend; engine: 'received' | 'arm' | 'wrapper'; state: string }> = [];
 let caseName = '';
 
 afterEach(() => {
@@ -42,10 +44,29 @@ afterEach(() => {
     const arm = arms.find((a) => a.backend === backend);
     if (arm) afterCase.push({ case: caseName, backend, engine: 'arm', state: persistenceConsumerStatus(arm.engine).state });
   }
+  for (const { backend, engine } of wrapped.splice(0)) {
+    afterCase.push({ case: caseName, backend, engine: 'wrapper', state: persistenceConsumerStatus(engine).state });
+  }
 });
+
+/** Every wrapper any case built, so a failing run can still stop what it started. */
+const allWrappers: BrainEngine[] = [];
+
+/** A pass-through Proxy over the received engine: a new engine object, so a write through it keys its own consumer. */
+function wrap(engine: BrainEngine): BrainEngine {
+  const wrapper = new Proxy(engine, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+  allWrappers.push(wrapper);
+  return wrapper;
+}
 
 afterAll(async () => {
   // Whatever a failing run left behind must not outlive the file.
+  for (const w of allWrappers) await disposePersistenceConsumer(w).catch(() => undefined);
   for (const arm of suite.arms()) await disposePersistenceConsumer(arm.engine).catch(() => undefined);
   resetGateway();
 });
@@ -70,10 +91,21 @@ describe('engine parity: the harness stops the write queue after every case', ()
     });
   }
 
-  test('no consumer was left running after either case, on any arm', () => {
+  parityTest('a wrapper case: a remember through a wrapper the case builds starts its own consumer, and the harness has stopped it when the case ends', { methods: ['getPage'], timeout: 180_000 }, async (engine, backend) => {
+    caseName = 'wrapper case';
+    const wrapper = wrap(engine);
+    wrapped.push({ backend, engine: wrapper });
+    received.push({ backend, engine });
+    const status = await rememberOne(wrapper, 'The harness stop example fact for the wrapper case.');
+    // The write keyed its consumer on the wrapper, not on the engine the case received.
+    expect(persistenceConsumerStatus(wrapper).state).toBe('open');
+    return { status };
+  });
+
+  test('no consumer was left running after any case, on any arm', () => {
     const arms = suite.arms().map((a) => a.backend);
-    // Both cases looked at the received engine and the arm's own engine, once per arm.
-    expect(afterCase.length).toBe(2 * 2 * arms.length);
+    // Every case looked at the received engine and the arm's own engine, once per arm; the wrapper case also at its wrapper.
+    expect(afterCase.length).toBe((3 * 2 + 1) * arms.length);
     const running = afterCase.filter((row) => row.state !== 'not_running');
     expect({ checked: afterCase.length, running: running.length, rows: running }).toEqual({ checked: afterCase.length, running: 0, rows: [] });
   });
