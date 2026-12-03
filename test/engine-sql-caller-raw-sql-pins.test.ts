@@ -4020,9 +4020,9 @@ const PINS: Pin[] = [
   },
   // The reads a page write makes before admission (engine-sql/page-mutation-reads.ts), from page-mutations.ts at e4420913f5.
   {
-    from: 'src/core/persistence/page-mutations.ts:350 unquotedPutContent, at e4420913f5',
+    from: 'src/core/persistence/page-mutations.ts:375 unquotedPutContent, master 89eb559588 (#10984 added id and body_storage)',
     case: { method: 'readStoredPageHead', variant: 'default', run: e => e.readStoredPageHead('default', 'notes/a') },
-    texts: ['SELECT type, trust_tier, title, frontmatter FROM pages WHERE source_id = $1 AND slug = $2'],
+    texts: ['SELECT id, type, trust_tier, title, frontmatter, body_storage FROM pages WHERE source_id = $1 AND slug = $2'],
   },
   {
     from: 'src/core/persistence/page-mutations.ts:585 preparePageAdmission (a revert\'s version file), at e4420913f5',

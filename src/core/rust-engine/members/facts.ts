@@ -378,6 +378,7 @@ export const FACTS_MEMBERS = {
   listStandingPreferences: 'facts',
   listLexicalContestCandidates: 'facts',
   listFactsFromQuotedPages: 'facts',
+  listFactQuotedPageMatches: 'facts',
   listOwnerTierFacts: 'facts',
   listRestatedPrivateCopies: 'facts',
   countDerivedFactTaint: 'facts',

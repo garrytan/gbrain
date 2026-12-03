@@ -109,7 +109,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listEntityIdentityRows', 'listEvalCandidateQueries', 'listExactIdentityCandidates', 'listExactRescanChunks',
   'listExpirableFactIdsOfDeletedPage', 'listExpiredFactIds', 'listExportPageKeys', 'listExportWithdrawals', 'listPurgeTombstones',
   'listExtractionPendingPages', 'listExtractorFactsForClassification', 'listFactContextsForPurgeProbe',
-  'listFactHoldingRefs', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactRelinkOutcomes', 'listFactRowsByIds', 'listFactSourcePages',
+  'listFactHoldingRefs', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactQuotedPageMatches', 'listFactRelinkOutcomes', 'listFactRowsByIds', 'listFactSourcePages',
   'listFactWithdrawalDates', 'listFactWithdrawalKeys', 'listFactsAbsorbJobsByKeyPrefix',
   'listFactsAbsorbJobsStillDead', 'listFactsForPage', 'listFactsForRelevance', 'listFactsFromQuotedPages',
   'listFactsPageBodies', 'listFactsReconcileBacklog', 'listFactsToRetireFromPage', 'listFenceFactRows',

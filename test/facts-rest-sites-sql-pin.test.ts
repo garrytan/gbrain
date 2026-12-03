@@ -16,7 +16,7 @@
  *    distance-ordered query with an outer id tie-break (the literal is bound once more), and dims bind only once when the column has declared
  *    dimensions (the pool then skips its vector_dims filter). This is the same shape listFactsForRelevance
  *    has used since lane 4's first batch.
- *    The three quote-read members (listFactsFromQuotedPages, listOwnerTierFacts, listReadablePageSlugs) are pinned
+ *    The quote-read members (listFactsFromQuotedPages, listFactQuotedPageMatches, listOwnerTierFacts, listReadablePageSlugs) are pinned
  *    to their callers at c33606182c (search/transcript-quote.ts, search/slot-history.ts),
  *    captured the same way. readClaimWithdrawal is pinned to factWithdrawnRefusal (facts/single-prepare.ts) at 8a5229aa8c,
  *    captured the same way.
@@ -536,6 +536,12 @@ const PINS: Pin[] = [
        OR EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
          WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
          WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)))`, params: [[3, 1], ['chat', 'transcript'], 'sync:import', 'sync:', 'mcp:put_page', 'put_page:'] }],
+  },
+  {
+    from: 'src/core/search/transcript-quote.ts:150 factsFromQuotedPages (master 89eb559588, #10984)',
+    member: 'listFactQuotedPageMatches',
+    run: e => e.listFactQuotedPageMatches({ ids: [3, 1, 3], pageTypes: ['chat', 'transcript'], backstop: [['sync:import', 'sync:'], ['mcp:put_page', 'put_page:']] }),
+    statements: [{ digest: { length: 1621, sha256: '516038cd6e655e5a8badb81ff84ef3ac88d695539a40ff93205165004a97e195' }, params: [[3, 1], ['chat', 'transcript'], 'sync:import', 'sync:', 'mcp:put_page', 'put_page:'] }],
   },
   {
     from: 'src/core/search/transcript-quote.ts:510 ownerTierFacts (at c33606182c)',

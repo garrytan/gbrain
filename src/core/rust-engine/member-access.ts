@@ -149,7 +149,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listExpirableFactIdsOfDeletedPage', 'listExpiredArchivedSources', 'listExpiredFactIds', 'listExpiredPageIds', 'listExpiredPages', 'listExpiringOriginPages',
   'listExportPageKeys', 'listExportWithdrawals', 'listExtractionInputReceipts', 'listExtractionPendingPages',
   'listExtractorFactsForClassification', 'listFactContextsForPurgeProbe', 'listFactHoldingRefs',
-  'listFactIdsBySourcePrefix', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactRelinkOutcomes',
+  'listFactIdsBySourcePrefix', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactQuotedPageMatches', 'listFactRelinkOutcomes',
   'listFactRowsByIds', 'listFactSourcePages', 'listFactWithdrawalDates', 'listFactWithdrawalKeys',
   'listFactsAboveWriter', 'listFactsAbsorbFailureGroups', 'listFactsAbsorbJobsByKeyPrefix',
   'listFactsAbsorbJobsStillDead', 'listFactsByEntity', 'listFactsBySession', 'listFactsFencePages', 'listFactsForPage',

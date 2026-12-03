@@ -33,6 +33,7 @@ import { describe, expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { pageMeta } from '../helpers/page-body-fixtures.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { operations } from '../../src/core/operations.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
@@ -95,6 +96,28 @@ describe('the reads a page write makes before admission', () => {
       ...out, localPaths: ['/srv/brains/rooted-example', null, null],
       head: { type: 'note', title: 'Head example', frontmatter: { mood: 'calm', tags: ['alpha'] } }, deletedHead: out.head,
       missing: null, otherSource: null, versionFile: 'notes/head-example.md', otherPage: null, missingVersion: null,
+    });
+    return out;
+  });
+
+  parityTest('readStoredPageHead answers the page id and body storage: inline for a stored body, segmented for a segmented page', {
+    methods: ['readStoredPageHead', 'putPage', 'createSegmentedPageShell', 'softDeletePage'],
+  }, async (engine) => {
+    const inline = await engine.putPage('notes/inline-head', { type: 'note', title: 'Inline', compiled_truth: 'An inline body.', timeline: '' });
+    const shell = await engine.createSegmentedPageShell('notes/segmented-head', pageMeta('Segmented head'), { sourceId: 'default' });
+    const inlineHead = await engine.readStoredPageHead('default', 'notes/inline-head');
+    const segmentedHead = await engine.readStoredPageHead('default', 'notes/segmented-head');
+    await engine.softDeletePage('notes/inline-head');
+    const deletedHead = await engine.readStoredPageHead('default', 'notes/inline-head');
+    const out = {
+      inline: inlineHead && { sameId: inlineHead.id === Number(inline.id), type: inlineHead.type, title: inlineHead.title, bodyStorage: inlineHead.body_storage, idType: typeof inlineHead.id },
+      segmented: segmentedHead && { sameId: segmentedHead.id === Number(shell.id), type: segmentedHead.type, title: segmentedHead.title, bodyStorage: segmentedHead.body_storage, idType: typeof segmentedHead.id },
+      deleted: deletedHead && { sameId: deletedHead.id === Number(inline.id), bodyStorage: deletedHead.body_storage },
+    };
+    expect(out).toEqual({
+      inline: { sameId: true, type: 'note', title: 'Inline', bodyStorage: 'inline', idType: 'number' },
+      segmented: { sameId: true, type: 'note', title: 'Segmented head', bodyStorage: 'segmented', idType: 'number' },
+      deleted: { sameId: true, bodyStorage: 'inline' },
     });
     return out;
   });

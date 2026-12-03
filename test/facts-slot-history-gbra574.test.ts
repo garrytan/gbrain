@@ -38,8 +38,8 @@ const head = (from: string, until = 'unknown') => '[observed unknown; valid ' + 
 /** The slot history read (engine-sql/facts-recall.ts listSlotRows): H1 makes this member call fail. */
 const HISTORY_READ = 'listSlotRows' as const;
 const logger = { info() {}, warn() {}, error() {} };
-/** The quoted-page read (engine-sql/facts-recall.ts listFactsFromQuotedPages) every facts block makes. */
-const QUOTED_READ = 'listFactsFromQuotedPages' as const;
+/** The quoted-page read (engine-sql/facts-trust.ts listFactQuotedPageMatches) every facts block makes. */
+const QUOTED_READ = 'listFactQuotedPageMatches' as const;
 
 /** `base` with `member` rejecting `error`; every other member answers from `base`. */
 const rejecting = (base: BrainEngine, member: string, error: () => Error) => new Proxy(base, { get(target, prop) {

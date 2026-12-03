@@ -703,6 +703,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listHeldFenceFactRows': OOS.factsPurge,
   'listLexicalContestCandidates': OOS.factsTrust,
   'listFactsFromQuotedPages': OOS.factsTrust,
+  'listFactQuotedPageMatches': OOS.factsTrust,
   'listOwnerTierFacts': OOS.factsTrust,
   'listOutsideContentFenceCounts': OOS.factsDoctor,
   'listRelinkCandidateRows': OOS.factsPurge,
