@@ -997,19 +997,30 @@ describe('grade_takes Pass-2 regressions (#10923, #10938)', () => {
     ...over,
   });
 
-  test('servableEvidenceHits drops deleted, quarantined and needs_rederive pages, fails closed per page, and rethrows a capability refusal', async () => {
+  test('servableEvidenceHits drops deleted, slug-replaced, quarantined and needs_rederive pages, fails closed per page, and rethrows capability refusals without unhandled rejections', async () => {
     const { servableEvidenceHits } = await import('../src/core/cycle/grade-takes.ts');
     const hit = (page_id: number, slug: string, chunk: number) => ({ page_id, slug, source_id: 'default', chunk_text: `chunk ${chunk}` });
-    const hits = [hit(1, 'notes/live', 1), hit(2, 'notes/deleted', 2), hit(3, 'notes/quarantined', 3), hit(4, 'notes/rederive', 4),
-      hit(5, 'notes/unreadable', 5), hit(6, 'notes/rederive-unreadable', 6), hit(1, 'notes/live', 7), hit(7, 'notes/live-two', 8)];
-    const frontmatterReads: string[] = [];
+    const hits = [
+      hit(1, 'notes/live', 1),
+      hit(2, 'notes/deleted', 2),
+      hit(3, 'notes/quarantined', 3),
+      hit(4, 'notes/rederive', 4),
+      hit(5, 'notes/unreadable', 5),
+      hit(6, 'notes/rederive-unreadable', 6),
+      hit(1, 'notes/live', 7),
+      hit(7, 'notes/live-two', 8),
+      hit(8, 'notes/replaced', 9),
+    ];
+    const pageReads: string[] = [];
     const engine = {
-      async readLivePageFrontmatter(sourceId: string, slug: string) {
-        frontmatterReads.push(`${sourceId}:${slug}`);
+      async getPage(slug: string, opts?: { sourceId?: string }) {
+        pageReads.push(`${opts?.sourceId ?? 'default'}:${slug}`);
         if (slug === 'notes/deleted') return null;
         if (slug === 'notes/unreadable') throw new Error('statement timeout');
-        if (slug === 'notes/quarantined') return { type: 'note', frontmatter: { quarantine: { reason: 'junk_pattern' } } };
-        return { type: 'note', frontmatter: {} };
+        if (slug === 'notes/quarantined') return { id: 3, slug, deleted_at: null, frontmatter: { quarantine: { reason: 'junk_pattern' } } };
+        if (slug === 'notes/replaced') return { id: 888, slug, deleted_at: null, frontmatter: {} };
+        const idMap: Record<string, number> = { 'notes/live': 1, 'notes/rederive': 4, 'notes/rederive-unreadable': 6, 'notes/live-two': 7 };
+        return { id: idMap[slug] ?? 999, slug, deleted_at: null, frontmatter: {} };
       },
       async pageAwaitsRederive(pageId: number) {
         if (pageId === 6) throw new Error('connection reset');
@@ -1018,14 +1029,66 @@ describe('grade_takes Pass-2 regressions (#10923, #10938)', () => {
     };
     const kept = await servableEvidenceHits(engine as never, hits);
     expect(kept.map(h => h.chunk_text)).toEqual(['chunk 1', 'chunk 7', 'chunk 8']);
-    // One state read per page, not per hit.
-    expect(frontmatterReads.filter(r => r === 'default:notes/live')).toHaveLength(1);
+    expect(pageReads.filter(r => r === 'default:notes/live')).toHaveLength(1);
 
-    const refusing = {
-      async readLivePageFrontmatter() { throw Object.assign(new Error('not served by this engine'), { code: 'engine_capability_missing' }); },
-      async pageAwaitsRederive() { return false; },
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const refusing = {
+        async getPage(slug: string) { return { id: slug === 'a' ? 1 : slug === 'b' ? 2 : 3, slug, deleted_at: null, frontmatter: {} }; },
+        async pageAwaitsRederive() { throw Object.assign(new Error('not served by this engine'), { code: 'engine_capability_missing' }); },
+      };
+      await expect(servableEvidenceHits(refusing as never, [hit(1, 'a', 1), hit(2, 'b', 2), hit(3, 'c', 3)])).rejects.toThrow('not served by this engine');
+      await new Promise((r) => setTimeout(r, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  test('paginates past >10,000 parked takes and revalidates takes beyond 10,000 rows on one page', async () => {
+    const { takeClaimSig } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const totalParked = 10_050;
+    const allTakes: Take[] = Array.from({ length: totalParked + 1 }, (_, i) =>
+      buildTake({ id: 50_000 + i, page_id: 777, page_slug: 'mega-page', row_num: i + 1, sinceDate: '2024-01-01', claim: `Mega claim ${i}` }),
+    );
+    const { engine } = buildMockEngine({ takes: allTakes });
+    const backoffMap: Record<string, unknown> = {};
+    for (let i = 0; i < totalParked; i++) {
+      backoffMap[String(50_000 + i)] = {
+        evidence_sig: 'old-sig',
+        judge_model_id: 'claude-sonnet-5-5',
+        prompt_version: GRADE_TAKES_PROMPT_VERSION,
+        claim_sig: takeClaimSig(allTakes[i]!),
+        attempts: 4,
+        last_failed_at: '2026-06-01T00:00:00.000Z',
+        backoff_until: null,
+        parked: true,
+      };
+    }
+    const store = new Map<string, string>([['grade_takes.parse_backoff', JSON.stringify(backoffMap)]]);
+    (engine as unknown as Record<string, unknown>).getConfig = async (k: string) => store.get(k) ?? null;
+    (engine as unknown as Record<string, unknown>).setConfig = async (k: string, v: string) => { store.set(k, v); };
+    engine.listTakes = async (o?: { limit?: number; offset?: number; page_id?: number }) => {
+      const start = o?.offset ?? 0;
+      const list = o?.page_id !== undefined ? allTakes.filter((t) => t.page_id === o.page_id) : allTakes;
+      return list.slice(start, start + (o?.limit ?? 50));
     };
-    await expect(servableEvidenceHits(refusing as never, [hit(1, 'notes/live', 1)])).rejects.toThrow('not served by this engine');
+
+    const judged: number[] = [];
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      takeLimit: 1,
+      nowMs: Date.parse('2026-06-02T00:00:00.000Z'),
+      evidenceRetriever: async (t) => `ev-${t.id}`,
+      judge: async ({ take }) => {
+        judged.push(take.id);
+        return { verdict: 'correct', confidence: 0.9, reasoning: 'graded past 10k' };
+      },
+    });
+    expect(judged).toEqual([50_000 + totalParked]);
+    expect(res.details.backoff_skipped).toBe(totalParked);
+    expect(res.details.verdicts_written).toBe(1);
   });
 
   test('a page deleted or quarantined while evidence is retrieved prevents the judge call and writes no cache row', async () => {

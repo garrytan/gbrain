@@ -70,7 +70,6 @@ export const GRADE_TAKES_JUDGE_MAX_TOKENS = 800;
 const GRADE_TAKES_ADAPTIVE_MAX_TOKENS = 4096;
 /** Native Anthropic ids that reject thinking `disabled` and `enabled`: adaptive thinking only, steered by effort. */
 const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-5|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
-const MAX_WINDOW_SCAN_OFFSET = 10_000;
 const TAKE_RECHECK_PAGE = 500;
 
 export interface GradeJudgeCallOptions {
@@ -474,12 +473,19 @@ export function formatEvidenceBlock(take: Take, hits: EvidenceHit[]): string {
  * 'unreadable' when its state could not be read. A capability refusal rethrows.
  */
 async function evidencePageState(
-  engine: Pick<BrainEngine, 'readLivePageFrontmatter' | 'pageAwaitsRederive'>,
+  engine: Pick<BrainEngine, 'getPage' | 'pageAwaitsRederive'>,
   hit: Pick<SearchResult, 'slug' | 'page_id' | 'source_id'>,
 ): Promise<'servable' | 'hidden' | 'unreadable'> {
   try {
-    const page = await engine.readLivePageFrontmatter(hit.source_id ?? 'default', hit.slug);
-    if (!page || (page.frontmatter != null && QUARANTINE_KEY in Object(page.frontmatter))) return 'hidden';
+    const page = await engine.getPage(hit.slug, { sourceId: hit.source_id ?? 'default' });
+    if (
+      !page ||
+      page.id !== hit.page_id ||
+      page.deleted_at != null ||
+      (page.frontmatter != null && QUARANTINE_KEY in Object(page.frontmatter))
+    ) {
+      return 'hidden';
+    }
     return (await engine.pageAwaitsRederive(hit.page_id)) ? 'hidden' : 'servable';
   } catch (err) {
     rethrowCapabilityRefusal(err);
@@ -488,23 +494,24 @@ async function evidencePageState(
 }
 
 /**
- * The evidence hits whose page is live, not quarantined and not awaiting
- * re-derivation, in their ranked order. Each page is read once and fails closed
- * on its own: an unreadable page loses its hits and the other pages keep theirs.
+ * The evidence hits whose page is live, matches hit.page_id, is not quarantined
+ * and is not awaiting re-derivation, in their ranked order. Each unique page is
+ * read once under Promise.all (no unhandled rejections) and fails closed on its own.
  */
 export async function servableEvidenceHits<H extends Pick<SearchResult, 'slug' | 'page_id' | 'source_id'>>(
-  engine: Pick<BrainEngine, 'readLivePageFrontmatter' | 'pageAwaitsRederive'>,
+  engine: Pick<BrainEngine, 'getPage' | 'pageAwaitsRederive'>,
   hits: H[],
 ): Promise<H[]> {
-  const states = new Map<number, ReturnType<typeof evidencePageState>>();
+  const uniqueHits = new Map<number, H>();
   for (const hit of hits) {
-    if (!states.has(hit.page_id)) states.set(hit.page_id, evidencePageState(engine, hit));
+    if (!uniqueHits.has(hit.page_id)) uniqueHits.set(hit.page_id, hit);
   }
-  const kept: H[] = [];
-  for (const hit of hits) {
-    if ((await states.get(hit.page_id)) === 'servable') kept.push(hit);
-  }
-  return kept;
+  const states = new Map(
+    await Promise.all(
+      [...uniqueHits.entries()].map(async ([pageId, hit]) => [pageId, await evidencePageState(engine, hit)] as const),
+    ),
+  );
+  return hits.filter((hit) => states.get(hit.page_id) === 'servable');
 }
 
 /**
@@ -618,7 +625,7 @@ function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; prom
  */
 async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boolean> {
   const seen = new Set<number>();
-  for (let offset = 0; offset < MAX_WINDOW_SCAN_OFFSET; offset += TAKE_RECHECK_PAGE) {
+  for (let offset = 0; ; offset += TAKE_RECHECK_PAGE) {
     const live = await engine.listTakes({
       page_id: take.page_id, active: true, resolved: false, eligibility: {}, sortBy: 'since_date', oldestFirst: true,
       limit: TAKE_RECHECK_PAGE, ...(offset ? { offset } : {}),
@@ -628,7 +635,6 @@ async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boole
     for (const t of live) seen.add(t.id);
     if (live.length < TAKE_RECHECK_PAGE || seen.size === before) return false;
   }
-  return false;
 }
 
 async function maybeWriteGstackCoupling(take: Take, verdict: JudgeVerdict, warnings: string[]): Promise<void> {
@@ -812,16 +818,22 @@ class GradeTakesPhase extends BaseCyclePhase {
     let parkedSkipped = 0;
     let offset = 0;
     let stopLoop = false;
-    while (!stopLoop && nonBackedOff < takeLimit && offset < MAX_WINDOW_SCAN_OFFSET) {
+    while (!stopLoop && nonBackedOff < takeLimit) {
+      const pageElapsedMs = Date.now() - phaseStartMs;
+      if (pageElapsedMs > deadlineMs) {
+        result.warnings.push(`phase deadline hit at take ${result.takes_scanned} after ${(pageElapsedMs / 1000).toFixed(0)}s (cap ${(deadlineMs / 1000).toFixed(0)}s); partial completion`);
+        result.deadline_hit = true;
+        break;
+      }
       const takes = await listGradeWindow(engine, { minAgeMonths, promptVersion, judgeModelId, limit: pageSize, offset, now });
       if (takes.length === 0) break;
       if (seenIds.size === 0 && opts.reporter) opts.reporter.start('grade_takes.takes' as never, takes.length);
-      // Rows of this page that left their place in the window: a cached verdict moves a take behind the ungraded
-      // ones and an ineligible take drops out, and either shifts every later row one place toward the front.
       let leftWindowPlace = 0;
+      let sawNew = false;
       for (const take of takes) {
         if (seenIds.has(take.id)) continue;
         seenIds.add(take.id);
+        sawNew = true;
         if (nonBackedOff >= takeLimit) { stopLoop = true; break; }
         const elapsedMs = Date.now() - phaseStartMs;
         if (elapsedMs > deadlineMs) {
@@ -1078,9 +1090,7 @@ class GradeTakesPhase extends BaseCyclePhase {
       // Tally is silent — the caller surfaces it via the GradeTakesResult.
       void recordedVerdict;
       }
-      if (takes.length < pageSize) break;
-      // Advance only past the rows that kept their place, so a verdict cached on this page never skips a later take;
-      // a row read twice is dropped by seenIds.
+      if (takes.length < pageSize || (!sawNew && leftWindowPlace === 0)) break;
       offset += takes.length - leftWindowPlace;
     }
     if (parkedSkipped > 0) {
