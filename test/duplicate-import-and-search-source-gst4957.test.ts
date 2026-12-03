@@ -32,7 +32,8 @@ import { managedBrain } from './helpers/managed-brain.ts';
 import { runImport } from '../src/commands/import.ts';
 import { addSource, SourceOpError } from '../src/core/sources-ops.ts';
 import { managedSourceAddInput } from '../src/core/persistence/managed-sources.ts';
-import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
+import { runManagedSourceLifecycle, topologyIntent } from '../src/core/persistence/source-lifecycle.ts';
+import { boundDuplicateImportReceipt, findPriorDirectoryImport, formatDuplicateImportWarning } from '../src/core/duplicate-import-check.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { operationsByName } from '../src/core/operations.ts';
 const executeOperation = (name: string, params: Record<string, unknown>, ctx: OperationContext) => operationsByName[name]!.handler(ctx, params);
@@ -443,5 +444,242 @@ describe('GST-4957 hit formatters show source_id', () => {
     const text = out.join('\n');
     expect(text).toContain('#42 [fact] [notes] (companies/acme-example)');
     expect(text).toContain('[notes] people/alice-example [keyword_only] Alice Example');
+  });
+});
+
+describe('GST-4957 Pass 1 review hardening regressions', () => {
+  test('unrelated same-slug pages stay distinct in get_page and search, while newer default edits beat older synced twins regardless of rank order', () =>
+    managedBrain(async ({ engine, root }) => {
+      const parent = join(root, '..');
+      const teamDir = join(parent, 'team-notes');
+      mkdirSync(join(teamDir, 'projects'), { recursive: true });
+      writeFileSync(
+        join(teamDir, 'projects', 'overview.md'),
+        personDoc('Team Overview', 'Kubernetes cluster networking deployment runbook rollout infrastructure monitoring.'),
+      );
+      await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'team', localPath: teamDir, force: true, federated: true }));
+      await performSync(engine, { sourceId: 'team', noPull: true, noEmbed: true });
+
+      // Independently authored default page sharing only the slug (older timestamp, unrelated body, no file origin in teamDir)
+      const ctx = await makeCtx(engine, false);
+      await executeOperation('put_page', {
+        slug: 'projects/overview',
+        source_id: 'default',
+        content: personDoc('Personal Overview', 'Quarterly grocery meal prep marathon training calendar goals.'),
+      }, ctx);
+      await engine.executeRaw(
+        `UPDATE pages SET updated_at = now() - interval '2 hours' WHERE source_id = 'default' AND slug = 'projects/overview'`,
+      );
+      await engine.executeRaw(
+        `UPDATE pages SET updated_at = now() WHERE source_id = 'team' AND slug = 'projects/overview'`,
+      );
+
+      // Unqualified get_page must NOT hijack default:projects/overview to team:projects/overview
+      const got = await executeOperation('get_page', { slug: 'projects/overview' }, ctx) as { source_id?: string; compiled_truth?: string };
+      expect(got.source_id).toBe('default');
+      expect(got.compiled_truth).toContain('marathon training');
+
+      // Search must keep both unrelated pages separate
+      const hits = await executeOperation('search', { query: 'overview', limit: 10 }, ctx) as SearchResult[];
+      const overviewSources = hits.filter(h => h.slug === 'projects/overview').map(h => h.source_id).sort();
+      expect(overviewSources).toEqual(['default', 'team']);
+
+      // Newer default edit must beat an older synced twin even when the older synced twin ranks FIRST
+      const notesDir = makeNotesDir(parent, 'order-notes');
+      await runImport(engine, [notesDir, '--no-embed']);
+      await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'notes', localPath: notesDir, force: true, federated: true }));
+      await performSync(engine, { sourceId: 'notes', noPull: true, noEmbed: true });
+      await engine.executeRaw(
+        `UPDATE pages SET updated_at = now() - interval '1 hour' WHERE source_id = 'notes' AND slug = 'people/alice-example'`,
+      );
+      await engine.executeRaw(
+        `UPDATE pages SET updated_at = now() WHERE source_id = 'default' AND slug = 'people/alice-example'`,
+      );
+      const [notesPage] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id = 'notes' AND slug = 'people/alice-example'`);
+      const [defaultPage] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/alice-example'`);
+      const olderSyncedFirst: SearchResult[] = [
+        {
+          page_id: Number(notesPage!.id),
+          slug: 'people/alice-example',
+          title: 'Alice Example',
+          type: 'person',
+          source_id: 'notes',
+          chunk_id: 1,
+          chunk_index: 0,
+          chunk_source: 'compiled_truth',
+          chunk_text: 'Older synced copy',
+          score: 0.95,
+          stale: false,
+        },
+        {
+          page_id: Number(defaultPage!.id),
+          slug: 'people/alice-example',
+          title: 'Alice Example',
+          type: 'person',
+          source_id: 'default',
+          chunk_id: 2,
+          chunk_index: 0,
+          chunk_source: 'compiled_truth',
+          chunk_text: 'Newer default edit',
+          score: 0.80,
+          stale: false,
+        },
+      ];
+      const collapsed = await collapseResults(engine, olderSyncedFirst, { sourceIds: ['default', 'notes'], skipRedirectReads: true });
+      expect(collapsed).toHaveLength(1);
+      expect(collapsed[0]!.source_id).toBe('default');
+      expect(collapsed[0]!.score).toBe(0.95);
+      expect(collapsed[0]!.collapsed).toEqual([{ slug: 'people/alice-example', source_id: 'notes', reason: 'twin' }]);
+
+      // Unpinned one-shot recall (--budget-policy) must still reach federated synced sources
+      const oneShot = await recallVerbForCaller(engine, ['--query', 'kubernetes', '--budget-policy', 'query_first'], { cwd: parent, env: undefined });
+      expect(oneShot).not.toBeNull();
+      expect(oneShot!.results?.some(r => r.slug === 'projects/overview' && r.source_id === 'team')).toBe(true);
+    }));
+
+  test('subtree precision, empty child directory, interrupted import without ingest_log, spoofed ingest_log, pathless attach, and pre-upgrade intent replay', () =>
+    managedBrain(async ({ engine, root }) => {
+      const parent = join(root, '..');
+      const notesDir = makeNotesDir(parent, 'subtree-notes');
+      const emptyDir = join(notesDir, 'empty-sub');
+      mkdirSync(emptyDir, { recursive: true });
+      await runImport(engine, [notesDir, '--no-embed']);
+
+      // Simulate interrupted import that committed pages without writing ingest_log
+      await engine.executeRaw(`DELETE FROM ingest_log WHERE source_type = 'directory'`);
+
+      // Adding child dir people/ names ONLY people/alice-example, never companies/acme-example
+      const peopleMatches = await findPriorDirectoryImport(engine, join(notesDir, 'people'), 'people-only');
+      expect(peopleMatches).toHaveLength(1);
+      expect(peopleMatches[0]!.live_page_count).toBe(1);
+      expect(peopleMatches[0]!.sample_slugs).toEqual(['people/alice-example']);
+
+      // Adding empty sibling subdir succeeds without refusal
+      const emptyRes = await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'empty-sub', localPath: emptyDir, force: false }));
+      expect(emptyRes.state).toBe('committed');
+
+      // Spoofed caller-authored ingest_log entry never blocks a clean directory
+      const cleanDir = makeNotesDir(parent, 'spoof-target');
+      await engine.logIngest({
+        source_id: 'default',
+        source_type: 'directory',
+        source_ref: cleanDir,
+        pages_updated: ['people/alice-example'],
+        summary: 'spoofed remote entry',
+      });
+      expect(await findPriorDirectoryImport(engine, cleanDir, 'clean-src')).toEqual([]);
+      const cleanRes = await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'clean-src', localPath: cleanDir }));
+      expect(cleanRes.state).toBe('committed');
+
+      // Attaching a path to an existing pathless source runs the duplicate-import guard
+      await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'pathless-src' }));
+      let attachErr: unknown;
+      try {
+        await runManagedSourceLifecycle(engine, managedSourceAddInput({ id: 'pathless-src', localPath: notesDir }));
+      } catch (e) {
+        attachErr = e;
+      }
+      expect((attachErr as { code?: string })?.code).toBe('overlapping_path');
+
+      // Pre-upgrade sources add --force intent digest stays identical without allowDuplicateImport
+      const legacy = JSON.stringify(topologyIntent({ operation: 'add', sourceId: 'notes', path: notesDir, requireGitContent: false }));
+      const current = JSON.stringify(topologyIntent({ operation: 'add', sourceId: 'notes', path: notesDir, requireGitContent: false, allowDuplicateImport: true }));
+      expect(current).toBe(legacy);
+    }));
+
+  describe('unmanaged git import write-through safety and pathless attach', () => {
+    let wtEngine: PGLiteEngine;
+    let wtDir: string;
+
+    beforeAll(async () => {
+      wtDir = mkdtempSync(join(tmpdir(), 'gbrain-gst4957-wt-'));
+      wtEngine = new PGLiteEngine();
+      await wtEngine.connect({ engine: 'pglite' });
+      await wtEngine.initSchema();
+    });
+
+    afterAll(async () => {
+      await wtEngine.disconnect();
+      rmSync(wtDir, { recursive: true, force: true });
+    });
+
+    test('unmanaged git import sets sync.repo_path so refusal warns against write-through file deletion; unmanaged pathless attach also refuses', async () => {
+      const gitDir = makeNotesDir(wtDir, 'git-notes');
+      initGitRepo(gitDir);
+      await runImport(wtEngine, [gitDir, '--no-embed']);
+      expect(await wtEngine.getConfig('sync.repo_path')).toBe(gitDir);
+
+      let err: unknown;
+      try {
+        await addSource(wtEngine, { id: 'notes', localPath: gitDir });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(SourceOpError);
+      expect((err as SourceOpError).code).toBe('overlapping_path');
+      expect((err as Error).message).toContain('sync.repo_path');
+      expect((err as Error).message).toContain('do not run');
+
+      const matches = await findPriorDirectoryImport(wtEngine, gitDir, 'notes');
+      expect(matches[0]?.shares_write_root).toBe(true);
+      expect(formatDuplicateImportWarning('notes', matches)).toContain('unset sync.repo_path');
+
+      // Existing pathless unmanaged source attaching an already-imported dir also refuses
+      await addSource(wtEngine, { id: 'attach-src' });
+      let attachErr: unknown;
+      try {
+        await addSource(wtEngine, { id: 'attach-src', localPath: gitDir });
+      } catch (e) {
+        attachErr = e;
+      }
+      expect(attachErr).toBeInstanceOf(SourceOpError);
+      expect((attachErr as SourceOpError).code).toBe('overlapping_path');
+    });
+  });
+
+  test('multi-chunk redirect target preserves extra chunks, SQL errors propagate on registration, receipt is bounded, and up_to_date skips post-sync check', async () => {
+    // 1. Multi-chunk redirect target keeps its second chunk when outranked by a stub
+    const stubEngine = {
+      pageCollapseFacts: async () => [
+        { id: 10, target: 'people/target', body: null, body_chars: 40, lead: 'Moved to target' },
+        { id: 20, target: null, body: 'hash-target', body_chars: 400, lead: 'Target chunk one body' },
+      ],
+    } as unknown as BrainEngine;
+    const rows: SearchResult[] = [
+      { page_id: 10, slug: 'people/old-stub', title: 'Old', type: 'person', source_id: 'default', chunk_id: 1, chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Moved to [[people/target]]', score: 0.9, stale: false },
+      { page_id: 20, slug: 'people/target', title: 'Target', type: 'person', source_id: 'default', chunk_id: 2, chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Chunk zero compiled truth', score: 0.8, stale: false },
+      { page_id: 20, slug: 'people/target', title: 'Target', type: 'person', source_id: 'default', chunk_id: 3, chunk_index: 1, chunk_source: 'timeline', chunk_text: 'Chunk one details', score: 0.7, stale: false },
+    ];
+    const collapsed = await collapseResults(stubEngine, rows, { skipRedirectReads: true });
+    expect(collapsed.map(r => r.chunk_id)).toEqual([2, 3]);
+
+    // 2. Real SQL error propagates from findPriorDirectoryImport; missing-table 42P01 falls open
+    const timeoutEngine = {
+      executeRaw: async () => { throw new Error('canceling statement due to statement timeout'); },
+    } as unknown as BrainEngine;
+    await expect(findPriorDirectoryImport(timeoutEngine, '/tmp/x', 'notes')).rejects.toThrow('statement timeout');
+
+    const missingTableEngine = {
+      executeRaw: async () => { const e = new Error('relation "pages" does not exist') as Error & { code: string }; e.code = '42P01'; throw e; },
+    } as unknown as BrainEngine;
+    expect(await findPriorDirectoryImport(missingTableEngine, '/tmp/x', 'notes')).toEqual([]);
+
+    // 3. boundDuplicateImportReceipt caps large overlap lists well within topology receipt limits
+    const huge = Array.from({ length: 20 }, (_, i) => ({
+      source_id: `src-${i}`,
+      source_ref: '/' + 'a'.repeat(1000),
+      live_page_count: 100,
+      sample_slugs: Array.from({ length: 10 }, (_, j) => `slug-${j}-` + 'b'.repeat(250)),
+    }));
+    const bounded = boundDuplicateImportReceipt(huge);
+    expect(bounded.entries).toHaveLength(5);
+    expect(bounded.truncated_sources).toBe(15);
+    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThan(6000);
+
+    // 4. maybeDuplicateImportNotice is a no-op on up_to_date sync status
+    let queries = 0;
+    const spyEngine = { executeRaw: async () => { queries++; return []; } } as unknown as BrainEngine;
+    await maybeDuplicateImportNotice(spyEngine, 'notes', 'up_to_date');
+    expect(queries).toBe(0);
   });
 });

@@ -475,7 +475,10 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   const pinnedByCaller = flags.sourceExplicit || resolveSourceIdEngineFree(null, routing.cwd, { env: routing.env }) !== null;
   const localFederated = pinnedByCaller
     ? undefined
-    : await (await import('../core/source-resolver.ts')).localFederatedSourceIds(engine, sourceId ?? 'default', 'seed_default').catch(() => undefined);
+    : await (await import('../core/source-resolver.ts')).localFederatedSourceIds(engine, sourceId ?? 'default', 'seed_default').catch(async err => {
+        (await import('../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
+        return undefined;
+      });
   const ctx = {
     engine,
     emitResponseMeta: (key: string, value: unknown) => { if (key === 'retrieval' && value && typeof value === 'object') retrieval = value as Record<string, unknown>; },
@@ -504,7 +507,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     limit: flags.limit,
     ...(oneShot ? {
       ...(flags.budgetPolicy !== null ? { budget_policy: flags.budgetPolicy } : {}),
-      ...(sourceId !== undefined ? { source_id: sourceId } : {}),
+      ...(pinnedByCaller && sourceId !== undefined ? { source_id: sourceId } : {}),
       ...(flags.sessionId ? { session_id: flags.sessionId } : {}),
       ...(flags.supersessions ? { supersessions: true } : {}),
       ...(flags.pending ? { include_pending: true } : {}),

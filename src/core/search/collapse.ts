@@ -36,6 +36,7 @@ import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
+import { pageOriginUnderDir } from '../duplicate-import-check.ts';
 
 export type CollapseReason = 'twin' | 'redirect' | 'family';
 export interface CollapsedRef { slug: string; source_id?: string; reason: CollapseReason }
@@ -54,7 +55,7 @@ const DATED_SOURCES = new Set(['date', 'published', 'filename', 'event_date']);
 const FAMILY_HEAD = 40;
 const INJECTED_LEAD_CHARS = 1500;
 /** Share of the shorter body's words the other must contain: twins are copies, a summary keeps fewer. */
-const TWIN_OVERLAP = 0.5;
+export const TWIN_OVERLAP = 0.5;
 const FAMILY_OVERLAP = 0.4;
 const STOPWORDS = new Set(['the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'was', 'were', 'has', 'have', 'had', 'but', 'not', 'you', 'our', 'their', 'its', 'into', 'about', 'will', 'can', 'all', 'any', 'one', 'they', 'them', 'his', 'her', 'she', 'him', 'who', 'what', 'when', 'which', 'also', 'than', 'then', 'there', 'these', 'those', 'been', 'more', 'most', 'some', 'such', 'only', 'other', 'over', 'each']);
 
@@ -72,14 +73,14 @@ export function redirectTargetSlug(value: string): string | null {
   return v && !/^[a-z]+:\/\//i.test(v) ? v : null;
 }
 
-function wordSet(text: string | null): Set<string> | null {
+export function wordSet(text: string | null): Set<string> | null {
   if (!text) return null;
   const words = new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(w => !STOPWORDS.has(w)));
   return words.size >= 5 ? words : null;
 }
 
 /** Share of the smaller word set found in the larger; 0 when either body is too short to say. */
-function overlap(a: Set<string> | null | undefined, b: Set<string> | null | undefined): number {
+export function overlap(a: Set<string> | null | undefined, b: Set<string> | null | undefined): number {
   if (!a || !b) return 0;
   const [small, large] = a.size <= b.size ? [a, b] : [b, a];
   let shared = 0;
@@ -221,6 +222,7 @@ interface TwinMeta {
   id: number;
   source_id: string;
   updated_at: Date | string | null;
+  source_uri: string | null;
   local_path: string | null;
   last_sync_at: Date | string | null;
   last_commit: string | null;
@@ -240,7 +242,7 @@ async function readTwinMeta(engine: BrainEngine, ids: number[]): Promise<Map<num
   if (ids.length === 0 || typeof engine.executeRaw !== 'function') return out;
   try {
     const rows = await engine.executeRaw<TwinMeta>(
-      `SELECT p.id, p.source_id, p.updated_at, s.local_path, s.last_sync_at, s.last_commit
+      `SELECT p.id, p.source_id, p.updated_at, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
          FROM pages p
          LEFT JOIN sources s ON s.id = p.source_id
         WHERE p.id = ANY($1::int[])`,
@@ -322,29 +324,17 @@ export async function collapseResults(
     .map(idOf)
     .filter(valid);
   const twinMeta = duplicateSlugIds.length > 0 ? await readTwinMeta(engine, duplicateSlugIds) : new Map<number, TwinMeta>();
-  const provenanceCache = new Map<string, boolean>();
-  const importedFromOther = async (unsyncedSource: string, syncedPath: string | null | undefined): Promise<boolean> => {
-    if (!syncedPath) return false;
-    const key = `${unsyncedSource}\0${syncedPath}`;
-    const cached = provenanceCache.get(key);
-    if (cached !== undefined) return cached;
-    const { hasImportedDirectoryProvenance } = await import('../duplicate-import-check.ts');
-    const hit = await hasImportedDirectoryProvenance(engine, unsyncedSource, syncedPath);
-    provenanceCache.set(key, hit);
-    return hit;
-  };
-  const preferSecondTwin = (a: SearchResult, b: SearchResult, importedPair: boolean): boolean => {
+  const preferSecondTwin = (a: SearchResult, b: SearchResult): boolean => {
     const ma = twinMeta.get(a.page_id);
     const mb = twinMeta.get(b.page_id);
     const sa = isTwinSynced(ma);
     const sb = isTwinSynced(mb);
-    const aUnsyncedDefault = (a.source_id ?? 'default') === 'default' && !sa;
-    const bUnsyncedDefault = (b.source_id ?? 'default') === 'default' && !sb;
-    if (aUnsyncedDefault && sb && twinTs(mb?.updated_at) >= twinTs(ma?.updated_at)) return true;
-    if (bUnsyncedDefault && sa && twinTs(ma?.updated_at) >= twinTs(mb?.updated_at)) return false;
-    if (importedPair) {
-      if (!sa && sb && twinTs(mb?.updated_at) >= twinTs(ma?.updated_at)) return true;
-      if (!sb && sa && twinTs(ma?.updated_at) >= twinTs(mb?.updated_at)) return false;
+    if (sa !== sb) {
+      const ta = twinTs(ma?.updated_at);
+      const tb = twinTs(mb?.updated_at);
+      if (tb > ta) return true;
+      if (ta > tb) return false;
+      return sb;
     }
     if (Math.abs((a.score ?? 0) - (b.score ?? 0)) <= 1e-6 && !sameBody(a, b) && ma?.updated_at && mb?.updated_at) {
       if (twinTs(mb.updated_at) > twinTs(ma.updated_at)) return true;
@@ -362,14 +352,11 @@ export async function collapseResults(
     const b = rows[0];
     const ma = twinMeta.get(a.page_id);
     const mb = twinMeta.get(b.page_id);
-    let importedPair = false;
-    if (!isTwinSynced(ma) && isTwinSynced(mb)) {
-      importedPair = await importedFromOther(a.source_id ?? 'default', mb?.local_path);
-    } else if (!isTwinSynced(mb) && isTwinSynced(ma)) {
-      importedPair = await importedFromOther(b.source_id ?? 'default', ma?.local_path);
-    }
+    const importedPair =
+      (!isTwinSynced(ma) && isTwinSynced(mb) && pageOriginUnderDir(ma?.source_uri, mb?.local_path)) ||
+      (!isTwinSynced(mb) && isTwinSynced(ma) && pageOriginUnderDir(mb?.source_uri, ma?.local_path));
     if (!copies(a, b, TWIN_OVERLAP) && !importedPair) continue;
-    if (preferSecondTwin(a, b, importedPair)) {
+    if (preferSecondTwin(a, b)) {
       order.set(k, Math.min(order.get(k)!, order.get(twin)! - 0.5));
       groups.joinWithWinner(k, twin, 'twin');
       bySlug.set(rows[0].slug, k);
@@ -421,7 +408,7 @@ export async function collapseResults(
           ? { ...lead, score: r.score, ...(lead.fused_score === undefined ? { fused_score: lead.score } : {}) }
           : lead;
         out.push(mark(promoted, root));
-        for (const row of pages.get(root)!) moved.add(row);
+        moved.add(lead);
       }
       continue;
     }

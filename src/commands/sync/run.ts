@@ -683,7 +683,7 @@ async function runSyncAll(
   if (!dryRun && terminated === null) {
     await maybeExtractionNudge(engine);
     for (const r of perSourceResults) {
-      if (r.status === 'ok' && r.result && shouldNudgeAfterSync(r.result.status)) await maybeDuplicateImportNotice(engine, r.sourceId);
+      if (r.status === 'ok' && r.result) await maybeDuplicateImportNotice(engine, r.sourceId, r.result.status);
     }
   }
   // Monthly backup-coverage stale-only refresh (trusted local engine holder).
@@ -1046,7 +1046,7 @@ async function runSingleSourceSync(
     // un-extracted backlog. Scoped to this source; best-effort, stderr-only.
     if (terminated === null && shouldNudgeAfterSync(result.status)) {
       await maybeExtractionNudge(engine, sourceId);
-      await maybeDuplicateImportNotice(engine, sourceId);
+      await maybeDuplicateImportNotice(engine, sourceId, result.status);
     }
     // Monthly backup-coverage: the sync CLI legitimately holds the engine
     // (trusted local), so the stale-only compute piggybacks here — covering

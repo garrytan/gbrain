@@ -1,9 +1,15 @@
 /**
  * GST-4957: Detect when a directory being registered as a new source (or synced)
- * was already imported into another live source via `gbrain import <dir>`, or
- * overlaps an unsynced `default` source holding live copies of the same slugs.
+ * holds files already imported into another live source via `gbrain import <dir>`,
+ * or overlaps an unsynced `default` source holding live copies.
+ *
+ * Registration blocking relies on importer-owned `pages.source_uri` (`file://...`),
+ * never caller-writable `ingest_log` entries: remote `put_page` clears `source_uri`,
+ * each page records its file atomically on commit (surviving interrupted imports),
+ * and subtree overlap checks the actual file paths inside the requested directory.
  */
-import { isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BrainEngine } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { realpathOrResolve } from './path-confine.ts';
@@ -15,9 +21,14 @@ export interface PriorDirectoryImport {
   source_ref: string;
   live_page_count: number;
   sample_slugs: string[];
+  shares_write_root?: boolean;
 }
 
+const FILE_URI_PREFIX = 'file://';
 const SAMPLE_LIMIT = 5;
+const MAX_RECEIPT_SOURCES = 5;
+const MAX_RECEIPT_PATH_CHARS = 256;
+const MAX_RECEIPT_SLUG_CHARS = 128;
 
 function toSlash(p: string): string {
   const s = p.replace(/\\/g, '/');
@@ -35,6 +46,12 @@ function pairOverlaps(a: string, b: string): boolean {
   return false;
 }
 
+function pairUnderOrEqual(child: string, parent: string): boolean {
+  if (child === parent) return true;
+  if (parent === '/') return child.startsWith('/');
+  return child.startsWith(parent + '/');
+}
+
 export function pathsOverlap(a: string, b: string): boolean {
   if (!a || !b) return false;
   const [aRes, aReal] = canonicalForms(a);
@@ -42,126 +59,230 @@ export function pathsOverlap(a: string, b: string): boolean {
   return pairOverlaps(aRes, bRes) || pairOverlaps(aReal, bReal) || pairOverlaps(aRes, bReal) || pairOverlaps(aReal, bRes);
 }
 
-interface DirectoryIngestRow {
-  source_id: string;
-  source_ref: string;
-  pages_updated: string[] | null;
+/** True when `childDir` equals `parentDir` or lives inside it (symlink-aware). */
+export function dirIsUnderOrEqual(childDir: string, parentDir: string): boolean {
+  if (!childDir || !parentDir) return false;
+  const [cRes, cReal] = canonicalForms(childDir);
+  const [pRes, pReal] = canonicalForms(parentDir);
+  return pairUnderOrEqual(cRes, pRes) || pairUnderOrEqual(cReal, pReal) || pairUnderOrEqual(cRes, pReal) || pairUnderOrEqual(cReal, pRes);
+}
+
+/** Decode a stored importer `file://...` URI into a local path, or null if non-file/relative. */
+export function filePathFromSourceUri(sourceUri: string | null | undefined): string | null {
+  if (!sourceUri || !sourceUri.startsWith(FILE_URI_PREFIX)) return null;
+  try {
+    const decoded = fileURLToPath(sourceUri);
+    if (decoded && !decoded.includes('\0')) return decoded;
+  } catch { /* legacy unencoded file:// URI from import-identity.ts */ }
+  const raw = sourceUri.slice(FILE_URI_PREFIX.length);
+  if (!raw || raw.includes('\0')) return null;
+  if (!isAbsolute(raw) && !/^[A-Za-z]:[\\/]/.test(raw)) return null;
+  return raw;
+}
+
+function dirPathFromDirUri(dirUri: string | null | undefined): string | null {
+  if (!dirUri || !dirUri.startsWith(FILE_URI_PREFIX)) return null;
+  if (dirUri === FILE_URI_PREFIX) return '/';
+  try {
+    const decoded = fileURLToPath(dirUri);
+    if (decoded && !decoded.includes('\0')) return decoded;
+  } catch { /* legacy unencoded file:// URI */ }
+  const raw = dirUri.slice(FILE_URI_PREFIX.length);
+  if (!raw || raw.includes('\0')) return null;
+  if (!isAbsolute(raw) && !/^[A-Za-z]:(?:[\\/]|$)/.test(raw)) return null;
+  return raw;
 }
 
 /**
- * Find other live (non-archived) sources that previously imported `dirPath`
- * (exact match, symlink, parent, or subdirectory) via `gbrain import` and still
- * hold at least one live (`deleted_at IS NULL`) page from those imports.
- * Fail-open on stub engines that lack `ingest_log`.
+ * Synchronous page-level provenance check: true iff `sourceUri` is an importer
+ * `file://...` URI whose file lives inside `dirPath` (symlink-aware).
+ */
+export function pageOriginUnderDir(
+  sourceUri: string | null | undefined,
+  dirPath: string | null | undefined,
+): boolean {
+  if (!dirPath) return false;
+  const filePath = filePathFromSourceUri(sourceUri);
+  if (!filePath) return false;
+  return dirIsUnderOrEqual(dirname(filePath), dirPath);
+}
+
+function isMissingTableStubError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === '42P01') return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /relation\s+"[^"]+"\s+does\s+not\s+exist|no\s+such\s+table/i.test(msg);
+}
+
+interface DistinctOriginDirRow {
+  source_id: string;
+  dir_uri: string;
+  local_path: string | null;
+}
+
+interface MatchedSlugRow {
+  total: number;
+  slug: string;
+}
+
+async function sourceSharesWriteRoot(
+  engine: BrainEngine,
+  sourceId: string,
+  sourceLocalPath: string | null,
+  dirPath: string,
+): Promise<boolean> {
+  if (sourceLocalPath && pathsOverlap(sourceLocalPath, dirPath)) return true;
+  if (sourceId !== 'default' || typeof engine.getConfig !== 'function') return false;
+  try {
+    const repoPath = await engine.getConfig('sync.repo_path');
+    return !!repoPath && pathsOverlap(repoPath, dirPath);
+  } catch (err) { // silent-read-ok: best-effort sync.repo_path check; fail safe by not claiming disk safety
+    rethrowCapabilityRefusal(err);
+    return true;
+  }
+}
+
+/**
+ * Find other live (non-archived) sources holding live (`deleted_at IS NULL`) pages
+ * whose importer-recorded `source_uri` (`file://...`) lives inside `dirPath`.
+ *
+ * Uses O(distinct origin dirs) discovery plus bounded `COUNT(*)` + `LIMIT 5`
+ * slug sampling per matched source. Propagates operational SQL errors on the
+ * registration path; only missing-table stub engines return `[]`.
  */
 export async function findPriorDirectoryImport(
   engine: BrainEngine,
   dirPath: string,
   targetSourceId: string,
 ): Promise<PriorDirectoryImport[]> {
-  if (!dirPath) return [];
-  let rows: DirectoryIngestRow[];
+  if (!dirPath || typeof engine.executeRaw !== 'function') return [];
+  let dirRows: DistinctOriginDirRow[];
   try {
-    rows = await engine.executeRaw<DirectoryIngestRow>(
-      `SELECT il.source_id, il.source_ref, il.pages_updated
-         FROM ingest_log il
-         JOIN sources s ON s.id = il.source_id AND s.archived IS NOT TRUE
-        WHERE il.source_type = 'directory'
-          AND il.source_id <> $1
-          AND il.source_ref IS NOT NULL
-        ORDER BY il.created_at DESC`,
+    dirRows = await engine.executeRaw<DistinctOriginDirRow>(
+      `SELECT DISTINCT p.source_id,
+              regexp_replace(p.source_uri, '[/\\\\][^/\\\\]+$', '') AS dir_uri,
+              s.local_path
+         FROM pages p
+         JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
+        WHERE p.deleted_at IS NULL
+          AND p.source_id <> $1
+          AND p.source_uri LIKE 'file://%'`,
       [targetSourceId],
     );
-  } catch (err) { // silent-read-ok: stub engines without ingest_log report no prior directory imports
+  } catch (err) { // silent-read-ok: only missing-table stub engines fall open; real DB errors rethrow
     rethrowCapabilityRefusal(err);
-    return [];
+    if (isMissingTableStubError(err)) return [];
+    throw err;
   }
-  if (!rows.length) return [];
+  if (!dirRows.length) return [];
 
-  const grouped = new Map<string, { sourceRef: string; slugs: Set<string> }>();
-  for (const row of rows) {
-    if (!row.source_ref || !isAbsolute(row.source_ref)) continue;
-    if (!pathsOverlap(dirPath, row.source_ref)) continue;
+  const grouped = new Map<string, { dirUris: string[]; firstDir: string; localPath: string | null }>();
+  for (const row of dirRows) {
+    const dirFromUri = dirPathFromDirUri(row.dir_uri);
+    if (!dirFromUri || !dirIsUnderOrEqual(dirFromUri, dirPath)) continue;
     let entry = grouped.get(row.source_id);
     if (!entry) {
-      entry = { sourceRef: row.source_ref, slugs: new Set() };
+      entry = { dirUris: [], firstDir: dirFromUri, localPath: row.local_path };
       grouped.set(row.source_id, entry);
     }
-    if (Array.isArray(row.pages_updated)) {
-      for (const slug of row.pages_updated) {
-        if (typeof slug === 'string' && slug.length > 0) entry.slugs.add(slug);
-      }
-    }
+    entry.dirUris.push(row.dir_uri);
   }
   if (!grouped.size) return [];
 
   const out: PriorDirectoryImport[] = [];
   for (const [sourceId, entry] of grouped) {
-    const slugs = [...entry.slugs];
-    if (!slugs.length) continue;
-    let liveRows: Array<{ slug: string }>;
+    let rows: MatchedSlugRow[];
     try {
-      liveRows = await engine.executeRaw<{ slug: string }>(
-        `SELECT slug FROM pages
-          WHERE source_id = $1
-            AND slug = ANY($2::text[])
-            AND deleted_at IS NULL
-          ORDER BY slug`,
-        [sourceId, slugs],
+      rows = await engine.executeRaw<MatchedSlugRow>(
+        `WITH matched AS (
+           SELECT slug FROM pages
+            WHERE source_id = $1
+              AND deleted_at IS NULL
+              AND regexp_replace(source_uri, '[/\\\\][^/\\\\]+$', '') = ANY($2::text[])
+         )
+         SELECT (SELECT count(*)::int FROM matched) AS total, slug
+           FROM matched
+          ORDER BY slug
+          LIMIT ${SAMPLE_LIMIT}`,
+        [sourceId, entry.dirUris],
       );
-    } catch (err) { // silent-read-ok: stub engines without pages table skip live-slug probe
+    } catch (err) { // silent-read-ok: only missing-table stub engines fall open; real DB errors rethrow
       rethrowCapabilityRefusal(err);
-      continue;
+      if (isMissingTableStubError(err)) continue;
+      throw err;
     }
-    if (!liveRows.length) continue;
+    if (!rows.length) continue;
+    const total = Number(rows[0]!.total) || rows.length;
+    const sharesWriteRoot = await sourceSharesWriteRoot(engine, sourceId, entry.localPath, dirPath);
     out.push({
       source_id: sourceId,
-      source_ref: entry.sourceRef,
-      live_page_count: liveRows.length,
-      sample_slugs: liveRows.slice(0, SAMPLE_LIMIT).map(r => r.slug),
+      source_ref: entry.firstDir,
+      live_page_count: total,
+      sample_slugs: rows.map(r => r.slug),
+      ...(sharesWriteRoot ? { shares_write_root: true } : {}),
     });
   }
   return out.sort((a, b) => a.source_id.localeCompare(b.source_id));
 }
 
 /**
- * Post-sync overlap check for a synced source: checks both `ingest_log`
- * directory provenance and any live slug overlap against an unsynced `default`
- * source (catches pre-upgrade brains where `ingest_log` predates the import).
+ * Post-sync overlap check for a synced non-default source: checks importer-owned
+ * `pages.source_uri` matches under the source's `local_path`, plus a bounded
+ * identical-hash fallback for legacy unsynced `default` pages imported without
+ * `source_uri`. Best-effort advisory; never blocks sync.
  */
 export async function findDuplicateSourceOverlap(
   engine: BrainEngine,
-  sourceId: string,
+  targetSourceId: string,
 ): Promise<PriorDirectoryImport[]> {
-  if (!sourceId || sourceId === 'default') return [];
+  if (!targetSourceId || targetSourceId === 'default' || typeof engine.executeRaw !== 'function') return [];
   try {
     const [source] = await engine.executeRaw<{ local_path: string | null }>(
-      `SELECT local_path FROM sources WHERE id = $1 AND archived IS NOT TRUE`,
-      [sourceId],
+      `SELECT local_path FROM sources WHERE id = $1`,
+      [targetSourceId],
     );
-    const byId = new Map<string, PriorDirectoryImport>();
-    if (source?.local_path) {
-      for (const item of await findPriorDirectoryImport(engine, source.local_path, sourceId)) {
-        byId.set(item.source_id, item);
-      }
-    }
+    const matches = source?.local_path
+      ? await findPriorDirectoryImport(engine, source.local_path, targetSourceId)
+      : [];
+    const byId = new Map(matches.map(m => [m.source_id, m]));
+
     if (!byId.has('default')) {
-      const shared = await engine.executeRaw<{ slug: string }>(
-        `SELECT p1.slug
-           FROM pages p1
-           JOIN pages p2 ON p2.slug = p1.slug AND p2.source_id = 'default' AND p2.deleted_at IS NULL
-           JOIN sources s2 ON s2.id = 'default' AND s2.archived IS NOT TRUE
-            AND s2.last_sync_at IS NULL AND s2.last_commit IS NULL
-          WHERE p1.source_id = $1 AND p1.deleted_at IS NULL
-          ORDER BY p1.slug`,
-        [sourceId],
+      const shared = await engine.executeRaw<MatchedSlugRow>(
+        `WITH shared AS (
+           SELECT p1.slug
+             FROM pages p1
+             JOIN pages p2
+               ON p2.slug = p1.slug
+              AND p2.source_id = 'default'
+              AND p2.deleted_at IS NULL
+              AND p2.source_uri IS NULL
+              AND p2.content_hash IS NOT NULL
+              AND p2.content_hash = p1.content_hash
+             JOIN sources sd
+               ON sd.id = 'default'
+              AND sd.archived IS NOT TRUE
+              AND sd.last_sync_at IS NULL
+              AND sd.last_commit IS NULL
+            WHERE p1.source_id = $1
+              AND p1.deleted_at IS NULL
+         )
+         SELECT (SELECT count(*)::int FROM shared) AS total, slug
+           FROM shared
+          ORDER BY slug
+          LIMIT ${SAMPLE_LIMIT}`,
+        [targetSourceId],
       );
       if (shared.length > 0) {
+        const sharesWriteRoot = source?.local_path
+          ? await sourceSharesWriteRoot(engine, 'default', null, source.local_path)
+          : false;
         byId.set('default', {
           source_id: 'default',
           source_ref: source?.local_path ?? '',
-          live_page_count: shared.length,
-          sample_slugs: shared.slice(0, SAMPLE_LIMIT).map(r => r.slug),
+          live_page_count: Number(shared[0]!.total) || shared.length,
+          sample_slugs: shared.map(r => r.slug),
+          ...(sharesWriteRoot ? { shares_write_root: true } : {}),
         });
       }
     }
@@ -172,30 +293,26 @@ export async function findDuplicateSourceOverlap(
   }
 }
 
+function truncate(s: string, max: number): string {
+  return s.length <= max ? s : s.slice(0, max - 1) + '…';
+}
+
 /**
- * Check whether `unsyncedSourceId` has a recorded `directory` ingest overlapping
- * `syncedLocalPath`. Used by read/search twin resolution to pair heavily edited
- * synced pages with their stale imported originals.
+ * Bound `duplicate_import` metadata stored in managed topology receipts so
+ * `recordTopologyChange` never trips `request_too_large` on many sources or long paths.
  */
-export async function hasImportedDirectoryProvenance(
-  engine: BrainEngine,
-  unsyncedSourceId: string,
-  syncedLocalPath: string | null | undefined,
-): Promise<boolean> {
-  if (!unsyncedSourceId || !syncedLocalPath) return false;
-  try {
-    const rows = await engine.executeRaw<{ source_ref: string | null }>(
-      `SELECT DISTINCT source_ref FROM ingest_log
-        WHERE source_type = 'directory'
-          AND source_id = $1
-          AND source_ref IS NOT NULL`,
-      [unsyncedSourceId],
-    );
-    return rows.some(r => !!r.source_ref && isAbsolute(r.source_ref) && pathsOverlap(syncedLocalPath, r.source_ref));
-  } catch (err) { // silent-read-ok: stub engines without ingest_log fall back to body-overlap twin check
-    rethrowCapabilityRefusal(err);
-    return false;
-  }
+export function boundDuplicateImportReceipt(matches: PriorDirectoryImport[]): {
+  entries: PriorDirectoryImport[];
+  truncated_sources: number;
+} {
+  const entries = matches.slice(0, MAX_RECEIPT_SOURCES).map(m => ({
+    source_id: m.source_id,
+    source_ref: truncate(m.source_ref, MAX_RECEIPT_PATH_CHARS),
+    live_page_count: m.live_page_count,
+    sample_slugs: m.sample_slugs.slice(0, SAMPLE_LIMIT).map(s => truncate(s, MAX_RECEIPT_SLUG_CHARS)),
+    ...(m.shares_write_root ? { shares_write_root: true } : {}),
+  }));
+  return { entries, truncated_sources: Math.max(0, matches.length - entries.length) };
 }
 
 function summarizeSamples(item: PriorDirectoryImport): string {
@@ -209,15 +326,23 @@ export function duplicateImportErrorText(
   matches: PriorDirectoryImport[],
 ): string {
   const lead = matches[0]!;
-  const exampleSlug = lead.sample_slugs[0] ?? 'people/example';
   const detail = matches
     .map(m => `source "${m.source_id}" (${m.live_page_count} live page(s): ${summarizeSamples(m)})`)
     .join('; ');
+  if (lead.shares_write_root) {
+    return (
+      `path "${dirPath}" was already imported into ${detail}, which already tracks this directory via sync.repo_path. ` +
+      `Adding "${targetSourceId}" on the same directory creates duplicate copies on sync. ` +
+      `Run 'gbrain sync' to keep syncing "${lead.source_id}", or rerun with '--force' to register "${targetSourceId}" alongside "${lead.source_id}" ` +
+      `(do not run 'gbrain delete' on "${lead.source_id}" while sync.repo_path points here, because write-through would remove files on disk).`
+    );
+  }
+  const exampleSlug = lead.sample_slugs[0] ?? 'people/example';
   return (
     `path "${dirPath}" was already imported into ${detail}. ` +
     `Adding "${targetSourceId}" on the same directory creates duplicate copies on sync. ` +
-    `Delete the earlier copies first (e.g. 'gbrain delete ${exampleSlug} --source ${lead.source_id}'), ` +
-    `or rerun with '--force' to register "${targetSourceId}" alongside "${lead.source_id}".`
+    `Either rerun with '--force' to register "${targetSourceId}" alongside "${lead.source_id}", ` +
+    `or confirm "${lead.source_id}" has no write-through root on "${dirPath}" before deleting its database copies (e.g. 'gbrain delete ${exampleSlug} --source ${lead.source_id}').`
   );
 }
 
@@ -227,11 +352,13 @@ export function duplicateImportRefusal(
   matches: PriorDirectoryImport[],
 ): OperationError {
   const lead = matches[0]!;
-  const exampleSlug = lead.sample_slugs[0] ?? 'people/example';
+  const suggestion = lead.shares_write_root
+    ? `Nothing was registered. Source '${lead.source_id}' already tracks '${dirPath}' via sync.repo_path (${lead.live_page_count} live page(s): ${summarizeSamples(lead)}). Run 'gbrain sync' instead of adding a duplicate source, or rerun 'gbrain sources add ${targetSourceId} --path ${dirPath} --force' to keep both sources intentionally. Do not run 'gbrain delete' while sync.repo_path points at '${dirPath}', because write-through would delete files on disk.`
+    : `Nothing was registered. Either rerun 'gbrain sources add ${targetSourceId} --path ${dirPath} --force' to register '${targetSourceId}' alongside '${lead.source_id}', or inspect the ${lead.live_page_count} previously imported page(s) in '${lead.source_id}' (${summarizeSamples(lead)}) and confirm '${lead.source_id}' has no write-through root on '${dirPath}' before removing database copies with 'gbrain delete ${lead.sample_slugs[0] ?? 'people/example'} --source ${lead.source_id}'.`;
   return opError(
     'overlapping_path',
     duplicateImportErrorText(targetSourceId, dirPath, matches),
-    `Nothing was registered. Either delete the ${lead.live_page_count} previously imported page(s) from '${lead.source_id}' (${summarizeSamples(lead)}), for example 'gbrain delete ${exampleSlug} --source ${lead.source_id}', and rerun 'gbrain sources add ${targetSourceId} --path ${dirPath}', or rerun with '--force' to keep both sources intentionally.`,
+    suggestion,
     {
       fix: readFix(`Lists pages currently stored in source '${lead.source_id}'.`, {
         argv: ['gbrain', 'list', '--source', lead.source_id],
@@ -247,10 +374,16 @@ export function formatDuplicateImportWarning(
 ): string {
   const lines: string[] = [];
   for (const m of matches) {
-    const exampleSlug = m.sample_slugs[0] ?? 'people/example';
-    lines.push(
-      `${prefix} Warning: ${m.live_page_count} page(s) from this directory already exist in source '${m.source_id}' (${summarizeSamples(m)}). Reads prefer '${targetSourceId}'; remove stale copies with: gbrain delete ${exampleSlug} --source ${m.source_id}`,
-    );
+    if (m.shares_write_root) {
+      lines.push(
+        `${prefix} Warning: ${m.live_page_count} page(s) from this directory already exist in source '${m.source_id}' (${summarizeSamples(m)}), which also points here via sync.repo_path. Reads prefer '${targetSourceId}'; unset sync.repo_path (or set sync.write_through false) before removing database copies from '${m.source_id}' so files on disk are not deleted.`,
+      );
+    } else {
+      const exampleSlug = m.sample_slugs[0] ?? 'people/example';
+      lines.push(
+        `${prefix} Warning: ${m.live_page_count} page(s) from this directory already exist in source '${m.source_id}' (${summarizeSamples(m)}). Reads prefer '${targetSourceId}'; after confirming '${m.source_id}' has no write-through root on this directory, remove stale database copies with: gbrain delete ${exampleSlug} --source ${m.source_id}`,
+      );
+    }
   }
   return lines.join('\n');
 }

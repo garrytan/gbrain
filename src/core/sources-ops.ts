@@ -484,12 +484,11 @@ async function assertAddLocalPathClear(
   engine: BrainEngine,
   opts: AddSourceOpts,
   finalPath: string,
-  attachPath: boolean,
   hasRemoteUrl: boolean,
 ): Promise<void> {
   await assertNoOverlappingPath(engine, opts.id, finalPath);
   if (
-    attachPath || hasRemoteUrl || opts.force ||
+    hasRemoteUrl || opts.force ||
     opts.github || opts.google || opts.meetings || opts.slack || opts.imessage || opts.appleContacts
   ) return;
   const { findPriorDirectoryImport, duplicateImportErrorText } = await import('./duplicate-import-check.ts');
@@ -595,7 +594,7 @@ export async function addSource(
   if (parsedUrl) {
     finalPath = opts.cloneDir ?? defaultCloneDir(opts.id);
   }
-  if (finalPath) await assertAddLocalPathClear(engine, opts, finalPath, attachPath, !!parsedUrl);
+  if (finalPath) await assertAddLocalPathClear(engine, opts, finalPath, !!parsedUrl);
 
   // ── Path A: --url (clone + INSERT + rename) ────────────────────────────
   if (parsedUrl) {

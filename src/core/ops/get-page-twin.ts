@@ -4,6 +4,12 @@
  * source on the same folder), prefer a fresher actively synced twin within
  * the caller's visible source scope.
  *
+ * Requires page-level copy evidence (matching `collapse.ts`): either the
+ * unsynced page's importer `source_uri` (`file://...`) lives inside the
+ * synced source's `local_path`, or the two pages share normalized body hash
+ * or word overlap >= `TWIN_OVERLAP`. Unrelated pages that merely share a slug
+ * stay untouched on their primary source.
+ *
  * Preserves:
  * - Explicit `--source` pins (never switches when caller named a source).
  * - Newer edits made directly to the unsynced copy (`updated_at` wins).
@@ -15,12 +21,15 @@ import type { OperationContext } from './contract.ts';
 import { ALL_SOURCES } from '../source-resolver.ts';
 import { isPrivatePageForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
-import { hasImportedDirectoryProvenance } from '../duplicate-import-check.ts';
+import { pageOriginUnderDir } from '../duplicate-import-check.ts';
+import { TWIN_OVERLAP, wordSet, overlap } from '../search/collapse.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 interface TwinCandidateRow {
+  id: number;
   source_id: string;
   updated_at: Date | string | null;
+  source_uri: string | null;
   local_path: string | null;
   last_sync_at: Date | string | null;
   last_commit: string | null;
@@ -54,6 +63,7 @@ export async function resolvePreferredPageSnapshot(
   if (sourceOpts.sourceId !== undefined) return snapshot;
   if (sourceOpts.sourceIds !== undefined && sourceOpts.sourceIds.length < 2) return snapshot;
   if (excludePrivate && isPrivatePageForCaller(snapshot.page)) return snapshot;
+  if (typeof ctx.engine.executeRaw !== 'function') return snapshot;
 
   let candidates: TwinCandidateRow[];
   try {
@@ -61,7 +71,7 @@ export async function resolvePreferredPageSnapshot(
     const scopeClause = sourceOpts.sourceIds ? ' AND p.source_id = ANY($2::text[])' : '';
     const params: unknown[] = sourceOpts.sourceIds ? [slug, sourceOpts.sourceIds] : [slug];
     candidates = await ctx.engine.executeRaw<TwinCandidateRow>(
-      `SELECT p.source_id, p.updated_at, s.local_path, s.last_sync_at, s.last_commit
+      `SELECT p.id, p.source_id, p.updated_at, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
          FROM pages p
          JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
         WHERE p.slug = $1${scopeClause}
@@ -79,14 +89,39 @@ export async function resolvePreferredPageSnapshot(
   if (!current || isSynced(current)) return snapshot;
 
   const currentMs = toMs(current.updated_at);
-  const syncedCandidates = candidates.filter(c => c.source_id !== currentSource && isSynced(c));
-  if (!syncedCandidates.length) return snapshot;
+  const fresherSynced = candidates.filter(
+    c => c.source_id !== currentSource && isSynced(c) && toMs(c.updated_at) >= currentMs,
+  );
+  if (!fresherSynced.length) return snapshot;
 
   const qualifying: TwinCandidateRow[] = [];
-  for (const cand of syncedCandidates) {
-    if (toMs(cand.updated_at) < currentMs) continue;
-    if (currentSource === 'default' || await hasImportedDirectoryProvenance(ctx.engine, currentSource, cand.local_path)) {
+  const needBodyCheck: TwinCandidateRow[] = [];
+  for (const cand of fresherSynced) {
+    if (pageOriginUnderDir(current.source_uri, cand.local_path)) {
       qualifying.push(cand);
+    } else {
+      needBodyCheck.push(cand);
+    }
+  }
+
+  if (needBodyCheck.length > 0 && typeof ctx.engine.pageCollapseFacts === 'function') {
+    const curId = Number(current.id);
+    const ids = [curId, ...needBodyCheck.map(c => Number(c.id))].filter(id => Number.isSafeInteger(id) && id > 0);
+    if (ids.length >= 2) {
+      try {
+        const factRows = await ctx.engine.pageCollapseFacts(ids, ids);
+        const byId = new Map(factRows.map(r => [Number(r.id), { body: r.body, words: wordSet(r.lead) }]));
+        const curFacts = byId.get(curId);
+        for (const cand of needBodyCheck) {
+          const candFacts = byId.get(Number(cand.id));
+          const sameBody = !!curFacts?.body && curFacts.body === candFacts?.body;
+          if (sameBody || overlap(curFacts?.words, candFacts?.words) >= TWIN_OVERLAP) {
+            qualifying.push(cand);
+          }
+        }
+      } catch (err) { // silent-read-ok: stub engines without collapse facts fail closed to primary snapshot
+        rethrowCapabilityRefusal(err);
+      }
     }
   }
   if (!qualifying.length) return snapshot;
