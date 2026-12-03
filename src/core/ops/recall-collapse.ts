@@ -14,6 +14,17 @@ import { stampContentFlags } from '../search/hybrid.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
+function hasCrossSourceDuplicateSlug(rows: SearchResult[]): boolean {
+  const seen = new Map<string, string>();
+  for (const r of rows) {
+    const src = r.source_id ?? 'default';
+    const prev = seen.get(r.slug);
+    if (prev !== undefined && prev !== src) return true;
+    if (prev === undefined) seen.set(r.slug, src);
+  }
+  return false;
+}
+
 export async function recallKeylessKeywordRows(
   ctx: OperationContext,
   queryText: string,
@@ -22,17 +33,9 @@ export async function recallKeylessKeywordRows(
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier },
   stages: DegradedStageEntry[],
 ): Promise<SearchResult[]> {
-  let collapseEnabled = true;
-  try {
-    const modeInput = await loadSearchModeConfig(ctx.engine);
-    collapseEnabled = resolveSearchMode({ mode: modeInput.mode, overrides: modeInput.overrides }).collapse;
-  } catch (err) { // silent-read-ok: missing search-mode config defaults to collapse=true
-    rethrowCapabilityRefusal(err);
-  }
-  const fetchLimit = collapseEnabled ? Math.min(Math.max(limit * 3, limit + 10), 100) : limit;
   let rows = dedupResults(
     await ctx.engine.searchKeyword(queryText, {
-      limit: fetchLimit,
+      limit,
       excludePrivate,
       requireSafeChunks: ctx.remote !== false,
       ...searchScope,
@@ -41,14 +44,22 @@ export async function recallKeylessKeywordRows(
       },
     }),
   );
-  if (collapseEnabled && rows.length > 1) {
-    rows = await collapseResults(ctx.engine, rows, {
-      ...searchScope,
-      excludePrivate,
-      skipRedirectReads: true,
-    });
+  if (rows.length > 1 && hasCrossSourceDuplicateSlug(rows)) {
+    let collapseEnabled = true;
+    try {
+      const modeInput = await loadSearchModeConfig(ctx.engine);
+      collapseEnabled = resolveSearchMode({ mode: modeInput.mode, overrides: modeInput.overrides }).collapse;
+    } catch (err) { // silent-read-ok: missing search-mode config defaults to collapse=true
+      rethrowCapabilityRefusal(err);
+    }
+    if (collapseEnabled) {
+      rows = await collapseResults(ctx.engine, rows, {
+        ...searchScope,
+        excludePrivate,
+        skipRedirectReads: true,
+      });
+    }
   }
-  if (rows.length > limit) rows = rows.slice(0, limit);
   markKeywordHits(rows);
   stampEvidenceSafe(rows);
   await stampContentFlags(ctx.engine, rows, { ...searchScope, excludePrivate });

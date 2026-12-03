@@ -338,7 +338,7 @@ export async function collapseResults(
       if (ta > tb) return false;
       return sb;
     }
-    if (Math.abs((a.score ?? 0) - (b.score ?? 0)) <= 1e-6 && !sameBody(a, b) && ma?.updated_at && mb?.updated_at) {
+    if (sa && sb && Math.abs((a.score ?? 0) - (b.score ?? 0)) <= 1e-6 && !sameBody(a, b) && ma?.updated_at && mb?.updated_at) {
       if (twinTs(mb.updated_at) > twinTs(ma.updated_at)) return true;
       if (twinTs(ma.updated_at) > twinTs(mb.updated_at)) return false;
     }
