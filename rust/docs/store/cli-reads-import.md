@@ -53,9 +53,7 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
   column became `NOT NULL`.
 - **Timeline detail.** `detail` is always a string; an entry written without one reads `''`, as the Postgres column
   default gives.
-- **Sync routing row.** The store has no combined sync routing read. The shim
-  (`src/core/rust-engine/store-members/cli-reads-import.ts`) exports `readSyncDispatchRow`, which builds the row from
-  `readSourceState`, `hasCompanyBrainReceipt`, `isSourceClaimed` and the brain's stored mode. A single-source CLI sync
-  reads its routing row in `src/core/sync-dispatch-read.ts` (`syncDispatchRow`), which calls the engine's typed
-  `readSyncDispatchRow` when it has one, as a Rust brain does, and otherwise sends one SQL statement through
-  `engine.executeRaw`. Only PGLite and Postgres answer that combined statement.
+- **Sync routing row.** The store has no combined sync routing read, and no member named `readSyncDispatchRow` exists in
+  TypeScript or Rust. A single-source CLI sync reads its routing row in `src/core/sync-dispatch-read.ts`
+  (`syncDispatchRow`), which always sends one SQL statement through `engine.executeRaw` and treats a failed read as no
+  row, so each reader then runs its own query. A Rust brain refuses `executeRaw`, so its sync always takes that fallback.
