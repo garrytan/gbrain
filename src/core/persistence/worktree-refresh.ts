@@ -53,7 +53,7 @@ import { classifyOriginUniqueViolation } from './origin-guard.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
 import { upstreamBeforeFetch, upstreamRewriteReason } from '../git/upstream-history.ts';
-import { gitDurabilityPolicy } from './git-durability-policy.ts';
+import { gitDurabilityPolicy, isOwnGitCheckoutRoot } from './git-durability-policy.ts';
 import { sqlRefreshStore, type RefreshRow } from '../engine-sql/refresh-store.ts';
 import { managesWorktrees, requireRawSql } from '../rust-engine/errors.ts';
 
@@ -501,7 +501,7 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
     sourceId, active.id);
   const members = await (await engine.refreshStore()).memberIds(binding.worktree_id);
   await assertNoUnfinishedSync(engine, members);
-  if (classifyGitCheckout(root) === 'not_git') throw refusal('refresh_no_upstream',
+  if (classifyGitCheckout(root) !== 'unknown' && !isOwnGitCheckoutRoot(root)) throw refusal('refresh_no_upstream',
     `The checkout ${root} is not a Git checkout, so there is no upstream to fast-forward to; gbrain never initializes Git on its own.`,
     'Nothing to refresh: only a Git checkout whose branch tracks an upstream can be fast-forwarded, and turning this directory into one is the user\'s call.');
   const read = async (args: string[], ...expected: number[]) => {
