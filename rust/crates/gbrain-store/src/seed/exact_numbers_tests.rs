@@ -500,3 +500,47 @@ fn a_dream_stamp_that_merges_a_new_number_replaces_the_digits_the_old_one_kept()
     assert_eq!(text("big").as_deref(), Some("98765432109876543210"));
     assert_eq!(text("dream_cycle_date").as_deref(), Some("2026-03-01"));
 }
+
+/// The residual text scan (`scanTextColumns`) finds the digits a seeded frontmatter keeps, in the page and in its version, as
+/// `frontmatter::text` prints them on Postgres: a scan for `1.50` or a 20-digit id never reports a clean brain while they stay.
+#[test]
+fn the_text_scan_finds_the_frontmatter_digits_postgres_keeps() {
+    let s = seeded();
+    for needle in ["1.50", "98765432109876543210"] {
+        let hits = s
+            .scan_text_columns(&crate::eval_harness_catalog::TextScanQuery {
+                pattern: needle.into(),
+                tables: None,
+                active_only: false,
+                limit: None,
+            })
+            .unwrap();
+        let frontmatter: Vec<(&str, &str)> = hits
+            .iter()
+            .filter(|h| h["column"] == "frontmatter")
+            .map(|h| (h["table"].as_str().unwrap(), h["value"].as_str().unwrap()))
+            .collect();
+        assert_eq!(frontmatter.len(), 2, "needle {needle}: {hits:?}");
+        assert!(
+            frontmatter.iter().any(|(table, _)| *table == "pages"),
+            "needle {needle}"
+        );
+        assert!(
+            frontmatter.iter().all(|(_, value)| *value == FRONTMATTER),
+            "needle {needle}"
+        );
+        // Restricted to pages, the page's own frontmatter still answers.
+        let pages = s
+            .scan_text_columns(&crate::eval_harness_catalog::TextScanQuery {
+                pattern: needle.into(),
+                tables: Some(vec!["pages".into()]),
+                active_only: false,
+                limit: None,
+            })
+            .unwrap();
+        assert!(
+            pages.iter().any(|h| h["column"] == "frontmatter"),
+            "needle {needle}"
+        );
+    }
+}
