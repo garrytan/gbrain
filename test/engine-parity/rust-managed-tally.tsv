@@ -279,6 +279,7 @@ test/engine-parity/mcp-get-tags.test.ts	1	0
 test/engine-parity/meeting-pages.test.ts	1	0
 test/engine-parity/meetings-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/meetings-sync.test.ts	1	0
+test/engine-parity/member-writes-on-hidden-pages.test.ts	15	0
 test/engine-parity/memory-mutation-reads.test.ts	6	0
 test/engine-parity/memory-proposal-reads.test.ts	3	0
 test/engine-parity/memory-recall-dates.test.ts	9	0

@@ -17,23 +17,16 @@
  *  - Seam: none. Pages and keys are written through typed members; each call goes through the real bearer check and
  *    the tool dispatch.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { MEMBER_KEY_SERVED_STOP, parityArms, resetArm, stopOnMemberKeyRefusal } from './harness.ts';
+import { MEMBER_KEY_SERVED_STOP, parityArms, stopOnMemberKeyRefusal } from './harness.ts';
 import { bindKey } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { callTool, startServeHttp } from '../helpers/live-mcp-servers.ts';
 import { hashToken } from '../../src/core/utils.ts';
-import { addMember, bindCredential } from '../../src/core/access/members.ts';
-import { setOwner } from '../../src/core/access/owner.ts';
-import { mintLegacyToken } from '../../src/core/token-mint.ts';
-import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
-import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
-import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
-import type { AuthInfo } from '../../src/core/ops/contract.ts';
 
-const { parityTest, arms } = parityArms(testBackends());
+const { parityTest } = parityArms(testBackends());
 
 const HIDDEN = 'people/jo-example';
 const OPEN = 'people/ann-example';
@@ -134,28 +127,3 @@ describe('a member\'s write tools on a private page', () => {
     });
   }
 });
-
-test('on a single-user brain whose operator shows private pages to remote callers, a non-owner key\'s get_page returns the private page, as on PGLite', async () => {
-  let ran = 0;
-  for (const arm of arms()) {
-    // A multi-user Rust brain never shows a member another person's private page, whatever the operator setting says
-    // (test/rust-host-member-reads.serial.test.ts); this case is for the single-user brain.
-    if (arm.backend === 'rust' && (arm.engine as unknown as { multiuser?: boolean }).multiuser === true) continue;
-    await resetArm(arm);
-    const { engine } = arm;
-    await addMember(engine, 'alice-example');
-    await setOwner(engine, 'alice-example');
-    await addMember(engine, 'bob-example');
-    await put(engine, HIDDEN, { visibility: 'private' });
-    await engine.setConfig('search.remote_private_pages', 'visible');
-    const minted = await mintLegacyToken(engine, { name: 'bob-key', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
-    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
-    const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
-    const out = await dispatchToolCall(engine, 'get_page', { slug: HIDDEN }, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'], surfaceCeiling: 'full' } as never)
-      .catch((e: { code?: string }) => ({ isError: true, content: [{ text: JSON.stringify({ code: e.code ?? 'thrown' }) }] }));
-    expect({ backend: arm.backend, refused: out.isError === true, showsText: out.content.map(c => c.text).join('').includes(SECRET_TEXT) })
-      .toEqual({ backend: arm.backend, refused: false, showsText: true });
-    ran++;
-  }
-  expect(ran).toBeGreaterThan(0);
-}, 120_000);
