@@ -2,7 +2,7 @@
 //! PGLite engine. A fresh brain has the `default` source.
 
 use crate::env::{Env, iso, parse_iso};
-use crate::error::{Result, SOURCE_NOT_FOUND, StoreError};
+use crate::error::{CONSTRAINT_VIOLATION, Result, SOURCE_NOT_FOUND, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::owner_only::owner_only_config;
 use crate::{Store, get_json, keys, put_json};
@@ -381,12 +381,24 @@ impl Store {
     }
 
     /// `renameSource(id, name)`: sets the source's display name. Returns whether the source exists;
-    /// an unknown id changes nothing.
+    /// an unknown id changes nothing. A name another source already has is a `constraint_violation`
+    /// and writes nothing, as the unique name index fails the SQL UPDATE.
     pub fn rename_source(&self, id: &str, name: &str) -> Result<bool> {
         self.write(|tx| {
             let Some(mut record) = read_source(&*tx, id)? else {
                 return Ok(false);
             };
+            // `sources.name` is UNIQUE: the SQL UPDATE fails when another source has the name, and the failure rolls
+            // the statement back, so refuse before anything is written.
+            if all_sources(&*tx)?
+                .iter()
+                .any(|s| s.id != id && s.name.as_deref() == Some(name))
+            {
+                return Err(StoreError::new(
+                    CONSTRAINT_VIOLATION,
+                    format!("a source named \"{name}\" already exists"),
+                ));
+            }
             record.name = Some(name.to_string());
             put_json(tx, &source_key(id), &record)?;
             Ok(true)
