@@ -47,7 +47,8 @@ import { OAuthGrants } from '../../src/core/oauth-grants.ts';
 import { createHash } from 'node:crypto';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
-import { createSource, UNBOUND_KEY_STOP, parityArms, stopOnUnboundKeyRefusal } from './harness.ts';
+import { createSource, parityArms } from './harness.ts';
+import { bindKey } from './bound-key.ts';
 import { migrateLegacyTokens, rescopeLegacyToken, resolveRescopeTarget, type RescopeTokenArgs } from '../../src/core/grants/legacy-token.ts';
 import type { Server } from 'node:http';
 import express from 'express';
@@ -419,11 +420,11 @@ describe('engine parity: access_tokens members', () => {
       return out;
     });
   parityTest('serve --http end to end: one MCP tool call with a valid access token returns the same result, and an unknown token gets 401',
-    { methods: ['putPage', 'insertAccessToken', 'readActiveAccessTokenByHash'], timeout: 120_000,
-      // While the Rust store is multi-user, the session gate refuses this key, bound to no member (UNBOUND_KEY_STOP); nothing is read.
-      rustMultiuserStop: UNBOUND_KEY_STOP() }, async (engine) => {
+    { methods: ['putPage', 'insertAccessToken', 'readActiveAccessTokenByHash'], timeout: 120_000 }, async (engine) => {
       await engine.putPage('notes/served-example', { type: 'note', title: 'Served example', compiled_truth: 'A page read over serve --http.', timeline: '' });
       await insert(engine, 'http-reader', 'tok-http-reader');
+      // Bound to the brain owner on every arm: a multi-user brain admits only a member's key, and a served client only the owner's.
+      await bindKey(engine, { token: 'http-reader' });
       const app = express();
       const server: Server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
       try {
@@ -447,7 +448,6 @@ describe('engine parity: access_tokens members', () => {
         };
         const ok = await call('tok-http-reader');
         const unknown = await call('tok-http-nobody');
-        stopOnUnboundKeyRefusal((ok as { error?: unknown }).error, ['A page read over serve --http.']);
         // Not vacuous: the valid token reads the page and the unknown one is refused, on every arm.
         if (ok.status !== 200 || (ok as { page?: { slug?: unknown } }).page?.slug !== 'notes/served-example') throw new Error(`valid token: ${JSON.stringify(ok)}`);
         if (unknown.status !== 401) throw new Error(`unknown token: ${JSON.stringify(unknown)}`);
