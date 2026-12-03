@@ -148,13 +148,13 @@ pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
 getPage	pages	yes	331	yes	yes	yes	serves
-readPageSnapshot	pages	yes	147	no	yes	yes	serves
+readPageSnapshot	pages	yes	148	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	11	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1550	yes	yes	yes	serves
+putPage	pages	yes	1551	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	54	yes	yes	yes	serves
+deletePage	pages	yes	55	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
 softDeletePage	pages	yes	380	yes	yes	yes	serves
