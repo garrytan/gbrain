@@ -189,6 +189,14 @@ export function waiterOnlyOwner(engine: BrainEngine): ElectedOwner | null {
   const consumer = services.get(engine)?.consumer;
   return consumer instanceof WaiterOnlyConsumer && consumer.mode === 'waiter_only' ? consumer.electedOwner() : null;
 }
+/** Pause background effects and upkeep on a non-resident consumer during post-import maintenance. */
+export async function withNonResidentEffectsPaused<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
+  const service = services.get(engine);
+  const kind = claimOwnerKind();
+  if (!service || service.stopping || !(service.consumer instanceof PersistenceConsumer)
+    || kind === 'serve' || RESIDENT_CONSUMER_KINDS.includes(kind)) return fn();
+  return service.consumer.withBackgroundEffectsPaused(fn);
+}
 /** Reset fixtures and drained lifecycle owners may discard a stopped service. */
 export async function disposePersistenceConsumer(engine: BrainEngine): Promise<void> {
   const service = services.get(engine);
@@ -315,7 +323,8 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
     // request when nothing holds it back) and the request this consumer is still executing. A write that cannot move
     // (another owner's lock, a consumer that defers to another process) is left queued under its request id.
     if (opts.signal?.aborted && !service.stopping && !handed) {
-      const left = () => deadline - performance.now();
+      const settleUntil = Math.min(deadline, performance.now() + 1_000);
+      const left = () => settleUntil - performance.now();
       await Promise.race([consumer.tick().catch(() => undefined), new Promise<void>(resolve => setTimeout(resolve, Math.max(0, left())))]);
       while (!handed && consumer.holds(id) && left() > 0) {
         await new Promise<void>(resolve => {
@@ -375,8 +384,8 @@ async function readProgress(engine: BrainEngine, id: string, remaining: number):
   })]).finally(() => { if (timer) clearTimeout(timer); });
 }
 /** Compatibility form of `awaitWrite`: the latest row, terminal or still pending. */
-export async function waitForWrite(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, waitMs = 5000): Promise<WriteRequest> {
-  return (await awaitWrite(engine, row, config, { waitMs })).row;
+export async function waitForWrite(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, waitMs = 5000, signal?: AbortSignal): Promise<WriteRequest> {
+  return (await awaitWrite(engine, row, config, { waitMs, ...(signal ? { signal } : {}) })).row;
 }
 /**
  * #6007: wait for several admitted writes against one deadline. Every row waits at once, so each one's consumer handoff is registered
