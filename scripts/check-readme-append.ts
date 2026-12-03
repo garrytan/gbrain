@@ -22,6 +22,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resolveMergeBase } from './lib/git-merge-base.ts';
 
 export const README_FILE = 'README.md';
 export const CHANGELOG_FRAGMENT_DIR = 'changelog.d';
@@ -108,33 +109,15 @@ export function main(
     return 0;
   }
 
-  let mergeBase = git('merge-base', ref, 'HEAD');
-  if (!mergeBase.ok && git('rev-parse', '--is-shallow-repository').out.trim() === 'true') {
-    const tip = git('rev-parse', `${ref}^{commit}`).out.trim();
-    const parents = git('cat-file', '-p', 'HEAD').out
-      .split('\n')
-      .filter((l) => l.startsWith('parent '))
-      .map((l) => l.slice('parent '.length));
-    if (parents.includes(tip)) {
-      mergeBase = { ok: true, out: tip, err: '' };
-    }
-    const timeoutSeconds = Number(env.GBRAIN_README_FETCH_TIMEOUT_S) || 30;
-    const headSha = git('rev-parse', 'HEAD').out.trim();
-    for (const depth of [200, 2000]) {
-      if (mergeBase.ok) break;
-      const fetched = spawnSync(
-        'git',
-        ['fetch', '--no-tags', '--quiet', '--filter=blob:none', `--deepen=${depth}`, 'origin', headSha, tip],
-        { cwd: root, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: timeoutSeconds * 1000, killSignal: 'SIGKILL' },
-      );
-      if ((fetched.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') break;
-      mergeBase = git('merge-base', ref, 'HEAD');
-    }
-  }
-
-  if (!mergeBase.ok) {
+  const timeoutSeconds = Number(env.GBRAIN_README_FETCH_TIMEOUT_S) || 30;
+  const mb = resolveMergeBase({ root, ref, timeoutSeconds });
+  if (!mb.ok) {
     if (env.CI === 'true') {
-      log(`FAIL: check-readme-append: no merge base between HEAD and ${ref}.`);
+      const why = mb.deepened === 'timeout'
+        ? `because the fetch that deepens the clone timed out after ${mb.timeoutSeconds} s`
+        : 'even after deepening the clone';
+      log(`FAIL: check-readme-append: no merge base between HEAD and ${ref}, ${why}.`);
+      if (mb.fetchError) log(`git: ${mb.fetchError}`);
       log('Fix:  fetch more history in the workflow (actions/checkout fetch-depth: 0)');
       return 1;
     }
@@ -143,7 +126,7 @@ export function main(
     return 0;
   }
 
-  const base = mergeBase.out.trim();
+  const base = mb.base;
   const baseReadme = git('show', `${base}:${README_FILE}`);
   if (!baseReadme.ok) {
     if (env.CI === 'true') {

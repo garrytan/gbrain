@@ -221,4 +221,92 @@ describe('check:readme-append', () => {
     expect(fail.status).toBe(1);
     expect(fail.stdout).toContain('FAIL: README.md grew by +1 line(s)');
   });
+
+  test('shallow clone: merge-commit HEAD with origin/master as parent resolves without fetch', () => {
+    const origin = initRepo();
+    git(origin, 'checkout', '-q', 'master');
+    for (let i = 1; i <= 4; i++) {
+      writeFileSync(join(origin, 'src', `m${i}.ts`), `export const m = ${i};\n`);
+      git(origin, 'add', '-A');
+      git(origin, 'commit', '-q', '-m', `master ${i}`);
+    }
+    git(origin, 'checkout', '-q', '-b', 'pr-branch', 'HEAD~2');
+    writeFileSync(join(origin, 'src', 'feat.ts'), 'export const feat = 1;\n');
+    git(origin, 'add', '-A');
+    git(origin, 'commit', '-q', '-m', 'feat');
+    git(origin, 'merge', '-q', '--no-edit', 'master');
+
+    const shallow = mkdtempSync(join(tmpdir(), 'gbrain-readme-shallow-merge-'));
+    dirs.push(shallow);
+    git(shallow, 'clone', '-q', '--depth=1', '--branch', 'pr-branch', `file://${origin}`, '.');
+    git(shallow, 'fetch', '-q', '--no-tags', '--depth=1', 'origin', '+refs/heads/master:refs/remotes/origin/master');
+    // Remove origin URL so any network fetch would fail — proves parent shortcut skips fetch.
+    git(shallow, 'remote', 'set-url', 'origin', 'file:///nonexistent-remote-path');
+
+    writeFileSync(join(shallow, 'README.md'), BASE_README + 'Appended on shallow merge.\n');
+    const fail = runGuard(shallow, { CI: 'true', GBRAIN_README_FETCH_TIMEOUT_S: '5' });
+    expect(fail.code).toBe(1);
+    expect(fail.out).toContain('FAIL: README.md grew by +1 line(s)');
+  });
+
+  test('shallow clone: branch off master deepens cleanly and concurrent check-public-surface + check-readme-append do not race on shallow.lock', async () => {
+    const origin = initRepo();
+    git(origin, 'checkout', '-q', 'master');
+    for (let i = 1; i <= 5; i++) {
+      writeFileSync(join(origin, 'src', `base${i}.ts`), `export const b = ${i};\n`);
+      git(origin, 'add', '-A');
+      git(origin, 'commit', '-q', '-m', `base ${i}`);
+    }
+    git(origin, 'checkout', '-q', '-b', 'deep-branch');
+    for (let i = 1; i <= 4; i++) {
+      writeFileSync(join(origin, 'src', `branch${i}.ts`), `export const f = ${i};\n`);
+      git(origin, 'add', '-A');
+      git(origin, 'commit', '-q', '-m', `branch ${i}`);
+    }
+    writeFileSync(join(origin, 'README.md'), BASE_README + 'Appended on shallow branch.\n');
+    writeFileSync(
+      join(origin, 'changelog.d', 'deep-branch.md'),
+      '**Allow README growth.**\n\n<!-- readme-edit: shallow deepen test -->\n',
+    );
+    git(origin, 'add', '-A');
+    git(origin, 'commit', '-q', '-m', 'append readme with opt-in');
+    git(origin, 'checkout', '-q', 'master');
+    writeFileSync(join(origin, 'src', 'later.ts'), 'export const later = 1;\n');
+    git(origin, 'add', '-A');
+    git(origin, 'commit', '-q', '-m', 'master moved');
+
+    const readmeScript = join(import.meta.dir, '../../scripts/check-readme-append.ts');
+    const surfaceScript = join(import.meta.dir, '../../scripts/check-public-surface.ts');
+
+    // Run 3 parallel iterations simulating verify's concurrent pool on a depth-1 clone.
+    for (let iter = 0; iter < 3; iter++) {
+      const shallow = mkdtempSync(join(tmpdir(), `gbrain-readme-shallow-race-${iter}-`));
+      dirs.push(shallow);
+      git(shallow, 'clone', '-q', '--depth=1', '--branch', 'deep-branch', `file://${origin}`, '.');
+      git(shallow, 'fetch', '-q', '--no-tags', '--depth=1', 'origin', '+refs/heads/master:refs/remotes/origin/master');
+
+      const childEnv = {
+        ...process.env,
+        CI: 'true',
+        GBRAIN_README_FETCH_TIMEOUT_S: '10',
+        GBRAIN_SURFACE_FETCH_TIMEOUT_S: '10',
+      };
+      const p1 = Bun.spawn(['bun', readmeScript], { cwd: shallow, env: childEnv, stdout: 'pipe', stderr: 'pipe' });
+      const p2 = Bun.spawn(['bun', surfaceScript], { cwd: shallow, env: childEnv, stdout: 'pipe', stderr: 'pipe' });
+      const [c1, o1, e1, c2, o2, e2] = await Promise.all([
+        p1.exited,
+        new Response(p1.stdout).text(),
+        new Response(p1.stderr).text(),
+        p2.exited,
+        new Response(p2.stdout).text(),
+        new Response(p2.stderr).text(),
+      ]);
+      expect(c1, `readme-append iter ${iter}: ${o1}\n${e1}`).toBe(0);
+      expect(o1).toContain('allowed by changelog.d/deep-branch.md');
+      // Surface check must resolve merge-base (never fail with shallow.lock or no merge base).
+      expect(o2 + e2).not.toContain('shallow.lock');
+      expect(o2 + e2).not.toContain('no merge base');
+      expect(c2, `public-surface iter ${iter}: ${o2}\n${e2}`).toBe(0);
+    }
+  });
 });
