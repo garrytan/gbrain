@@ -165,9 +165,9 @@ export function resolveServeGbrainCommand(deps: ResolveGbrainCommandDeps = {}): 
 export interface ServeCommandParams {
   port: number;
   publicUrl: string;
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /** `serve --advertise`: what tools/list shows clients without their own surface. */
-  advertise?: 'verbs' | 'starter' | 'full' | null;
+  advertise?: 'verbs' | 'core' | 'starter' | 'full' | null;
   enableDcr?: boolean;
 }
 
@@ -570,9 +570,9 @@ export interface ExposeReceipt {
   mcp_url: string;
   admin_url: string;
   mode: 'tailnet' | 'funnel';
-  surface: 'verbs' | 'starter' | 'full';
+  surface: 'verbs' | 'core' | 'starter' | 'full';
   /** The serve's `--advertise`; absent on exposures written before the verbs listing default (they list everything). */
-  advertise?: 'verbs' | 'starter' | 'full';
+  advertise?: 'verbs' | 'core' | 'starter' | 'full';
   enable_dcr: boolean;
   tailscale: { binary: string | null; dns_name: string | null; tailscale_version: string | null };
   service: { target: ServiceTarget; unit_path: string | null; plist_path: string | null; wrapper_path: string; state: ServiceState | 'skipped' };

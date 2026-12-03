@@ -50,7 +50,7 @@ import { configDir, gbrainPath, isThinClient, loadConfig, loadConfigFileOnly, ty
 import { absoluteGbrainBin, resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { parseStdioMemberFlag } from '../core/stdio-member-flag.ts';
-import { isRegistrationSurface, isValidName, profileFlags, registeredAdvertise, registeredSurface, registrationAdvertise, registrationProfile, sameProfile, shellQuote, STARTER_PROFILE, stdioServeArgv, type RegistrationProfile } from '../core/mcp-registration.ts';
+import { isRegistrationSurface, isValidName, PLUGIN_SURFACE, profileFlags, registeredAdvertise, registeredSurface, registrationAdvertise, registrationProfile, sameProfile, shellQuote, STARTER_PROFILE, stdioServeArgv, type RegistrationProfile } from '../core/mcp-registration.ts';
 import { harnessDefaultProfile } from './setup-codex-default.ts';
 import { HOOK_LAUNCHER_NAME, hookLauncherPath } from '../core/setup/hook-launcher.ts';
 import { setupRerunArgv } from '../core/setup/launcher-lanes.ts';
@@ -227,16 +227,16 @@ function parseFlags(args: string[]): SetupFlags | string {
   };
   const positionals = args.filter((a, i) => !a.startsWith('-') && !VALUE_FLAGS.has(args[i - 1] ?? ''));
   const surface = value('--surface');
-  if (surface !== undefined && !isRegistrationSurface(surface)) return `unknown --surface '${surface}'; pass verbs, starter or full`;
+  if (surface !== undefined && !isRegistrationSurface(surface)) return `unknown --surface '${surface}'; pass verbs, core, starter or full`;
   const advertise = value('--advertise');
   if (advertise !== undefined) {
-    if (!isRegistrationSurface(advertise)) return `unknown --advertise '${advertise}'; pass verbs, starter or full`;
+    if (!isRegistrationSurface(advertise)) return `unknown --advertise '${advertise}'; pass verbs, core, starter or full`;
     if (surface === undefined) return '--advertise narrows the listing of the surface --surface pins; pass both (for example --surface starter --advertise verbs)';
     if (!['claude-code', 'codex'].includes(positionals[0] ?? '')) return '--advertise applies to the MCP entry setup writes for claude-code or codex';
-    if (['verbs', 'starter', 'full'].indexOf(advertise) > ['verbs', 'starter', 'full'].indexOf(surface)) return `--advertise ${advertise} lists more than --surface ${surface} serves; pass a listing no wider than the surface`;
+    if (['verbs', 'core', 'starter', 'full'].indexOf(advertise) > ['verbs', 'core', 'starter', 'full'].indexOf(surface)) return `--advertise ${advertise} lists more than --surface ${surface} serves; pass a listing no wider than the surface`;
+    if ((surface === 'verbs' || surface === 'core') && advertise !== surface) return `--surface ${surface} omits request_tools and cannot narrow with --advertise ${advertise}`;
   }
-  const scope = value('--scope');
-  if (scope !== undefined && scope !== 'user' && scope !== 'project') return `unknown --scope '${scope}'; pass user or project`;
+  const scope = value('--scope'); if (scope !== undefined && scope !== 'user' && scope !== 'project') return `unknown --scope '${scope}'; pass user or project`;
   const name = value('--name') ?? 'gbrain';
   if (!isValidName(name)) return `invalid --name '${name}'; use lowercase letters, digits, '-' or '_'`;
   const source = value('--source');
@@ -591,7 +591,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const notes: string[] = [];
     const consent = resolveConsent(flags, prior, cfg, scope, notes);
     const envSurface = process.env.GBRAIN_SURFACE;
-    if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, starter or full; ignored.`);
+    if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, core, starter or full; ignored.`);
     const chosenSurface = flags.surface ?? (isRegistrationSurface(envSurface) ? envSurface : undefined);
     const profile = registrationProfile('claude-code', cfg);
     let surface: McpSurface = chosenSurface ?? prior?.surface ?? profile.surface;
@@ -662,7 +662,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
         ...Object.entries(found.edited).map(([event]) => ({ step: 'hooks' as const, action: 'preserve' as const, detail: `${event} was edited after setup wrote it; kept` })),
       ];
       const serves = servesApply(servesFlags, launcher, 'claude-code', servesPlan, !!cfg, binding);
-      const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, plan.advertise ?? surface, serves), { scope, projectDir });
+      const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? surface), serves), { scope, projectDir });
       const skills = skillsFor('claude-code', flags, launcher, { scope, projectDir }, instructions);
       const resolver = await resolverFor('claude-code', flags, launcher);
       const layout = await layoutFor('claude-code', flags, launcher, instructions, brainCreate, sourceId);
@@ -677,7 +677,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     });
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
     const serves = servesApply(servesFlags, launcher, 'claude-code', servesPlan, true, binding);
-    const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, plan.advertise ?? surface, serves), { scope, projectDir });
+    const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? surface), serves), { scope, projectDir });
     const skills = skillsFor('claude-code', flags, launcher, { scope, projectDir }, instructions);
     const resolver = await resolverFor('claude-code', flags, launcher);
     if (!result.changed && !instructionsChanged(instructions) && !instructionsChanged(skills) && !resolverChanged(resolver)) say(out, harnessUnchangedLine('claude-code', harnessBinary));
@@ -853,7 +853,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const notes: string[] = [];
     const consent = resolveConsent(flags, prior, cfg, 'user', notes);
     const envSurface = process.env.GBRAIN_SURFACE;
-    if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, starter or full; ignored.`);
+    if (envSurface && !isRegistrationSurface(envSurface)) notes.push(`GBRAIN_SURFACE='${envSurface}' is not verbs, core, starter or full; ignored.`);
     const chosenSurface = flags.surface ?? (isRegistrationSurface(envSurface) ? envSurface : undefined);
     // I1: an explicit --surface (or GBRAIN_SURFACE) pins the registration (origin explicit); otherwise a new entry, or one
     // a receipt records as default-origin, follows the Codex default; an explicit or pre-origin receipt keeps its entry.
@@ -871,9 +871,9 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
       events: hookEvents<CodexSetupEvent>(consent, 'codex'),
     };
     let found = inspectCodexSetup(plan);
-    // An entry identical to one setup writes in an earlier profile (starter, listing the verbs or everything) is adopted as it is.
+    // An entry identical to one setup writes in an earlier profile (starter or full) is adopted as it is.
     if (found.mcp.state === 'unowned' && !prior && chosenSurface === undefined) {
-      for (const candidate of [STARTER_PROFILE, { surface: 'starter' as const, advertise: null }]) {
+      for (const candidate of [STARTER_PROFILE, { surface: 'starter' as const, advertise: null }, { surface: 'full' as const, advertise: null }]) {
         if (sameProfile(candidate, picked.profile)) continue;
         const listed: CodexSetupPlan = { ...plan, surface: candidate.surface, advertise: candidate.advertise };
         const again = inspectCodexSetup(listed);
@@ -942,7 +942,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
         ...Object.keys(found.edited).map((event) => ({ step: 'hooks' as const, action: 'preserve' as const, detail: `${event} was edited after setup wrote it; kept` })),
       ];
       const serves = servesApply(servesFlags, launcher, 'codex', servesPlan, !!cfg, binding);
-      const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, plan.advertise ?? plan.surface, serves), {});
+      const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? plan.surface), serves), {});
       const skills = skillsFor('codex', flags, launcher, {}, instructions);
       const resolver = await resolverFor('codex', flags, launcher);
       const layout = await layoutFor('codex', flags, launcher, instructions, brainCreate, sourceId);
@@ -958,7 +958,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
     for (const n of result.notes) say(out, `note: ${n}`);
     const serves = servesApply(servesFlags, launcher, 'codex', servesPlan, true, binding);
-    const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, plan.advertise ?? plan.surface, serves), {});
+    const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? plan.surface), serves), {});
     const skills = skillsFor('codex', flags, launcher, {}, instructions);
     const resolver = await resolverFor('codex', flags, launcher);
     if (!result.changed && !instructionsChanged(instructions) && !instructionsChanged(skills) && !resolverChanged(resolver)) say(out, harnessUnchangedLine('codex', harnessBinary));

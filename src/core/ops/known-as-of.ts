@@ -16,6 +16,7 @@ import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { unifiedDiff } from '../skillpack/diff-text.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
+import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 
 export const KNOWN_AS_OF_PARAM: ParamDef = { type: 'string', fullSurfaceOnly: true,
   description: 'Recorded time: the page as this brain had recorded it at this ISO 8601 instant (2026-10-01T12:00:00Z), from the belief ledger. Not as_of, which is valid time (a date).' };
@@ -123,13 +124,17 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
   const clean = (s: string | null) => s == null ? null : ctx.remote === false ? s : sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: i.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined });
   // #8042: a third-party page as recorded reaches an untrusted reader quoted, as get_page's current body does.
-  const quote = quotesInterval(ctx, i);
+  const quote = await quotesInterval(ctx, sourceId, i);
   const fence = (s: string | null) => s && quote ? fenceTranscriptText(s, i.slug) : s;
   return { ...meta, compiled_truth: fence(clean(i.page.compiled_truth)), timeline: fence(clean(i.page.timeline)), ...(quote ? { quoted: 'transcript' } : {}) };
 }
 
-/** GST-687: an interval below the owner's tier (the live page's, or the version's snapshot; none reads as unknown) reaches an untrusted reader quoted too. */
-const quotesInterval = (ctx: OperationContext, i: PageInterval) => ctx.remote !== false && quotesStored(i.page?.type, i.page?.trust_tier);
+/**
+ * GST-687: an interval below the owner's tier (the live page's, or the version's snapshot; none reads as unknown) reaches an untrusted reader quoted too.
+ * GST-4961: an interval verified as the operator's own meeting notes (its recorded text, the live page's trust) is quoted by tier alone.
+ */
+const quotesInterval = async (ctx: OperationContext, sourceId: string, i: GatedInterval) => ctx.remote !== false && quotesStored(i.page?.type, i.page?.trust_tier,
+  i.page?.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, i.live ?? { sourceId, slug: i.slug }, i.page, i.page.trust_tier, { historical: true, writeOrigin: i.page.write_origin }));
 
 function ledgerView(read: PageAtTime) {
   return { known_as_of: read.known_as_of, source_id: read.source_id, certified: read.certified, uncertified_reason: read.uncertified_reason, coverage_from: read.coverage_cut };
@@ -182,7 +187,7 @@ export async function getVersionsKnownAsOf(ctx: OperationContext, p: Record<stri
     const diff = a == null || b == null ? null : unifiedDiff(ctx.remote === false ? a : sanitizeRemoteBody(a, { omitRows: await held(prev, a), owner: fence(prev) }),
       ctx.remote === false ? b : sanitizeRemoteBody(b, { omitRows: await held(i, b), owner: fence(i) }),
       { oldPath: prev ? `${slug}@${prev.event.recorded_at}` : '/dev/null', newPath: `${slug}@${i.event.recorded_at}` });
-    const quote = diff !== null && (quotesInterval(ctx, i) || (prev !== undefined && quotesInterval(ctx, prev)));
+    const quote = diff !== null && (await quotesInterval(ctx, sourceId, i) || (prev !== undefined && await quotesInterval(ctx, sourceId, prev)));
     view.diff = quote ? fenceTranscriptText(diff, i.slug) : diff;
     if (quote) view.quoted = 'transcript';
     return view;

@@ -6,6 +6,7 @@ import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller, worldFenceRows } from '../eligibility/fence-overlay.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
+import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { historyQuarantine } from './get-page-projection.ts';
 /**
  * Admin operation cluster — pure move from operations.ts (v0.46.x tranche 2).
@@ -314,9 +315,12 @@ const get_versions: Operation = {
     const out = [];
     const snapshotTiers = ctx.remote === false || versions.length === 0 ? new Map<number, unknown>() : new Map((await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)))).map(r => [r.id, r.trust_tier] as const));
     const reason = await remoteReasons(ctx, String(p.slug), versions);
-    const lives = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.executeRaw<{ id: number | string; slug: string; source_id: string; frontmatter: Record<string, unknown> }>(
-      'SELECT id, slug, source_id, frontmatter FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(versions.map(v => Number(v.page_id)))]]);
-    const quarantines = new Map(lives.map(live => [Number(live.id), historyQuarantine(ctx, live)] as const));
+    const versionRows = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.executeRaw<{ version_id: number | string | null; id: number | string; slug: string; source_id: string; frontmatter: Record<string, unknown>; write_origin: unknown }>(
+      'SELECT pv.id AS version_id, p.id, p.slug, p.source_id, p.frontmatter, pv.write_origin FROM pages p LEFT JOIN page_versions pv ON pv.page_id = p.id AND pv.id = ANY($2::bigint[]) WHERE p.id = ANY($1::bigint[])',
+      [[...new Set(versions.map(v => Number(v.page_id)))], versions.map(v => Number(v.id))]);
+    const lives = new Map(versionRows.map(row => [Number(row.id), row] as const));
+    const versionOrigins = new Map(versionRows.flatMap(row => (row.version_id != null ? [[Number(row.version_id), row.write_origin] as const] : [])));
+    const quarantines = new Map([...lives.values()].map(live => [Number(live.id), historyQuarantine(ctx, live)] as const));
     for (const v of versions) {
       const quarantined = quarantines.get(Number(v.page_id))?.(v.frontmatter as Record<string, unknown> | null) ?? null;
       if (quarantined?.body_omitted) {
@@ -333,8 +337,10 @@ const get_versions: Operation = {
       if (ctx.remote === false) { out.push(v); continue; }
       // #8042: a third-party page's version reaches an untrusted reader quoted, as get_page's current body does;
       // GST-687: so does one whose snapshot tier is below the owner's (a version with no snapshot reads as unknown).
-      const quote = quotesStored(v.type, snapshotTiers.get(Number(v.id)));
-      const live = lives.find(l => Number(l.id) === Number(v.page_id));
+      // GST-4961: a version verified as the operator's own meeting notes (its stored text, its own write_origin, and the live page's trust) is quoted by tier alone.
+      const tier = snapshotTiers.get(Number(v.id));
+      const quote = quotesStored(v.type, tier, v.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: Number(v.page_id) }, v, tier, { historical: true, writeOrigin: versionOrigins.get(Number(v.id)) }));
+      const live = lives.get(Number(v.page_id));
       const sourceId = live?.source_id ?? (ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId);
       const omitRows = sourceId !== undefined
         ? await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug: live?.slug ?? String(p.slug), compiled_truth: v.compiled_truth, timeline: v.timeline })

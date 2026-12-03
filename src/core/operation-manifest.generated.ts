@@ -6645,7 +6645,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "request_tools",
     "idempotent": false,
     "outputRedaction": "no_stored_text",
-    "description": "More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).",
+    "description": "Tools: {} lists catalog; {tools} gets schemas; {surface} widens.",
     "area": "discovery",
     "agentCallable": true,
     "params": {
@@ -6654,7 +6654,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Tool names to fetch."
+        "description": "Tool names."
       },
       "surface": {
         "type": "string",
@@ -6663,7 +6663,19 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "starter",
           "full"
         ],
-        "description": "stdio: this session only."
+        "description": "New surface."
+      },
+      "area": {
+        "type": "string",
+        "description": "Area."
+      },
+      "detail": {
+        "type": "string",
+        "enum": [
+          "summary",
+          "full"
+        ],
+        "description": "Level."
       }
     },
     "scope": "read",

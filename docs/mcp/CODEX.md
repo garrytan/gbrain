@@ -93,14 +93,11 @@ that exact install one-liner on stderr; with no brain, it exits with
 resolution order: `$GBRAIN_BIN` → `~/.bun/bin/gbrain` → `gbrain` on PATH — the
 sanctioned install location is preferred over PATH so a stray `gbrain` earlier
 on PATH can't shadow it).
-`full` is every operation (the seven memory verbs, page and bulk writes
-such as `put_pages`, graph and skill tools); the plugin keeps it because a plugin
-update rewrites existing installs (`gbrain setup codex` registers `full` too; new registrations for other harnesses pin starter). The curated skills drive host-side work through the
-`gbrain` CLI. A harness that caps its tool count can narrow every new session
-on this machine with `GBRAIN_SURFACE=starter` (or `verbs`) in the env that
-launches Codex, or use the bootstrap lane below. Unlike the OpenClaw bundle, the plugin ships the host-side skills
-too (setup, migrate, smoke-test, gbrain-upgrade, schema authoring) — a plugin
-user IS the brain host.
+`full` exposes every operation (the plugin keeps it because plugin updates
+rewrite existing installs, while `gbrain setup codex` registers `core`, 25
+memory tools under 5K tokens). Set `GBRAIN_SURFACE=core` (or `starter` /
+`verbs`) in the launch env to narrow the plugin. Unlike the OpenClaw bundle,
+the plugin ships host-side skills too — a plugin user IS the brain host.
 
 **Per-turn hook.** The plugin also declares the `UserPromptSubmit` hook
 `gbrain setup codex` writes (`gbrain hook user-prompt --harness codex`, 15 s),
@@ -289,21 +286,15 @@ codex mcp remove gbrain
   `gbrain auth create` token minted without `--scopes` is full-access). Keep
   `GBRAIN_REMOTE_TOKEN` out of version control and prefer a scoped token if
   your host supports one.
-- Local stdio also works if you run the brain on the same machine:
-  `gbrain setup codex` registers `serve --surface full` behind gbrain's launcher, so
-  the session directory's `bunfig.toml` and `.env` never load (`gbrain serve`
-  registered with a bare `codex mcp add` loads them). Codex gets every tool listed
-  because it does not reload its tool list: a tool `request_tools` unlocks stays
-  uncallable there, and on [harness-evals#609](https://github.com/garrytan/harness-evals/pull/609)
-  the starter registration got 12 of 64 right calls against 62 on full, at about the
-  same cost per request. To keep the starter registration, pin it:
-  `gbrain setup codex --surface starter --advertise verbs`. A pinned entry (any
-  `--surface`) stays as it is on every re-run; an entry that follows the default
-  moves with it, and setup prints the move and the line that keeps the old one. A
-  receipt written before setup recorded this keeps its entry and prints the line
-  that would move it. `gbrain config set mcp.default_surface_codex starter` turns the
-  Codex default back without an upgrade (`config unset` restores full). A
-  `GBRAIN_SURFACE` value in the Codex server entry's `env` table overrides the flag.
+- Local stdio also works on the same machine:
+  `gbrain setup codex` registers `serve --surface core` behind gbrain's launcher so the session directory's
+  `bunfig.toml` and `.env` never load. `core` lists 25 pure memory tools (<5K
+  tokens, ~90% fewer prompt tokens than `full`) directly because Codex does not
+  reload its tool list after `request_tools`. Pin another surface with
+  `gbrain setup codex --surface full` or `--surface starter --advertise verbs`,
+  or override the default via `gbrain config set mcp.default_surface_codex full|starter|core`
+  (`config unset` restores `core`). Default-origin entries move on re-run and
+  print a restore command; explicit pins and `GBRAIN_SURFACE` overrides stay.
 - **PGLite brains are single-process.** PGLite is a single-writer embedded
   Postgres: the first running `gbrain serve` (the plugin's, or a stdio
   registration) owns the brain's data directory via the data-dir lock. A

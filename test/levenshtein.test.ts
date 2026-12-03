@@ -93,4 +93,10 @@ describe('suggestNearest', () => {
     expect(suggestNearest('OPENAPI_API_KEY', ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY']))
       .toBe('OPENAI_API_KEY');
   });
+
+  test('length-difference guard preserves exact maxDistance boundary and skips oversized inputs', () => {
+    expect(suggestNearest('a', ['abcd'], 3)).toBe('abcd');
+    expect(suggestNearest('a', ['abcde'], 3)).toBeNull();
+    expect(suggestNearest('x'.repeat(500_000), ['pages', 'search', 'schema'])).toBeNull();
+  });
 });
