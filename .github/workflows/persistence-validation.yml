@@ -276,7 +276,7 @@ jobs:
             .context/shard-weights/postgres-arm-weights.json
             .context/shard-weights/postgres-arm-weights.history.json
             .context/shard-weights/postgres-arm-weights.metadata.json
-          key: shard-weights-v1-pg-arms-${{ github.sha }}
+          key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
           restore-keys: shard-weights-v1-pg-arms-
       - name: Freeze pg-arms shard weights for this run
         run: |
@@ -732,7 +732,7 @@ jobs:
   # timings without committing to git. Advisory (continue-on-error: true).
   save-pg-arms-weights:
     needs: [unit-postgres-arms]
-    if: ${{ success() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 10
     continue-on-error: true
@@ -755,7 +755,7 @@ jobs:
             .context/shard-weights/postgres-arm-weights.json
             .context/shard-weights/postgres-arm-weights.history.json
             .context/shard-weights/postgres-arm-weights.metadata.json
-          key: shard-weights-v1-pg-arms-${{ github.sha }}
+          key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
           restore-keys: shard-weights-v1-pg-arms-
       - name: Download pg-arms timings
         continue-on-error: true
@@ -774,4 +774,4 @@ jobs:
             .context/shard-weights/postgres-arm-weights.json
             .context/shard-weights/postgres-arm-weights.history.json
             .context/shard-weights/postgres-arm-weights.metadata.json
-          key: shard-weights-v1-pg-arms-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ format('shard-weights-v1-pg-arms-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}

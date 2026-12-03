@@ -196,19 +196,19 @@ jobs:
             .context/shard-weights/e2e-weights.json
             .context/shard-weights/e2e-weights.history.json
             .context/shard-weights/e2e-weights.metadata.json
-          key: shard-weights-v1-e2e-${{ github.sha }}
+          key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
           restore-keys: shard-weights-v1-e2e-
       - name: Restore unit shard weights
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: .context/shard-weights/test-weights.json
-          key: shard-weights-v1-unit-${{ github.sha }}
+          key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
           restore-keys: shard-weights-v1-unit-
       - name: Restore serial shard weights
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: .context/shard-weights/serial-weights.json
-          key: shard-weights-v1-serial-${{ github.sha }}
+          key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
           restore-keys: shard-weights-v1-serial-
       - name: Freeze shard weights for this run
         run: mkdir -p .context/shard-weights && touch .context/shard-weights/.frozen
@@ -1728,7 +1728,7 @@ jobs:
   # without committing to git. Advisory (continue-on-error: true).
   save-shard-weights:
     needs: [prepare-e2e, e2e-status]
-    if: ${{ success() && needs.prepare-e2e.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 10
     continue-on-error: true
@@ -1751,7 +1751,7 @@ jobs:
             .context/shard-weights/e2e-weights.json
             .context/shard-weights/e2e-weights.history.json
             .context/shard-weights/e2e-weights.metadata.json
-          key: shard-weights-v1-e2e-${{ github.sha }}
+          key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
           restore-keys: shard-weights-v1-e2e-
       - name: Download selected E2E timing logs
         if: github.event_name == 'push'
@@ -1780,4 +1780,4 @@ jobs:
             .context/shard-weights/e2e-weights.json
             .context/shard-weights/e2e-weights.history.json
             .context/shard-weights/e2e-weights.metadata.json
-          key: shard-weights-v1-e2e-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ format('shard-weights-v1-e2e-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
