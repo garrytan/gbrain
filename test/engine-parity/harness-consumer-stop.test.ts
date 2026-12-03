@@ -6,10 +6,12 @@
  *    harness's recording wrapper). When a parity case ends on an arm, the harness has stopped that consumer, and the
  *    one keyed on the arm's own engine, before the next case's reset starts. So no queued projection or effect work runs
  *    into a reset. Observed through persistenceConsumerStatus (service.ts): `not_running` for every engine object the
- *    cases used, on every arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *    cases used, on every arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1),
+ *    including a wrapper a case builds around the engine it received (a Proxy, as timeline-add.test.ts keepingRefusals).
  *  - Regression: the reset did not stop the consumer of the engine the case received, so its projection and effect work
  *    ran into the next case's reset: a Postgres deadlock on `DELETE FROM sources` in 1 of 10 stress runs of
  *    slug-normalize.test.ts, which stopped it by hand in a wrapper of its own (as repair-frontmatter-holds.test.ts does).
+ *    Then a case's own wrapper keyed a consumer no stop saw: the same deadlock in timeline-add.test.ts under load.
  *  - Why existing coverage misses it: the cases that write all pass or fail on their own answers; nothing looks at what
  *    the harness leaves running between two cases.
  *  - Seam: none. The remember handler runs whole, on the arm's engine, with the consumer it starts. The check reads the
