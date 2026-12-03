@@ -524,6 +524,59 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(done.code).toBe(0);
     expect(done.doc.run.state).toBe('succeeded');
     expect(done.doc.run.managed).toBe(true);
+    expect(done.doc.run.managed_approval.plan_hash).toBe(hash);
+    expect(configEngine(w)).toBe('rust');
+  }, 180_000);
+
+  // A run recorded `verified` by another build was verified against that build's seed plan. A resume on a build whose
+  // seed plan copies more (the managed-mode tables) verifies again behind the fence, so no table is switched undigested.
+  test('a run recorded verified against another seed plan verifies again behind the fence before the switch; a table the store does not hold refuses, and authority stays', async () => {
+    let armed = true;
+    const w = await open({ managedSwapEnv: '1', beforeState: (s) => { if (armed && s === 'verified') { armed = false; throw new Error('killed'); } } });
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    const legacy = JSON.parse(readFileSync(w.deps.recordPath, 'utf8'));
+    expect(legacy.state).toBe('verified');
+    const verifiedAt = legacy.verify.at as string;
+    // The older build verified without the managed-mode tables: its record names none of them.
+    expect((legacy.verify.digests as Array<{ relation: string }>).some(d => MANAGED_MODE_RELATIONS.includes(d.relation))).toBe(false);
+    delete legacy.verify.seed_plan_digest;
+    legacy.managed = true;
+    writeFileSync(w.deps.recordPath, JSON.stringify(legacy));
+    await withGraduationRun(w.primary, legacy.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
+    // This build's seed plan copies the managed-mode tables (every call: the gate, the check and the verification).
+    const openRust = async () => {
+      const side = await w.deps.openRust();
+      return { ...side, rpc: async <T>(method: string, args?: Record<string, unknown>, ms?: number): Promise<T> => {
+        if (method !== 'seedPlan') return side.rpc<T>(method, args, ms);
+        const real = await side.rpc<SeedPlan>(method, args, ms);
+        return { ...real, relations: [...real.relations, ...MANAGED_MODE_RELATIONS.map(relation => ({ ...real.relations[0]!, relation }))] } as T;
+      } };
+    };
+    const error = await inHome(w, async () => runSwapStates(readSwapRecord(w.deps.recordPath)!, { ...w.deps, openRust }).then(() => null, (e: unknown) => e));
+    expect(error).toBeInstanceOf(OperationError);
+    expect((error as OperationError).code).toBe('engine_swap_refused');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).not.toBe('switched');
+    expect(stopped.state).not.toBe('succeeded');
+    expect(stopped.switch).toBeUndefined();
+    expect(stopped.error?.state).toBe('fenced');
+    expect(stopped.verify?.at).toBe(verifiedAt);
+    expect(await primaryFenced(w.primary, stopped.run_id)).toBe(true);
+    expect(configEngine(w)).toBe('pglite');
+  }, 180_000);
+
+  test('a run recorded verified by this build against the seed plan the store still has switches without verifying again', async () => {
+    let armed = true;
+    let verifies = 0;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'verified') { armed = false; throw new Error('killed'); } } });
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('verified');
+    expect(stopped.verify?.seed_plan_digest).toMatch(/^[0-9a-f]{16}$/);
+    const done = await inHome(w, async () => runSwapStates(stopped, { ...w.deps, beforeState: (s) => { if (s === 'fenced') verifies++; } }));
+    expect(done.state).toBe('succeeded');
+    expect(verifies).toBe(0);
+    expect(done.verify?.at).toBe(stopped.verify?.at);
     expect(configEngine(w)).toBe('rust');
   }, 180_000);
 });

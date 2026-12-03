@@ -144,6 +144,11 @@ passes the same refusals as a new run before it continues: the plan is read agai
 route override or a missing addon that appeared since the refusal stops the resume and the record does not move. A run
 that already succeeded has nothing to resume: `--resume` refuses it with `invalid_params` and points to `--plan`.
 
+A run stopped at `verified` keeps that verification only when the record names the seed plan it digested and the Rust
+store still has that plan. A record without it (an older build wrote it), or one against another plan (another build
+copies other tables), is verified again behind the write fence before the switch, so a table the current plan copies is
+never switched undigested. A verification that fails then refuses with the fence up, as a first verification would.
+
 A run killed after the config named the Rust store resumes the same way: `--resume` finds the run by its store,
 reopens the old engine from the run record (and the saved private route of a Postgres brain), and finishes. It reads
 the store fence first: no fence (a run recorded before the fence existed) means fence, then probe; a fence still in
@@ -535,9 +540,13 @@ inside the fence leaves no run owning the primary.
 A run approved before the brain used managed storage (its record says `managed` false, or has no `managed` field
 because an older build wrote it) is not approved for a managed brain. Its `--resume` asks the user to read the managed
 plan and its known losses (`gbrain engine swap --to rust --plan`) and approve that plan for the run with
-`gbrain engine swap --to rust --resume --expect <hash>`. The record then says `managed`, and every managed check of the
-run still applies (the switch, and a seed plan that copies the managed-mode tables). This is the way out for a run that
-stopped with the fence up on an older build.
+`gbrain engine swap --to rust --resume --expect <hash>`. The record then says `managed` and names the plan hash and
+its known losses it was approved for, and every managed check of the run still applies (the switch, and a seed plan
+that copies the managed-mode tables). This is the way out for a run that stopped with the fence up on an older build.
+The approval is written only after the resume's plan checks pass: a refused `--resume --expect` leaves the run
+unapproved. A later bare `--resume` accepts the approval only while the managed losses are the ones approved; when they
+changed, it asks for approval of the current plan again. A managed record without that approval (an earlier build)
+is accepted only when its plan hash is the current plan's. `--status` shows the plan the run was approved for.
 
 A `--resume` of a run whose brain is now managed is refused the same way. The refusal names the run and its recorded
 state, and says whether the write fence is up now (it reads the fence, not the record, because the fence commits before

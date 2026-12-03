@@ -32,11 +32,12 @@ import {
   readSwapRecord, REAL_FS, swapRunDir, writeSwapRecord, type SwapFs, type SwapRecord, type SwapState,
 } from './record.ts';
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
-import { managedRunGate, rustCarriesManagedMode, type ManagedRunGate } from './plan.ts';
+import { managedLossesDigest, managedRunGate, rustCarriesManagedMode, type ManagedRunGate } from './plan.ts';
 import {
   configNamesStore, probePassed, restoreAuthority, savedDatabaseUrl, switchAuthority, type PreviousAuthority, type RouteProber,
 } from './route.ts';
-import type { SwapFenceMarker } from '../rust-engine/store.ts';
+import type { SeedPlan, SwapFenceMarker } from '../rust-engine/store.ts';
+import { seedPlanDigest } from './seed-gap-recheck.ts';
 import { SwapVerifyError, verifyEngines, type Rpc } from './verify.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
 
@@ -119,7 +120,7 @@ function advance(record: SwapRecord, deps: SwapRunDeps, to: SwapState): void {
 
 /** A new run record for `planHash`; refuses when a run of this brain is already recorded. `managed` is whether the approved
  * plan read the brain as managed: the run refuses a brain whose mode no longer matches an unmanaged approval. */
-export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: string, managed = false, seedPlanDigest?: string): SwapRecord {
+export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: string, managed = false, seedPlanDigest?: string, managedLosses?: readonly string[]): SwapRecord {
   const existing = readSwapRecord(deps.recordPath);
   if (existing && existing.state !== 'succeeded') {
     throw opError('invalid_params', `A swap run (${existing.run_id}) of this brain stopped at ${existing.state}.`,
@@ -132,6 +133,7 @@ export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: str
     brain: { key: deps.brainKey, engine: String(deps.primary.kind), database_path: String(deps.config.database_path ?? '') },
     rust_store: deps.rustStore, shadow_dir: deps.shadowDir, state: 'planned', started_at: at, updated_at: at, managed, error: null,
     ...(seedPlanDigest ? { seed_plan_digest: seedPlanDigest } : {}),
+    ...(managed && managedLosses ? { managed_approval: { plan_hash: planHash, losses_digest: managedLossesDigest(managedLosses), at } } : {}),
   };
   writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS);
   return record;
@@ -178,6 +180,14 @@ async function fencedManagedStep(record: SwapRecord, deps: SwapRunDeps, gate: Ma
   }
 }
 
+/** Whether the recorded verification digested the seed plan the Rust store has now (SwapRecord.verify.seed_plan_digest). */
+async function verifiedAgainstStorePlan(record: SwapRecord, deps: SwapRunDeps): Promise<boolean> {
+  const recorded = record.verify?.seed_plan_digest;
+  if (recorded === undefined) return false;
+  const rust = await deps.openRust();
+  try { return seedPlanDigest(await rust.rpc<SeedPlan>('seedPlan', {}, 30_000)) === recorded; } finally { await rust.close(); }
+}
+
 function isManagedRefusal(error: unknown): boolean {
   return error instanceof OperationError && error.code === 'engine_swap_refused' && error.reason === 'managed_storage';
 }
@@ -195,6 +205,8 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     const rust = await deps.openRust();
     try { return await rustCarriesManagedMode(rust.rpc); } finally { await rust.close(); }
   }, record.managed === true);
+  // Set once this invocation verified: a `verified` it did not reach itself was verified by an earlier one, maybe another build.
+  let verifiedHere = false;
   for (;;) {
     const state = record.state;
     if (state === 'succeeded') return record;
@@ -244,7 +256,19 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       } finally {
         await rust.close();
       }
+      verifiedHere = true;
       advance(record, deps, 'verified');
+      continue;
+    }
+    if (state === 'verified' && !verifiedHere && record.switch === undefined && !configNamesStore(deps.rustStore)
+      && !(await verifiedAgainstStorePlan(record, deps))) {
+      // Verified against a seed plan the store no longer has (another build's, or a record without its digest): a relation
+      // the store's plan copies now may never have been digested. The fence is up, so verify again before the switch.
+      // A run whose config already names the store switched before its kill: authority moved, so it only finishes.
+      deps.progress?.(`engine swap: run ${record.run_id} was verified against another seed plan; verifying again behind the write fence`);
+      record.state = 'fenced';
+      record.updated_at = (deps.now?.() ?? new Date()).toISOString();
+      writeSwapRecord(deps.recordPath, record, fs);
       continue;
     }
     if (state === 'verified') {

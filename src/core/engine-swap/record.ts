@@ -35,6 +35,11 @@ export interface SwapRecord {
   /** Whether the approved plan read the brain as managed (plan.ts `managed_known_losses`). Absent in a record an older build
    * wrote: read as unmanaged, so a brain managed now is refused (plan.ts managedRunGate). */
   managed?: boolean;
+  /** The managed plan this run is approved for: its hash and the digest of the losses it named (plan.ts
+   * managedLossesDigest). Written when a run starts on a managed plan and when `--resume --expect <hash>` approves one,
+   * after the checks the resume runs pass. A resume of a managed brain asks again when the losses differ; absent on a
+   * record an older build wrote, which then stands only for a plan with the run's own hash. */
+  managed_approval?: { plan_hash: string; losses_digest: string; at: string };
   /** PGLite: a data-directory dump (no `format`). Postgres: `format: 'pg_dump_custom'`. Path, size and hash only. */
   checkpoint?: { format?: 'pg_dump_custom'; path: string; sha256: string; bytes: number; tables: Record<string, number> };
   fence?: { tables: number; drained: number; at: string };
@@ -43,6 +48,9 @@ export interface SwapRecord {
     digests: Array<{ relation: string; rows: number; primary: string; rust: string }>;
     allocators: Array<{ relation: string; counter: string; floor: string | null; ok: boolean }>;
     probe: string;
+    /** The digest of the store's seed plan this verification digested (seed-gap-recheck.ts seedPlanDigest). A resume at
+     * `verified` verifies again behind the fence when the store's plan differs or this is absent (an older build). */
+    seed_plan_digest?: string;
     /** The count behind the fence of rows the Rust store has no home for (seed-gap-recheck.ts); always 0 on a verified run. */
     gaps?: { total: number; observed_at: string };
     at: string;
