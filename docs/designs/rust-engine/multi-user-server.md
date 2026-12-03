@@ -512,6 +512,19 @@ Open item for the lead: a whole write with no claim or a principal-less grant st
 (`requestPrincipalForContext`). That is the owner relay's own identity and by earlier ruling, so it was left alone; it is outside the
 receipt reads.
 
+**Review round 3 of the S5 merge (2026-12-03).** Two rules follow from the third review.
+(1) Whether a resend of a whole read runs again is decided by the operation, not by its parameter keys. Every call of a whole read of
+`REPLAYABLE_WHOLE_READS` whose definition still writes nothing is re-authorized on resend, finished or running, even when it carries a
+key its handler ignores (`rerunWholeRead`; served/requests.ts `begin`). The stricter key check stays only for a retry the server has no
+record of (`replayableWholeCall`): such a retry runs again only with recognized keys, and otherwise ends `outcome_unknown`. A retry
+whose finished record the server held runs again. This was the smaller change than rejecting unknown keys before admission, which would
+have changed what every accepted call may carry.
+(2) A resend that waits for its running original stays a pending call of its connection (served/session-wait.ts). Its frame id stays
+reserved, so a frame that reuses it is refused `duplicate_id`. A cancel frame or the close of the connection takes it off the running
+call, and it is never admitted or answered. Its own deadline answers it `timeout` / `not_started`, and the wait of one frame is bounded
+by 30 s across every readmission, so a running original that never ends cannot hold it. Named loss: a resend of a read whose original
+runs longer than 30 s is answered `timeout` / `not_started` (retryable) instead of waiting on.
+
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
 brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
