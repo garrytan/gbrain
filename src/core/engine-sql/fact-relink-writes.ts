@@ -11,6 +11,7 @@ import type { SqlExecutor } from './executor.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
+import { SPEAKER_UNKNOWN_NOTE } from '../facts/conversation-owner-guard.ts';
 import { entityLinkableSql, relinkTriedSql } from './facts-doctor.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
@@ -22,8 +23,8 @@ export const derivedConversationFragment = (): SqlFragment =>
   sqlFragment`${trustedSql(CONVERSATION_SOURCE_SQL)} AND f.source <> ALL(${[...AUDIT_ROW_SOURCES]}::text[])`;
 /** A live row: not expired, and its validity has not lapsed. */
 export const LIVE_FACT_SQL = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
-/** A live row with no entity. */
-export const ACTIVE_UNLINKED_FACT_SQL = `f.entity_slug IS NULL AND ${LIVE_FACT_SQL}`;
+/** A live row with no entity whose speaker the extractor could name (a `speaker unknown` row is left alone). */
+export const ACTIVE_UNLINKED_FACT_SQL = `f.entity_slug IS NULL AND ${LIVE_FACT_SQL} AND COALESCE(f.context, '') NOT LIKE '%${SPEAKER_UNKNOWN_NOTE}%'`;
 /** GBRA-574: a live row on an unbacked name key (`--unbacked`). */
 export const UNBACKED_FACT_SQL = `${unbackedEntitySql('f')} AND ${LIVE_FACT_SQL}`;
 

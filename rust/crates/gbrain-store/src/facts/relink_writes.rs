@@ -12,6 +12,7 @@
 //! purge ledger\" in rust/docs/store/facts.md), and [`preserve_withdrawal`] runs the withdrawal guard of the
 //! `UPDATE` (it sets `entity_slug`): a row left active that a withdrawal of its claim reaches comes back expired.
 
+use super::conversation::speaker_unknown;
 use super::relink::Memos;
 use super::withdrawal_guard::preserve_withdrawal;
 use super::{
@@ -149,7 +150,7 @@ impl Store {
 
     /// `linkConversationFact(sourceId, link)`: `UPDATE facts f SET entity_slug, context WHERE
     /// source_id AND id AND source_markdown_slug = pageSlug AND fact` and the row is still as
-    /// planned: live with no entity, or (with `from`) live on the unbacked name key `from`; user
+    /// planned: live with no entity and no `speaker unknown` note, or (with `from`) live on the unbacked name key `from`; user
     /// or unattributed; a conversation extractor's derived row; and the target page is live. True
     /// when the row changed.
     pub fn link_conversation_fact(
@@ -182,7 +183,7 @@ impl Store {
                 && old.active(now)
                 && match from {
                     Some(from) => old.entity_slug.as_deref() == Some(from) && unbacked(&*tx, &old)?,
-                    None => old.entity_slug.is_none(),
+                    None => old.entity_slug.is_none() && !speaker_unknown(&old),
                 }
                 && entity_linkable(&old)
                 && derived_conversation_row(&old)
@@ -231,7 +232,7 @@ impl Store {
             let keyed = if q.unbacked {
                 unbacked(&*read, &row)?
             } else {
-                row.entity_slug.is_none()
+                row.entity_slug.is_none() && !speaker_unknown(&row)
             };
             if !(keyed
                 && row.active(now)

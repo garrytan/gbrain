@@ -615,10 +615,9 @@ export interface LiveEntityPageRow { slug: string; title: string | null; type: s
  * among them and withholds a restricted page from a world-visibility fact.
  */
 export async function listLiveEntityPages(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<LiveEntityPageRow[]> {
-  const head = `SELECT p.slug, p.title, p.type, (${withoutCallerAccess(() => privatePagesFilterFragment('p'))}) AS world_readable FROM pages p
-    WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND NOT `;
-  const { text } = renderFragment(sqlFragment`${trustedSql(head)}${trustedSql(retiredPageSql('p'))}`);
-  return raw<LiveEntityPageRow>(text, [sourceId, slugs]);
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.title, p.type, (${trustedSql(withoutCallerAccess(() => privatePagesFilterFragment('p')))}) AS world_readable FROM pages p
+    WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.slug = ANY(${slugs}::text[]) AND NOT ${trustedSql(retiredPageSql('p'))}`);
+  return raw<LiveEntityPageRow>(text, params);
 }
 
 const LIVE_ENTITY_PAGE = 'SELECT p.slug, p.type FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ';

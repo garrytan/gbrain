@@ -74,11 +74,13 @@ import { maintenanceCallerPreflight, maintenancePreflight, submitDatabaseMainten
 import { loadConfig } from '../config.ts';
 import { waitForWrite } from '../persistence/service.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { CONVERSATION_EXTRACTOR_VERSION, CONVERSATION_FACTS_SOURCE_PREFIX, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from './audit-sources.ts';
+import { AUDIT_ROW_SOURCES, CONVERSATION_EXTRACTOR_VERSION, CONVERSATION_FACTS_SOURCE_PREFIX, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from './audit-sources.ts';
 import { ALLOWED_TYPES, pageTypesForAllowed, type AllowedType } from './conversation-types.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { conversationDerivation } from '../persistence/derived-facts.ts';
 import { inheritRelinkedEntities } from './conversation-relink-carry.ts';
+import { ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
+import { recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
 import { recordReextractMemo } from './conversation-memo.ts';
 import { tightenToStoredPage } from './visibility.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
@@ -575,6 +577,13 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   if (inserted !== rows.length) {
     throw opError('storage_error', 'A conversation fact insert was lost; the page\'s prior facts were kept.',
       `Only ${inserted} of ${rows.length} fact rows of ${slug} in source ${sourceId} were inserted, so the replacement rolled back. Run the extraction for the page again; report this if it repeats.`);
+  }
+  const subjects = rows.filter(row => row.entity_slug && !row.expired_at && (!row.valid_until || row.valid_until > new Date()) &&
+    !(AUDIT_ROW_SOURCES as readonly string[]).includes(row.source)).map(row => row.entity_slug);
+  if (subjects.length) {
+    const identity = await sourceIdentity(tx, sourceId);
+    const owner = ownerOf(identity, sourceId);
+    if (!identity.degraded && subjects.includes(owner.entity)) await recordOwnerEntityChoice(tx, sourceId, identity, owner.entity);
   }
   return { inserted, ids, purged };
 }

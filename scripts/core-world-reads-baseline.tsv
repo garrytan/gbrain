@@ -488,6 +488,7 @@ src/core/google-socket/server.ts	fs_import	1	W7: filesystem boundary moves to th
 src/core/google-socket/server.ts	process_global	3	W7: process-wide effects move to src/cli (server euid for peer checks, like cli-socket/server.ts)
 src/core/google/access.ts	process_env	1	W6: settings plane out of the core
 src/core/google/access.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/google/base-url.ts	process_env	1	W6: loopback-only DTU test override (GBRAIN_GOOGLE_API_BASE_URL); settings plane out of core (GST-4863)
 src/core/google/file-modes.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/gbrainio-gmail.ts	spawn_import	1	W7: process-wide effects move to src/cli (runs the gbrainio command line the source names, as access.ts runs --token-command)
 src/core/google/google-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -514,6 +515,8 @@ src/core/harness/shared-skills.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/harness/status.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/health-memo.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/health-memo.ts	process_env	2	W6: settings plane out of the core
+src/core/identity/speaker-backfill.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3216 PR 2b reads/writes connector-owned markdown files to splice speaker_owner and verify SHA-256 against the DB snapshot)
+src/core/identity/speaker-backfill.ts	process_env	4	W7: the commit-lock marker (COMMIT_LOCK_ENV) exported to commitAndPush while the lock is held, as in access/policy-git.ts and entities/identity-decisions.ts; it moves with the filesystem boundary
 src/core/image-asset-resolver.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/import-checkpoint.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/import-file.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -529,7 +532,7 @@ src/core/ingestion/sources/inbox-folder.ts	fs_import	2	W7: filesystem boundary m
 src/core/ingestion/sources/markdown-greenfield.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/init-embed-check.ts	process_env	1	W6: settings plane out of the core
 src/core/interaction.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/interaction.ts	process_env	4	W6: settings plane out of the core; +1 GST-3824 L1: ownerWriteAgentMarker default env
+src/core/interaction.ts	process_env	2	W6: settings plane out of the core; +1 GST-3824 L1: ownerWriteAgentMarker default env
 src/core/interaction.ts	als_store	1	GST-4183: a resident owner runs a delegated local CLI call under that caller's agent marker (withDelegatedAgentMarker)
 src/core/last-retrieved.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/ledger/store.ts	module_collection	1	W6: per-engine state (GST-3824 L2: one in-process reservation queue per engine, so concurrent policy_reserve calls in one process wait for the ledger lock instead of failing it)
@@ -1339,7 +1342,6 @@ src/core/policy/post-spool.ts	fs_import	1	W7: filesystem boundary moves to the l
 src/core/policy/store.ts	load_config	1	W6: settings plane out of the core (GST-3824 L1: the trusted local write context of a policy command)
 src/core/rules/admission.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3827 C2: the rule-writer scope of the correct verb and gbrain rules)
 src/core/rules/correct.ts	load_config	1	W6: settings plane out of the core (GST-3827 C2: the trusted local write context of gbrain rules approve and retire, as in policy/store.ts)
-src/core/setup/brain-first-upgrade-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3824 L1: rewrites installed brain-first blocks when the policy line setting changes)
 src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not per brain: its consent, queue and counts live under GBRAIN_HOME/telemetry and work with no brain or engine open (docs/guides/telemetry.md); stays
 src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
 src/core/telemetry/endpoint.ts	process_env	2	opt-in telemetry's address override, GBRAIN_TELEMETRY_URL and GBRAIN_TELEMETRY_KEY, used by tests and the deploy check; no brain or engine is open; stays

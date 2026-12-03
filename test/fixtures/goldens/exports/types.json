@@ -7679,7 +7679,6 @@
           "azure_openai_use_entra?: string | undefined",
           "backup?: { check_enabled?: boolean | string; check_interval_days?: number | string; } | undefined",
           "brain?: { audience?: string; } | undefined",
-          "brain_first?: { policy_line?: string; } | undefined",
           "chat_fallback_chain?: string[] | undefined",
           "chat_fallback_on_refusal?: boolean | undefined",
           "chat_model?: string | undefined",
@@ -8411,6 +8410,7 @@
       {
         "kind": "interface",
         "members": [
+          "abortSignal?: AbortSignal | undefined",
           "inputType?: \"query\" | \"document\" | undefined"
         ],
         "name": "EmbedMultimodalOpts"
@@ -18885,7 +18885,7 @@
         "kind": "type",
         "name": "CatalogTurnOptions",
         "signature": [
-          "{ audience?: \"owner\" | \"others\" | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | \"openclaw\" | undefined; offline?: boolean | undefined; now?: (() => number) | undefined; }"
+          "{ audience?: \"owner\" | \"others\" | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | \"openclaw\" | undefined; offline?: boolean | undefined; env?: NodeJS.ProcessEnv | undefined; now?: (() => number) | undefined; }"
         ]
       },
       {

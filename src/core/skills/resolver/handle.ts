@@ -17,7 +17,7 @@ import { catalogFile } from './paths.ts';
 import { openCatalogIndex, runTurn, type OpenedCatalog, type ResolveOptions, type ResolveResult, type TurnInput, type TurnSource } from './resolve.ts';
 
 export type CatalogHandleOptions = Omit<ResolveOptions, 'catalogs'>;
-export type CatalogTurnOptions = Omit<ResolveOptions, 'catalogs' | 'home' | 'env'>;
+export type CatalogTurnOptions = Omit<ResolveOptions, 'catalogs' | 'home'>;
 
 export interface CatalogHandle {
   /** One turn, as resolveSkills(input, { ...opts, ...turn, catalogs }). */
@@ -28,11 +28,20 @@ export interface CatalogHandle {
 
 const fileId = (path: string): string => { try { const s = statSync(path); return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}`; } catch { return '-'; } };
 
+interface KeptCatalog { id: string; c: OpenedCatalog; refs: number; retired: boolean }
+
 /** Open a warm handle over the named catalogs (none: the only built catalog, as resolveSkills picks it each turn). */
 export function openCatalog(catalogs: string[], opts: CatalogHandleOptions = {}): CatalogHandle {
-  const kept = new Map<string, { id: string; c: OpenedCatalog }>();
+  const kept = new Map<string, KeptCatalog>();
+  const entryOf = new WeakMap<OpenedCatalog['ix'], KeptCatalog>();
   let settings: { key: string; value?: ResolverSettings; error?: unknown } | null = null;
-  const drop = (name: string) => { kept.get(name)?.c.ix.close(); kept.delete(name); };
+  const retire = (name: string) => {
+    const e = kept.get(name);
+    if (!e) return;
+    kept.delete(name);
+    e.retired = true;
+    if (e.refs <= 0) { entryOf.delete(e.c.ix); e.c.ix.close(); }
+  };
   const source: TurnSource = {
     settings(home, env, harness) {
       const key = `${home}|${fileId(join(home, 'config.json'))}|${(env ?? process.env).GBRAIN_SKILLS_NO_AUTOREBUILD}|${harness ?? ''}`;
@@ -45,16 +54,26 @@ export function openCatalog(catalogs: string[], opts: CatalogHandleOptions = {})
     open(home, name) {
       const id = `${home}|${fileId(catalogFile(home, name, 'receipt.json'))}|${fileId(catalogFile(home, name, 'index.bin'))}`;
       const k = kept.get(name);
-      if (k?.id === id) return k.c;
-      drop(name);
+      if (k?.id === id) { k.refs += 1; return k.c; }
+      retire(name);
       const c = openCatalogIndex(home, name);
-      kept.set(name, { id, c });
+      const e: KeptCatalog = { id, c, refs: 1, retired: false };
+      kept.set(name, e);
+      entryOf.set(c.ix, e);
       return c;
     },
-    done(opened) { for (const name of [...kept.keys()]) if (!opened.some(c => c.name === name)) drop(name); },
+    done(opened) {
+      for (const c of opened) {
+        const e = entryOf.get(c.ix);
+        if (!e) continue;
+        e.refs -= 1;
+        if (e.retired && e.refs <= 0) { entryOf.delete(e.c.ix); e.c.ix.close(); }
+      }
+      for (const name of [...kept.keys()]) if (!opened.some(c => c.name === name)) retire(name);
+    },
   };
   return {
     resolve: (input, turn = {}) => runTurn(input, { ...opts, ...turn, catalogs }, source),
-    close: () => { for (const name of [...kept.keys()]) drop(name); },
+    close: () => { for (const name of [...kept.keys()]) retire(name); },
   };
 }

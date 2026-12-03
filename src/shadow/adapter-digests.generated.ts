@@ -167,7 +167,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/effect-worker.ts", "a3b9abd623ebaf8fe3902648232e82641152afb528f0804ed62d0782886d47a7"],
 
-  ["store-members/embed-stale-work.ts", "650c994e4f91a0d0ca09ce14abf26647e0a714bfb55e78bd1507275b2ca7faf4"],
+  ["store-members/embed-stale-work.ts", "9ef740719a3fdd67aa0cd8a92b03a83fe53fe3d3c515265a6a5b1298402ebc64"],
 
   ["store-members/embedding-catalog.ts", "252c1d964631a56e9cbb892784e9362608eafb5fb59a878305eaa159ac105a45"],
 
@@ -367,7 +367,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/notifier.ts", "77133248cfba84a100ee06ae9e5f9c7ca0637aa8cede0f1c774b3efe389df5a6"],
 
-  ["store-members/ontology-repair.ts", "b40ed84f6a7e5e3bcbf35ac60ab07520c3f2132ab783c082d87bcbf2866ecaaa"],
+  ["store-members/ontology-repair.ts", "cb96b375852def7c7e9707bbea0a6dd0269d7dc9b3f2d83912f5f89783b83411"],
 
   ["store-members/ontology.ts", "57ef8a9ff227bc2ab7a21d1840813cb751ffb8b9c81b11003c41f5d8065745d6"],
 

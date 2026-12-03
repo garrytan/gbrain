@@ -173,6 +173,7 @@ async function cmdList(engine: BrainEngine, args: string[]): Promise<void> {
     sortBy: sort,
     limit,
     offset,
+    eligibility: {},
   });
 
   if (json) {
@@ -211,9 +212,9 @@ async function cmdSearch(engine: BrainEngine, args: string[]): Promise<void> {
     const { validateEmbeddingCreds } = await import('../core/embed-preflight.ts');
     validateEmbeddingCreds();
     const queryEmbedding = await embedQueryWithPrefix(engine, query);
-    hits = await engine.searchTakesVector(queryEmbedding, { limit });
+    hits = await engine.searchTakesVector(queryEmbedding, { limit, eligibility: {} });
   } else {
-    hits = await engine.searchTakes(query, { limit });
+    hits = await engine.searchTakes(query, { limit, eligibility: {} });
   }
   if (json) {
     console.log(JSON.stringify(hits, null, 2));

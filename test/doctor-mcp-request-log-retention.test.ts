@@ -56,7 +56,19 @@ describe('mcp_request_log_retention', () => {
     expect(Array.isArray(checks) && checks.map(c => c.name)).toEqual(['mcp_request_log_retention']);
   });
 
+  test('default (unset) reports 90-day retention and warns only once rows past 90 days are waiting', async () => {
+    await seed(2, 1);
+    const fresh = await mcpRequestLogRetentionResult(engine, SMALL);
+    expect(fresh.status).toBe('ok');
+    expect(fresh.details).toMatchObject({ retention_days: 90, rows: 2, rows_past_window: false });
+    await seed(2, 100);
+    const stale = await mcpRequestLogRetentionResult(engine, SMALL);
+    expect(stale.status).toBe('warn');
+    expect(stale.details).toMatchObject({ retention_days: 90, rows_past_window: true });
+  });
+
   test('retention off and a small log: information, nothing to do', async () => {
+    await engine.setConfig(MCP_LOG_RETENTION_KEY, 'off');
     await seed(2, 1);
     const check = await mcpRequestLogRetentionResult(engine, SMALL);
     expect(check).toMatchObject({ status: 'ok', severity: 'info', readiness_state: 'disabled_by_choice' });
@@ -64,6 +76,7 @@ describe('mcp_request_log_retention', () => {
   });
 
   test('retention off past the threshold: warn, and the fix asks the user before any deletion', async () => {
+    await engine.setConfig(MCP_LOG_RETENTION_KEY, 'off');
     await seed(6, 1);
     const check = await mcpRequestLogRetentionResult(engine, SMALL);
     expect(check.status).toBe('warn');
@@ -78,6 +91,7 @@ describe('mcp_request_log_retention', () => {
   });
 
   test('doctor --remediate never runs it: the remediation plan names no retention step', async () => {
+    await engine.setConfig(MCP_LOG_RETENTION_KEY, 'off');
     await seed(6, 1);
     expect((await mcpRequestLogRetentionResult(engine, SMALL)).status).toBe('warn');
     const plan = await computeRemediationPlan(engine, { repairs: { noEmbed: true } });
@@ -94,13 +108,27 @@ describe('mcp_request_log_retention', () => {
     expect(Date.parse((check.details as { pruned_before: string }).pruned_before)).toBeLessThan(Date.now() - 59 * 86_400_000);
   });
 
-  test('retention on but no prune for 48 hours: warn', async () => {
+  test('retention on with overdue rows and no prune for 48 hours: warn', async () => {
     await engine.setConfig(MCP_LOG_RETENTION_KEY, '30');
+    await seed(2, 40);
     await engine.setConfig(MCP_LOG_LAST_PRUNE_KEY, JSON.stringify({ at: new Date(Date.now() - 49 * 3_600_000).toISOString(), deleted: 0, capped: false }));
     const check = await mcpRequestLogRetentionResult(engine, SMALL);
     expect(check.status).toBe('warn');
     expect(check.message).toContain('48 hours');
     expect(check.fix).toBeDefined();
+    expect((check.fix as { why?: string }).why).toContain('configured request-log retention');
+  });
+
+  test('retention on with no prune for 48 hours and no rows past the window: ok (no false-positive warn)', async () => {
+    await engine.setConfig(MCP_LOG_LAST_PRUNE_KEY, JSON.stringify({ at: new Date(Date.now() - 49 * 3_600_000).toISOString(), deleted: 0, capped: false }));
+    const empty = await mcpRequestLogRetentionResult(engine, SMALL);
+    expect(empty.status).toBe('ok');
+    expect(empty.details).toMatchObject({ retention_days: 90, rows: 0, rows_past_window: false });
+
+    await seed(2, 1);
+    const recentOnly = await mcpRequestLogRetentionResult(engine, SMALL);
+    expect(recentOnly.status).toBe('ok');
+    expect(recentOnly.details).toMatchObject({ retention_days: 90, rows: 2, rows_past_window: false });
   });
 
   test('retention on and never pruned: warn only once rows past the window are waiting', async () => {

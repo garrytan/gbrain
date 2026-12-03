@@ -384,6 +384,10 @@ src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block stri
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
 src/core/google/sweep-shared.ts	withStoredFactsFence	field	INLINE	asserts inline (assertInlineBody); importRendered refuses a segmented page first
+src/core/identity/speaker-backfill.ts	markedHash	call:contentHash	INLINE	GST-3216 PR 2b: computes the marked content_hash only for inline connector pages proven by proveStoredSpeakerOwner (segmented pages skip with segmented_unsupported)
+src/core/identity/speaker-backfill.ts	markedHash	field	INLINE	GST-3216 PR 2b: reads compiled_truth/timeline only for inline connector pages proven by proveStoredSpeakerOwner (segmented pages skip with segmented_unsupported)
+src/core/identity/speaker-backfill-proof.ts	proveStoredSpeakerOwner	field	INLINE	GST-3216 PR 2b: checks body_storage === 'segmented' first and skips segmented pages (segmented_unsupported) before scanning inline connector turns
+src/core/identity/speaker-backfill.ts	storedSelect	sql	INLINE	GST-3216 PR 2b: selects body_storage alongside inline columns so proveStoredSpeakerOwner skips segmented pages before reading body text
 src/core/import-file.ts	applyImportTransaction	call:putPage	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importCodeFile	call:putPage	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importFromContent	field	SEGW	lane 1d file (streaming ingest); code/image pages inline

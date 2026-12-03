@@ -1171,8 +1171,9 @@ export class PGLiteEngine implements BrainEngine {
     // hash, load the dump and skip the schema replay. Mismatch or missing
     // file silently falls back to normal init.
     let loadDataDir: Blob | undefined;
-    if (!dataDir && process.env.GBRAIN_PGLITE_SNAPSHOT && !isEmbeddedEngine(this)) {
-      const snapshotResult = tryLoadSnapshot(process.env.GBRAIN_PGLITE_SNAPSHOT);
+    const snapPath = !dataDir && !isEmbeddedEngine(this) ? process.env.GBRAIN_PGLITE_SNAPSHOT : undefined;
+    if (snapPath) {
+      const snapshotResult = tryLoadSnapshot(snapPath);
       if (snapshotResult) {
         loadDataDir = snapshotResult;
         this._snapshotLoaded = true;
@@ -1430,13 +1431,13 @@ export class PGLiteEngine implements BrainEngine {
     const { runMigrations, withSchemaMigrationLock, registeredLatestVersion } = await import('./migrate.ts'); // engine-dynamic-import-ok: initSchema only, keeps the ~220 migration modules off every connect
     await withSchemaMigrationLock(this, async () => {
       await assertSchemaNotAhead(async (q) => (await this.db.query<Record<string, unknown>>(q)).rows, registeredLatestVersion()); // #7776
-      await this.applyForwardReferenceBootstrap();
-      await this.db.exec(getPGLiteSchema(dims, model));
-
-      const { applied } = await runMigrations(this);
-      if (applied > 0) {
-        process.stderr.write(`  ${applied} migration(s) applied\n`);
+      const { tryApplyFreshPgliteSchema } = await import('./pglite-fresh-schema.ts'); // engine-dynamic-import-ok: initSchema only, keeps the fresh-brain schema blob off non-init connects
+      if (!await tryApplyFreshPgliteSchema(this.db, this, dims, model, registeredLatestVersion(), process.env)) {
+        await this.applyForwardReferenceBootstrap();
+        await this.db.exec(getPGLiteSchema(dims, model));
       }
+      const { applied } = await runMigrations(this);
+      if (applied > 0) process.stderr.write(`  ${applied} migration(s) applied\n`);
     });
     await registerManagedFilesystemEngine(this, this._savedConfig?.database_path);
   }

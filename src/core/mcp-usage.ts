@@ -38,8 +38,8 @@
  * starter-set derivation + advisor fit findings. The threshold and op set are
  * exported so consumers cite one definition.
  *
- * Retention (src/core/mcp-request-log-retention.ts): an opt-in prune removes
- * rows past cycle.purge.mcp_request_log_retention_days (never fewer than 30
+ * Retention (src/core/mcp-request-log-retention.ts): default 90-day prune removes
+ * rows past cycle.purge.mcp_request_log_retention_days (0/off disables; never fewer than 30
  * days, so the built-in 30-day windows stay complete) and never the
  * AUDIT_LOG_OPERATIONS rows. Coverage reads the newest pruned row
  * (mcp_request_log_rollup.pruned_through); a brain that never pruned reports

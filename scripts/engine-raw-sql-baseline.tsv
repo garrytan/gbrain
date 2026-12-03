@@ -248,6 +248,7 @@ src/core/extract-timeline-from-meetings.ts	execute_raw	5
 src/core/extraction-lag.ts	execute_raw	1
 src/core/facts/derivation-inputs.ts	execute_raw	1	#9653: releaseHiddenMoment, a delete of an already-hidden page ends the automatic purge hold
 src/core/facts/held-fact-move.ts	execute_raw	1
+src/core/facts/owner-relink.ts	execute_raw	9	GST-3216 PR 2b: owner fact relink and approved owner-entity moves read/lock/update derived conversation fact rows and supersession graphs across facts/sources; converts behind typed facts engine methods with conversation-relink.ts
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
 src/core/feedback/store.ts	execute_raw	7
@@ -274,6 +275,8 @@ src/core/grants/service.ts	sql_template	11	+1: stampReadShared writes oauth_clie
 src/core/guard-ledger-checks.ts	execute_raw	3
 src/core/guests/sources.ts	execute_raw	2	came from master #9625 (shared company brains: owner setup, member keys), which landed after this ratchet was cut
 src/core/heal-audit.ts	execute_raw	3
+src/core/identity/owner-entity-record.ts	execute_raw	4	GST-3216 PR 2b: reads, locks before prune, and atomically records the per-source owner entity choice in op_checkpoints joined against active sources and derived facts; moves behind typed checkpoint/identity reads with identity/owner.ts
+src/core/identity/speaker-backfill.ts	execute_raw	8	GST-3216 PR 2b: preview-first speaker_owner backfill reads connector pages, updates locked pages.frontmatter + facts.source_session audit keys and carries extract_atoms_page_state/chronicle_page_state without moving extraction watermarks; moves behind typed identity/page methods with speaker-owner.ts
 src/core/identity/speaker-owner.ts	execute_raw	2	GST-3216 PR 2: the speaker-owner trust read joins a page's live revision to its write request, source kind and member bindings in one statement, and the connector stamp reads a source's bound members; both move behind typed reads when the access and journal tables get engine methods
 src/core/imessage/imessage-source.ts	execute_raw	2	#9634, pre-ratchet: reads the source row (incarnation, local_path, config), checks a page slug exists, and stamps sources.last_sync_at/newest_content_at; no typed engine method exists yet
 src/core/import-identity.ts	execute_raw	1

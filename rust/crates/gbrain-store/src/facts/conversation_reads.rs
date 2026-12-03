@@ -52,7 +52,7 @@
 //! - `countEmbeddedFactsAmong(sourceId, ids)`: how many of the distinct `ids` are rows of the
 //!   source with an embedding.
 
-use super::conversation::{ConversationPageArgs, derived_row, relinked};
+use super::conversation::{ConversationPageArgs, derived_row, relinked, speaker_unknown};
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
 use super::{
@@ -637,7 +637,7 @@ impl Store {
         let now = self.env.now_micros();
         Ok(conversation_page_rows(&*read, a)?
             .into_iter()
-            .filter(|row| row.entity_slug.is_none() && row.active(now))
+            .filter(|row| row.entity_slug.is_none() && row.active(now) && !speaker_unknown(row))
             .map(|row| Value::Object(relink_row(&row)))
             .collect())
     }

@@ -108,10 +108,15 @@ function managedImportPathChecks(sourcePath: string): void {
     throw opError('invalid_params', 'The import path must be a well-formed source-relative path.',
       `${JSON.stringify(sourcePath)} is absolute, climbs out with "..", or has a malformed segment, so it was not imported. Rename the file or import it from inside the source root.`);
   }
-  if (isReservedSkillBundlePath(sourcePath)) {
-    throw opError('skill_bundle_required', 'Import cannot publish skill paths. Use the shared skill publisher.',
-      `${sourcePath} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
-  }
+  const reserved = reservedSkillPathRefusal(sourcePath);
+  if (reserved) throw reserved;
+}
+
+/** The `skill_bundle_required` refusal for a reserved skill path, or null. Managed import applies it to the slug path and to the canonical target path. */
+export function reservedSkillPathRefusal(path: string): OperationError | null {
+  if (!isReservedSkillBundlePath(path)) return null;
+  return opError('skill_bundle_required', 'Import cannot publish skill paths. Use the shared skill publisher.',
+    `${path} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
 }
 
 export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string } {
