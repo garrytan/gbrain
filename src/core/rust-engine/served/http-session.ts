@@ -37,6 +37,11 @@ export function rustHttpServing(engine: HttpEngine): boolean {
   return storelessFront(engine) !== null;
 }
 
+/** The credential the handler's bearer check verified (AuthInfo.principal): its kind and id. */
+type Credential = { kind?: unknown; id?: unknown };
+type OwnerGateEngine = { getConfig(key: string): Promise<string | null>;
+  readActiveAccessTokenByHash?: (hash: string, caller: 'transport') => Promise<Record<string, unknown> | null> };
+
 type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRunner;
 
 /**
@@ -47,7 +52,7 @@ type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRu
  * this process takes the brain over waits for the store, so it is gated as the store decides, never let through ungated.
  */
 export async function withHttpPrincipalSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
-  member?: { id?: unknown } | null, grantRevision?: number): Promise<T> {
+  member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null): Promise<T> {
   const rust = engine as HttpEngine & { addon?: object };
   // A process taking the brain over is already the owner but has no store yet, so neither a store nor a storeless front
   // would decide: wait for the open, then decide on the store. A store that fails to open refuses with its own error.
@@ -57,7 +62,7 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
   if (!rustHttpServing(rust)) return fn(undefined);
   const store = rust.openStoreIfOpen?.('serveHttp');
   const front = store ? null : storelessFront(rust);
-  if (front) return fn(await ownerOnlyGate(engine as { getConfig(key: string): Promise<string | null> }, front, member));
+  if (front) return fn(await ownerOnlyGate(engine as OwnerGateEngine, front, member, bearer, grantRevision, credential));
   const { openPrincipalSession } = await import('../principal-session.ts');
   let opened: Awaited<ReturnType<typeof openPrincipalSession>> | null = null;
   let refusal: unknown = null;
@@ -72,10 +77,12 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
 
 /**
  * The owner-only gate (A1) on a front with no store to open a principal session in: a served client, or a second
- * process on the brain host that is the owner's client. The request's credential gets in only when it is bound to the
- * brain's owner member (`access.owner_member`, read from the store's owner and normalized as every other owner check
+ * process on the brain host that is the owner's client. The request's credential gets in only when it is a legacy
+ * access token (never an OAuth client's) bound to the brain's owner member (`access.owner_member`, read from the store's owner and normalized as every other owner check
  * reads it: trimmed, ill-formed is no owner; a fault reading it refuses with that fault, so a retryable error never
- * reads as `permission_denied`). The owner's calls then go on as they did
+ * reads as `permission_denied`). The key's row is read again through the owner's store on every call, as the store's own
+ * scope revalidates (Scope::revalidate): a revoked key, one bound to another member since the handler's check, or one at
+ * another grant revision is refused, so no earlier verification outlives a revoke or a rebind. The owner's calls then go on as they did
  * before: a served client sends them as remote calls under the owner's narrowing record, and an owner's client runs
  * them with no session (undefined), so the dispatcher still builds the owner's caller record and sends it over the
  * owner socket; an empty session there would drop that record and leave the owner only world pages. Every other
@@ -85,13 +92,24 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
  * send that member's reads across the owner socket as hand reads the owner does not yet scope by itself. Members get in
  * on the process that owns the store, which opens the store's session for them.
  */
-async function ownerOnlyGate(engine: { getConfig(key: string): Promise<string | null> }, front: 'served' | 'owner_client',
-  member: { id?: unknown } | null | undefined): Promise<SessionLike | undefined> {
+async function ownerOnlyGate(engine: OwnerGateEngine, front: 'served' | 'owner_client', member: { id?: unknown } | null | undefined,
+  bearer: string | undefined, grantRevision: number | undefined, credential: Credential | null | undefined): Promise<SessionLike | undefined> {
   const { readOwnerMemberId } = await import('../../access/owner.ts');
   let owner: string | null;
   try { owner = await readOwnerMemberId(engine); } catch (error) { return { run: () => Promise.reject(error) }; }
-  if (owner && typeof member?.id === 'string' && member.id === owner) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };
+  let live = false;
+  if (owner && typeof member?.id === 'string' && member.id === owner && credential?.kind === 'legacy_token' && typeof credential.id === 'string' && bearer && engine.readActiveAccessTokenByHash) {
+    try { live = ownerKeyIsLive(await engine.readActiveAccessTokenByHash((await import('../../utils.ts')).hashToken(bearer), 'transport'), owner, credential.id, grantRevision); }
+    catch (error) { return { run: () => Promise.reject(error) }; }
+  }
+  if (live) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };
   const { denied } = await import('../principal-session.ts');
   const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);
   return { run: () => Promise.reject(refusal) };
+}
+
+/** Whether the key's row, just read, is still the owner's own live key: the id the handler saw, not revoked, bound to the owner, at the revision the handler saw. */
+function ownerKeyIsLive(row: Record<string, unknown> | null, owner: string, id: string, grantRevision: number | undefined): boolean {
+  return row !== null && String(row.id) === id && (row.revoked_at ?? null) === null && row.member_id === owner
+    && (grantRevision === undefined || Number(row.grant_revision ?? 0) === grantRevision);
 }

@@ -130,7 +130,7 @@ function ownerClientOf(capabilities: string[]): RustEngine {
   // As the owner-ipc client does: the engine reports the owner's capabilities less the hello-only remote check.
   return Object.assign(engine, { kind: 'rust', capabilities: new Set(ownerEngineCapabilities(capabilities)), _store: null, _claiming: false,
     _owner: { role: 'client', connection: { hello: { capabilities } } },
-    getConfig: async (key: string) => (key === 'access.owner_member' ? 'owner-example' : null) }) as unknown as RustEngine;
+    getConfig: async (key: string) => (key === 'access.owner_member' ? 'owner-example' : null), readActiveAccessTokenByHash: tokenReader(() => liveRow()) }) as unknown as RustEngine;
 }
 
 describe('an owner\'s client reads the owner\'s mode from its hello (the real RustEngine getter)', () => {
