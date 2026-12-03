@@ -21,6 +21,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { chat, thinkingOffOutputCap } from '../ai/gateway.ts';
+import { isNativeAnthropicAdaptiveOnly } from '../ai/thinking-off.ts';
 import { parseModelJSON } from '../eval-shared/json-repair.ts';
 import { aggregate, slotFormatFailure, type SlotResult, type AggregateResult } from './aggregate.ts';
 import {
@@ -37,6 +38,7 @@ import { estimateCost, getPricing, unpricedUnderCapError, unpricedWarning } from
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { DEFAULT_CYCLES_NONTTY } from '../eval/cycle-default.ts';
+import { DEFAULT_ALIASES, TIER_DEFAULTS } from '../model-config.ts';
 
 /**
  * Three distinct providers (uncorrelated judge blind spots). Every entry MUST
@@ -57,18 +59,44 @@ function correctionPrompt(prompt: string, formatFailure: string): string {
 
 /** Each judge call's requested output cap; `judgeCallCostUsd` prices the cap `chat()` actually sends. */
 export const JUDGE_MAX_TOKENS = 2000;
+/** Output cap for native Anthropic adaptive-only judges (Opus 5.5, Fable 5.x); mirrors grade-takes.ts. */
+export const JUDGE_ADAPTIVE_MAX_TOKENS = 4096;
 /** Assumed judge prompt size for the pre-call projection (real usage is counted after each call). */
 const PROJECTED_INPUT_TOKENS = 5000;
 
+export interface TakesJudgeCallOptions {
+  maxTokens: number;
+  thinking?: 'off';
+  providerOptions?: { anthropic: { thinking: { type: 'adaptive' }; effort: 'low' } };
+  budgetedOutputTokens: number;
+}
+
+/** Resolve chat options and budgeted output cap for one takes-quality judge call. */
+export function resolveTakesJudgeCallOptions(modelId: string, requestedMaxTokens: number = JUDGE_MAX_TOKENS): TakesJudgeCallOptions {
+  if (isNativeAnthropicAdaptiveOnly(modelId)) {
+    const cap = Math.max(requestedMaxTokens, JUDGE_ADAPTIVE_MAX_TOKENS);
+    return {
+      maxTokens: cap,
+      providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
+      budgetedOutputTokens: cap,
+    };
+  }
+  return {
+    maxTokens: requestedMaxTokens,
+    thinking: 'off',
+    budgetedOutputTokens: thinkingOffOutputCap(modelId, requestedMaxTokens),
+  };
+}
+
 /** Worst-case price of one judge call (or correction) to `modelId`, or null when unpriced. */
 export function judgeCallCostUsd(modelId: string, overrides?: PricingOverrides): number | null {
-  return estimateCost(modelId, PROJECTED_INPUT_TOKENS, thinkingOffOutputCap(modelId, JUDGE_MAX_TOKENS), overrides);
+  return estimateCost(modelId, PROJECTED_INPUT_TOKENS, resolveTakesJudgeCallOptions(modelId).budgetedOutputTokens, overrides);
 }
 
 export const DEFAULT_MODEL_PANEL = [
-  'openai:gpt-5.2',
-  'anthropic:claude-opus-4-7',
-  'google:gemini-3.5-flash-lite',
+  DEFAULT_ALIASES.gpt!,
+  TIER_DEFAULTS.deep,
+  DEFAULT_ALIASES.gemini!,
 ] as const;
 
 export interface RunOpts {
@@ -144,14 +172,16 @@ async function callOneModel(
   abortSignal?: AbortSignal,
 ): Promise<SlotResult & { _usage?: { input_tokens: number; output_tokens: number } }> {
   try {
+    const callOpts = resolveTakesJudgeCallOptions(modelId);
     const result = await chat({
       model: modelId,
       system: 'You are an evaluation judge. Return strict JSON in the requested shape. Do not include markdown fences in your final response.',
       messages: [{ role: 'user', content: systemPrompt }],
-      maxTokens: JUDGE_MAX_TOKENS,
+      maxTokens: callOpts.maxTokens,
       abortSignal,
       allowFallback: false,
-      thinking: 'off',
+      ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
+      ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
     });
     try {
       const parsed = parseModelJSON(result.text);
@@ -200,7 +230,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
     process.stderr.write(`${unpricedWarning(m)}\n`);
   }
   for (const m of models) {
-    const cap = thinkingOffOutputCap(m, JUDGE_MAX_TOKENS);
+    const cap = resolveTakesJudgeCallOptions(m).budgetedOutputTokens;
     if (cap === JUDGE_MAX_TOKENS) continue;
     process.stderr.write(
       `[eval takes-quality] note: ${m} cannot turn thinking off; its calls send and are priced at a ${cap}-token output cap\n`,
