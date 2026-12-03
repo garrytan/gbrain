@@ -373,8 +373,7 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   const unquoted = unquotedFrontmatter(content, bodyUnquoted, slug);
   const summarized = /, arguments omitted\]/.test(unquoted);
   if (!summarized && unquoted === content) return unquoted;
-  const [stored] = await engine.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null; title: string | null; frontmatter: unknown; body_storage: string | null }>(
-    'SELECT id, type, trust_tier, title, frontmatter, body_storage FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  const stored = await engine.readStoredPageHead(sourceId, slug);
   let cachedBody: Awaited<ReturnType<typeof readStoredBody>> | undefined;
   const loadBody = async () => (cachedBody === undefined ? (cachedBody = await readStoredBody(engine, sourceId, slug)) : cachedBody);
   // Compared with the stored body's tool calls; a segmented page reads NULL inline columns, so its summarized round trip is refused.
@@ -393,7 +392,7 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   }
   const body = await loadBody();
   const storedMeetingOwn = stored.type === 'meeting' && !quotesTier(stored.trust_tier)
-    && await isOperatorAuthoredMeetingEdition(engine, { pageId: Number(stored.id) },
+    && await isOperatorAuthoredMeetingEdition(engine, { pageId: stored.id },
       { type: stored.type, frontmatter: stored.frontmatter, compiled_truth: body?.compiled_truth, timeline: body?.timeline, body_storage: stored.body_storage }, stored.trust_tier);
   if ((isQuotedPageType(stored.type) && !storedMeetingOwn) || quotesTier(stored.trust_tier)) return unquoted;
   // An owner-tier page (or verified operator-authored meeting note) keeps a fence naming it only when its stored body already holds one:
