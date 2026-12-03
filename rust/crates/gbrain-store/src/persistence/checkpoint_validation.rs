@@ -49,11 +49,11 @@ pub struct OpenPassWorkSpec {
 const LIST_LIMIT: usize = 20;
 
 /// `r.worktree_id = $1::uuid`.
-fn on_worktree(r: &RequestRecord, worktree: &str) -> bool {
+pub(super) fn on_worktree(r: &RequestRecord, worktree: &str) -> bool {
     json_text(r.extra.get("worktree_id")).is_some_and(|w| w.eq_ignore_ascii_case(worktree))
 }
 
-fn has_recovery(r: &RequestRecord) -> bool {
+pub(super) fn has_recovery(r: &RequestRecord) -> bool {
     !extra_is_null(r, "recovery")
 }
 
@@ -65,7 +65,7 @@ fn is_page_kind(r: &RequestRecord) -> bool {
     )
 }
 
-fn is_open(r: &RequestRecord) -> bool {
+pub(super) fn is_open(r: &RequestRecord) -> bool {
     matches!(r.state.as_str(), "queued" | "running" | "recovering")
 }
 

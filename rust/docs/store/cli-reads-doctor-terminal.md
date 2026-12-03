@@ -25,24 +25,27 @@ Differences from the SQL a caller can see on a Rust brain:
 
 - The 5-second statement and connection deadline is not enforced. The members take the same `opts` (`timeoutMs`, `signal`) the SQL
   path uses, and the Rust members ignore them, so a slow read there is unbounded.
-- Recovery records, pass bindings and the managed-sync pass row have no writer on a Rust brain, so cross-arm only the Rust unit
-  tests (`cargo test -p gbrain-store cli_reads_doctor_terminal`) cover recovery and the archived-source window; the parity case
-  seeds every other column.
+- The grouped-aggregate parity case does not seed recovery records, so cross-arm only the Rust unit tests
+  (`cargo test -p gbrain-store cli_reads_doctor_terminal`) cover recovery and the archived-source window; the parity case seeds every
+  other column.
 
-## Members the TypeScript side answers empty
+## Open-pass blockers
 
-`persistence_source_bindings` and the managed-sync pass row are written only through `executeRaw`, which a Rust brain refuses, so
-no open managed-sync pass exists there. `listOpenPassCheckpointBlockers` answers `[]` in TypeScript with no store call, which is
-what the same read finds on a PGLite brain nothing has written to.
+Served from the store (`rust/crates/gbrain-store/src/persistence/pass_blockers.rs`), over the same records the checkpoint validation
+reads (see "Checkpoint validation" in [persistence.md](persistence.md)):
 
-`listWorktreeBlockerRequests` also answers `[]` with no store call, but that is a gap, not a guarantee: native requests can name a
-worktree (see "Checkpoint validation" in [persistence.md](persistence.md)), and a worktree's recovery records or pending sync
-requests are not listed by this member. The store side that does see them is `readIncompleteSyncReceipt`,
-`readIncompleteSyncReceiptRows` and `readOpenPassWork`.
+| JS | Reads |
+| --- | --- |
+| `brain.listOpenPassCheckpointBlockers({ passOp, sourceIds })` | `{ source_id, worktree_id, checkpoint }` for each non-archived source (in `sourceIds` when given) bound at its current incarnation whose pass row (`passOp`, fingerprint `<source>:<incarnation>`) has `telemetry.outcome = 'open'` and has a `managed_sync_checkpoint` request pending (`queued`, `running`, `recovering`) on the bound worktree with `intent.passId` equal to the row's `telemetry.pass_id` |
+| `brain.listWorktreeBlockerRequests({ worktreeId, checkpoint })` | up to 20 requests of the worktree that hold a recovery record and up to 20 pending `managed_sync_import`, `managed_sync_delete` or `managed_sync_checkpoint` requests other than `checkpoint`, one `{ request_id, slug, state, code, recovery }` per request, the recovery row when a request is both |
 
-| JS | Resolves | Reads |
-| --- | --- | --- |
-| `brain.listOpenPassCheckpointBlockers(passOp, sourceIds)` | `[]` | the open managed-sync pass checkpoints, for `readCheckpointBlockerMap` |
-| `brain.listWorktreeBlockerRequests(worktreeId, checkpoint)` | `[]` (not read from the store) | the requests that hold one worktree checkpoint |
+The binding is the source's `persistence_source_bindings` row, the pass row is the source's `op_checkpoints` row, and a request
+names a worktree through the `worktree_id` stored beside its record. A brain with no binding, no open pass or no request on the
+worktree answers `[]`, as Postgres answers a database nothing has written to. `worktreeId` is checked as the statement's `::uuid`
+cast checks it; `checkpoint` is compared as text, so another spelling of the id is another id. Postgres fixes no order for either
+read: the store answers the pass read by source id and the checkpoint request's sequence, and the worktree read by request id, as
+`DISTINCT ON (request_id)` orders it. `readCheckpointBlockerMap` reaches `listWorktreeBlockerRequests` only through a row of
+`listOpenPassCheckpointBlockers`, so the two are served together.
 
-`test/engine-parity/doctor-terminal.test.ts` runs all four members on PGLite, Postgres and Rust and compares them.
+`test/engine-parity/doctor-terminal.test.ts` runs all four members on PGLite, Postgres and Rust and compares them; the open-pass case
+seeds a worktree, a source binding, a pass row and requests, so it runs on an arm that reports `managed_persistence`.

@@ -151,7 +151,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-tallies.ts", "d18bf3c715cbb1aeeabb8c0082155fbed1acb7e3d087a97ec6dce52b7a547b4c"],
 
-  ["store-members/doctor-terminal.ts", "e64f4d5912f54c2a308b26ff79de1d8862e0cb8f62cf20dfa4315f570022e984"],
+  ["store-members/doctor-terminal.ts", "10aab4e8ebb441313207d4c51e74dafdaa949f6fed7663539e0ca8ba6f3c8d91"],
 
   ["store-members/dream-config.ts", "3764079f76917f38ce885d91e2e25436ad4b52dff58d1f8d8cdc4aa8bff64668"],
 

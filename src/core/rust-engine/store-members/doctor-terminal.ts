@@ -2,13 +2,14 @@
  * Doctor terminal reads (src/core/engine-sql/doctor-terminal.ts) on the Rust engine
  * (rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs, rust/docs/store/cli-reads-doctor-terminal.md).
  *
- * Served from the store: the grouped aggregate and the drill-down batch, which read the request journal. The classification
- * rules the SQL splices from TypeScript constants (`terminalRules`) go in with each call, so the store tests the same
- * strings the PGLite and Postgres statements do.
+ * Served from the store: the grouped aggregate and the drill-down batch, which read the request journal, and the open-pass
+ * blocker reads, which read the source bindings, the managed-sync pass row and the requests that name a worktree. The
+ * classification rules the SQL splices from TypeScript constants (`terminalRules`) go in with each call, so the store tests
+ * the same strings the PGLite and Postgres statements do.
  *
- * Empty, no writer: the open-pass blocker reads need `persistence_source_bindings` rows and the managed-sync pass row,
- * which only `executeRaw` writes and a Rust brain refuses. They answer `[]` in TypeScript without a store call, which is
- * what the same read finds on a PGLite brain nothing has written to.
+ * A brain with no binding, no pass row or no request on a worktree answers `[]`, which is what the same read finds on a
+ * PGLite brain nothing has written to. One that has them answers the rows PGLite and Postgres answer (rust/docs/store/
+ * cli-reads-doctor-terminal.md, "Open-pass blockers").
  */
 import type { BrainEngine } from '../../engine.ts';
 import { PAGE_REMOVAL_OPERATIONS, CONNECTOR_RETRY_LINEAGE_MAX_DEPTH, CONNECTOR_WRITE_KIND_LIST, LEGACY_PUBLICATION_PREFIX, TERMINAL_FIXED_IN } from '../../persistence/terminal-constants.ts';
@@ -29,8 +30,16 @@ function terminalRules() {
   };
 }
 
-export const listOpenPassCheckpointBlockers: Member<'listOpenPassCheckpointBlockers'> = async () => [];
-export const listWorktreeBlockerRequests: Member<'listWorktreeBlockerRequests'> = async () => [];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const listOpenPassCheckpointBlockers: Member<'listOpenPassCheckpointBlockers'> = (brain, passOp, sourceIds) =>
+  storeCall({ member: 'listOpenPassCheckpointBlockers' }, () => brain.listOpenPassCheckpointBlockers({ passOp, sourceIds: sourceIds ? [...sourceIds] : null }));
+
+/** The statement casts the worktree to uuid, so a value that is not one refuses with the cast's message, as on Postgres. */
+export const listWorktreeBlockerRequests: Member<'listWorktreeBlockerRequests'> = async (brain, worktreeId, checkpoint) => {
+  if (!UUID.test(worktreeId)) throw new Error(`invalid input syntax for type uuid: "${worktreeId}"`);
+  return await storeCall({ member: 'listWorktreeBlockerRequests' }, () => brain.listWorktreeBlockerRequests({ worktreeId, checkpoint }));
+};
 
 export const readTerminalFailureGroups: Member<'readTerminalFailureGroups'> = (brain, query) =>
   storeCall({ member: 'readTerminalFailureGroups' }, () => brain.readTerminalFailureGroups({ ...query, sourceIds: query.sourceIds ? [...query.sourceIds] : null, rules: terminalRules() }));

@@ -654,6 +654,9 @@ sequence order. A worktree or own-request id that is not a uuid refuses with the
 index that is not an integer refuses with the integer cast message. The caller maps a statement
 timeout to `checkpoint_validation_timeout`; the store has none.
 
+`brain.listWorktreeBlockerRequests` and `brain.listOpenPassCheckpointBlockers` (the doctor's checkpoint blocker map) read the same
+requests and are described in [cli-reads-doctor-terminal.md](cli-reads-doctor-terminal.md), "Open-pass blockers".
+
 ## Identity-downgrade read
 
 `brain.readIdentityDowngradeRows({ op, sourceIds })` answers `readIdentityDowngradeRows`
