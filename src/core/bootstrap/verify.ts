@@ -34,7 +34,7 @@ import { unpurgePage } from '../persistence/page-purge.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
 import { pendingReceiptOf, pollCommand, resolveCliWriteWaitMs, WRITE_WAIT_ENV } from '../persistence/write-wait.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from '../spawn.ts';
 import { join, relative, resolve } from 'node:path';
@@ -201,17 +201,111 @@ deterministic edge to extract.
 <!--- gbrain:facts:end -->
 `;
 
-const VERIFY_PROBE_TITLES = new Set(['Bootstrap Verify Probe', 'Bootstrap Verify Probe Entity']);
+/** Everything after the frontmatter block: the text put_page stores and write-through materializes verbatim. */
+const probeBody = (content: string): string => content.slice(content.indexOf('\n---\n', 3) + 5).trim();
 
-function isVerifyProbePage(page: { title?: string | null }): boolean {
-  return Boolean(page.title && VERIFY_PROBE_TITLES.has(page.title));
+/** What proves a page or file is a verify probe: this slug's exact title AND its whole body, which holds the unique marker
+ * (the magic token; the entity's "Anchor page for the `gbrain bootstrap verify` graph-floor probe" line). Never the title alone. */
+const PROBE_PROOF: Readonly<Record<string, { title: string; body: string }>> = {
+  [VERIFY_PROBE_SLUG]: { title: 'Bootstrap Verify Probe', body: probeBody(PROBE_CONTENT) },
+  [VERIFY_PROBE_ENTITY_SLUG]: { title: 'Bootstrap Verify Probe Entity', body: probeBody(PROBE_ENTITY_CONTENT) },
+};
+const PROBE_FILE_MAX_BYTES = 64 * 1024;
+
+/** True when markdown text carries the probe title of `slug` and its whole probe body. */
+export function isProbeMarkdown(text: string, slug: string): boolean {
+  const proof = PROBE_PROOF[slug];
+  if (!proof) return false;
+  const norm = text.replace(/\r\n/g, '\n');
+  return /^title:[ \t]*(['"]?)(.*?)\1[ \t]*$/m.exec(norm)?.[2] === proof.title && norm.includes(proof.body);
 }
 
-/** Check whether a live non-probe user page already occupies either fixed verify slug. */
-async function findNonProbeConflict(engine: BrainEngine, sourceId: string): Promise<string | null> {
-  for (const slug of [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG]) {
+/** True when `filePath` is a regular file holding the verify probe of `slug`; a symlink, directory, oversized or unreadable entry is not. */
+export function isProbeMarkdownOnDisk(filePath: string, slug: string): boolean {
+  try {
+    const st = lstatSync(filePath);
+    return st.isFile() && st.size <= PROBE_FILE_MAX_BYTES && isProbeMarkdown(readFileSync(filePath, 'utf8'), slug);
+  } catch { // silent-read-ok: an entry that cannot be read is not proven a probe, so callers preserve it
+    return false;
+  }
+}
+
+/** A file or link at `path` (a dangling symlink included) that is not the probe of `slug`. A directory is neither: put_page fails on it and nothing unlinks it. */
+function nonProbeFileAt(path: string, slug: string): boolean {
+  try {
+    return !lstatSync(path).isDirectory() && !isProbeMarkdownOnDisk(path, slug);
+  } catch { // silent-read-ok: ENOENT is the answer
+    return false;
+  }
+}
+
+/** The one file a probe slug maps to on disk, or null: the source's write target, else the contained probe dir when no repo is configured. */
+async function probeFileTarget(engine: BrainEngine, slug: string, sourceId: string, probeDir: string | null): Promise<string | null> {
+  try {
+    const target = await resolvePageWriteTarget(engine, slug, sourceId, { includeDeleted: true });
+    if (target.ok) return target.filePath;
+    if (target.skipped === 'no_repo_configured' && probeDir !== null && isHostAbsolutePath(probeDir)) {
+      const candidate = join(probeDir, `${slug}.md`);
+      if (isWriteTargetContained(candidate, probeDir)) return candidate;
+    }
+  } catch { // silent-read-ok: write-target resolution failed; no unchecked filesystem path is touched
+  }
+  return null;
+}
+
+/** Content proof for a stored page: the probe title of this slug plus the probe body, read back through get_page. */
+async function isVerifyProbePage(engine: BrainEngine, sourceId: string, slug: string, page: { title?: string | null }): Promise<boolean> {
+  if (page.title !== PROBE_PROOF[slug]?.title) return false;
+  try {
+    const read = (await findOp('get_page').handler(localCtx(engine, sourceId), {
+      slug, source_id: sourceId, include_content: true, include_deleted: true,
+    })) as { content?: unknown; resolved_slug?: unknown } | null;
+    return typeof read?.content === 'string' && read.resolved_slug === undefined && isProbeMarkdown(read.content, slug);
+  } catch { // silent-read-ok: a body that cannot be read is not proven a probe, so the page is preserved
+    return false;
+  }
+}
+
+/** What put_page stored for a probe this run wrote. */
+interface ProbeWrite { revision: string; contentHash: string | null }
+
+/** Record a probe this run just wrote, only while the stored page is still that probe. */
+async function recordProbeWrite(engine: BrainEngine, sourceId: string, slug: string, written: Map<string, ProbeWrite>): Promise<void> {
+  try {
     const snap = await engine.readPageSnapshot(slug, { sourceId });
-    if (snap && !snap.page.deleted_at && !isVerifyProbePage(snap.page)) return slug;
+    if (snap && await isVerifyProbePage(engine, sourceId, slug, snap.page)) {
+      written.set(slug, { revision: snap.revision, contentHash: snap.page.content_hash ?? null });
+    }
+  } catch { // silent-read-ok: without a record, cleanup falls back to the content proof
+  }
+}
+
+/** Is the stored page still a verify probe: the revision or content hash this run wrote, else the content proof. */
+async function stillVerifyProbe(
+  engine: BrainEngine,
+  sourceId: string,
+  slug: string,
+  snap: { revision: string; page: { title?: string | null; content_hash?: string } },
+  write?: ProbeWrite,
+): Promise<boolean> {
+  if (write && (snap.revision === write.revision || (write.contentHash !== null && snap.page.content_hash === write.contentHash))) return true;
+  return isVerifyProbePage(engine, sourceId, slug, snap.page);
+}
+
+/** Why verify must not run: a page (live or soft-deleted) or a file that is not a verify probe already occupies a fixed probe slug or its path. */
+async function findNonProbeConflict(engine: BrainEngine, ws: string, sourceId: string, brainDir?: string | null): Promise<string | null> {
+  const probeDir = brainDir === undefined ? join(ws, 'brain') : brainDir;
+  for (const slug of [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG]) {
+    const snap = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    if (snap && !(await isVerifyProbePage(engine, sourceId, slug, snap.page))) {
+      return snap.page.deleted_at
+        ? `a deleted user page occupies verify probe slug '${slug}' in source '${sourceId}' — restore and move it, or purge it, before running verify`
+        : `existing user page occupies verify probe slug '${slug}' in source '${sourceId}' — rename or move it before running verify`;
+    }
+    const file = await probeFileTarget(engine, slug, sourceId, probeDir);
+    if (file && nonProbeFileAt(file, slug)) {
+      return `existing file ${file} sits where verify probe '${slug}' in source '${sourceId}' is written and is not a verify probe — move it before running verify`;
+    }
   }
   return null;
 }
@@ -225,8 +319,10 @@ async function sweepProbeLeftovers(engine: BrainEngine, ws: string, sourceId: st
 
 /**
  * Hard-delete probe-owned pages, their confined files, and their fence facts;
- * returns one warning per page that could not be removed. Never deletes a live
- * user page whose content does not match a verify probe, and never unlinks a
+ * returns one warning per page or file that was not removed. A stored page is
+ * deleted only while it is still a verify probe (the revision or content hash
+ * this run wrote, else the content proof), and a file only while it holds probe
+ * markdown: anything another writer put there is preserved. Never unlinks a
  * relative or refused filesystem target.
  */
 async function removeProbes(
@@ -234,7 +330,7 @@ async function removeProbes(
   ws: string,
   sourceId: string,
   brainDir?: string | null,
-  ownedSlugs?: ReadonlySet<string>,
+  written?: ReadonlyMap<string, ProbeWrite>,
 ): Promise<string[]> {
   const warnings: string[] = [];
   const managed = await managedPersistenceEnabled(engine);
@@ -246,24 +342,12 @@ async function removeProbes(
       snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
     } catch { // silent-read-ok: pre-migration brain without pages snapshot falls through to best-effort delete
     }
-    if (!ownedSlugs?.has(slug) && snapshot && !snapshot.page.deleted_at && !isVerifyProbePage(snapshot.page)) {
-      warnings.push(`${slug}: preserved existing non-probe page`);
+    if (snapshot && !(await stillVerifyProbe(engine, sourceId, slug, snapshot, written?.get(slug)))) {
+      warnings.push(`${slug}: preserved a page that is not a verify probe${written?.has(slug) ? ' (it replaced the probe during this run)' : ''}`);
       continue;
     }
     cleanedSlugs.push(slug);
-    let fileToUnlink: string | null = null;
-    if (!managed) {
-      try {
-        const target = await resolvePageWriteTarget(engine, slug, sourceId, { includeDeleted: true });
-        if (target.ok) {
-          fileToUnlink = target.filePath;
-        } else if (target.skipped === 'no_repo_configured' && probeDir !== null && isHostAbsolutePath(probeDir)) {
-          const candidate = join(probeDir, `${slug}.md`);
-          if (isWriteTargetContained(candidate, probeDir)) fileToUnlink = candidate;
-        }
-      } catch { // silent-read-ok: write-target resolution failed during cleanup; skip unchecked filesystem unlink
-      }
-    }
+    const fileToUnlink = managed ? null : await probeFileTarget(engine, slug, sourceId, probeDir);
     try {
       if (managed) {
         if (snapshot) await submitPageMutation(localCtx(engine, sourceId), { operation: 'delete_page', params: {
@@ -279,7 +363,11 @@ async function removeProbes(
     } catch {
       /* page_purges may not exist on a pre-migration brain — doctor_green names that */
     }
-    if (managed || !fileToUnlink) continue;
+    if (!fileToUnlink) continue;
+    if (nonProbeFileAt(fileToUnlink, slug)) {
+      warnings.push(`${slug}: preserved ${fileToUnlink}, which is not a verify probe file`);
+      continue;
+    }
     try {
       rmSync(fileToUnlink, { force: true });
     } catch {
@@ -853,29 +941,25 @@ export async function runRoundtrip(
   const getPage = findOp('get_page');
   const queryOp = findOp('query');
 
-  const conflictSlug = await findNonProbeConflict(engine, sourceId);
-  if (conflictSlug) {
-    checks.push({
-      id: 'roundtrip',
-      ok: false,
-      detail: `existing user page occupies verify probe slug '${conflictSlug}' in source '${sourceId}' — rename or move it before running verify`,
-    });
+  const conflict = await findNonProbeConflict(engine, ws, sourceId, opts.brainDir);
+  if (conflict) {
+    checks.push({ id: 'roundtrip', ok: false, detail: conflict });
     return { checks };
   }
 
   await sweepProbeLeftovers(engine, ws, sourceId, opts.brainDir);
 
-  const ownedSlugs = new Set<string>();
+  const written = new Map<string, ProbeWrite>();
   try {
     // 1. Write both probe pages through the REAL op handler [G1].
     let writeThroughDetail = '';
     try {
       await putPage.handler(ctx, { slug: VERIFY_PROBE_ENTITY_SLUG, content: PROBE_ENTITY_CONTENT });
-      ownedSlugs.add(VERIFY_PROBE_ENTITY_SLUG);
+      await recordProbeWrite(engine, sourceId, VERIFY_PROBE_ENTITY_SLUG, written);
       const res = (await putPage.handler(ctx, { slug: VERIFY_PROBE_SLUG, content: PROBE_CONTENT })) as {
         write_through?: { written: boolean; path?: string; skipped?: string; error?: string };
       };
-      ownedSlugs.add(VERIFY_PROBE_SLUG);
+      await recordProbeWrite(engine, sourceId, VERIFY_PROBE_SLUG, written);
       const wt = res.write_through;
       let expectedFile = opts.brainDir === null ? null : join(opts.brainDir ?? join(ws, 'brain'), `${VERIFY_PROBE_SLUG}.md`);
       if (wt?.written && !wt.path && !expectedFile) {
@@ -996,7 +1080,7 @@ export async function runRoundtrip(
     // pages until the 72h purge) — using it here left two probe tombstones in
     // the user's brain after every verify run, visible to include_deleted
     // readers and pinned as residue by the Postgres e2e cleanup assertion.
-    const deleteWarnings = await removeProbes(engine, ws, sourceId, opts.brainDir, ownedSlugs);
+    const deleteWarnings = await removeProbes(engine, ws, sourceId, opts.brainDir, written);
     if (deleteWarnings.length > 0) {
       checks.push({ id: 'probe_cleanup', ok: false, warn: true, detail: `probe deletion incomplete: ${deleteWarnings.join('; ')}` });
     }

@@ -201,7 +201,7 @@ gbrain models                     # which AI models are configured for what
 gbrain models doctor              # 1-token probe per configured model
 ```
 
-Full identity workspaces (`gbrain bootstrap`) use `gbrain bootstrap verify`. If anything's yellow, `gbrain doctor` names the fix command; see [docs/GBRAIN_VERIFY.md](GBRAIN_VERIFY.md) for manual checks.
+Full identity workspaces (`gbrain bootstrap`) use `gbrain bootstrap verify`. On a thin client (a remote brain) `gbrain setup verify` probes the remote `/health` and skips the local engine, embedding and round-trip checks. If anything's yellow, `gbrain doctor` names the fix command; see [docs/GBRAIN_VERIFY.md](GBRAIN_VERIFY.md) for manual checks.
 
 ## Troubleshooting
 

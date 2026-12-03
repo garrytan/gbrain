@@ -9,13 +9,13 @@ import { isAbsolute, join } from 'node:path';
 import type { GBrainConfig } from '../core/config.ts';
 import { loadConfigFileOnly } from '../core/config.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
-import { realpathOrResolve } from '../core/path-confine.ts';
+import { msysToNativePath, realpathOrResolve } from '../core/path-confine.ts';
 import { registeredAdvertise, registeredSurface } from '../core/mcp-registration.ts';
 import { claudeUserMcpConfigPath, codexConfigPath } from '../core/bootstrap/host-specs.ts';
 import { enabledPluginLanes } from '../core/bootstrap/plugin-lanes.ts';
 import type { VerifyCheck } from '../core/bootstrap/verify.ts';
 import type { LocalSetupRecord } from '../core/setup/local-receipts.ts';
-import { hookLauncherPath, launcherStdioCommand } from '../core/setup/hook-launcher.ts';
+import { hookLauncherPath, hookLauncherState, launcherStdioCommand } from '../core/setup/hook-launcher.ts';
 import { brainFirstTarget, readBrainFirstLedger } from '../core/setup/brain-first.ts';
 import { hookEnv, verifyTurnHook } from '../core/setup/turn-hook-check.ts';
 import {
@@ -54,16 +54,8 @@ export interface ResolvedHarnessTargets {
 }
 
 const MAX_STDIO_PROBES = 4;
-const SAFE_REG_ENV_KEYS = new Set([
-  'GBRAIN_HOME',
-  'GBRAIN_BRAIN_ID',
-  'GBRAIN_SOURCE',
-  'GBRAIN_HOOK_LANE',
-  'GBRAIN_SURFACE',
-  'GBRAIN_ADVERTISE',
-  'GBRAIN_DB_ACCESS',
-  'GBRAIN_STDIO_MEMBER',
-]);
+/** The only registration env vars setup writes; nothing else from a harness config reaches the smoke child. */
+const SAFE_REG_ENV_KEYS = new Set(['GBRAIN_HOME', 'GBRAIN_BRAIN_ID', 'GBRAIN_SOURCE', 'GBRAIN_HOOK_LANE']);
 
 export function readReceiptExtras(path: string): ReceiptExtras | null {
   try {
@@ -103,13 +95,8 @@ function entryToClaudeReg(entry: unknown, source: string): HarnessRegistration |
 
 function readClaudeRegAt(configPath: string, name: string, scope?: 'user' | 'project', projectDir?: string): HarnessRegistration | null {
   const cfg = readJsonObj(configPath) as { mcpServers?: Record<string, unknown>; projects?: Record<string, { mcpServers?: Record<string, unknown> }> } | null;
-  if (scope === 'project' && projectDir) {
-    const inUserCfg = entryToClaudeReg(cfg?.projects?.[projectDir]?.mcpServers?.[name], configPath);
-    if (inUserCfg) return inUserCfg;
-    const mcpJson = join(projectDir, '.mcp.json');
-    const projCfg = readJsonObj(mcpJson) as { mcpServers?: Record<string, unknown> } | null;
-    return entryToClaudeReg(projCfg?.mcpServers?.[name], mcpJson);
-  }
+  // Setup writes a project-scope entry only under projects[<dir>] in the Claude config, never <dir>/.mcp.json.
+  if (scope === 'project' && projectDir) return entryToClaudeReg(cfg?.projects?.[projectDir]?.mcpServers?.[name], configPath);
   return entryToClaudeReg(cfg?.mcpServers?.[name], configPath);
 }
 
@@ -162,16 +149,28 @@ export function resolveSetupRegistrations(
   return { receiptTargets, bareRegistrations };
 }
 
+/** A registered command or path argument as this platform's file calls read it: on Windows a Git Bash `/c/...` path becomes `C:\...`. */
+export function launcherArgPath(arg: string, platform: NodeJS.Platform = process.platform): string {
+  return msysToNativePath(arg, platform);
+}
+
 function resolveExecutable(cmd: string): string | null {
   if (!cmd) return null;
-  if (isAbsolute(cmd)) return existsSync(cmd) ? realpathOrResolve(cmd) : null;
-  const found = Bun.which(cmd, { PATH: process.env.PATH ?? '' });
+  const native = launcherArgPath(cmd);
+  if (isAbsolute(native)) return existsSync(native) ? realpathOrResolve(native) : null;
+  const found = Bun.which(native, { PATH: process.env.PATH ?? '' });
   return found ? realpathOrResolve(found) : null;
+}
+
+/** The directory the stdio smoke child starts in: the user's home, else the gbrain home; never the caller's working directory, whose bunfig.toml and .env Bun would load. */
+export function trustedSmokeCwd(gbrainHomeDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  return [env.HOME, homedir(), gbrainHomeDir].find((dir) => !!dir && isAbsolute(dir) && existsSync(dir)) ?? gbrainHomeDir;
 }
 
 /**
  * Confirm a stdio MCP registration invokes a verified gbrain launcher with
- * `serve` before spawning it — refuses arbitrary/tampered commands.
+ * `serve` before spawning it — refuses arbitrary/tampered commands. The hook
+ * launcher script is trusted only while its text is the one gbrain writes.
  */
 export function isTrustedGbrainStdio(
   reg: HarnessRegistration,
@@ -184,33 +183,38 @@ export function isTrustedGbrainStdio(
   const args = reg.args ?? [];
   const trustedBins = new Set<string>();
   for (const cand of [expectedLauncher, resolveGbrainBin()]) {
-    if (cand && existsSync(cand)) trustedBins.add(realpathOrResolve(cand));
+    const native = cand ? launcherArgPath(cand) : '';
+    if (native && existsSync(native)) trustedBins.add(realpathOrResolve(native));
   }
   if (trustedBins.size === 0) return false;
 
+  // A stale or tampered script at the hook launcher path is never run, whichever way the registration names it.
+  const hookPath = hookLauncherPath(gbrainHomeDir);
+  const hookReal = existsSync(hookPath) ? realpathOrResolve(hookPath) : null;
+  const hookCurrent = hookReal !== null && hookLauncherState(hookPath).state === 'current';
+  if (hookReal !== null && !hookCurrent) trustedBins.delete(hookReal);
+
   // Direct invocation: <gbrain-bin> serve ...
   if (trustedBins.has(cmdReal) && args[0] === 'serve') return true;
+  if (!hookCurrent) return false;
 
   // Hook launcher invocation: <gbrain-hook> <gbrain-bin> serve ...
-  const hookPath = hookLauncherPath(gbrainHomeDir);
-  if (existsSync(hookPath)) {
-    const hookReal = realpathOrResolve(hookPath);
-    if (cmdReal === hookReal && args.length >= 2) {
-      const innerReal = resolveExecutable(args[0]!);
-      if (innerReal && trustedBins.has(innerReal) && args[1] === 'serve') return true;
-    }
-    // Windows Git Bash wrapper: <bash.exe> <gbrain-hook> <gbrain-bin> serve ...
-    const winStart = launcherStdioCommand(hookPath);
-    if (winStart.args.length === 1 && args.length >= 3) {
-      const startCmdReal = resolveExecutable(winStart.command);
-      const arg0Real = resolveExecutable(args[0]!);
-      const arg1Real = resolveExecutable(args[1]!);
-      if (startCmdReal && cmdReal === startCmdReal && arg0Real === hookReal && arg1Real && trustedBins.has(arg1Real) && args[2] === 'serve') {
-        return true;
-      }
-    }
+  if (cmdReal === hookReal && args.length >= 2) {
+    const innerReal = resolveExecutable(args[0]!);
+    return !!innerReal && trustedBins.has(innerReal) && args[1] === 'serve';
   }
-  return false;
+  // Windows Git Bash wrapper: <bash.exe> <gbrain-hook> <gbrain-bin> serve ...
+  let winStart: { command: string; args: string[] };
+  try {
+    winStart = launcherStdioCommand(hookPath);
+  } catch { // silent-read-ok: no Git Bash on Windows means no wrapper form to trust
+    return false;
+  }
+  if (winStart.args.length !== 1 || args.length < 3) return false;
+  const startCmdReal = resolveExecutable(winStart.command);
+  const innerReal = resolveExecutable(args[1]!);
+  return !!startCmdReal && cmdReal === startCmdReal && resolveExecutable(args[0]!) === hookReal
+    && !!innerReal && trustedBins.has(innerReal) && args[2] === 'serve';
 }
 
 function safeRegEnv(env?: Record<string, string>): Record<string, string> {
@@ -242,6 +246,10 @@ export function checkSetupMcpSurface(resolved: ResolvedHarnessTargets): VerifyCh
   }
   const regs = allActiveRegistrations(resolved);
   if (regs.length === 0) {
+    const plugins = resolved.receiptTargets
+      .filter((t) => t.receipt.status === 'installed' && t.extras?.mcp_plugin)
+      .map((t) => `${t.receipt.harness}: plugin '${t.extras!.mcp_plugin}' (surface managed by plugin)`);
+    if (plugins.length > 0) return { id, ok: true, detail: [...new Set(plugins)].join('; ') };
     return { id, ok: true, detail: `no harness registered (config mcp_surface: ${cfgSurface ?? 'full (default)'})` };
   }
   const parts = regs.map(({ reg }) => {
@@ -327,7 +335,7 @@ export async function checkSetupHarnessWiring(
     const outcome = await smokeStdioRegistration(
       { ...reg, env: filteredEnv },
       HARNESS_SMOKE_TIMEOUT_MS,
-      { envBase: hookEnv(), recallArgs: { entity: '__gbrain_install_check__' } },
+      { envBase: hookEnv(), recallArgs: { entity: '__gbrain_install_check__' }, cwd: trustedSmokeCwd(gbrainHomeDir) },
     );
     if (!outcome.ok) allOk = false;
     details.push(`${reg.harness}: ${outcome.message}`);

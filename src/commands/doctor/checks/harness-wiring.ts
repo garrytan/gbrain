@@ -324,6 +324,8 @@ export interface SmokeStdioOpts {
   envBase?: Record<string, string>;
   /** Custom arguments for the recall tool smoke call (default: { query, limit: 1 }). */
   recallArgs?: Record<string, unknown>;
+  /** Working directory for the spawned server (default: inherit the caller's). */
+  cwd?: string;
 }
 
 /** Spawn the registered stdio argv and run initialize + tools/list + recall. Never throws. */
@@ -337,7 +339,7 @@ export async function smokeStdioRegistration(
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(opts?.envBase ?? process.env)) if (typeof v === 'string') env[k] = v;
   Object.assign(env, r.env ?? {});
-  const transport = new StdioClientTransport({ command: r.command!, args: r.args ?? [], env, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command: r.command!, args: r.args ?? [], env, stderr: 'pipe', ...(opts?.cwd ? { cwd: opts.cwd } : {}) });
   const client = new Client({ name: 'gbrain-doctor-harness-smoke', version: '1' }, { capabilities: {} });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<SmokeOutcome>((resolve) => {

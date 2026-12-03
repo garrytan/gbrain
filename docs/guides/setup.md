@@ -12,6 +12,8 @@ gbrain setup verify            # re-verify brain, round-trip, surface, wiring an
 gbrain setup codex --remove    # remove only what setup wrote
 ```
 
+On a thin client (a remote brain), `gbrain setup verify` probes the remote `/health` and skips the local engine, embedding and round-trip checks.
+
 ## Target first
 
 Before it writes anything, setup resolves and prints:

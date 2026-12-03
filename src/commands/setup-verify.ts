@@ -91,26 +91,40 @@ function pgliteLockFor(cfg: Pick<GBrainConfig, 'engine' | 'database_url' | 'data
   }
 }
 
-function resolveRequestedBrainId(
+/** The brain an installed receipt targets: its recorded brain_id, or the host brain (setup records no brain_id for the host). */
+function receiptBrainPin(extras: ReceiptExtras | null | undefined): string {
+  const pin = typeof extras?.brain_id === 'string' ? extras.brain_id.trim() : '';
+  return pin || HOST_BRAIN_ID;
+}
+
+/** The brain to verify (null = host): an explicit choice, else the one brain every installed receipt pins; receipts that pin different brains, the host included, are a conflict. */
+export function resolveRequestedBrainId(
   opts: SetupVerifyOpts,
   receipts: LocalSetupRecord[],
   extrasByPath: Map<string, ReceiptExtras | null>,
 ): { brainId: string | null; conflict: string | null } {
   const explicit = opts.brainId ?? getCliOptions().brain ?? process.env.GBRAIN_BRAIN_ID?.trim() ?? null;
   if (explicit) return { brainId: explicit === HOST_BRAIN_ID ? null : explicit, conflict: null };
-  const receiptBrains = [...new Set(
-    receipts
-      .filter((r) => r.status === 'installed')
-      .map((r) => extrasByPath.get(r.path)?.brain_id)
-      .filter((b): b is string => typeof b === 'string' && b.length > 0 && b !== HOST_BRAIN_ID),
-  )];
-  if (receiptBrains.length > 1) {
+  const pins = [...new Set(receipts.filter((r) => r.status === 'installed').map((r) => receiptBrainPin(extrasByPath.get(r.path))))];
+  if (pins.length > 1) {
     return {
       brainId: null,
-      conflict: `installed setup receipts pin different brains (${receiptBrains.join(', ')}) — pass --brain <id> to choose which one to verify`,
+      conflict: `installed setup receipts pin different brains (${pins.join(', ')}) — pass --brain <id> to choose which one to verify`,
     };
   }
-  return { brainId: receiptBrains[0] ?? null, conflict: null };
+  return { brainId: !pins[0] || pins[0] === HOST_BRAIN_ID ? null : pins[0], conflict: null };
+}
+
+/** The source an installed receipt recorded for the brain being verified (null = host); a receipt for another brain never lends its source. */
+export function receiptSourceForBrain(
+  receipts: LocalSetupRecord[],
+  extrasByPath: Map<string, ReceiptExtras | null>,
+  brainId: string | null,
+): string | undefined {
+  return receipts
+    .filter((r) => r.status === 'installed' && receiptBrainPin(extrasByPath.get(r.path)) === (brainId ?? HOST_BRAIN_ID))
+    .map((r) => extrasByPath.get(r.path)?.source_id)
+    .find((s): s is string => typeof s === 'string' && s.length > 0);
 }
 
 async function runEngineChecks(
@@ -118,8 +132,7 @@ async function runEngineChecks(
   cfg: GBrainConfig | null,
   caps: CapabilityReport,
   declinedProviders: boolean,
-  receipts: LocalSetupRecord[],
-  extrasByPath: Map<string, ReceiptExtras | null>,
+  receiptSource: string | undefined,
   opts: SetupVerifyOpts,
   gbrainHomeDir: string,
   checks: VerifyCheck[],
@@ -136,11 +149,6 @@ async function runEngineChecks(
     configureGateway(buildGatewayConfig(cfg));
   }
   checks.push(await checkEmbeddingPlane(engine, caps));
-
-  const receiptSource = receipts
-    .filter((r) => r.status === 'installed')
-    .map((r) => extrasByPath.get(r.path)?.source_id)
-    .find((s): s is string => typeof s === 'string' && s.length > 0);
 
   let sourceId = opts.sourceId ?? receiptSource ?? '';
   if (!sourceId) {
@@ -184,8 +192,7 @@ async function probeLocalOrMountedEngine(
   brainId: string | null,
   caps: CapabilityReport,
   declinedProviders: boolean,
-  receipts: LocalSetupRecord[],
-  extrasByPath: Map<string, ReceiptExtras | null>,
+  receiptSource: string | undefined,
   opts: SetupVerifyOpts,
   gbrainHomeDir: string,
   checks: VerifyCheck[],
@@ -205,7 +212,7 @@ async function probeLocalOrMountedEngine(
         }
       }
       const handle = await registry.getBrain(brainId);
-      await runEngineChecks(handle.engine, cfg, caps, declinedProviders, receipts, extrasByPath, opts, gbrainHomeDir, checks);
+      await runEngineChecks(handle.engine, cfg, caps, declinedProviders, receiptSource, opts, gbrainHomeDir, checks);
     } catch (e) {
       checks.push({ id: 'doctor_green', ok: false, detail: `mounted brain '${brainId}' connect failed: ${(e as Error).message}` });
       checks.push({ id: 'roundtrip', ok: false, detail: `skipped — mounted brain '${brainId}' connect failed` });
@@ -240,7 +247,7 @@ async function probeLocalOrMountedEngine(
     engine = await createEngine(engineConfig);
     await engine.connect(engineConfig);
     connected = true;
-    await runEngineChecks(engine, cfg, caps, declinedProviders, receipts, extrasByPath, opts, gbrainHomeDir, checks);
+    await runEngineChecks(engine, cfg, caps, declinedProviders, receiptSource, opts, gbrainHomeDir, checks);
   } catch (e) {
     checks.push({ id: 'doctor_green', ok: false, detail: `engine connect failed: ${(e as Error).message}` });
     checks.push({ id: 'roundtrip', ok: false, detail: 'skipped — engine connect failed' });
@@ -298,7 +305,8 @@ export async function verifySetupInstall(opts: SetupVerifyOpts = {}): Promise<Se
         : `thin-client endpoint unreachable (${redactRegistrationUrl(cfg.remote_mcp.mcp_url)}): ${probe.message}`,
     });
   } else {
-    liveServePid = await probeLocalOrMountedEngine(cfg, brainId, caps, declinedProviders, receipts, extrasByPath, opts, gbrainHomeDir, checks);
+    const receiptSource = receiptSourceForBrain(receipts, extrasByPath, brainId);
+    liveServePid = await probeLocalOrMountedEngine(cfg, brainId, caps, declinedProviders, receiptSource, opts, gbrainHomeDir, checks);
   }
 
   checks.push({ id: 'capability_report', ok: true, detail: `${caps.mode} mode / ${caps.search} search` });

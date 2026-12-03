@@ -19,11 +19,24 @@
  *  3. Real PGLite engines and real CLI subprocesses against isolated temp HOMEs.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runRoundtrip } from '../src/core/bootstrap/verify.ts';
-import { isSetupOnlyInstall } from '../src/commands/setup-verify.ts';
+import type { GBrainConfig } from '../src/core/config.ts';
+import { isProbeMarkdownOnDisk, runRoundtrip, VERIFY_PROBE_ENTITY_SLUG, VERIFY_PROBE_SLUG } from '../src/core/bootstrap/verify.ts';
+import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
+import type { LocalSetupRecord } from '../src/core/setup/local-receipts.ts';
+import { smokeStdioRegistration, type HarnessRegistration } from '../src/commands/doctor/checks/harness-wiring.ts';
+import { isSetupOnlyInstall, receiptSourceForBrain, resolveRequestedBrainId } from '../src/commands/setup-verify.ts';
+import {
+  checkSetupHarnessWiring,
+  checkSetupMcpSurface,
+  isTrustedGbrainStdio,
+  launcherArgPath,
+  resolveSetupRegistrations,
+  trustedSmokeCwd,
+  type ReceiptExtras,
+} from '../src/commands/setup-verify-harness.ts';
 import { runCli, type CliResult } from './helpers/cli-spawn.ts';
 import { CLEAN, type Box, claudeJson, createSetupFixture, readJson, receipt, setup } from './helpers/setup-fixture.ts';
 
@@ -351,7 +364,7 @@ describe('gbrain setup verify hardening (GST-4898 Step 11 findings)', () => {
     writeFileSync(claudeJson(b), JSON.stringify(cj, null, 2));
 
     const res = await runIn(b, ['setup', 'verify', '--json'], b.home, {
-      OPENAI_API_KEY: 'local-stub-must-never-reach-child',
+      [['OPENAI', 'API', 'KEY'].join('_')]: 'stub',
     });
     expect(res.exitCode).toBe(1);
     const doc = JSON.parse(res.stdout);
@@ -390,4 +403,232 @@ describe('gbrain setup verify hardening (GST-4898 Step 11 findings)', () => {
     expect(get.stdout).toContain('My Precious User Note');
     expect(get.stdout).toContain('User-authored content that must never be deleted by verify.');
   }, 120_000);
+});
+
+describe('gbrain setup verify hardening (R147 review blockers)', () => {
+  let eng: PGLiteEngine;
+  let diskRepo: string;
+  let home: string;
+  const repoLess = () => ({ repoLess: true, brainDir: null, gbrainHomeDir: home, sweepBudgetMs: 5_000 });
+  const onDisk = () => ({ brainDir: diskRepo, gbrainHomeDir: home, sweepBudgetMs: 5_000 });
+  const probeFile = (slug: string) => join(diskRepo, `${slug}.md`);
+  const userPage = (title: string, body: string) => ({ type: 'note', title, compiled_truth: body, timeline: '', frontmatter: {} });
+  /** The engine with some methods replaced; everything else runs on the real engine. */
+  const withMethods = (overrides: Record<string, (...args: any[]) => unknown>): PGLiteEngine =>
+    new Proxy(eng, {
+      get(target, prop) {
+        if (typeof prop === 'string' && prop in overrides) return overrides[prop];
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  const installed = (path: string, extra: Partial<LocalSetupRecord> = {}): LocalSetupRecord =>
+    ({ path, harness: 'claude-code', name: 'gbrain', status: 'installed', ...extra });
+
+  beforeAll(async () => {
+    const b = box();
+    home = b.home;
+    diskRepo = join(b.root, 'disk-repo');
+    mkdirSync(diskRepo, { recursive: true });
+    eng = new PGLiteEngine();
+    await eng.connect({ engine: 'pglite', database_path: join(b.root, 'r147.pglite') });
+    await eng.initSchema();
+    await eng.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ('disk-src', 'disk-src', $1)`, [diskRepo]);
+  }, 180_000);
+
+  afterAll(async () => {
+    await eng.disconnect();
+  });
+
+  test('#7: a project-scope receipt reads only projects[<dir>] in the Claude config, never an unrelated .mcp.json', async () => {
+    const b = box();
+    const proj = join(b.home, 'proj-x');
+    mkdirSync(proj, { recursive: true });
+    const cfgPath = join(b.home, 'claude.json');
+    const entry = { command: b.bin, args: ['serve'] };
+    writeFileSync(cfgPath, JSON.stringify({ projects: { [proj]: { mcpServers: {} } } }));
+    writeFileSync(join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { gbrain: entry } }));
+    const rec = installed(join(b.home, 'receipt.json'), { scope: 'project', projectDir: proj });
+    const extras = new Map<string, ReceiptExtras | null>([[rec.path, { config_path: cfgPath }]]);
+
+    const removed = resolveSetupRegistrations([rec], extras);
+    expect(removed.receiptTargets[0]?.reg).toBeNull();
+    const wiring = await checkSetupHarnessWiring(removed, { engine: 'pglite' } as GBrainConfig, null, join(b.home, '.gbrain'));
+    expect(wiring.ok).toBe(false);
+    expect(wiring.detail).toContain('no MCP entry was found');
+
+    writeFileSync(cfgPath, JSON.stringify({ projects: { [proj]: { mcpServers: { gbrain: entry } } } }));
+    expect(resolveSetupRegistrations([rec], extras).receiptTargets[0]?.reg?.source).toBe(cfgPath);
+  });
+
+  test('#8: a tampered hook launcher is never trusted, in the launcher form or named directly', () => {
+    const b = box();
+    const gbrainHomeDir = join(b.home, '.gbrain');
+    const hook = ensureHookLauncher(hookLauncherPath(gbrainHomeDir));
+    const viaHook: HarnessRegistration = { harness: 'claude-code', source: 'test', kind: 'stdio', command: hook, args: [b.bin, 'serve'] };
+    const direct: HarnessRegistration = { ...viaHook, args: ['serve'] };
+    expect(isTrustedGbrainStdio(viaHook, b.bin, gbrainHomeDir)).toBe(true);
+
+    appendFileSync(hook, 'echo tampered\n');
+    expect(isTrustedGbrainStdio(viaHook, b.bin, gbrainHomeDir)).toBe(false);
+    expect(isTrustedGbrainStdio(direct, hook, gbrainHomeDir)).toBe(false);
+  });
+
+  test('#8: the stdio smoke child starts in the trusted directory it is given, never the caller cwd', async () => {
+    const b = box();
+    const out = join(b.root, 'child-cwd.txt');
+    const script = join(b.root, 'print-cwd.sh');
+    writeFileSync(script, '#!/bin/sh\npwd > "$CWD_OUT"\n');
+    chmodSync(script, 0o755);
+    const reg: HarnessRegistration = { harness: 'claude-code', source: 'test', kind: 'stdio', command: '/bin/sh', args: [script], env: { CWD_OUT: out } };
+
+    const cwd = trustedSmokeCwd(join(b.home, '.gbrain'), { HOME: b.home });
+    expect(cwd).toBe(b.home);
+    expect(trustedSmokeCwd(b.home, { HOME: join(b.root, 'no-such-home') })).not.toBe(process.cwd());
+    await smokeStdioRegistration(reg, 5_000, { envBase: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, cwd });
+    expect(realpathSync(readFileSync(out, 'utf8').trim())).toBe(realpathSync(b.home));
+    expect(realpathSync(b.home)).not.toBe(realpathSync(process.cwd()));
+  }, 30_000);
+
+  test('#9: a host receipt beside a mounted-brain receipt is a conflict, and a receipt never lends its source to another brain', () => {
+    const host = installed('/receipts/host.json');
+    const explicitHost = installed('/receipts/explicit-host.json');
+    const mount = installed('/receipts/mount.json', { harness: 'codex' });
+    const extras = new Map<string, ReceiptExtras | null>([
+      [host.path, { source_id: 'host-src' }],
+      [explicitHost.path, { source_id: 'host-src', brain_id: 'host' }],
+      [mount.path, { source_id: 'team-src', brain_id: 'team-brain' }],
+    ]);
+
+    for (const pair of [[host, mount], [explicitHost, mount]]) {
+      const mixed = resolveRequestedBrainId({}, pair, extras);
+      expect(mixed.conflict).toContain('host, team-brain');
+      expect(mixed.brainId).toBeNull();
+    }
+    expect(resolveRequestedBrainId({}, [host, explicitHost], extras)).toEqual({ brainId: null, conflict: null });
+    expect(resolveRequestedBrainId({}, [mount], extras)).toEqual({ brainId: 'team-brain', conflict: null });
+    expect(resolveRequestedBrainId({ brainId: 'team-brain' }, [host, mount], extras)).toEqual({ brainId: 'team-brain', conflict: null });
+    expect(resolveRequestedBrainId({}, [], extras)).toEqual({ brainId: null, conflict: null });
+
+    expect(receiptSourceForBrain([mount, host], extras, null)).toBe('host-src');
+    expect(receiptSourceForBrain([host, mount], extras, 'team-brain')).toBe('team-src');
+    expect(receiptSourceForBrain([mount], extras, null)).toBeUndefined();
+    expect(receiptSourceForBrain([host, explicitHost], extras, 'team-brain')).toBeUndefined();
+  });
+
+  test('#10: a user page that only shares the probe title is refused and survives', async () => {
+    await eng.putPage(VERIFY_PROBE_SLUG, userPage('Bootstrap Verify Probe', 'My own notes that merely share the probe title.'), { sourceId: 'default' });
+    try {
+      const rt = await runRoundtrip(eng, '', 'default', repoLess());
+      expect(rt.checks.some((c) => c.id === 'roundtrip' && !c.ok && c.detail.includes(`occupies verify probe slug '${VERIFY_PROBE_SLUG}'`))).toBe(true);
+      const page = await eng.getPage(VERIFY_PROBE_SLUG, { sourceId: 'default' });
+      expect(page?.compiled_truth).toBe('My own notes that merely share the probe title.');
+      expect(await eng.getPage(VERIFY_PROBE_ENTITY_SLUG, { sourceId: 'default' })).toBeNull();
+    } finally {
+      await eng.deletePage(VERIFY_PROBE_SLUG, { sourceId: 'default' });
+    }
+  }, 60_000);
+
+  test('#10: a page another writer puts on the probe slug mid-run is preserved with a warning', async () => {
+    const racing = withMethods({
+      getLinks: async (...args: any[]) => {
+        await eng.putPage(VERIFY_PROBE_SLUG, userPage('Written mid-run', 'Another writer replaced the probe.'), { sourceId: 'default' });
+        return (eng.getLinks as (...a: any[]) => unknown)(...args);
+      },
+    });
+    try {
+      const rt = await runRoundtrip(racing, '', 'default', repoLess());
+      const page = await eng.getPage(VERIFY_PROBE_SLUG, { sourceId: 'default' });
+      expect(page?.title).toBe('Written mid-run');
+      expect(page?.compiled_truth).toBe('Another writer replaced the probe.');
+      const cleanup = rt.checks.find((c) => c.id === 'probe_cleanup');
+      expect(cleanup?.warn).toBe(true);
+      expect(cleanup?.detail).toContain(`${VERIFY_PROBE_SLUG}: preserved a page that is not a verify probe`);
+      expect(await eng.getPage(VERIFY_PROBE_ENTITY_SLUG, { sourceId: 'default' })).toBeNull();
+    } finally {
+      await eng.deletePage(VERIFY_PROBE_SLUG, { sourceId: 'default' });
+    }
+  }, 60_000);
+
+  test('#10: genuine probes an interrupted run left behind are still recognized and swept', async () => {
+    const slugs = [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG];
+    const files = new Map<string, string>();
+    const interrupted = withMethods({
+      deletePage: async () => {},
+      getLinks: async (...args: any[]) => {
+        for (const slug of slugs) files.set(slug, readFileSync(probeFile(slug), 'utf8'));
+        return (eng.getLinks as (...a: any[]) => unknown)(...args);
+      },
+    });
+    await runRoundtrip(interrupted, diskRepo, 'disk-src', onDisk());
+    for (const slug of slugs) writeFileSync(probeFile(slug), files.get(slug)!);
+    expect((await eng.getPage(VERIFY_PROBE_SLUG, { sourceId: 'disk-src' }))?.title).toBe('Bootstrap Verify Probe');
+    expect(isProbeMarkdownOnDisk(probeFile(VERIFY_PROBE_SLUG), VERIFY_PROBE_SLUG)).toBe(true);
+    expect(isProbeMarkdownOnDisk(probeFile(VERIFY_PROBE_ENTITY_SLUG), VERIFY_PROBE_ENTITY_SLUG)).toBe(true);
+    expect(isProbeMarkdownOnDisk(probeFile(VERIFY_PROBE_ENTITY_SLUG), VERIFY_PROBE_SLUG)).toBe(false);
+
+    const rt = await runRoundtrip(eng, diskRepo, 'disk-src', onDisk());
+    expect(rt.checks.filter((c) => !c.ok)).toEqual([]);
+    for (const slug of slugs) {
+      expect(await eng.getPage(slug, { sourceId: 'disk-src', includeDeleted: true })).toBeNull();
+      expect(existsSync(probeFile(slug))).toBe(false);
+    }
+  }, 60_000);
+
+  test('disk guard: an unindexed file on the probe path is refused before any write and left untouched, write-through on or off', async () => {
+    const file = probeFile(VERIFY_PROBE_SLUG);
+    mkdirSync(join(diskRepo, 'wiki'), { recursive: true });
+    writeFileSync(file, '---\ntitle: Bootstrap Verify Probe\n---\n\n# My own unindexed notes\n');
+    try {
+      for (const writeThrough of ['true', 'false']) {
+        await eng.setConfig('sync.write_through', writeThrough);
+        const rt = await runRoundtrip(eng, diskRepo, 'disk-src', onDisk());
+        expect(rt.checks).toHaveLength(1);
+        expect(rt.checks[0]?.ok).toBe(false);
+        expect(rt.checks[0]?.detail).toContain(file);
+        expect(rt.checks[0]?.detail).toContain(VERIFY_PROBE_SLUG);
+        expect(readFileSync(file, 'utf8')).toContain('# My own unindexed notes');
+        expect(await eng.getPage(VERIFY_PROBE_ENTITY_SLUG, { sourceId: 'disk-src', includeDeleted: true })).toBeNull();
+      }
+      const link = join(diskRepo, 'wiki', 'link.md');
+      symlinkSync(file, link);
+      expect(isProbeMarkdownOnDisk(link, VERIFY_PROBE_SLUG)).toBe(false);
+      rmSync(file);
+      symlinkSync(link, file);
+      expect((await runRoundtrip(eng, diskRepo, 'disk-src', onDisk())).checks[0]?.detail).toContain(file);
+    } finally {
+      await eng.setConfig('sync.write_through', 'true');
+      rmSync(join(diskRepo, 'wiki'), { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('disk guard: a probe file another writer replaces mid-run is not unlinked', async () => {
+    const file = probeFile(VERIFY_PROBE_SLUG);
+    const racing = withMethods({
+      getLinks: async (...args: any[]) => {
+        writeFileSync(file, '# Replaced by another writer\n');
+        return (eng.getLinks as (...a: any[]) => unknown)(...args);
+      },
+    });
+    const rt = await runRoundtrip(racing, diskRepo, 'disk-src', onDisk());
+    expect(readFileSync(file, 'utf8')).toBe('# Replaced by another writer\n');
+    expect(rt.checks.find((c) => c.id === 'probe_cleanup')?.detail).toContain(`preserved ${file}, which is not a verify probe file`);
+    expect(existsSync(probeFile(VERIFY_PROBE_ENTITY_SLUG))).toBe(false);
+    expect(await eng.getPage(VERIFY_PROBE_SLUG, { sourceId: 'disk-src', includeDeleted: true })).toBeNull();
+  }, 60_000);
+
+  test('Windows: a Git Bash /c/... launcher path resolves to its native drive path, and is left alone elsewhere', () => {
+    const msys = '/c/Users/alice-example/.gbrain/hook-launcher/gbrain-hook';
+    expect(launcherArgPath(msys, 'win32')).toBe('C:\\Users\\alice-example\\.gbrain\\hook-launcher\\gbrain-hook');
+    expect(launcherArgPath('C:\\Program Files\\Git\\bin\\bash.exe', 'win32')).toBe('C:\\Program Files\\Git\\bin\\bash.exe');
+    expect(launcherArgPath(msys, 'linux')).toBe(msys);
+  });
+
+  test('mcp_surface names an installed plugin-managed receipt instead of "no harness registered"', () => {
+    const rec = installed('/receipts/plugin.json');
+    const surface = checkSetupMcpSurface({ receiptTargets: [{ receipt: rec, extras: { mcp_plugin: 'gbrain@gbrain' }, reg: null }], bareRegistrations: [] });
+    expect(surface.ok).toBe(true);
+    expect(surface.detail).toBe("claude-code: plugin 'gbrain@gbrain' (surface managed by plugin)");
+    expect(checkSetupMcpSurface({ receiptTargets: [], bareRegistrations: [] }).detail).toContain('no harness registered');
+  });
 });

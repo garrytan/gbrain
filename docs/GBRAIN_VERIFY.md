@@ -3,7 +3,8 @@
 > **One-command equivalent:** run `gbrain setup verify` after `gbrain setup` or `gbrain init`
 > (or `gbrain bootstrap verify` inside a full [bootstrap](guides/bootstrap.md) workspace) — both
 > check the round-trip, graph floor, and wiring and exit non-zero on failure. Use this runbook
-> when verification fails and you need to isolate which layer broke.
+> when verification fails and you need to isolate which layer broke. On a thin client (a remote
+> brain) it probes the remote `/health` and skips the local engine, embedding and round-trip checks.
 
 > **Something feels off, or a gbrain call failed?** Start with the
 > [agent operator protocol](protocol/AGENT_OPERATOR_v1.md): the error's `code`
