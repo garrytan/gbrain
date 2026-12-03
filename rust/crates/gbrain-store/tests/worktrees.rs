@@ -720,8 +720,6 @@ fn a_worktree_named_twice_advances_its_generation_once() {
         ])))
         .unwrap();
     assert_eq!(generation(&store), "4");
-    store
-        .topology_write(&advance(json!([WORKTREE])))
-        .unwrap();
+    store.topology_write(&advance(json!([WORKTREE]))).unwrap();
     assert_eq!(generation(&store), "5");
 }
