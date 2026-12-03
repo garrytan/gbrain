@@ -311,14 +311,13 @@ const get_versions: Operation = {
     const versions = canReadWriteAttribution(ctx) ? await attributeVersions(ctx.engine, plain) : plain;
     // Wave B: a segmented version's body is never returned whole; body_ref names its size (no read serves an older segmented body yet, #7800).
     const out = [];
-    const snapshotTiers = ctx.remote === false || versions.length === 0 ? new Map<number, unknown>() : new Map((await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)))).map(r => [r.id, r.trust_tier] as const));
+    const snapshotRows = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)), { writeOrigin: true });
+    const snapshotTiers = new Map<number, unknown>(snapshotRows.map(r => [r.id, r.trust_tier] as const));
+    const versionOrigins = new Map<number, unknown>(snapshotRows.map(r => [r.id, r.write_origin] as const));
     const reason = await remoteReasons(ctx, String(p.slug), versions);
-    const versionRows = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.executeRaw<{ version_id: number | string | null; id: number | string; slug: string; source_id: string; frontmatter: Record<string, unknown>; write_origin: unknown }>(
-      'SELECT pv.id AS version_id, p.id, p.slug, p.source_id, p.frontmatter, pv.write_origin FROM pages p LEFT JOIN page_versions pv ON pv.page_id = p.id AND pv.id = ANY($2::bigint[]) WHERE p.id = ANY($1::bigint[])',
-      [[...new Set(versions.map(v => Number(v.page_id)))], versions.map(v => Number(v.id))]);
-    const lives = new Map(versionRows.map(row => [Number(row.id), row] as const));
-    const versionOrigins = new Map(versionRows.flatMap(row => (row.version_id != null ? [[Number(row.version_id), row.write_origin] as const] : [])));
-    const quarantines = new Map([...lives.values()].map(live => [Number(live.id), historyQuarantine(ctx, live)] as const));
+    const livePages = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.readPagesForVersionHistory([...new Set(versions.map(v => Number(v.page_id)))]);
+    const lives = new Map(livePages.map(live => [Number(live.id), live] as const));
+    const quarantines = new Map(livePages.map(live => [Number(live.id), historyQuarantine(ctx, live)] as const));
     for (const v of versions) {
       const quarantined = quarantines.get(Number(v.page_id))?.(v.frontmatter as Record<string, unknown> | null) ?? null;
       if (quarantined?.body_omitted) {
