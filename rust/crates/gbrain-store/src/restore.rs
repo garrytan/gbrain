@@ -548,7 +548,7 @@ fn quarantine_source(
         }
         kept.insert("syncEnabled".into(), Value::Bool(false));
         kept.insert("restore_detached".into(), json!(restore_id));
-        record.config = kept;
+        record.config = kept.into();
         record.local_path = None;
         report.detached_sources.push(id.clone());
         report.reconnect.push(format!("Source {id}: external connector/checkout detached; review its private restore inventory and explicitly reconnect before enabling sync."));

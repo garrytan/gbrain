@@ -177,7 +177,8 @@ alone unless the statement also applies `pageReadFilter(.., live)`.
   there is no relationship row. The shim turns the two timestamps into `Date`, as Postgres returns them.
 - `listLinkEndpointPages`: the live pages of `sourceId` named in `slugs` (by slug), then, for slugs in
   `crossSourceSlugs` or with no row in `sourceId`, the live pages of other sources (source order, then slug). The SQL
-  leaves the row order to the plan.
+  leaves the row order to the plan. Each row of `sourceId` carries `updated_at_iso` (the page's UTC update time, microseconds,
+  as `to_char` projects it); a row of another source carries `null` (automatic link preparation's `originUpdatedAtIso`).
 - `listPagesTitledIn`: pages whose lowercased title (three characters or more) occurs in `queryLower` and that pass
   `pageReadFilter(.., scope, live)`, by source then slug in byte order, at most 50.
 - `probePageTypes`: search's type-filter probe (engine-sql/cli-reads-ops.ts). `present[i]` is whether a page that

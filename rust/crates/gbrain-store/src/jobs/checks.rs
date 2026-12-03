@@ -169,9 +169,14 @@ fn result_text(row: &JobRecord, field: &str) -> Option<String> {
 
 /// `COALESCE((result->>field)::numeric, 0)`; text that is not a number is the cast's error.
 fn result_numeric(row: &JobRecord, field: &str) -> Result<f64> {
-    let Some(text) = result_text(row, field) else {
-        return Ok(0.0);
-    };
+    match result_text(row, field) {
+        Some(text) => numeric_text(&text),
+        None => Ok(0.0),
+    }
+}
+
+/// `text::numeric` read as a double; text that is not a number is the cast's error.
+pub(crate) fn numeric_text(text: &str) -> Result<f64> {
     let t = text.trim();
     let lower = t.to_ascii_lowercase();
     let n = match lower.trim_start_matches(['+', '-']) {

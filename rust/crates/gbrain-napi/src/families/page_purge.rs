@@ -10,6 +10,7 @@ use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 
 use crate::store_binding::Brain;
+use gbrain_store::facts::PagePurgeScope;
 
 #[napi]
 impl Brain {
@@ -175,16 +176,24 @@ impl Brain {
         })
     }
 
-    /// `deletePagePurgeTombstones`: removes the slug's tombstones and resolves the request id of each.
+    /// `deletePagePurgeTombstones`: removes the slug's tombstones (only the scope's when `scoped`: the request id's
+    /// and the content hashes') and resolves the request id of each.
     #[napi]
     pub fn delete_page_purge_tombstones<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         slug: String,
+        scoped: bool,
+        request_id: Option<String>,
+        content_hashes: Option<Vec<String>>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.delete_page_purge_tombstones(&source_id, &slug)
+            let scope = scoped.then_some(PagePurgeScope {
+                request_id,
+                content_hashes,
+            });
+            s.delete_page_purge_tombstones(&source_id, &slug, scope.as_ref())
         })
     }
 

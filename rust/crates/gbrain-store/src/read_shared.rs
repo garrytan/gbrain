@@ -44,7 +44,7 @@ impl Store {
                 guest(&s.config) || crate::guest_sources::read_guest_row(&*read, &s.id)?.is_some();
             rows.push(json!({
                 "id": s.id,
-                "config": Value::Object(s.config.clone()),
+                "config": Value::Object((*s.config).clone()),
                 "guest": is_guest,
                 "owners": Vec::<String>::new(),
                 "owner_member": owner,

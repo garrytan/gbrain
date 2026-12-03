@@ -217,6 +217,19 @@ time zone at UTC). The decoders read `t`/`f` booleans, `YYYY-MM-DD HH:MM:SS[.f]+
 does not decode is `invalid_argument` with `seed <relation>.<column>`; every row error names the row
 (`<relation> row <n>: ...`) and fails the whole batch.
 
+A JSON column keeps the number text Postgres stored, not the nearest double: `1.50` stays `1.50`, a 20-digit integer
+keeps every digit, and `1e2` reads `100`, as `column::text` prints them. This holds for `sources.config`, the
+`frontmatter` of pages and page versions, `files.metadata`, `raw_data.data`, `edge_metadata`, `evidence`,
+`before_state`, `after_state`, the generation item `preimage`, token `permissions` and `domain_scorecards`
+(`jsonb_exact.rs`, `Exact<T>`). The store keeps the text beside the value only when the value would print other digits,
+so a column without such a number is stored as before. Reads that print the column's text (purge needle scans, generation
+scrubs, export byte counts, rename identity reads, the reconcile audit size, trust stamps and the private-origin checks)
+see Postgres's digits. Two such values are equal as jsonb `=` has it: scale does not count (`1.00` and `1`), every kept
+digit does. A number that passes through JavaScript (the addon boundary, TypeScript callers) still rounds to a double.
+A new page version holds the page's frontmatter as the plain value, as TypeScript's `createPageVersion` sends it
+(`JSON.stringify`): `1.50` reads `1.5`, and a fraction or an integer past 64 bits is a double. An integer that fits 64
+bits keeps all its digits in the Rust snapshot, where TypeScript rounds it past 2^53.
+
 The caller imports the relations in the order `seedPlan()` gives (`seed::plan`), because a row names rows of
 earlier relations. `seedPlan()` also gives each relation's primary key columns, so the caller reads each table in
 keyset batches in key order. The relations come in groups, each in its own file under `seed/`:

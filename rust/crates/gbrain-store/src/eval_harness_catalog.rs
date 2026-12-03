@@ -26,8 +26,9 @@
 //!   UTF-8 byte order with a missing one first, as the SQL engines sort them, and at most `limit`
 //!   are kept while scanning.
 //!
-//! The match is a case-insensitive substring: the pattern and each value are lowercased
-//! (`str::to_lowercase`, which agrees with Postgres `lower()` on ASCII text).
+//! The match is a case-insensitive substring: the pattern and each value are lowercased as
+//! Postgres `lower()` does (`pg_lower`, each character on its own: a capital sigma ends a word
+//! as `σ`, where `str::to_lowercase` writes `ς`).
 
 use crate::Store;
 use crate::cli_reads::pg_jsonb::{self, Jsonb};
@@ -754,7 +755,7 @@ impl Store {
     /// origin page or a page id in its key), an alias whose page is not live, and the derived index
     /// keyspaces.
     pub fn scan_text_columns(&self, q: &TextScanQuery) -> Result<Vec<Value>> {
-        let pattern = q.pattern.to_lowercase();
+        let pattern = crate::cli_reads::pg_text::pg_lower(&q.pattern);
         if pattern.is_empty() {
             return Err(StoreError::invalid("scanTextColumns: the pattern is empty"));
         }
@@ -851,7 +852,7 @@ impl Store {
                 .or_else(|| alias.map(|(_, slug)| slug))
                 .or_else(|| page_id.and_then(|id| slug_of.get(&id).map(|s| s.to_string())));
             for (column, text, _) in columns {
-                if text.to_lowercase().contains(&pattern) {
+                if crate::cli_reads::pg_text::pg_lower(&text).contains(&pattern) {
                     hits.push(Hit {
                         table: table.clone(),
                         column,
@@ -1222,5 +1223,30 @@ mod tests {
             .map(String::from),
         );
         check("pages", pages);
+    }
+
+    #[test]
+    fn a_scan_lowercases_the_way_postgres_does_for_a_word_final_capital_sigma() {
+        let store = crate::test_support::store();
+        let page: crate::pages::PageInput = serde_json::from_value(json!({
+            "type": "note", "title": "X\u{3a3}", "compiled_truth": "body",
+        }))
+        .unwrap();
+        let options: crate::pages::PutPageOptions =
+            serde_json::from_value(json!({ "sourceId": "default", "index": false })).unwrap();
+        store.put_page("notes/sigma", &page, &options).unwrap();
+        for pattern in ["x\u{3c3}", "X\u{3a3}", "x\u{3a3}"] {
+            let query = TextScanQuery {
+                pattern: pattern.into(),
+                tables: None,
+                active_only: false,
+                limit: None,
+            };
+            let hits = store.scan_text_columns(&query).unwrap();
+            assert!(
+                hits.iter().any(|h| h["value"] == "X\u{3a3}"),
+                "{pattern:?} finds the stored title: {hits:?}"
+            );
+        }
     }
 }

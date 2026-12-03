@@ -105,7 +105,7 @@ impl Store {
                 "slug": page.slug,
                 "type": page.page_type,
                 "compiled_truth": body_or_lead(&*read, &page)?,
-                "frontmatter": Value::Object(page.frontmatter.clone()),
+                "frontmatter": Value::Object((*page.frontmatter).clone()),
                 "effective_date": page.effective_date_us.map(iso),
                 "effective_date_source": page.effective_date_source,
                 "content_hash": page.content_hash,

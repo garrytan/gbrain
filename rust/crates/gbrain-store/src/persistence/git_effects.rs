@@ -7,7 +7,7 @@
 //! so an effect whose claim moved changes nothing. The store keeps no persistence protocol
 //! setting, so the protocol predicate always holds.
 
-use super::effect_worker::pg_uuid;
+use super::effect_worker::{after, delay_us, has_parked, pg_uuid};
 use super::effects::{effect_by_id, write_effect};
 use super::write_claim_terms::worktree_of;
 use super::{all_requests, extra_is_null, extra_time};
@@ -140,7 +140,7 @@ fn git_effect_write_in(
     let now = env.now_micros();
     match what {
         GitEffectWrite::YieldToPublications { claims, delay_ms } => {
-            let delay_us = (delay_ms * 1000.0).round() as i64;
+            let delay_us = delay_us(*delay_ms)?;
             for claim in claims {
                 let (id, token) = claim_key(claim)?;
                 // `e.execution_token=t.token`: a null token matches no row.
@@ -156,7 +156,7 @@ fn git_effect_write_in(
                 e.claim_expires_at_us = None;
                 e.claim_owner = None;
                 e.error_code = Some("publication_pending".into());
-                e.next_attempt_at_us = now + delay_us;
+                e.next_attempt_at_us = after(now, delay_us)?;
                 e.updated_at_us = now;
                 write_effect(tx, &e)?;
             }
@@ -178,11 +178,9 @@ fn git_effect_write_in(
                 if e.execution_token.as_deref() != Some(token.as_str()) || e.recovery.is_some() {
                     continue;
                 }
-                let parked = e
-                    .data
-                    .get("parked")
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty());
+                // `jsonb_array_length(COALESCE(data->'parked','[]'))>0`: a `parked` that is no array refuses
+                // the whole batch, as it does there, instead of reading as empty.
+                let parked = has_parked(&e.data)?;
                 e.state = if parked { "failed" } else { "committed" }.into();
                 e.error_code = parked.then(|| "targets_parked".to_string());
                 if let Value::Object(map) = &mut e.data {
@@ -212,5 +210,134 @@ impl crate::Store {
     /// One `gitEffectStore()` write (`GitEffectWrite`); its result as JSON.
     pub fn git_effect_write(&self, what: &GitEffectWrite) -> Result<Value> {
         self.write(|tx| git_effect_write_in(tx, &*self.env, what))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GitClaimRef, GitEffectWrite};
+    use crate::Store;
+    use crate::persistence::effects::{EffectRecord, effect_by_id, effect_entries_for_test};
+    use crate::test_support::store;
+    use serde_json::{Value, json};
+
+    const TOKEN: &str = "c0000000-0000-4000-8000-0000000000c1";
+
+    fn effect(id: i64, data: Value) -> EffectRecord {
+        EffectRecord {
+            id,
+            request_id: format!("b0000000-0000-4000-8000-00000000000{id}"),
+            kind: "publish".into(),
+            revision: None,
+            data,
+            state: "running".into(),
+            execution_token: Some(TOKEN.into()),
+            updated_at_us: 1,
+            source_id: Some("default".into()),
+            source_incarnation: None,
+            worktree_id: None,
+            claim_expires_at_us: Some(99),
+            next_attempt_at_us: 0,
+            attempts: 1,
+            error_code: None,
+            outcome: None,
+            recovery: None,
+            recovery_bytes: 0,
+            claim_owner: None,
+        }
+    }
+
+    fn seed(s: &Store, effects: &[EffectRecord]) {
+        s.write(|tx| {
+            for (k, v) in effect_entries_for_test(effects) {
+                tx.put(&k, &v)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn claims(ids: &[i64]) -> Vec<GitClaimRef> {
+        ids.iter()
+            .map(|id| GitClaimRef {
+                id: id.to_string(),
+                token: Some(TOKEN.into()),
+            })
+            .collect()
+    }
+
+    fn stored(s: &Store, id: i64) -> EffectRecord {
+        effect_by_id(&*s.read().unwrap(), id).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_parked_value_that_is_no_array_refuses_the_batch_instead_of_settling_it_committed() {
+        for bad in [json!("x"), json!({ "a": 1 }), json!(7), json!(null)] {
+            let s = store();
+            seed(
+                &s,
+                &[
+                    effect(1, json!({ "parked": bad, "keep": 1 })),
+                    effect(2, json!({ "parked": [] })),
+                ],
+            );
+            let err = s
+                .git_effect_write(&GitEffectWrite::RecordPlainOutcome {
+                    claims: claims(&[2, 1]),
+                    outcome_json: "{}".into(),
+                })
+                .unwrap_err();
+            assert!(
+                err.message.contains("cannot get array length"),
+                "{bad}: {err}"
+            );
+            for id in [1, 2] {
+                let e = stored(&s, id);
+                assert_eq!(
+                    (e.state.as_str(), e.execution_token.as_deref()),
+                    ("running", Some(TOKEN)),
+                    "{bad}"
+                );
+            }
+        }
+        // A parked list still settles as failed, and no list as committed.
+        let s = store();
+        seed(
+            &s,
+            &[effect(1, json!({ "parked": ["t"] })), effect(2, json!({}))],
+        );
+        s.git_effect_write(&GitEffectWrite::RecordPlainOutcome {
+            claims: claims(&[1, 2]),
+            outcome_json: "{}".into(),
+        })
+        .unwrap();
+        assert_eq!(stored(&s, 1).state, "failed");
+        assert_eq!(stored(&s, 2).state, "committed");
+    }
+
+    #[test]
+    fn a_yield_delay_no_timestamp_can_hold_refuses_before_any_effect_changes() {
+        for delay_ms in [1e30, -1e30, 9.3e15, f64::MAX] {
+            let s = store();
+            seed(&s, &[effect(1, json!({})), effect(2, json!({}))]);
+            let err = s
+                .git_effect_write(&GitEffectWrite::YieldToPublications {
+                    claims: claims(&[1, 2]),
+                    delay_ms,
+                })
+                .unwrap_err();
+            assert!(err.message.contains("out of range"), "{delay_ms}: {err}");
+            for id in [1, 2] {
+                assert_eq!(stored(&s, id).state, "running", "{delay_ms}");
+            }
+        }
+        let s = store();
+        seed(&s, &[effect(1, json!({}))]);
+        s.git_effect_write(&GitEffectWrite::YieldToPublications {
+            claims: claims(&[1]),
+            delay_ms: 5_000.0,
+        })
+        .unwrap();
+        assert_eq!(stored(&s, 1).state, "queued");
     }
 }

@@ -26,7 +26,7 @@ The key layout is in the module header of `rust/crates/gbrain-store/src/generati
 | `brain.markGenerationActivated(activationId, generationId)` | `null`. Sets every row of the activation to `activated` and points it at the generation; a generation that does not exist is `constraint_violation` (`derived_generation_activations_generation_id_fkey`) | `markGenerationActivated` |
 | `brain.readGenerationActivationState(activationId, slug, sourceId)` | `{ state, generation_state, pending }` of the member row (`generation_state` and `pending` are `null` without a generation, `pending` the owned item's flag), or `null` | `readGenerationActivationState` |
 | `brain.settleGenerationMember(activationId, slug)` | `null`. Clears the `pending` flag of item `slug` in the activation's generation | `settleGenerationMember` |
-| `brain.listPendingGenerationMembers(sourceIds, kind)` | `[{ source_id, kind, owner_key, generation_id, activation_id, slug, item_action, identity }]` for the activated members whose live generation still marks the item pending, one kind when `kind` is not `null`, in byte order of source, kind, owner and slug | `listPendingGenerationMembers` |
+| `brain.listPendingGenerationMembers(sourceIds, kind)` | `[{ source_id, kind, owner_key, generation_id, activation_id, slug, item_action, identity }]` for the activated members whose live generation still marks the item pending, one kind when `kind` is not `null`, in byte order of source, kind and owner, then retired items after the rest of an owner (#10922), then slug | `listPendingGenerationMembers` |
 | `brain.listGenerationOrphanCandidates(sourceIds, kind)` | `[{ source_id, kind, owner_key, activation_id, slug, created_at }]` for the pending members whose page is live, whose activation no unfinished write request names, and whose page no live generation of the same kind owns (a retired item does not count) | `listGenerationOrphanCandidates` |
 | `brain.readGenerationItemsByIds(ids)` | `[{ generation_id, item_key, identity_hash, action, preimage }]`, every ledger item of those generations, in id and item key order (Postgres sends no ORDER BY) | `readGenerationItemsByIds` |
 | `brain.listUnmatchedGenerationRows(sourceIds, kind, filter)` | `[{ id, source_id, owner_key, activation_id, unmatched }]` for the live rows whose `completeness.unmatched` is an array, in id order | `listUnmatchedGenerationRows` |
@@ -70,7 +70,7 @@ keeps the digits and scale `numeric` keeps (`1.0`, `1.50`, `100e-2` reads `1.00`
 is a scalar error). A number past `numeric`'s range, which Postgres refuses with "value overflows numeric format"
 (more than 16383 fraction digits, more than 131072 digits before the point, or an exponent past 1073741823), is
 `invalid_argument`; a zero takes any exponent up to that bound and keeps only its scale. A row written before these
-fields renders its text from the value. A number past the double range
+fields renders its text from the value. A ledger item's `preimage` keeps its digits the same way, so the scrub reads the number text the seed copied. A number past the double range
 (`1e400`, which `numeric` takes) never reaches the store: every engine's member refuses it first
 (`engine-sql/derived-generations.ts` `checkGenerationJsonNumbers`), and the store's own parse refuses it with
 `invalid_argument` as a backstop.

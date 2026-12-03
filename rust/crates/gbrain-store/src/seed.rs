@@ -20,12 +20,16 @@ mod chronicle;
 mod core;
 mod decide;
 mod decode;
+#[cfg(test)]
+mod exact_numbers_tests;
 mod follow;
 mod format_5;
 #[cfg(test)]
 mod format_tests;
 mod history;
 mod not_copied;
+#[cfg(test)]
+mod number_text_tests;
 #[cfg(test)]
 mod older_build_tests;
 mod privacy;

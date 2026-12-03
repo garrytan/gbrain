@@ -856,11 +856,24 @@ impl<'a> Apply<'a> {
         }
     }
 
+    /// Whether a row with identity `id` holds the unique natural keys of the relation. A row of an allow rule
+    /// holds its key only while it is live: the Postgres index is partial (`WHERE removed_at IS NULL`), so any
+    /// number of revoked rules share a key, whatever their `removed_at`. A null column is not in an identity.
+    fn holds_keys(&self, id: &Identity) -> bool {
+        match self.relation {
+            "trust_allow_rules" => !id.contains_key("removed_at"),
+            _ => true,
+        }
+    }
+
     /// Whether the row takes a unique natural key its old version did not hold.
     fn moves_key(&self, todo: &Todo) -> bool {
         let Some(old) = &todo.old else {
             return false;
         };
+        if !self.holds_keys(&todo.fresh) {
+            return false;
+        }
         self.follow.unique.iter().any(|set| {
             set.iter().any(|col| todo.fresh.contains_key(*col))
                 && set.iter().any(|col| old.get(*col) != todo.fresh.get(*col))
@@ -917,7 +930,9 @@ impl<'a> Apply<'a> {
                 found.keys_of[i].push(id);
             }
             for (set, index) in unique.iter().zip(&mut by_key) {
-                if set.iter().any(|col| todo.fresh.contains_key(*col)) {
+                if self.holds_keys(&todo.fresh)
+                    && set.iter().any(|col| todo.fresh.contains_key(*col))
+                {
                     let values = set.iter().map(|col| text(&todo.fresh, col)).collect();
                     let next = found.first_row.len();
                     let id = *index.entry(values).or_insert(next);
@@ -937,7 +952,7 @@ impl<'a> Apply<'a> {
             }
             let mut keys: Vec<usize> = by_held.get(&entry.identity).copied().into_iter().collect();
             for (set, index) in unique.iter().zip(&by_key) {
-                if !index.is_empty() {
+                if !index.is_empty() && self.holds_keys(&entry.identity) {
                     let values: KeyValues =
                         set.iter().map(|col| text(&entry.identity, col)).collect();
                     keys.extend(index.get(&values));
@@ -1266,6 +1281,7 @@ const DEPENDENTS: &[(&str, &[Dependent])] = &[
                 &[("synthesis_page_id", "id"), ("take_page_id", "id")],
             ),
             ("page_facts_reconcile", &[("page_id", "id")]),
+            ("chronicle_page_state", &[("page_id", "id")]),
             ("entity_identities", &[("page_id", "id")]),
             (
                 "link_relationships",

@@ -128,8 +128,8 @@ pub(crate) use fence::jsonb_time;
 pub use fence::{FactRestore, FactSourcePrefix, FenceContext, FenceTarget};
 pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput, FenceRowKey};
 pub use held_cells::{HeldFenceCellKey, HeldFenceCellsInput, HeldFenceMember};
-pub use page_purges::PagePurgeUpsert;
 pub(crate) use page_purges::has_page_purges;
+pub use page_purges::{PagePurgeScope, PagePurgeUpsert};
 pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
@@ -1477,6 +1477,8 @@ fn new_record(
     if input.confidence_null {
         return Err(not_null("confidence"));
     }
+    // A value that narrows to zero is out of range for a `real`, as `float4in` refuses it.
+    crate::takes::real(confidence, op)?;
     let mut row = FactRecord {
         source_id: source_id.to_string(),
         entity_slug: input.entity_slug.clone(),

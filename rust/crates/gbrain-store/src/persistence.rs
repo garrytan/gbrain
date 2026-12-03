@@ -739,7 +739,7 @@ pub(crate) fn write_counter(
 }
 
 /// The distinct keys of a `key=ANY($n::text[])` match, in byte order (`COLLATE "C"`).
-fn distinct_keys(keys: &[String]) -> Vec<String> {
+pub(crate) fn distinct_keys(keys: &[String]) -> Vec<String> {
     let mut out = keys.to_vec();
     out.sort();
     out.dedup();
@@ -988,8 +988,10 @@ pub struct ClaimStamp {
     pub phase_json: Option<String>,
 }
 
-fn lease_end(now: i64, lease_ms: f64) -> i64 {
-    now + (lease_ms * 1000.0).round() as i64
+/// `now() + $N::double precision * interval '1 millisecond'`: a lease no 64-bit microsecond timestamp can hold
+/// refuses, and never saturates or wraps into a deadline in the past.
+pub(crate) fn lease_end(now: i64, lease_ms: f64) -> Result<i64> {
+    effect_worker::after(now, effect_worker::delay_us(lease_ms)?)
 }
 
 /// `gbrain_guard_deferred_request`'s refusal of a claim of a deferred row whose holds are not released.
@@ -1053,7 +1055,7 @@ pub(crate) fn stamp_write_claim_in(
     record.extra.insert("execution_token".into(), json!(token));
     record.extra.insert(
         "claim_expires_at".into(),
-        json!(iso(lease_end(now, stamp.lease_ms))),
+        json!(iso(lease_end(now, stamp.lease_ms)?)),
     );
     record
         .extra
@@ -1327,7 +1329,7 @@ pub(crate) fn renew_write_claim_in(
     record.updated_at_us = now;
     record.extra.insert(
         "claim_expires_at".into(),
-        json!(iso(lease_end(now, stamp.lease_ms))),
+        json!(iso(lease_end(now, stamp.lease_ms)?)),
     );
     if let Some(phase) = phase {
         record.extra.insert("claim_phase".into(), phase);

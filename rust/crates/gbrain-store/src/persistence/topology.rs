@@ -128,8 +128,23 @@ pub(crate) fn all_change_records(read: &dyn KvRead) -> Result<Vec<TopologyChange
     Ok(rows)
 }
 
-/// Writes one topology change record back under its key.
+fn check_byte_counts(recovery_bytes: i64, intent_bytes: i64, terminal_bytes: i64) -> Result<()> {
+    for (column, value) in [
+        ("recovery_bytes", recovery_bytes),
+        ("intent_bytes", intent_bytes),
+        ("terminal_bytes", terminal_bytes),
+    ] {
+        if value < 0 {
+            return Err(violation(format!("{column} must not be negative")));
+        }
+    }
+    Ok(())
+}
+
+/// Writes one topology change record back under its key. The three byte counts carry
+/// `CHECK (... >= 0)`, so a record with a negative one is refused here for every writer.
 pub(crate) fn put_change_record(tx: &mut dyn KvWrite, r: &TopologyChangeRecord) -> Result<()> {
+    check_byte_counts(r.recovery_bytes, r.intent_bytes, r.terminal_bytes)?;
     put_json(tx, &change_key(&r.principal_id, &r.request_id), r)
 }
 
@@ -213,15 +228,11 @@ pub(crate) fn insert_topology_change_in(
             input.state
         )));
     }
-    for (column, value) in [
-        ("recovery_bytes", input.recovery_bytes),
-        ("intent_bytes", input.intent_bytes),
-        ("terminal_bytes", input.terminal_bytes),
-    ] {
-        if value < 0 {
-            return Err(violation(format!("{column} must not be negative")));
-        }
-    }
+    check_byte_counts(
+        input.recovery_bytes,
+        input.intent_bytes,
+        input.terminal_bytes,
+    )?;
     let key = change_key(&principal_id, &request_id);
     if get_json::<TopologyChangeRecord>(&*tx, &key)?.is_some() {
         return Err(violation(format!(

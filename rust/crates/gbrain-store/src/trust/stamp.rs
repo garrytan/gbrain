@@ -213,6 +213,18 @@ pub fn page_frontmatter_content(frontmatter: &Map<String, Value>) -> Map<String,
     content
 }
 
+/// [`page_frontmatter_content`] of a stored page's frontmatter, with Postgres's digits kept, so
+/// a change in kept digits alone (`98765432109876543210` to `...211`) counts as a content change.
+pub(crate) fn page_frontmatter_content_exact(
+    frontmatter: &crate::jsonb_exact::Exact<Map<String, Value>>,
+) -> crate::jsonb_exact::Exact<Map<String, Value>> {
+    let mut content = frontmatter.clone();
+    for key in TRUST_EPHEMERAL_FRONTMATTER_KEYS {
+        content.remove(key);
+    }
+    content
+}
+
 /// The trust context of one write: PGLite's `gbrain.write_trust_tier`, `gbrain.write_origin`,
 /// `gbrain.write_trust_promotion`, `gbrain.write_trust_backfill` and `gbrain.write_trust_keep`,
 /// plus the write's actor from the three attribution settings.

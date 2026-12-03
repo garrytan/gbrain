@@ -7,6 +7,8 @@
 //! - `computeFactFingerprints(texts)`: `gbrain_fact_fingerprint` of each text, in order.
 //! - `listOversizedStaleFacts(opts)`: the embeddable stale facts longer than `maxTokens` bytes, by id, at most 10,000.
 //! - `listLivePersonTitles(sourceId, slugs)`: the slug and title of each named live, non-retired person page.
+//! - `listLiveEntityPages({ sourceId, slugs, policy })`: the slug, title, type and no-caller readability of each named
+//!   live, non-retired page.
 //! - `listFenceRowClaims(sourceId, slug)`: `{ row_num, fact, source }` of the page coordinate's fenced rows.
 //! - `adoptFactIntoFence(sourceId, id, rowNum, slug, fact)`: gives an unfenced row its fence row, page and claim.
 //! - `readSourceCheckoutPath(sourceId)`: the source's `local_path`, or null.
@@ -25,7 +27,7 @@ use serde_json::{Value, json};
 
 use super::doctor::CoverageQuery;
 use super::withdrawal_guard::preserve_withdrawal;
-use super::{bigint, page_rows, read_fact, source_rows, write_fact};
+use super::{PrivacyPolicy, bigint, page_hidden, page_rows, read_fact, source_rows, write_fact};
 use crate::Store;
 use crate::aliases::page_alias_rows;
 use crate::cli_reads::reads::retired;
@@ -49,6 +51,15 @@ const CONVERSATION_SOURCE_PREFIX: &str = "cli:extract-conversation-facts";
 pub struct SourceSlugsArgs {
     pub source_id: String,
     pub slugs: Vec<String>,
+}
+
+/// `listLiveEntityPages`: a source, the slugs it names, and the no-caller page policy `world_readable` is judged by.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntityPagesArgs {
+    pub source_id: String,
+    pub slugs: Vec<String>,
+    pub policy: PrivacyPolicy,
 }
 
 /// `listCaptureDuplicateCandidates(opts)`.
@@ -142,6 +153,33 @@ impl Store {
                 continue;
             }
             out.push(json!({ "slug": page.slug, "title": page.title }));
+        }
+        Ok(out)
+    }
+
+    /// `listLiveEntityPages(sourceId, slugs)`: `SELECT slug, title, type, <world page policy> AS world_readable FROM
+    /// pages WHERE source_id AND deleted_at IS NULL AND slug = ANY(slugs) AND NOT retiredPageSql`, by slug.
+    /// `world_readable` is `!page_hidden` under the policy the TypeScript member rendered (the no-caller one).
+    pub fn list_live_entity_pages(&self, a: &EntityPagesArgs) -> Result<Vec<Value>> {
+        const OP: &str = "listLiveEntityPages";
+        no_nul(OP, &[("sourceId", a.source_id.as_str())])?;
+        let slugs = slug_set(OP, &a.slugs)?;
+        let read = self.read()?;
+        let mut out = Vec::new();
+        for slug in slugs {
+            let Some(page) = read_page(&*read, &a.source_id, slug)? else {
+                continue;
+            };
+            if page.deleted_at_us.is_some() || retired(&page.frontmatter) {
+                continue;
+            }
+            let world_readable = !page_hidden(&*read, &page, &a.policy)?;
+            out.push(json!({
+                "slug": page.slug,
+                "title": page.title,
+                "type": page.page_type,
+                "world_readable": world_readable,
+            }));
         }
         Ok(out)
     }

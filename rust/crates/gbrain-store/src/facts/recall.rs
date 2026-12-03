@@ -127,6 +127,9 @@ pub struct SlotKey {
 pub struct SlotArgs {
     pub pool: PoolArgs,
     pub slots: Vec<SlotKey>,
+    /// The slot dimensions that also match their `base:scope` rows (`SCOPED_SLOT_BASES`, when the read asked for
+    /// `includeScoped`): a slot of such a dimension reads the rows whose dimension is `<dimension>:<anything>` too.
+    pub scoped_bases: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -267,6 +270,19 @@ impl Store {
                 )
             })
             .collect();
+        // `f.dimension LIKE s.dimension || ':%'` for a slot whose dimension is a scoped base: the bases are plain words.
+        let scoped: BTreeSet<(&str, &str, String)> = args
+            .slots
+            .iter()
+            .filter(|s| args.scoped_bases.iter().any(|b| b == &s.dimension))
+            .map(|s| {
+                (
+                    s.source_id.as_str(),
+                    s.entity_slug.as_str(),
+                    format!("{}:", s.dimension),
+                )
+            })
+            .collect();
         let mut pool = args.pool.clone();
         pool.include_expired = true;
         let mut rows: Vec<FactRecord> = admitted(self, OP, &pool)?
@@ -279,7 +295,12 @@ impl Store {
                     && f.conversation_slot()
                     && matches!((&f.entity_slug, &f.dimension),
                         (Some(entity), Some(dimension))
-                            if wanted.contains(&(f.source_id.as_str(), entity.as_str(), dimension.as_str())))
+                            if wanted.contains(&(f.source_id.as_str(), entity.as_str(), dimension.as_str()))
+                                || scoped.iter().any(|(source, slot_entity, prefix)| {
+                                    *source == f.source_id
+                                        && *slot_entity == entity.as_str()
+                                        && dimension.starts_with(prefix.as_str())
+                                }))
             })
             .collect();
         // `ORDER BY f.valid_from, f.id`: an unknown date sorts last.

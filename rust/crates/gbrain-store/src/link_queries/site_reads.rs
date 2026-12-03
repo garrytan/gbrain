@@ -20,6 +20,7 @@ use crate::Store;
 use crate::chunk_queries::safe_chunks;
 use crate::chunks::read_chunks;
 use crate::cli_reads::pg_text::is_pg_space;
+use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::keys;
@@ -177,7 +178,7 @@ fn context_matches(stored: &str, ctx: &str) -> bool {
 
 /// `->>` of a frontmatter key.
 fn field_text(page: &PageRecord, key: &str) -> Option<String> {
-    page.frontmatter.get(key).and_then(jsonb_field_text)
+    page.frontmatter.field_text(key)
 }
 
 /// `s.config ->> 'kind'`.
@@ -505,18 +506,20 @@ impl Store {
         Ok(kept_inbound_links(&*read, input)?.len() as u64)
     }
 
-    /// `listLinkEndpointPages`: `[{ slug, source_id, type, knowledge_revision }]`, the live pages of
+    /// `listLinkEndpointPages`: `[{ slug, source_id, type, knowledge_revision, updated_at_iso }]`, the live pages of
     /// `sourceId` named in `slugs` first (by slug), then, for the slugs that are in
     /// `crossSourceSlugs` or have no row there, the live pages of every other source (source order,
     /// then slug). The SQL leaves the row order to the plan.
     pub fn list_link_endpoint_pages(&self, input: &EndpointsInput) -> Result<Vec<Value>> {
         let read = self.read()?;
-        let row = |p: &PageRecord| {
+        // The origin source's rows carry the page's UTC update time (microseconds); another source's carry null.
+        let row = |p: &PageRecord, origin: bool| {
             json!({
                 "slug": p.slug,
                 "source_id": p.source_id,
                 "type": p.page_type,
                 "knowledge_revision": p.knowledge_revision,
+                "updated_at_iso": origin.then(|| iso(p.updated_at_us)),
             })
         };
         let slugs: BTreeSet<&str> = input.slugs.iter().map(String::as_str).collect();
@@ -532,7 +535,7 @@ impl Store {
                 && live(&page)
             {
                 own.insert(slug);
-                out.push(row(&page));
+                out.push(row(&page, true));
             }
         }
         let refs: Vec<&str> = slugs
@@ -551,7 +554,7 @@ impl Store {
                 if let Some(page) = read_page(&*read, &source.id, slug)?
                     && live(&page)
                 {
-                    out.push(row(&page));
+                    out.push(row(&page, false));
                 }
             }
         }

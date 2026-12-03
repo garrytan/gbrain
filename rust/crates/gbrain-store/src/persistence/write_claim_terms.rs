@@ -60,7 +60,7 @@ pub(super) fn recovery_on(effects: &[EffectRecord], requests: &[RequestRecord], 
 }
 
 /// `NOT (mirror.data ? 'targets') OR mirror.data->'targets' @> [{"slug": slug}]`.
-fn mirror_covers(data: &Value, slug: &str) -> bool {
+pub(super) fn mirror_covers(data: &Value, slug: &str) -> bool {
     let has_targets = match data {
         Value::Object(m) => m.contains_key("targets"),
         Value::Array(a) => a.iter().any(|v| v.as_str() == Some("targets")),

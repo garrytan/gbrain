@@ -222,7 +222,7 @@ impl Store {
             }
             row.expired_at_us = expired_at.map(|at| row.expired_at_us.unwrap_or(at));
             row.source = a.source.clone();
-            row.confidence = a.confidence as f32;
+            row.confidence = crate::takes::real(a.confidence, OP)?;
             row.claim_metric = a.claim_metric.clone();
             row.claim_value = a.claim_value;
             row.claim_unit = a.claim_unit.clone();

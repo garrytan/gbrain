@@ -245,8 +245,10 @@ impl Store {
                 if old.expired_at_us.is_none() || old.superseded_by.is_some() {
                     continue;
                 }
+                // Postgres checks `facts_superseded_by_fkey` on each row it updates: a kept id that names no fact (a negative
+                // one included) refuses the whole write, and a call that changes no row never reads it.
                 let mut new = old.clone();
-                new.superseded_by = u64::try_from(kept).ok();
+                new.superseded_by = Some(super::remember_reads::require_fact(&*tx, kept)?);
                 write_fact(tx, trust, Some(&old), &new)?;
                 changed.push(old.id);
             }

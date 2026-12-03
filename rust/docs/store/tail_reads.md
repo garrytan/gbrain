@@ -13,7 +13,7 @@ or negative id names no row.
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.listLiveChunksByIds({ ids, scope, requireSafeChunks })` | `{ id, page_id, chunk_text, slug, source_id }[]`: the chunks of `ids` on a page the scope admits, that the page's body generation shows (`chunkVisibleFilter`), and, when `requireSafeChunks`, on a page whose chunks pass the chunker-version fence | `listLiveChunksByIds` |
-| `brain.listLiveTakesByIds({ ids, scope, holders, floor })` | `{ id, page_id, row_num, claim, holder, slug, source_id }[]`: the active takes of `ids` on a page the scope admits, whose holder is in `holders` when it is given (an empty list admits none), and whose own trust tier the `floor` admits | `listLiveTakesByIds` |
+| `brain.listLiveTakesByIds({ ids, scope, holders, floor })` | `{ id, page_id, row_num, claim, holder, slug, source_id }[]`: the active takes of `ids` on a page the scope admits, whose holder is in `holders` when it is given (an empty list admits none), whose own trust tier the `floor` admits, and that is not derived from a row the scope's policy hides (an owner-only source's fact, say; `private_take`) | `listLiveTakesByIds` |
 | `brain.readPagesForVersionHistory(pageIds)` | `{ id, slug, source_id, frontmatter }[]` for each page id; soft-deleted pages are included, as the statement does not filter them | `readPagesForVersionHistory` |
 
 The scope is the chunk family's page policy (`chunk_queries::PageReadPolicy`, see `chunk_queries.md`), the
@@ -25,8 +25,8 @@ is `invalid_argument`, even when no id is asked.
 For the chunk re-read the TypeScript member puts the `floor` argument in `scope.minTrust`, as the SQL does
 (`{ ...policy, minTrust: floor }`), and sets `requireSafeChunks` from `requiresSafeChunks(policy)`. For the take re-read
 the page keeps the policy's own `minTrust`, and `floor` compares the take's stored tier
-(`projectionEligibleSql('takes', ..)`). The `needs_rederive` clause of that projection test hides a take a purge marked
-(`generations/needs_rederive.rs`).
+(`projectionEligibleSql('takes', ..)`). The `needs_rederive` clauses of that projection test hide a take a purge marked,
+and every take on a page a purge marked (`generations/needs_rederive.rs`).
 
 The TypeScript members (`src/core/rust-engine/store-members/tail-reads.ts`) check the integer binds first: the SQL
 engines bind chunk ids as `int[]` and take and page ids as `bigint[]`, so an id that is not an integer of that width

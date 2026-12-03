@@ -132,7 +132,7 @@ pub(super) fn read(
         "connector_source_row" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![json!({
                 "incarnation": s.incarnation, "archived": s.archived, "local_path": s.local_path,
-                "config": Value::Object(s.config.clone()),
+                "config": Value::Object((*s.config).clone()),
             })]),
             None => rows(vec![]),
         },

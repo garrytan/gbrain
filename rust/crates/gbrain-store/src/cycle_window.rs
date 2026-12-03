@@ -20,12 +20,26 @@ pub struct SourceChangedPageRow {
     pub updated_at: String,
 }
 
+/// One millisecond: the instant sits this far before the oldest write in flight.
+const HOLD_BACK_US: i64 = 1_000;
+/// Ten minutes: the longest the instant is held back.
+const MAX_HOLD_US: i64 = 600_000_000;
+
 impl Store {
-    /// The cycle's listing instant: now, as UTC ISO text with microseconds. The SQL engines move
-    /// it back to just before the oldest transaction open on another connection (at most ten
-    /// minutes); the store has one writer and no other connection, so nothing holds it back.
+    /// The cycle's listing instant, as UTC ISO text with microseconds: now, moved back to just before the oldest write
+    /// still in flight (an open transaction, or a write that has not committed), but never more than ten minutes
+    /// (`GREATEST(LEAST(now, oldest - 1ms), now - 10min)`, src/core/engine-sql/cycle-reads.ts). A page written in
+    /// that write carries its start as `updated_at`, so a cursor stamped past the start would skip the page once the
+    /// write commits. A store bound to a transaction answers its own now: its clock is the transaction's start.
     pub fn read_cycle_listing_instant(&self) -> Result<String> {
-        Ok(iso(self.env.now_micros()))
+        let now = self.env.now_micros();
+        let held = match (&self.bound, self.writes.oldest()) {
+            (None, Some(oldest)) => now
+                .min(oldest.saturating_sub(HOLD_BACK_US))
+                .max(now - MAX_HOLD_US),
+            _ => now,
+        };
+        Ok(iso(held))
     }
 
     /// Up to `limit` live pages of `source_id` after the cursor `(since, slug)`, ordered by
