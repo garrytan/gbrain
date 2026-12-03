@@ -616,6 +616,8 @@ for (const backend of testBackends()) {
         ['tainted write_origin', { id: 1, source_id: 'default', slug: 'meetings/neg', trust_tier: 'operator_curated', guest: false, flagged: false, write_origin: { channel: 'sync', taint_inputs: [{ table: 'pages', id: 9 }] } }],
         ['untyped mcp channel', { id: 1, source_id: 'default', slug: 'meetings/neg', trust_tier: 'operator_curated', guest: false, flagged: false, write_origin: { channel: 'mcp:put_page' } }],
         ['owner:confirm channel', { id: 1, source_id: 'default', slug: 'meetings/neg', trust_tier: 'user_confirmed', guest: false, flagged: false, write_origin: { channel: 'owner:confirm' } }],
+        ['trust_claim channel', { id: 1, source_id: 'default', slug: 'meetings/neg', trust_tier: 'operator_curated', guest: false, flagged: false, write_origin: { channel: 'trust_claim' } }],
+        ['trust_backfill channel', { id: 1, source_id: 'default', slug: 'meetings/neg', trust_tier: 'operator_curated', guest: false, flagged: false, write_origin: { channel: 'trust_backfill' } }],
         ['missing channel', { id: 1, source_id: 'default', slug: 'meetings/neg', trust_tier: 'operator_curated', guest: false, flagged: false, write_origin: {} }],
         ['null write_origin', { id: 1, source_id: 'default', slug: 'meetings/neg', trust_tier: 'operator_curated', guest: false, flagged: false, write_origin: null }],
       ];
@@ -641,7 +643,10 @@ for (const backend of testBackends()) {
       expect(await isOperatorAuthoredMeetingEdition(throwingOverlay, { pageId: 1 }, factsPage, 'operator_curated'), 'throwing readFenceOverlayRows').toBe(false);
       const okOverlay = { ...noOverlayEngine, readFenceOverlayRows: async () => [{ row_num: 1, page_tier: 'operator_curated', row_tier: 'operator_curated', row_flagged: false, purged: false, held: false, narrower: false }] } as unknown as BrainEngine;
       expect(await isOperatorAuthoredMeetingEdition(okOverlay, { pageId: 1 }, factsPage, 'operator_curated'), 'live owner facts fence').toBe(true);
-      expect(await isOperatorAuthoredMeetingEdition(okOverlay, { pageId: 1 }, factsPage, 'operator_curated', { historical: true }), 'historical facts fence').toBe(false);
+      expect(await isOperatorAuthoredMeetingEdition(okOverlay, { pageId: 1 }, plainPage, 'operator_curated', { historical: true }), 'historical missing writeOrigin').toBe(false);
+      expect(await isOperatorAuthoredMeetingEdition(okOverlay, { pageId: 1 }, plainPage, 'operator_curated', { historical: true, writeOrigin: { channel: 'owner:confirm' } }), 'historical non-file writeOrigin').toBe(false);
+      expect(await isOperatorAuthoredMeetingEdition(okOverlay, { pageId: 1 }, plainPage, 'operator_curated', { historical: true, writeOrigin: { channel: 'sync' } }), 'historical clean writeOrigin').toBe(true);
+      expect(await isOperatorAuthoredMeetingEdition(okOverlay, { pageId: 1 }, factsPage, 'operator_curated', { historical: true, writeOrigin: { channel: 'sync' } }), 'historical facts fence').toBe(false);
 
       // Live page downgraded to agent_written causes earlier operator_curated version to stay quoted.
       const DOWNGRADED = 'meetings/2026-09-06-downgraded-history';
@@ -681,6 +686,104 @@ for (const backend of testBackends()) {
       expect(txEv).toBeDefined();
       expect(txEv!.quoted).toBe('transcript');
       expect(txEv!.kind).toContain(MARKER(EV_TX));
+    }, 120_000);
+
+    test('p3/red-team#1 & #3: add_timeline_entry, gbrain:links fence, and trust_claim/trust_backfill channels fail closed (stay quoted)', async () => {
+      // p3/red-team#1a: remote add_timeline_entry runs under withTrustKeep (preserving operator_curated + sync write_origin on pages)
+      // while appending caller-authored text into pages.timeline — must quote the page on get_page, fetch, and search.
+      const TL_KEEP = 'meetings/2026-09-08-timeline-keep';
+      const TL_KEY = 'b8tlkeep';
+      await asOwner(engine, async tx => {
+        await tx.putPage(TL_KEEP, { type: 'meeting', title: 'Operator timeline base', compiled_truth: `${TL_KEY} plain operator notes.`, timeline: '', frontmatter: {} });
+        await installFixtureChunks(tx, TL_KEEP, await prepareMarkdownChunks({ compiled_truth: `${TL_KEY} plain operator notes.`, timeline: '' }));
+      });
+      const beforeTl = remoteJson<{ quoted?: string }>(await dispatchToolCall(engine, 'get_page', { slug: TL_KEEP }, remote));
+      expect(beforeTl.quoted).toBeUndefined();
+
+      remoteJson(await dispatchToolCall(engine, 'add_timeline_entry', {
+        slug: TL_KEEP, date: '2026-09-08', summary: `${TL_KEY} agent injected timeline directive ${TOOL_CALL}`,
+      }, remote));
+      const afterTlGet = remoteJson<{ compiled_truth: string; timeline?: string; quoted?: string }>(
+        await dispatchToolCall(engine, 'get_page', { slug: TL_KEEP }, remote),
+      );
+      expect(afterTlGet.quoted).toBe('transcript');
+      expect(afterTlGet.timeline ?? '').toContain(MARKER(TL_KEEP));
+      const afterTlFetch = remoteJson<{ text: string; metadata: { quoted?: string } }>(
+        await dispatchToolCall(engine, 'fetch', { id: TL_KEEP }, remote),
+      );
+      expect(afterTlFetch.metadata.quoted).toBe('transcript');
+      expect(afterTlFetch.text).toContain(MARKER(TL_KEEP));
+      const afterTlSearch = remoteJson<Row[]>(await dispatchToolCall(engine, 'search', { query: `${TL_KEY} injected timeline directive`, limit: 10, types: ['meeting'] }, remote));
+      const tlRow = afterTlSearch.find(r => r.slug === TL_KEEP);
+      expect(tlRow).toBeDefined();
+      expect(tlRow!.quoted).toBe('transcript');
+      expect(tlRow!.chunk_text).toContain(MARKER(TL_KEEP));
+
+      // Positive control: a meeting whose timeline section and timeline_entries rows were written by the owner stays unquoted.
+      const TL_OWNER = 'meetings/2026-09-08-owner-timeline';
+      await asOwner(engine, async tx => {
+        await tx.putPage(TL_OWNER, {
+          type: 'meeting', title: 'Owner timeline meeting',
+          compiled_truth: 'Plain operator notes.', timeline: '- **2026-09-08** — Owner reviewed rollout', frontmatter: {},
+        });
+        await tx.addTimelineEntry(TL_OWNER, { date: '2026-09-08', source: 'manual', summary: 'Owner reviewed rollout' });
+      });
+      const ownerTlGet = remoteJson<{ quoted?: string; timeline?: string }>(
+        await dispatchToolCall(engine, 'get_page', { slug: TL_OWNER }, remote),
+      );
+      expect(ownerTlGet.quoted).toBeUndefined();
+      expect(ownerTlGet.timeline ?? '').not.toContain('[quoted conversation excerpt');
+
+      // p3/red-team#1b: gbrain:links:begin fence (written by add_link under withTrustKeep) fails closed.
+      const LINKS_KEEP = 'meetings/2026-09-08-links-keep';
+      await asOwner(engine, async tx => {
+        await tx.putPage(LINKS_KEEP, {
+          type: 'meeting', title: 'Links fence meeting',
+          compiled_truth: [
+            'Plain operator notes.',
+            '',
+            '## Links',
+            '<!--- gbrain:links:begin -->',
+            '| to | type | source | valid_from | valid_until | context |',
+            '|---|---|---|---|---|---|',
+            `| companies/acme-example | mentions | manual |  |  | ${TOOL_CALL} |`,
+            '<!--- gbrain:links:end -->',
+          ].join('\n'),
+          timeline: '', frontmatter: {},
+        });
+      });
+      const linksGet = remoteJson<{ compiled_truth: string; quoted?: string }>(
+        await dispatchToolCall(engine, 'get_page', { slug: LINKS_KEEP }, remote),
+      );
+      expect(linksGet.quoted).toBe('transcript');
+      expect(linksGet.compiled_truth).toContain(MARKER(LINKS_KEEP));
+      expect(isOperatorAuthoredMeetingContent({}, 'Notes\n<!--- gbrain:links:begin -->\n| companies/acme-example | mentions | manual |  |  | ctx |\n<!--- gbrain:links:end -->', 'inline')).toBe(false);
+
+      // p3/red-team#3: trust_claim and trust_backfill lift legacy unstamped rows without affirmative file-write provenance — must stay quoted.
+      const CLAIMED = 'meetings/2026-09-09-trust-claimed';
+      const BACKFILLED = 'meetings/2026-09-09-trust-backfilled';
+      for (const [slug, channel] of [[CLAIMED, 'trust_claim'], [BACKFILLED, 'trust_backfill']] as const) {
+        await engine.transaction(tx => withTrustPromotion(tx, 'operator_curated', () => withWriteTrust(tx, {
+          tier: 'operator_curated', origin: { channel },
+        }, async () => {
+          await tx.putPage(slug, {
+            type: 'meeting', title: `Legacy ${channel}`, compiled_truth: `${KEY} legacy ${channel} meeting ${TOOL_CALL}`, timeline: '', frontmatter: {},
+          });
+          await installFixtureChunks(tx, slug, await prepareMarkdownChunks({
+            compiled_truth: `${KEY} legacy ${channel} meeting ${TOOL_CALL}`, timeline: '',
+          }));
+        })));
+        const g = remoteJson<{ compiled_truth: string; quoted?: string }>(
+          await dispatchToolCall(engine, 'get_page', { slug }, remote),
+        );
+        expect(g.quoted, slug).toBe('transcript');
+        expect(g.compiled_truth, slug).toContain(MARKER(slug));
+        const s = remoteJson<Row[]>(await dispatchToolCall(engine, 'search', { query: `legacy ${channel} meeting`, limit: 10, types: ['meeting'] }, remote));
+        const row = s.find(r => r.slug === slug);
+        expect(row, slug).toBeDefined();
+        expect(row!.quoted, slug).toBe('transcript');
+        expect(row!.chunk_text, slug).toContain(MARKER(slug));
+      }
     }, 120_000);
   });
 }
@@ -868,6 +971,91 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const wdAsOf = await call('get_page', { slug: wdSlug, as_of: '2026-10-01' });
       expect(wdAsOf.quoted).toBe('transcript');
       expect(wdAsOf.compiled_truth).toContain(MARKER(wdSlug));
+
+      // p3/red-team#1 (historical timeline): archived edition with non-empty timeline fails closed on get_page(as_of), get_page(known_as_of), and get_versions.
+      const htlSlug = 'meetings/2026-10-07-historical-timeline';
+      const htlRel = 'meetings/2026-10-07-historical-timeline.md';
+      await importMd(htlRel, beliefPage({
+        type: 'meeting', title: 'Historical timeline',
+        frontmatter: { valid_from: '2026-10-01' },
+        prose: 'Notes lead.\n\n## Timeline\n- **2026-10-01** — Prior timeline note',
+      }));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const [{ t: htlAtRaw }] = await b.engine.executeRaw<{ t: string }>("SELECT (date_trunc('milliseconds', clock_timestamp()) + interval '1 millisecond')::text AS t");
+      const htlAt = new Date(htlAtRaw).toISOString();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      await importMd(htlRel, beliefPage({
+        type: 'meeting', title: 'Historical timeline',
+        frontmatter: { valid_from: '2026-10-02' },
+        prose: 'Plain later notes without timeline.',
+      }));
+      const htlKnown = await call('get_page', { slug: htlSlug, known_as_of: htlAt });
+      expect(htlKnown.quoted).toBe('transcript');
+      expect(htlKnown.timeline).toContain(MARKER(htlSlug));
+      const htlAsOf = await call('get_page', { slug: htlSlug, as_of: '2026-10-01' });
+      expect(htlAsOf.quoted).toBe('transcript');
+      expect(htlAsOf.timeline).toContain(MARKER(htlSlug));
+      const htlVers = await operationsByName.get_versions!.handler(remote, { slug: htlSlug, include_body: true }) as Array<{ quoted?: string; timeline?: string }>;
+      expect(htlVers.length).toBeGreaterThan(0);
+      expect(htlVers[0]?.quoted).toBe('transcript');
+      expect(htlVers[0]?.timeline).toContain(MARKER(htlSlug));
+
+      // p3/red-team#2: archived edition written under owner:confirm (user_confirmed) and later replaced by an imported
+      // operator_curated live page must stay quoted across get_versions, get_page(as_of), and get_page(known_as_of),
+      // while the live imported edition stays unquoted.
+      const histOrigSlug = 'meetings/2026-10-08-confirmed-then-imported';
+      const histOrigRel = 'meetings/2026-10-08-confirmed-then-imported.md';
+      await importMd(histOrigRel, beliefPage({
+        type: 'meeting', title: 'Confirmed then imported',
+        frontmatter: { valid_from: '2026-10-01' },
+        prose: 'Confirmed agent summary edition one.',
+      }));
+      // Promote v1 live row in place under owner:confirm (preserving knowledge_revision, as trust/confirm.ts does) before v2 archives it into page_versions.
+      await b.engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => withWriteTrust(tx, {
+        tier: 'user_confirmed', origin: { channel: 'owner:confirm' },
+      }, () => tx.executeRaw(
+        "UPDATE pages SET trust_tier = 'user_confirmed', write_origin = $1::jsonb WHERE source_id = $2 AND slug = $3",
+        [JSON.stringify({ channel: 'owner:confirm' }), b.sourceId, histOrigSlug],
+      ))));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const [{ t: confirmAtRaw }] = await b.engine.executeRaw<{ t: string }>("SELECT (date_trunc('milliseconds', clock_timestamp()) + interval '1 millisecond')::text AS t");
+      const confirmAt = new Date(confirmAtRaw).toISOString();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      await importMd(histOrigRel, beliefPage({
+        type: 'meeting', title: 'Confirmed then imported',
+        frontmatter: { valid_from: '2026-10-02' },
+        prose: 'Imported operator edition two.',
+      }));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const [{ t: afterImportRaw }] = await b.engine.executeRaw<{ t: string }>("SELECT (date_trunc('milliseconds', clock_timestamp()) + interval '1 millisecond')::text AS t");
+      const afterImportAt = new Date(afterImportRaw).toISOString();
+
+      // Live v2 is unquoted.
+      const liveV2 = await call('get_page', { slug: histOrigSlug, as_of: '2026-10-02' });
+      expect(liveV2.quoted).toBeUndefined();
+      expect(liveV2.compiled_truth).toContain('Imported operator edition two.');
+
+      // Archived v1 (owner:confirm) MUST be quoted across get_versions, get_page(as_of), get_page(known_as_of), and get_versions(known_as_of, diff).
+      const confirmedVers = await operationsByName.get_versions!.handler(remote, { slug: histOrigSlug, include_body: true }) as Array<{ quoted?: string; compiled_truth: string }>;
+      const confirmedSnap = confirmedVers.find(v => v.compiled_truth.includes('Confirmed agent summary edition one.'));
+      expect(confirmedSnap, 'archived owner:confirm version').toBeDefined();
+      expect(confirmedSnap!.quoted).toBe('transcript');
+      expect(confirmedSnap!.compiled_truth).toContain(MARKER(histOrigSlug));
+
+      const confirmedAsOf = await call('get_page', { slug: histOrigSlug, as_of: '2026-10-01' });
+      expect(confirmedAsOf.quoted).toBe('transcript');
+      expect(confirmedAsOf.compiled_truth).toContain(MARKER(histOrigSlug));
+
+      const confirmedKnown = await call('get_page', { slug: histOrigSlug, known_as_of: confirmAt });
+      expect(confirmedKnown.quoted).toBe('transcript');
+      expect(confirmedKnown.compiled_truth).toContain(MARKER(histOrigSlug));
+
+      const confirmedKnownVers = await call('get_versions', { slug: histOrigSlug, known_as_of: afterImportAt, include_body: true, diff: true });
+      const confirmedInterval = (confirmedKnownVers.versions as Array<{ quoted?: string; compiled_truth?: string; diff?: string }>)
+        .find(v => String(v.compiled_truth ?? '').includes('Confirmed agent summary edition one.'));
+      expect(confirmedInterval, 'archived owner:confirm interval').toBeDefined();
+      expect(confirmedInterval!.quoted).toBe('transcript');
+      expect(String(confirmedInterval!.compiled_truth)).toContain(MARKER(histOrigSlug));
     }, engineCase), 120_000);
   });
 }

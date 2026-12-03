@@ -134,7 +134,7 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
  * GST-4961: an interval verified as the operator's own meeting notes (its recorded text, the live page's trust) is quoted by tier alone.
  */
 const quotesInterval = async (ctx: OperationContext, sourceId: string, i: GatedInterval) => ctx.remote !== false && quotesStored(i.page?.type, i.page?.trust_tier,
-  i.page?.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, i.live ?? { sourceId, slug: i.slug }, i.page, i.page.trust_tier, { historical: true }));
+  i.page?.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, i.live ?? { sourceId, slug: i.slug }, i.page, i.page.trust_tier, { historical: true, writeOrigin: i.page.write_origin }));
 
 function ledgerView(read: PageAtTime) {
   return { known_as_of: read.known_as_of, source_id: read.source_id, certified: read.certified, uncertified_reason: read.uncertified_reason, coverage_from: read.coverage_cut };

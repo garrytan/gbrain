@@ -35,17 +35,19 @@ import { holdFingerprint } from '../write-gate-store.ts';
 /** The verified operator-authored meeting pages of one read: by page id, and by `operatorMeetingKey`. */
 export interface OperatorMeetingSet { readonly ids: ReadonlySet<number>; readonly keys: ReadonlySet<string> }
 
-type MeetingEngine = Pick<BrainEngine, 'readPageTrustRows' | 'readPageSnapshotsBatch' | 'readSourceRow'> & Partial<Pick<BrainEngine, 'readFenceOverlayRows'>>;
+type RowGateEngine = Partial<Pick<BrainEngine, 'readFenceOverlayRows' | 'getTimeline' | 'readRowTrustRows'>>;
+type MeetingEngine = Pick<BrainEngine, 'readPageTrustRows' | 'readPageSnapshotsBatch' | 'readSourceRow'> & RowGateEngine;
 /** A row or page that names a page: by `page_id`, else by its source and slug. */
 interface MeetingRef { type?: string | null; result_type?: string | null; page_id?: number | null; source_id?: string | null; slug?: string | null }
 /** A page body as a read holds it: a live page, a stored version or a recorded interval. */
 interface MeetingText { frontmatter?: unknown; compiled_truth?: unknown; timeline?: unknown; body_storage?: unknown; segmented?: boolean }
 
 const MEETING_TYPE = 'meeting';
-/** Affirmative write channels that publish the operator's own Markdown files (never confirm, release, agent, connector or derived writes). */
+const TIMELINE_VERIFY_LIMIT = 500;
+/** Affirmative write channels that publish the operator's own Markdown files (never confirm, release, claim/backfill, agent, connector or derived writes). */
 const OPERATOR_FILE_CHANNELS = new Set([
   'import', 'sync', 'managed_file_import', 'managed_file_repair',
-  'managed_grandfather', 'canonical_reconcile', 'trust_claim', 'trust_backfill',
+  'managed_grandfather', 'canonical_reconcile',
 ]);
 /** Frontmatter stamps an importer writes. */
 const IMPORT_KEYS = ['call_import', 'transcript_import', 'raw_transcript'];
@@ -129,7 +131,7 @@ export function isOperatorAuthoredMeetingContent(frontmatter: unknown, body: unk
   if (filled(fm.event_id) && CALENDAR_KEYS.some(k => filled(fm[k]))) return false;
   if (fm.conversation_parseable === true || fm.conversation_parseable === 'true') return false;
   if (filled(fm.provider) && PROVIDER_KEYS.some(k => filled(fm[k]))) return false;
-  if (body.includes('gbrain:takes')) return false;
+  if (body.includes('gbrain:takes') || body.includes('gbrain:links') || body.includes('gbrain:materialized')) return false;
   if (body.includes('gbrain:facts')) {
     const blocks = withdrawalFenceBlocks(body);
     if (blocks.length === 0 || blocks.some(b => b.parsed.warnings.length > 0)) return false;
@@ -157,13 +159,30 @@ async function cleanFenceRows(engine: Partial<Pick<BrainEngine, 'readFenceOverla
   return found.length === incoming.length && found.every(row => !row.held && !row.purged && row.row_flagged !== true && !(row.row_tier !== null && belowOwner(row.row_tier)));
 }
 
+/**
+ * Gate 4, timeline rows: `add_timeline_entry` appends to `pages.timeline` under `withTrustKeep` while writing the
+ * caller's tier and write origin to `timeline_entries`. Zero queries when `pages.timeline` is empty; historical
+ * editions fail closed on any non-empty timeline because live rows do not preserve historical row tiers.
+ */
+async function cleanTimelineRows(engine: RowGateEngine, ref: { sourceId: string; slug: string }, hasTimeline: boolean, historical = false): Promise<boolean> {
+  if (!hasTimeline) return true;
+  if (historical || !engine.getTimeline || !engine.readRowTrustRows) return false;
+  const entries = await engine.getTimeline(ref.slug, { sourceId: ref.sourceId, limit: TIMELINE_VERIFY_LIMIT });
+  if (entries.length >= TIMELINE_VERIFY_LIMIT) return false;
+  if (entries.length === 0) return true;
+  const ids = entries.map(entry => Number(entry.id));
+  if (ids.some(id => !Number.isFinite(id))) return false;
+  const rows = await engine.readRowTrustRows({ table: 'timeline_entries', ids });
+  return rows.length === ids.length && rows.every(row => !belowOwner(row.trust_tier) && row.flagged !== true && cleanOrigin(row.write_origin));
+}
+
 /** The inline body a content gate reads, or null for a segmented, unread or absent one. */
-function meetingBody(page: MeetingText): string | null {
+function meetingBody(page: MeetingText): { body: string; hasTimeline: boolean } | null {
   if (page.body_storage === 'segmented' || page.segmented === true || bodyUnread(page)) return null;
   const truth = page.compiled_truth;
   if (typeof truth !== 'string') return null;
-  const timeline = page.timeline;
-  return typeof timeline === 'string' && timeline ? `${truth}\n\n${timeline}` : truth;
+  const timeline = typeof page.timeline === 'string' ? page.timeline : '';
+  return { body: timeline ? `${truth}\n\n${timeline}` : truth, hasTimeline: timeline.trim().length > 0 };
 }
 
 /** Gate 2, origin: no tainted inputs and an affirmative operator file-write channel. */
@@ -225,9 +244,10 @@ export async function loadOperatorMeetings(engine: MeetingEngine, rows: readonly
       for (const row of rest.slice(0, covered)) {
         const page = batch.snapshots.get(pageSnapshotKey(row.source_id, row.slug))?.page;
         if (!page || Number(page.id) !== Number(row.id) || page.type !== MEETING_TYPE) continue;
-        const body = meetingBody(page);
-        if (!isOperatorAuthoredMeetingContent(page.frontmatter, body, page.body_storage)) continue;
-        if (!await cleanFenceRows(engine, { sourceId: row.source_id, slug: row.slug }, body!)) continue;
+        const read = meetingBody(page);
+        if (!read || !isOperatorAuthoredMeetingContent(page.frontmatter, read.body, page.body_storage)) continue;
+        if (!await cleanFenceRows(engine, { sourceId: row.source_id, slug: row.slug }, read.body)) continue;
+        if (!await cleanTimelineRows(engine, { sourceId: row.source_id, slug: row.slug }, read.hasTimeline)) continue;
         found.ids.add(Number(row.id));
         found.keys.add(operatorMeetingKey(row.source_id, row.slug));
       }
@@ -255,26 +275,32 @@ export async function loadOperatorMeetingsByIds(engine: MeetingEngine & Pick<Bra
  * get_page and fetch: whether the page the caller already read is an operator-authored meeting. `trust` is the read's
  * own label (pageTrustForRead: a guest's page reads external there); the stored trust row and the source are read again here.
  */
-export async function isOperatorAuthoredMeetingPage(engine: Pick<BrainEngine, 'readPageTrustRows' | 'readSourceRow'> & Partial<Pick<BrainEngine, 'readFenceOverlayRows'>>,
+export async function isOperatorAuthoredMeetingPage(engine: Pick<BrainEngine, 'readPageTrustRows' | 'readSourceRow'> & RowGateEngine,
   page: MeetingText & { id: number; type?: string | null; source_id?: string | null; slug?: string | null }, trust: { trust_tier?: unknown; guest?: unknown; unconfirmed?: unknown } | undefined): Promise<boolean> {
   if (page.type !== MEETING_TYPE || !trust || belowOwner(trust.trust_tier) || trust.guest || trust.unconfirmed === true) return false;
   return isOperatorAuthoredMeetingEdition(engine, { pageId: page.id }, edition(page), trust.trust_tier);
 }
 
-const edition = (page: MeetingText & { type?: string | null }) => ({ type: page.type, frontmatter: page.frontmatter, body: meetingBody(page), bodyStorage: page.body_storage });
+const edition = (page: MeetingText & { type?: string | null }) => {
+  const read = meetingBody(page);
+  return { type: page.type, frontmatter: page.frontmatter, body: read?.body ?? null, hasTimeline: read?.hasTimeline ?? false, bodyStorage: page.body_storage };
+};
 
 /**
  * A stored edition of a page (the current one, a retained version, a recorded interval) read as text: whether it is an
- * operator-authored meeting. `tier` is the edition's own stored tier and `text` its frontmatter and body; the page's
- * live trust row (found by id, or by source and slug, deleted or not) must exist and be the owner's, no guest's, unflagged
- * and cleanly written, whichever edition is read, so a page an agent or a connector has since rewritten quotes its history too.
+ * operator-authored meeting. `tier` is the edition's own stored tier, `opts.writeOrigin` its own stored write origin
+ * (required on historical editions), and `text` its frontmatter and body; the page's live trust row (found by id, or by
+ * source and slug, deleted or not) must also exist and be the owner's, no guest's, unflagged and cleanly written, so a
+ * page an agent or a connector has since rewritten quotes its history too.
  */
-export async function isOperatorAuthoredMeetingEdition(engine: Pick<BrainEngine, 'readPageTrustRows' | 'readSourceRow'> & Partial<Pick<BrainEngine, 'readFenceOverlayRows'>>,
+export async function isOperatorAuthoredMeetingEdition(engine: Pick<BrainEngine, 'readPageTrustRows' | 'readSourceRow'> & RowGateEngine,
   ref: { pageId?: number | null; sourceId?: string | null; slug?: string | null },
-  text: (MeetingText & { type?: string | null }) | ReturnType<typeof edition>, tier: unknown, opts?: { historical?: boolean }): Promise<boolean> {
+  text: (MeetingText & { type?: string | null }) | ReturnType<typeof edition>, tier: unknown, opts?: { historical?: boolean; writeOrigin?: unknown }): Promise<boolean> {
   if (text.type !== MEETING_TYPE || belowOwner(tier)) return false;
+  const historical = opts?.historical === true;
+  if (historical && !cleanOrigin(opts?.writeOrigin)) return false;
   const read = 'body' in text ? text : edition(text);
-  if (!isOperatorAuthoredMeetingContent(read.frontmatter, read.body, read.bodyStorage)) return false;
+  if (read.body === null || !isOperatorAuthoredMeetingContent(read.frontmatter, read.body, read.bodyStorage)) return false;
   try {
     const byId = typeof ref.pageId === 'number' && Number.isFinite(ref.pageId);
     if (!byId && !(typeof ref.sourceId === 'string' && typeof ref.slug === 'string')) return false;
@@ -282,7 +308,10 @@ export async function isOperatorAuthoredMeetingEdition(engine: Pick<BrainEngine,
     if (rows.length === 0 || !rows.every(trustedRow)) return false;
     const fromSource = sourceGate(engine);
     if (!(await Promise.all(rows.map(row => fromSource(row.source_id)))).every(Boolean)) return false;
-    return (await Promise.all(rows.map(row => cleanFenceRows(engine, { sourceId: row.source_id, slug: row.slug }, read.body!, opts?.historical === true)))).every(Boolean);
+    return (await Promise.all(rows.map(async row =>
+      await cleanFenceRows(engine, { sourceId: row.source_id, slug: row.slug }, read.body!, historical)
+      && await cleanTimelineRows(engine, { sourceId: row.source_id, slug: row.slug }, read.hasTimeline, historical),
+    ))).every(Boolean);
   } catch { // silent-read-ok: false is the closed answer; the edition stays quoted
     return false;
   }
