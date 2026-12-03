@@ -585,7 +585,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       const { rows } = await exec.run(sqlFragment`
         SELECT ${columns}, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso FROM pages p
         ${tagJoin}
-        WHERE 1=1 ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
+        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
         ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}
       `);
       return rows.map(rowToPage);
@@ -671,6 +671,7 @@ export async function listPrefixSampledPages(scoped: ScopedReadRunner, opts: Dom
         LEFT JOIN page_retrievals r ON r.page_id = p.id
         LEFT JOIN page_links pl ON pl.to_page_id = p.id
         WHERE p.deleted_at IS NULL AND p.body_storage = 'inline'
+          AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
           AND substring(p.slug from '^[^/]+/[^/]+') = ANY(${opts.prefixes}::text[])
           AND (cardinality(${exclude}::text[]) = 0 OR NOT (p.slug = ANY(${exclude}::text[])))
           AND (
@@ -757,6 +758,7 @@ export async function listCorpusSample(scoped: ScopedReadRunner, opts: CorpusSam
         FROM pages p
         LEFT JOIN page_retrievals r ON r.page_id = p.id
         WHERE p.deleted_at IS NULL AND p.body_storage = 'inline'
+          AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
           AND (cardinality(${exclude}::text[]) = 0 OR NOT (p.slug = ANY(${exclude}::text[])))
           AND (
             (${sourceIds}::text[] IS NOT NULL AND p.source_id = ANY(${sourceIds}::text[]))
@@ -800,14 +802,15 @@ export async function resolveSlugs(
         : sqlFragment``;
 
     // Try exact match first
-    const exact = await exec.run<{ slug: string }>(sqlFragment`SELECT slug FROM pages WHERE slug = ${partial} AND deleted_at IS NULL${scopeFragment}${privacy}`);
+    const visible = trustedSql(rederiveHiddenSql('pages', 'pages'));
+    const exact = await exec.run<{ slug: string }>(sqlFragment`SELECT slug FROM pages WHERE slug = ${partial} AND deleted_at IS NULL AND ${visible}${scopeFragment}${privacy}`);
     if (exact.rows.length > 0) return [exact.rows[0].slug];
 
     // Fuzzy match via pg_trgm
     const fuzzy = await exec.run<{ slug: string }>(sqlFragment`
       SELECT slug, similarity(title, ${partial}) AS sim
       FROM pages
-      WHERE deleted_at IS NULL AND (title % ${partial} OR slug ILIKE ${'%' + partial + '%'})${scopeFragment}${privacy}
+      WHERE deleted_at IS NULL AND ${visible} AND (title % ${partial} OR slug ILIKE ${'%' + partial + '%'})${scopeFragment}${privacy}
       ORDER BY sim DESC
       LIMIT 5
     `);
@@ -1254,14 +1257,15 @@ export async function resolveSlugWithAliasDetailed(
 ): Promise<{ canonical_slug: string; source_id: string } | null> {
     const sources = Array.isArray(sourceOrSources) ? sourceOrSources : [sourceOrSources];
     if (sources.length === 0) return null;
-    const privacy = opts?.excludePrivate ? trustedSql(`AND EXISTS (SELECT 1 FROM pages p WHERE p.slug = slug_aliases.canonical_slug AND p.source_id = slug_aliases.source_id AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')})`) : sqlFragment``;
+    const privacy = opts?.excludePrivate ? sqlFragment`AND p.id IS NOT NULL AND p.deleted_at IS NULL AND ${trustedSql(privatePagesFilterForCaller('p'))}` : sqlFragment``;
     try {
       const { rows } = await exec.run<{ canonical_slug: string; source_id: string }>(sqlFragment`
-        SELECT canonical_slug, source_id
-        FROM slug_aliases
-        WHERE alias_slug = ${slug}
-          AND source_id = ANY(${sources}::text[]) ${privacy}
-        ORDER BY array_position(${sources}::text[], source_id), id
+        SELECT a.canonical_slug, a.source_id
+        FROM slug_aliases a LEFT JOIN pages p ON p.source_id = a.source_id AND p.slug = a.canonical_slug
+        WHERE a.alias_slug = ${slug}
+          AND a.source_id = ANY(${sources}::text[]) ${privacy}
+          AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
+        ORDER BY array_position(${sources}::text[], a.source_id), a.id
       `);
       if (rows.length === 0) return null;
       if (rows.length > 1) {

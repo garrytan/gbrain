@@ -16,6 +16,7 @@ use crate::error::{
     PAGE_AMBIGUOUS, PAGE_NOT_FOUND, REVISION_CONFLICT, REVISION_REQUIRED, Result, StoreError,
 };
 use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::generations::needs_rederive::page_marked;
 use crate::keyword::{TRGM_SIMILARITY_THRESHOLD, sql_ilike, trgm_similarity};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::sources::{DEFAULT_SOURCE, all_sources, require_source};
@@ -1640,8 +1641,8 @@ impl Store {
             .collect();
         // One snapshot serves the page scan and the family columns.
         let read = self.read()?;
-        let matches = |p: &PageRecord| {
-            (filters.include_deleted || p.deleted_at_us.is_none())
+        let matches = |p: &PageRecord| -> Result<bool> {
+            Ok((filters.include_deleted || p.deleted_at_us.is_none())
                 && filters.page_type.as_ref().is_none_or(|t| &p.page_type == t)
                 && filters.tag.as_ref().is_none_or(|t| p.tags.contains(t))
                 && sources
@@ -1666,6 +1667,11 @@ impl Store {
                             || (p.updated_at_us == *ts && p.slug.as_str() > slug.as_str())
                     }
                 }
+                && !page_marked(&*read, p.id)?
+                && match &filters.exclude_private {
+                    Some(policy) => !page_hidden(&*read, p, policy)?,
+                    None => true,
+                })
         };
         // Sorted by updated_at with no type, tag or slug filter: walk the updated-order lookup
         // (`keyed_index.rs`) and stop at offset + limit kept rows, the same rows in the same order.
@@ -1687,7 +1693,6 @@ impl Store {
             let want = offset.saturating_add(limit);
             let floor = after.as_ref().map(|(ts, _)| *ts);
             let mut kept: Vec<PageRecord> = Vec::new();
-            let mut failure = None;
             if want > 0 {
                 crate::keyed_index::walk_pages_by_updated(
                     &*read,
@@ -1698,26 +1703,13 @@ impl Store {
                         if newest_first && floor.is_some_and(|ts| page.updated_at_us < ts) {
                             return Ok(false);
                         }
-                        if !matches(&page) {
+                        if !matches(&page)? {
                             return Ok(true);
-                        }
-                        if let Some(policy) = &filters.exclude_private {
-                            match page_hidden(&*read, &page, policy) {
-                                Ok(true) => return Ok(true),
-                                Ok(false) => {}
-                                Err(e) => {
-                                    failure = Some(e);
-                                    return Ok(false);
-                                }
-                            }
                         }
                         kept.push(page);
                         Ok(kept.len() < want)
                     },
                 )?;
-            }
-            if let Some(e) = failure {
-                return Err(e);
             }
             return kept
                 .iter()
@@ -1726,18 +1718,11 @@ impl Store {
                 .map(|page| page.to_page_with_columns(&*read))
                 .collect();
         }
-        let mut pages: Vec<PageRecord> = all_pages(&*read)?
-            .into_iter()
-            .filter(|p| matches(p))
-            .collect();
-        if let Some(policy) = &filters.exclude_private {
-            let mut kept = Vec::with_capacity(pages.len());
-            for page in pages {
-                if !page_hidden(&*read, &page, policy)? {
-                    kept.push(page);
-                }
+        let mut pages = Vec::new();
+        for page in all_pages(&*read)? {
+            if matches(&page)? {
+                pages.push(page);
             }
-            pages = kept;
         }
         match filters.sort.as_deref() {
             Some("updated_asc") => pages.sort_by(cmp_updated),
@@ -1811,7 +1796,9 @@ impl Store {
             let sim = trgm_similarity(&page.title, partial);
             // `title % partial` compares the f32 score, widened, with the f64 threshold.
             let similar = f64::from(sim) >= TRGM_SIMILARITY_THRESHOLD;
-            if !(exact || similar || sql_ilike(&page.slug, &pattern)) {
+            if !(exact || similar || sql_ilike(&page.slug, &pattern))
+                || page_marked(&*read, page.id)?
+            {
                 continue;
             }
             if let Some(policy) = &scope.exclude_private
@@ -1925,24 +1912,27 @@ impl Store {
     /// a page `liveOnly` or the page policy drops.
     pub fn get_tags_query(&self, slug: &str, query: &TagsQuery) -> Result<Vec<String>> {
         let read = self.read()?;
-        let page = find_in_scope(
-            &*read,
-            &slug.to_lowercase(),
-            &query.source_id,
-            &query.source_ids,
-            !query.live_only,
-        )?;
-        let Some(page) = page else {
-            return Ok(Vec::new());
+        let slug = slug.to_lowercase();
+        let mut tags = BTreeSet::new();
+        let sources: Vec<&str> = match &query.source_ids {
+            Some(ids) if !ids.is_empty() => ids.iter().map(String::as_str).collect(),
+            _ => vec![query.source_id.as_deref().unwrap_or(DEFAULT_SOURCE)],
         };
-        if let Some(policy) = &query.exclude_private
-            && crate::facts::page_hidden(&*read, &page, policy)?
-        {
-            return Ok(Vec::new());
+        for source in sources {
+            let Some(page) = read_page(&*read, source, &slug)? else {
+                continue;
+            };
+            if query.live_only && (page.deleted_at_us.is_some() || page_marked(&*read, page.id)?) {
+                continue;
+            }
+            if let Some(policy) = &query.exclude_private
+                && crate::facts::page_hidden(&*read, &page, policy)?
+            {
+                continue;
+            }
+            tags.extend(page.tags);
         }
-        let mut tags = page.tags;
-        tags.sort();
-        Ok(tags)
+        Ok(tags.into_iter().collect())
     }
 
     /// `addTag`: `page_not_found` when the page does not exist. An explicit add claims the tag

@@ -20,6 +20,7 @@
 use crate::env::iso;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
 use crate::page_columns::PageColumns;
@@ -361,6 +362,7 @@ impl Store {
                 || (opts.exclude_briefings && page.slug.starts_with("briefings/"))
                 || !listed(&opts.source_ids, &page.source_id)
                 || !live.passes(&page)?
+                || page_marked(&*read, page.id)?
                 || private_hidden(&mut owner_only, &*read, &page, &opts.exclude_private)?
             {
                 continue;
@@ -432,6 +434,7 @@ impl Store {
             if !seen.insert(page.id)
                 || !listed(&input.source_ids, &page.source_id)
                 || (input.live && !live.passes(&page)?)
+                || page_marked(&*read, page.id)?
                 || private_hidden(&mut owner_only, &*read, &page, &input.exclude_private)?
                 || !trust.admits(
                     &*read,

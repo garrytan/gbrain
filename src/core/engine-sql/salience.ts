@@ -5,6 +5,7 @@
  * PGLite runs the same statements. Every read was unscoped on master
  * (EO4 inventory), so reads take `LegacyUnscopedRead`.
  */
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { clampSearchLimit } from '../engine.ts';
 import type {
@@ -238,7 +239,7 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
              AND ${trustedSql(rankingLinkSql('l'))}
         ), 0)::int AS inbound_count
       FROM pages p
-      WHERE p.deleted_at IS NULL
+      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
         AND p.type = ANY(${opts.types}::text[])
         AND ${bodyLen} < ${threshold}
         ${sourceCondition}
@@ -281,7 +282,7 @@ async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
     const nowIso = new Date(now).toISOString();
     const cutoffIso = new Date(now - windowSeconds * 1000).toISOString();
     const ownerPage = o.ownerSlug && o.ownerSourceId
-      ? sqlFragment`SELECT op.id FROM pages op WHERE op.slug = ${o.ownerSlug} AND op.source_id = ${o.ownerSourceId} AND op.deleted_at IS NULL`
+      ? sqlFragment`SELECT op.id FROM pages op WHERE op.slug = ${o.ownerSlug} AND op.source_id = ${o.ownerSourceId} AND op.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'op'))}`
       : sqlFragment`SELECT NULL::int AS id WHERE FALSE`;
     const ranking = trustedSql(rankingLinkSql('l'));
     const rows = (await exec.run(sqlFragment`
@@ -289,7 +290,7 @@ async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
         SELECT p.id, p.slug, p.source_id, p.title, p.type,
                ${o.bodyLen} AS body_len
           FROM pages p
-         WHERE p.deleted_at IS NULL
+         WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
            AND p.type = ANY(${o.types}::text[])
            AND ${o.bodyLen} < ${o.threshold}
            ${o.sourceCondition}
@@ -306,7 +307,7 @@ async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
         SELECT r.id,
                LEAST(1, GREATEST(0, 1 - EXTRACT(EPOCH FROM (${nowIso}::timestamptz - COALESCE(r.effective_date, r.updated_at)))::float8 / ${windowSeconds}::float8)) AS w
           FROM pages r
-         WHERE r.deleted_at IS NULL
+         WHERE r.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'r'))}
            AND r.type = ANY(${[...OWNER_CONTACT_EVIDENCE_TYPES]}::text[])
            AND COALESCE(r.effective_date, r.updated_at) >= ${cutoffIso}::timestamptz
       ),

@@ -82,7 +82,16 @@ export function activationSuppressedSql(table: EligibilityTable, alias: string):
  * regenerates it.
  */
 export function rederiveHiddenSql(table: EligibilityTable, alias: string): string {
-  return `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${table}' AND elig_nr.derived_id = ${alias}.id::text)`;
+  const unmarked = (relation: EligibilityTable, id: string) =>
+    `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${relation}' AND elig_nr.derived_id = ${id}::text)`;
+  const direct = unmarked(table, `${alias}.id`);
+  if (table === 'pages') return direct;
+  if (table === 'facts') return `${direct} AND NOT EXISTS (SELECT 1 FROM pages elig_nrp
+    WHERE elig_nrp.source_id = ${alias}.source_id AND elig_nrp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug])
+      AND EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text))`;
+  const ownPage = unmarked('pages', `${alias}.page_id`);
+  return table === 'takes' ? `${direct} AND ${ownPage}`
+    : `${direct} AND ${ownPage} AND (${alias}.event_page_id IS NULL OR ${unmarked('pages', `${alias}.event_page_id`)})`;
 }
 
 /**

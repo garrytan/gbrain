@@ -27,6 +27,7 @@ import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragmen
 import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/entity-types.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
 export interface ExactIdentityProbes {
   /** Keys for lower(title), already lowercased. */
@@ -118,6 +119,7 @@ export function exactIdentityStatement(opts: ExactIdentityStatementOpts): { text
            p.frontmatter->'phone' AS phone, p.frontmatter->'phones' AS phones, p.frontmatter->'aliases' AS aliases
       FROM cand JOIN pages p ON p.id = cand.id
      WHERE p.deleted_at IS NULL
+       AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
        AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived IS NOT TRUE)
        AND ${entityTypePredicateSql('p', opts.types)}${remote}
      ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"

@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 334/581
+# covered: 336/581
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -20,7 +20,7 @@
 # belief_ledger: 0/6
 # persistence_journal: 1/35
 # facts_recall: 0/1
-# facts_trust: 0/6
+# facts_trust: 1/6
 # purge_plan: 0/3
 # facts_purge: 0/42
 # reflex_reads: 0/2
@@ -64,7 +64,7 @@
 # alias_fanout_reads: 4/5
 # cli_reads_export: 9/12
 # jobs_health: 8/8
-# trust_tier_reads: 1/20
+# trust_tier_reads: 2/20
 # withdrawal_discovery: 1/1
 # belief_reads: 0/1
 # search_vector: 0/1
@@ -161,7 +161,7 @@ listFactProvenance	facts_trust	no	0	no	-	-	-
 expireDerivedFacts	facts_trust	no	0	no	-	-	-
 deactivateDerivedTakes	facts_trust	no	0	no	-	-	-
 softDeleteDerivedPages	facts_trust	no	0	no	-	-	-
-markNeedsRederive	facts_trust	no	0	no	-	-	-
+markNeedsRederive	facts_trust	yes	1	no	yes	yes	refuses:pages
 listRequestsHoldingStagings	purge_plan	no	0	no	-	-	-
 countPurgeProbe	purge_plan	no	0	no	-	-	-
 listPurgeProbeItems	purge_plan	no	0	no	-	-	-
@@ -253,11 +253,11 @@ softDeletePage	pages	yes	55	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	8	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
-listPages	pages	yes	14	yes	yes	yes	serves
-findPages	pages	yes	1	no	yes	yes	serves
+listPages	pages	yes	15	yes	yes	yes	serves
+findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
-countPagesBy	pages	yes	1	no	yes	yes	serves
-resolveSlugs	pages	yes	2	no	yes	yes	serves
+countPagesBy	pages	yes	2	no	yes	yes	serves
+resolveSlugs	pages	yes	3	no	yes	yes	serves
 getAllSlugs	pages	yes	4	no	yes	yes	serves
 listEntityKeyRows	pages	yes	1	no	yes	yes	refuses:pages
 listIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
@@ -282,13 +282,13 @@ listCorpusSample	pages	yes	1	no	yes	yes	serves
 getPageSealState	pages	yes	1	no	yes	yes	serves
 refreshPageOrigin	pages	yes	1	no	yes	yes	refuses:pages
 readLivePageIdBySlug	pages	no	0	no	-	-	-
-searchKeyword	search	yes	30	yes	yes	yes	serves
+searchKeyword	search	yes	31	yes	yes	yes	serves
 countKeywordPages	search	yes	5	no	yes	yes	serves
 searchKeywordPages	search	yes	8	no	yes	yes	serves
-searchTitles	search	yes	13	yes	yes	yes	serves
-searchVector	search	yes	10	yes	yes	yes	serves
+searchTitles	search	yes	14	yes	yes	yes	serves
+searchVector	search	yes	11	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	1	no	yes	yes	serves
-searchKeywordChunks	search	yes	6	yes	yes	yes	serves
+searchKeywordChunks	search	yes	7	yes	yes	yes	serves
 cosinesByChunkIds	search_reads	yes	1	no	yes	yes	serves
 hasSupersedeEdges	search_reads	yes	3	no	yes	yes	serves
 supersedingPageSlugs	search_reads	yes	10	no	yes	yes	serves
@@ -301,8 +301,8 @@ pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	23	yes	yes	yes	serves
 sealChunks	chunks	yes	17	no	yes	yes	serves
 getChunks	chunks	yes	26	yes	yes	yes	serves
-getChunkPage	chunks	yes	9	no	yes	yes	serves
-getChunkWindows	chunks	yes	9	no	yes	yes	serves
+getChunkPage	chunks	yes	10	no	yes	yes	serves
+getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
 sumStaleChunkChars	chunks	yes	3	no	yes	yes	serves
 setPageEmbeddingSignature	chunks	yes	2	no	yes	yes	serves
@@ -343,11 +343,11 @@ replaceDerivedLinks	links	yes	1	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
 removeLink	links	yes	2	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	1	yes	yes	yes	serves
-getLinks	links	yes	15	yes	yes	yes	serves
-getBacklinks	links	yes	9	yes	yes	yes	serves
+getLinks	links	yes	16	yes	yes	yes	serves
+getBacklinks	links	yes	10	yes	yes	yes	serves
 listLinkSources	links	yes	1	yes	yes	yes	serves
 findByTitleFuzzy	links	yes	5	no	yes	yes	serves
-traverseGraph	links	yes	3	yes	yes	yes	serves
+traverseGraph	links	yes	4	yes	yes	yes	serves
 traversePaths	links	yes	3	yes	yes	yes	serves
 traversePathsDetailed	links	yes	1	yes	yes	yes	serves
 relationalFanout	links	yes	3	yes	yes	yes	serves
@@ -364,7 +364,7 @@ addTag	tags	yes	10	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
 addPageTagsById	tags	yes	1	no	yes	yes	serves
-getTags	tags	yes	3	yes	yes	yes	serves
+getTags	tags	yes	4	yes	yes	yes	serves
 sampleEffectiveDates	timeline	yes	1	no	yes	yes	refuses:raw_sql
 sampleEffectiveDateSources	timeline	yes	1	no	yes	yes	refuses:raw_sql
 readMaxTimelineEntryId	timeline	yes	1	no	yes	yes	refuses:raw_sql
@@ -376,7 +376,7 @@ countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 addTimelineEntry	timeline	yes	15	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	1	no	yes	yes	serves
-getTimeline	timeline	yes	12	yes	yes	yes	serves
+getTimeline	timeline	yes	13	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
 getSince	timeline	yes	1	no	yes	yes	serves
 getOnThisDay	timeline	yes	1	no	yes	yes	serves
@@ -396,7 +396,7 @@ listFilesForPage	raw_files	yes	1	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
 addTakesBatch	takes	yes	26	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	2	no	yes	yes	serves
-listTakes	takes	yes	14	no	yes	yes	serves
+listTakes	takes	yes	15	no	yes	yes	serves
 searchTakes	takes	yes	1	no	yes	yes	serves
 searchTakesVector	takes	yes	2	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
@@ -426,7 +426,7 @@ insertFact	facts	yes	28	yes	yes	yes	serves
 insertFacts	facts	yes	14	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
-listFactsByEntity	facts	yes	13	yes	yes	yes	serves
+listFactsByEntity	facts	yes	14	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	2	no	yes	yes	serves
 listFactsBySession	facts	yes	3	yes	yes	yes	serves
@@ -454,7 +454,7 @@ upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 retireSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 deleteRewrittenSegmentDerivations	segmented_body	no	0	no	-	-	-
 createVersion	versions	yes	6	no	yes	yes	serves
-getVersions	versions	yes	5	no	yes	yes	serves
+getVersions	versions	yes	6	no	yes	yes	serves
 revertToVersion	versions	yes	2	no	yes	yes	serves
 countOnboardSignal	stats_ingest	yes	1	no	yes	yes	refuses:health
 getStats	stats_ingest	yes	4	yes	yes	yes	serves
@@ -602,7 +602,7 @@ pickValidTimeEdition	trust_tier_reads	no	0	no	-	-	-
 listAmendmentsNotApplied	trust_tier_reads	no	0	no	-	-	-
 readPageVersionEdition	trust_tier_reads	no	0	no	-	-	-
 readCursorEdition	trust_tier_reads	no	0	no	-	-	-
-pageAwaitsRederive	trust_tier_reads	no	0	no	-	-	-
+pageAwaitsRederive	trust_tier_reads	yes	1	no	yes	yes	refuses:pages
 readWithdrawalDiscovery	withdrawal_discovery	yes	4	no	yes	yes	refuses:raw_sql
 listCoveredSources	belief_reads	no	0	no	-	-	-
 countSearchVectorRows	search_vector	no	0	no	-	-	-

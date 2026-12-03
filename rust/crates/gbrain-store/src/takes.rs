@@ -1314,11 +1314,8 @@ impl Store {
             };
             if options.page_slug.as_ref().is_some_and(|s| *s != page.slug)
                 || !in_scope(&options.source_ids, &page.source_id)
-                || (options.eligible_only
-                    && (!eligible_page(page)
-                        || crate::generations::needs_rederive::is_marked(
-                            &*read, "takes", take.id,
-                        )?))
+                || (options.eligible_only && !eligible_page(page))
+                || crate::generations::take_hidden_by_rederive(&*read, take.id, take.page_id)?
                 || private_take(&*read, &take, page, &options.exclude_private)?
                 || options.holder.as_ref().is_some_and(|h| *h != take.holder)
                 || options.kind.as_ref().is_some_and(|k| *k != take.kind)
@@ -1401,7 +1398,10 @@ impl Store {
                 continue;
             };
             for take in page_takes(&*read, id)? {
-                if !take.active || !allowed(&input.allow_list, &take.holder) {
+                if !take.active
+                    || !allowed(&input.allow_list, &take.holder)
+                    || crate::generations::take_hidden_by_rederive(&*read, take.id, take.page_id)?
+                {
                     continue;
                 }
                 if let Some(page) = pages.get(take.page_id)? {
@@ -1441,11 +1441,8 @@ impl Store {
                 continue;
             };
             if !in_scope(&options.source_ids, &page.source_id)
-                || (options.eligible_only
-                    && (!eligible_page(page)
-                        || crate::generations::needs_rederive::is_marked(
-                            &*read, "takes", take.id,
-                        )?))
+                || (options.eligible_only && !eligible_page(page))
+                || crate::generations::take_hidden_by_rederive(&*read, take.id, take.page_id)?
                 || private_take(&*read, &take, page, &options.exclude_private)?
                 || !trust.admits(&*read, TAKES, take.id, take.trust.tier())?
             {

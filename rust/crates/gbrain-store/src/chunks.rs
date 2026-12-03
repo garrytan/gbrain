@@ -9,6 +9,7 @@
 use crate::error::{
     INVALID_ARGUMENT, INVALID_STATE, PAGE_NOT_FOUND, REVISION_CONFLICT, Result, StoreError,
 };
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageRecord, ReadScope, read_page, write_page};
 use crate::sources::DEFAULT_SOURCE;
@@ -1553,8 +1554,9 @@ impl Store {
                 continue;
             }
             if !options.include_unsealed
-                && page.text_projection_revision.as_deref()
+                && (page.text_projection_revision.as_deref()
                     != Some(page.knowledge_revision.as_str())
+                    || page_marked(&*read, page.id)?)
             {
                 continue;
             }

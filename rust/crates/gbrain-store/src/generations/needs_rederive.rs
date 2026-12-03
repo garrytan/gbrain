@@ -15,9 +15,10 @@
 
 use crate::env::is_uuid;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
+use crate::facts::FactRecord;
 use crate::kv::{KvRead, KvWrite, collect_prefix};
 use crate::links::no_nul;
-use crate::pages::read_page_by_id;
+use crate::pages::{read_page, read_page_by_id};
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -63,6 +64,49 @@ pub(crate) fn is_marked(read: &dyn KvRead, table: &str, id: u64) -> Result<bool>
     Ok(read.get(&row_key(table, &id.to_string()))?.is_some())
 }
 
+pub(crate) fn page_marked(read: &dyn KvRead, page_id: u64) -> Result<bool> {
+    is_marked(read, "pages", page_id)
+}
+
+pub(crate) fn fact_hidden_by_rederive(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
+    if is_marked(read, "facts", row.id)? {
+        return Ok(true);
+    }
+    for slug in [&row.source_markdown_slug, &row.entity_slug]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(page) = read_page(read, &row.source_id, slug)?
+            && page_marked(read, page.id)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn take_hidden_by_rederive(
+    read: &dyn KvRead,
+    take_id: u64,
+    page_id: u64,
+) -> Result<bool> {
+    Ok(is_marked(read, "takes", take_id)? || page_marked(read, page_id)?)
+}
+
+pub(crate) fn timeline_hidden_by_rederive(
+    read: &dyn KvRead,
+    entry_id: u64,
+    page_id: u64,
+    event_page_id: Option<u64>,
+) -> Result<bool> {
+    Ok(is_marked(read, "timeline_entries", entry_id)?
+        || page_marked(read, page_id)?
+        || match event_page_id {
+            Some(id) => page_marked(read, id)?,
+            None => false,
+        })
+}
+
 /// `marked_at` of the `needs_rederive` row (`table`, `id`), in microseconds; `None` when the row is not there.
 pub(crate) fn marked_at(read: &dyn KvRead, table: &str, id: u64) -> Result<Option<i64>> {
     Ok(get_json::<RederiveRecord>(read, &row_key(table, &id.to_string()))?.map(|r| r.marked_at_us))
@@ -103,7 +147,7 @@ impl Store {
             return Ok(false);
         };
         let read = self.read()?;
-        Ok(read_page_by_id(&*read, id)?.is_some() && is_marked(&*read, "pages", id)?)
+        Ok(read_page_by_id(&*read, id)?.is_some() && page_marked(&*read, id)?)
     }
 
     /// `markNeedsRederive`: `MARK_NEEDS_REDERIVE_SQL`. Each id is marked with the reason and request; a new mark's
@@ -194,7 +238,236 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
+    fn input<T: DeserializeOwned>(value: Value) -> T {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn page(store: &Store, slug: &str, source: &str) -> u64 {
+        store
+            .put_page(
+                slug,
+                &input(json!({"type": "note", "title": slug, "compiled_truth": "cedar drawers"})),
+                &input(json!({"sourceId": source})),
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap()
+    }
+
+    fn mark_row(store: &Store, table: &str, id: u64) {
+        store
+            .mark_needs_rederive(&MarkRederiveArgs {
+                table: table.into(),
+                ids: vec![id.to_string()],
+                source_id: Some("default".into()),
+                request_id: None,
+                reason: "purged".into(),
+                hidden_now: vec![],
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn marked_page_is_absent_from_search_listing_links_and_chunks() {
+        let store = crate::test_support::store();
+        let marked = "notes/a";
+        let visible = "notes/b";
+        let id = page(&store, marked, "default");
+        page(&store, visible, "default");
+        store.set_config("embedding_dimensions", "2").unwrap();
+        for (slug, vector) in [(marked, [1., 0.]), (visible, [0., 1.])] {
+            store.upsert_chunks(slug, &[input(json!({
+                "chunk_index": 0, "chunk_text": "cedar drawers", "chunk_source": "compiled_truth",
+                "embedding": vector, "model": "example-model",
+            }))], &input(json!({"seal": true}))).unwrap();
+        }
+        store
+            .add_link(marked, visible, &Default::default())
+            .unwrap();
+        assert_eq!(
+            store.get_links(marked, &Default::default()).unwrap().len(),
+            1
+        );
+        let snapshot = store.read().unwrap();
+        assert!(!page_marked(&*snapshot, id).unwrap());
+        mark_row(&store, "pages", id);
+        assert!(!page_marked(&*snapshot, id).unwrap());
+        assert!(store.page_awaits_rederive(id as i64).unwrap());
+        let keyword = input(json!({"limit": 1}));
+        for rows in [
+            store
+                .search_keyword_pages("cedar drawers", &keyword)
+                .unwrap(),
+            store
+                .search_keyword_chunks("cedar drawers", &keyword)
+                .unwrap(),
+            store
+                .search_vector(&[1., 0.], &input(json!({"limit": 1})))
+                .unwrap(),
+            store.list_pages(&Default::default()).unwrap(),
+            store
+                .list_pages(&input(json!({"sort": "slug", "limit": 1})))
+                .unwrap(),
+        ] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["slug"], visible);
+        }
+        let found = store
+            .find_pages(&input(
+                json!({"pattern": {"kind": "prefix", "like": "notes/%"}, "limit": 1}),
+            ))
+            .unwrap();
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["rows"][0]["slug"], visible);
+        assert!(
+            store
+                .get_links(marked, &Default::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .get_backlinks(visible, &Default::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .get_chunks(marked, &Default::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .get_chunks(visible, &Default::default())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn fact_reads_hide_direct_marks_and_either_parent_in_the_facts_own_source() {
+        let store = crate::test_support::store();
+        let slug = "notes/marked";
+        store
+            .upsert_source(&input(json!({"id":"fixture-a","config":{}})))
+            .unwrap();
+        let id = page(&store, slug, "default");
+        page(&store, slug, "fixture-a");
+        let inserted = store
+            .insert_facts(&input(json!({"sourceId":"default","rows":[
+                {"fact":"visible", "source":"fixture"},
+                {"fact":"entity", "source":"fixture","entity_slug":slug},
+                {"fact":"provenance", "source":"fixture","source_markdown_slug":slug,
+                 "entity_slug":"notes/subject","dimension":"status","value":"withheld"},
+                {"fact":"direct", "source":"fixture"}
+            ]})))
+            .unwrap();
+        store.insert_facts(&input(json!({"sourceId":"fixture-a","rows":[
+            {"fact":"other source","source":"fixture","entity_slug":slug,"source_markdown_slug":slug}
+        ]}))).unwrap();
+        mark_row(&store, "pages", id);
+        mark_row(&store, "facts", inserted["ids"][3].as_u64().unwrap());
+        for (source, expected) in [("default", "visible"), ("fixture-a", "other source")] {
+            let rows = store
+                .list_facts_by_entity(&input(json!({"sourceId":source,"limit":1})))
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["fact"], expected);
+        }
+        let query = input(json!({"entitySlug":"notes/subject","sourceIds":["default"]}));
+        assert!(store.get_ontology(&query).unwrap().is_empty());
+        assert!(
+            store
+                .discover_ontology_dimensions(&query)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn take_lists_hide_direct_and_parent_marks_without_read_eligibility() {
+        let store = crate::test_support::store();
+        let visible = page(&store, "notes/visible", "default");
+        let marked = page(&store, "notes/marked", "default");
+        for (page_id, row_num, claim) in [
+            (visible, 1, "cedar visible"),
+            (visible, 2, "cedar direct"),
+            (marked, 1, "cedar parent"),
+        ] {
+            store
+                .add_takes_batch(&[input(json!({
+                    "page_id": page_id, "row_num": row_num, "claim": claim,
+                    "kind": "take", "holder":"world", "weight":0.5, "active":true,
+                }))])
+                .unwrap();
+        }
+        let direct = store.find_take_id(visible as i64, 2).unwrap().unwrap();
+        mark_row(&store, "pages", marked);
+        mark_row(&store, "takes", direct);
+        for rows in [
+            store.list_takes(&input(json!({"limit":1}))).unwrap(),
+            store
+                .search_takes(&input(json!({"query":"cedar"})))
+                .unwrap(),
+            store
+                .list_active_takes_for_pages(&input(json!({"page_ids":[visible, marked]})))
+                .unwrap(),
+        ] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["claim"], "cedar visible");
+        }
+    }
+
+    #[test]
+    fn timeline_hides_direct_depth_and_event_marks_on_all_three_reads() {
+        let store = crate::test_support::store();
+        let visible = "notes/visible";
+        let marked = "notes/marked";
+        page(&store, visible, "default");
+        let id = page(&store, marked, "default");
+        let date = "2026-01-01";
+        for (slug, summary) in [(visible, "direct"), (marked, "depth"), (visible, "visible")] {
+            store
+                .add_timeline_entry(
+                    slug,
+                    &input(json!({"date":date,"summary":summary})),
+                    &Default::default(),
+                )
+                .unwrap();
+        }
+        store
+            .upsert_event_projection(&input(
+                json!({"depthSlug":visible,"eventSlug":marked,"date":date,"summary":"event"}),
+            ))
+            .unwrap();
+        let direct = store
+            .read_newest_timeline_entry_id("default", visible, date, "direct")
+            .unwrap()
+            .unwrap();
+        mark_row(&store, "pages", id);
+        mark_row(&store, "timeline_entries", direct);
+        for rows in [
+            store.get_timeline(visible, &Default::default()).unwrap(),
+            store.get_since(date, &input(json!({"limit":1}))).unwrap(),
+            store
+                .get_timeline_for_date(date, &Default::default())
+                .unwrap(),
+        ] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["summary"], "visible");
+        }
+        assert!(
+            store
+                .get_timeline(marked, &Default::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     fn mark(store: &Store, source: Option<&str>, ids: &[&str], hidden: &[&str]) -> Result<()> {
         let args: MarkRederiveArgs = serde_json::from_value(json!({
