@@ -70,7 +70,7 @@ const onboarding_off: Operation = {
     'say it stopped only when verified is true. First-run settings and safety notices are not affected.',
   params: {},
   scope: 'write',
-  annotations: { idempotentHint: true },
+  annotations: { destructiveHint: true, idempotentHint: true },
   cliHints: { name: 'onboarding-off', hidden: true },
   handler: async (ctx) => {
     if (!await callerIsInstallOwner(ctx)) {
