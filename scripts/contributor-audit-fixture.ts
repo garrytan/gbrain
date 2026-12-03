@@ -29,8 +29,14 @@ export interface Fixture { dir: string; base: string; head: string; prsManifest:
 
 const SCORE = '// score helpers\nexport function score(): number {\n  const a = 1;\n  const b = 1;\n  const c = 1;\n  const d = 1;\n  return 0;\n}\n';
 
+const GIT_IDENTITY_ENV = new Set([
+  'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE',
+  'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_DATE', 'EMAIL',
+]);
+
 export function buildFixture(dir: string): Fixture {
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !GIT_IDENTITY_ENV.has(k)));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: gitEnv }).trim();
   const write = (rel: string, body: string) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), body); };
   const as = (who: string) => { git('config', 'user.name', who); git('config', 'user.email', `${who}@example.invalid`); };
   const commit = (msg: string) => { git('add', '-A'); git('commit', '-qm', msg); };
