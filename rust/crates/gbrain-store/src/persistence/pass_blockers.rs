@@ -20,6 +20,7 @@ use super::{all_requests, json_text};
 use crate::Store;
 use crate::error::Result;
 use crate::journal::RequestRecord;
+use crate::kv::KvRead;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -102,9 +103,8 @@ pub(crate) fn worktree_blocker_requests_in(
 
 /// `completed_keys->0->'telemetry'->>'pass_id'` of the pass row of `(op, fingerprint)` when its
 /// `telemetry->>'outcome'` is `open`.
-fn open_pass_id(store: &Store, op: &str, fingerprint: &str) -> Result<Option<String>> {
-    let read = store.read()?;
-    let Some(Value::Array(keys)) = op_checkpoint_completed_keys(&*read, op, fingerprint)? else {
+fn open_pass_id(read: &dyn KvRead, op: &str, fingerprint: &str) -> Result<Option<String>> {
+    let Some(Value::Array(keys)) = op_checkpoint_completed_keys(read, op, fingerprint)? else {
         return Ok(None);
     };
     let Some(telemetry) = keys.first().and_then(|k| k.get("telemetry")) else {
@@ -119,15 +119,14 @@ fn open_pass_id(store: &Store, op: &str, fingerprint: &str) -> Result<Option<Str
 impl Store {
     /// `listOpenPassCheckpointBlockers(passOp, sourceIds)`: `{ source_id, worktree_id, checkpoint }` for each
     /// non-archived source whose open pass has its `managed_sync_checkpoint` request pending on the worktree
-    /// the source is bound to.
+    /// the source is bound to. One snapshot, so a concurrent commit cannot pair a pass or binding with requests of
+    /// another moment.
     pub fn list_open_pass_checkpoint_blockers(
         &self,
         spec: &OpenPassBlockersSpec,
     ) -> Result<Vec<Value>> {
-        let (sources, all) = {
-            let read = self.read()?;
-            (crate::sources::all_sources(&*read)?, all_requests(&*read)?)
-        };
+        let read = self.read()?;
+        let (sources, all) = (crate::sources::all_sources(&*read)?, all_requests(&*read)?);
         let mut out = Vec::new();
         for source in sources {
             if source.archived
@@ -138,7 +137,7 @@ impl Store {
             {
                 continue;
             }
-            let binding = read_source_binding(&*self.read()?, &source.id)?;
+            let binding = read_source_binding(&*read, &source.id)?;
             let Some(binding) = binding.filter(|b| {
                 b.source_incarnation
                     .eq_ignore_ascii_case(&source.incarnation)
@@ -146,7 +145,7 @@ impl Store {
                 continue;
             };
             let fingerprint = format!("{}:{}", source.id, source.incarnation.to_lowercase());
-            let Some(pass_id) = open_pass_id(self, &spec.pass_op, &fingerprint)? else {
+            let Some(pass_id) = open_pass_id(&*read, &spec.pass_op, &fingerprint)? else {
                 continue;
             };
             let mut pending: Vec<&RequestRecord> = all
@@ -192,6 +191,7 @@ mod tests {
     use crate::persistence::worktree_rows::rows::{put_source_binding, put_worktree};
     use crate::test_support::store;
     use crate::{get_json, keys};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     const WT: &str = "a1000000-0000-4000-8000-000000000001";
     const OTHER_WT: &str = "a1000000-0000-4000-8000-000000000002";
@@ -305,6 +305,50 @@ mod tests {
         );
         assert_eq!(blockers(&s, Some(&["default"])).len(), 1);
         assert!(blockers(&s, Some(&["other"])).is_empty());
+    }
+
+    /// A record file that counts the snapshots taken of it.
+    struct CountingKv(
+        std::sync::Arc<dyn crate::kv::Kv>,
+        std::sync::Arc<AtomicUsize>,
+    );
+
+    impl crate::kv::Kv for CountingKv {
+        fn snapshot(&self) -> Result<Box<dyn crate::kv::KvRead>> {
+            self.1.fetch_add(1, SeqCst);
+            self.0.snapshot()
+        }
+        fn versioned_snapshot(&self) -> Result<(Box<dyn crate::kv::KvRead + Send>, u64)> {
+            self.0.versioned_snapshot()
+        }
+        fn begin_write(&self) -> Result<Box<dyn crate::kv::KvWrite>> {
+            self.0.begin_write()
+        }
+        fn version(&self) -> Result<u64> {
+            self.0.version()
+        }
+    }
+
+    #[test]
+    fn the_open_pass_blockers_are_read_from_one_snapshot() {
+        let snapshots = std::sync::Arc::new(AtomicUsize::new(0));
+        let kv = CountingKv(crate::test_support::mem_kv(), snapshots.clone());
+        let s = Store::open_kv(
+            std::sync::Arc::new(kv),
+            std::sync::Arc::new(crate::SystemEnv),
+            crate::OpenOptions::default(),
+        )
+        .unwrap();
+        bound(&s);
+        open_pass(&s, "open");
+        checkpoint(&s, 1, "queued", PASS);
+        snapshots.store(0, SeqCst);
+        assert_eq!(blockers(&s, None).len(), 1);
+        assert_eq!(
+            snapshots.load(SeqCst),
+            1,
+            "a commit between two snapshots could hide a blocker or show a stale one"
+        );
     }
 
     #[test]
