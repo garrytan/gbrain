@@ -18,7 +18,7 @@
  *  4. One seam: GBRAIN_SETUP_ABORT_AFTER (crash injection between files).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Box, claudeJson, createSetupFixture, entries, launcher, readJson, receipt, settings, setup } from './helpers/setup-fixture.ts';
 
@@ -67,7 +67,11 @@ describe('gbrain setup claude-code: install lifecycle', () => {
 
   test('human output ends with one non-blocking settings block after Next, and none of init\'s standalone steps', async () => {
     const b = box();
-    const r = await setup(b, ['claude-code']);
+    const fakeBin = join(b.root, 'fake-claude');
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, 'claude'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(fakeBin, 'claude'), 0o755);
+    const r = await setup(b, ['claude-code'], { PATH: `${fakeBin}:${process.env.PATH ?? ''}` });
     expect(r.exitCode).toBe(0);
     for (const stale of ['Do this next', 'claude mcp add', "Reply 'defaults'", 'Before continuing', 'gbrain install check', '(id: harness_wiring)']) expect(r.stdout).not.toContain(stale);
     expect(r.stdout).toContain('Brain ready at ');
@@ -101,7 +105,11 @@ describe('gbrain setup claude-code: install lifecycle', () => {
 
   test('#6606: after Next, setup names remember as the way to save a fact and what reaches new sessions', async () => {
     const b = box();
-    const r = await setup(b, ['claude-code']);
+    const fakeBin = join(b.root, 'fake-claude');
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, 'claude'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(fakeBin, 'claude'), 0o755);
+    const r = await setup(b, ['claude-code'], { PATH: `${fakeBin}:${process.env.PATH ?? ''}` });
     expect(r.exitCode).toBe(0);
     const next = r.stdout.indexOf('Next: open a new Claude Code session');
     const memory = r.stdout.indexOf('Memory: save what the user asks you to remember as a fact with gbrain remember "<fact>", naming its entity and provenance');

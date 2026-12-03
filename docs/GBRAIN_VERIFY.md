@@ -211,7 +211,7 @@ gbrain search "<text from the correction>"
 - Is the sync cron registered and running?
 - Is `gbrain sync --watch` still alive (if using watch mode)?
 - Run `gbrain config get sync.last_run` to see when sync last ran.
-- Run `gbrain sync --repo /data/brain` manually and check for errors.
+- Run `gbrain sync --source <id>` manually (for a registered source) and check for errors.
 - If sync errors mention an unreachable host or connection timeout, the direct
   connection isn't reachable on IPv4 (see 4a above).
 
