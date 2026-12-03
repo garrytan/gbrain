@@ -116,17 +116,34 @@ describe('scripts/ci-shard-weights.ts', () => {
       complete: false,
       files: [{ file: 'test/s2.serial.test.ts', status: 'pass', durationMs: 99990 }],
     }));
+    // Sibling serial-durations.txt beside an incomplete serial-timings.json must not bypass the complete/pass guard
+    writeFileSync(join(serialDir, 'timings-serial-2', 'serial-durations.txt'), '99.99 test/s2.serial.test.ts\n');
     const serialRes = updateLaneWeights({ lane: 'serial', fromDir: serialDir, outDir, runId: '1', sha: 'a', tracked });
     expect(serialRes.updated).toBe(true);
     expect(JSON.parse(readFileSync(join(outDir, 'serial-weights.json'), 'utf8'))).toEqual({ 'test/s1.serial.test.ts': 12.34 });
 
-    // E2E: full JSON timings + selected E2E log both work
+    // E2E: full JSON timings + selected E2E log both work, and truncated logs are skipped
     const e2eDir = join(root, 'e2e');
     mkdirSync(join(e2eDir, 'timings-full-e2e-1'), { recursive: true });
     writeFileSync(join(e2eDir, 'timings-full-e2e-1', 'e2e-timings.json'), JSON.stringify({
       'test/e2e/one.test.ts': 15000,
-      'test/e2e/two.test.ts': 8000,
     }));
+    mkdirSync(join(e2eDir, 'timings-e2e-2'), { recursive: true });
+    writeFileSync(join(e2eDir, 'timings-e2e-2', 'e2e.log'), [
+      'Selected E2E (diff-relevant) 2\tcapture\t2026-12-01T00:00:00.000Z ##[gbrain-capture-start]',
+      'Selected E2E (diff-relevant) 2\tcapture\t2026-12-01T00:00:00.100Z === two.test.ts ===',
+      'Selected E2E (diff-relevant) 2\tcapture\t2026-12-01T00:00:08.000Z  1 pass',
+      'Selected E2E (diff-relevant) 2\tcapture\t2026-12-01T00:00:08.000Z  0 fail',
+      'Selected E2E (diff-relevant) 2\tcapture\t2026-12-01T00:00:08.000Z Ran 1 tests across 1 file. [8.00s]',
+      'Selected E2E (diff-relevant) 2\tcapture\t2026-12-01T00:00:08.100Z Files: 1 total, 1 passed, 0 failed',
+      'Selected E2E (diff-relevant) 2\tcapture\t2026-12-01T00:00:08.200Z ##[gbrain-capture-complete] exit=0',
+    ].join('\n') + '\n');
+    mkdirSync(join(e2eDir, 'timings-e2e-bad'), { recursive: true });
+    writeFileSync(join(e2eDir, 'timings-e2e-bad', 'e2e.log'), [
+      'Selected E2E (diff-relevant) 3\tcapture\t2026-12-01T00:00:00.000Z ##[gbrain-capture-start]',
+      'Selected E2E (diff-relevant) 3\tcapture\t2026-12-01T00:00:00.100Z === one.test.ts ===',
+      'Selected E2E (diff-relevant) 3\tcapture\t2026-12-01T00:00:09.000Z ##[gbrain-capture-complete] exit=1',
+    ].join('\n') + '\n');
     const e2eRes = updateLaneWeights({ lane: 'e2e', fromDir: e2eDir, outDir, runId: '2', sha: 'b', tracked });
     expect(e2eRes.updated).toBe(true);
     expect(JSON.parse(readFileSync(join(outDir, 'e2e-weights.json'), 'utf8'))).toEqual({
@@ -134,21 +151,28 @@ describe('scripts/ci-shard-weights.ts', () => {
       'test/e2e/two.test.ts': 8000,
     });
 
-    // PG arms: JSON timings from postgres-unit-arms.ts
+    // PG arms: JSON timings from postgres-unit-arms.ts (malformed JSON skipped cleanly)
     const armsDir = join(root, 'pg-arms');
     mkdirSync(join(armsDir, 'shard-1'), { recursive: true });
     writeFileSync(join(armsDir, 'shard-1', 'pg-arms-1.json'), JSON.stringify({ 'test/arm-a.test.ts': 42000 }));
+    writeFileSync(join(armsDir, 'shard-1', 'pg-arms-bad.json'), '{not-json');
     const armsRes = updateLaneWeights({ lane: 'pg-arms', fromDir: armsDir, outDir, runId: '3', sha: 'c', tracked });
     expect(armsRes.updated).toBe(true);
     expect(JSON.parse(readFileSync(join(outDir, 'postgres-arm-weights.json'), 'utf8'))).toEqual({ 'test/arm-a.test.ts': 42000 });
 
-    // Stress: manifest JSON iterations collapsed to per-file median
+    // Stress: manifest JSON iterations collapsed to per-file median, ignoring failed/timedOut iterations
     const stressDir = join(root, 'stress');
     mkdirSync(join(stressDir, 'shard-1'), { recursive: true });
     writeFileSync(join(stressDir, 'shard-1', 'manifest.json'), JSON.stringify({
       files: [{
         file: 'test/stress-a.test.ts',
-        iterations: [{ durationMs: 10000 }, { durationMs: 50000 }, { durationMs: 20000 }],
+        iterations: [
+          { exit: 0, timedOut: false, durationMs: 10000 },
+          { exit: 0, timedOut: false, durationMs: 50000 },
+          { exit: 0, timedOut: false, durationMs: 20000 },
+          { exit: 1, timedOut: false, durationMs: 100 },
+          { exit: 0, timedOut: true, durationMs: 999999 },
+        ],
       }],
     }));
     const stressRes = updateLaneWeights({ lane: 'stress', fromDir: stressDir, outDir, runId: '4', sha: 'd', tracked });
@@ -215,19 +239,25 @@ describe('workflow shard-weight caching and required check preservation', () => 
     expect(testWf.jobs.changes!.steps!.some(s => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
     expect(testWf.jobs.test!.steps!.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
     expect(testWf.jobs['serial-tests']!.steps!.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
+    expect(testWf.jobs['enumeration-census-tests']!.steps!.some(s => s.uses?.startsWith('actions/download-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
+    expect(testWf.jobs['serial-tests']!.steps!.filter(s => s.name === 'Upload serial timings')).toHaveLength(1);
     expect(testWf.jobs['save-shard-weights']!['continue-on-error']).toBe(true);
     expect(testWf.jobs['save-shard-weights']!.if).toContain("github.ref == 'refs/heads/master'");
+    expect(testWf.jobs['save-shard-weights']!.if).toContain('!cancelled()');
 
     const e2eWf = readWf('e2e.yml');
     expect(e2eWf.jobs['prepare-e2e']!.steps!.some(s => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name === 'shard-weights')).toBe(true);
     expect(e2eWf.jobs['save-shard-weights']!['continue-on-error']).toBe(true);
     expect(e2eWf.jobs['save-shard-weights']!.if).toContain("github.ref == 'refs/heads/master'");
+    expect(e2eWf.jobs['save-shard-weights']!.if).toContain('!cancelled()');
+    expect(e2eWf.jobs['save-shard-weights']!.needs).toEqual(['prepare-e2e', 'selected-e2e', 'coverage-full-e2e']);
 
     const pgWf = readWf('persistence-validation.yml');
     expect(pgWf.jobs['prepare-pg-arms-weights']!.steps!.some(s => s.uses?.startsWith('actions/upload-artifact@') && s.with?.name === 'shard-weights-pg-arms')).toBe(true);
     expect(pgWf.jobs['unit-postgres-arms']!.needs).toContain('prepare-pg-arms-weights');
     expect(pgWf.jobs['save-pg-arms-weights']!['continue-on-error']).toBe(true);
     expect(pgWf.jobs['save-pg-arms-weights']!.if).toContain("github.ref == 'refs/heads/master'");
+    expect(pgWf.jobs['save-pg-arms-weights']!.if).toContain('!cancelled()');
 
     const stressWf = readWf('stress.yml');
     expect(stressWf.jobs.plan!.steps!.some(s => s.uses?.startsWith('actions/cache/restore@') && s.with?.key?.includes('shard-weights-v1-stress-'))).toBe(true);
@@ -254,5 +284,30 @@ describe('workflow shard-weight caching and required check preservation', () => 
     expect(readWf('semgrep.yml').jobs.semgrep).toBeDefined();
     expect(readWf('harness-check.yml').jobs.keyless).toBeDefined();
     expect(readWf('fix-wave-gate.yml').jobs['contributor-gate']).toBeDefined();
+  });
+
+  test('run-e2e.sh writes GBRAIN_E2E_TIMINGS_OUT only when all files pass', () => {
+    const root = makeTemp('gbrain-cw-e2e-out-');
+    const passOut = join(root, 'pass-timings.json');
+    const passRes = spawnSync('bash', [join(REPO, 'scripts', 'run-e2e.sh'), 'test/scripts/check-no-committed-shard-weights.test.ts'], {
+      cwd: REPO,
+      encoding: 'utf8',
+      env: { ...process.env, GBRAIN_E2E_TIMINGS_OUT: passOut, DATABASE_URL: '' },
+    });
+    expect(passRes.status, passRes.stdout + passRes.stderr).toBe(0);
+    expect(existsSync(passOut)).toBe(true);
+    const timings = JSON.parse(readFileSync(passOut, 'utf8')) as Record<string, number>;
+    expect(timings['test/scripts/check-no-committed-shard-weights.test.ts']).toBeGreaterThan(0);
+
+    const failFile = join(root, 'fail.test.ts');
+    writeFileSync(failFile, "import { test, expect } from 'bun:test'; test('boom', () => expect(1).toBe(2));\n");
+    const failOut = join(root, 'fail-timings.json');
+    const failRes = spawnSync('bash', [join(REPO, 'scripts', 'run-e2e.sh'), failFile], {
+      cwd: REPO,
+      encoding: 'utf8',
+      env: { ...process.env, GBRAIN_E2E_TIMINGS_OUT: failOut, DATABASE_URL: '' },
+    });
+    expect(failRes.status).toBe(1);
+    expect(existsSync(failOut)).toBe(false);
   });
 });

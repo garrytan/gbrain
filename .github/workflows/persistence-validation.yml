@@ -732,7 +732,7 @@ jobs:
   # timings without committing to git. Advisory (continue-on-error: true).
   save-pg-arms-weights:
     needs: [unit-postgres-arms]
-    if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 10
     continue-on-error: true

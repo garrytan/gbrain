@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -19,13 +19,18 @@ describe('check-no-committed-shard-weights', () => {
   test.each([
     'scripts/test-weights.json',
     'scripts/test-weights.metadata.json',
+    'scripts/test-weights.history.json',
     'scripts/serial-weights.json',
     'scripts/serial-weights.metadata.json',
+    'scripts/serial-weights.history.json',
     'scripts/e2e-weights.json',
     'scripts/e2e-weights.metadata.json',
+    'scripts/e2e-weights.history.json',
     'scripts/postgres-arm-weights.json',
+    'scripts/postgres-arm-weights.history.json',
     'scripts/postgres-arm-weights-postgres-only.json',
     'scripts/stress/iteration-weights.json',
+    'scripts/stress/iteration-weights.history.json',
     'scripts/ubicloud/weights.json',
   ])('flags committed %s', (relPath) => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-no-weights-'));
@@ -53,6 +58,7 @@ describe('check-no-committed-shard-weights', () => {
       mkdirSync(join(dir, '.context', 'shard-weights'), { recursive: true });
       writeFileSync(join(dir, 'scripts', 'ci-cost-baseline.json'), '{"ok": true}\n');
       writeFileSync(join(dir, '.context', 'shard-weights', 'test-weights.json'), '{"test/a.test.ts": 100}\n');
+      symlinkSync('/nonexistent/target', join(dir, 'scripts', 'broken-link.json'));
       expect(findCommittedShardWeights(dir)).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

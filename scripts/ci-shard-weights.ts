@@ -129,6 +129,9 @@ export function collectLaneTimings(
 
   if (lane === "serial") {
     const out = new Map<string, number>();
+    const dirsWithTimingsJson = new Set(
+      files.filter((f) => basename(f) === "serial-timings.json" || basename(f).endsWith("-serial-timings.json")).map((f) => dirname(f)),
+    );
     for (const f of files) {
       const name = basename(f);
       if (name === "serial-timings.json" || name.endsWith("-serial-timings.json")) {
@@ -139,7 +142,7 @@ export function collectLaneTimings(
             out.set(row.file, Math.max(0.01, Math.round((row.durationMs / 1000) * 100) / 100));
           }
         }
-      } else if (name === "serial-durations.txt") {
+      } else if (name === "serial-durations.txt" && !dirsWithTimingsJson.has(dirname(f))) {
         for (const line of readFileSync(f, "utf8").split("\n")) {
           const m = /^(\d+(?:\.\d+)?)\s+((?:test|evals)\/\S+\.test\.ts)\s*$/.exec(line.trim());
           if (m) {
@@ -166,7 +169,7 @@ export function collectLaneTimings(
       } else if (name === "e2e.log" || f.endsWith(".log")) {
         const raw = readFileSync(f, "utf8");
         try {
-          const mined = mineWeights(raw, "e2e", { e2eProfile: opts.e2eProfile ?? "selected" });
+          const mined = mineWeights(raw, "e2e", { e2eProfile: opts.e2eProfile ?? "selected", requireCapture: true });
           for (const [k, v] of mined) addSample(samples, k, v);
         } catch {
           // Empty or incomplete shard log — skip cleanly.
@@ -196,11 +199,13 @@ export function collectLaneTimings(
   const samples = new Map<string, number[]>();
   for (const f of files) {
     if (!f.endsWith(".json")) continue;
-    const parsed = readJsonSafe(f) as { files?: Array<{ file?: string; iterations?: Array<{ durationMs?: number }> }> } | undefined;
+    const parsed = readJsonSafe(f) as { files?: Array<{ file?: string; iterations?: Array<{ exit?: number; timedOut?: boolean; durationMs?: number }> }> } | undefined;
     if (!parsed || !Array.isArray(parsed.files)) continue;
     for (const entry of parsed.files) {
       if (typeof entry.file !== "string" || !Array.isArray(entry.iterations)) continue;
       for (const iter of entry.iterations) {
+        if (iter.timedOut === true) continue;
+        if (typeof iter.exit === "number" && iter.exit !== 0) continue;
         if (typeof iter.durationMs === "number" && Number.isFinite(iter.durationMs) && iter.durationMs > 0) {
           addSample(samples, entry.file, iter.durationMs);
         }

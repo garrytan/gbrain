@@ -1727,8 +1727,8 @@ jobs:
   # only; refreshes the rolling E2E shard-weight cache from green shard timings
   # without committing to git. Advisory (continue-on-error: true).
   save-shard-weights:
-    needs: [prepare-e2e, e2e-status]
-    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    needs: [prepare-e2e, selected-e2e, coverage-full-e2e]
+    if: ${{ !cancelled() && needs.prepare-e2e.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 10
     continue-on-error: true

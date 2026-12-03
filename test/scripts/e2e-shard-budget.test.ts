@@ -53,4 +53,10 @@ describe('E2E shard-time budget', () => {
     const w: WeightMap = new Map([['test/e2e/a.test.ts', 20 * 60_000], ['test/e2e/b.test.ts', 10 * 60_000]]);
     expect(overBudget([['test/e2e/a.test.ts'], ['test/e2e/b.test.ts']], w, 30)).toEqual([{ shard: 1, expectedMs: 2_424_000 }]);
   });
+
+  test('non-empty E2E weights balance graduation shards within the timeout budget', () => {
+    const graduation = [...E2E_EXCLUSIONS].filter(f => f.startsWith('test/e2e/graduation-'));
+    const synthetic: WeightMap = new Map(graduation.map((f, i) => [f, (i + 1) * 20_000]));
+    expect(overBudget(partition(graduation, synthetic, 3), synthetic, jobs['tier1-graduation']['timeout-minutes'])).toEqual([]);
+  });
 });

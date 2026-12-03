@@ -731,12 +731,12 @@ in `verify`, fails if generated weight JSON appears under `scripts/`). Instead,
 each workflow restores its lane's rolling cache (`shard-weights-v1-<lane>-`)
 once in its planning job, freezes it as a workflow artifact so every matrix
 shard and rerun sees the exact same partition, and updates a 5-run sliding-window
-median on green `master` push/schedule runs via `scripts/ci-shard-weights.ts`
-(non-blocking). Untracked/deleted files prune automatically; new files fall back
-to corpus p75; a completely cold cache falls back deterministically to uniform
-partitioning inside every lane's timeout. Locally, `bun run weights:mine` writes
-to `.context/shard-weights/` (gitignored) and `GBRAIN_SHARD_WEIGHTS_DIR`
-overrides the lookup directory for shard wrappers.
+median on `master` push/schedule runs via `scripts/ci-shard-weights.ts`
+(non-blocking; harvests passing shards even on partial failures so cold caches
+warm on the first run). Untracked/deleted files prune automatically; new files
+fall back to corpus p75; a cold cache falls back deterministically to uniform
+partitioning. Locally, `bun run weights:mine` writes to `.context/shard-weights/`
+(gitignored) and `GBRAIN_SHARD_WEIGHTS_DIR` overrides the lookup directory.
 
 CI retains timestamped unit/E2E logs, frozen E2E selection, and serial attempt
 records for 14 days. Compare push-to-required-green time including queueing,

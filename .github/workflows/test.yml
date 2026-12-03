@@ -885,8 +885,15 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - name: Run shard ${{ matrix.shard }} of 2
         timeout-minutes: 10
+        env:
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
         run: bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 2
 
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only. A
@@ -961,16 +968,6 @@ jobs:
           COVERAGE_DIR: ${{ runner.temp }}/coverage
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
-      - name: Upload serial timings
-        if: success()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: timings-serial-${{ matrix.shard }}
-          path: .context/serial-timings.json
-          include-hidden-files: true
-          retention-days: 14
-          if-no-files-found: ignore
-          overwrite: true
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -2004,7 +2001,7 @@ jobs:
   # shard timings without committing to git. Advisory (continue-on-error: true).
   save-shard-weights:
     needs: [changes, test, serial-tests]
-    if: ${{ needs.changes.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    if: ${{ !cancelled() && needs.changes.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 10
     continue-on-error: true

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
+import { withEnv } from '../helpers/with-env.ts';
 import {
   HELPER_FAN_IN_LIMIT, SPECIAL_FILES, allTestFiles, changedFiles, defaultSeed, directImporters, expandHelper, iterationEstimateMs,
   loadWeights, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
@@ -194,14 +195,28 @@ describe('shards', () => {
     expect(iterationEstimateMs('test/other.test.ts', 'postgres-arm', measured)).toBe(150_000);
   });
 
-  test('loadWeights falls back cleanly on a cold cache and reads stress iteration weights from .context/shard-weights', () => {
+  test('loadWeights falls back cleanly on a cold or corrupt cache and reads stress iteration weights from .context/shard-weights', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-stress-weights-'));
     dirs.push(dir);
-    const cold = loadWeights(dir);
-    expect(cold.stress?.size ?? 0).toBe(0);
-    mkdirSync(join(dir, '.context', 'shard-weights'), { recursive: true });
-    writeFileSync(join(dir, '.context', 'shard-weights', 'stress-iteration-weights.json'), JSON.stringify({ 'test/a.test.ts': 12345 }) + '\n');
-    const warm = loadWeights(dir);
-    expect(warm.stress?.get('test/a.test.ts')).toBe(12345);
+    await withEnv({ GBRAIN_SHARD_WEIGHTS_DIR: undefined }, () => {
+      const cold = loadWeights(dir);
+      expect(cold.stress?.size ?? 0).toBe(0);
+      expect(iterationEstimateMs('test/a.serial.test.ts', 'serial', cold)).toBe(30_000);
+      const shards26 = planShards(
+        Array.from({ length: 26 }, (_, i) => ({
+          file: `test/s${i}.serial.test.ts`,
+          perIterationMs: iterationEstimateMs(`test/s${i}.serial.test.ts`, 'serial', cold),
+        })),
+        10,
+        25 * 60_000,
+      );
+      expect(shards26.length).toBeLessThan(25);
+      mkdirSync(join(dir, '.context', 'shard-weights'), { recursive: true });
+      writeFileSync(join(dir, '.context', 'shard-weights', 'stress-iteration-weights.json'), JSON.stringify({ 'test/a.test.ts': 12345 }) + '\n');
+      writeFileSync(join(dir, '.context', 'shard-weights', 'test-weights.json'), '{not-valid-json');
+      const warm = loadWeights(dir);
+      expect(warm.stress?.get('test/a.test.ts')).toBe(12345);
+      expect(warm.unit.size).toBe(0);
+    });
   });
 });

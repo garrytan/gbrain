@@ -96,8 +96,8 @@ import {
 import { runScript, type RunScriptOpts } from "./ubicloud/run-script.ts";
 import { expiringVmName } from "./ubicloud/reap-expired.ts";
 import { buildTypecheckState, portableBuildInfo, typecheckBuildInfo } from "./ubicloud/typecheck-state.ts";
-import { ARM_SHARDS, ARM_STEP_TIMEOUT_MS, ARM_WORKERS, armMakespan, armShards, readArmsList } from "./postgres-unit-arms.ts";
-import { UNIT_SHARD_BUDGET_MS, UNIT_SHARDS, defaultWeightsPath, unitShardPlan } from "./sharding.ts";
+import { ARM_SHARDS, ARM_STEP_TIMEOUT_MS, ARM_WORKERS, armMakespan, armShards, armWeights, readArmsList } from "./postgres-unit-arms.ts";
+import { UNIT_SHARD_BUDGET_MS, UNIT_SHARDS, defaultWeightsPath, loadWeights, partition, unitShardPlan } from "./sharding.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 const RUNNER = join(ROOT, "scripts/ubicloud/ubi-runner.sh");
@@ -634,16 +634,30 @@ async function main() {
 
   // The pg-arms lane's proof that unit-postgres-arms fits: each shard of the
   // workflow's own partition, its ARM_WORKERS workers' makespan over this run's
-  // measured file durations (both arms, as this lane runs them).
-  const armShardReport = opts.lanes.has("pg-arms")
-    ? armShards(ROOT, inventory["pg-arms"], ARM_SHARDS).map((files, i) => ({
-      shard: i + 1,
-      files: files.length,
-      ms: armMakespan(files, (file) => results.get(weightKey("pg-arms", file))?.ms ?? 0),
-    }))
+  // measured file durations (both arms, as this lane runs them). When local
+  // cached pg-arms weights are absent (cold checkout), partition by this run's
+  // measured durations so a cold uniform layout does not trip false timeouts.
+  const cachedArmWeights = opts.lanes.has("pg-arms") ? armWeights(ROOT, false) : new Map<string, number>();
+  const measuredArmWeights = new Map<string, number>();
+  if (opts.lanes.has("pg-arms")) {
+    for (const file of inventory["pg-arms"]) {
+      const ms = results.get(weightKey("pg-arms", file))?.ms;
+      if (typeof ms === "number" && ms > 0) measuredArmWeights.set(file, ms);
+    }
+  }
+  const armPartition = opts.lanes.has("pg-arms")
+    ? (cachedArmWeights.size > 0
+      ? armShards(ROOT, inventory["pg-arms"], ARM_SHARDS)
+      : partition(inventory["pg-arms"], measuredArmWeights, ARM_SHARDS).map((shard) => [...shard].sort()))
     : [];
+  const armShardReport = armPartition.map((files, i) => ({
+    shard: i + 1,
+    files: files.length,
+    ms: armMakespan(files, (file) => results.get(weightKey("pg-arms", file))?.ms ?? 0),
+  }));
   if (armShardReport.length) {
-    console.log(`  pg-arms shards (unit-postgres-arms partition, ${ARM_SHARDS} shards of ${ARM_WORKERS} workers, step timeout ${ARM_STEP_TIMEOUT_MS / 1000}s each):`);
+    const modeNote = cachedArmWeights.size > 0 ? "unit-postgres-arms partition" : "cold cache: partitioned by this run's measured durations";
+    console.log(`  pg-arms shards (${modeNote}, ${ARM_SHARDS} shards of ${ARM_WORKERS} workers, step timeout ${ARM_STEP_TIMEOUT_MS / 1000}s each):`);
     for (const s of armShardReport) console.log(`    ${s.shard}/${ARM_SHARDS}: ${Math.round(s.ms / 1000)}s across ${s.files} files`);
   }
   const overBudget = armShardReport.filter((s) => s.ms > ARM_STEP_TIMEOUT_MS);
@@ -654,7 +668,11 @@ async function main() {
   const unitShardReport = unitCheck?.shards ?? [];
   const unitOverBudget = unitCheck?.overBudget ?? [];
   if (unitShardReport.length) {
-    console.log(`  unit shards (test.yml partition, ${UNIT_SHARDS} shards, mined weight at most ${UNIT_SHARD_BUDGET_MS / 1000}s each; measured here for drift only):`);
+    if (unitCheck?.cold) {
+      console.log(`  unit shards (cold cache: no local unit weights; mined budget check skipped, showing ${UNIT_SHARDS} uniform shards for drift only):`);
+    } else {
+      console.log(`  unit shards (test.yml partition, ${UNIT_SHARDS} shards, mined weight at most ${UNIT_SHARD_BUDGET_MS / 1000}s each; measured here for drift only):`);
+    }
     for (const s of unitShardReport) console.log(`    ${s.shard}/${UNIT_SHARDS}: mined ${Math.round(s.mined / 1000)}s, measured ${Math.round(s.ms / 1000)}s across ${s.files} files${s.unmeasured ? ` (${s.unmeasured} not run by this gate)` : ""}`);
   }
 
@@ -732,11 +750,12 @@ async function leftover(owner: string, names: string[], kept: boolean): Promise<
  * so recent gates measured the same partition at 1.2-2.5x its mined weight.
  */
 export function unitShardCheck(root: string, measured: (file: string) => number | undefined) {
+  const cold = loadWeights(defaultWeightsPath("unit", root)).size === 0;
   const shards = unitShardPlan(root).map(({ shard, files, ms }) => {
     const times = files.map(measured);
     return { shard, files: files.length, mined: ms, unmeasured: times.filter((t) => t === undefined).length, ms: times.reduce<number>((sum, t) => sum + (t ?? 0), 0) };
   });
-  return { budgetMs: UNIT_SHARD_BUDGET_MS, shards, overBudget: shards.filter((s) => s.mined > UNIT_SHARD_BUDGET_MS) };
+  return { budgetMs: UNIT_SHARD_BUDGET_MS, cold, shards, overBudget: cold ? [] : shards.filter((s) => s.mined > UNIT_SHARD_BUDGET_MS) };
 }
 
 function sortedObject(obj: Record<string, number>): Record<string, number> {

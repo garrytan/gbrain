@@ -9,14 +9,14 @@
  *
  * Seam: GBRAIN_GUARD_ROOT overrides the scanned root (for guard-self-test.sh).
  */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export const FORBIDDEN_WEIGHT_FILE_RE =
-  /^scripts\/(?:.*[-/])?(?:weights|iteration-weights)(?:\.metadata)?\.json$|^scripts\/postgres-arm-weights(?:-postgres-only)?\.json$/;
+  /^scripts\/(?:.*[-/])?(?:weights|iteration-weights)(?:\.(?:metadata|history))?\.json$|^scripts\/postgres-arm-weights(?:-postgres-only)?(?:\.(?:metadata|history))?\.json$/;
 
 export function findCommittedShardWeights(root: string): string[] {
   const scriptsDir = join(root, "scripts");
@@ -25,7 +25,7 @@ export function findCommittedShardWeights(root: string): string[] {
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir).sort()) {
       const full = join(dir, entry);
-      const st = statSync(full);
+      const st = lstatSync(full);
       if (st.isDirectory()) {
         walk(full);
       } else if (st.isFile()) {
