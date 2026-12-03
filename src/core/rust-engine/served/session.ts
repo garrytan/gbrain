@@ -375,6 +375,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
       if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome); return; }
+      if (entry.kind === 'wait') { void entry.settled.then(() => onFrame(sent, tail, bytes)); return; } // a read still running: admitted again when it ends, never handed its outcome
       if (entry.kind === 'attach') {
         // Answered when the running call ends; later frames of this connection do not wait for it.
         void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome)
@@ -383,8 +384,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       }
     }
     const tracked = entry && (entry.kind === 'fresh' || entry.kind === 'replay') ? entry.entry : null;
-    // Until the call reaches the dispatcher this preparation owns its request record: every way out before that
-    // forgets it, so a retry never waits on a call that will not run (review G5).
+    // Until the call reaches the dispatcher this preparation owns its request record: every way out forgets it (review G5).
     let handed = false;
     const abort = new AbortController();
     preparing.set(id, abort);

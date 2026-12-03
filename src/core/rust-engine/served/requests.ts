@@ -3,7 +3,8 @@
  * on every call and resends the same `req` with `retry: true` when it lost the answer. The state machine:
  *
  *   fresh `req`                          -> runs
- *   retry, same principal, still running -> attaches: answered with the running call's outcome
+ *   retry, same principal, still running -> attaches: answered with the running call's outcome (a whole read waits for the
+ *                                           running call to end and is admitted again, never handed its outcome)
  *   retry, same principal, finished      -> the stored outcome, nothing runs (a whole read is the exception: its
  *                                           finished record is dropped and it runs again under the caller's current
  *                                           authorization, so a revoked credential is never answered from a record)
@@ -36,6 +37,7 @@ export type Admission =
   | { kind: 'fresh'; entry: Entry }
   | { kind: 'replay'; entry: Entry }
   | { kind: 'attach'; outcome: Promise<StoredOutcome | null> }
+  | { kind: 'wait'; settled: Promise<void> }
   | { kind: 'stored'; outcome: StoredOutcome }
   | { kind: 'conflict' }
   | { kind: 'busy' }
@@ -69,8 +71,10 @@ export class RequestTable {
    * Admits `req` for `principal`. `rerunnable` is true for a read, or for a journaled operation whose journal request
    * id the caller binds to `req`. `reauthorize` is true for a whole read: a finished record of it is dropped, so the
    * resend runs again under the caller's current authorization and is never answered from the stored outcome (a
-   * revoked credential or a page that stopped being readable must not be read through a record). A running call still
-   * answers its attached resends.
+   * revoked credential or a page that stopped being readable must not be read through a record). A whole read that is
+   * still running is not attached to either: the resend gets `wait` (`settled` resolves when the running call ends), and the
+   * caller admits it again then, so it runs under the authorization of that moment. A running write or journaled call
+   * still answers its attached resends.
    */
   begin(principal: string, req: string, ph: string, member: string, retry: boolean, rerunnable: boolean, reauthorize = false): Admission {
     this.expire();
@@ -81,6 +85,7 @@ export class RequestTable {
       if (found.done && !reauthorize) return { kind: 'stored', outcome: found.outcome! };
       if (!found.done) {
         if (found.waiters.length >= MAX_REQUEST_WAITERS) return { kind: 'busy' };
+        if (reauthorize) return { kind: 'wait', settled: new Promise(resolve => found.waiters.push(() => resolve())) };
         return { kind: 'attach', outcome: new Promise(resolve => found.waiters.push(resolve)) };
       }
       this.entries.delete(key);
