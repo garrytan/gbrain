@@ -711,17 +711,23 @@ describe('rustMultiuserStop: a case pinned to a refusal the multi-user store giv
       const host = withDetail(OAUTH_TOKEN_DETAIL);
       const served = withDetail(OAUTH_TOKEN_SERVED_DETAIL);
       expect(OAUTH_TOKEN_SERVED_DETAIL).toBe('front=served owner_member=set credential_kind=oauth_client');
-      expect(() => stopOnOauthTokenRefusal(host, ['a page body'], 'env')).toThrow(MultiuserStopError);
+      expect(() => stopOnOauthTokenRefusal(host, ['a page body'], 'env', false)).toThrow(MultiuserStopError);
       expect(() => stopOnOauthTokenRefusal(served, ['a page body'], 'config', true)).toThrow(MultiuserStopError);
       expect(() => stopOnOauthTokenRefusal(served, [], 'off', true)).not.toThrow();
       // Each arm takes only its own gate's refusal, so a refusal from the wrong gate fails the case.
       expect(() => stopOnOauthTokenRefusal(host, [], 'env', true)).not.toThrow();
       expect(() => stopOnOauthTokenRefusal(served, [], 'env', false)).not.toThrow();
       expect(() => stopOnMemberKeyRefusal(served, [], 'env')).not.toThrow(); // an OAuth refusal is never taken as a member key's stop
-      expect(() => stopOnOauthTokenRefusal(host, [], 'off')).not.toThrow();
-      expect(() => stopOnOauthTokenRefusal(refusalText, [], 'env')).not.toThrow(); // the served front's member refusal is another stop
+      expect(() => stopOnOauthTokenRefusal(host, [], 'off', false)).not.toThrow();
+      expect(() => stopOnOauthTokenRefusal(refusalText, [], 'env', false)).not.toThrow(); // the served front's member refusal is another stop
       expect(() => stopOnMemberKeyRefusal(host, [], 'env')).not.toThrow();
-      expect(() => stopOnOauthTokenRefusal(`${host} a page body`, ['a page body'], 'env')).toThrow(/yet its reply carries what the call would have returned/);
+      expect(() => stopOnOauthTokenRefusal(`${host} a page body`, ['a page body'], 'env', false)).toThrow(/yet its reply carries what the call would have returned/);
+      // The gate is named by the reply's own `detail` field: the other gate's detail, with this arm's detail text placed in
+      // another field, is not this arm's stop.
+      const misplaced = (detail: string, elsewhere: string) => JSON.stringify({ error: 'permission_denied', code: 'permission_denied', message: SESSION_REFUSAL_MESSAGE, detail, suggestion: elsewhere });
+      expect(() => stopOnOauthTokenRefusal(misplaced(OAUTH_TOKEN_SERVED_DETAIL, OAUTH_TOKEN_DETAIL), [], 'env', false)).not.toThrow();
+      expect(() => stopOnOauthTokenRefusal(misplaced(OAUTH_TOKEN_DETAIL, OAUTH_TOKEN_SERVED_DETAIL), [], 'env', true)).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal(misplaced(OAUTH_TOKEN_SERVED_DETAIL, MEMBER_KEY_SERVED_DETAIL), [], 'env')).not.toThrow();
       const t = tally();
       await checkRustArm(kase({ run: async () => { stopOnOauthTokenRefusal(host, [], 'env'); }, pin: { ...pin, due: '2999-01-01' } }), t); // dated far out: this checks the matching, never the pin's own due date
       expect(t.multiuserStops).toEqual(['a case']);
