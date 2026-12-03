@@ -885,7 +885,7 @@ export const CODES = {
     why: 'Only the owner approves an action (their own terminal or the owner session), once, for that exact call, within 10 minutes; no caller flag counts as approval. With no policy set, send, publish and delete ask first too, except in host mode.',
     docs: 'docs/guides/agent-policy.md#policy_approval_required',
     suggestion: 'Ask the user to run gbrain policy approve <id>, then retry the same call with approval_id <id>. Do not retry before they approve.' },
-  policy_approval_reserved: { class: 'host_only', actor: 'user', retryable: false, summary: "A write to a reserved agent-policy setting (policy.approved.<scope>, or brain_first.policy_line from an agent session) was refused, so nothing was changed.",
+  policy_approval_reserved: { class: 'host_only', actor: 'user', retryable: false, summary: "A write to a reserved agent-policy setting (policy.approved.<scope>) was refused, so nothing was changed.",
     why: 'The approved agent policy is what policy_check serves, so only an owner-confirmed gbrain policy command may write it; a plain config set, an agent session or a remote caller cannot approve a policy for itself.',
     docs: 'docs/guides/agent-policy.md#policy_approval_reserved',
     suggestion: 'Change the policy with gbrain policy allow|ask|deny|edit, or approve a pending revision with gbrain policy accept <revision>, in your own terminal.' },

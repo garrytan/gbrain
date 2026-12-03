@@ -452,8 +452,9 @@ describe('brain-first block: text', () => {
   });
 
   test('stays short: it loads into every turn', () => {
-    const words = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' }).split(/\s+/).length;
-    expect(words).toBeLessThan(160);
+    const block = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' });
+    expect(block).not.toContain('- Outside actions:');
+    expect(block.split(/\s+/).length).toBeLessThan(160);
   });
 });
 

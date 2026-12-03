@@ -5,9 +5,9 @@
  * that carries no agent marker, or approves the revision in the owner HTTP session. A marker can
  * only add a refusal; a process with no marker and no terminal is refused too.
  *
- * The approval records (config `policy.approved.<scope>`) and `brain_first.*` settings are
- * reserved: every config writer refuses them unless it runs inside withOwnerProof, which only
- * the confirmed paths enter, carrying the proof they store beside the digest.
+ * The approval records (config `policy.approved.<scope>`) are reserved: every config writer
+ * refuses them unless it runs inside withOwnerProof, which only the confirmed paths enter,
+ * carrying the proof they store beside the digest.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { userInfo } from 'node:os';
@@ -23,7 +23,6 @@ export const POLICY_ENFORCEMENT_KEY = 'policy.enforcement';
 export const ACTION_APPROVAL_PREFIX = 'policy.approval.';
 /** The tool map the harness hooks read (tool-map.ts): owner-confirmed like the enforcement mode. */
 export const POLICY_TOOL_MAP_KEY = 'policy.tool_map';
-export const BRAIN_FIRST_CONFIG_PREFIX = 'brain_first.';
 export const OWNER_SESSION_ROUTE = 'POST /admin/api/policy/accept';
 export const OWNER_SESSION_ENFORCE_ROUTE = 'POST /admin/api/policy/enforce';
 export const OWNER_SESSION_APPROVE_ROUTE = 'POST /admin/api/policy/approve';
