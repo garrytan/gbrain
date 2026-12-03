@@ -26,6 +26,8 @@ import { hasTrackedContent, inGitCheckout, underGitCheckout } from './git-remote
 import { isValidSourceId } from './source-id.ts';
 import { assessDefaultWriteGuard, readDotfileWalk } from './source-resolver.ts';
 import { shellQuote } from './shell-quote.ts';
+import { existingHostIdFor } from './persistence/identity.ts';
+import { getWorktreeBinding } from './persistence/ownership.ts';
 
 /** A source whose sync root is a gbrain-owned content directory with no Git checkout. */
 export interface SyncContentDirectory {
@@ -387,9 +389,27 @@ export async function assertManagedRepoPathApplicable(
   if (!opts.repoPath) return;
   await assertSyncAnchorAbsolute(engine, { sourceId: opts.sourceId, repoPath: opts.repoPath });
   const sourceId = opts.sourceId ?? 'default';
-  const checkPath = resolveValidatedRepoTarget(opts);
+  const explicitTarget = opts.explicitSource ?? Boolean(opts.sourceId);
+  const hostId = explicitTarget ? existingHostIdFor(engine) : null;
+  const [targetRow, binding] = await Promise.all([
+    engine.executeRaw<{ incarnation: string | null; archived: boolean | null; local_path: string | null }>(
+      'SELECT incarnation, archived, local_path FROM sources WHERE id=$1',
+      [sourceId],
+    ).then(rows => rows[0] ?? null),
+    hostId ? getWorktreeBinding(engine, sourceId, hostId) : Promise.resolve(null),
+  ]);
+  if (explicitTarget) {
+    const hasActiveLocalOwner = Boolean(
+      targetRow && !targetRow.archived && binding && hostId
+      && binding.source_incarnation === targetRow.incarnation
+      && binding.owner_host_id === hostId
+      && binding.state === 'active'
+      && binding.local_path,
+    );
+    if (!hasActiveLocalOwner) return;
+  }
 
-  const targetRow = await engine.getSource(sourceId);
+  const checkPath = resolveValidatedRepoTarget(opts);
   const registeredReal = safeRealpath(targetRow?.local_path);
   const nativeCheck = realpathSync.native(checkPath);
   if (registeredReal && nativeCheck === realpathSync.native(registeredReal)) return;

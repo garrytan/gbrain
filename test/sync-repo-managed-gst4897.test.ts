@@ -38,6 +38,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createEngine } from '../src/core/engine-factory.ts';
 import { loadConfig } from '../src/core/config.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -587,6 +588,37 @@ describe('GST-4897: gbrain sync --repo <path> on managed brains', () => {
     expect(dotEnv.code).toBe('source_changed');
     expect(dotEnv.message).toContain('old-notes');
     expect(dotEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+  }, 180_000);
+
+  test('explicit unowned/detached managed source with --repo preserves owner_unavailable ahead of path-ownership redirect', async () => {
+    const { root, home } = initFreshHome();
+    const ownedGit = makeGitRepo(root, 'owned-repo', 'Alice Example', 'alice-example');
+    const otherDir = makePlainDir(root, 'other-dir', 'Bob Example', 'bob-example');
+    expect(runCli(home, ['sources', 'add', 'owned-repo', '--path', ownedGit]).status).toBe(0);
+    // DB-only source has local_path = null and no active worktree binding on this host.
+    expect(runCli(home, ['sources', 'add', 'unowned-src']).status).toBe(0);
+
+    // CLI: --source unowned-src --repo <owned-repo> must refuse owner_unavailable, not source_changed
+    const cliRes = runCli(home, ['sync', '--source', 'unowned-src', '--repo', ownedGit, '--json']);
+    expect(cliRes.status).toBe(1);
+    const cliEnv = parseJsonEnvelope(cliRes.stdout);
+    expect(cliEnv.code).toBe('owner_unavailable');
+    expect(cliEnv.fix?.argv).toEqual(['gbrain', 'sources', 'writer', 'status', '--source', 'unowned-src', '--json', '--brain', 'host']);
+
+    // Library performSync: both another source's path and an unregistered path must refuse owner_unavailable
+    await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
+      const cfg = loadConfig()!;
+      const engine = await createEngine(cfg);
+      await engine.connect(cfg);
+      try {
+        await expect(performSync(engine, { sourceId: 'unowned-src', repoPath: ownedGit, noPull: true }))
+          .rejects.toMatchObject({ code: 'owner_unavailable' });
+        await expect(performSync(engine, { sourceId: 'unowned-src', repoPath: otherDir, noPull: true }))
+          .rejects.toMatchObject({ code: 'owner_unavailable' });
+      } finally {
+        await engine.disconnect();
+      }
+    });
   }, 180_000);
 
   test('CLI help accurately documents sync --source and sync --repo', () => {
