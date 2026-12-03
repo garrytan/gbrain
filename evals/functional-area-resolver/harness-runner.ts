@@ -2,16 +2,15 @@
  * functional-area-resolver A/B eval runner.
  *
  * Reads three variant resolver files + two fixture corpora, runs each
- * (fixture, variant, seed in {1,2,3}) through Anthropic Opus 4.7 via
+ * (fixture, variant, seed in {1,2,3}) through the default Opus alias via
  * gbrain's gateway, scores the response, writes one JSONL row per call,
  * computes per-variant accuracy mean + 95% CI, prints a summary table.
  *
  * Receipts bind (model, prompt_template_hash, fixtures_hash, ts, seed)
  * so re-runs are auditable. Output JSONL begins with a receipt header.
  *
- * Pinned to anthropic:claude-opus-4-7. Update MODEL_ID and re-baseline
- * when Anthropic ships a new Opus generation. Cost: ~$1.70 per full run
- * (225 calls × ~$0.0076 each at $5/$25 per MTok input/output).
+ * Defaults derive from DEFAULT_ALIASES in src/core/model-config.ts so the
+ * runner tracks family bumps without hard-coded model IDs.
  *
  * Lives outside `skills/` deliberately — the skillpack bundler walks
  * `skills/<skill>/` recursively, so an eval surface in there would ship
@@ -28,19 +27,18 @@ import { execSync } from 'node:child_process';
 import { chat } from '../../src/core/ai/gateway.ts';
 import { configureEvalGateway } from '../../src/eval/shared/gateway-bootstrap.ts';
 import { ANTHROPIC_PRICING } from '../../src/core/anthropic-pricing.ts';
+import { DEFAULT_ALIASES } from '../../src/core/model-config.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
 
-// Default model — pinned so the canonical baseline-runs/<date>-opus-4-7.jsonl
-// stays reproducible. Override with --model for cross-model eval (T3a).
-export const MODEL_ID = 'anthropic:claude-opus-4-7';
-
 export const MODEL_ALIASES: Record<string, string> = {
-  opus:   'anthropic:claude-opus-4-7',
-  sonnet: 'anthropic:claude-sonnet-4-6',
-  haiku:  'anthropic:claude-haiku-4-5-20251001',
+  opus:   DEFAULT_ALIASES.opus!,
+  sonnet: DEFAULT_ALIASES.sonnet!,
+  haiku:  DEFAULT_ALIASES.haiku!,
 };
+
+export const MODEL_ID = MODEL_ALIASES.opus!;
 
 export function resolveModel(spec: string): { full: string; bare: string } {
   const full = MODEL_ALIASES[spec] ?? spec;
@@ -248,7 +246,7 @@ export function meanAndCI95(values: number[]): { mean: number; halfWidthCI: numb
 
 export function estimateCost(
   numCalls: number,
-  modelBare: string = 'claude-opus-4-7',
+  modelBare: string = resolveModel(MODEL_ID).bare,
   inputTokensPerCall = 1000,
   outputTokensPerCall = 50,
 ): number {
@@ -358,7 +356,7 @@ Flags:
   --parallel N         Run N tuples in parallel (default 1; gateway rate-lease bound)
   --output PATH        Write JSONL to PATH (default: ./run-<ISO-ts>.jsonl)
   --model SPEC         Model alias (opus|sonnet|haiku) or full provider:model id
-                       Default: opus (anthropic:claude-opus-4-7)
+                       Default: opus (${MODEL_ID})
   --variants-dir PATH  Override variants directory (default: ./variants)
   --variants A,B,C     Comma-separated variant basenames (default: all 3 in variants-dir)
                        Useful for description-length sweep where you have 4+ variants.

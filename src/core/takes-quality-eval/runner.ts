@@ -37,6 +37,7 @@ import { estimateCost, getPricing, unpricedUnderCapError, unpricedWarning } from
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { DEFAULT_CYCLES_NONTTY } from '../eval/cycle-default.ts';
+import { DEFAULT_ALIASES, TIER_DEFAULTS } from '../model-config.ts';
 
 /**
  * Three distinct providers (uncorrelated judge blind spots). Every entry MUST
@@ -66,9 +67,9 @@ export function judgeCallCostUsd(modelId: string, overrides?: PricingOverrides):
 }
 
 export const DEFAULT_MODEL_PANEL = [
-  'openai:gpt-5.2',
-  'anthropic:claude-opus-4-7',
-  'google:gemini-3.5-flash-lite',
+  DEFAULT_ALIASES.gpt!,
+  TIER_DEFAULTS.deep,
+  DEFAULT_ALIASES.gemini!,
 ] as const;
 
 export interface RunOpts {

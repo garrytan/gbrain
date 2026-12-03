@@ -46,7 +46,7 @@ afterEach(() => {
 
 function makeChatStub(scoresBySlot: Record<string, number[]>) {
   let callIdx = 0;
-  const order = ['openai:gpt-5.2', 'anthropic:claude-opus-4-7', 'deepseek:deepseek-v4-pro'];
+  const order = ['openai:gpt-6.2-sol', 'anthropic:claude-opus-5-5', 'deepseek:deepseek-v4-pro'];
   return mock(async (opts: { model?: string }) => {
     const model = opts.model ?? '';
     callIdx++;
@@ -120,8 +120,8 @@ describe('gbrain eval cross-modal — judge call shape (#4338 data boundary)', (
 describe('gbrain eval cross-modal — runner verdict contract', () => {
   test('PASS: 3 happy responses, all dims >=7', async () => {
     const chatStub = makeChatStub({
-      'openai:gpt-5.2': [9, 8],
-      'anthropic:claude-opus-4-7': [8, 7],
+      'openai:gpt-6.2-sol': [9, 8],
+      'anthropic:claude-opus-5-5': [8, 7],
       'deepseek:deepseek-v4-pro': [8, 8],
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({
@@ -151,8 +151,8 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('FAIL: one dim mean below 7', async () => {
     const chatStub = makeChatStub({
-      'openai:gpt-5.2': [9, 6],
-      'anthropic:claude-opus-4-7': [8, 6],
+      'openai:gpt-6.2-sol': [9, 6],
+      'anthropic:claude-opus-5-5': [8, 6],
       'deepseek:deepseek-v4-pro': [8, 6],
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({
@@ -176,8 +176,8 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('FAIL: min-score floor caught when one model scores <5 (Q2)', async () => {
     const chatStub = makeChatStub({
-      'openai:gpt-5.2': [9, 8],
-      'anthropic:claude-opus-4-7': [8, 8],
+      'openai:gpt-6.2-sol': [9, 8],
+      'anthropic:claude-opus-5-5': [8, 8],
       'deepseek:deepseek-v4-pro': [4, 8], // goal=4 trips the floor
     });
     mock.module('../../src/core/ai/gateway.ts', () => ({
@@ -201,7 +201,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('INCONCLUSIVE: 2 of 3 mock 5xx -> exit 2 contract (Q3)', async () => {
     const chatStub = mock(async (opts: { model?: string }) => {
-      if (opts.model === 'openai:gpt-5.2') {
+      if (opts.model === 'openai:gpt-6.2-sol') {
         return {
           text: JSON.stringify({
             scores: { goal: { score: 8 } },

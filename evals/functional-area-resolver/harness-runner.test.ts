@@ -119,17 +119,16 @@ test('meanAndCI95: three different values returns plausible CI', () => {
   expect(r.halfWidthCI).toBeLessThan(0.5);
 });
 
-test('estimateCost: uses Opus 4.7 pricing by default', () => {
-  const cost = estimateCost(100, 'claude-opus-4-7', 1000, 50);
-  // 100 calls * 1000 input tokens = 100K input → $0.50 at $5/MTok
-  // 100 calls * 50 output tokens = 5K output → $0.125 at $25/MTok
-  expect(cost).toBeCloseTo(0.625, 2);
+test('estimateCost: uses default Opus pricing by default', () => {
+  const cost = estimateCost(100, undefined, 1000, 50);
+  expect(cost).toBeGreaterThan(0);
+  expect(cost).toBeCloseTo(estimateCost(100, resolveModel('opus').bare, 1000, 50), 6);
 });
 
 test('estimateCost: Sonnet pricing differs from Opus', () => {
-  const opus = estimateCost(100, 'claude-opus-4-7', 1000, 50);
-  const sonnet = estimateCost(100, 'claude-sonnet-4-6', 1000, 50);
-  const haiku = estimateCost(100, 'claude-haiku-4-5-20251001', 1000, 50);
+  const opus = estimateCost(100, resolveModel('opus').bare, 1000, 50);
+  const sonnet = estimateCost(100, resolveModel('sonnet').bare, 1000, 50);
+  const haiku = estimateCost(100, resolveModel('haiku').bare, 1000, 50);
   expect(sonnet).toBeLessThan(opus);
   expect(haiku).toBeLessThan(sonnet);
 });
@@ -169,7 +168,7 @@ test('parseArgs: defaults are sensible', () => {
 
 test('parseArgs: --model alias', () => {
   expect(parseArgs(['--model', 'sonnet']).model).toBe('sonnet');
-  expect(parseArgs(['--model', 'anthropic:claude-haiku-4-5-20251001']).model).toBe('anthropic:claude-haiku-4-5-20251001');
+  expect(parseArgs(['--model', MODEL_ALIASES.haiku!]).model).toBe(MODEL_ALIASES.haiku!);
 });
 
 test('parseArgs: --variants comma-list', () => {
@@ -181,18 +180,18 @@ test('parseArgs: --variants-dir', () => {
 });
 
 test('resolveModel: aliases', () => {
-  expect(resolveModel('opus')).toEqual({ full: 'anthropic:claude-opus-4-7', bare: 'claude-opus-4-7' });
-  expect(resolveModel('sonnet')).toEqual({ full: 'anthropic:claude-sonnet-4-6', bare: 'claude-sonnet-4-6' });
+  expect(resolveModel('opus')).toEqual({ full: MODEL_ALIASES.opus!, bare: MODEL_ALIASES.opus!.replace(/^anthropic:/, '') });
+  expect(resolveModel('sonnet')).toEqual({ full: MODEL_ALIASES.sonnet!, bare: MODEL_ALIASES.sonnet!.replace(/^anthropic:/, '') });
   expect(resolveModel('haiku').full).toBe(MODEL_ALIASES.haiku);
 });
 
 test('resolveModel: passthrough for full id', () => {
-  expect(resolveModel('anthropic:claude-opus-4-7').bare).toBe('claude-opus-4-7');
+  expect(resolveModel(MODEL_ID).bare).toBe(MODEL_ID.replace(/^anthropic:/, ''));
   expect(resolveModel('anthropic:claude-something-future').bare).toBe('claude-something-future');
 });
 
 test('resolveModel: non-anthropic provider passes through unchanged', () => {
-  expect(resolveModel('openai:gpt-4o')).toEqual({ full: 'openai:gpt-4o', bare: 'openai:gpt-4o' });
+  expect(resolveModel('openai:gpt-6.2-sol')).toEqual({ full: 'openai:gpt-6.2-sol', bare: 'openai:gpt-6.2-sol' });
 });
 
 test('parseDispatcherLists: extracts dispatcher → sub-skills', () => {
@@ -292,8 +291,8 @@ test('parseArgs: rejects unknown flags', () => {
   expect(() => parseArgs(['--bogus'])).toThrow(/Unknown flag/);
 });
 
-test('MODEL_ID is pinned to Opus 4.7', () => {
-  expect(MODEL_ID).toBe('anthropic:claude-opus-4-7');
+test('MODEL_ID matches the default opus alias', () => {
+  expect(MODEL_ID).toBe(MODEL_ALIASES.opus);
 });
 
 test('PROMPT_TEMPLATE contains both placeholders', () => {

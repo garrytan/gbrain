@@ -248,10 +248,14 @@ describe("chat({ thinking: 'off' }) capability table: native Google and OpenAI (
     ['gpt-5', 'minimal', H],
     ['gpt-5-mini', 'minimal', H],
     ['o3', 'low', H],
-    ['gpt-6-sol', undefined, 2000],
-    ['gpt-6-astra', undefined, 2000],
+    ['gpt-6-luna', 'none', 2000],
+    ['gpt-6-sol', 'none', 2000],
+    ['gpt-6.1-terra', 'none', 2000],
+    ['gpt-6.1-sol', 'low', 2000],
+    ['gpt-6-astra', 'low', H],
+    ['gpt-6.2-astra', 'low', H],
     ['gpt-5.5-pro', undefined, H],
-    ['gpt-6.2-sol', undefined, 2000],
+    ['gpt-6.2-sol', 'low', H],
     ['gpt-5.2-chat-latest', undefined, 2000],
     ['gpt-4o-mini', undefined, 2000],
   ];
@@ -293,7 +297,7 @@ describe("chat({ thinking: 'off' }) capability table: native Google and OpenAI (
       'google:gemini-2.5-flash-preview-tts': {},
       'openai:gpt-5.2': { openai: { reasoningEffort: 'none' } },
       'openai:gpt-5': { openai: { reasoningEffort: 'minimal' } },
-      'openai:gpt-6-astra': {},
+      'openai:gpt-6-astra': { openai: { reasoningEffort: 'low' } },
       'openai:gpt-4o-mini': {},
       'openrouter:openai/gpt-5.2': {},
       'openrouter:google/gemini-2.5-flash': {},
@@ -318,8 +322,8 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
       expect(tq.judgeCallCostUsd(m)).toBe(estimateCost(m, 5000, sent[m]!));
     }
     expect(sent).toEqual({
-      'openai:gpt-5.2': 2000,
-      'anthropic:claude-opus-4-7': 2000,
+      'openai:gpt-6.2-sol': THINKING_MODEL_MAX_OUTPUT_TOKENS,
+      'anthropic:claude-opus-5-5': 2000,
       'google:gemini-3.5-flash-lite': THINKING_MODEL_MAX_OUTPUT_TOKENS,
       'openai:gpt-5': THINKING_MODEL_MAX_OUTPUT_TOKENS,
     });
@@ -340,13 +344,14 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
       expect(est.perCallTokens).toBe(5000 + sent[slot.model]!);
     }
     expect(sent).toEqual({
-      'openai:gpt-5.2': 4000,
-      'anthropic:claude-opus-4-7': 4000,
+      'openai:gpt-6.2-sol': THINKING_MODEL_MAX_OUTPUT_TOKENS,
+      'anthropic:claude-opus-5-5': 4000,
       'deepseek:deepseek-v4-pro': 4000,
       'openai:gpt-5': THINKING_MODEL_MAX_OUTPUT_TOKENS,
     });
     expect(cm.estimateCost([{ id: 'X', model: 'openai:gpt-5' }], 1, 4000).notes)
       .toEqual([`(openai:gpt-5): cannot turn thinking off; its calls send and are priced at a ${THINKING_MODEL_MAX_OUTPUT_TOKENS}-token output cap`]);
-    expect(cm.estimateCost(cm.DEFAULT_SLOTS, 1, 4000).notes).toEqual([]);
+    expect(cm.estimateCost(cm.DEFAULT_SLOTS, 1, 4000).notes)
+      .toEqual([`(openai:gpt-6.2-sol): cannot turn thinking off; its calls send and are priced at a ${THINKING_MODEL_MAX_OUTPUT_TOKENS}-token output cap`]);
   });
 });

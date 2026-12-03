@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendRecord, completedReaderText, freezeEvidence, inputUpperBound, pairedSummary, readRecords, readerRequest, recordedCall, reportSummaries, saveJson, selectCohorts, usageCost, READER } from '../scripts/eval-answer-packet.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
+import { canonicalLookup } from '../src/core/model-pricing.ts';
 import { generateAnswer, resolveReaderConfig } from '../src/eval/longmemeval/reader.ts';
 import { renderFullSessions } from '../src/eval/longmemeval/evidence-packet.ts';
 import { haystackToPages, type LongMemEvalQuestion } from '../src/eval/longmemeval/adapter.ts';
@@ -81,7 +82,8 @@ describe('frozen presentation experiment', () => {
     expect(first.responseModel).toBe('snapshot');
     const events = readRecords(path);
     expect(events.map(r => r.event)).toEqual(['admit', 'settle', 'response']);
-    expect(events[1].cost_usd).toBeCloseTo((100 * 3 + 10 * 15 + 20 * .3 + 30 * 3.75) / 1e6, 10);
+    const p = canonicalLookup(READER)!;
+    expect(events[1].cost_usd).toBeCloseTo((100 * p.input + 10 * p.output + 20 * (p.cache_read ?? p.input * 0.1) + 30 * p.input * 1.25) / 1e6, 10);
     expect(await recordedCall(path, 'dev/q/v1/reader', request, 20, async () => { throw new Error('must not dispatch'); })).toEqual(first);
     await expect(recordedCall(path, 'dev/q/v1/reader', { ...request, system: 'changed' }, 20, fake(path))).rejects.toThrow('Changed');
   });
