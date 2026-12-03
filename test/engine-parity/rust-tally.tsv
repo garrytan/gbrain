@@ -303,7 +303,7 @@ test/engine-parity/page-mutation-reads.test.ts	5	0
 test/engine-parity/page-purge-holds.test.ts	4	0
 test/engine-parity/page-purge-journal.test.ts	7	0
 test/engine-parity/page-purge-probes.test.ts	7	0
-test/engine-parity/page-purge-reads.test.ts	10	0
+test/engine-parity/page-purge-reads.test.ts	12	0
 test/engine-parity/page-purge-scrubs.test.ts	4	0
 test/engine-parity/page-purge-stores.test.ts	3	0
 test/engine-parity/page-purge-sweep.test.ts	8	0
@@ -479,7 +479,7 @@ test/engine-parity/take-trust-fields.test.ts	7	0
 test/engine-parity/take-trust-reads.test.ts	3	0
 test/engine-parity/take-vector-search.test.ts	3	0
 test/engine-parity/takes-prepare.test.ts	5	0
-test/engine-parity/takes.test.ts	32	0
+test/engine-parity/takes.test.ts	33	0
 test/engine-parity/telemetry.test.ts	10	0
 test/engine-parity/think-gather-takes.test.ts	1	0
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts	4	0
