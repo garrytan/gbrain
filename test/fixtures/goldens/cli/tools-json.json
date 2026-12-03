@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348870,
-    "stdoutSha256": "b9543447a3e114f000d24e96390ac93231e20a982ca776e6a05fe14ac8f5b685",
+    "stdoutBytes": 348451,
+    "stdoutSha256": "0ef8c24f27c4e1558bd626419595928e8dbaeb964b61edc86b5490a5fa7c903a",
     "toolNames": [
       "remember",
       "entity",
@@ -350,7 +350,7 @@
               "type": "string"
             },
             "share": {
-              "description": "Members save privately, owner shared; true: all source readers recall it. Not for facts about a person.",
+              "description": "Members private, owner shared; true shares to source. Not for facts about a person.",
               "type": "boolean"
             },
             "source_id": {
@@ -358,7 +358,7 @@
               "type": "string"
             },
             "ttl": {
-              "description": "\"30d\", \"12h\", ISO; omit = never.",
+              "description": "\"30d\", \"12h\", ISO; omit=never.",
               "type": "string"
             },
             "valid_from": {
@@ -682,7 +682,7 @@
         "scope": "read"
       },
       {
-        "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3 pages: put_pages.",
+        "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3: put_pages.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -1003,7 +1003,7 @@
         "scope": "admin"
       },
       {
-        "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + content hash, so recapturing is idempotent. put_page controls slug or type; remember is for facts about entities.",
+        "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -1756,7 +1756,7 @@
         "schema": {
           "properties": {
             "request_id": {
-              "description": "The id you sent, or the receipt's.",
+              "description": "Sent or receipt id.",
               "type": "string"
             }
           },
@@ -2940,7 +2940,7 @@
         "scope": "read"
       },
       {
-        "description": "Append a dated entry to a page timeline. Replays change nothing; the Timeline section needs no call. To change or remove one, edit its bullet via edit_page with expected_revision.",
+        "description": "Append a dated timeline entry (replays no-op; Timeline section needs no call). To change or remove, edit its bullet via edit_page with expected_revision.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -3828,7 +3828,7 @@
         "schema": {
           "properties": {
             "expected_revision": {
-              "description": "Current revision UUID; JSON null for creation.",
+              "description": "Current revision UUID.",
               "type": "string"
             },
             "name": {
@@ -3840,7 +3840,7 @@
               "type": "string"
             },
             "request_id": {
-              "description": "Durable idempotency UUID; reuse only with identical intent.",
+              "description": "Idempotency UUID; reuse only to retry.",
               "type": "string"
             },
             "source_id": {
@@ -4197,7 +4197,7 @@
         "schema": {
           "properties": {
             "enrollment_epoch": {
-              "description": "Current enrollment epoch; a previous installation cannot leave its replacement.",
+              "description": "Current enrollment epoch (must match active install).",
               "type": "number"
             },
             "installation_id": {
@@ -4978,7 +4978,7 @@
         "scope": "read"
       },
       {
-        "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
+        "description": "Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -5208,7 +5208,7 @@
         "scope": "read"
       },
       {
-        "description": "After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.",
+        "description": "Record an outside action (send, spend, cancel...). Amounts need evidence (page slug) or estimated: true. action_id settles a policy_reserve hold. Retry with same request_id.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -5242,7 +5242,7 @@
         "schema": {
           "properties": {
             "action_id": {
-              "description": "An action you logged or reserved, to move on.",
+              "description": "Logged or reserved action_id.",
               "type": "string"
             },
             "approval_by": {
@@ -5271,11 +5271,11 @@
               "type": "string"
             },
             "currency": {
-              "description": "Three-letter code for spent or saved.",
+              "description": "ISO code for spent/saved.",
               "type": "string"
             },
             "estimated": {
-              "description": "The amount is an estimate.",
+              "description": "Amount is estimated.",
               "type": "boolean"
             },
             "evidence": {
@@ -5300,7 +5300,7 @@
               "type": "string"
             },
             "minutes_saved": {
-              "description": "Minutes saved; an estimate until the user confirms it.",
+              "description": "Minutes saved (estimate until confirmed).",
               "type": "number"
             },
             "owner_only": {
@@ -5320,7 +5320,7 @@
               "type": "string"
             },
             "request_id": {
-              "description": "A UUID; reuse it only to replay the same call.",
+              "description": "UUID; reuse only to replay.",
               "type": "string"
             },
             "saved": {
@@ -5818,7 +5818,7 @@
         "scope": "admin"
       },
       {
-        "description": "Cancel a waiting, active or delayed job you may manage. Needs admin scope.",
+        "description": "Cancel a waiting, active or delayed job you may manage (admin).",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -5830,7 +5830,7 @@
         "schema": {
           "properties": {
             "id": {
-              "description": "Job id.",
+              "description": "ID.",
               "type": "number"
             }
           },
@@ -6002,7 +6002,7 @@
         "scope": "admin"
       },
       {
-        "description": "Submit an agent job (agent scope; tools and budget bound to your client). Poll get_agent_job.",
+        "description": "Submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -6026,7 +6026,7 @@
               "type": "array"
             },
             "allowed_tools": {
-              "description": "Subset of your bound tools.",
+              "description": "Subset of bound tools.",
               "items": {
                 "type": "string"
               },
@@ -8999,7 +8999,7 @@
         "scope": "admin"
       },
       {
-        "description": "Use when the user says \"save everything from here\" (all) or \"stop saving\" (off): returns this conversation's memory rule. Stores nothing.",
+        "description": "Returns this conversation's memory rule when user says \"save everything\" (all) or \"stop saving\" (off). Stores nothing.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -9011,7 +9011,7 @@
         "schema": {
           "properties": {
             "mode": {
-              "description": "all | salient | off (explicit saves only) | brain (this brain's mode).",
+              "description": "all | salient | off (explicit only) | brain (brain default).",
               "enum": [
                 "brain",
                 "off",

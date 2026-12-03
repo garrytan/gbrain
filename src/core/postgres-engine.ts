@@ -70,6 +70,7 @@ import type {
 } from './types.ts';
 import { DREAM_VERDICT_TTL_SECONDS, clampSearchLimit, type CycleLockFilter, type TransactionOptions } from './engine.ts';
 import { transactionAborted, withTransactionAbort, type Discardable } from './postgres-engine/transaction-abort.ts';
+import { rlsScopeBindingEnabled as isRlsScopeBindingEnabled } from './postgres-engine/rls-scope-binding.ts';
 import { readWriteTransactions, retryReadOnlyAutocommit } from './postgres-engine/read-write-transactions.ts';
 import { searchLimitCap } from './search/eval-pool-depth.ts';
 import { executeRawJsonb, type SqlValue } from './sql-query.ts';
@@ -474,8 +475,7 @@ export class PostgresEngine implements BrainEngine {
   // backstopped by RLS. This is defense-in-depth layer 2; the app-layer
   // source filters (sourceScopeOpts) remain layer 1 and stay mandatory.
   private get rlsScopeBindingEnabled(): boolean {
-    const v = process.env.GBRAIN_RLS_SCOPE_BINDING;
-    return v === '1' || v === 'true';
+    return isRlsScopeBindingEnabled();
   }
 
   private async withScopedReadTransaction<T>(
