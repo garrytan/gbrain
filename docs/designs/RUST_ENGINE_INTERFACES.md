@@ -2029,15 +2029,21 @@ and write provenance on content rows, and the trust records.
   `listFenceRetireCandidates`) take the writer's tier and the opened ids from it (`Store::fence_context`);
   `trust::stamp` will take `Store::write_trust()` once the writers stamp. See
   [`rust/docs/store/write_trust.md`](../../rust/docs/store/write_trust.md).
-- **Hook (built):** the Rust engine's `applyTransactionSettings` and `readTransactionSettings`
-  (`store-members/transactions.ts`) route the thirteen names above to `applyWriteTrust` / `readWriteTrust` on the
-  transaction's store. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on the transaction in
-  TypeScript. `markTopologyChange` (`store-members/topology-store.ts`) sets `gbrain.topology_change` to `on` there.
-  The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
-  restores both halves. Any other custom `gbrain.*` name that no schema SQL reads, and `plan_cache_mode`, stay on the transaction; the
-  other names refuse with `engine_capability_missing` (`setting=<name>` in the detail).
-  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. `setWriteContext`
-  (`store-members/write-context.ts`) sets the scope, attribution and trust settings through the same hook.
+- **Hook (built, nine of the thirteen):** the store holds all thirteen names, but the Rust engine's
+  `applyTransactionSettings` and `readTransactionSettings` (`store-members/transactions.ts`) route only nine to
+  `applyWriteTrust` / `readWriteTrust` on the transaction's store: the six trust settings and the three attribution
+  settings (`TRUST_SETTINGS`). The source and protocol settings (`gbrain.write_sources`, `gbrain.git_protocol`,
+  `gbrain.persistence_protocol`, `gbrain.writer_quiesced`) stay on the transaction in TypeScript
+  (`SCOPE_SETTINGS`), so the store's managed writer guard does not see them through this hook. `gbrain.guest_note` and
+  `gbrain.topology_change` are native store settings the hook does not forward: they refuse with
+  `engine_capability_missing` (`SCHEMA_READ_SETTINGS`), as do `gbrain.materializing_revision`,
+  `gbrain.refresh_barrier`, `gbrain.trust_generation_bumped` and `gbrain.graduation_run`. The transaction calls
+  `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback restores both halves. Any other
+  custom `gbrain.*` name that no schema SQL reads, and `plan_cache_mode`, stay on the transaction; the other names
+  refuse with `engine_capability_missing` (`setting=<name>` in the detail). Contract:
+  [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. On this checkout
+  `store-members` has no `markTopologyChange` or `setWriteContext`, so nothing yet sets the scope settings or
+  `gbrain.topology_change` on the store through the hook.
 - **One writer rule:** the store admits one write transaction at a time (`kv.begin_write()` holds the writer), and
   each transaction's handle has its own context, which starts empty. Two transactions opened together run one after
   the other and never read each other's settings; the shared store never reads a transaction's settings. Pinned by

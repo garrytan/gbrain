@@ -56,13 +56,15 @@ becomes visible to the brain in one commit, or not at all.
     `readTransactionSettings(names)` are `set_config(name, value, true)` and
     `current_setting(name, true)`:
     - Inside a transaction, a setting reads back what was last applied in it. The six write trust
-      settings, the three attribution settings (`gbrain.write_request`,
-      `gbrain.write_principal_kind`, `gbrain.write_principal_id`), `gbrain.guest_note` and the three
-      managed writer scope settings (`gbrain.write_sources`, `gbrain.git_protocol`,
-      `gbrain.topology_change`) go to the write context on the transaction's handle
-      ([`write_trust.md`](write_trust.md)); the managed writer guard reads the scope settings
-      there. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on
-      the transaction in TypeScript (`RustTransactionScope.settings`).
+      settings and the three attribution settings (`gbrain.write_request`,
+      `gbrain.write_principal_kind`, `gbrain.write_principal_id`) go to the write context on the
+      transaction's handle ([`write_trust.md`](write_trust.md)). The store also holds
+      `gbrain.guest_note` and the managed writer scope settings (`gbrain.write_sources`,
+      `gbrain.git_protocol`, `gbrain.topology_change`), and its managed writer guard reads them there,
+      but the engine does not forward those: `gbrain.write_sources`, `gbrain.git_protocol`,
+      `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on the transaction in
+      TypeScript (`RustTransactionScope.settings`), and `gbrain.guest_note` and
+      `gbrain.topology_change` refuse with `engine_capability_missing`.
     - Any other custom name Postgres accepts, `gbrain` and one or more simple identifiers
       (`^gbrain(\.[a-z_][a-z0-9_]*)+$`), stays on the transaction too, unless schema SQL reads it.
       The names the schema's triggers and functions read and no store writer reads yet
