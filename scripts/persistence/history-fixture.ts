@@ -92,7 +92,7 @@ export const HISTORY_FIXTURE_TABLES = ['persistence_requests', 'persistence_effe
   'persistence_host_bindings', 'persistence_local_writers', 'access_tokens', 'oauth_clients', 'oauth_tokens', 'takes',
   'page_versions', 'chronicle_page_state', 'pages', 'facts', 'timeline_entries'] as const;
 
-function durableGitRepo(root: string): void {
+function durableGitRepo(root: string, subdirs: string[] = []): void {
   const git = (...args: string[]) => {
     const result = Bun.spawnSync(['git', '-C', root, ...args], { stdout: 'pipe', stderr: 'pipe' });
     if (result.exitCode) throw new Error(`git ${args[0]}: ${result.stderr.toString()}`);
@@ -101,7 +101,11 @@ function durableGitRepo(root: string): void {
   git('config', 'user.name', 'History Fixture');
   git('config', 'user.email', 'fixture@example.invalid');
   writeFileSync(join(root, 'README.md'), '# History fixture\n');
-  git('add', 'README.md'); git('commit', '-q', '-m', 'Initial');
+  for (const sub of subdirs) {
+    mkdirSync(join(root, sub), { recursive: true });
+    writeFileSync(join(root, sub, '.gitkeep'), '');
+  }
+  git('add', 'README.md', ...subdirs.map(sub => `${sub}/.gitkeep`)); git('commit', '-q', '-m', 'Initial');
   // The durability banner makes Git effects run real commits; with no remote the hook does nothing.
   const hook = join(root, '.git', 'hooks', 'post-commit');
   writeFileSync(hook, '#!/bin/sh\n# gbrain brain-durability post-commit hook (v0.42.44+)\n');
@@ -177,9 +181,11 @@ export interface ManagedTopology { world: World; checkouts: string[]; sources: H
  */
 export async function prepareTopology(engine: BrainEngine, { sources, worktrees, root, prefix = 'history', connector = false }:
   { sources: number; worktrees: number; root: string; prefix?: string; connector?: boolean }): Promise<ManagedTopology> {
-  const checkouts = Array.from({ length: worktrees }, (_, k) => { const dir = join(root, `worktree-${k}`); mkdirSync(dir, { recursive: true }); durableGitRepo(dir); return dir; });
+  const worktreeSubdirs = Array.from({ length: worktrees }, () => [] as string[]);
+  for (let i = 0; i < sources; i++) worktreeSubdirs[i % worktrees].push(`source-${i}`);
+  const checkouts = Array.from({ length: worktrees }, (_, k) => { const dir = join(root, `worktree-${k}`); mkdirSync(dir, { recursive: true }); durableGitRepo(dir, worktreeSubdirs[k]); return dir; });
   const fixtureSources: HistoryFixtureSource[] = Array.from({ length: sources }, (_, i) => {
-    const worktree = i % worktrees; const dir = join(checkouts[worktree], `source-${i}`); mkdirSync(dir, { recursive: true });
+    const worktree = i % worktrees; const dir = join(checkouts[worktree], `source-${i}`);
     return { id: `${prefix}-${i}`, root: dir, worktree };
   });
   for (const source of fixtureSources) {

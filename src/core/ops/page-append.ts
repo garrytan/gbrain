@@ -7,6 +7,7 @@ import { enforceClientSlugFence, enforceSubagentSlugFence, validatePageSlug } fr
 import { pageMutationSource } from '../persistence/page-mutations.ts';
 import { PAGE_MUTATION_PARAMS, WRITE_WAIT_PARAM } from '../persistence/params.ts';
 import { admitPageAppend, APPEND_TEXT_MAX_BYTES, type AppendRegion, type AppendSeparator } from '../persistence/page-append.ts';
+import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
 
 const append_page: Operation = {
   name: 'append_page',
@@ -29,7 +30,7 @@ const append_page: Operation = {
   scope: 'write',
   area: 'pages',
   handler: async (ctx, p) => {
-    pageMutationSource(ctx, p, 'append_page');
+    const sourceId = pageMutationSource(ctx, p, 'append_page');
     if (ctx.dryRun) {
       if (typeof p.slug === 'string') {
         validatePageSlug(p.slug);
@@ -44,7 +45,7 @@ const append_page: Operation = {
       ...(p.expected_tail_sha256 !== undefined ? { expected_tail_sha256: p.expected_tail_sha256 as string } : {}),
       ...(p.region !== undefined ? { region: p.region as AppendRegion } : {}),
       ...(p.separator !== undefined ? { separator: p.separator as AppendSeparator } : {}),
-      ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}) });
+      ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}) }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
     const outcome = (response.outcome ?? {}) as Record<string, unknown>;
     return { slug: outcome.slug ?? p.slug, revision: response.revision, body_bytes: outcome.body_bytes, appended_bytes: outcome.appended_bytes,
       chunks_new: outcome.chunks_new, ...(outcome.size_state !== undefined ? { size_state: outcome.size_state } : {}),

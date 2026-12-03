@@ -153,14 +153,14 @@ for (const kind of testBackends()) {
       ['traverse_graph', 'traverse_graph', { slug: LIA, depth: 1 }],
       ['traverse_graph in', 'traverse_graph', { slug: TARGET, depth: 1, direction: 'in' }],
       ['traverse_graph hops', 'traverse_graph', { slug: LIA, hops: HOPS }],
-      ['entity', 'entity', { name: LIA }],
-      ['entity target', 'entity', { name: TARGET }],
+      ['entity', 'entity', { name: LIA, include_meta: true }],
+      ['entity target', 'entity', { name: TARGET, include_meta: true }],
       ['context_pack', 'context_pack', { entities: LIA }],
       ['get_links attendee', 'get_links', { slug: KIM }],
       ['get_backlinks meeting', 'get_backlinks', { slug: MEET }],
       ['traverse_graph attendee', 'traverse_graph', { slug: KIM, depth: 1 }],
-      ['entity attendee', 'entity', { name: KIM }],
-      ['entity meeting', 'entity', { name: MEET }],
+      ['entity attendee', 'entity', { name: KIM, include_meta: true }],
+      ['entity meeting', 'entity', { name: MEET, include_meta: true }],
       ['traverse_graph stale hop', 'traverse_graph', { slug: CH_ANCHOR, hops: CHAIN_HOPS }],
       ['search relational chain', 'search', { query: CHAIN_Q }],
     ];
@@ -206,7 +206,7 @@ for (const kind of testBackends()) {
         expect(await call(who, 'get_links', { slug: LIA })).toContain(MANUAL);
         expect(await call(who, 'traverse_graph', { slug: LIA, depth: 1 })).toContain(MANUAL);
         expect(await call(who, 'get_backlinks', { slug: TARGET })).toContain(PROSE);
-        expect(await call(who, 'entity', { name: TARGET })).toContain(PROSE);
+        expect(await call(who, 'entity', { name: TARGET, include_meta: true })).toContain(PROSE);
       }
     }, 60_000);
 
@@ -216,7 +216,7 @@ for (const kind of testBackends()) {
         expect(await call(who, 'get_backlinks', { slug: THIRD })).toContain(HELD);
         const links = await call(who, 'get_links', { slug: LIA });
         for (const canary of [PRIV, HELD]) expect(links).toContain(canary);
-        expect(await call(who, 'entity', { name: LIA })).toContain(PRIV);
+        expect(await call(who, 'entity', { name: LIA, ...(who === 'owner' ? { include_meta: true } : {}) })).toContain(PRIV);
         expect(await call(who, 'get_links', { slug: KIM })).toContain(MEET_PRIV);
         expect(await call(who, 'get_backlinks', { slug: TARGET })).toContain(STALE_PRIV);
         expect(await call(who, 'get_links', { slug: THIRD })).toContain(NOTE_PRIV);
