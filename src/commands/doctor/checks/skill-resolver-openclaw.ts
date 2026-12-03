@@ -8,7 +8,7 @@
  * deadline-miss rate and how often a suggested skill was then read, split
  * by session class, by whether OpenClaw sent a memory audience and by the
  * skill's OpenClaw source, plus the p50, p95 and p99 turn durations against
- * each agent's deadline (50 ms, 100 ms on a catalog over 500 skills). Turn
+ * each agent's deadline (50 ms, 100 ms on a catalog over 200 skills). Turn
  * lines from plugin code 10 on say whether the sender was a verified owner
  * sender (owner_sender, never an id); doctor counts them, the group turns
  * from one, and every owner-only skill (by the catalog's audience and the
@@ -202,12 +202,15 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
   const rs = routerSettings(readResolverSection(home), 'openclaw');
   const routerLive = rs.on && loader !== null && loader >= OPENCLAW_ROUTER_PLUGIN_VERSION && (recent.running_version === null || recent.running_version >= OPENCLAW_ROUTER_PLUGIN_VERSION);
   const routerExtra = routerLive ? routerTimeoutMs('openclaw', rs) + OPENCLAW_ROUTER_MARGIN_MS : 0;
+  const legacyLargeThreshold = 500; // pregate-literal: LARGE_CATALOG_SKILLS=500 pre-v16 OpenClaw plugin threshold
+  const largeThresholdV16 = loader !== null && loader >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION && (recent.running_version === null || recent.running_version >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION);
+  const baseDeadlineMs = (skills: number) => (largeThresholdV16 ? warmDeadlineMs(skills) : (skills > legacyLargeThreshold ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS));
   for (const [id, a] of Object.entries(state?.agents ?? {})) {
     const s = existsSync(join(home, 'skill-index', a.catalog, 'receipt.json')) ? await catalogStatus(a.catalog, { home }) : null;
     const ids = a.mode !== 'off' && s ? catalogSkillIds(home, a.catalog) : null;
     const host = ids ? openclawHostDrift(id, [...ids], a.exclude_ids ?? []) : null;
     const policy = openclawAgentPolicy(id);
-    agents.push({ id, mode: a.mode, catalog: a.catalog, fresh: s ? s.fresh : null, stale_reason: s?.stale_reason ?? (s ? null : 'missing'), skills: s?.receipt?.skill_count ?? 0, deadline_ms: warmDeadlineMs(s?.receipt?.skill_count ?? 0) + routerExtra, pins: a.pinned_ids.length,
+    agents.push({ id, mode: a.mode, catalog: a.catalog, fresh: s ? s.fresh : null, stale_reason: s?.stale_reason ?? (s ? null : 'missing'), skills: s?.receipt?.skill_count ?? 0, deadline_ms: baseDeadlineMs(s?.receipt?.skill_count ?? 0) + routerExtra, pins: a.pinned_ids.length,
       conversation_pins: a.conversation_pinned_ids?.length ?? 0, suggest_in: a.suggest_classes ?? ['owner', 'conversation'],
       listing: policy.listing, path_reads: policy.path_reads, verdict: null, ...(ids ? { host } : {}), owner_unverified: openclawOwnerUnverified(id, guardRuns ? a : { ...a, require_owner_sender: false }), require_owner_sender: !!a.require_owner_sender,
       send_guard: effectiveSendGuard(a.send_guard, optin === 'unreadable' || !!optin?.has(id)).mode, send_guard_allow: Array.isArray(a.send_guard_allow) ? a.send_guard_allow : [] });
