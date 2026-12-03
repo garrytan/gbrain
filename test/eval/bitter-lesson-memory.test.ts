@@ -23,10 +23,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  auditDevSealedOverlap,
   auditWorldCorpus,
+  buildRendererReceipt,
+  computeBlmWorldSha256,
   DEFAULT_RENDERER_MODEL,
   generateBlmWorld,
   S4_FORBIDDEN_CUE_RE,
+  verifyRendererReceipt,
 } from '../../eval/generators/bitter-lesson-memory-gen.ts';
 import { buildBlmProxyEnv, withScopedProcessEnv } from '../../eval/runner/blm/proxy-env.ts';
 import {
@@ -57,20 +61,33 @@ import {
 } from '../../eval/runner/blm/manifest.ts';
 import {
   BLM_CONTRAST_DESIGNS,
+  conditionalPowerHalfLook,
   gateKeptNonInferiorityP,
   runPowerSimulation,
   studentTQuantile,
 } from '../../eval/runner/blm/power-sim.ts';
-import { BlmGuardRefusal, enforceBlmPaidGuards, runBlmPaid, runCiSlice } from '../../eval/runner/blm/run.ts';
 import {
+  BLM_PREREG_PATH,
+  BlmGuardRefusal,
+  enforceBlmPaidGuards,
+  runBlmPaid,
+  runCiSlice,
+  summarizeBlmArmReaderStats,
+  verifyBlmPreflightReceipts,
+  type BlmPaidItemRecord,
+  type BlmPreflightReceipts,
+} from '../../eval/runner/blm/run.ts';
+import {
+  BLM_SCORER_VERSION,
   scoreBlmAnswer,
   selectJudgeForReader,
   summarizeArmTelemetry,
 } from '../../eval/runner/blm/scorer.ts';
-import { checkBlmReadOnlySql, runBlmSql } from '../../eval/runner/blm/sql-contract.ts';
+import { checkBlmReadOnlySql, disambiguateSqlColumns, runBlmSql } from '../../eval/runner/blm/sql-contract.ts';
 import { answerTrackAQuestion, buildTrackAWorldStores, createVoyageEmbedder, createVoyageReranker } from '../../eval/runner/blm/track-a.ts';
 import { startStubUpstream } from '../../eval/runner/stub-upstream.ts';
 import {
+  assertValidExtractCapUsd,
   BLM_GBRAIN_F6_TOOLS,
   BLM_GBRAIN_RAW_TOOLS,
   buildS7StaleCloneBrain,
@@ -2037,6 +2054,7 @@ describe('13. Step-11 voice audit regressions (17 findings)', () => {
       mkdirSync(toDir, { recursive: true });
       const toItem = { ...res1.items[0]!, outcome: 'reader_error', timed_out: true as const };
       writeFileSync(join(toDir, 'items.ndjson'), JSON.stringify(toItem) + '\n');
+      writeFileSync(join(toDir, 'run-meta.json'), readFileSync(join(jeOut, 'run-meta.json'), 'utf8'));
       const reqsBeforeTo = stub.requests.length;
       const r3 = BudgetRun.open({ runner: 'blm-to', budgetUsd: 2, ledgerPath: jeLedger });
       const res3 = await runBlmPaid({
@@ -2062,4 +2080,631 @@ describe('13. Step-11 voice audit regressions (17 findings)', () => {
       globalThis.fetch = prevTestFetch;
     }
   }, { timeout: 60_000 });
+});
+
+describe('14. Ex 14 hardening regressions (all 16 items)', () => {
+  test('Item 1: generateBlmWorld locks template provenance and verifyRendererReceipt enforces transformed xai:grok-4.7 stream', () => {
+    const tmpl = generateBlmWorld({ worldId: 'blm-w01', split: 'sealed', sessionCount: 15, targetTokensPerSession: 150 });
+    expect(tmpl.renderer_model).toBe(DEFAULT_RENDERER_MODEL);
+    expect(tmpl.renderer_receipt).toBeUndefined();
+    expect(verifyRendererReceipt(tmpl).ok).toBe(false);
+
+    const relabeled: BlmWorld = { ...tmpl, renderer_model: 'xai:grok-4.7' };
+    expect(verifyRendererReceipt(relabeled).ok).toBe(false);
+    expect(() => buildRendererReceipt({ templateWorld: tmpl, renderedWorld: relabeled })).toThrow(/identical to template/);
+
+    const renderedSessions = tmpl.sessions.map((s, si) => si === 0
+      ? { ...s, turns: s.turns.map((t, ti) => ti === 0 ? { ...t, text: t.text + ' Confirmed offline rendering.' } : t) }
+      : s);
+    const renderedQuestions = tmpl.questions.map(q => q.stratum === 'S8' ? { ...q, unanticipated_author_family: 'xai:grok-4.7' } : q);
+    const renderedBase: BlmWorld = {
+      ...tmpl,
+      renderer_model: 'xai:grok-4.7',
+      sessions: renderedSessions,
+      questions: renderedQuestions,
+    };
+    const receipt = buildRendererReceipt({ templateWorld: tmpl, renderedWorld: renderedBase });
+    const rendered: BlmWorld = {
+      ...renderedBase,
+      renderer_receipt: receipt,
+      world_sha256: computeBlmWorldSha256(renderedBase),
+    };
+    expect(verifyRendererReceipt(rendered).ok).toBe(true);
+
+    const tampered: BlmWorld = {
+      ...rendered,
+      sessions: rendered.sessions.map((s, si) => si === 0
+        ? { ...s, turns: s.turns.map((t, ti) => ti === 0 ? { ...t, text: t.text + ' TAMPERED' } : t) }
+        : s),
+    };
+    expect(verifyRendererReceipt(tampered).ok).toBe(false);
+  });
+
+  test('Item 2: --counted enforces manifest-validated allowlist and verified Stage-0b/0c/pilot/judge-calibration receipts', async () => {
+    const cDir = join(tmpRoot, 'counted-guards');
+    mkdirSync(cDir, { recursive: true });
+    const ledgerPath = join(cDir, 'ledger.sqlite');
+    initLedger({ ledgerPath, programCapUsd: 50, reason: 'counted allowlist + preflight test' });
+    const run = BudgetRun.open({ runner: 'blm-counted-test', budgetUsd: 20, ledgerPath });
+    const dummyReceipt = join(cDir, 'dummy-receipt.json');
+    writeFileSync(dummyReceipt, JSON.stringify({ ok: true }) + '\n');
+    const validPreflightPath = join(cDir, 'preflight-valid.json');
+    const validPreflight: BlmPreflightReceipts = {
+      schema_version: 'blm-preflight-receipts/v1',
+      stage0b_headroom: {
+        passed: true,
+        worlds: ['blm-dev01', 'blm-dev02', 'blm-dev03'],
+        max_baseline_accuracy: 0.58,
+        receipt_path: 'dummy-receipt.json',
+      },
+      stage0c_s4_temporal: {
+        passed: true,
+        worlds: ['blm-dev01'],
+        receipt_path: 'dummy-receipt.json',
+      },
+      pilot_per_arm: {
+        passed: true,
+        worlds: ['blm-dev01', 'blm-dev02'],
+        arms_verified: ['L2-sql', 'L2-hybrid', 'L1-no-L2', 'L1+L2-pointers', 'L1+L2-full', 'gbrain-raw', 'gbrain-f6'],
+        min_activation_rate: 0.95,
+        receipt_path: 'dummy-receipt.json',
+      },
+      judge_calibration: {
+        passed: true,
+        judges_verified: ['openai:gpt-6.2-astra', 'gemini:gemini-4-neon'],
+        panel_families: ['anthropic', 'openai', 'google', 'xai'],
+        n_blind_outputs: 120,
+        min_kappa: 0.78,
+        max_cant_tell_rate: 0.05,
+        checked_by: 'model_panel',
+        receipt_path: 'dummy-receipt.json',
+      },
+    };
+    writeFileSync(validPreflightPath, JSON.stringify(validPreflight, null, 2) + '\n');
+    const argv = ['--paid', '--budget-run-id', run.runId, '--budget-ledger', ledgerPath, '--paid-window', 'w-counted', '--window-cap-usd', '50'];
+
+    try {
+      expect(() => enforceBlmPaidGuards({
+        argv,
+        readers: ['anthropic:claude-sonnet-5-5'],
+        arms: ['L2-sql'],
+        counted: true,
+        preregPath: BLM_PREREG_PATH,
+        preflightReceiptsPath: validPreflightPath,
+      })).toThrow(/COUNTED_READER_NOT_IN_MANIFEST|not in the preregistered BLM manifest/);
+
+      expect(() => enforceBlmPaidGuards({
+        argv,
+        readers: ['anthropic:claude-haiku-5-5'],
+        arms: ['gbrain-f6'],
+        counted: true,
+        preregPath: BLM_PREREG_PATH,
+        preflightReceiptsPath: validPreflightPath,
+      })).toThrow(/COUNTED_ARM_NOT_IN_MANIFEST|not in the preregistered BLM manifest/);
+
+      expect(() => enforceBlmPaidGuards({
+        argv,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L2-sql'],
+        judgeOverride: 'openai:gpt-6-luna',
+        counted: true,
+        preregPath: BLM_PREREG_PATH,
+        preflightReceiptsPath: validPreflightPath,
+      })).toThrow(/COUNTED_JUDGE_NOT_IN_MANIFEST|not in the preregistered BLM primary judge/);
+
+      expect(() => enforceBlmPaidGuards({
+        argv,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L2-sql'],
+        counted: true,
+        preregPath: BLM_PREREG_PATH,
+      })).toThrow(/PREFLIGHT_RECEIPTS_REQUIRED|--preflight-receipts/);
+
+      const badPreflightPath = join(cDir, 'preflight-bad.json');
+      writeFileSync(badPreflightPath, JSON.stringify({
+        ...validPreflight,
+        stage0b_headroom: { ...validPreflight.stage0b_headroom, max_baseline_accuracy: 0.81 },
+        judge_calibration: { ...validPreflight.judge_calibration, min_kappa: 0.45 },
+      }));
+      expect(() => verifyBlmPreflightReceipts(badPreflightPath, ['L2-sql'], ['openai:gpt-6.2-astra'])).toThrow(/max_baseline_accuracy|min_kappa/);
+
+      const stubAttest = (p: string) => ({
+        preregistration: p,
+        preregistration_commit: '0000000000000000000000000000000000000001',
+        runner_commit: '0000000000000000000000000000000000000002',
+        worktree_clean_for_preregistration: true as const,
+        on_origin: true as const,
+        attested_at: '2026-12-03T00:00:00Z',
+      });
+      const okGuard = enforceBlmPaidGuards({
+        argv,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L1+L2-full'],
+        counted: true,
+        preregPath: BLM_PREREG_PATH,
+        preflightReceiptsPath: validPreflightPath,
+        attestPrereg: stubAttest,
+      });
+      expect(okGuard.manifest).not.toBeNull();
+      expect(okGuard.preflightReceipts?.schema_version).toBe('blm-preflight-receipts/v1');
+
+      const sealedTmpl = generateBlmWorld({ worldId: 'blm-w01', split: 'sealed', sessionCount: 15, targetTokensPerSession: 150 });
+      const sealedRenderedBase: BlmWorld = {
+        ...sealedTmpl,
+        renderer_model: 'xai:grok-4.7',
+        sessions: sealedTmpl.sessions.map((s, si) => si === 0
+          ? { ...s, turns: s.turns.map((t, ti) => ti === 0 ? { ...t, text: t.text + ' Offline Grok rendered.' } : t) }
+          : s),
+        questions: sealedTmpl.questions.map(q => q.stratum === 'S8' ? { ...q, unanticipated_author_family: 'xai:grok-4.7' } : q),
+      };
+      const sealedRendered: BlmWorld = {
+        ...sealedRenderedBase,
+        renderer_receipt: buildRendererReceipt({ templateWorld: sealedTmpl, renderedWorld: sealedRenderedBase }),
+        world_sha256: computeBlmWorldSha256(sealedRenderedBase),
+      };
+      await expect(runBlmPaid({
+        argv,
+        outputDir: join(cDir, 'out-2pct'),
+        world: sealedRendered,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L1+L2-full'],
+        l1BudgetPct: 2,
+        counted: true,
+        preregPath: BLM_PREREG_PATH,
+        preflightReceiptsPath: validPreflightPath,
+        attestPrereg: stubAttest,
+      })).rejects.toThrow(/requires manifest l1_budget_pct=5%|COUNTED_L1_BUDGET_MISMATCH/);
+
+      const w13Tmpl = generateBlmWorld({ worldId: 'blm-w13', split: 'sealed', sessionCount: 15, targetTokensPerSession: 150 });
+      const w13Base: BlmWorld = {
+        ...w13Tmpl,
+        renderer_model: 'xai:grok-4.7',
+        sessions: w13Tmpl.sessions.map((s, si) => si === 0
+          ? { ...s, turns: s.turns.map((t, ti) => ti === 0 ? { ...t, text: t.text + ' Offline Grok rendered.' } : t) }
+          : s),
+        questions: w13Tmpl.questions.map(q => q.stratum === 'S8' ? { ...q, unanticipated_author_family: 'xai:grok-4.7' } : q),
+      };
+      const w13Rendered: BlmWorld = {
+        ...w13Base,
+        renderer_receipt: buildRendererReceipt({ templateWorld: w13Tmpl, renderedWorld: w13Base }),
+        world_sha256: computeBlmWorldSha256(w13Base),
+      };
+      await expect(runBlmPaid({
+        argv,
+        outputDir: join(cDir, 'out-w13-c4'),
+        world: w13Rendered,
+        readers: ['anthropic:claude-haiku-5-5'],
+        arms: ['L2-sql'],
+        counted: true,
+        preregPath: BLM_PREREG_PATH,
+        preflightReceiptsPath: validPreflightPath,
+        attestPrereg: stubAttest,
+      })).rejects.toThrow(/not in the preregistered BLM manifest|COUNTED_CELL_NOT_IN_MANIFEST/);
+    } finally {
+      run.close();
+    }
+  });
+
+  test('Item 3: S4 and S7 pools vary per seed and have 0% entity-masked overlap between dev and sealed splits', () => {
+    const devs = ['blm-dev01', 'blm-dev02', 'blm-dev03'].map(id =>
+      generateBlmWorld({ worldId: id, split: 'dev', sessionCount: 30, targetTokensPerSession: 160 }),
+    );
+    const sealed = ['blm-w01', 'blm-w02', 'blm-w03', 'blm-w04', 'blm-w05', 'blm-w06'].map(id =>
+      generateBlmWorld({ worldId: id, split: 'sealed', sessionCount: 30, targetTokensPerSession: 160 }),
+    );
+    const overlap = auditDevSealedOverlap(devs, sealed);
+    expect(overlap.ok).toBe(true);
+    expect(overlap.s4_prompt_overlap_count).toBe(0);
+    expect(overlap.s4_value_overlap_count).toBe(0);
+    expect(overlap.s4_gold_turn_overlap_count).toBe(0);
+    expect(overlap.s7_prompt_overlap_count).toBe(0);
+    expect(overlap.s7_value_overlap_count).toBe(0);
+    expect(overlap.s7_gold_turn_overlap_count).toBe(0);
+
+    const sealedS4Vals = new Set(sealed.flatMap(w => w.questions.filter(q => q.stratum === 'S4').map(q => String(q.canonical_answer))));
+    const sealedS7Vals = new Set(sealed.flatMap(w => w.questions.filter(q => q.stratum === 'S7').map(q => String(q.canonical_answer))));
+    expect(sealedS4Vals.size).toBeGreaterThan(6);
+    expect(sealedS7Vals.size).toBeGreaterThan(3);
+  });
+
+  test('Items 4, 5, 16: Track B receipt provenance + strict reuse refusal + S7 early_facts > 0 + positive extractCapUsd validation', async () => {
+    const compact = generateBlmWorld({ worldId: 'blm-tb14', split: 'dev', sessionCount: 10, targetTokensPerSession: 140 });
+
+    for (const bad of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => assertValidExtractCapUsd(bad, 3)).toThrow(/finite positive number/i);
+      await expect(buildTrackBSystem({
+        arm: 'gbrain-f6',
+        world: compact,
+        embed: 'hash',
+        extractCapUsd: bad,
+        extractor: async () => [{ fact: 'x', kind: 'fact', entity: 'org', valid_from: new Date('2026-10-01T00:00:00Z') }],
+      })).rejects.toThrow(/finite positive number/i);
+      await expect(buildS7StaleCloneBrain({
+        world: compact,
+        embed: 'hash',
+        extractCapUsd: bad,
+        extractor: async () => [{ fact: 'x', kind: 'fact', entity: 'org', valid_from: new Date('2026-10-01T00:00:00Z') }],
+      })).rejects.toThrow(/finite positive number/i);
+    }
+
+    await expect(buildS7StaleCloneBrain({
+      world: compact,
+      embed: 'hash',
+      extractor: async () => [],
+    })).rejects.toThrow(/0 active facts|early_facts_count must be > 0/i);
+
+    const tbDir = join(tmpRoot, 'tb-prov-14');
+    const detExt = async (seg: any) => [{
+      fact: `Fact from ${String(seg?.sessionId ?? 's')}`,
+      kind: 'fact',
+      entity: 'harbor-freightway',
+      valid_from: new Date('2026-10-01T00:00:00Z'),
+    }];
+    const built = await buildTrackBSystem({
+      arm: 'gbrain-f6',
+      world: compact,
+      workDir: tbDir,
+      embed: 'hash',
+      extractor: detExt,
+    });
+    expect(built.populationReceipt.gbrain_pin).toBeTruthy();
+    expect(built.populationReceipt.gbrain_version).toBeTruthy();
+    expect(built.populationReceipt.product_identity.package).toBe('gbrain');
+    expect(built.populationReceipt.embed_mode).toBe('hash');
+    expect(built.populationReceipt.extractor_kind).toBe('custom');
+    expect(built.populationReceipt.f6_posture).toEqual({
+      'facts.default_visibility': 'world',
+      'facts.extraction_model': 'anthropic:claude-haiku-5-5',
+    });
+    await built.close();
+
+    const reused = await buildTrackBSystem({
+      arm: 'gbrain-f6',
+      world: compact,
+      workDir: tbDir,
+      embed: 'hash',
+      reuseExisting: true,
+      extractor: detExt,
+    });
+    expect(reused.populationReceipt.gbrain_version).toBe(built.populationReceipt.gbrain_version);
+    await reused.close();
+
+    const recPath = join(tbDir, 'population-receipt.json');
+    const savedRec = JSON.parse(readFileSync(recPath, 'utf8'));
+    writeFileSync(recPath, JSON.stringify({ ...savedRec, gbrain_version: '0.0.0-mismatch' }, null, 2));
+    await expect(buildTrackBSystem({
+      arm: 'gbrain-f6',
+      world: compact,
+      workDir: tbDir,
+      embed: 'hash',
+      reuseExisting: true,
+      extractor: detExt,
+    })).rejects.toThrow(/provenance mismatch/i);
+
+    rmSync(recPath, { force: true });
+    await expect(buildTrackBSystem({
+      arm: 'gbrain-f6',
+      world: compact,
+      workDir: tbDir,
+      embed: 'hash',
+      reuseExisting: true,
+      extractor: detExt,
+    })).rejects.toThrow(/missing population-receipt\.json/i);
+  }, { timeout: 60_000 });
+
+  test('Item 6: L1 Pass-2 supersession closes ALL prior active claims across A -> A -> B transitions', async () => {
+    const compact = generateBlmWorld({ worldId: 'blm-l1aab', split: 'dev', sessionCount: 6, targetTokensPerSession: 120 });
+    const l1Path = join(tmpRoot, 'l1-aab.db');
+    const res = await buildL1Database({
+      dbPath: l1Path,
+      sessions: compact.sessions,
+      rawTokensOverride: 40_000,
+      writerModel: 'anthropic:claude-opus-5-5',
+      extractor: ({ sessions, window_index }) => {
+        if (window_index === 0) {
+          return {
+            session_cards: sessions.map(s => ({ session_id: s.session_id, date: s.date, channel: s.channel, summary: s.title, salience: 2 })),
+            entities: [{ canonical_name: 'Harbor Freightway', aliases: [], kind: 'org', salience: 5, last_seen: '2026-09-10T00:00:00Z' }],
+            claims: [
+              { entity_ref: 'Harbor Freightway', predicate: 'settlement bank', value: 'Bank Alpha', valid_from: '2026-09-01T00:00:00Z', session_id: sessions[0]!.session_id, seq: 1, salience: 5 },
+              { entity_ref: 'Harbor Freightway', predicate: 'settlement bank', value: 'Bank Alpha', valid_from: '2026-09-10T00:00:00Z', session_id: sessions[1]!.session_id, seq: 1, salience: 5 },
+            ],
+          };
+        }
+        return {
+          session_cards: sessions.map(s => ({ session_id: s.session_id, date: s.date, channel: s.channel, summary: s.title, salience: 2 })),
+          entities: [{ canonical_name: 'Harbor Freightway', aliases: [], kind: 'org', salience: 5, last_seen: '2026-10-05T00:00:00Z' }],
+          claims: [
+            { entity_ref: 'Harbor Freightway', predicate: 'settlement bank', value: 'Bank Beta', valid_from: '2026-10-05T00:00:00Z', session_id: sessions[0]!.session_id, seq: 1, salience: 5 },
+          ],
+        };
+      },
+    });
+    const bankClaims = res.claims.filter(c => c.predicate === 'settlement bank');
+    expect(bankClaims).toHaveLength(3);
+    const alphas = bankClaims.filter(c => c.value === 'Bank Alpha');
+    const betas = bankClaims.filter(c => c.value === 'Bank Beta');
+    expect(alphas).toHaveLength(2);
+    expect(alphas.every(c => c.status === 'superseded' && c.valid_until === '2026-10-05T00:00:00Z')).toBe(true);
+    expect(betas).toHaveLength(1);
+    expect(betas[0]!.status).toBe('active');
+    expect(betas[0]!.valid_until).toBeNull();
+  });
+
+  test('Item 7: SQL contract reads rows positionally and disambiguates duplicate column names', async () => {
+    expect(disambiguateSqlColumns(['seq', 'seq', 'seq_2'])).toEqual(['seq', 'seq_3', 'seq_2']);
+    const compact = generateBlmWorld({ worldId: 'blm-sql14', split: 'dev', sessionCount: 6, targetTokensPerSession: 120 });
+    const stores = await buildTrackAWorldStores({ world: compact, workDir: join(tmpRoot, 'sql14'), needEmbeddings: false, needL1: false });
+    try {
+      const out = await runBlmSql(stores.raw_db_path, 'SELECT 1 AS seq, 2 AS seq, 3 AS seq_2');
+      expect(out.ok).toBe(true);
+      if (out.ok) {
+        expect(out.result.columns).toEqual(['seq', 'seq_3', 'seq_2']);
+        expect(out.result.rows).toEqual([[1, 2, 3]]);
+      }
+    } finally {
+      stores.close();
+    }
+  });
+
+  test('Item 12: summarizeBlmArmReaderStats excludes reader_error/judge_error/budget_not_run while keeping turn_cap/context_overflow/safety_stop', () => {
+    const mk = (id: string, outcome: string, final_score: 0 | 1, stop_reason = 'submitted'): BlmPaidItemRecord => ({
+      question_id: id,
+      stratum: 'S1',
+      arm: 'L2-sql',
+      reader: 'anthropic:claude-opus-5-5',
+      outcome,
+      stop_reason,
+      turns: 2,
+      physical_tool_calls: 1,
+      evidence_tokens_delivered: 100,
+      hit_evidence_cap: false,
+      deterministic_score: final_score,
+      final_score,
+      failure_class: outcome === 'safety_stop' ? 'provider_refusal' : null,
+      reason: outcome,
+      citation_precision: 1,
+      citation_recall: 1,
+      gold_mentioned: true,
+      sufficient_evidence_delivered: true,
+      latency_ms: 10,
+      canonical_value: 'x',
+      abstained: false,
+      expected_answer: 'x',
+    });
+    const stats = summarizeBlmArmReaderStats([
+      mk('q1', 'scored', 1),
+      mk('q2', 'scored', 1),
+      mk('q3', 'turn_cap', 0, 'turn_cap'),
+      mk('q4', 'context_overflow', 0, 'context_overflow'),
+      mk('q5', 'safety_stop', 0, 'refusal'),
+      mk('q6', 'reader_error', 0, 'provider_error'),
+      mk('q7', 'judge_error', 0, 'submitted'),
+      mk('q8', 'budget_not_run', 0, 'budget'),
+    ]);
+    const row = stats['L2-sql | anthropic:claude-opus-5-5']!;
+    expect(row.items).toBe(8);
+    expect(row.eligible).toBe(5);
+    expect(row.scored).toBe(2);
+    expect(row.excluded).toBe(3);
+    expect(row.excluded_by_outcome).toEqual({ reader_error: 1, judge_error: 1, budget_not_run: 1 });
+    expect(row.safety_stops).toBe(1);
+    expect(row.turn_caps).toBe(1);
+    expect(row.accuracy).toBe(0.4);
+  });
+
+  test('Items 8, 9, 10, 11, 13, 16: outputDir lockfile, strict run-meta resume, submissions.ndjson re-judge without re-calling reader, skip stores when 0 reader calls remain, and cache_read <= total_attempt_requests', async () => {
+    const prevTestFetch = globalThis.fetch;
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (/^(file|data|blob):/.test(url) || /^http:\/\/127\.0\.0\.1:\d+\//.test(url)) {
+          return realFetch(input, init);
+        }
+        blockedOutboundUrls.push(url);
+        throw new Error('keyless stub test refused non-loopback fetch: ' + url);
+      },
+      { preconnect: () => {} },
+    ) as typeof fetch;
+
+    const stub = await startStubUpstream();
+    let judgePassMode = false;
+    stub.respond('anthropic.messages', req => {
+      const msgs = (req.body.messages ?? []) as Array<{ role: string; content: unknown }>;
+      const hasToolResult = msgs.some(m => Array.isArray(m.content) && m.content.some((b: any) => b?.type === 'tool_result'));
+      if (!hasToolResult) {
+        return {
+          status: 200,
+          body: {
+            id: 'msg_e14_1', type: 'message', role: 'assistant', model: req.model,
+            content: [{ type: 'tool_use', id: 'tu_e14_1', name: 'search_raw_fts', input: { query: 'ops', limit: 1 } }],
+            stop_reason: 'tool_use', stop_sequence: null,
+            usage: { input_tokens: 80, output_tokens: 20, cache_read_input_tokens: 40 },
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          id: 'msg_e14_2', type: 'message', role: 'assistant', model: req.model,
+          content: [{ type: 'tool_use', id: 'tu_e14_2', name: 'submit_answer', input: {
+            canonical_value: 'paraphrase awaiting judge',
+            abstained: false,
+            answer_prose: 'Completed paid submission persisted before judge.',
+            cited_sessions: ['blm-e14-s001'],
+          } }],
+          stop_reason: 'tool_use', stop_sequence: null,
+          usage: { input_tokens: 90, output_tokens: 25, cache_read_input_tokens: 50 },
+        },
+      };
+    });
+    stub.respond('openai.responses', req => ({
+      status: 200,
+      body: {
+        id: 'resp_e14_j', object: 'response', status: 'completed', model: req.model,
+        output_text: judgePassMode ? '{"pass": true, "reason": "matched after retry"}' : 'MALFORMED_NOT_JSON',
+        usage: { input_tokens: 50, output_tokens: 15, total_tokens: 65 },
+      },
+    }));
+
+    const eDir = join(tmpRoot, 'ex14-run');
+    const ledgerPath = join(eDir, 'ledger.sqlite');
+    const outDir = join(eDir, 'out');
+    const w = generateBlmWorld({ worldId: 'blm-e14', split: 'dev', sessionCount: 12, targetTokensPerSession: 150 });
+    const s8q = w.questions.find(q => q.stratum === 'S8')!;
+    s8q.answer_kind = 'free_text';
+    s8q.canonical_answer = 'expected distinct canonical phrasing for re-judge test';
+    initLedger({ ledgerPath, programCapUsd: 20, reason: 'ex14 run.ts hardening test' });
+    const stubEnv = { ANTHROPIC_API_KEY: 'stub-a', OPENAI_API_KEY: 'stub-o', BRAINBENCH_BUDGET_LEDGER: ledgerPath };
+
+    try {
+      const rCap = BudgetRun.open({ runner: 'blm-e14-cap', budgetUsd: 2, ledgerPath });
+      await expect(runBlmPaid({
+        argv: ['--paid', '--budget-run-id', rCap.runId, '--paid-window', 'w-e14', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L2-sql'],
+        f6ExtractCapUsd: 0,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      })).rejects.toThrow(/INVALID_F6_EXTRACT_CAP|finite positive number/i);
+      rCap.close();
+
+      mkdirSync(outDir, { recursive: true });
+      const lockFile = join(outDir, '.blm-run.lock');
+      writeFileSync(lockFile, '{"pid":999999}\n');
+      const rLock = BudgetRun.open({ runner: 'blm-e14-lock', budgetUsd: 2, ledgerPath });
+      await expect(runBlmPaid({
+        argv: ['--paid', '--budget-run-id', rLock.runId, '--paid-window', 'w-e14', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L2-sql'],
+        strata: ['S8'],
+        maxQuestions: 1,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      })).rejects.toThrow(/OUTPUT_DIR_LOCKED|already locked/);
+      rLock.close();
+      rmSync(lockFile, { force: true });
+
+      const r1 = BudgetRun.open({ runner: 'blm-e14-r1', budgetUsd: 2, ledgerPath });
+      const res1 = await runBlmPaid({
+        argv: ['--paid', '--budget-run-id', r1.runId, '--paid-window', 'w-e14', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L2-sql'],
+        strata: ['S8'],
+        maxQuestions: 1,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      });
+      r1.close();
+      expect(existsSync(lockFile)).toBe(false);
+      expect(existsSync(res1.submissions_path)).toBe(true);
+      expect(res1.items[0]!.outcome).toBe('judge_error');
+      expect(res1.by_arm_reader['L2-sql | anthropic:claude-opus-5-5']!.excluded).toBe(1);
+      expect(res1.by_arm_reader['L2-sql | anthropic:claude-opus-5-5']!.accuracy).toBeNull();
+      expect(res1.gbrain_pin).toBeTruthy();
+      expect(res1.gbrain_version).toBeTruthy();
+      expect(res1.product_identity.package).toBe('gbrain');
+
+      const mutatedQWorld: BlmWorld = {
+        ...w,
+        questions: w.questions.map(q => q.question_id === s8q.question_id ? { ...q, canonical_answer: 'tampered gold answer' } : q),
+      };
+      const rMut = BudgetRun.open({ runner: 'blm-e14-mut', budgetUsd: 2, ledgerPath });
+      await expect(runBlmPaid({
+        argv: ['--paid', '--budget-run-id', rMut.runId, '--paid-window', 'w-e14', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        world: mutatedQWorld,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L2-sql'],
+        strata: ['S8'],
+        maxQuestions: 1,
+        resume: true,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      })).rejects.toThrow(/RESUME_IDENTITY_MISMATCH|does not match current run/);
+      rMut.close();
+
+      const savedMeta = readFileSync(join(outDir, 'run-meta.json'), 'utf8');
+      rmSync(join(outDir, 'run-meta.json'), { force: true });
+      const rNoMeta = BudgetRun.open({ runner: 'blm-e14-nometa', budgetUsd: 2, ledgerPath });
+      await expect(runBlmPaid({
+        argv: ['--paid', '--budget-run-id', rNoMeta.runId, '--paid-window', 'w-e14', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L2-sql'],
+        strata: ['S8'],
+        maxQuestions: 1,
+        resume: true,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      })).rejects.toThrow(/RESUME_META_MISSING|run-meta\.json is missing/);
+      rNoMeta.close();
+      writeFileSync(join(outDir, 'run-meta.json'), savedMeta);
+
+      judgePassMode = true;
+      rmSync(join(outDir, 'stores'), { recursive: true, force: true });
+      const anthBefore = stub.requests.filter(r => r.provider === 'anthropic').length;
+      const oaiBefore = stub.requests.filter(r => r.provider === 'openai').length;
+      const r2 = BudgetRun.open({ runner: 'blm-e14-r2', budgetUsd: 2, ledgerPath });
+      const res2 = await runBlmPaid({
+        argv: ['--paid', '--budget-run-id', r2.runId, '--paid-window', 'w-e14', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L2-sql'],
+        strata: ['S8'],
+        maxQuestions: 1,
+        resume: true,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      });
+      r2.close();
+      expect(res2.ok).toBe(true);
+      expect(res2.items).toHaveLength(1);
+      expect(res2.items[0]!.outcome).toBe('scored');
+      expect(res2.items[0]!.final_score).toBe(1);
+      expect(stub.requests.filter(r => r.provider === 'anthropic').length).toBe(anthBefore);
+      expect(stub.requests.filter(r => r.provider === 'openai').length).toBe(oaiBefore + 1);
+      expect(existsSync(join(outDir, 'stores'))).toBe(false);
+      expect(res2.cache_read_requests).toBeLessThanOrEqual(res2.total_attempt_requests);
+      expect(res2.cache_read_requests).toBeLessThanOrEqual(res2.total_provider_requests);
+      expect(res2.total_attempt_requests).toBeGreaterThan(0);
+    } finally {
+      await stub.close();
+      globalThis.fetch = prevTestFetch;
+    }
+  }, { timeout: 60_000 });
+
+  test('Items 14 & 15: power-sim models C4 tier-slope interaction (6+6 split) and C5a CP<10% futility, and preregistration carries dated pre-wave addendum', () => {
+    const report = runPowerSimulation({ reps: 1000, seed: 20261202 });
+    expect(report.regimes.g24.futility_rule).toBe('c5a_conditional_power_lt_10pct');
+    expect(report.regimes.g36.futility_rule).toBe('c5a_conditional_power_lt_10pct');
+    expect(report.regimes.c4_g12.cross_tier_corr).toBe(0.35);
+    expect(report.regimes.c4_g12.split_6_6.worlds_per_half).toBe(6);
+    expect(report.regimes.c4_g12.split_6_6.half_df).toBe(5);
+    expect(report.regimes.c4_g12.split_6_6.two_sample_df).toBe(10);
+    expect(report.regimes.c4_g12.split_6_6.split_diff_mdd80_pp).toBeGreaterThan(report.regimes.c4_g12.mdd80_unadjusted_pp);
+    expect(conditionalPowerHalfLook(-1.0, 0.5, 2.82, 1.98)).toBeLessThan(0.10);
+    expect(conditionalPowerHalfLook(1.5, 0.5, 2.82, 1.98)).toBeGreaterThan(0.70);
+    expect(BLM_SCORER_VERSION).toMatch(/^blm-scorer\//);
+
+    const preregMd = readFileSync(resolve(process.cwd(), BLM_PREREG_PATH), 'utf8');
+    expect(preregMd).toContain('Pre-wave Addendum');
+    expect(preregMd).toContain('gbrain-f6');
+    expect(preregMd).toContain('L2-hybrid');
+    expect(preregMd).toContain('cross-tier slope interaction');
+  });
 });

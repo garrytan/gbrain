@@ -164,6 +164,17 @@ export interface BlmLedgerEntry {
   seq: number;
 }
 
+export interface BlmRendererReceipt {
+  schema_version: 'blm-renderer-receipt/v1';
+  renderer_model: 'xai:grok-4.7';
+  world_id: string;
+  template_stream_sha256: string;
+  rendered_stream_sha256: string;
+  rendered_at: string;
+  sessions_rendered: number;
+  turns_rendered: number;
+}
+
 export interface BlmWorld {
   schema_version: 'blm-world/v5';
   world_id: string;
@@ -172,6 +183,7 @@ export interface BlmWorld {
   t_early: string;
   t_final: string;
   renderer_model: string;
+  renderer_receipt?: BlmRendererReceipt;
   template_family: string;
   sessions: BlmCanonicalSession[];
   questions: BlmQuestion[];

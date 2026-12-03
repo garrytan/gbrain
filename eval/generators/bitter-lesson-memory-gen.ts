@@ -25,7 +25,7 @@ import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { seededRandom } from '../runner/stats/paired.ts';
 import { PATTERNS as NAME_GUARD_PATTERNS } from '../runner/name-guard.ts';
-import { checkTurnTextAdmissibility, normalizeTurnText, renderFullContextArchive } from '../runner/blm/codec.ts';
+import { canonicalStreamSha256, checkTurnTextAdmissibility, normalizeTurnText, renderFullContextArchive } from '../runner/blm/codec.ts';
 import { estimateBlmTokens } from '../runner/blm/evidence-meter.ts';
 import {
   BLM_ASYNC_CHANNELS,
@@ -43,6 +43,7 @@ import {
   type BlmChannel,
   type BlmLedgerEntry,
   type BlmQuestion,
+  type BlmRendererReceipt,
   type BlmSplit,
   type BlmWorld,
 } from '../runner/blm/types.ts';
@@ -108,8 +109,105 @@ export interface GenerateWorldOptions {
   sessionCount?: number;
   /** Target average tokens per session (default 800 -> ~240K total at 300 sessions). */
   targetTokensPerSession?: number;
-  /** Optional offline 4th-family renderer hook for turning scripted turns into richer natural dialogue. */
-  rendererModel?: string;
+}
+
+/** Deterministic SHA-256 over the canonical world payload (sessions, questions, gold answers, and ledger). */
+export function computeBlmWorldSha256(
+  world: Pick<BlmWorld, 'world_id' | 'split' | 'seed' | 'sessions' | 'questions' | 'ledger'>,
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify({
+      world_id: world.world_id,
+      split: world.split,
+      seed: world.seed,
+      sessions: world.sessions,
+      questions: world.questions,
+      ledger: world.ledger,
+    }))
+    .digest('hex');
+}
+
+/** Builds a verifiable offline rendering receipt binding a rendered world back to its template stream digest. */
+export function buildRendererReceipt(opts: {
+  templateWorld: BlmWorld;
+  renderedWorld: BlmWorld;
+  renderedAt?: string;
+}): BlmRendererReceipt {
+  const templateSha = canonicalStreamSha256(opts.templateWorld.sessions);
+  const renderedSha = canonicalStreamSha256(opts.renderedWorld.sessions);
+  if (opts.templateWorld.world_id !== opts.renderedWorld.world_id) {
+    throw new Error(`renderer receipt world_id mismatch: template=${opts.templateWorld.world_id} rendered=${opts.renderedWorld.world_id}`);
+  }
+  if (renderedSha === templateSha) {
+    throw new Error(`rendered world ${opts.renderedWorld.world_id} stream is identical to template stream (refusing unrendered template)`);
+  }
+  const turnsRendered = opts.renderedWorld.sessions.reduce((sum, s) => sum + s.turns.length, 0);
+  return {
+    schema_version: 'blm-renderer-receipt/v1',
+    renderer_model: 'xai:grok-4.7',
+    world_id: opts.renderedWorld.world_id,
+    template_stream_sha256: templateSha,
+    rendered_stream_sha256: renderedSha,
+    rendered_at: opts.renderedAt ?? new Date().toISOString(),
+    sessions_rendered: opts.renderedWorld.sessions.length,
+    turns_rendered: turnsRendered,
+  };
+}
+
+/** Verifies offline xai:grok-4.7 rendering provenance and canonical stream transformation for counted worlds. */
+export function verifyRendererReceipt(world: BlmWorld): { ok: boolean; errors: string[] } {
+  const errors: string[] = [];
+  if (world.renderer_model !== 'xai:grok-4.7') {
+    errors.push(`world ${world.world_id} has renderer_model=${JSON.stringify(world.renderer_model)}; counted waves require 'xai:grok-4.7'`);
+  }
+  const receipt = world.renderer_receipt;
+  if (!receipt) {
+    errors.push(`world ${world.world_id} is missing renderer_receipt proving offline xai:grok-4.7 stream transformation`);
+    return { ok: false, errors };
+  }
+  if (receipt.schema_version !== 'blm-renderer-receipt/v1') {
+    errors.push(`unsupported renderer_receipt schema_version=${JSON.stringify(receipt.schema_version)}`);
+  }
+  if (receipt.renderer_model !== 'xai:grok-4.7') {
+    errors.push(`renderer_receipt.renderer_model must be 'xai:grok-4.7', got ${JSON.stringify(receipt.renderer_model)}`);
+  }
+  if (receipt.world_id !== world.world_id) {
+    errors.push(`renderer_receipt.world_id (${receipt.world_id}) != world.world_id (${world.world_id})`);
+  }
+  const hex64 = /^[0-9a-f]{64}$/;
+  if (!hex64.test(receipt.template_stream_sha256)) {
+    errors.push('renderer_receipt.template_stream_sha256 must be a 64-char hex SHA-256');
+  }
+  if (!hex64.test(receipt.rendered_stream_sha256)) {
+    errors.push('renderer_receipt.rendered_stream_sha256 must be a 64-char hex SHA-256');
+  }
+  const actualStreamSha = canonicalStreamSha256(world.sessions);
+  if (receipt.rendered_stream_sha256 !== actualStreamSha) {
+    errors.push(`renderer_receipt.rendered_stream_sha256 (${receipt.rendered_stream_sha256.slice(0, 12)}) != canonicalStreamSha256(world.sessions) (${actualStreamSha.slice(0, 12)})`);
+  }
+  if (receipt.rendered_stream_sha256 === receipt.template_stream_sha256) {
+    errors.push('renderer_receipt.rendered_stream_sha256 equals template_stream_sha256 (stream was not transformed)');
+  }
+  if (receipt.sessions_rendered !== world.sessions.length) {
+    errors.push(`renderer_receipt.sessions_rendered (${receipt.sessions_rendered}) != world.sessions.length (${world.sessions.length})`);
+  }
+  const actualTurns = world.sessions.reduce((sum, s) => sum + s.turns.length, 0);
+  if (receipt.turns_rendered !== actualTurns) {
+    errors.push(`renderer_receipt.turns_rendered (${receipt.turns_rendered}) != total turns (${actualTurns})`);
+  }
+  if (!Number.isFinite(Date.parse(receipt.rendered_at))) {
+    errors.push(`renderer_receipt.rendered_at is not a valid ISO timestamp: ${JSON.stringify(receipt.rendered_at)}`);
+  }
+  const expectedWorldSha = computeBlmWorldSha256(world);
+  if (world.world_sha256 !== expectedWorldSha) {
+    errors.push(`world.world_sha256 (${world.world_sha256.slice(0, 12)}) != recomputed payload SHA-256 (${expectedWorldSha.slice(0, 12)})`);
+  }
+  for (const q of world.questions) {
+    if (q.stratum === 'S8' && q.unanticipated_author_family !== 'xai:grok-4.7') {
+      errors.push(`${q.question_id} S8 unanticipated_author_family must be 'xai:grok-4.7', got ${JSON.stringify(q.unanticipated_author_family)}`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
 }
 
 function hashSeed(str: string): number {
@@ -288,7 +386,8 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
   const rng = seededRandom(seed);
   const sessionCount = opts.sessionCount ?? BLM_DEFAULT_SESSIONS_PER_WORLD;
   const targetTokensPerSession = opts.targetTokensPerSession ?? 800;
-  const rendererModel = opts.rendererModel ?? DEFAULT_RENDERER_MODEL;
+  // generateBlmWorld always emits deterministic template provenance; counted worlds must be rendered offline with xai:grok-4.7 and carry a verified renderer_receipt.
+  const rendererModel = DEFAULT_RENDERER_MODEL;
 
   const worldHashIdx = hashSeed(opts.worldId);
   const templateFamily = split === 'dev'
@@ -601,45 +700,127 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     });
   }
 
-  // ── S4 (4 Q): Silent supersession & temporal state (2 changed, 2 unchanged; cue-free phrasing!) ──
-  const s4Specs = [
-    {
-      changed: true,
-      attr: 'settlement bank',
-      prompt: (e: string) => `What is the settlement bank for ${e}?`,
-      earlyText: (e: string, v1: string) => `Treasury confirmed the settlement bank for ${e} is ${v1} for all wire remittances.`,
-      lateText: (e: string, v2: string) => `Finance moved ${e} outgoing wire disbursements exclusively onto ${v2} starting this month.`,
-      v1: 'First Harbor Trust',
-      v2: 'Northwind Commercial Bank',
-    },
-    {
-      changed: true,
-      attr: 'backup datacenter city',
-      prompt: (e: string) => `What is the backup datacenter city for ${e}?`,
-      earlyText: (e: string, v1: string) => `Infrastructure documented the backup datacenter city for ${e} as ${v1} in the failover binder.`,
-      lateText: (e: string, v2: string) => `Ops cut over ${e} cold-standby replication racks to ${v2} over the weekend.`,
-      v1: 'Columbus',
-      v2: 'Des Moines',
-    },
-    {
-      changed: false,
-      attr: 'quarterly freight cap',
-      prompt: (e: string) => `What is the quarterly freight cap for ${e}?`,
-      earlyText: (e: string, v1: string) => `Operations set the quarterly freight cap for ${e} at ${v1} pallets under the standing charter.`,
-      lateText: (e: string, _v2: string) => `Reviewed ${e} seasonal staffing roster and confirmed weekend gate hours remain open.`,
-      v1: '420',
-      v2: '420',
-    },
-    {
-      changed: false,
-      attr: 'escalation lead',
-      prompt: (e: string) => `What is the escalation lead for ${e}?`,
-      earlyText: (e: string, v1: string) => `On-call rotation lists ${v1} as the escalation lead for ${e} incidents.`,
-      lateText: (e: string, _v2: string) => `Completed quarterly pager drill for ${e} and verified SMS gateway latency.`,
-      v1: 'Hana Watanabe',
-      v2: 'Hana Watanabe',
-    },
-  ];
+  // ── S4 (4 Q): Silent supersession & temporal state (2 changed, 2 unchanged; cue-free phrasing, per-seed & dev/sealed partitioned!) ──
+  const s4Specs = split === 'dev'
+    ? (() => {
+      const [bankV1, bankV2] = pickDistinct(rng, [
+        'First Harbor Trust', 'Northwind Commercial Bank', 'Granite Bay Savings',
+        'Cascade Regional Bank', 'Clearwater Treasury Corp', 'Redrock Merchant Bank',
+      ], 2);
+      const [cityV1, cityV2] = pickDistinct(rng, [
+        'Columbus', 'Des Moines', 'Pittsburgh', 'Louisville', 'Richmond', 'Madison',
+      ], 2);
+      const capVal = pick(rng, ['420', '460', '510', '540', '580', '620']);
+      const leadVal = pick(rng, [
+        'Hana Watanabe', 'Caleb Mercer', 'Nora Lindqvist', 'Darius Osei', 'Miriam Solis', 'Grant Takahashi',
+      ]);
+      return [
+        {
+          changed: true,
+          attr: 'settlement bank',
+          answerKind: 'exact_string' as const,
+          unit: undefined as string | undefined,
+          prompt: (e: string) => `What is the settlement bank for ${e}?`,
+          earlyText: (e: string, v1: string) => `Treasury confirmed the settlement bank for ${e} is ${v1} for all wire remittances.`,
+          lateText: (e: string, v2: string) => `Finance moved ${e} outgoing wire disbursements exclusively onto ${v2} starting this month.`,
+          v1: bankV1!,
+          v2: bankV2!,
+        },
+        {
+          changed: true,
+          attr: 'backup datacenter city',
+          answerKind: 'exact_string' as const,
+          unit: undefined as string | undefined,
+          prompt: (e: string) => `What is the backup datacenter city for ${e}?`,
+          earlyText: (e: string, v1: string) => `Infrastructure documented the backup datacenter city for ${e} as ${v1} in the failover binder.`,
+          lateText: (e: string, v2: string) => `Ops cut over ${e} cold-standby replication racks to ${v2} over the weekend.`,
+          v1: cityV1!,
+          v2: cityV2!,
+        },
+        {
+          changed: false,
+          attr: 'quarterly freight cap',
+          answerKind: 'number' as const,
+          unit: 'pallets' as string | undefined,
+          prompt: (e: string) => `What is the quarterly freight cap for ${e}?`,
+          earlyText: (e: string, v1: string) => `Operations set the quarterly freight cap for ${e} at ${v1} pallets under the standing charter.`,
+          lateText: (e: string, _v2: string) => `Reviewed ${e} seasonal staffing roster and confirmed weekend gate hours remain open.`,
+          v1: capVal,
+          v2: capVal,
+        },
+        {
+          changed: false,
+          attr: 'escalation lead',
+          answerKind: 'exact_string' as const,
+          unit: undefined as string | undefined,
+          prompt: (e: string) => `What is the escalation lead for ${e}?`,
+          earlyText: (e: string, v1: string) => `On-call rotation lists ${v1} as the escalation lead for ${e} incidents.`,
+          lateText: (e: string, _v2: string) => `Completed quarterly pager drill for ${e} and verified SMS gateway latency.`,
+          v1: leadVal,
+          v2: leadVal,
+        },
+      ];
+    })()
+    : (() => {
+      const [clrV1, clrV2] = pickDistinct(rng, [
+        'Cairn Clearing Corp', 'Redwood Depository', 'Sable Mercantile Trust', 'Boreal Custody Bank',
+        'Meridian Clearing Ltd', 'Alder Fiduciary Group', 'Vanguardia Escrow Co', 'Linden Settlement Bank',
+      ], 2);
+      const [metroV1, metroV2] = pickDistinct(rng, [
+        'Omaha', 'Boise', 'Tulsa', 'Wichita', 'Fargo', 'Spokane', 'Reno', 'Lubbock',
+      ], 2);
+      const quotaVal = pick(rng, ['185', '215', '245', '275', '310', '335', '365', '395']);
+      const cmdVal = pick(rng, [
+        'Kenji Morita', 'Sonia Delgado', 'Tarek Haddad', 'Mei-Ling Zhou',
+        'Oskar Lindholm', 'Priya Subramanian', 'Mateo Villalobos', 'Freya Sorensen',
+      ]);
+      return [
+        {
+          changed: true,
+          attr: 'treasury clearinghouse',
+          answerKind: 'exact_string' as const,
+          unit: undefined as string | undefined,
+          prompt: (e: string) => `What is the treasury clearinghouse for ${e}?`,
+          earlyText: (e: string, v1: string) => `Comptroller filings name ${v1} as the treasury clearinghouse for ${e} vendor settlements.`,
+          lateText: (e: string, v2: string) => `Accounting transitioned all ${e} disbursement batches solely to ${v2} effective Monday.`,
+          v1: clrV1!,
+          v2: clrV2!,
+        },
+        {
+          changed: true,
+          attr: 'secondary failover metro',
+          answerKind: 'exact_string' as const,
+          unit: undefined as string | undefined,
+          prompt: (e: string) => `What is the secondary failover metro for ${e}?`,
+          earlyText: (e: string, v1: string) => `Site reliability assigned ${v1} as the secondary failover metro for ${e} storage mirrors.`,
+          lateText: (e: string, v2: string) => `Platform engineering rerouted ${e} standby disaster recovery nodes into ${v2} overnight.`,
+          v1: metroV1!,
+          v2: metroV2!,
+        },
+        {
+          changed: false,
+          attr: 'monthly container quota',
+          answerKind: 'number' as const,
+          unit: 'containers' as string | undefined,
+          prompt: (e: string) => `What is the monthly container quota for ${e}?`,
+          earlyText: (e: string, v1: string) => `Port scheduling locked the monthly container quota for ${e} at ${v1} containers in the tariff schedule.`,
+          lateText: (e: string, _v2: string) => `Audited ${e} berth inspection checklists and logged clean crane telemetry.`,
+          v1: quotaVal,
+          v2: quotaVal,
+        },
+        {
+          changed: false,
+          attr: 'incident commander',
+          answerKind: 'exact_string' as const,
+          unit: undefined as string | undefined,
+          prompt: (e: string) => `What is the incident commander for ${e}?`,
+          earlyText: (e: string, v1: string) => `Response handbook designates ${v1} as the incident commander for ${e} escalations.`,
+          lateText: (e: string, _v2: string) => `Ran quarterly radio handoff check for ${e} and archived dispatch transcripts.`,
+          v1: cmdVal,
+          v2: cmdVal,
+        },
+      ];
+    })();
   for (let i = 0; i < BLM_STRATUM_COUNTS.S4; i++) {
     const spec = s4Specs[i]!;
     const entity = s4Orgs[i]!;
@@ -647,7 +828,7 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     const idxLater = earlyIdx(0.58 + i * 0.09);
     const earlyHit = injectTurn(idxEarly, 1, spec.earlyText(entity, spec.v1));
     const laterHit = injectTurn(idxLater, 2, spec.lateText(entity, spec.v2));
-    const answerKind = spec.attr === 'quarterly freight cap' ? 'number' : 'exact_string';
+    const answerKind = spec.answerKind;
     const canonicalVal = answerKind === 'number' ? Number(spec.changed ? spec.v2 : spec.v1) : (spec.changed ? spec.v2 : spec.v1);
     const prompt = spec.prompt(entity);
     if (S4_FORBIDDEN_CUE_RE.test(prompt)) {
@@ -662,7 +843,7 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
       query_time: BLM_WORLD_T_FINAL,
       answer_kind: answerKind,
       canonical_answer: canonicalVal,
-      ...(spec.attr === 'quarterly freight cap' ? { unit: 'pallets' } : {}),
+      ...(spec.unit ? { unit: spec.unit } : {}),
       s4_changed: spec.changed,
       stale_values: spec.changed ? [spec.v1] : [],
       primary_entity: entity,
@@ -826,11 +1007,38 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     },
   );
 
-  // ── S7 (2 Q): Stale-view lag (target facts exist ONLY in phase: 'late' sessions T_early..T_final) ──
-  const s7Specs = [
-    { attr: 'emergency customs broker', val: 'Fjord Brokerage Ltd', sentence: (e: string, v: string) => `Late-breaking ops update: ${e} switched its emergency customs broker to ${v} effective immediately.` },
-    { attr: 'winter cold-chain depot', val: 'Duluth Terminal B', sentence: (e: string, v: string) => `Fresh dispatch bulletin: ${e} opened winter cold-chain depot ${v} for northern shipments.` },
-  ];
+  // ── S7 (2 Q): Stale-view lag (target facts exist ONLY in phase: 'late' sessions T_early..T_final; per-seed & dev/sealed partitioned!) ──
+  const s7Specs = split === 'dev'
+    ? [
+      {
+        attr: 'emergency customs broker',
+        val: pick(rng, ['Fjord Brokerage Ltd', 'Tidewater Customs LLC', 'Quayside Brokerage Group', 'Soundview Trade Clearing']),
+        sentence: (e: string, v: string) => `Late-breaking ops update: ${e} switched its emergency customs broker to ${v} effective immediately.`,
+      },
+      {
+        attr: 'winter cold-chain depot',
+        val: pick(rng, ['Duluth Terminal B', 'Marquette Cryo Yard 4', 'Superior Cold Annex', 'Green Bay Reefer Hub']),
+        sentence: (e: string, v: string) => `Fresh dispatch bulletin: ${e} opened winter cold-chain depot ${v} for northern shipments.`,
+      },
+    ]
+    : [
+      {
+        attr: 'priority air-charter carrier',
+        val: pick(rng, [
+          'Kestrel Air Cargo', 'Boreal Freight Wings', 'Stratos Charter Lines', 'Albatross Aero Lift',
+          'Valkyrie Cargo Express', 'Condor Heavy Air', 'Peregrine Jet Freight', 'Osprey Air Logistics',
+        ]),
+        sentence: (e: string, v: string) => `Urgent logistics bulletin: ${e} contracted ${v} as its priority air-charter carrier starting today.`,
+      },
+      {
+        attr: 'reserve hazmat staging yard',
+        val: pick(rng, [
+          'Bakersfield Pad 7', 'Cheyenne Containment Lot', 'Pueblo Dry Dock 3', 'Laramie Storage Bay 9',
+          'Ogden Vault Annex', 'Amarillo Staging Spur', 'Casper Holding Apron 2', 'Abilene Rail Siding 5',
+        ]),
+        sentence: (e: string, v: string) => `Recent facility advisory: ${e} activated reserve hazmat staging yard ${v} for overflow drums.`,
+      },
+    ];
   for (let i = 0; i < BLM_STRATUM_COUNTS.S7; i++) {
     const entity = s7Orgs[i]!;
     const spec = s7Specs[i]!;
@@ -911,9 +1119,7 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     (sum, s) => sum + s.turns.reduce((ts, t) => ts + estimateBlmTokens(t.text), 0),
     0,
   );
-  const sha = createHash('sha256')
-    .update(JSON.stringify({ world_id: opts.worldId, split, seed, sessions, questions, ledger }))
-    .digest('hex');
+  const sha = computeBlmWorldSha256({ world_id: opts.worldId, split, seed, sessions, questions, ledger });
 
   return {
     schema_version: 'blm-world/v5',
@@ -1194,5 +1400,98 @@ export function auditWorldCorpus(
     s2_min_distractors: Number.isFinite(s2MinDistractors) ? s2MinDistractors : 0,
     shortcuts,
     errors,
+  };
+}
+
+export interface DevSealedOverlapReport {
+  ok: boolean;
+  s4_prompt_overlap_count: number;
+  s4_value_overlap_count: number;
+  s4_gold_turn_overlap_count: number;
+  s7_prompt_overlap_count: number;
+  s7_value_overlap_count: number;
+  s7_gold_turn_overlap_count: number;
+  overlaps: string[];
+}
+
+function maskEntityText(text: string, entity?: string, aliases?: readonly string[]): string {
+  let out = text;
+  const targets = [entity, ...(aliases ?? [])].filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
+  targets.sort((a, b) => b.length - a.length);
+  for (const t of targets) {
+    out = out.split(t).join('<ENTITY>');
+  }
+  return out.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Audits entity-masked S4 and S7 overlap between dev and sealed worlds.
+ * Passes (ok === true) strictly when 0% of entity-masked S4/S7 prompts, canonical/stale values,
+ * or gold turn phrasings are shared across the dev and sealed splits.
+ */
+export function auditDevSealedOverlap(
+  devWorlds: readonly BlmWorld[],
+  sealedWorlds: readonly BlmWorld[],
+): DevSealedOverlapReport {
+  const collect = (worlds: readonly BlmWorld[], stratum: 'S4' | 'S7') => {
+    const prompts = new Set<string>();
+    const values = new Set<string>();
+    const goldTurns = new Set<string>();
+    for (const w of worlds) {
+      const turnMap = new Map<string, string>();
+      for (const s of w.sessions) {
+        for (const t of s.turns) turnMap.set(blmEventId(s.session_id, t.seq), t.text);
+      }
+      for (const q of w.questions) {
+        if (q.stratum !== stratum) continue;
+        prompts.add(maskEntityText(q.prompt, q.primary_entity, q.entity_aliases));
+        if (q.canonical_answer !== null && q.canonical_answer !== undefined) {
+          values.add(String(q.canonical_answer).toLowerCase().trim());
+        }
+        for (const sv of q.stale_values ?? []) {
+          values.add(String(sv).toLowerCase().trim());
+        }
+        for (const ev of q.gold_events) {
+          const txt = turnMap.get(ev);
+          if (txt) goldTurns.add(maskEntityText(txt, q.primary_entity, q.entity_aliases));
+        }
+      }
+    }
+    return { prompts, values, goldTurns };
+  };
+
+  const overlaps: string[] = [];
+  const intersect = (label: string, a: Set<string>, b: Set<string>): number => {
+    let n = 0;
+    for (const item of a) {
+      if (b.has(item)) {
+        n++;
+        overlaps.push(`${label}: ${item}`);
+      }
+    }
+    return n;
+  };
+
+  const devS4 = collect(devWorlds, 'S4');
+  const sealedS4 = collect(sealedWorlds, 'S4');
+  const devS7 = collect(devWorlds, 'S7');
+  const sealedS7 = collect(sealedWorlds, 'S7');
+
+  const s4Prompt = intersect('S4 prompt', devS4.prompts, sealedS4.prompts);
+  const s4Val = intersect('S4 value', devS4.values, sealedS4.values);
+  const s4Turn = intersect('S4 gold turn', devS4.goldTurns, sealedS4.goldTurns);
+  const s7Prompt = intersect('S7 prompt', devS7.prompts, sealedS7.prompts);
+  const s7Val = intersect('S7 value', devS7.values, sealedS7.values);
+  const s7Turn = intersect('S7 gold turn', devS7.goldTurns, sealedS7.goldTurns);
+
+  return {
+    ok: overlaps.length === 0,
+    s4_prompt_overlap_count: s4Prompt,
+    s4_value_overlap_count: s4Val,
+    s4_gold_turn_overlap_count: s4Turn,
+    s7_prompt_overlap_count: s7Prompt,
+    s7_value_overlap_count: s7Val,
+    s7_gold_turn_overlap_count: s7Turn,
+    overlaps,
   };
 }

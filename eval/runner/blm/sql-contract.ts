@@ -128,6 +128,28 @@ export function openBlmSqliteReadOnly(dbPath: string): Database {
   return db;
 }
 
+export function disambiguateSqlColumns(rawCols: readonly string[]): string[] {
+  const originals = new Set(rawCols);
+  const seen = new Map<string, number>();
+  const assigned = new Set<string>();
+  return rawCols.map(name => {
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    if (count === 1 && !assigned.has(name)) {
+      assigned.add(name);
+      return name;
+    }
+    let suffix = count;
+    let candidate = `${name}_${suffix}`;
+    while (assigned.has(candidate) || originals.has(candidate)) {
+      suffix++;
+      candidate = `${name}_${suffix}`;
+    }
+    assigned.add(candidate);
+    return candidate;
+  });
+}
+
 export function runBlmSqlInProcess(
   dbPath: string,
   sql: string,
@@ -140,16 +162,10 @@ export function runBlmSqlInProcess(
   try {
     db = openBlmSqliteReadOnly(dbPath);
     const stmt = db.query(sql);
-    const cols = stmt.columnNames;
-    const rows: unknown[][] = [];
-    let more = false;
-    for (const obj of stmt.iterate() as Iterable<Record<string, unknown>>) {
-      if (rows.length === maxRows) {
-        more = true;
-        break;
-      }
-      rows.push(cols.map(c => obj[c]));
-    }
+    const cols = disambiguateSqlColumns(stmt.columnNames);
+    const allRows = stmt.values() as unknown[][];
+    const more = allRows.length > maxRows;
+    const rows = more ? allRows.slice(0, maxRows) : allRows;
     return { ok: true, result: capBlmSqlResult(cols, rows, more, maxRows, maxChars) };
   } catch (error) {
     return { ok: false, error: (error as Error).message };

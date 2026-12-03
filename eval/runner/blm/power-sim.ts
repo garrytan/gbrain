@@ -142,6 +142,32 @@ export function normalQuantile(p: number): number {
     ((((d[0]! * q + d[1]!) * q + d[2]!) * q + d[3]!) * q + 1);
 }
 
+/** Standard normal CDF Phi(z) via Abramowitz & Stegun 7.1.26 (max error < 1.5e-7). */
+export function normalCdf(z: number): number {
+  const sign = z < 0 ? -1 : 1;
+  const x = Math.abs(z) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t;
+  const erf = 1 - poly * Math.exp(-x * x);
+  return 0.5 * (1 + sign * erf);
+}
+
+/**
+ * Interim conditional power at information fraction t = n_1 / N under the design drift parameter theta
+ * against the O'Brien-Fleming final critical value zFinalCrit (preregistered 1.98 at half-N look).
+ */
+export function conditionalPowerHalfLook(
+  z1: number,
+  infoFrac: number,
+  driftTheta: number,
+  zFinalCrit = 1.98,
+): number {
+  const t = Math.min(0.999999, Math.max(0.000001, infoFrac));
+  const rem = 1 - t;
+  const threshold = (zFinalCrit - Math.sqrt(t) * z1 - rem * driftTheta) / Math.sqrt(rem);
+  return 1 - normalCdf(threshold);
+}
+
 /** Exact t-to-z CDF transform from Plan v5 Section 5.3: z_eff = sign(t) * Phi^{-1}(1 - p_t / 2). */
 export function tToZEffective(t: number, df: number): number {
   if (t === 0) return 0;
@@ -265,6 +291,7 @@ export interface RegimeAudit {
   reps: number;
   worlds: number;
   df: number;
+  futility_rule: 'c5a_conditional_power_lt_10pct';
   global_null_fwer_holm05: number;
   global_null_futility_stop_rate_half_g: number;
   partial_null_fwer_on_null_contrasts: number;
@@ -272,6 +299,17 @@ export interface RegimeAudit {
   margin_boundary_ni_type1_error: number;
   margin_boundary_ni_margin_pp: number;
   null_ni_power_at_delta_zero: number;
+}
+
+export interface C4Split66Audit {
+  worlds_per_half: 6;
+  half_df: 5;
+  two_sample_df: 10;
+  cross_tier_corr: number;
+  half_ci95_half_width_pp: number;
+  half_mdd80_pp: number;
+  split_diff_null_type1_error: number;
+  split_diff_mdd80_pp: number;
 }
 
 export interface PowerSimReport {
@@ -282,6 +320,7 @@ export interface PowerSimReport {
   discordant_rate: number;
   icc_levels: number[];
   primary_icc: number;
+  c4_cross_tier_corr: number;
   rows: PowerRow[];
   regimes: {
     g24: RegimeAudit;
@@ -289,10 +328,13 @@ export interface PowerSimReport {
     c4_g12: {
       worlds: number;
       df: number;
+      cross_tier_corr: number;
+      futility_rule: 'c4_conditional_power_lt_10pct';
       null_type1_error: number;
       futility_stop_rate_half_g: number;
       ci95_half_width_pp: number;
       mdd80_unadjusted_pp: number;
+      split_6_6: C4Split66Audit;
     };
   };
 }
@@ -359,6 +401,158 @@ function findEmpiricalMdd80(
   return { mdd: hi, ciHalf: lastCi };
 }
 
+/**
+ * Simulates the within-world C4 tier-slope interaction across two model tiers on the same worlds:
+ *   D_g^{int} = Delta_g(frontier) - Delta_g(lower_tier)
+ * where within-world cross-tier correlation rho = crossTierCorr captures shared question difficulty.
+ */
+function empiricalTierInteractionPower(
+  design: ContrastDesign,
+  worlds: number,
+  deltaInteraction: number,
+  discordantRate: number,
+  icc: number,
+  crossTierCorr: number,
+  alphaThreshold: number,
+  reps: number,
+  seed: number,
+): { power: number; meanCiHalf: number } {
+  const rng = seededRandom(seed);
+  const gauss = makeGaussian(rng);
+  const sigmaHigh = worldClusterSd(design, deltaInteraction / 2, discordantRate, icc);
+  const sigmaLow = worldClusterSd(design, -deltaInteraction / 2, discordantRate, icc);
+  const sqrtRho = Math.sqrt(Math.max(0, Math.min(0.99, crossTierCorr)));
+  const sqrtOneMinusRho = Math.sqrt(1 - Math.max(0, Math.min(0.99, crossTierCorr)));
+  const df = worlds - 1;
+  const tCritTwo = studentTQuantile(1 - alphaThreshold / 2, df);
+  const tCrit95 = studentTQuantile(0.975, df);
+  let hits = 0;
+  let ciSum = 0;
+  const vals = new Float64Array(worlds);
+  for (let r = 0; r < reps; r++) {
+    let sum = 0;
+    for (let g = 0; g < worlds; g++) {
+      const shared = gauss();
+      const zHigh = sqrtRho * shared + sqrtOneMinusRho * gauss();
+      const zLow = sqrtRho * shared + sqrtOneMinusRho * gauss();
+      const dHigh = deltaInteraction / 2 + sigmaHigh * zHigh;
+      const dLow = -deltaInteraction / 2 + sigmaLow * zLow;
+      const v = dHigh - dLow;
+      vals[g] = v;
+      sum += v;
+    }
+    const mean = sum / worlds;
+    let sq = 0;
+    for (let g = 0; g < worlds; g++) {
+      const d = vals[g]! - mean;
+      sq += d * d;
+    }
+    const se = Math.sqrt(sq / df) / Math.sqrt(worlds);
+    ciSum += tCrit95 * se;
+    if (se > 1e-12 && Math.abs(mean / se) >= tCritTwo && mean > 0) hits++;
+  }
+  return { power: hits / reps, meanCiHalf: ciSum / reps };
+}
+
+function findEmpiricalTierInteractionMdd80(
+  design: ContrastDesign,
+  worlds: number,
+  discordantRate: number,
+  icc: number,
+  crossTierCorr: number,
+  alphaThreshold: number,
+  reps: number,
+  seed: number,
+): { mdd: number; ciHalf: number } {
+  let lo = 0.01;
+  let hi = 0.55;
+  let lastCi = 0;
+  for (let iter = 0; iter < 15; iter++) {
+    const mid = (lo + hi) / 2;
+    const res = empiricalTierInteractionPower(design, worlds, mid, discordantRate, icc, crossTierCorr, alphaThreshold, reps, seed);
+    lastCi = res.meanCiHalf;
+    if (res.power >= 0.8) hi = mid;
+    else lo = mid;
+  }
+  return { mdd: hi, ciHalf: lastCi };
+}
+
+/**
+ * Simulates the two-sample 6+6 writer-split interaction (6 L1-self worlds vs 6 L1-distilled worlds,
+ * df = 10 pooled / Welch) where each world carries the within-world cross-tier slope D_g^{int}.
+ */
+function empiricalSplit66DiffPower(
+  design: ContrastDesign,
+  deltaDiff: number,
+  discordantRate: number,
+  icc: number,
+  crossTierCorr: number,
+  alphaThreshold: number,
+  reps: number,
+  seed: number,
+): { power: number; twoSidedRate: number } {
+  const rng = seededRandom(seed);
+  const gauss = makeGaussian(rng);
+  const nHalf = 6;
+  const sigmaTier = worldClusterSd(design, 0, discordantRate, icc);
+  const sqrtRho = Math.sqrt(Math.max(0, Math.min(0.99, crossTierCorr)));
+  const sqrtOneMinusRho = Math.sqrt(1 - Math.max(0, Math.min(0.99, crossTierCorr)));
+  const tCrit = studentTQuantile(1 - alphaThreshold / 2, 2 * nHalf - 2);
+  let posHits = 0;
+  let twoSidedHits = 0;
+  const a = new Float64Array(nHalf);
+  const b = new Float64Array(nHalf);
+  for (let r = 0; r < reps; r++) {
+    let sumA = 0;
+    let sumB = 0;
+    for (let g = 0; g < nHalf; g++) {
+      const shA = gauss();
+      const dA = sigmaTier * ((sqrtRho * shA + sqrtOneMinusRho * gauss()) - (sqrtRho * shA + sqrtOneMinusRho * gauss()));
+      a[g] = dA;
+      sumA += dA;
+      const shB = gauss();
+      const dB = deltaDiff + sigmaTier * ((sqrtRho * shB + sqrtOneMinusRho * gauss()) - (sqrtRho * shB + sqrtOneMinusRho * gauss()));
+      b[g] = dB;
+      sumB += dB;
+    }
+    const meanA = sumA / nHalf;
+    const meanB = sumB / nHalf;
+    let ssA = 0;
+    let ssB = 0;
+    for (let g = 0; g < nHalf; g++) {
+      ssA += (a[g]! - meanA) ** 2;
+      ssB += (b[g]! - meanB) ** 2;
+    }
+    const sp2 = (ssA + ssB) / (2 * nHalf - 2);
+    const se = Math.sqrt(sp2 * (2 / nHalf));
+    const diff = meanB - meanA;
+    if (se > 1e-12 && Math.abs(diff / se) >= tCrit) {
+      twoSidedHits++;
+      if (diff > 0) posHits++;
+    }
+  }
+  return { power: posHits / reps, twoSidedRate: twoSidedHits / reps };
+}
+
+function findSplit66DiffMdd80(
+  design: ContrastDesign,
+  discordantRate: number,
+  icc: number,
+  crossTierCorr: number,
+  reps: number,
+  seed: number,
+): number {
+  let lo = 0.02;
+  let hi = 0.70;
+  for (let iter = 0; iter < 15; iter++) {
+    const mid = (lo + hi) / 2;
+    const res = empiricalSplit66DiffPower(design, mid, discordantRate, icc, crossTierCorr, 0.05, reps, seed);
+    if (res.power >= 0.8) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
 function simulateRegimes(
   worlds: number,
   discordantRate: number,
@@ -366,6 +560,7 @@ function simulateRegimes(
   reps: number,
   seed: number,
   niMarginOverride?: number,
+  c5aDesignDeltaOverride?: number,
 ): RegimeAudit {
   const primaries = BLM_CONTRAST_DESIGNS.filter(c => c.family === 'primary');
   const df = worlds - 1;
@@ -375,7 +570,7 @@ function simulateRegimes(
   const sqrtBetween = Math.sqrt(betweenCorr);
   const sqrtIndep = Math.sqrt(1 - betweenCorr);
 
-  // 1. Global null (all 5 deltas = 0) + nonbinding half-G futility look using exact t-to-z CDF transform.
+  // 1. Global null (all 5 deltas = 0) + nonbinding half-G futility look aligned with preregistered C5a conditional power < 10%.
   const rngNull = seededRandom(seed + 101);
   const gNull = makeGaussian(rngNull);
   const sigmasNull = primaries.map(d => worldClusterSd(d, 0, discordantRate, icc));
@@ -384,6 +579,11 @@ function simulateRegimes(
 
   // Use C2b (6 Q/w, hardest primary contrast) for margin-boundary NI audit.
   const c2bDesign = primaries.find(c => c.id === 'C2b')!;
+  const c5aIdx = primaries.findIndex(c => c.id === 'C5a');
+  const c5aDesign = primaries[c5aIdx]!;
+  const c5aDesignDelta = c5aDesignDeltaOverride
+    ?? findEmpiricalMdd80(c5aDesign, worlds, discordantRate, icc, 0.05, Math.min(2000, reps), seed + 666).mdd;
+  const c5aDriftTheta = Math.sqrt(worlds) * c5aDesignDelta / worldClusterSd(c5aDesign, c5aDesignDelta, discordantRate, icc);
   const niMargin = niMarginOverride ?? Number((findEmpiricalMdd80(c2bDesign, worlds, discordantRate, icc, 0.10, Math.min(2000, reps), seed + 777).mdd).toFixed(4));
   let nullNiPass = 0;
 
@@ -396,9 +596,9 @@ function simulateRegimes(
         mat[k]![w] = sigmasNull[k]! * z;
       }
     }
-    // Nonbinding futility check at half-G (zero efficacy alpha spent): stop if C2a z_eff <= -0.5.
-    const halfC2a = summarizeClusters(mat[1]!.slice(0, halfG));
-    if (halfC2a.zEff <= -0.5) futilityStops++;
+    // Nonbinding futility check at half-G (zero efficacy alpha spent): preregistered C5a conditional power < 10%.
+    const halfC5a = summarizeClusters(mat[c5aIdx]!.slice(0, halfG));
+    if (conditionalPowerHalfLook(halfC5a.zEff, halfG / worlds, c5aDriftTheta, 1.98) < 0.10) futilityStops++;
 
     const stats = mat.map(v => summarizeClusters(v));
     const holm = holmAdjusted(stats.map(s => s.pTwo));
@@ -454,6 +654,7 @@ function simulateRegimes(
     reps,
     worlds,
     df,
+    futility_rule: 'c5a_conditional_power_lt_10pct',
     global_null_fwer_holm05: Number((nullFwerHits / reps).toFixed(4)),
     global_null_futility_stop_rate_half_g: Number((futilityStops / reps).toFixed(4)),
     partial_null_fwer_on_null_contrasts: Number((partialNullFp / reps).toFixed(4)),
@@ -475,12 +676,14 @@ export function runPowerSimulation(opts: {
   discordantRate?: number;
   iccLevels?: number[];
   primaryIcc?: number;
+  c4CrossTierCorr?: number;
 } = {}): PowerSimReport {
   const reps = opts.reps ?? 10_000;
   const seed = opts.seed ?? 20261202;
   const discordantRate = opts.discordantRate ?? 0.35;
   const iccLevels = opts.iccLevels ?? [0.02, 0.05, 0.10];
   const primaryIcc = opts.primaryIcc ?? 0.05;
+  const c4CrossTierCorr = Math.max(0, Math.min(0.95, opts.c4CrossTierCorr ?? 0.35));
   const searchReps = Math.min(reps, 2_500);
 
   const rows: PowerRow[] = [];
@@ -510,11 +713,11 @@ export function runPowerSimulation(opts: {
         });
       }
     }
-    // Secondary C4 at G = 12 (df = 11, split 6 + 6).
+    // Secondary C4 tier-slope interaction across model tiers at G = 12 (df = 11, cross-tier correlation c4CrossTierCorr, split 6 + 6).
     const c4 = BLM_CONTRAST_DESIGNS.find(c => c.id === 'C4')!;
     runIdx++;
-    const c4Unadj = findEmpiricalMdd80(c4, 12, discordantRate, icc, 0.05, searchReps, seed + runIdx * 53);
-    const c4Ni = findEmpiricalMdd80(c4, 12, discordantRate, icc, 0.10, searchReps, seed + runIdx * 59);
+    const c4Unadj = findEmpiricalTierInteractionMdd80(c4, 12, discordantRate, icc, c4CrossTierCorr, 0.05, searchReps, seed + runIdx * 53);
+    const c4Ni = findEmpiricalTierInteractionMdd80(c4, 12, discordantRate, icc, c4CrossTierCorr, 0.10, searchReps, seed + runIdx * 59);
     rows.push({
       contrast: 'C4',
       worlds: 12,
@@ -532,23 +735,39 @@ export function runPowerSimulation(opts: {
 
   const c2bG24Row = rows.find(r => r.contrast === 'C2b' && r.worlds === 24 && r.icc === primaryIcc)!;
   const c2bG36Row = rows.find(r => r.contrast === 'C2b' && r.worlds === 36 && r.icc === primaryIcc)!;
-  const g24 = simulateRegimes(24, discordantRate, primaryIcc, reps, seed + 10_000, c2bG24Row.recommended_delta_ni_pp / 100);
-  const g36 = simulateRegimes(36, discordantRate, primaryIcc, reps, seed + 20_000, c2bG36Row.recommended_delta_ni_pp / 100);
+  const c5aG24Row = rows.find(r => r.contrast === 'C5a' && r.worlds === 24 && r.icc === primaryIcc)!;
+  const c5aG36Row = rows.find(r => r.contrast === 'C5a' && r.worlds === 36 && r.icc === primaryIcc)!;
+  const g24 = simulateRegimes(24, discordantRate, primaryIcc, reps, seed + 10_000, c2bG24Row.recommended_delta_ni_pp / 100, c5aG24Row.mdd80_unadjusted_pp / 100);
+  const g36 = simulateRegimes(36, discordantRate, primaryIcc, reps, seed + 20_000, c2bG36Row.recommended_delta_ni_pp / 100, c5aG36Row.mdd80_unadjusted_pp / 100);
 
-  // C4 null & futility check at G = 12 (df = 11, half-G = 6 -> df = 5).
+  // C4 tier-slope interaction null, conditional-power futility, and 6+6 split (L1-self vs L1-distilled) audit at G = 12.
   const c4Design = BLM_CONTRAST_DESIGNS.find(c => c.id === 'C4')!;
+  const c4RowPrimary = rows.find(r => r.contrast === 'C4' && r.icc === primaryIcc)!;
   const rngC4 = seededRandom(seed + 30_000);
   const gC4 = makeGaussian(rngC4);
-  const sigmaC4 = worldClusterSd(c4Design, 0, discordantRate, primaryIcc);
+  const sigmaTierC4 = worldClusterSd(c4Design, 0, discordantRate, primaryIcc);
+  const sqrtRhoC4 = Math.sqrt(c4CrossTierCorr);
+  const sqrtIndepC4 = Math.sqrt(1 - c4CrossTierCorr);
+  const sigmaIntC4 = Math.sqrt(2 * (1 - c4CrossTierCorr)) * sigmaTierC4;
+  const c4DesignDelta = c4RowPrimary.mdd80_unadjusted_pp / 100;
+  const c4DriftTheta = Math.sqrt(12) * c4DesignDelta / Math.max(1e-9, sigmaIntC4);
   let c4Type1 = 0;
   let c4Fut = 0;
   const c4Buf = new Array<number>(12);
   for (let r = 0; r < reps; r++) {
-    for (let w = 0; w < 12; w++) c4Buf[w] = sigmaC4 * gC4();
-    if (summarizeClusters(c4Buf.slice(0, 6)).zEff <= -0.5) c4Fut++;
+    for (let w = 0; w < 12; w++) {
+      const sh = gC4();
+      const dHigh = sigmaTierC4 * (sqrtRhoC4 * sh + sqrtIndepC4 * gC4());
+      const dLow = sigmaTierC4 * (sqrtRhoC4 * sh + sqrtIndepC4 * gC4());
+      c4Buf[w] = dHigh - dLow;
+    }
+    const halfC4 = summarizeClusters(c4Buf.slice(0, 6));
+    if (conditionalPowerHalfLook(halfC4.zEff, 0.5, c4DriftTheta, 1.98) < 0.10) c4Fut++;
     if (summarizeClusters(c4Buf).pTwo <= 0.05) c4Type1++;
   }
-  const c4RowPrimary = rows.find(r => r.contrast === 'C4' && r.icc === primaryIcc)!;
+  const c4Half6 = findEmpiricalTierInteractionMdd80(c4Design, 6, discordantRate, primaryIcc, c4CrossTierCorr, 0.05, searchReps, seed + 31_000);
+  const c4SplitNull = empiricalSplit66DiffPower(c4Design, 0, discordantRate, primaryIcc, c4CrossTierCorr, 0.05, reps, seed + 32_000);
+  const c4SplitMdd = findSplit66DiffMdd80(c4Design, discordantRate, primaryIcc, c4CrossTierCorr, searchReps, seed + 33_000);
 
   return {
     schema_version: 'blm-power-sim/v5',
@@ -558,6 +777,7 @@ export function runPowerSimulation(opts: {
     discordant_rate: discordantRate,
     icc_levels: iccLevels,
     primary_icc: primaryIcc,
+    c4_cross_tier_corr: c4CrossTierCorr,
     rows,
     regimes: {
       g24,
@@ -565,10 +785,22 @@ export function runPowerSimulation(opts: {
       c4_g12: {
         worlds: 12,
         df: 11,
+        cross_tier_corr: c4CrossTierCorr,
+        futility_rule: 'c4_conditional_power_lt_10pct',
         null_type1_error: Number((c4Type1 / reps).toFixed(4)),
         futility_stop_rate_half_g: Number((c4Fut / reps).toFixed(4)),
         ci95_half_width_pp: c4RowPrimary.ci95_half_width_pp,
         mdd80_unadjusted_pp: c4RowPrimary.mdd80_unadjusted_pp,
+        split_6_6: {
+          worlds_per_half: 6,
+          half_df: 5,
+          two_sample_df: 10,
+          cross_tier_corr: c4CrossTierCorr,
+          half_ci95_half_width_pp: Number((c4Half6.ciHalf * 100).toFixed(2)),
+          half_mdd80_pp: Number((c4Half6.mdd * 100).toFixed(2)),
+          split_diff_null_type1_error: Number(c4SplitNull.twoSidedRate.toFixed(4)),
+          split_diff_mdd80_pp: Number((c4SplitMdd * 100).toFixed(2)),
+        },
       },
     },
   };
@@ -578,7 +810,7 @@ export function formatPowerTableMarkdown(report: PowerSimReport): string {
   const lines: string[] = [
     `# Bitter-Lesson Memory Empirical Power Table (${report.reps.toLocaleString('en-US')} reps, seed ${report.seed})`,
     '',
-    `Assumptions: discordant rate = ${(report.discordant_rate * 100).toFixed(0)}%, Holm-Bonferroni FWER alpha = ${report.alpha}, exact clustered-t df = G - 1, nonbinding half-G futility look (zero interim alpha spend).`,
+    `Assumptions: discordant rate = ${(report.discordant_rate * 100).toFixed(0)}%, Holm-Bonferroni FWER alpha = ${report.alpha}, exact clustered-t df = G - 1, nonbinding half-G futility look (C5a conditional power < 10%, zero interim efficacy alpha spend), C4 cross-tier correlation rho_tier = ${report.c4_cross_tier_corr.toFixed(2)} (6+6 split).`,
     '',
     '| Contrast | G (df) | Q/world (Total) | ICC | 95% CI Half-Width (pp) | 80% MDD @ alpha=0.05 (pp) | 80% MDD @ Holm worst (pp) | Gate-Kept Delta_NI (pp) |',
     '|---|---:|---:|---:|---:|---:|---:|---:|',
@@ -591,9 +823,9 @@ export function formatPowerTableMarkdown(report: PowerSimReport): string {
   lines.push(
     '',
     `## Regime Verification (ICC = ${report.primary_icc.toFixed(2)}, ${report.reps.toLocaleString('en-US')} reps)`,
-    `- **G = 24 (df = 23):** global-null Holm FWER = ${report.regimes.g24.global_null_fwer_holm05.toFixed(4)}, half-G futility stop rate = ${report.regimes.g24.global_null_futility_stop_rate_half_g.toFixed(4)}, partial-null FP = ${report.regimes.g24.partial_null_fwer_on_null_contrasts.toFixed(4)}, margin-boundary NI Type-I error (@ ${report.regimes.g24.margin_boundary_ni_margin_pp} pp) = ${report.regimes.g24.margin_boundary_ni_type1_error.toFixed(4)}, null NI power = ${report.regimes.g24.null_ni_power_at_delta_zero.toFixed(4)}`,
-    `- **G = 36 (df = 35):** global-null Holm FWER = ${report.regimes.g36.global_null_fwer_holm05.toFixed(4)}, half-G futility stop rate = ${report.regimes.g36.global_null_futility_stop_rate_half_g.toFixed(4)}, partial-null FP = ${report.regimes.g36.partial_null_fwer_on_null_contrasts.toFixed(4)}, margin-boundary NI Type-I error (@ ${report.regimes.g36.margin_boundary_ni_margin_pp} pp) = ${report.regimes.g36.margin_boundary_ni_type1_error.toFixed(4)}, null NI power = ${report.regimes.g36.null_ni_power_at_delta_zero.toFixed(4)}`,
-    `- **C4 at G = 12 (df = 11):** null Type-I error = ${report.regimes.c4_g12.null_type1_error.toFixed(4)}, half-G futility stop rate = ${report.regimes.c4_g12.futility_stop_rate_half_g.toFixed(4)}, 95% CI half-width = +/-${report.regimes.c4_g12.ci95_half_width_pp.toFixed(2)} pp, 80% MDD = ${report.regimes.c4_g12.mdd80_unadjusted_pp.toFixed(2)} pp`,
+    `- **G = 24 (df = 23):** global-null Holm FWER = ${report.regimes.g24.global_null_fwer_holm05.toFixed(4)}, half-G C5a CP<10% futility stop rate = ${report.regimes.g24.global_null_futility_stop_rate_half_g.toFixed(4)}, partial-null FP = ${report.regimes.g24.partial_null_fwer_on_null_contrasts.toFixed(4)}, margin-boundary NI Type-I error (@ ${report.regimes.g24.margin_boundary_ni_margin_pp} pp) = ${report.regimes.g24.margin_boundary_ni_type1_error.toFixed(4)}, null NI power = ${report.regimes.g24.null_ni_power_at_delta_zero.toFixed(4)}`,
+    `- **G = 36 (df = 35):** global-null Holm FWER = ${report.regimes.g36.global_null_fwer_holm05.toFixed(4)}, half-G C5a CP<10% futility stop rate = ${report.regimes.g36.global_null_futility_stop_rate_half_g.toFixed(4)}, partial-null FP = ${report.regimes.g36.partial_null_fwer_on_null_contrasts.toFixed(4)}, margin-boundary NI Type-I error (@ ${report.regimes.g36.margin_boundary_ni_margin_pp} pp) = ${report.regimes.g36.margin_boundary_ni_type1_error.toFixed(4)}, null NI power = ${report.regimes.g36.null_ni_power_at_delta_zero.toFixed(4)}`,
+    `- **C4 tier-slope interaction at G = 12 (df = 11, rho_tier = ${report.regimes.c4_g12.cross_tier_corr.toFixed(2)}):** null Type-I error = ${report.regimes.c4_g12.null_type1_error.toFixed(4)}, half-G CP<10% futility stop rate = ${report.regimes.c4_g12.futility_stop_rate_half_g.toFixed(4)}, 95% CI half-width = +/-${report.regimes.c4_g12.ci95_half_width_pp.toFixed(2)} pp, 80% MDD = ${report.regimes.c4_g12.mdd80_unadjusted_pp.toFixed(2)} pp; 6+6 split (df = 5/10): per-half 95% CI = +/-${report.regimes.c4_g12.split_6_6.half_ci95_half_width_pp.toFixed(2)} pp, per-half 80% MDD = ${report.regimes.c4_g12.split_6_6.half_mdd80_pp.toFixed(2)} pp, split-diff null Type-I = ${report.regimes.c4_g12.split_6_6.split_diff_null_type1_error.toFixed(4)}, split-diff 80% MDD = ${report.regimes.c4_g12.split_6_6.split_diff_mdd80_pp.toFixed(2)} pp`,
   );
   return lines.join('\n');
 }

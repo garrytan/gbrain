@@ -269,10 +269,41 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
         entities.push({ canonical_name: capM[1]!.trim(), aliases: [], kind: 'org', salience: 4.0, last_seen: t.ts });
         claims.push({ entity_ref: capM[1]!.trim(), predicate: 'quarterly freight cap', value: capM[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.0 });
       }
-      const escM = /lists\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+as the escalation lead for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+incidents/.exec(txt);
+      const escM = /lists\s+([A-Z][A-Za-z-]+ [A-Z][A-Za-z-]+)\s+as the escalation lead for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+incidents/.exec(txt);
       if (escM) {
         entities.push({ canonical_name: escM[2]!.trim(), aliases: [], kind: 'org', salience: 4.0, last_seen: t.ts });
         claims.push({ entity_ref: escM[2]!.trim(), predicate: 'escalation lead', value: escM[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.0 });
+      }
+      // Sealed-split S4 clearinghouse, failover metro, container quota, and incident commander
+      const clrEarly = /Comptroller filings name\s+([A-Z][A-Za-z ]+?)\s+as the treasury clearinghouse for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+vendor/.exec(txt);
+      if (clrEarly) {
+        entities.push({ canonical_name: clrEarly[2]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
+        claims.push({ entity_ref: clrEarly[2]!.trim(), predicate: 'treasury clearinghouse', value: clrEarly[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
+      }
+      const clrLate = /transitioned all\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+disbursement batches solely to\s+([A-Z][A-Za-z ]+?)\s+effective/.exec(txt);
+      if (clrLate) {
+        entities.push({ canonical_name: clrLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
+        claims.push({ entity_ref: clrLate[1]!.trim(), predicate: 'treasury clearinghouse', value: clrLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
+      }
+      const metroEarly = /Site reliability assigned\s+([A-Z][A-Za-z ]+?)\s+as the secondary failover metro for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+storage/.exec(txt);
+      if (metroEarly) {
+        entities.push({ canonical_name: metroEarly[2]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
+        claims.push({ entity_ref: metroEarly[2]!.trim(), predicate: 'secondary failover metro', value: metroEarly[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
+      }
+      const metroLate = /rerouted\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+standby disaster recovery nodes into\s+([A-Z][A-Za-z ]+?)\s+overnight/.exec(txt);
+      if (metroLate) {
+        entities.push({ canonical_name: metroLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
+        claims.push({ entity_ref: metroLate[1]!.trim(), predicate: 'secondary failover metro', value: metroLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
+      }
+      const quotaM = /monthly container quota for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+at\s+(\d+)\s+containers/.exec(txt);
+      if (quotaM) {
+        entities.push({ canonical_name: quotaM[1]!.trim(), aliases: [], kind: 'org', salience: 4.0, last_seen: t.ts });
+        claims.push({ entity_ref: quotaM[1]!.trim(), predicate: 'monthly container quota', value: quotaM[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.0 });
+      }
+      const cmdM = /designates\s+([A-Z][A-Za-z-]+ [A-Z][A-Za-z-]+)\s+as the incident commander for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+escalations/.exec(txt);
+      if (cmdM) {
+        entities.push({ canonical_name: cmdM[2]!.trim(), aliases: [], kind: 'org', salience: 4.0, last_seen: t.ts });
+        claims.push({ entity_ref: cmdM[2]!.trim(), predicate: 'incident commander', value: cmdM[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.0 });
       }
     }
   }
@@ -836,8 +867,15 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
   for (const list of claimGroups.values()) {
     for (let i = 0; i < list.length; i++) {
       const cur = list[i]!;
-      const next = list[i + 1];
-      const superseded = next !== undefined && normKey(next.value) !== normKey(cur.value);
+      const curNorm = normKey(cur.value);
+      let superseding: ClaimSortable | undefined;
+      for (let j = i + 1; j < list.length; j++) {
+        if (normKey(list[j]!.value) !== curNorm) {
+          superseding = list[j]!;
+          break;
+        }
+      }
+      const superseded = superseding !== undefined;
       claimSeq++;
       const claimId = `clm-${String(claimSeq).padStart(4, '0')}`;
       const tokens = estimateBlmTokens(`${cur.acc.canonical_name} ${cur.predicate} ${cur.value} ${cur.valid_from} ${cur.session_id}`);
@@ -848,7 +886,7 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
         predicate: cur.predicate,
         value: cur.value,
         valid_from: cur.valid_from,
-        valid_until: superseded ? next!.valid_from : null,
+        valid_until: superseded ? superseding!.valid_from : null,
         status: superseded ? 'superseded' : 'active',
         session_id: cur.session_id,
         seq: cur.seq,

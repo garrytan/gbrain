@@ -85,4 +85,7 @@ Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a
 
 ## Amendments
 
-None yet.
+### 2026-12-03 (Pre-wave Addendum, before counted launch)
+
+- **Decision-rule wording alignment for `C5b`:** In the "What each outcome changes" table above, `C5b` refers to the registered descriptive Track B bridge in [eval/runner/blm/manifest.ts](../../eval/runner/blm/manifest.ts): `gbrain-f6` vs `L2-hybrid` across the six equal-weighted strata (`S1, S2, S3, S4, S6, S8`). The `S3`/`S4` alias-and-supersession subset (and the direct `gbrain-f6` vs `L1+L2-full` comparison on `S3`/`S4`) is reported beside `C5b` as an accompanying diagnostic slice to isolate temporal-extraction or entity-resolution gaps before any bounded Why-null diagnostic cycle.
+- **Secondary `C4` tier-slope interaction and interim futility alignment in [eval/runner/blm/power-sim.ts](../../eval/runner/blm/power-sim.ts):** The simulator now models secondary `C4` directly as the within-world cross-tier slope interaction across model tiers (`rho_tier = 0.35`, `G = 12`, `df = 11`, 10,000 reps, seed `20261202`, `ICC = 0.05`), yielding a 95% CI half-width of `+/-12.93 pp`, 80% MDD of `18.73 pp`, and `Delta_NI = 15.85 pp` across all 12 worlds (with the `6 + 6` L1-self vs L1-distilled writer split at `df = 5` per half / `df = 10` two-sample giving `+/-20.50 pp` per-half 95% CI, `29.46 pp` per-half 80% MDD, and `38.31 pp` split-difference 80% MDD, confirming `C4`'s writer split stays secondary/exploratory). The five confirmatory `G = 24` contrasts (`C1, C2a, C2b, C3, C5a`) and their `Delta_NI` margins are unchanged, and `power-sim.ts` now simulates the preregistered half-`G` `C5a` conditional-power `< 10%` futility rule directly.
