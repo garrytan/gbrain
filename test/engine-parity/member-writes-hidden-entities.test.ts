@@ -106,6 +106,35 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     } finally { await live.close(); }
   });
 
+  // A record the member filed about a hidden subject stays the member's to mark: the mark answers as it does for a record
+  // about a missing page, and moves no record because of the page the member cannot read.
+  parityTest('household_mark on a record the member filed about a subject page it cannot read answers as for a missing page', {
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const ADULT = 'people/adult-example';
+    await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
+    await memberKey(engine);
+    await addGroup(engine, 'household-adults', [FIXTURE_MEMBER]);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const marks = [];
+      for (const [subject, tail] of [[ADULT, 'soap-example'], [MISSING, 'tape-example']] as const) {
+        const added = await rawCall(live.base, 'household_add', { kind: 'supply', title: tail, cadence: '30d', about: [subject], request_id: randomUUID() });
+        expect({ subject, ok: added.ok, code: added.code }).toEqual({ subject, ok: true, code: '' });
+        const slug = added.body!.slug as string;
+        const before = await engine.getPage(slug);
+        const reply = await rawCall(live.base, 'household_mark', { slug, event: 'bought' });
+        const after = await engine.getPage(slug);
+        expect({ subject, audience: after?.frontmatter?.household_audience, readers: after?.frontmatter?.readable_by })
+          .toEqual({ subject, audience: before?.frontmatter?.household_audience, readers: before?.frontmatter?.readable_by });
+        marks.push({ ok: reply.ok, code: reply.code, text: normalized(reply.text, [subject, slug, tail]).replace(/\d{4}-\d\d-\d\d/g, '<day>') });
+      }
+      expect(marks[0]).toEqual(marks[1]!);
+      expect(marks[0]!.ok).toBe(true);
+      return marks;
+    } finally { await live.close(); }
+  });
+
   // A deleted subject classifies nothing: a record about it stays with the adults, the way a record about a missing page does.
   parityTest('household_add about deleted subject pages, with no about_role, places each record as a record about a missing page', {
     rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS, 'softDeletePage'], timeout: 120_000,
