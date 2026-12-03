@@ -175,7 +175,7 @@ test/engine-parity/facts-repair.test.ts	21	0
 test/engine-parity/facts-rest-sites.test.ts	30	1
 test/engine-parity/facts-superseded-claims.test.ts	1	0
 test/engine-parity/facts-trust-owner.test.ts	6	0
-test/engine-parity/facts-trust.test.ts	13	0
+test/engine-parity/facts-trust.test.ts	16	0
 test/engine-parity/facts-txn-rerun.test.ts	4	0
 test/engine-parity/facts-unique-violation.test.ts	3	0
 test/engine-parity/facts.test.ts	37	0
@@ -212,7 +212,7 @@ test/engine-parity/guest-sources.test.ts	6	0
 test/engine-parity/guests-grant-owner-clients.test.ts	2	0
 test/engine-parity/handover-reads.test.ts	2	1
 test/engine-parity/hard-delete-holds.test.ts	3	0
-test/engine-parity/harness-consumer-stop.test.ts	2	0
+test/engine-parity/harness-consumer-stop.test.ts	3	0
 test/engine-parity/held-fact-folder-rule.test.ts	1	0
 test/engine-parity/held-fence-cells.test.ts	5	0
 test/engine-parity/hidden-exact-identity.test.ts	10	0
@@ -319,7 +319,7 @@ test/engine-parity/page-extraction-state.test.ts	4	0
 test/engine-parity/page-fence-writes.test.ts	7	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
 test/engine-parity/page-mutation-reads.test.ts	5	0
-test/engine-parity/page-policy-reads.test.ts	7	0
+test/engine-parity/page-policy-reads.test.ts	8	0
 test/engine-parity/page-purge-holds.test.ts	4	0
 test/engine-parity/page-purge-journal.test.ts	7	0
 test/engine-parity/page-purge-probes.test.ts	7	0
@@ -469,7 +469,7 @@ test/engine-parity/served-remote-g1-body.test.ts	1	0
 test/engine-parity/served-remote-g1-brief.test.ts	1	0
 test/engine-parity/served-remote-g1-core-block.test.ts	2	0
 test/engine-parity/served-remote-g1-exact-scan.test.ts	1	0
-test/engine-parity/served-remote-g1-facts-recall.test.ts	3	1
+test/engine-parity/served-remote-g1-facts-recall.test.ts	4	0
 test/engine-parity/served-remote-g1-household-members.test.ts	1	0
 test/engine-parity/served-remote-g1-link-notes.test.ts	2	0
 test/engine-parity/served-remote-g1-search-probes.test.ts	2	0
