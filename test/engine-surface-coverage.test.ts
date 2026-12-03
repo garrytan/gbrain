@@ -289,6 +289,9 @@ const INTERFACE_METHODS: readonly string[] = [
   'listRulePagesReadByNobody',
   'listGoogleSourceMembers',
   'listOwnerMemberLinks',
+  'listSourceOwnerRecordRows',
+  'listSourceBoundMemberIds',
+  'listActiveDerivedOwnerEntities',
   // Doctor reads, second set (engine-sql/doctor-acc.ts; covered by test/engine-parity/doctor-acc.test.ts)
   
   'isAccessStateUnreadable',

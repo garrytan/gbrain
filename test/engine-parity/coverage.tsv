@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2572/2610
+# covered: 2575/2613
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -123,7 +123,7 @@
 # doctor_facts_trust: 7/7
 # doctor_sources: 6/6
 # session_state: 7/7
-# doctor_join: 6/6
+# doctor_join: 9/9
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
 connect	lifecycle	yes	3	yes	yes	yes	serves
 disconnect	lifecycle	yes	3	yes	yes	yes	serves
@@ -682,7 +682,7 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	204	yes	yes	yes	serves
-insertFacts	facts	yes	349	no	yes	yes	serves
+insertFacts	facts	yes	350	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	102	no	yes	yes	serves
 listFactsByEntity	facts	yes	73	yes	yes	yes	serves
@@ -993,7 +993,7 @@ insertWithdrawalEffects	persistence_journal	yes	12	no	yes	yes	serves
 insertRemirrorEffects	persistence_journal	yes	2	no	yes	yes	serves
 readRemirrorEffects	persistence_journal	yes	1	no	yes	yes	serves
 listSourceCheckpointRecords	persistence_journal	yes	3	no	yes	yes	serves
-insertOpCheckpointIfAbsent	persistence_journal	yes	5	no	yes	yes	serves
+insertOpCheckpointIfAbsent	persistence_journal	yes	6	no	yes	yes	serves
 replaceOpCheckpointAtVersion	persistence_journal	yes	1	no	yes	yes	serves
 upsertFenceTrendRunRecord	persistence_journal	yes	1	no	yes	yes	serves
 addSoakCounterEvent	persistence_journal	yes	2	no	yes	yes	serves
@@ -2735,3 +2735,6 @@ listPagesReadByNobody	doctor_join	yes	1	no	yes	yes	serves
 listRulePagesReadByNobody	doctor_join	yes	1	no	yes	yes	serves
 listGoogleSourceMembers	doctor_join	yes	1	no	yes	yes	serves
 listOwnerMemberLinks	doctor_join	yes	1	no	yes	yes	serves
+listSourceOwnerRecordRows	doctor_join	yes	2	no	yes	yes	serves
+listSourceBoundMemberIds	doctor_join	yes	2	no	yes	yes	serves
+listActiveDerivedOwnerEntities	doctor_join	yes	2	no	yes	yes	serves

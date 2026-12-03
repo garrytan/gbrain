@@ -1900,6 +1900,9 @@ export class PGLiteEngine implements BrainEngine {
   }
   listGoogleSourceMembers() { return doctorJoinImpl.listGoogleSourceMembers(this.rawRead); }
   listOwnerMemberLinks(memberId: string) { return doctorJoinImpl.listOwnerMemberLinks(this.rawRead, memberId); }
+  listSourceOwnerRecordRows(op: string, sourceId: string | null) { return doctorJoinImpl.listSourceOwnerRecordRows(this.rawRead, op, sourceId); }
+  listSourceBoundMemberIds(sourceId: string) { return doctorJoinImpl.listSourceBoundMemberIds(this.rawRead, sourceId); }
+  listActiveDerivedOwnerEntities(sourceId: string, slugs: readonly string[]) { return doctorJoinImpl.listActiveDerivedOwnerEntities(this.rawRead, sourceId, slugs); }
   isAccessStateUnreadable() { return doctorAccImpl.isAccessStateUnreadable(this.rawRead); }
   listRawOnlyRules() { return doctorAccImpl.listRawOnlyRules(this.rawRead); }
   listAudienceMemberIds() { return doctorAccImpl.listAudienceMemberIds(this.rawRead); }

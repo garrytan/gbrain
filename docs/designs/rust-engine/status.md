@@ -10,13 +10,13 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**2594 of 2612 members (99.3%)** run on the Rust engine: 7 lifecycle members the engine class handles itself and 2587 served by the store. 17 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**2597 of 2615 members (99.3%)** run on the Rust engine: 7 lifecycle members the engine class handles itself and 2590 served by the store. 17 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
 | Capability | Served | Total | Reported |
 |---|---:|---:|---|
-| access_control | 110 | 110 | yes |
+| access_control | 111 | 111 | yes |
 | belief_ledger | 44 | 44 | yes |
 | chunks | 39 | 39 | yes |
 | code_edges | 10 | 10 | yes |
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 42 | 42 | yes |
 | entity_identities | 5 | 5 | yes |
 | eval_capture | 49 | 49 | yes |
-| facts | 490 | 492 | no |
+| facts | 491 | 493 | no |
 | files | 19 | 19 | yes |
 | graph | 9 | 9 | yes |
 | guest_sources | 1 | 1 | yes |
@@ -46,7 +46,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | salience | 5 | 5 | yes |
 | schema | 8 | 8 | yes |
 | session_state | 7 | 7 | yes |
-| sources | 91 | 91 | yes |
+| sources | 92 | 92 | yes |
 | tags | 5 | 5 | yes |
 | takes | 89 | 89 | yes |
 | telemetry | 37 | 37 | yes |

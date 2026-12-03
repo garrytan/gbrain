@@ -50,6 +50,9 @@ function buildMockEngine(opts: { scorecard: TakesScorecard; userHolder?: string 
     async readAccessMembers() { return []; },
     async listGoogleSourceMembers() { return []; },
     async listOwnerMemberLinks() { return []; },
+    async listSourceOwnerRecordRows() { return []; },
+    async listSourceBoundMemberIds() { return []; },
+    async listActiveDerivedOwnerEntities() { return []; },
     // The typed members: the unchanged check never matches, and the insert is captured as the spec it was given.
     async isCalibrationProfileUnchanged() {
       return false;
