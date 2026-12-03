@@ -151,13 +151,14 @@ impl Store {
             // `frontmatter - CASE WHEN $5 THEN 'seat' ELSE '' END`: the empty key goes either way.
             page.frontmatter
                 .remove(if stamp.clear_seat { "seat" } else { "" });
+            // `frontmatter || $merge`: a key takes the merged value with its own digits.
             for (k, v) in merge {
-                page.frontmatter.insert(k.clone(), v.clone());
+                page.frontmatter.set(k.clone(), v.clone());
             }
             page.frontmatter
-                .insert("dream_cycle_date".into(), json!(first));
+                .set("dream_cycle_date".into(), json!(first));
             page.frontmatter
-                .insert("dream_created_cycle_date".into(), json!(first));
+                .set("dream_created_cycle_date".into(), json!(first));
             if page.frontmatter != old {
                 page.knowledge_revision = self.env.new_uuid();
                 page.text_projection_revision = None;
