@@ -254,22 +254,18 @@ const CONFIG_ON_PREDICATE = "NOT EXISTS (SELECT 1 FROM config WHERE key=$3::text
 
 export async function writeIdentityReviews(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, reviews: IdentityReview[], onlyWhenConfigOn?: string): Promise<void> {
   if (!reviews.length) {
-    if (onlyWhenConfigOn) {
-      await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND ${CONFIG_ON_PREDICATE}`, [APPLE_CONTACTS_REVIEW_OP, sourceId, onlyWhenConfigOn]);
-      return;
-    }
-    await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [APPLE_CONTACTS_REVIEW_OP, sourceId]);
+    const sql = onlyWhenConfigOn
+      ? `DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND ${CONFIG_ON_PREDICATE}`
+      : 'DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2';
+    await engine.executeRaw(sql, onlyWhenConfigOn ? [APPLE_CONTACTS_REVIEW_OP, sourceId, onlyWhenConfigOn] : [APPLE_CONTACTS_REVIEW_OP, sourceId]);
     return;
   }
   const payload = JSON.stringify([...reviews].sort((a, b) => a.slug.localeCompare(b.slug)));
-  if (onlyWhenConfigOn) {
-    await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+  const sql = onlyWhenConfigOn
+    ? `INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
       SELECT $1::text,$2::text,$4::text::jsonb WHERE ${CONFIG_ON_PREDICATE}
-      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
-    [APPLE_CONTACTS_REVIEW_OP, sourceId, onlyWhenConfigOn, payload]);
-    return;
-  }
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
-  [APPLE_CONTACTS_REVIEW_OP, sourceId, payload]);
+      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`
+    : `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
+      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`;
+  await engine.executeRaw(sql, onlyWhenConfigOn ? [APPLE_CONTACTS_REVIEW_OP, sourceId, onlyWhenConfigOn, payload] : [APPLE_CONTACTS_REVIEW_OP, sourceId, payload]);
 }
