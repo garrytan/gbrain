@@ -1327,14 +1327,14 @@ src/core/embed-backfill-submit.ts	115	executeRaw	defaultSpend24hForSource	-	0	-	
 src/core/embed-backfill-submit.ts	209	executeRaw	submitEmbedBackfill	-	0	-	-	126	200	-	
 src/core/embed-consent.ts	99	executeRaw	estimateEmbedBackfillUsd	try	0	-	-	126	200	-	
 src/core/embed-consent.ts	102	executeRaw	estimateEmbedBackfillUsd	try	0	-	-	126	200	-	
-src/core/embed-facts.ts	75	executeRaw	embedStaleFacts	-	0	-	-	126	200	-	
-src/core/embed-facts.ts	83	executeRaw	authorize	-	0	-	-	126	200	-	
-src/core/embed-facts.ts	95	executeRaw	census	-	0	-	-	126	200	-	
-src/core/embed-facts.ts	153	executeRaw	embedStaleFacts	-	0	-	-	126	200	-	
-src/core/embed-facts.ts	170	executeRaw	embedStaleFacts	try	0	-	-	126	200	-	
-src/core/embed-facts.ts	191	executeRaw	embedStaleFacts	try	0	-	-	126	200	-	
-src/core/embed-facts.ts	195	executeRaw	embedStaleFacts	try	0	-	-	126	200	-	
-src/core/embed-facts.ts	203	executeRaw	embedStaleFacts	try	0	-	-	126	200	-	
+src/core/embed-facts.ts	75	executeRaw	embedStaleFacts	-	0	-	-	126	200	embed-facts	closed: replaced by typed members readStaleFactEmbeddingCensus, listStaleFactEmbeddingBatch and installFactEmbeddings (branch rust-engine/embed-facts-typed); served on Rust
+src/core/embed-facts.ts	83	executeRaw	authorize	-	0	-	-	126	200	embed-facts	closed: replaced by typed members readStaleFactEmbeddingCensus, listStaleFactEmbeddingBatch and installFactEmbeddings (branch rust-engine/embed-facts-typed); served on Rust
+src/core/embed-facts.ts	95	executeRaw	census	-	0	-	-	126	200	embed-facts	closed: replaced by typed members readStaleFactEmbeddingCensus, listStaleFactEmbeddingBatch and installFactEmbeddings (branch rust-engine/embed-facts-typed); served on Rust
+src/core/embed-facts.ts	153	executeRaw	embedStaleFacts	-	0	-	-	126	200	embed-facts	closed: replaced by typed members readStaleFactEmbeddingCensus, listStaleFactEmbeddingBatch and installFactEmbeddings (branch rust-engine/embed-facts-typed); served on Rust
+src/core/embed-facts.ts	170	executeRaw	embedStaleFacts	try	0	-	-	126	200	embed-facts	closed: replaced by typed members readStaleFactEmbeddingCensus, listStaleFactEmbeddingBatch and installFactEmbeddings (branch rust-engine/embed-facts-typed); served on Rust
+src/core/embed-facts.ts	191	executeRaw	embedStaleFacts	try	0	-	-	126	200	embed-facts	closed: replaced by typed members readStaleFactEmbeddingCensus, listStaleFactEmbeddingBatch and installFactEmbeddings (branch rust-engine/embed-facts-typed); served on Rust
+src/core/embed-facts.ts	195	executeRaw	embedStaleFacts	try	0	-	-	126	200	embed-facts	closed: replaced by typed members readStaleFactEmbeddingCensus, listStaleFactEmbeddingBatch and installFactEmbeddings (branch rust-engine/embed-facts-typed); served on Rust
+src/core/embed-facts.ts	203	executeRaw	embedStaleFacts	try	0	-	-	126	200	embed-facts	closed: replaced by typed members readStaleFactEmbeddingCensus, listStaleFactEmbeddingBatch and installFactEmbeddings (branch rust-engine/embed-facts-typed); served on Rust
 src/core/embed-stale-images.ts	89	executeRaw	embedStaleImages	-	0	-	-	126	200	-	
 src/core/embed-stale-images.ts	93	executeRaw	embedStaleImages	-	0	-	-	126	200	-	
 src/core/embed-stale.ts	200	executeRaw	stampIfPageProvenanceComplete	-	0	-	-	126	200	-	
@@ -1349,8 +1349,8 @@ src/core/embedding-ann-build.ts	105	executeRaw	buildDeferredAnnIndexes	.catch	0	
 src/core/embedding-ann-build.ts	115	executeRaw	buildDeferredAnnIndexes	.catch	0	-	-	126	200	-	
 src/core/embedding-ann-build.ts	118	executeRaw	buildDeferredAnnIndexes	-	0	-	-	126	200	-	
 src/core/embedding-ann-build.ts	119	executeRaw	create	-	0	-	-	126	200	-	
-src/core/embedding-dim-check.ts	534	executeRaw	readFactsEmbeddingDim	-	0	-	-	126	200	-	
-src/core/embedding-dim-check.ts	545	executeRaw	readFactsEmbeddingDim	-	0	-	-	126	200	-	
+src/core/embedding-dim-check.ts	534	executeRaw	readFactsEmbeddingDim	-	0	-	-	126	200	embed-facts	closed: reads the typed member readFactsEmbeddingColumn (branch rust-engine/embed-facts-typed); served on Rust
+src/core/embedding-dim-check.ts	545	executeRaw	readFactsEmbeddingDim	-	0	-	-	126	200	embed-facts	closed: reads the typed member readFactsEmbeddingColumn (branch rust-engine/embed-facts-typed); served on Rust
 src/core/embedding-invalidation.ts	66	executeRaw	lockEmbeddingSources	-	0	-	-	126	200	-	
 src/core/embedding-invalidation.ts	125	executeRaw	countFalseStampedChunks	-	0	-	-	126	200	-	
 src/core/embedding-invalidation.ts	158	executeRaw	clearFalseStampedSignatures	-	0	-	-	126	200	-	
@@ -2102,12 +2102,12 @@ src/core/oauth-provider.ts	791	sql_template	verifyAccessToken	-	0	-	-	126	200	-
 src/core/oauth-provider.ts	939	sql_template	verifyAccessToken	-	0	-	-	126	200	-	
 src/core/oauth-provider.ts	1041	sql_template	sweepExpiredTokens	-	0	-	-	126	200	-	
 src/core/oauth-provider.ts	1044	sql_template	sweepExpiredTokens	-	0	-	-	126	200	-	
-src/core/oauth-provider.ts	1112	sql_template	registerClientManual	-	0	-	-	126	200	-	
-src/core/oauth-provider.ts	1142	sql_template	registerClientManual	try	0	-	-	126	200	-	
-src/core/oauth-provider.ts	1158	sql_template	registerClientManual	try	0	-	-	126	200	-	
-src/core/oauth-provider.ts	1184	sql_template	registerClientManual	try	0	-	-	126	200	-	
-src/core/oauth-provider.ts	1193	sql_template	registerClientManual	-	0	-	-	126	200	-	
-src/core/oauth-provider.ts	1205	sql_template	registerClientManual	-	0	-	-	126	200	-	
+src/core/oauth-provider.ts	1112	sql_template	registerClientManual	-	0	-	-	126	200	-	served on Rust by the typed registerScopedClient path on every entry point; this raw SQL runs only with no engine, or on old pre-migration PGLite/PG brains
+src/core/oauth-provider.ts	1142	sql_template	registerClientManual	try	0	-	-	126	200	-	served on Rust by the typed registerScopedClient path on every entry point; this raw SQL runs only with no engine, or on old pre-migration PGLite/PG brains
+src/core/oauth-provider.ts	1158	sql_template	registerClientManual	try	0	-	-	126	200	-	served on Rust by the typed registerScopedClient path on every entry point; this raw SQL runs only with no engine, or on old pre-migration PGLite/PG brains
+src/core/oauth-provider.ts	1184	sql_template	registerClientManual	try	0	-	-	126	200	-	served on Rust by the typed registerScopedClient path on every entry point; this raw SQL runs only with no engine, or on old pre-migration PGLite/PG brains
+src/core/oauth-provider.ts	1193	sql_template	registerClientManual	-	0	-	-	126	200	-	served on Rust by the typed registerScopedClient path on every entry point; this raw SQL runs only with no engine, or on old pre-migration PGLite/PG brains
+src/core/oauth-provider.ts	1205	sql_template	registerClientManual	-	0	-	-	126	200	-	served on Rust by the typed registerScopedClient path on every entry point; this raw SQL runs only with no engine, or on old pre-migration PGLite/PG brains
 src/core/onboard/checks.ts	93	sql_template	countVisibleEntities	-	0	-	-	126	200	-	
 src/core/onboard/checks.ts	127	sql_template	visibleEntityCoverageSql	-	0	-	-	126	200	-	
 src/core/onboard/checks.ts	169	executeRaw	sampleVisibleEntityCoverage	try	0	-	-	126	200	-	
@@ -2431,7 +2431,7 @@ src/core/persistence/admin-lock.ts	58	executeRaw	writeWriterAdminLock	-	0	-	-	12
 src/core/persistence/admin-lock.ts	60	executeRaw	writeWriterAdminLock	-	0	-	-	126	200	-	
 src/core/persistence/administration.ts	75	executeRaw	registrationGrant	-	0	-	-	126	200	-	
 src/core/persistence/administration.ts	289	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	297	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
+src/core/persistence/administration.ts	297	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	C1	open: restore path raw SQL SELECT config FROM sources (line 294 at e1fc4ed130); owner C1, after embed-facts
 src/core/persistence/administration.ts	307	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
 src/core/persistence/administration.ts	326	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
 src/core/persistence/administration.ts	348	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
@@ -4722,3 +4722,4 @@ src/eval/longmemeval/retrieval-arms.ts	199	executeRaw	applyFactKeyArm	-	0	-	-	12
 src/mcp/http-transport.ts	297	sql_template	validateToken	try	0	-	-	0	0	-	
 src/mcp/http-transport.ts	376	sql_template	fetch	try	0	-	-	0	0	-	
 src/mcp/source-preflight.ts	47	executeRaw	assertStdioSourceBindable	try	0	-	-	126	200	-	
+src/commands/household-template.ts	355	sql_template	householdTemplateStatus	-	0	-	-	-	-	L4/multi-user	open, hand-added (no census row at the snapshot base): token verification builds GBrainOAuthProvider with no engine (sqlQueryForEngine), so it can reach raw SQL on Rust

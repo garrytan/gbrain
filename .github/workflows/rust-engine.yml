@@ -773,6 +773,23 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
         run: bash scripts/run-with-receipt.sh rust-cli-put put -- bun test --timeout=240000 test/rust-cli-put.test.ts
+      # gbrain embed --stale --facts on all three engines: the preview, the batched install and its version and config
+      # guards give the same result on PGLite, PostgreSQL and Rust. The parity job above has no database, so the
+      # PostgreSQL arm runs here. Its own receipt lane, checked in the same step.
+      - name: Stale-fact embedding backfill on PGLite, PostgreSQL and Rust
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ARM: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_REQUIRE_ALL_ENGINES: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+        run: |
+          set -euo pipefail
+          bash scripts/run-with-receipt.sh rust-embed-stale-facts embed-stale-facts -- bun test --timeout=120000 test/engine-parity/embed-stale-facts.test.ts
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-embed-stale-facts
       - name: Fail the shadow and put lanes when no test ran
         shell: bash
         run: |
