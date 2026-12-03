@@ -474,6 +474,34 @@ jobs:
         with:
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
           key: ${{ steps.addonkey.outputs.value }}
+      # The memory-verb conformance suite on a fresh Rust brain, as test.yml runs it on a fresh PGLite brain. It fails,
+      # never skips: on a missing addon, on a brain init did not make on Rust, on any failed or skipped check, and on a
+      # migrations_pending notice (a fresh brain must start with its migrations done). --synthesize asserts the clean
+      # `unavailable` error, because no LLM key reaches this step.
+      - name: MEMORY_VERBS conformance on a fresh Rust brain (stdio)
+        if: matrix.target == 'linux-x64-glibc'
+        shell: bash
+        run: |
+          set -euo pipefail
+          addon="$PWD/rust/target/addon/gbrain_engine.${{ matrix.target }}.node"
+          if [ ! -f "$addon" ]; then echo "::error::The Rust addon is missing ($addon); this step fails instead of skipping."; exit 1; fi
+          export GBRAIN_RUST_ENGINE_ADDON="$addon" GBRAIN_HOME="$RUNNER_TEMP/gbrain-conformance-rust"
+          for name in $(compgen -e | grep -E '_API_(KEY|TOKEN)' || true); do unset "$name"; done
+          init="$RUNNER_TEMP/conformance-rust-init.txt" out="$RUNNER_TEMP/conformance-rust.txt"
+          if ! bun run src/cli.ts init --rust --no-embedding --non-interactive > "$init" 2>&1; then cat "$init"; echo "::error::gbrain init --rust failed."; exit 1; fi
+          if ! grep -Eq '"engine": *"rust"' "$GBRAIN_HOME/.gbrain/config.json"; then cat "$init"; echo "::error::init did not make a Rust brain."; exit 1; fi
+          rc=0; bun run src/cli.ts protocol conformance --synthesize > "$out" 2>&1 || rc=$?
+          cat "$out"
+          fail=0
+          [ "$rc" = 0 ] || { echo "::error::protocol conformance exited $rc."; fail=1; }
+          if grep -h migrations_pending "$init" "$out"; then echo "::error::A fresh Rust brain printed a migrations_pending notice."; fail=1; fi
+          summary=$(grep -E '^[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped$' "$out" || true)
+          checks=$(grep -cE '^  [✓✗−] ' "$out" || true)
+          passed=${summary%% passed*}
+          if ! [[ "$summary" =~ ^[1-9][0-9]*\ passed,\ 0\ failed,\ 0\ skipped$ ]] || [ "$checks" != "$passed" ] || ! grep -qx CONFORMANT "$out"; then
+            echo "::error::Every conformance check must pass, none skipped (summary: '${summary:-none}', check lines: $checks)."; fail=1
+          fi
+          exit "$fail"
       # Every engine test file against the built addon, each in its own Bun process (the four store files share one
       # lane, as their step did), as many at once as the runner has CPUs, longest files first. Each lane keeps the
       # environment its own step had before the pool:
