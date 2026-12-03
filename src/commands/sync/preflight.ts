@@ -675,7 +675,7 @@ async function pullAndResolveHead(
       if (upstream) serr(formatUpstreamNotice(upstream));
       // #6946: an owned clone's own checkout blocks it; name the files and the preview-first repair.
       const block = opts.sourceId ? await urlClonePullBlock(engine, opts.sourceId) : null;
-      if (block) serr(formatUrlClonePullBlock(block));
+      if (block) serr(formatUrlClonePullBlock(block, { human: (await import('../../core/interaction.ts')).isHumanStderr() }));
     } finally {
       shutdown.release();
     }

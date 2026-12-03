@@ -20,7 +20,7 @@ import { withRefreshingLock, LockUnavailableError, LockStolenError, syncLockId }
 import { readSyncAnchor } from '../../core/sync-anchor.ts';
 import { assertNotOwnedRoot } from '../../core/owned-folder/paths.ts';
 import { recordUpstreamObservation } from '../../core/sync-upstream.ts';
-import { assertSyncApplicable } from '../../core/sync-applicability.ts';
+import { assertManagedRepoPathApplicable, assertSyncApplicable } from '../../core/sync-applicability.ts';
 import { performPlainDirectorySync, plainDirectorySyncRoot } from './plain-directory.ts';
 import { noteIdentityDowngrades } from '../../core/sync-identity-downgrades.ts';
 import { SyncLockBusyError, formatLockBusyMessage, buildPartialResult } from '../../core/sync-lock.ts';
@@ -137,6 +137,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   }
   if (opts.signal?.aborted) return finish(await interruptedBeforeWork());
   if (opts.repoPath) assertNotOwnedRoot(opts.repoPath, 'gbrain sync refuses the root');
+  if (managed && opts.repoPath) await assertManagedRepoPathApplicable(engine, opts);
   const plainRoot = await plainDirectorySyncRoot(engine, opts, managed);
   if (plainRoot) assertNotOwnedRoot(plainRoot, 'gbrain sync refuses the root');
   // #8362: a plain-directory import takes the same source lease as a Git sync (a dry run only reads, so it takes none).
@@ -194,17 +195,27 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
  */
 async function performManagedPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
-  const { withDrainLease } = await import('../../core/persistence/sync-lease.ts');
+  const { currentDrainLease, withDrainLease } = await import('../../core/persistence/sync-lease.ts');
+  const deferredSlugs: string[] = [];
+  let syncResult: SyncResult;
   try {
-    return await withDrainLease(engine, sourceId, {
+    syncResult = await withDrainLease(engine, sourceId, {
       holder: opts.drainHolder ?? { kind: 'cli', id: null }, remote: currentSubmissionAuthority()?.kind === 'remote_generic',
       ...(opts.followDrainLease ? { follow: { signal: opts.signal, deadlineAtMs: opts.deadlineAtMs } } : {}),
-    }, signal => performPlainDirectorySync(engine, signal ? { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, signal]) : signal } : opts, root, true));
+    }, signal => performPlainDirectorySync(engine, signal ? { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, signal]) : signal } : opts, root, true, opts.noExtract ? undefined : deferredSlugs));
   } catch (err) {
     const lockKey = syncLockId(sourceId);
     if (err instanceof LockUnavailableError && err.lockId === lockKey) throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey);
     throw err;
   }
+  const remainingMs = opts.deadlineAtMs === undefined ? undefined : opts.deadlineAtMs - Date.now();
+  if (!opts.noExtract && (syncResult.status === 'synced' || syncResult.status === 'blocked_by_failures')
+    && deferredSlugs.length > 0 && !opts.signal?.aborted && !currentDrainLease(sourceId) && (remainingMs === undefined || remainingMs > 0)) {
+    const { extractImportLinks, IMPORT_LINKS_BUDGET_MS } = await import('../import-links.ts');
+    await extractImportLinks(engine, { sourceId, managed: true, importedSlugs: deferredSlugs, signal: opts.signal,
+      ...(remainingMs !== undefined ? { timeBudgetMs: Math.min(IMPORT_LINKS_BUDGET_MS, remainingMs) } : {}) });
+  }
+  return syncResult;
 }
 
 /** Whether `runConnectorSync` may sync this source: false only when the routing row shows a source it returns null for. */

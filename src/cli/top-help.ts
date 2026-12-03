@@ -16,6 +16,7 @@ SETUP
   mcp verify --help                 Verify connection, permissions, and memory
   setup claude-code|codex [--dry-run]
                                      Give an agent memory: brain + MCP + hooks, verified (--remove undoes)
+  setup verify [--json]              Verify brain, round-trip, MCP wiring and hook
   init [--pglite|--supabase|--url]   Create brain (PGLite default, no server)
   init --prefer-postgres [--allow-docker]
                                      Postgres-first install ladder (env URL >
@@ -62,7 +63,7 @@ SEARCH
 
 IMPORT/EXPORT
   import <dir> [--no-embed]          Import markdown directory
-  sync [--repo <path>] [flags]       Git-to-brain incremental sync
+  sync [--source <id>] [flags]       Git-to-brain incremental sync
   sync --watch [--interval N]        Continuous sync (loops until stopped)
                                      See also: autopilot --install (continuous daemon).
   sync --all --missing-path skip     Classify sources whose local_path is absent

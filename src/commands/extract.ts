@@ -60,12 +60,11 @@ export { extractMarkdownLinks } from '../core/link-extraction.ts';
 import {
   extractPageLinks, parseTimelineEntries, deriveTimelineAnchor, inferLinkType, makeResolver,
   attendanceEvidenceRanges, hasAttendanceEvidence, resolvedLinkCandidate, orientCanonicalAttendance, extractMarkdownLinks,
-  extractFrontmatterLinks, isGlobalBasenameEnabled, isCrossSourceLinksEnabled,
-  WIKILINK_BASENAME_LINK_TYPE,
-  buildBasenameIndex, queryBasenameIndex, stripCodeBlocks, normalizeBasename, exactSlugCandidates,
-  parseInlineCitationTimelineEntries,
+  extractFrontmatterLinks, isGlobalBasenameEnabled, isCrossSourceLinksEnabled, WIKILINK_BASENAME_LINK_TYPE,
+  buildBasenameIndex, queryBasenameIndex, stripCodeBlocks, normalizeBasename, exactSlugCandidates, parseInlineCitationTimelineEntries,
   type UnresolvedFrontmatterRef, type LinkCandidate, type LinkExtractionPack,
 } from '../core/link-extraction.ts';
+import { withPageSlug } from '../core/link-target-roles.ts';
 // #3190: pack-aware link typing on every extract surface (db/stale/fs).
 import { loadActivePackForLocalEngine } from '../core/schema-pack/best-effort.ts';
 import { resolveIncludeFrontmatter } from '../core/extract-frontmatter.ts';
@@ -574,7 +573,7 @@ export async function extractLinksFromFile(
         && hasAttendanceEvidence(attendanceRanges, position);
       if (!inferred) {
         inferred = guessedPageType === 'meeting' ? (canonicalAttendance ? 'attended' : 'mentions')
-          : inferLinkType(guessedPageType, evidence, scanContent, target, targetType);
+          : withPageSlug(slug, () => inferLinkType(guessedPageType, evidence, scanContent, target, targetType, position >= 0 ? position - Math.max(0, position - 120) : undefined));
         if (inferred === 'mentions' && !pack && !parsed.typeExplicit) inferred = inferTypeByDir(fileDir, dirname(target), fm);
         if (!canonicalAttendance && pack?.link_types.some(lt => lt.name === inferred && (lt.inference?.page_type || lt.inference?.target_type))) inferred = 'mentions';
       }
@@ -2140,7 +2139,7 @@ export async function extractStaleFromDB(
      */
     timeBudgetMs?: number;
     /** GBRA-130 A-1 (managed brains): clear held link-extraction failures first. */ retryHeld?: boolean;
-    /** GBRA-438: an abort (idle upkeep's budget, or a tool call) stops the sweep between batches, like timeBudgetMs. */ signal?: AbortSignal;
+    /** GBRA-438: an abort (idle upkeep's budget, or a tool call) stops the sweep between batches, like timeBudgetMs. */ signal?: AbortSignal; mentions?: boolean; slugs?: readonly string[]; maxPages?: number;
   },
 ): Promise<{ linksCreated: number; timelineCreated: number; pagesProcessed: number; staleRemaining: number; skippedMissingTarget?: number; skippedCrossSource?: number; skippedAttendanceIncomplete?: number; skippedChanged?: number; skippedConcurrentWrite?: number; skippedUnknownSource?: number; mentions?: MentionPassResult;
   linkFailed?: number; linkFailures?: LinkExtractionFailure[]; linkSystemic?: LinkExtractionSystemic[] }> {
@@ -2168,7 +2167,7 @@ export async function extractStaleFromDB(
   // (the mention pass runs inside it).
   if (managed) {
     const { runManagedStaleExtraction, formatManagedStaleExtraction } = await import('../core/persistence/links-maintenance.ts');
-    const r = await runManagedStaleExtraction(engine, { sourceId: sourceIdFilter, catchUp, timeBudgetMs, counts: !opts.quiet, retryHeld: opts.retryHeld, signal: opts.signal });
+    const r = await runManagedStaleExtraction(engine, { sourceId: sourceIdFilter, catchUp, timeBudgetMs, maxPages: opts.maxPages, counts: !opts.quiet, retryHeld: opts.retryHeld, signal: opts.signal, mentions: opts.mentions, slugs: opts.slugs });
     if (!jsonMode) log(formatManagedStaleExtraction(r, false, false));
     else if (!opts.quiet) process.stdout.write(formatManagedStaleExtraction(r, false, true) + '\n');
     return { linksCreated: r.created, timelineCreated: r.timeline, pagesProcessed: r.pages, staleRemaining: r.remaining + (r.mentions?.remaining ?? 0),
@@ -2197,8 +2196,8 @@ export async function extractStaleFromDB(
   const crossSource = await isCrossSourceLinksEnabled(engine);
   // #4611: mirrors extractLinksFromDB — configured default, resolved once.
   const linkDefaultSourceId = await resolveLinkFallbackDefault(engine);
-  // Nothing link-stale: skip the whole-brain resolver reads; the mention pass still runs.
-  const [readAt, allRefs] = [await wantedReadAt(engine), totalStale ? await engine.listAllPageRefs() : []];
+  const hasWork = totalStale > 0 || Boolean(opts.slugs?.length && sourceIdFilter);
+  const [readAt, allRefs] = [await wantedReadAt(engine), hasWork ? await engine.listAllPageRefs() : []];
   const allSlugs = new Set<string>();
   const slugToSources = new Map<string, string[]>();
   for (const ref of allRefs) {
@@ -2212,13 +2211,13 @@ export async function extractStaleFromDB(
   const federatedSourceIds = new Set(
     (await loadAllSources(engine, { federatedOnly: true })).map(source => source.id),
   );
-  const targetMetadata = new Map((totalStale ? await loadLinkPageMetadata(engine) : []).map(p => [`${p.source_id}\0${p.slug}`, p]));
+  const targetMetadata = new Map((hasWork ? await loadLinkPageMetadata(engine) : []).map(p => [`${p.source_id}\0${p.slug}`, p]));
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   progress.start('extract.stale', totalStale);
 
   const startMs = Date.now();
-  const linkDeadline = await linkPhaseDeadline(engine, sourceIdFilter, startMs, catchUp ? undefined : timeBudgetMs);
+  const linkDeadline = opts.mentions === false ? (catchUp ? Infinity : startMs + timeBudgetMs) : await linkPhaseDeadline(engine, sourceIdFilter, startMs, catchUp ? undefined : timeBudgetMs);
   let afterPageId = 0;
   let linksCreated = 0, timelineCreated = 0, pagesProcessed = 0;
   let skippedAttendanceIncomplete = 0;
@@ -2236,16 +2235,10 @@ export async function extractStaleFromDB(
   const unknownSource: UnknownSourceSkip[] = [];
   const contentFailures: string[] = [];
 
-  const wantedEnabled = await isWantedPagesEnabled(engine);
-  const plannerTick = await plannerStatsForLinkDrain(engine, async () => totalStale);
-  for (;;) {
-    await plannerTick(pagesProcessed);
-    const rows = await engine.listStalePagesForExtraction({
-      batchSize: STALE_BATCH_SIZE, afterPageId, sourceId: sourceIdFilter, versionTs, wantedProducers,
-    });
-    if (rows.length === 0) break;
-    await loadSourceLinkPacks(engine, rows.map(page => page.source_id), packs);
-
+  const wantedEnabled = await isWantedPagesEnabled(engine), maxPages = opts.maxPages ?? Infinity, done = new Set<string>();
+  let attempted = 0; const plannerTick = await plannerStatsForLinkDrain(engine, async () => totalStale);
+  const processBatch = async (batch: Array<{ slug: string; source_id: string; stampIso: string }>) => {
+    await loadSourceLinkPacks(engine, batch.map(page => page.source_id), packs);
     const timelineRows: TimelineBatchInput[] = [];
     const processedRefs: Array<{ slug: string; source_id: string; extractedAt: string }> = [];
     const attendanceBlocked: Array<{ slug: string; source_id: string; revision: string }> = [];
@@ -2253,23 +2246,16 @@ export async function extractStaleFromDB(
       for (let i = 0; i < timelineRows.length; i += BATCH_SIZE) {
         timelineCreated += await addProjectedTimelineBatch(engine, timelineRows.slice(i, i + BATCH_SIZE), { auditSite: 'extract.stale' });
       }
-      // Stamp LAST, directly (not the swallowing stampExtracted) so a stamp
-      // failure surfaces instead of looping forever.
       await engine.markPagesExtractedBatch(processedRefs, new Date().toISOString());
       await engine.markPagesAttendanceBlocked(attendanceBlocked);
     };
-
     try {
-      for (const page of rows) {
+      for (const page of batch) {
         const pack = packs.get(page.source_id);
-        if (!pack) {
-          if (sourceIdFilter) throw new Error('Cannot extract links: active schema pack is unavailable.');
-          packUnavailable = true;
-          continue;
-        }
+        if (!pack) { if (sourceIdFilter) throw new Error('Cannot extract links: active schema pack is unavailable.'); packUnavailable = true; continue; }
         const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
-        if (!snapshot) { skippedConcurrentWrite++; continue; } // deleted since the stale scan: nothing to stamp
-        // A segmented body is read block by block (page-body/segment-links.ts, segmentedTimelineText), never as one string.
+        if (!snapshot) { skippedConcurrentWrite++; continue; }
+        if (isQuarantined(snapshot.page.frontmatter)) continue;
         const fullContent = isSegmentedPage(snapshot.page) ? null : snapshot.page.compiled_truth + '\n' + snapshot.page.timeline;
         const linkRows: LinkBatchInput[] = [];
         if (!resolvers.has(page.source_id)) resolvers.set(page.source_id, makeResolver(engine, { mode: 'batch', sourceId: page.source_id }));
@@ -2279,7 +2265,6 @@ export async function extractStaleFromDB(
             page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           return !resolved.ok ? undefined : targetSlug === page.slug && resolved.toSourceId === page.source_id ? snapshot.page.type : targetMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type;
         } };
-        // #7357: a page whose own content the reader refuses (a run over the block bound) is reported and stays stale; the sweep goes on.
         const extracted: Awaited<ReturnType<typeof extractSegmentedPageLinks>> | null = await (fullContent === null
           ? extractSegmentedPageLinks(engine, { ...withoutBody(snapshot.page), id: Number(snapshot.page.id), slug: page.slug, source_id: page.source_id }, resolver, { ...pageLinkOpts, temporal: true })
           : extractPageLinks(page.slug, fullContent, snapshot.page.frontmatter, snapshot.page.type, resolver, pageLinkOpts)).catch((error: unknown) => {
@@ -2289,22 +2274,10 @@ export async function extractStaleFromDB(
           return null;
         });
         if (!extracted) continue;
-        if (!extracted.attendanceComplete) {
-          skippedAttendanceIncomplete++;
-          attendanceBlocked.push({ slug: page.slug, source_id: page.source_id, revision: snapshot.revision });
-          continue;
-        }
+        if (!extracted.attendanceComplete) { skippedAttendanceIncomplete++; attendanceBlocked.push({ slug: page.slug, source_id: page.source_id, revision: snapshot.revision }); continue; }
         for (const c of extracted.candidates) {
-          const r = resolveCandidateSources(
-            c, page.slug, page.source_id, allSlugs, slugToSources,
-            federatedSourceIds.has(page.source_id),
-            { crossSource, defaultSourceId: linkDefaultSourceId },
-          );
-          if (!r.ok) {
-            if (r.reason === 'cross_source') skippedCrossSource++;
-            else skippedMissingTarget++;
-            continue;
-          }
+          const r = resolveCandidateSources(c, page.slug, page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
+          if (!r.ok) { if (r.reason === 'cross_source') skippedCrossSource++; else skippedMissingTarget++; continue; }
           linkRows.push(resolvedLinkCandidate(c, page.slug, page.source_id, r));
         }
         const origin = { slug: page.slug, sourceId: page.source_id, expectedRevision: snapshot.revision, sourceIncarnation: snapshot.sourceIncarnation };
@@ -2315,9 +2288,7 @@ export async function extractStaleFromDB(
         const linkOpts = { includeFrontmatter, lineGrammar: grammar, expectedEndpoints: capturedLinkEndpoints(linkRows, targetMetadata, origin),
           wanted: { producers: includeFrontmatter ? ['body', 'frontmatter'] as const : ['body'] as const, rows: wanted, readAt },
           ...(extracted.temporalBody ? { temporalBody: extracted.temporalBody } : {}) };
-        const stampIso = page.updated_at.getTime() >= Date.parse(versionTs) ? page.updated_at_iso : versionTs;
         const written = await replaceDerivedLinksDeferringConflicts(engine, origin, linkRows, linkOpts);
-        // Settings moved, or a concurrent writer moved the page or an endpoint (#6272): not stamped, re-extracts next run.
         if (written === 'settings_changed') { skippedChanged++; continue; }
         if (written === 'concurrent_write') { skippedConcurrentWrite++; continue; }
         if ('unknownSource' in written) { unknownSource.push({ slug: page.slug, source_id: page.source_id, missing_source: written.unknownSource }); continue; }
@@ -2325,51 +2296,49 @@ export async function extractStaleFromDB(
         const timelineText = fullContent ?? await segmentedTimelineText(engine, snapshot.page);
         await retractRemovedTimelineEntries(engine, page.slug, page.source_id, timelineText, { expectedRevision: snapshot.revision });
         for (const entry of typeof timelineText === 'string' ? parseTimelineEntries(timelineText) : timelineText.entries) {
-          // #3957: carry the parsed source label — omitting it wrote source=''
-          // while the FS path wrote the split label, so the same bullet
-          // extracted via both paths duplicated under the (page_id, date,
-          // summary, source) dedup index.
           timelineRows.push({ slug: page.slug, date: entry.date, source: entry.source, summary: entry.summary, detail: entry.detail || '', source_id: page.source_id });
         }
-        // EVERY processed page is stamped (incl. zero-link pages). D4 race fix:
-        // stamp with the row's READ updated_at, NOT now() — a concurrent edit
-        // landing between this SELECT and the stamp advances updated_at past the
-        // stamped value, so the page stays stale and re-extracts next run instead
-        // of being marked fresh-with-stale-content.
-        //
-        // #1768: stamp the FULL-µs `updated_at_iso` (projected via to_char), NOT
-        // `page.updated_at.toISOString()` — the JS Date is ms-truncated, so the
-        // µs-precision DB updated_at stayed strictly greater and the page never
-        // cleared on Postgres. Stamping the exact value makes them equal.
-        //
-        // BUT the stamp must also clear the version-staleness clause
-        // (`links_extracted_at < versionTs`). A page whose updated_at predates
-        // versionTs would otherwise be stamped below the threshold and read as
-        // stale forever — a permanent re-extract loop that never clears the lag.
-        // GREATEST(updated_at, versionTs) preserves the race semantics (a real
-        // future edit advances updated_at > versionTs >= stamp → re-extracts)
-        // while lifting old pages to the threshold so they clear.
-        processedRefs.push({ slug: page.slug, source_id: page.source_id, extractedAt: stampIso });
+        processedRefs.push({ slug: page.slug, source_id: page.source_id, extractedAt: page.stampIso });
       }
     } catch (error) {
-      // S4 (#6228): links and timeline both ran for every page in
-      // processedRefs, so keep them before rethrowing; the next run resumes at
-      // the failing page instead of redoing (and re-failing) the whole batch.
-      await flushBatch().catch(() => { /* the original error is the one to report */ });
+      await flushBatch().catch(() => {});
       throw error;
     }
     await flushBatch();
-
     pagesProcessed += processedRefs.length;
     progress.tick(processedRefs.length);
-    afterPageId = rows[rows.length - 1]!.id;
-
-    if (Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
+  };
+  if (opts.slugs?.length && sourceIdFilter) {
+    const refs = [...new Set(opts.slugs)].map(slug => ({ slug, source_id: sourceIdFilter }));
+    const stamps = await snapshotStampTimes(engine, refs);
+    const prioritized = refs.flatMap(r => { const stampIso = stamps.get(`${r.source_id}\0${r.slug}`); return stampIso ? [{ ...r, stampIso }] : []; });
+    for (let i = 0; i < prioritized.length && attempted < maxPages; i += STALE_BATCH_SIZE) {
+      if (Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
+      await plannerTick(pagesProcessed);
+      const batch = prioritized.slice(i, i + Math.min(STALE_BATCH_SIZE, maxPages - attempted));
+      for (const p of batch) done.add(`${p.source_id}\0${p.slug}`);
+      attempted += batch.length;
+      await processBatch(batch);
+      if (attempted >= maxPages || Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
+    }
+  }
+  while (!budgetHit && attempted < maxPages) {
+    await plannerTick(pagesProcessed);
+    const rows = await engine.listStalePagesForExtraction({ batchSize: STALE_BATCH_SIZE, afterPageId, sourceId: sourceIdFilter, versionTs, wantedProducers });
+    if (rows.length === 0) break;
+    const unseen = rows.filter(p => !done.has(`${p.source_id}\0${p.slug}`));
+    const take = unseen.slice(0, Math.max(0, maxPages - attempted));
+    afterPageId = take.length > 0 && take.length < unseen.length ? take[take.length - 1]!.id : rows[rows.length - 1]!.id;
+    if (take.length === 0) { if (Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; } continue; }
+    for (const p of take) done.add(`${p.source_id}\0${p.slug}`);
+    attempted += take.length;
+    await processBatch(take.map(p => ({ slug: p.slug, source_id: p.source_id, stampIso: p.updated_at.getTime() >= Date.parse(versionTs) ? p.updated_at_iso : versionTs })));
+    if (attempted >= maxPages || Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
   }
 
   progress.finish();
   if (packUnavailable) throw new Error('Cannot extract links: active schema pack is unavailable.');
-  const mentions = await runMentionPass(engine, { sourceId: sourceIdFilter, ...(catchUp ? {} : { deadline: opts.signal?.aborted ? 0 : startMs + timeBudgetMs }) });
+  const mentions: MentionPassResult = opts.mentions === false ? { pages: 0, created: 0, removed: 0, skipped: 0, aliasPages: 0, remaining: 0, state: 'disabled' } : await runMentionPass(engine, { sourceId: sourceIdFilter, ...(catchUp ? {} : { deadline: opts.signal?.aborted ? 0 : startMs + timeBudgetMs }) });
   const staleRemaining = await engine.countStalePagesForExtraction({ sourceId: sourceIdFilter, versionTs, wantedProducers }) + mentions.remaining;
   const counts = opts.quiet ? null : await staleExtractionCounts(engine, sourceIdFilter);
 
