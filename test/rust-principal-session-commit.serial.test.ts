@@ -1,0 +1,112 @@
+/**
+ * Multi-user write transactions of a principal session on a real Rust store. The session's gate runs once, before the
+ * call; a change to the brain owner or to the key that lands after the gate and before the transaction commits must
+ * not let the write through: the transaction refuses `permission_denied` and keeps nothing. Two points in time are
+ * covered: after the gate and before the transaction opens, and while the transaction's callback runs.
+ *
+ * Needs the addon `bun run rust:build` writes (or GBRAIN_TEST_RUST_ENGINE_ADDON).
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { openPrincipalSession } from '../src/core/rust-engine/principal-session.ts';
+import { hashToken } from '../src/core/utils.ts';
+import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
+
+if (!existsSync(rustArmAddonPath()) && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+
+let saved: string | undefined;
+let engine: RustEngine;
+let dir: string;
+const ids: Record<string, string> = {};
+
+const store = () => engine.openStore('principal-commit-test');
+const page = { type: 'note', title: 'Mid call', compiled_truth: 'written by a session call', frontmatter: {} } as never;
+const code = async (p: Promise<unknown>) => { try { await p; return 'ok'; } catch (e) { return (e as { code?: string }).code ?? String(e); } };
+/** A config write that does not go through the engine's re-entry guard, so a transaction's callback can run it. */
+const nativeSetConfig = (key: string, value: string) => (store().brain as unknown as { setConfig(k: string, v: string): Promise<unknown> }).setConfig(key, value);
+
+async function token(name: string, secret: string, member: string): Promise<string> {
+  const row = { name, token_hash: hashToken(secret), scopes: ['read', 'write'], permissions: {}, member_id: member };
+  return (await (engine as unknown as { insertAccessToken(r: unknown): Promise<{ id: string }> }).insertAccessToken(row)).id;
+}
+
+beforeAll(async () => {
+  saved = process.env.GBRAIN_RUST_MULTIUSER;
+  delete process.env.GBRAIN_RUST_MULTIUSER;
+  dir = mkdtempSync(join(tmpdir(), 'gbrain-principal-commit-'));
+  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: rustArmAddonPath() } });
+  engine = openRustEngine({ addon, databasePath: join(dir, 'db') });
+  await engine.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
+  await engine.initSchema();
+  for (const id of ['owner-example', 'alice-example']) {
+    await engine.insertAccessMember({ id, displayName: null, email: null, kind: 'person' as never, groups: [], bindTokenId: null });
+  }
+  await engine.setConfig('access.owner_member', 'owner-example');
+  ids.owner = await token('owner-key', 'secret-owner', 'owner-example');
+  ids.alice = await token('alice-key', 'secret-alice', 'alice-example');
+  // The mode is the store's own answer at open: reopen with the switch set.
+  await engine.disconnect();
+  process.env.GBRAIN_RUST_MULTIUSER = '1';
+  await engine.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
+  expect(store().multiuser).toBe(true);
+});
+
+afterAll(async () => {
+  await engine?.disconnect();
+  rmSync(dir, { recursive: true, force: true });
+  if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+});
+
+describe('a write transaction of a principal session', () => {
+  test('commits while nothing about the session changed', async () => {
+    const session = await openPrincipalSession(store(), 'secret-owner');
+    try {
+      await session.run('put_page', { readOnly: false }, () => engine.transaction(async (tx) => { await tx.putPage('notes/calm', page); }));
+    } finally { session.release(); }
+    expect((await engine.getPage('notes/calm'))?.slug).toBe('notes/calm');
+  });
+
+  test('an owner change after the gate and before the transaction opens refuses it and writes nothing', async () => {
+    const session = await openPrincipalSession(store(), 'secret-owner');
+    try {
+      const outcome = await code(session.run('put_page', { readOnly: false }, async () => {
+        await engine.setConfig('access.owner_member', 'alice-example');
+        return engine.transaction(async (tx) => { await tx.putPage('notes/before-open', page); });
+      }));
+      expect(outcome).toBe('permission_denied');
+    } finally { session.release(); await engine.setConfig('access.owner_member', 'owner-example'); }
+    expect(await engine.getPage('notes/before-open')).toBeNull();
+  });
+
+  test('an owner change while the transaction runs refuses its commit and writes nothing', async () => {
+    const session = await openPrincipalSession(store(), 'secret-owner');
+    try {
+      let runs = 0;
+      const outcome = await code(session.run('put_page', { readOnly: false }, () => engine.transaction(async (tx) => {
+        runs++;
+        await tx.putPage('notes/mid-call', page);
+        if (runs === 1) await nativeSetConfig('access.owner_member', 'alice-example');
+      })));
+      expect(outcome).toBe('permission_denied');
+    } finally { session.release(); await engine.setConfig('access.owner_member', 'owner-example'); }
+    expect(await engine.getPage('notes/mid-call')).toBeNull();
+  });
+
+  test('a key revoked while the transaction runs refuses its commit and writes nothing', async () => {
+    const session = await openPrincipalSession(store(), 'secret-alice');
+    try {
+      let runs = 0;
+      const outcome = await code(session.run('put_page', { readOnly: false }, () => engine.transaction(async (tx) => {
+        runs++;
+        await tx.putPage('notes/revoked-mid-call', page);
+        if (runs === 1) await (store().brain as unknown as { revokeAccessToken(id: string): Promise<unknown> }).revokeAccessToken(ids.alice);
+      })));
+      expect(outcome).toBe('permission_denied');
+    } finally { session.release(); }
+    expect(await engine.getPage('notes/revoked-mid-call')).toBeNull();
+  });
+});
