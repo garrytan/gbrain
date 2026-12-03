@@ -423,6 +423,7 @@
     "gbrain doctor --source",
     "gbrain doctor --target-score",
     "gbrain doctor --tier",
+    "gbrain doctor --verbose",
     "gbrain doctor --yes",
     "gbrain entity --name",
     "gbrain entity --names",
