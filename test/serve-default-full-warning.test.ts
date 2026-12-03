@@ -1,7 +1,7 @@
 /**
  * Bare `gbrain serve` (no --surface, no GBRAIN_SURFACE, no config mcp_surface) still defaults to
  * the full surface for backward compatibility, but emits a clear stderr warning pointing callers
- * at `--surface core` (24 memory tools, <5K tokens) and `gbrain config set mcp_surface core`.
+ * at `--surface core` (25 memory tools, <5K tokens) and `gbrain config set mcp_surface core`.
  * Explicit --surface full / --surface core / GBRAIN_SURFACE / config mcp_surface stay silent.
  * Stdout stays pure JSON-RPC in every mode.
  */
@@ -78,7 +78,7 @@ describe('gbrain serve bare-default warning and --surface core stdio round-trip'
     expect(res.stderr).not.toContain('[gbrain serve] WARNING:');
   }, 90_000);
 
-  test('--surface core lists the exact 24 core memory tools with no warning and refuses non-core ops', async () => {
+  test('--surface core lists the exact 25 core memory tools with no warning and refuses non-core ops', async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: ['--no-env-file', CLI, 'serve', '--surface', 'core'],
@@ -106,18 +106,42 @@ describe('gbrain serve bare-default warning and --surface core stdio round-trip'
     }
   }, 90_000);
 
-  test('config mcp_surface=full silences the bare-serve warning', async () => {
+  test('gbrain config set mcp_surface core writes the file plane so bare serve switches to core silently, and unset restores full', async () => {
     const cfgPath = join(home, '.gbrain', 'config.json');
     const orig = readFileSync(cfgPath, 'utf8');
+    const runCfg = async (args: string[]) => {
+      const proc = Bun.spawn([process.execPath, '--no-env-file', CLI, 'config', ...args], {
+        cwd: home, env: baseEnv as Record<string, string>, stdin: Bun.file('/dev/null'), stdout: 'pipe', stderr: 'pipe',
+      });
+      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      return { code, stdout, stderr };
+    };
     try {
-      const parsed = JSON.parse(orig) as Record<string, unknown>;
-      parsed.mcp_surface = 'full';
-      writeFileSync(cfgPath, JSON.stringify(parsed, null, 2));
-      const res = await probeServe([]);
-      expect(res.stderr).toContain('[gbrain serve] surface=full (source: config)');
-      expect(res.stderr).not.toContain('[gbrain serve] WARNING:');
+      const bad = await runCfg(['set', 'mcp_surface', 'bogus']);
+      expect(bad.code).not.toBe(0);
+      expect(bad.stderr).toContain('verbs, core, starter or full');
+
+      const setCore = await runCfg(['set', 'mcp_surface', 'core']);
+      expect(setCore.code, setCore.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(cfgPath, 'utf8')).mcp_surface).toBe('core');
+
+      const servedCore = await probeServe([]);
+      expect(servedCore.tools.map(t => t.name).sort()).toEqual([...CORE_OPS].sort());
+      expect(servedCore.stderr).toContain('[gbrain serve] surface=core (source: config)');
+      expect(servedCore.stderr).not.toContain('[gbrain serve] WARNING:');
+
+      const setFull = await runCfg(['set', 'mcp_surface', 'full']);
+      expect(setFull.code, setFull.stderr).toBe(0);
+      const servedFull = await probeServe([]);
+      expect(servedFull.tools.length).toBeGreaterThan(150);
+      expect(servedFull.stderr).toContain('[gbrain serve] surface=full (source: config)');
+      expect(servedFull.stderr).not.toContain('[gbrain serve] WARNING:');
+
+      const unset = await runCfg(['unset', 'mcp_surface']);
+      expect(unset.code, unset.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(cfgPath, 'utf8')).mcp_surface).toBeUndefined();
     } finally {
       writeFileSync(cfgPath, orig);
     }
-  }, 90_000);
+  }, 120_000);
 });

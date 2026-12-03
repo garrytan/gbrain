@@ -228,7 +228,7 @@ ADMIN
   storage status [--repo <path>]     Storage tier status and health
         [--json]                     (git-tracked vs supabase-only)
   serve                              MCP server (stdio)
-    --surface verbs|core|starter|full  Tool surface: 7 memory verbs, ~24-tool core
+    --surface verbs|core|starter|full  Tool surface: 7 memory verbs, 25-tool core
                                      memory profile (<5K tokens), starter, or full
                                      (bare serve defaults to full with a warning).
     --advertise verbs|core|starter|full  List only this surface in tools/list (plus

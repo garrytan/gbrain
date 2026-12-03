@@ -6503,7 +6503,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "enum": [
           "verbs",
-          "core",
           "starter",
           "full"
         ],

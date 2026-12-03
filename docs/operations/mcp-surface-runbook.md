@@ -25,13 +25,13 @@ widen it:
 | 4 | `full` (emits a stderr warning naming `--surface core`) | `default` |
 
 `serve` logs `surface=<x> (source: …)` on stderr (bare `serve` also warns that
-`full` loads ~200 tools and recommends `--surface core`, 24 tools under 5K tokens);
+`full` loads ~200 tools and recommends `--surface core`, 25 tools under 5K tokens);
 `whoami`, `gbrain://capabilities`, and `gbrain_status` report `surface` and
 `surface_source`. Invalid `GBRAIN_SURFACE` logs to stderr and emits one
 `surface_env_invalid` notice. `serve --http` ignores `GBRAIN_SURFACE`.
 
 **Registrations.** Every stdio registration uses `registrationProfile(harness)`
-in `src/core/mcp-registration.ts`: Codex pins `core` (24 pure memory tools,
+in `src/core/mcp-registration.ts`: Codex pins `core` (25 pure memory tools,
 <5K tokens); Claude Code, opencode, and others pin `starter --advertise verbs`;
 the plugins keep `full`. `gbrain config set mcp.default_surface_<claude_code|codex|hermes> core|starter|full`
 overrides one harness's default (`config unset` restores it). `bootstrap hooks`

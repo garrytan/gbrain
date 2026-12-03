@@ -30,7 +30,7 @@ afterAll(() => { for (const h of homes) rmSync(h, { recursive: true, force: true
 
 type Forward = (c: GBrainConfig, name: string, args: Record<string, unknown>, o: ForwardRemoteToolOptions & { meta?: Record<string, unknown> }) => Promise<CallToolResult>;
 
-async function startBridge(over: { forward?: Forward; list?: () => Promise<RemoteToolDefs>; transport?: RemoteBridgeOptions['transport']; advertise?: RemoteBridgeOptions['advertise']; eofDrainMs?: number } = {}) {
+async function startBridge(over: { forward?: Forward; list?: () => Promise<RemoteToolDefs>; transport?: RemoteBridgeOptions['transport']; surface?: RemoteBridgeOptions['surface']; advertise?: RemoteBridgeOptions['advertise']; eofDrainMs?: number } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-bridge-unit-'));
   homes.push(home);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -38,7 +38,7 @@ async function startBridge(over: { forward?: Forward; list?: () => Promise<Remot
   const exits: number[] = [];
   const stdin = Object.assign(new EventEmitter(), { isTTY: over.eofDrainMs === undefined });
   await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(cfg, {
-    installFatalHandlers: false, mcpStdio: false, eofDrainMs: over.eofDrainMs ?? 0, ...(over.advertise ? { advertise: over.advertise } : {}),
+    installFatalHandlers: false, mcpStdio: false, eofDrainMs: over.eofDrainMs ?? 0, ...(over.surface ? { surface: over.surface } : {}), ...(over.advertise ? { advertise: over.advertise } : {}),
     transport: over.transport ?? (() => serverSide),
     lifecycle: { stdin: stdin as never, signals: new EventEmitter() as never, log: (m: string) => { logs.push(m); }, exit: (c?: number) => { exits.push(c ?? 0); },
       getParentPid: () => 1, probeWatchdog: () => false },
@@ -268,4 +268,57 @@ describe('request_tools schemas the host describes enter the bridge tool list', 
       } finally { await b.close(); }
     });
   }
+});
+
+describe('core surface bridge enforces parameter narrowing and omits request_tools hints', () => {
+  const fullHostTools: RemoteToolDefs = {
+    server: HOST,
+    tools: [
+      {
+        name: 'get_page',
+        description: 'Read a page',
+        inputSchema: {
+          type: 'object' as const,
+          properties: {
+            slug: { type: 'string' },
+            include_deleted: { type: 'boolean' },
+          },
+          required: ['slug'],
+        },
+      },
+      { name: 'get_health', description: 'Health check', inputSchema: { type: 'object' as const } },
+      { name: 'request_tools', description: 'Discover tools', inputSchema: { type: 'object' as const } },
+    ],
+  };
+
+  test('strips full-only params from listed schemas and refuses them locally without forwarding', async () => {
+    let forwarded = 0;
+    const b = await startBridge({
+      surface: 'core',
+      list: async () => fullHostTools,
+      forward: async () => { forwarded++; return { content: [{ type: 'text', text: '{}' }] }; },
+    });
+    try {
+      const listed = (await b.client.listTools()).tools;
+      expect(listed.map(t => t.name)).toEqual(['get_page']);
+      const props = (listed[0]!.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
+      expect(Object.keys(props)).toEqual(['slug']);
+
+      const badParam = await b.client.callTool({ name: 'get_page', arguments: { slug: 'a', include_deleted: true } });
+      expect(badParam.isError).toBe(true);
+      expect(body(badParam).code).toBe('param_not_on_surface');
+      expect(JSON.stringify(badParam)).not.toContain('request_tools');
+      expect(forwarded).toBe(0);
+
+      const hiddenTool = await b.client.callTool({ name: 'get_health', arguments: {} });
+      expect(hiddenTool.isError).toBe(true);
+      expect(body(hiddenTool).code).toBe('unknown_tool');
+      expect(JSON.stringify(hiddenTool)).not.toContain('request_tools');
+      expect(forwarded).toBe(0);
+
+      const ok = await b.client.callTool({ name: 'get_page', arguments: { slug: 'a' } });
+      expect(ok.isError ?? false).toBe(false);
+      expect(forwarded).toBe(1);
+    } finally { await b.close(); }
+  });
 });

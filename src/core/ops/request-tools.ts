@@ -201,7 +201,7 @@ const request_tools: Operation = {
     },
     surface: {
       type: 'string',
-      enum: ['verbs', 'core', 'starter', 'full'],
+      enum: ['verbs', 'starter', 'full'],
       description: 'stdio: this session only.',
     },
   },
@@ -229,10 +229,10 @@ const request_tools: Operation = {
     // ── persist branch ({surface}) ──────────────────────────────────────
     if (p.surface !== undefined) {
       const requested = p.surface as string;
-      if (!isMcpSurface(requested)) {
+      if (requested !== 'verbs' && requested !== 'starter' && requested !== 'full') {
         // Backstop for direct handler calls — MCP dispatch already rejects
         // via the enum in validateParams (invalid_params naming the valid set).
-        throw invalidParam(ctx, 'request_tools', 'surface', 'surface must be one of: verbs, core, starter, full (got an unrecognized value)', { choices: ['verbs', 'core', 'starter', 'full'] });
+        throw invalidParam(ctx, 'request_tools', 'surface', 'surface must be one of: verbs, starter, full (got an unrecognized value)', { choices: ['verbs', 'starter', 'full'] });
       }
       const clientId = ctx.auth?.clientId;
       if (!clientId && ctx.transport === 'stdio' && ctx.stdioSurface) return widenStdioSession(ctx, requested);

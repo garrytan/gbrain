@@ -28,11 +28,11 @@ import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
 import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
 import { VERSION } from '../version.ts';
-import { hiddenToolHint } from './hidden-tool-hint.ts';
+import { hiddenToolHint, paramNotOnSurface } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
 import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
-import { clampSurface, createStdioSurfaceState, isMcpSurface, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, type McpSurface } from './surface.ts';
+import { clampSurface, createStdioSurfaceState, filterOpsForSurface, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, type McpSurface } from './surface.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 
 /** The client name the host sees. Not the thin client's, so the host serves the lean rows and windowed pages any remote agent gets. */
@@ -133,6 +133,18 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     log(`${BRIDGE_LOG_PREFIX} --source-guard: write routing follows this client's source grant on the brain host; the bridge enforces nothing locally`);
   }
 
+  /** Intersect a host tool schema's properties/required with this session's narrowed surface params. */
+  const narrowToolSchema = (tool: Tool, op: OperationMeta | undefined): Tool => {
+    if (session.surface === 'full' || !op) return tool;
+    const listed = filterOpsForSurface([op], session.surface)[0];
+    const schema = tool.inputSchema as { properties?: Record<string, unknown>; required?: unknown[] } | undefined;
+    if (!listed || !schema || typeof schema !== 'object' || !schema.properties || typeof schema.properties !== 'object') return tool;
+    const allowed = listed.params;
+    const properties = Object.fromEntries(Object.entries(schema.properties).filter(([k]) => k in allowed));
+    const required = Array.isArray(schema.required) ? schema.required.filter((k): k is string => typeof k === 'string' && k in allowed) : undefined;
+    return { ...tool, inputSchema: { ...schema, properties, ...(required !== undefined ? { required } : {}) } as Tool['inputSchema'] };
+  };
+
   /** The host's tools for this token that this session may call, before the advertise listing. */
   const callableTools = (defs: RemoteToolDefs): Tool[] => {
     const all = [...defs.tools, ...[...revealedDefs.values()].filter(r => !defs.tools.some(t => t.name === r.name))];
@@ -145,7 +157,9 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       for (const n of unknown) warnedUnknown.add(n);
       log(`${BRIDGE_LOG_PREFIX} not listing ${unknown.length} host tool(s) this gbrain does not know under a narrowed surface: ${unknown.join(', ')}`);
     }
-    return hostTools.filter(t => byName.has(t.name) && (!session.allowedOps || session.allowedOps.has(t.name)));
+    return hostTools
+      .filter(t => byName.has(t.name) && (!session.allowedOps || session.allowedOps.has(t.name)))
+      .map(t => narrowToolSchema(t, byName.get(t.name)));
   };
   const listedTools = async (defs: RemoteToolDefs): Promise<Tool[]> => {
     const callable = callableTools(defs);
@@ -188,9 +202,9 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   /** `request_tools {surface}` is this session's own widen (never forwarded, so nothing is written on the host). */
   const widenSession = async (args: Record<string, unknown>): Promise<CallToolResult> => {
     const requested = args.surface;
-    if (!isMcpSurface(requested)) {
-      return bridgeRefusal({ code: 'invalid_params', message: 'request_tools surface must be one of: verbs, core, starter, full.', why: 'The bridge widens its own session surface and knows only these four.',
-        suggestion: 'Call request_tools {"surface":"core"}, {"surface":"starter"} or {"surface":"full"}.' }, render) as CallToolResult;
+    if (requested !== 'verbs' && requested !== 'starter' && requested !== 'full') {
+      return bridgeRefusal({ code: 'invalid_params', message: 'request_tools surface must be one of: verbs, starter, full.', why: 'The bridge widens its own session surface and knows only these three.',
+        suggestion: 'Call request_tools {"surface":"starter"} or {"surface":"full"}.' }, render) as CallToolResult;
     }
     const persistent = `For a lasting change, set GBRAIN_SURFACE=${requested} in the env of this harness's MCP server entry for gbrain (or edit its --surface) and start a new session.`;
     session.widenAllowed = await sessionWidenAllowed(null, cfg);
@@ -295,11 +309,18 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
         return bridgeRefusal({ code: 'unknown_tool', message: `${name} is not a tool this connection can call.`, why: `${name} runs only on the brain host itself, so no remote connection reaches it.`,
           suggestion: 'Call request_tools for the tools this connection can call.' }, render) as CallToolResult;
       }
+      const canWiden = session.widenAllowed && (!session.allowedOps || session.allowedOps.has('request_tools'));
       if (session.allowedOps && !session.allowedOps.has(name)) {
-        const hint = hiddenToolHint(op as Operation | undefined, { transport: 'stdio', remote: true, surface: session.surface, allowedOps: session.allowedOps, readOnly: false }, session.widenAllowed);
+        const hint = hiddenToolHint(op as Operation | undefined, { transport: 'stdio', remote: true, surface: session.surface, allowedOps: session.allowedOps, readOnly: false }, canWiden);
         return bridgeRefusal({ code: 'unknown_tool', message: `${name} is not in this session's '${session.surface}' tool surface.`,
           why: hint ? 'The bridge was started with a narrower --surface (or GBRAIN_SURFACE) than the brain host grants.' : `${name} is not a tool this connection can call.`,
           suggestion: hint?.suggestion ?? 'Call request_tools for the tools this connection can call.', ...(hint ? { fix: hint.fix } : {}) }, render) as CallToolResult;
+      }
+      if (op && session.surface !== 'full') {
+        const paramRefusal = paramNotOnSurface(op as Operation, args, { transport: 'stdio', surface: session.surface, ceiling: 'full', canWiden, isCallable: render.isCallable });
+        if (paramRefusal) {
+          return bridgeRefusal({ code: paramRefusal.code, message: paramRefusal.message, why: paramRefusal.why ?? paramRefusal.message, suggestion: paramRefusal.suggestion ?? '', ...(paramRefusal.fix ? { fix: paramRefusal.fix } : {}) }, render) as CallToolResult;
+        }
       }
       if (meta !== undefined && !isPlainObject(meta)) {
         return bridgeRefusal({ code: 'invalid_params', message: 'Request-level _meta must be a JSON object, so the bridge did not relay this call.',

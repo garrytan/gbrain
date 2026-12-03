@@ -64,7 +64,7 @@ gbrain serve --surface starter --advertise verbs   # Claude Code default (Codex 
 
 Works with Claude Code, Codex, Cursor, and any stdio MCP client on PGLite or Postgres
 ([setup guide](../guides/setup.md)). Four surfaces stack monotonically: `verbs` (7 memory
-verbs — [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md)), `core` (24 pure memory tools,
+verbs — [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md)), `core` (25 pure memory tools,
 <5K tokens, Codex default), `starter` (daily-driver set; `--advertise verbs` lists the
 verbs plus `correct` and `request_tools`), and `full` (every op). Bare `gbrain serve`
 defaults to `full` and prints a stderr warning pointing at `--surface core`.

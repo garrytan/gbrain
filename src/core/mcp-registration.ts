@@ -38,7 +38,7 @@ export interface RegistrationProfile { surface: McpSurface; advertise: McpSurfac
 export const STARTER_PROFILE: Readonly<RegistrationProfile> = Object.freeze({ surface: 'starter', advertise: 'verbs' });
 
 /**
- * The ~24-tool memory core, listed in full (`serve --surface core`):
+ * The 25-tool memory core, listed in full (`serve --surface core`):
  * for hosts like Codex that do not reload their tool list after
  * `request_tools`, keeping tools/list well under 5K tokens while exposing
  * everyday memory, search, page, graph and correction tools directly.
@@ -51,7 +51,7 @@ export const FULL_PROFILE: Readonly<RegistrationProfile> = Object.freeze({ surfa
 /**
  * The default each harness ships with. Codex registers core: Codex does not
  * reload its tool list after `request_tools`, while full (~200 tools) costs
- * ~45K-50K tokens per turn; core lists the ~24 memory tools directly under 5K
+ * ~45K-50K tokens per turn; core lists the 25 memory tools directly under 5K
  * tokens. Every other harness keeps starter listing the verbs.
  */
 const SHIPPED_DEFAULT: Readonly<Partial<Record<RegistrationHarness, 'core' | 'starter' | 'full'>>> = { codex: 'core' };

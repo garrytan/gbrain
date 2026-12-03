@@ -50,7 +50,7 @@ export function isBrainFirstHarness(v: string | undefined): v is BrainFirstHarne
 }
 
 /** How the agent reaches the brain, which decides the tool names the block uses. */
-export type BrainFirstAccess = { kind: 'mcp'; server: string; surface?: McpSurface; serves?: 'several' } | { kind: 'cli'; launcher: string };
+export type BrainFirstAccess = { kind: 'mcp'; server: string; surface?: McpSurface; serves?: 'several'; cliLauncher?: string } | { kind: 'cli'; launcher: string };
 
 /** GST-363: on a brain that serves several people the connection is bound to the person asking, so the agent does no scoping of its own. */
 export const SERVES_SEVERAL_LINE = 'This connection reads only what the person asking may read.';

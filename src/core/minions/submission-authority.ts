@@ -14,6 +14,7 @@ import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { parseStoredActor } from '../access/actor-model.ts';
 import { discoverGitRoot } from '../sync-git.ts';
+import { isMcpSurface } from '../../mcp/surface.ts';
 import type { MinionJob } from './types.ts';
 
 export const REMOTE_JOB_NAMES = ['sync', 'import', 'lint', 'lint-fix'] as const;
@@ -99,7 +100,7 @@ export function parseSubmissionAuthority(value: unknown): SubmissionAuthority | 
         !Array.isArray(g.allowedTools) || !g.allowedTools.length || !g.allowedTools.every(v => typeof v === 'string' && v.length) ||
         !Array.isArray(g.allowedSlugPrefixes) || !g.allowedSlugPrefixes.every(v => typeof v === 'string') ||
         actingForInvalid(g) ||
-        (g.surface !== undefined && !['verbs', 'starter', 'full'].includes(g.surface as string)) ||
+        (g.surface !== undefined && !isMcpSurface(g.surface)) ||
         typeof a.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(a.payloadHash)) return null;
     return structuredClone(a) as unknown as RemoteAgentAuthority;
   }

@@ -21,7 +21,7 @@ Flags:
                        entry (default: GBRAIN_SURFACE, then the surface already registered,
                        then the harness default. Claude Code and Hermes: starter with only the
                        memory verbs and request_tools listed (serve --surface starter
-                       --advertise verbs). Codex: core (~24 memory tools, <5K tokens), because
+                       --advertise verbs). Codex: core (25 memory tools, <5K tokens), because
                        Codex does not reload its tool list; a Codex entry that follows the
                        default moves with it on a re-run, a pinned one stays. config
                        mcp.default_surface_<harness> core|starter|full turns a harness's default).

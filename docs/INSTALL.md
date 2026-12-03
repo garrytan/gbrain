@@ -136,7 +136,7 @@ gbrain setup claude-code   # Claude Code
 gbrain setup codex         # Codex
 ```
 
-The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (seven memory verbs plus `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (24 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` for every operation or `--surface verbs` for the seven verbs ([MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). Full walkthrough: **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
+The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (seven memory verbs plus `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (25 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` for every operation or `--surface verbs` for the seven verbs ([MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). Full walkthrough: **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
 
 ## 3. MCP server (any MCP client)
 

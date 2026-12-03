@@ -1,5 +1,5 @@
 /**
- * Codex's default registration is CORE_PROFILE (serve --surface core, 24 pure memory tools, <5K tokens).
+ * Codex's default registration is CORE_PROFILE (serve --surface core, 25 pure memory tools, <5K tokens).
  * Because core is strictly narrower than starter and omits request_tools, mcp.allow_session_widen = false
  * does not need to downgrade Codex or open the brain database. Explicit mcp.default_surface_codex overrides
  * (core | starter | full) still take effect without opening the brain, and readSessionWidenDb still reads

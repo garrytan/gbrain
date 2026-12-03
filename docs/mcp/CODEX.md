@@ -94,7 +94,7 @@ resolution order: `$GBRAIN_BIN` → `~/.bun/bin/gbrain` → `gbrain` on PATH —
 sanctioned install location is preferred over PATH so a stray `gbrain` earlier
 on PATH can't shadow it).
 `full` exposes every operation (the plugin keeps it because plugin updates
-rewrite existing installs, while `gbrain setup codex` registers `core`, 24
+rewrite existing installs, while `gbrain setup codex` registers `core`, 25
 memory tools under 5K tokens). Set `GBRAIN_SURFACE=core` (or `starter` /
 `verbs`) in the launch env to narrow the plugin. Unlike the OpenClaw bundle,
 the plugin ships host-side skills too — a plugin user IS the brain host.
@@ -288,7 +288,7 @@ codex mcp remove gbrain
   your host supports one.
 - Local stdio also works on the same machine:
   `gbrain setup codex` registers `serve --surface core` behind gbrain's launcher so the session directory's
-  `bunfig.toml` and `.env` never load. `core` lists 24 pure memory tools (<5K
+  `bunfig.toml` and `.env` never load. `core` lists 25 pure memory tools (<5K
   tokens, ~90% fewer prompt tokens than `full`) directly because Codex does not
   reload its tool list after `request_tools`. Pin another surface with
   `gbrain setup codex --surface full` or `--surface starter --advertise verbs`,

@@ -75,7 +75,7 @@ export function surfaceWiderThan(a: McpSurface, b: McpSurface): boolean {
  * advisor drift check once the histogram pull lands.
  */
 /**
- * The 'core' surface membership set: ~24 pure memory tools for hosts that do
+ * The 'core' surface membership set: 25 pure memory tools for hosts that do
  * not reload tool lists after `request_tools` (such as Codex), keeping the
  * serialized tools/list schema well under 5K tokens while listing every
  * everyday memory, search, page, graph, timeline, conflict and correction op
@@ -86,7 +86,7 @@ export const CORE_OPS: ReadonlySet<string> = new Set([
   ...VERB_NAMES,
   'search', 'query',
   'get_page', 'put_page', 'edit_page', 'list_pages', 'capture', 'resolve_slugs',
-  'get_backlinks', 'traverse_graph', 'entity_timeline', 'find_conflicts', 'correct',
+  'get_backlinks', 'traverse_graph', 'add_timeline_entry', 'entity_timeline', 'find_conflicts', 'correct',
   'whoami', 'memory_conversation_mode', 'get_recent_salience', 'get_write_request',
 ]);
 
@@ -178,8 +178,8 @@ export function parseSurfaceFlag(args: string[]): McpSurface | null {
       throw opError('invalid_params', `--surface requires a value: verbs | core | starter | full`, 'Pass --surface verbs, --surface core, --surface starter or --surface full (default full).');
     }
     if (!isMcpSurface(raw)) {
-      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | core (the ~24 core memory ops, <5K tokens) | starter (the daily-driver ops) | full (all operations, default)`,
-        'Pass --surface verbs (the 7 memory verbs), --surface core (the ~24 core memory ops), --surface starter or --surface full (all operations, default).');
+      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | core (the 25 core memory ops, <5K tokens) | starter (the daily-driver ops) | full (all operations, default)`,
+        'Pass --surface verbs (the 7 memory verbs), --surface core (the 25 core memory ops), --surface starter or --surface full (all operations, default).');
     }
   }
   return (values as McpSurface[]).reduce(minSurface);
@@ -561,9 +561,12 @@ export async function clientAdvertisedSurface(
  */
 const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct']);
 
+/** Surfaces that include request_tools and can therefore narrow tools/list without stranding callable ops. */
+const SURFACE_HAS_DISCOVERY: Readonly<Record<McpSurface, boolean>> = { verbs: false, core: false, starter: true, full: true };
+
 /** The tools to list: the callable set narrowed to the advertised surface (never wider), plus ALWAYS_LISTED. */
 export function advertisedOps<T extends OperationMeta>(callable: T[], callableSurface: McpSurface, advertised: McpSurface | null): T[] {
-  if (!advertised || !surfaceWiderThan(callableSurface, advertised)) return callable;
+  if (!advertised || !SURFACE_HAS_DISCOVERY[callableSurface] || !surfaceWiderThan(callableSurface, advertised)) return callable;
   const listed = new Set(filterOpsForSurface(callable, advertised).map(op => op.name));
   return callable.filter(op => listed.has(op.name) || ALWAYS_LISTED.has(op.name));
 }

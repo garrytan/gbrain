@@ -4,7 +4,7 @@ import { isUndefinedColumnError } from '../utils.ts';
 import { assertValidSlugPrefixes, pgArray } from './encoding.ts';
 import { rescopeClientGrantInTransaction } from './service.ts';
 import type { GrantPatch, GrantProfileId } from './model.ts';
-import type { INSTALL_SURFACE_SET_BY } from '../../mcp/surface.ts';
+import { isMcpSurface, type INSTALL_SURFACE_SET_BY } from '../../mcp/surface.ts';
 
 export interface RescopeClientOptions {
   sourceId?: string;
@@ -49,12 +49,11 @@ export async function rescopeOAuthClient(sql: SqlQuery, clientId: string, opts: 
       }
       for (const s of federatedRead) assertValidSourceId(s);
     }
-    // WP4: only the three known surfaces are OPERATOR-writable here; the
+    // WP4: only the known surfaces are OPERATOR-writable here; the
     // column value space stays open (amendment 18) for future tier writers,
     // but this surface validates so a typo'd rescope fails loud, not silent.
-    if (surface !== undefined && surface !== null
-        && surface !== 'verbs' && surface !== 'starter' && surface !== 'full') {
-      throw new Error(`--surface must be verbs | starter | full | clear (got "${String(surface)}")`);
+    if (surface !== undefined && surface !== null && !isMcpSurface(surface)) {
+      throw new Error(`--surface must be verbs | core | starter | full | clear (got "${String(surface)}")`);
     }
     // v0.42.72.0: bound_slug_prefixes rescope, so channel-membership churn
     // (the qm-harness roster case) updates the write fence in place instead

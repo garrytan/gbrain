@@ -695,7 +695,7 @@ function checkMcpSurface(): VerifyCheck {
           `--surface full) or \`gbrain config set mcp_surface full\`.`,
       };
     }
-    return { id, ok: true, detail: `mcp_surface: ${surface ?? 'full (default)'} — full op surface for registrations` };
+    return { id, ok: true, detail: `mcp_surface: ${surface ?? 'full (default)'} — ${surface === 'core' ? 'core memory op surface' : 'full op surface'} for registrations` };
   } catch (e) {
     return { id, ok: true, warn: true, detail: `mcp_surface config unreadable: ${(e as Error).message}` };
   }
