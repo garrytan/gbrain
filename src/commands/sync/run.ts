@@ -19,7 +19,7 @@ import {
 import type { SyncEmbedBackfillOutcome } from '../../core/sync-embed-backfill.ts';
 import { runBreakLock } from '../../core/sync-lock.ts';
 import { automaticSyncSkip, isSyncDisabledConfig } from '../../core/sync-policy.ts';
-import { assertSyncAnchorAbsolute, syncAnchorRelativeError } from '../../core/sync-applicability.ts';
+import { assertManagedRepoPathApplicable, assertSyncAnchorAbsolute, syncAnchorRelativeError, syncContentDirectory } from '../../core/sync-applicability.ts';
 import { composeAbortSignals } from '../../core/sync-reconcile.ts';
 import { acknowledgeFailures, unacknowledgedSyncFailures } from '../../core/sync.ts';
 import type { SyncResult, SyncOpts } from '../sync.ts';
@@ -147,7 +147,7 @@ export async function runSyncInner(engine: BrainEngine, args: string[], opts: { 
 }
 
 async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnType<typeof parseSyncFlags>, opts: { ownSignals?: boolean } = {}): Promise<void> {
-  const { repoPath, dryRun, skipFailed, syncAll, jsonOut } = flags;
+  const { repoPath, dryRun, skipFailed, syncAll, jsonOut, noExtract, noSchemaPack } = flags;
   let { noEmbed } = flags;
   const fanout = parseSyncFanoutFlags(args, syncAll);
   await refuseManagedForbiddenFlags(engine, flags, args);
@@ -160,10 +160,23 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
   // never reached, and "Already up to date." leaves the log untouched. Both
   // doctor and printSyncResult instruct users to run --skip-failed in
   // exactly this case, so the flag has to handle stale entries up-front.
-  const cli = await resolveCliSyncSource(engine, args, { repoPath, syncAll, dryRun, jsonOut, noEmbed });
+  const cli = await resolveCliSyncSource(engine, args, {
+    repoPath,
+    srcSubpath: fanout.srcSubpath,
+    exclude: fanout.excludePatterns.length > 0 ? fanout.excludePatterns : undefined,
+    includeHidden: fanout.includeHiddenPatterns.length > 0 ? fanout.includeHiddenPatterns : undefined,
+    syncAll,
+    dryRun,
+    jsonOut,
+    noEmbed,
+    noExtract,
+    noSchemaPack,
+  });
   const { sourceId, companyPolicy, embeddingCredentialError } = cli;
   noEmbed = cli.noEmbed;
-  await implyManagedNoPull(engine, flags, syncAll ? null : sourceId);
+  if (syncAll || !(await syncContentDirectory(engine, { sourceId, repoPath }))) {
+    await implyManagedNoPull(engine, flags, syncAll ? null : sourceId);
+  }
 
   // --skip-failed: acknowledge pre-existing unacked failures BEFORE the sync
   // runs, not only ones the current run produces. Without this, the common
@@ -285,9 +298,9 @@ async function runSyncBreakLock(
 async function resolveCliSyncSource(
   engine: BrainEngine,
   args: string[],
-  input: { repoPath: string | undefined; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean },
+  input: { repoPath: string | undefined; srcSubpath?: string; exclude?: string[]; includeHidden?: string[]; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean; noExtract?: boolean; noSchemaPack?: boolean },
 ): Promise<{ sourceId: string; companyPolicy: Awaited<ReturnType<typeof getCompanyBrainProfile>> | null; noEmbed: boolean; embeddingCredentialError: Error | undefined }> {
-  const { repoPath, syncAll, dryRun, jsonOut } = input;
+  const { repoPath, srcSubpath, exclude, includeHidden, syncAll, dryRun, jsonOut, noExtract, noSchemaPack } = input;
   let { noEmbed } = input;
   // v0.18.0 Step 5: --source resolves to a sources(id) row. Falls back
   // to pre-v0.17 global config (sync.repo_path + sync.last_commit) when
@@ -348,6 +361,20 @@ async function resolveCliSyncSource(
       }
       embeddingCredentialError = error instanceof Error ? error : new Error(String(error));
     }
+  }
+  if (!syncAll && repoPath && await readManagedMode(engine)) {
+    await assertManagedRepoPathApplicable(engine, {
+      sourceId,
+      repoPath,
+      srcSubpath,
+      exclude,
+      includeHidden,
+      noEmbed,
+      noExtract,
+      noSchemaPack,
+      dryRun,
+      explicitSource: Boolean(explicitSource),
+    });
   }
   if (resolved.tier === 'sole_non_default') {
     const nudge = formatSoleNonDefaultNudge(sourceId);
