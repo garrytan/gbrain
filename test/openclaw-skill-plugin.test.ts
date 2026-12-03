@@ -11,7 +11,7 @@
  * off; the plugin under Node injects the pinned block and up to 3 suggestions
  * on live turns, nothing on shadow, internal or off turns, commits a retried
  * turn once, refuses a library writable by others, gives up on a stuck worker
- * within the deadline and logs each miss; a catalog over 500 skills (by its
+ * within the deadline and logs each miss; a catalog over 200 skills (by its
  * receipt) gets the 100 ms warm deadline and a smaller one keeps 50 ms; a
  * brainless home stays brainless.
  * PR 2: a skill OpenClaw hides from the agent's model, or does not list, is
@@ -33,7 +33,7 @@ import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { OPENCLAW_LOG_READ_CAP, openclawAgentPolicy, openclawCatalogName, readOpenclawLogTail } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
-import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
 import { SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST } from '../src/core/setup/openclaw-send-guard.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 
@@ -180,7 +180,7 @@ let assertActiveCalls = 0;
 const h = {};
 m.register({ on: (e, f) => { h[e] = f; } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-await sleep(500);
+await sleep(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 worker startup wait in ms, unrelated to catalog threshold
 const out = [];
 const logLineCount = () => { try { return readdirSync(process.env.DRIVE_LOG_DIR).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(process.env.DRIVE_LOG_DIR, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
 const waitForLogLines = async (n) => { const deadline = Date.now() + 30_000; while (logLineCount() < n && Date.now() < deadline) await sleep(20); };
@@ -313,7 +313,7 @@ describe.skipIf(!NODE)('gbrain setup openclaw --skill-loading', () => {
   });
 
   test('an openclaw call killed at its timeout says so, so the refusal names the stall', () => {
-    const hung = runOpenclawCli(['sh', '-c', 'echo started; exec sleep 5'], 500);
+    const hung = runOpenclawCli(['sh', '-c', 'echo started; exec sleep 5'], 500); // pregate-literal: LARGE_CATALOG_SKILLS=500 CLI timeout in ms, unrelated to catalog threshold
     expect(hung).toMatchObject({ ok: false, stdout: 'started\n' });
     expect(hung.output.split('\n').at(-1)).toBe('timed out after 0.5 s');
     expect(runOpenclawCli(['sh', '-c', 'echo done'], 5_000)).toEqual({ ok: true, output: 'done', stdout: 'done\n' });
@@ -1892,7 +1892,7 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
     expect(Date.now() - t0).toBeLessThan(30_000);
   });
 
-  test('a catalog over 500 skills gets the 100 ms warm deadline: a 65 ms resolve is suggested and committed there, times out on a smaller catalog, and a wedged worker still times out and commits nothing', async () => {
+  test('a catalog over 200 skills gets the 100 ms warm deadline: a 65 ms resolve is suggested and committed there, times out on a smaller catalog, and a wedged worker still times out and commits nothing', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
     const commits = join(b.root, 'commits');
@@ -1968,7 +1968,7 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
     expect(readFileSync(b.calls, 'utf8').slice(before.length).split('\n').filter((l) => l && !l.startsWith('skills list') && !l.startsWith('gateway call skills.status'))).toEqual([]);
   });
 
-  test('reports p50, p95 and p99 turn durations and names the deadline it judges misses against: 50 ms, 100 ms once the catalog holds more than 500 skills', async () => {
+  test('reports p50, p95 and p99 turn durations and names the deadline it judges misses against: 50 ms, 100 ms once the catalog holds more than 200 skills', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'shadow']), 0);
     const dir = join(gbrainHome(b), 'skill-index', 'logs');
@@ -1997,6 +1997,12 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
     writeFileSync(receipt, JSON.stringify(r));
     const rebuilt = await doctor();
     expect(rebuilt.details.openclaw.agents[0].deadline_ms).toBe(LARGE_CATALOG_DEADLINE_MS);
+    // Pre-v16 running gateway (v15) still enforces the legacy 500-skill threshold, so a 201..500 catalog reports 50 ms until upgraded.
+    const savedBeforeV15 = readFileSync(file, 'utf8');
+    writeFileSync(file, savedBeforeV15 + JSON.stringify({ at: new Date(Date.now() + 1000).toISOString(), plugin: OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1, agent: 'main', outcome: 'no_match', ms: 2 }) + '\n');
+    const preUpgrade = await doctor();
+    expect(preUpgrade.details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
+    writeFileSync(file, savedBeforeV15);
     expect(rebuilt.message).toContain('missed the 50 ms deadline');
     for (let i = 0; i < 10; i++) write(LARGE_CATALOG_DEADLINE_MS, 'error', { code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
     const large = await doctor();
@@ -2034,7 +2040,7 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
     const doctor = async () => JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
     const old = await doctor();
     expect(old).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: 8 } } });
-    expect(old.message).toContain('catalogs over 500 skills');
+    expect(old.message).toContain(`catalogs over ${LARGE_CATALOG_SKILLS} skills`);
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
     expect(readFileSync(index, 'utf8')).toContain(current);
     expect((await doctor()).details.code).not.toBe('skill_resolver_plugin_outdated');
@@ -2706,7 +2712,7 @@ describe.skipIf(!NODE)('GST-4608: rebuild_cause + debounce, opt-in cron/relay re
         return Response.json({
           content: [{ type: 'text', text: '{"needed": true, "skills": ["calendar-sync"]}' }],
           stop_reason: 'end_turn',
-          usage: { input_tokens: 500, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          usage: { input_tokens: 500, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, // pregate-literal: LARGE_CATALOG_SKILLS=500 mock token usage fixture, unrelated to catalog threshold
         });
       },
     });
@@ -2722,7 +2728,7 @@ const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
 const h = {};
 m.register({ on: (e, f) => { h[e] = f; } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-await sleep(500);
+await sleep(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 worker startup wait in ms, unrelated to catalog threshold
 const out = [];
 const logLineCount = () => { try { return readdirSync(process.env.DRIVE_LOG_DIR).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(process.env.DRIVE_LOG_DIR, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
 const waitForLogLines = async (n) => { const deadline = Date.now() + 30_000; while (logLineCount() < n && Date.now() < deadline) await sleep(20); };
@@ -2834,7 +2840,7 @@ process.exit(0);
       const logDir = join(gbrainHome(b), 'skill-index', 'logs');
       const todayFile = join(logDir, 'openclaw-' + new Date().toISOString().slice(0, 10) + '.jsonl');
       const savedLog = readFileSync(todayFile, 'utf8');
-      writeFileSync(todayFile, savedLog + JSON.stringify({ at: new Date().toISOString(), plugin: OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1, agent: 'main', outcome: 'no_match', ms: 2 }) + '\n');
+      writeFileSync(todayFile, savedLog + JSON.stringify({ at: new Date().toISOString(), plugin: OPENCLAW_ROUTER_PLUGIN_VERSION - 1, agent: 'main', outcome: 'no_match', ms: 2 }) + '\n');
       const docPreRestart = await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: { ...b.env, ...apiEnv } });
       expect(JSON.parse(docPreRestart.stdout).checks[0].details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
       writeFileSync(todayFile, savedLog);
@@ -2866,5 +2872,208 @@ process.exit(0);
     } finally {
       srv.stop(true);
     }
+  });
+
+  test('resolve turn logs include timing split (worker_wait_ms, rank_ms, cold) across spawn, warm turns, index reload, and timeouts without leaking turn text', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const secretTurn = 'canary-turn-text-must-never-appear-in-logs';
+    drive(b, [
+      ['turn', { text: 'triage the email inbox ' + secretTurn, session: 'agent:main:s-split-1' }],
+      ['turn', { text: 'sync my calendar events', session: 'agent:main:s-split-2' }],
+    ], undefined, { DRIVE_LOG_LINES: '2' });
+    const firstTwo = logLines(b).filter((l) => l.session_class !== undefined);
+    expect(firstTwo).toHaveLength(2);
+    expect(firstTwo[0]).toMatchObject({ cold: true });
+    expect(firstTwo[1]).toMatchObject({ cold: false });
+    for (const row of firstTwo) {
+      expect(typeof row.worker_wait_ms).toBe('number');
+      expect(Number.isFinite(row.worker_wait_ms) && row.worker_wait_ms >= 0).toBe(true);
+      expect(typeof row.rank_ms).toBe('number');
+      expect(Number.isFinite(row.rank_ms) && row.rank_ms >= 0).toBe(true);
+      expect(JSON.stringify(row)).not.toContain(secretTurn);
+    }
+
+    // Rebuilding the catalog in-place (changing receipt.json + index.bin on disk) marks the next resolve cold, then warm again.
+    const beforeReload = logLines(b).length;
+    const script = join(b.root, 'drive-reload.mjs');
+    writeFileSync(script, String.raw`
+import { pathToFileURL } from 'node:url';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [dir, receiptPath, fixturePath, logDir, targetLines] = process.argv.slice(2);
+const real = JSON.parse(readFileSync(fixturePath, 'utf8'));
+const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
+const h = {};
+m.register({ on: (e, f) => { h[e] = f; } });
+const turn = (text, s) => h.before_prompt_build({ prompt: text, messages: [] }, { ...real.first_turn.ctx, runId: 'r-' + s, sessionKey: 'agent:main:' + s, inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } });
+await turn('triage the email inbox', 'rl-1');
+await turn('sync my calendar events', 'rl-2');
+// Mutate receipt.json size so catalog signature changes (simulating index reload).
+const r = readFileSync(receiptPath, 'utf8');
+writeFileSync(receiptPath, r + ' ');
+await turn('deploy the service now', 'rl-3');
+await turn('triage the email inbox again', 'rl-4');
+const lineCount = () => { try { return readdirSync(logDir).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(logDir, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
+const deadline = Date.now() + 10_000;
+while (lineCount() < Number(targetLines) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 20));
+process.exit(0);
+`);
+    const reloadRun = Bun.spawnSync([NODE!, script, pluginDir(b), receipt, join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'), join(gbrainHome(b), 'skill-index', 'logs'), String(beforeReload + 4)], {
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '2000' },
+      stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
+    });
+    expect(reloadRun.exitCode, reloadRun.stderr.toString()).toBe(0);
+    const reloadRows = logLines(b).slice(beforeReload).filter((l) => l.session_class !== undefined);
+    expect(reloadRows.map((row) => row.cold)).toEqual([true, false, true, false]);
+
+    // Timeout turns log worker_wait_ms, rank_ms: null, and cold without hanging.
+    const slowLib = 'export const GBRAIN_VERSION = "test";\nexport async function resolveSkills() { await new Promise((r) => setTimeout(r, 400)); return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\nexport async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const sha = createHash('sha256').update(slowLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), slowLib, { mode: 0o644 });
+    const st = readState(b);
+    st.library_sha256 = sha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const beforeTimeout = logLines(b).length;
+    drive(b, [['turn', { text: 'triage the email inbox', session: 'agent:main:s-to' }]], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '50', DRIVE_LOG_LINES: String(beforeTimeout + 1) });
+    const toRow = logLines(b).slice(beforeTimeout).find((l) => l.outcome === 'timeout');
+    expect(toRow).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', rank_ms: null, cold: true });
+    expect(typeof toRow.worker_wait_ms).toBe('number');
+    expect(toRow.worker_wait_ms).toBeGreaterThanOrEqual(0);
+
+    // Mid-resolve catalog mutation (rebuild completing while a turn awaits) must not mark the new generation warm; next turn still logs cold: true.
+    const mutateLib = 'import { readFileSync, writeFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\nlet mutated = false;\n'
+      + 'export function openCatalog() { return { async resolve(input) { if (!mutated && !input?.shadow) { mutated = true; const p = ' + JSON.stringify(receipt) + '; writeFileSync(p, readFileSync(p, "utf8") + " "); } return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }, close() {} }; }\n'
+      + 'export async function resolveSkills() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const mutSha = createHash('sha256').update(mutateLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', mutSha + '.mjs'), mutateLib, { mode: 0o644 });
+    st.library_sha256 = mutSha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const beforeMut = logLines(b).length;
+    drive(b, [
+      ['turn', { text: 'triage email turn one', session: 'agent:main:s-mut-1' }],
+      ['turn', { text: 'triage email turn two', session: 'agent:main:s-mut-2' }],
+      ['turn', { text: 'triage email turn three', session: 'agent:main:s-mut-3' }],
+    ], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '2000', DRIVE_LOG_LINES: String(beforeMut + 3) });
+    const mutRows = logLines(b).slice(beforeMut).filter((l) => l.session_class !== undefined);
+    expect(mutRows.map((row) => row.cold)).toEqual([true, true, false]);
+
+    // Overlapping gen-A/gen-B turns: a slow gen-A turn finishing after a fast gen-B turn must not overwrite gen-B's signature.
+    const overlapLib = 'import { readFileSync, writeFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\nlet realCalls = 0;\n'
+      + 'export function openCatalog() { return { async resolve(input) { if (!input?.shadow) { realCalls++; if (realCalls === 1) { const p = ' + JSON.stringify(receipt) + '; writeFileSync(p, readFileSync(p, "utf8") + " "); await new Promise((r) => setTimeout(r, 150)); } } return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }, close() {} }; }\n'
+      + 'export async function resolveSkills() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const ovSha = createHash('sha256').update(overlapLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', ovSha + '.mjs'), overlapLib, { mode: 0o644 });
+    st.library_sha256 = ovSha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const beforeOv = logLines(b).length;
+    const ovScript = join(b.root, 'drive-overlap.mjs');
+    writeFileSync(ovScript, String.raw`
+import { pathToFileURL } from 'node:url';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [dir, fixturePath, logDir, targetLines] = process.argv.slice(2);
+const real = JSON.parse(readFileSync(fixturePath, 'utf8'));
+const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
+const h = {};
+m.register({ on: (e, f) => { h[e] = f; } });
+await new Promise((r) => setTimeout(r, 300));
+const turn = (text, s) => h.before_prompt_build({ prompt: text, messages: [] }, { ...real.first_turn.ctx, runId: 'ov-' + s, sessionKey: 'agent:main:' + s, inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } });
+const pA = turn('first turn slow gen A', 'ov-a');
+await new Promise((r) => setTimeout(r, 40));
+await turn('second turn fast gen B', 'ov-b');
+await pA;
+await turn('third turn warm gen B', 'ov-c');
+const lineCount = () => { try { return readdirSync(logDir).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(logDir, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
+const deadline = Date.now() + 10_000;
+while (lineCount() < Number(targetLines) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+process.exit(0);
+`);
+    const ovRun = Bun.spawnSync([NODE!, ovScript, pluginDir(b), join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'), join(gbrainHome(b), 'skill-index', 'logs'), String(beforeOv + 3)], {
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '2000' },
+      stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
+    });
+    expect(ovRun.exitCode, ovRun.stderr.toString()).toBe(0);
+    const ovRows = logLines(b).slice(beforeOv).filter((l) => l.session_class !== undefined);
+    expect(ovRows).toHaveLength(3);
+    expect(ovRows.at(-1)?.cold).toBe(false);
+
+    // Live worker handle cache is LRU-bounded to 16 catalogs and closes evicted handles so agent churn cannot leak file descriptors.
+    const lruMarker = join(b.root, 'lru-events.jsonl');
+    const lruLib = 'import { appendFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\n'
+      + 'export function openCatalog(catalogs) { const cat = catalogs[0]; appendFileSync(' + JSON.stringify(lruMarker) + ', JSON.stringify({ op: "open", cat }) + "\\n"); return { async resolve() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }, close() { appendFileSync(' + JSON.stringify(lruMarker) + ', JSON.stringify({ op: "close", cat }) + "\\n"); } }; }\n'
+      + 'export async function resolveSkills() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const lruSha = createHash('sha256').update(lruLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', lruSha + '.mjs'), lruLib, { mode: 0o644 });
+    const lruState = readState(b);
+    lruState.library_sha256 = lruSha;
+    for (let i = 0; i < 18; i++) {
+      lruState.agents['a' + i] = { ...lruState.agents.main, catalog: 'openclaw-a' + i };
+    }
+    writeFileSync(statePath(b), JSON.stringify(lruState));
+    const beforeLru = logLines(b).length;
+    const lruSteps: Array<[string, Record<string, unknown>]> = [];
+    for (let i = 0; i < 18; i++) lruSteps.push(['turn', { text: 'check workflow ' + i, session: 'agent:a' + i + ':s1', ctx: { agentId: 'a' + i } }]);
+    lruSteps.push(['turn', { text: 'recheck evicted catalog', session: 'agent:a0:s2', ctx: { agentId: 'a0' } }]);
+    drive(b, lruSteps, undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '2000', DRIVE_LOG_LINES: String(beforeLru + 19) });
+    const lruEvents = readFileSync(lruMarker, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { op: string; cat: string });
+    const closedCats = lruEvents.filter((e) => e.op === 'close').map((e) => e.cat);
+    expect(closedCats.length).toBeGreaterThanOrEqual(2);
+    expect(closedCats).toContain('openclaw-a0');
+    const lruRows = logLines(b).slice(beforeLru).filter((l) => l.session_class !== undefined);
+    expect(lruRows.at(-1)?.cold).toBe(true);
+  });
+
+  test('register() triggers non-blocking background boot warm-up of worker and active catalogs, and survives warm-up errors cleanly', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const marker = join(b.root, 'warm-events.jsonl');
+    const warmLib = 'import { appendFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\n'
+      + 'export function openCatalog(catalogs) { return { async resolve(input, opts) { await new Promise((r) => setTimeout(r, 120)); appendFileSync(' + JSON.stringify(marker) + ', JSON.stringify({ catalogs, offline: !!opts?.offline, msg: input?.message }) + "\\n"); return { output: { block: "<skills>email-triage</skills>", suggestions: [{ name: "email-triage", path: null, match_strength: "name" }], deduped: [], meta: {} } }; }, close() {} }; }\n'
+      + 'export async function resolveSkills() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const sha = createHash('sha256').update(warmLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), warmLib, { mode: 0o644 });
+    const st = readState(b);
+    st.library_sha256 = sha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+
+    // Full registration returns immediately (before the 120 ms warm completes), then completes warm in background before any turn.
+    const probe = join(b.root, 'boot-warm.mjs');
+    writeFileSync(probe, String.raw`
+import { pathToFileURL } from 'node:url';
+import { existsSync, readFileSync } from 'node:fs';
+const [dir, markerPath] = process.argv.slice(2);
+const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
+m.register({ on() {} });
+const doneSync = existsSync(markerPath);
+const deadline = Date.now() + 10_000;
+while (!existsSync(markerPath) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+console.log(JSON.stringify({ doneSync, events: existsSync(markerPath) ? readFileSync(markerPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [] }));
+process.exit(0);
+`);
+    const r = Bun.spawnSync([NODE!, probe, pluginDir(b), marker], { env: { PATH: b.env.PATH!, HOME: b.home }, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    const out = JSON.parse(r.stdout.toString().trim().split('\n').at(-1)!);
+    expect(out.doneSync).toBe(false);
+    expect(out.events).toEqual([{ catalogs: ['openclaw-main'], offline: true, msg: 'ok' }]);
+
+    // Bounded failure handling: if openCatalog throws during boot warm-up, register() does not throw and turns still run via fallback.
+    const crashWarmLib = 'export const GBRAIN_VERSION = "test";\nlet calls = 0;\n'
+      + 'export function openCatalog() { return { async resolve(_input, opts) { calls++; if (opts?.offline) throw new Error("boom during boot warm"); return { output: { block: "<skills>email-triage</skills>", suggestions: [{ name: "email-triage", path: null, match_strength: "name" }], deduped: [], meta: {} } }; }, close() {} }; }\n'
+      + 'export async function resolveSkills() { return { output: { block: "<skills>email-triage</skills>", suggestions: [{ name: "email-triage", path: null, match_strength: "name" }], deduped: [], meta: {} } }; }\n'
+      + 'export async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';
+    const crashSha = createHash('sha256').update(crashWarmLib).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', crashSha + '.mjs'), crashWarmLib, { mode: 0o644 });
+    st.library_sha256 = crashSha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const beforeFault = logLines(b).length;
+    const faultOut = drive(b, [['turn', { text: 'triage the email inbox', session: 'agent:main:s-fault' }]], undefined, { DRIVE_LOG_LINES: String(beforeFault + 1) });
+    expect(faultOut[0]?.appendContext).toContain('email-triage');
+    expect(logLines(b).slice(beforeFault).some((l) => l.code === 'skill_resolver_worker_crash')).toBe(false);
   });
 });
