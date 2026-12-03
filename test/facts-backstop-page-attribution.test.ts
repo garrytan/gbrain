@@ -22,7 +22,7 @@ test('page-write facts are never labelled user', async () => {
     blocks: [], stopReason: 'end', model: 'test:stub', providerId: 'test',
     usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
   }));
-  const ctx: FactsBackstopCtx = { engine, sourceId: 'default', sessionId: null, source: 'cli:put_page', mode: 'inline', visibility: 'world' };
+  const ctx: FactsBackstopCtx = { engine, sourceId: 'default', sessionId: null, source: 'mcp:put_page', mode: 'inline', visibility: 'world' };
   const body = 'Test run: 412 passed, 3 failed. Report covers the latest changes in the suite. '.repeat(3);
   const r = await runFactsBackstop({ slug: 'notes/agent-report-example', type: 'note', compiled_truth: body, frontmatter: {} }, ctx);
   expect(r.mode).toBe('inline');
