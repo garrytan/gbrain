@@ -269,39 +269,129 @@ describe('request_tools schemas the host describes enter the bridge tool list', 
     });
   }
 
-  test('GST-4958: non-widenable narrow bridge filters both compact (string[]) and full ({name, one_line}[]) request_tools catalogs', async () => {
+  test('GST-4958: non-widenable narrow bridge filters catalogs, resolves {area} locally without an existence oracle, strips hidden did_you_mean, and tolerates malformed groups', async () => {
     const lockedCfg = { ...cfg, mcp: { allow_session_widen: false } } as unknown as GBrainConfig;
+    const newHostNote = 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to persist a wider tool surface.';
     const compactPayload = {
       catalog: [
         { area: 'pages', one_line: 'Pages.', tools: ['get_page', 'purge_deleted_pages'] },
         { area: 'admin', one_line: 'Admin.', tools: ['get_health'] },
+        { area: 'schema', one_line: 'Schema.', tools: ['schema_lint'] },
+        { area: 'malformed', one_line: 'Bad.', tools: 'not-an-array' },
       ],
-      total_tools: 3,
-      note: 'host note',
+      total_tools: 4,
+      note: newHostNote,
     };
     const fullPayload = {
       catalog: [
         { area: 'pages', one_line: 'Pages.', tools: [{ name: 'get_page', one_line: 'Read.' }, { name: 'purge_deleted_pages', one_line: 'Purge.' }] },
         { area: 'admin', one_line: 'Admin.', tools: [{ name: 'get_health', one_line: 'Health.' }] },
+        { area: 'schema', one_line: 'Schema.', tools: [{ name: 'schema_lint', one_line: 'Lint.' }] },
+        { area: 'malformed', one_line: 'Bad.', tools: null },
       ],
-      total_tools: 3,
-      note: 'host note',
+      total_tools: 4,
+      note: newHostNote,
     };
+    const forwardedArgs: Array<Record<string, unknown>> = [];
     const b = await startBridge({
       cfg: lockedCfg,
       surface: 'starter',
-      forward: async (_c, _n, args) => ({
-        content: [{ type: 'text', text: JSON.stringify(args.detail === 'full' ? fullPayload : compactPayload) }],
-      }),
+      forward: async (_c, _n, args) => {
+        forwardedArgs.push(args);
+        if (Array.isArray(args.tools)) {
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                tools: [],
+                did_you_mean: ['get_health', 'get_page'],
+                catalog: compactPayload.catalog,
+                total_tools: 4,
+                note: `None of the requested names is a tool this connection can call. The closest callable names are in did_you_mean; the catalog lists every tool you can call. ${newHostNote}`,
+              }),
+            }],
+          };
+        }
+        return {
+          content: [{ type: 'text', text: JSON.stringify(args.detail === 'full' ? fullPayload : compactPayload) }],
+        };
+      },
     });
     try {
       const compactRes = body(await b.client.callTool({ name: 'request_tools', arguments: {} }));
       expect(compactRes.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: ['get_page'] }]);
       expect(compactRes.total_tools).toBe(1);
+      expect(compactRes.note).not.toContain('{surface:');
+      expect(compactRes.note).toContain('{area:');
 
       const fullRes = body(await b.client.callTool({ name: 'request_tools', arguments: { detail: 'full' } }));
       expect(fullRes.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: [{ name: 'get_page', one_line: 'Read.' }] }]);
       expect(fullRes.total_tools).toBe(1);
+
+      // Visible area drill-down keeps per-tool one_lines (default) or names-only (detail:'summary').
+      const pagesArea = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'pages' } }));
+      expect(pagesArea.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: [{ name: 'get_page', one_line: 'Read.' }] }]);
+      expect(pagesArea.total_tools).toBe(1);
+      expect(pagesArea.did_you_mean).toBeUndefined();
+      const pagesSummary = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'pages', detail: 'summary' } }));
+      expect(pagesSummary.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: ['get_page'] }]);
+      expect(pagesSummary.total_tools).toBe(1);
+
+      // Host-only area vs nonexistent area must be byte-identical (zero existence oracle).
+      const hiddenArea = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'schema' } }));
+      const nonexistentArea = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'zzqx_nonexistent' } }));
+      expect(hiddenArea).toEqual(nonexistentArea);
+      expect(hiddenArea.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: ['get_page'] }]);
+      expect(hiddenArea.total_tools).toBe(1);
+      expect(hiddenArea.did_you_mean).toBeUndefined();
+
+      // Typo near hidden host area must never suggest it; typo near visible area suggests only visible area.
+      const hiddenTypo = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'schemz' } }));
+      expect(hiddenTypo.did_you_mean).toBeUndefined();
+      const visibleTypo = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'pagez' } }));
+      expect(visibleTypo.did_you_mean).toEqual(['pages']);
+
+      // Host did_you_mean on {tools} misses is filtered against allowedOps (hidden get_health stripped).
+      const toolMiss = body(await b.client.callTool({ name: 'request_tools', arguments: { tools: ['get_healt'] } }));
+      expect(toolMiss.did_you_mean).toEqual(['get_page']);
+      expect(JSON.stringify(toolMiss)).not.toContain('get_health');
+
+      // Narrow bridge stripped area before relaying to host.
+      expect(forwardedArgs.every(a => a.area === undefined)).toBe(true);
+    } finally { await b.close(); }
+  });
+
+  test('GST-4958: bridge validates detail before widening, forwards detail with {surface, tools}, and avoids advertising {area}/{detail} on older hosts', async () => {
+    const seenArgs: Array<Record<string, unknown>> = [];
+    const oldHostNote = 'Call request_tools {tools: ["name", ...]} for full schemas, or {surface: "starter"|"full"} to persist a wider tool surface.';
+    const b = await startBridge({
+      surface: 'starter',
+      forward: async (_c, _n, args) => {
+        seenArgs.push(args);
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ catalog: [{ area: 'pages', tools: [{ name: 'get_page', one_line: 'Read.' }] }], total_tools: 1, note: oldHostNote }) }],
+        };
+      },
+    });
+    try {
+      // Older host without {area:} in its note: bridge note does not advertise {area} or {detail}.
+      const oldRes = body(await b.client.callTool({ name: 'request_tools', arguments: {} }));
+      expect(oldRes.note).not.toContain('{area:');
+      expect(oldRes.note).not.toContain('{detail:');
+
+      // Invalid detail with {surface: 'full'} rejects before widening the session.
+      const bad = await b.client.callTool({ name: 'request_tools', arguments: { surface: 'full', detail: 'bogus' } });
+      expect(bad.isError).toBe(true);
+      expect(body(bad).code).toBe('invalid_params');
+      // Session stayed at starter (get_health still refused by bridge).
+      const stillNarrow = await b.client.callTool({ name: 'get_health', arguments: {} });
+      expect(stillNarrow.isError).toBe(true);
+      expect(body(stillNarrow).code).toBe('unknown_tool');
+
+      // Valid {surface: 'full', tools: [], detail: 'full'} widens and forwards detail to host.
+      const ok = await b.client.callTool({ name: 'request_tools', arguments: { surface: 'full', tools: [], detail: 'full' } });
+      expect(ok.isError ?? false).toBe(false);
+      expect(seenArgs[seenArgs.length - 1]).toEqual({ tools: [], detail: 'full' });
     } finally { await b.close(); }
   });
 });

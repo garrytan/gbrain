@@ -100,6 +100,12 @@ const AREA_SUMMARIES: Readonly<Record<string, string>> = {
   timeline: 'Timelines, dated entries, and conflict checks.',
 };
 
+function areaOneLine(area: string, areaOps: Operation[]): string {
+  if (Object.hasOwn(AREA_SUMMARIES, area)) return AREA_SUMMARIES[area];
+  const fallback = firstSentenceOf(areaOps[0]?.description ?? area);
+  return fallback.length > 120 ? `${fallback.slice(0, 117)}...` : fallback;
+}
+
 function buildCatalog(ops: Operation[], full: boolean): SummaryCatalogGroup[] | FullCatalogGroup[] {
   const groups = new Map<string, Operation[]>();
   for (const op of ops) {
@@ -113,13 +119,13 @@ function buildCatalog(ops: Operation[], full: boolean): SummaryCatalogGroup[] | 
   if (full) {
     return sorted.map(([area, areaOps]) => ({
       area,
-      one_line: AREA_SUMMARIES[area] ?? firstSentenceOf(areaOps[0]?.description ?? area),
+      one_line: areaOneLine(area, areaOps),
       tools: areaOps.map(op => ({ name: op.name, one_line: firstSentenceOf(op.description) })),
     }));
   }
   return sorted.map(([area, areaOps]) => ({
     area,
-    one_line: AREA_SUMMARIES[area] ?? firstSentenceOf(areaOps[0]?.description ?? area),
+    one_line: areaOneLine(area, areaOps),
     tools: areaOps.map(op => op.name),
   }));
 }
@@ -306,7 +312,9 @@ const request_tools: Operation = {
       const surfaceChange = await request_tools.handler(ctx, { surface: p.surface }) as Record<string, unknown>;
       const changed = !surfaceChange.dry_run && (surfaceChange.persisted === true || surfaceChange.scope === 'session') && isMcpSurface(surfaceChange.surface as string);
       const described = changed ? { ...ctx, surface: surfaceChange.surface as OperationContext['surface'] } : ctx;
-      return { ...(await request_tools.handler(described, { tools: p.tools }) as Record<string, unknown>), surface_change: surfaceChange };
+      const nextParams: Record<string, unknown> = { tools: p.tools };
+      if (detailMode !== undefined) nextParams.detail = detailMode;
+      return { ...(await request_tools.handler(described, nextParams) as Record<string, unknown>), surface_change: surfaceChange };
     }
 
     // ── persist branch ({surface}) ──────────────────────────────────────
@@ -410,7 +418,9 @@ const request_tools: Operation = {
 
     const catalog = (full = detailMode === 'full') => buildCatalog(visible, full);
     const catalogNote = session
-      ? 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).'
+      ? (session.widenAllowed
+        ? 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).'
+        : 'Call request_tools {tools: ["name", ...]} for full schemas, or {area: "name"} or {detail: "full"} for per-tool summaries.')
       : 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to persist a wider tool surface for your OAuth client (within the server ceiling), then re-issue tools/list.';
 
     // ── descriptor branch (D5: read-only) ───────────────────────────────

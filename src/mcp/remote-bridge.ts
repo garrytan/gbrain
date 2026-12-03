@@ -23,6 +23,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { RenderContext } from '../core/agent-output.ts';
 import { configDir, type GBrainConfig } from '../core/config.ts';
+import { suggestNearest } from '../core/levenshtein.ts';
 import { forwardRemoteToolCall, listRemoteToolDefs, RemoteMcpError, type RemoteToolDefs } from '../core/mcp-client.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
@@ -94,6 +95,78 @@ export async function startRemoteStdioBridge(cfg: GBrainConfig, opts: RemoteBrid
   } catch (error) {
     fatal('startup', error);
   }
+}
+
+type LocalAreaFilter = { area: string; detail?: 'summary' | 'full' };
+
+function rewriteBridgeCatalogBody(
+  body: Record<string, unknown>,
+  out: Record<string, unknown>,
+  allowedOps: ReadonlySet<string> | null | undefined,
+  widenAllowed: boolean,
+  localAreaFilter?: LocalAreaFilter,
+): void {
+  if (!Array.isArray(body.catalog)) return;
+  const hostHasAreaDetail = typeof body.note === 'string' && body.note.includes('{area:');
+  const summaryHint = hostHasAreaDetail ? ', {area: "name"} or {detail: "full"} for per-tool summaries' : '';
+  const catalogNote = widenAllowed
+    ? `Call request_tools {tools: ["name", ...]} for full schemas${summaryHint}, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).`
+    : `Call request_tools {tools: ["name", ...]} for full schemas${summaryHint}.`;
+  if (!allowedOps || widenAllowed) {
+    const hostNote = typeof body.note === 'string' ? body.note : '';
+    const callIdx = hostNote.indexOf('Call request_tools ');
+    out.note = callIdx > 0 ? `${hostNote.slice(0, callIdx)}${catalogNote}` : catalogNote;
+    return;
+  }
+  type CatalogGroup = { area: string; one_line?: string; tools: unknown[] };
+  const nameOf = (t: unknown): string | null =>
+    typeof t === 'string' ? t : t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string' ? (t as { name: string }).name : null;
+  const filtered: CatalogGroup[] = [];
+  for (const g of body.catalog) {
+    if (!g || typeof g !== 'object' || typeof (g as { area?: unknown }).area !== 'string' || !Array.isArray((g as { tools?: unknown }).tools)) continue;
+    const group = g as CatalogGroup;
+    const tools = group.tools.filter(t => { const n = nameOf(t); return n !== null && allowedOps.has(n); });
+    if (tools.length > 0) filtered.push({ ...group, tools });
+  }
+  if (localAreaFilter) {
+    const match = localAreaFilter.area ? filtered.find(g => g.area === localAreaFilter.area) : undefined;
+    if (match) {
+      const tools = localAreaFilter.detail === 'summary' ? match.tools.map(t => nameOf(t)!) : match.tools;
+      out.catalog = [{ ...match, tools }];
+      out.total_tools = tools.length;
+      delete out.did_you_mean;
+      out.note = catalogNote;
+      return;
+    }
+    const projected = localAreaFilter.detail === 'full'
+      ? filtered
+      : filtered.map(g => ({ ...g, tools: g.tools.map(t => nameOf(t)!) }));
+    const visibleAreas = filtered.map(g => g.area).sort();
+    const nearest = localAreaFilter.area ? suggestNearest(localAreaFilter.area, visibleAreas) : null;
+    out.catalog = projected;
+    out.total_tools = projected.reduce((n, g) => n + g.tools.length, 0);
+    if (nearest) out.did_you_mean = [nearest];
+    else delete out.did_you_mean;
+    out.note = `${localAreaFilter.area ? 'No callable tools in that area. ' : ''}${nearest ? 'The closest available area is in did_you_mean; the' : 'The'} catalog lists every tool you can call. ${catalogNote}`;
+    return;
+  }
+  out.catalog = filtered;
+  out.total_tools = filtered.reduce((n, g) => n + g.tools.length, 0);
+  if (Array.isArray(out.did_you_mean)) {
+    const visibleAreas = new Set(filtered.map(g => g.area));
+    const dym = (out.did_you_mean as unknown[]).filter(
+      (x): x is string => typeof x === 'string' && (Array.isArray(body.tools) ? allowedOps.has(x) : visibleAreas.has(x)),
+    );
+    if (dym.length) out.did_you_mean = dym;
+    else delete out.did_you_mean;
+  }
+  if (Array.isArray(body.tools) && body.tools.length === 0) {
+    const hasDym = Array.isArray(out.did_you_mean) && out.did_you_mean.length > 0;
+    const hadMiss = typeof body.note === 'string' && body.note.startsWith('None of the requested names');
+    out.note = `${hadMiss ? 'None of the requested names is a tool this connection can call. ' : ''}${hasDym ? 'The closest callable names are in did_you_mean; the' : 'The'} catalog lists every tool you can call. ${catalogNote}`;
+    return;
+  }
+  out.note = catalogNote;
 }
 
 async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: StdioLifecycleDeps, log: (line: string) => void, home: string): Promise<void> {
@@ -192,6 +265,10 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       return bridgeRefusal({ code: 'invalid_params', message: 'request_tools surface must be one of: verbs, starter, full.', why: 'The bridge widens its own session surface and knows only these three.',
         suggestion: 'Call request_tools {"surface":"starter"} or {"surface":"full"}.' }, render) as CallToolResult;
     }
+    if (args.detail !== undefined && args.detail !== 'summary' && args.detail !== 'full') {
+      return bridgeRefusal({ code: 'invalid_params', message: 'request_tools detail must be one of: summary, full.', why: 'detail selects between the compact area summary and per-tool one-line summaries.',
+        suggestion: 'Pass detail "summary" or "full", or omit it.' }, render) as CallToolResult;
+    }
     const persistent = `For a lasting change, set GBRAIN_SURFACE=${requested} in the env of this harness's MCP server entry for gbrain (or edit its --surface) and start a new session.`;
     session.widenAllowed = await sessionWidenAllowed(null, cfg);
     if (!session.widenAllowed) {
@@ -213,25 +290,16 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
         note: `This session now serves '${target}' (tools/list_changed was sent). Call the new tools by name now; their schemas are above. Only tools the brain host grants this client are added. ${persistent}` };
     }
     if (args.tools === undefined) return { content: [{ type: 'text', text: JSON.stringify(change, null, 2) }] };
-    const described = await relay('request_tools', { tools: args.tools }, undefined, undefined);
+    const describedArgs: Record<string, unknown> = { tools: args.tools };
+    if (args.detail !== undefined) describedArgs.detail = args.detail;
+    const described = await relay('request_tools', describedArgs, undefined, undefined);
     return withBody(described, body => ({ ...body, surface_change: change }));
   };
 
   /** Rewrite a relayed request_tools answer for this session: its catalog note, and which described tools this session can call now. */
-  const sessionRequestTools = (result: CallToolResult): CallToolResult => withBody(result, body => {
+  const sessionRequestTools = (result: CallToolResult, localAreaFilter?: LocalAreaFilter): CallToolResult => withBody(result, body => {
     const out = { ...body };
-    if (Array.isArray(body.catalog)) {
-      out.note = 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).';
-      if (session.allowedOps && !session.widenAllowed) {
-        const allowed = session.allowedOps;
-        const nameOf = (t: unknown): string | null =>
-          typeof t === 'string' ? t : t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string' ? (t as { name: string }).name : null;
-        out.catalog = (body.catalog as Array<{ area: string; tools: unknown[] }>)
-          .map(g => ({ ...g, tools: g.tools.filter(t => { const n = nameOf(t); return n !== null && allowed.has(n); }) }))
-          .filter(g => g.tools.length);
-        out.total_tools = (out.catalog as Array<{ tools: unknown[] }>).reduce((n, g) => n + g.tools.length, 0);
-      }
-    }
+    rewriteBridgeCatalogBody(body, out, session.allowedOps, session.widenAllowed, localAreaFilter);
     if (Array.isArray(body.tools)) {
       const fresh = (body.tools as Tool[]).filter(t => typeof t?.name === 'string' && isPlainObject(t.inputSchema) && !hostNames.has(t.name) && !revealedDefs.has(t.name));
       for (const t of fresh) revealedDefs.set(t.name, t);
@@ -254,7 +322,19 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const relay = async (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
     const op = byName.get(name);
     const audience = meta?.on_behalf_of !== undefined;
-    const sent = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+    let localAreaFilter: LocalAreaFilter | undefined;
+    let sent = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+    if (
+      name === 'request_tools'
+      && session.allowedOps
+      && !session.widenAllowed
+      && args.tools === undefined
+      && typeof args.area === 'string'
+      && (args.detail === undefined || args.detail === 'summary' || args.detail === 'full')
+    ) {
+      localAreaFilter = { area: args.area.trim().toLowerCase(), detail: args.detail };
+      sent = { detail: args.detail === 'summary' ? 'summary' : 'full' };
+    }
     const id = nextCall++;
     if (!op || op.mutating) writes.set(id, { tool: name, ...(typeof sent.request_id === 'string' ? { requestId: sent.request_id } : {}) });
     let result: CallToolResult;
@@ -274,7 +354,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       if (audience && op && !op.mutating && !result.isError && !Array.isArray((result._meta as { access?: { audience?: unknown } } | undefined)?.access?.audience)) {
         return audienceUnsupported(undefined);
       }
-      return name === 'request_tools' && !result.isError ? sessionRequestTools(result) : result;
+      return name === 'request_tools' && !result.isError ? sessionRequestTools(result, localAreaFilter) : result;
     } catch (error) {
       const trace = writeBridgeTrace(home, error, { stage: 'read_result', tool: name });
       log(`${BRIDGE_LOG_PREFIX} code=internal_error stage=read_result tool=${name} diagnostic=${trace.id}; relayed the host's answer unchanged`);

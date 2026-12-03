@@ -279,6 +279,42 @@ describe('request_tools catalog (no args)', () => {
     expect(parsed(res).code).toBe('invalid_params');
   });
 
+  test('GST-4958: oversized {area} input short-circuits Levenshtein without stalling', async () => {
+    const huge = 'x'.repeat(250_000);
+    const t0 = performance.now();
+    const res = await dispatchToolCall(engine, 'request_tools', { area: huge }, { ...HTTP });
+    const elapsedMs = performance.now() - t0;
+    expect(res.isError ?? false).toBe(false);
+    expect(elapsedMs).toBeLessThan(200);
+    expect(parsed(res).did_you_mean).toBeUndefined();
+  });
+
+  test('GST-4958: prototype-property {area} names do not match Object.prototype keys', async () => {
+    for (const key of ['constructor', 'toString', '__proto__']) {
+      const res = await dispatchToolCall(engine, 'request_tools', { area: key }, { ...HTTP });
+      expect(res.isError ?? false).toBe(false);
+      const body = parsed(res);
+      expect(body.catalog.length).toBeGreaterThan(1);
+      expect(body.did_you_mean).toBeUndefined();
+    }
+  });
+
+  test('GST-4958: {surface, tools, detail:"full"} forwards detail when no requested tool matches', async () => {
+    const res = await dispatchToolCall(
+      engine,
+      'request_tools',
+      { surface: 'starter', tools: ['no_such_tool_999'], detail: 'full' },
+      { ...HTTP, surfaceCeiling: 'full' },
+    );
+    expect(res.isError ?? false).toBe(false);
+    const body = parsed(res);
+    expect(body.tools).toEqual([]);
+    const firstTool = (body.catalog as FullCatalogEntry[])[0]?.tools[0];
+    expect(typeof firstTool).toBe('object');
+    expect(typeof firstTool?.name).toBe('string');
+    expect(typeof firstTool?.one_line).toBe('string');
+  });
+
   test('GST-4958: area one_lines never leak names of hidden ops for restricted callers', async () => {
     // A read-only token on starter ceiling must never see hidden write/admin/full-only op names anywhere in the raw payload.
     const res = await dispatchToolCall(engine, 'request_tools', {}, {
