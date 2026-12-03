@@ -14,14 +14,18 @@
  * such as ".") is refused `sync_anchor_relative` first, because it names
  * whatever directory gbrain runs from.
  */
-import { existsSync, realpathSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import { gbrainPath, loadConfig } from './config.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import { readSyncAnchor } from './sync-anchor.ts';
 import { contentSetupKey } from './shared-skills/setup.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
+import { hasTrackedContent, inGitCheckout, underGitCheckout } from './git-remote.ts';
+import { isValidSourceId } from './source-id.ts';
+import { resolveSourceForRepoPath } from './source-resolver.ts';
+import { shellQuote } from './shell-quote.ts';
 
 /** A source whose sync root is a gbrain-owned content directory with no Git checkout. */
 export interface SyncContentDirectory {
@@ -65,7 +69,7 @@ export async function syncContentDirectory(engine: BrainEngine, opts: { sourceId
     const sourceId = opts.sourceId ?? 'default';
     const ownedBy = underGbrainContent(root) ? 'content_root' : await ownedByContentReceipt(engine, sourceId, root) ? 'receipt' : null;
     if (!ownedBy) return null;
-    const keyless = loadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+    const keyless = await isKeylessEmbedding(engine);
     return { sourceId, root, keyless, ownedBy };
   } catch {
     return null;
@@ -145,4 +149,177 @@ export async function assertSyncApplicable(engine: BrainEngine, opts: { sourceId
   await assertSyncAnchorAbsolute(engine, opts);
   const dir = await syncContentDirectory(engine, opts);
   if (dir) throw syncNotApplicableError(dir);
+}
+
+async function isKeylessEmbedding(engine: BrainEngine, noEmbed?: boolean): Promise<boolean> {
+  if (noEmbed === true) return true;
+  return loadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+}
+
+const formatArgv = (argv: readonly string[]): string => argv.map(shellQuote).join(' ');
+
+function deriveUnusedSourceId(dirPath: string, takenIds: ReadonlySet<string>): string | null {
+  const raw = basename(dirPath)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+    .replace(/-+$/g, '');
+  if (!raw) return null;
+  if (isValidSourceId(raw) && !takenIds.has(raw) && raw !== 'default') return raw;
+  for (let n = 2; n <= 99; n++) {
+    const suffix = `-${n}`;
+    const stem = raw.slice(0, 32 - suffix.length).replace(/-+$/g, '');
+    const candidate = `${stem}${suffix}`;
+    if (isValidSourceId(candidate) && !takenIds.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Validate an explicit `--repo <path>` on a managed brain before managed sync runs.
+ * Managed brains only sync registered sources: an exact match with the target source's
+ * registered root passes through, a path belonging to another registered source redirects
+ * to that source's working sync command, and an unregistered directory refuses with
+ * `sync_not_applicable` (`reason: unregistered_repo`) and a first-try-working fix.
+ */
+export async function assertManagedRepoPathApplicable(
+  engine: BrainEngine,
+  opts: { sourceId?: string; repoPath?: string; srcSubpath?: string; noEmbed?: boolean; explicitSource?: boolean },
+): Promise<void> {
+  if (!opts.repoPath) return;
+  const resolvedInput = resolve(opts.repoPath);
+  if (!existsSync(resolvedInput)) {
+    throw opError('not_found', `Sync path "${opts.repoPath}" does not exist.`,
+      'Check the path, or list registered sources with gbrain sources list --json.',
+      { fix: { argv: ['gbrain', 'sources', 'list', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+        why: 'Lists registered sources and their local paths without changing anything.' } });
+  }
+  const realRepo = realpathSync(resolvedInput);
+  const sourceId = opts.sourceId ?? 'default';
+  if (!statSync(realRepo).isDirectory()) {
+    const keyless = await isKeylessEmbedding(engine, opts.noEmbed);
+    const importArgv = ['gbrain', 'import', realRepo, ...(keyless ? ['--no-embed'] : []), '--source', sourceId];
+    throw opError('invalid_params', `Sync path "${opts.repoPath}" is not a directory.`,
+      `Pass a directory to gbrain sync --repo, or import the file directly with ${formatArgv(importArgv)}.`,
+      { fix: { argv: importArgv, consent: [], actor: 'agent', requires_exclusive: true,
+        why: `Imports the file into source "${sourceId}" directly.` } });
+  }
+  const [allSources, activeSources] = await Promise.all([
+    engine.listAllSources({ includeArchived: true }),
+    engine.listAllSources({ localPathOnly: true }),
+  ]);
+  const targetRow = activeSources.find(s => s.id === sourceId);
+  const registeredReal = targetRow?.local_path && isHostAbsolutePath(targetRow.local_path) && existsSync(targetRow.local_path)
+    ? realpathSync(targetRow.local_path) : null;
+  const subCandidate = opts.srcSubpath ? resolve(realRepo, opts.srcSubpath) : null;
+  const requestedReal = subCandidate ? (existsSync(subCandidate) ? realpathSync(subCandidate) : null) : realRepo;
+  if (registeredReal && requestedReal && realpathSync.native(requestedReal) === realpathSync.native(registeredReal)) return;
+
+  const checkPath = requestedReal ?? realRepo;
+  const matched = await resolveSourceForRepoPath(engine, checkPath);
+  if (matched) {
+    const matchedContent = await syncContentDirectory(engine, { sourceId: matched.source_id });
+    if (matchedContent) throw syncNotApplicableError(matchedContent);
+    if (matched.source_id !== sourceId) {
+      const matchedRow = activeSources.find(s => s.id === matched.source_id);
+      const matchedGit = Boolean(matchedRow?.local_path && existsSync(matchedRow.local_path) && underGitCheckout(realpathSync(matchedRow.local_path)));
+      const fixArgv = matchedGit
+        ? ['gbrain', 'sync', '--no-pull', '--source', matched.source_id]
+        : ['gbrain', 'sync', '--source', matched.source_id];
+      throw opError('source_changed', `Sync path ${checkPath} belongs to source "${matched.source_id}", not "${sourceId}".`,
+        `Run ${formatArgv(fixArgv)} to sync source "${matched.source_id}".`,
+        { fix: { argv: fixArgv, consent: [], actor: 'agent', requires_exclusive: false,
+          why: `Syncs registered source "${matched.source_id}" at its bound directory.`,
+          verify: { argv: ['gbrain', 'sources', 'status', matched.source_id] } } });
+    }
+    return;
+  }
+
+  const prefix = checkPath.endsWith(sep) ? checkPath : `${checkPath}${sep}`;
+  const childSources = activeSources.filter(s =>
+    s.local_path && isHostAbsolutePath(s.local_path) && existsSync(s.local_path) && realpathSync(s.local_path).startsWith(prefix));
+  if (childSources.length === 1) {
+    const child = childSources[0]!;
+    if (!(await syncContentDirectory(engine, { sourceId: child.id }))) {
+      const childGit = underGitCheckout(realpathSync(child.local_path!));
+      const fixArgv = childGit
+        ? ['gbrain', 'sync', '--no-pull', '--source', child.id]
+        : ['gbrain', 'sync', '--source', child.id];
+      throw opError('source_changed', `Sync path ${checkPath} encloses registered source "${child.id}" (${child.local_path}).`,
+        `Run ${formatArgv(fixArgv)} to sync source "${child.id}".`,
+        { fix: { argv: fixArgv, consent: [], actor: 'agent', requires_exclusive: false,
+          why: `Syncs registered source "${child.id}" at its registered subdirectory.`,
+          verify: { argv: ['gbrain', 'sources', 'status', child.id] } } });
+    }
+  }
+
+  const inGit = inGitCheckout(checkPath);
+  const committedGit = inGit && hasTrackedContent(checkPath);
+  const keyless = await isKeylessEmbedding(engine, opts.noEmbed);
+  const derivedId = deriveUnusedSourceId(checkPath, new Set(allSources.map(s => s.id)));
+  const suggestedId = derivedId ?? '<id>';
+  const idInputs = derivedId ? undefined : [{ name: 'id', how: 'Lowercase source id matching [a-z0-9-]{1,32}, for example notes.' }];
+
+  if (committedGit) {
+    const addArgv = ['gbrain', 'sources', 'add', suggestedId, '--path', checkPath];
+    const importArgv = ['gbrain', 'import', checkPath, ...(keyless ? ['--no-embed'] : []), ...(opts.explicitSource ? ['--source', sourceId] : [])];
+    throw opError('sync_not_applicable',
+      `Sync does not apply to ${checkPath}: it is not a registered source on this managed brain.`,
+      `Register it as a source first with ${formatArgv(addArgv)}, then run ${formatArgv(['gbrain', 'sync', '--repo', checkPath])} (or gbrain sync --source ${suggestedId}). For a one-shot import without registering a source, run ${formatArgv(importArgv)}.`,
+      {
+        reason: 'unregistered_repo',
+        why: 'On a managed brain, gbrain sync only syncs registered sources; --repo selects an already-registered source by its checkout path rather than syncing an arbitrary directory.',
+        fix: {
+          argv: addArgv,
+          ...(idInputs ? { inputs: idInputs } : {}),
+          consent: [],
+          actor: 'agent',
+          requires_exclusive: false,
+          why: `Registers ${checkPath} as source "${suggestedId}" on this managed brain so gbrain sync --repo and gbrain sync --source ${suggestedId} can sync it.`,
+          verify: { argv: ['gbrain', 'sources', 'list', '--json'] },
+        },
+      });
+  }
+
+  const hasNonDefault = activeSources.some(s => s.id !== 'default');
+  const targetIsContentDir = Boolean(await syncContentDirectory(engine, { sourceId }));
+  const useImportFix = targetIsContentDir && (opts.explicitSource === true || !hasNonDefault);
+  const addArgv = ['gbrain', 'sources', 'add', suggestedId, '--path', checkPath, ...(inGit ? ['--force'] : [])];
+  const importArgv = ['gbrain', 'import', checkPath, ...(keyless ? ['--no-embed'] : []), '--source', sourceId];
+  const kindDesc = inGit ? 'a Git repository with no commits and is' : 'a plain directory and is';
+  if (useImportFix) {
+    throw opError('sync_not_applicable',
+      `Sync does not apply to ${checkPath}: it is ${kindDesc} not a registered source on this managed brain.`,
+      `Import its markdown files into source "${sourceId}" with ${formatArgv(importArgv)}, or register it as a recurring source with ${formatArgv(addArgv)} and then run ${formatArgv(['gbrain', 'sync', '--repo', checkPath])}.`,
+      {
+        reason: 'unregistered_repo',
+        why: 'On a managed brain, gbrain sync only syncs registered sources; plain folders without committed Git history are imported directly with gbrain import (or registered first with gbrain sources add).',
+        fix: {
+          argv: importArgv,
+          consent: [],
+          actor: 'agent',
+          requires_exclusive: true,
+          why: `Imports markdown files from ${checkPath} into source "${sourceId}" without Git.`,
+          verify: { argv: ['gbrain', 'sources', 'status', sourceId] },
+        },
+      });
+  }
+  throw opError('sync_not_applicable',
+    `Sync does not apply to ${checkPath}: it is ${kindDesc} not a registered source on this managed brain.`,
+    `Register it as a source first with ${formatArgv(addArgv)}, then run ${formatArgv(['gbrain', 'sync', '--repo', checkPath])} (or gbrain sync --source ${suggestedId}).`,
+    {
+      reason: 'unregistered_repo',
+      why: 'On a managed brain, gbrain sync only syncs registered sources; --repo selects an already-registered source by its checkout path rather than syncing an arbitrary directory.',
+      fix: {
+        argv: addArgv,
+        ...(idInputs ? { inputs: idInputs } : {}),
+        consent: [],
+        actor: 'agent',
+        requires_exclusive: false,
+        why: `Registers ${checkPath} as source "${suggestedId}" on this managed brain so gbrain sync --repo and gbrain sync --source ${suggestedId} can sync it.`,
+        verify: { argv: ['gbrain', 'sources', 'list', '--json'] },
+      },
+    });
 }

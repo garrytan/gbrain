@@ -19,7 +19,7 @@ import {
 import type { SyncEmbedBackfillOutcome } from '../../core/sync-embed-backfill.ts';
 import { runBreakLock } from '../../core/sync-lock.ts';
 import { automaticSyncSkip, isSyncDisabledConfig } from '../../core/sync-policy.ts';
-import { assertSyncAnchorAbsolute, syncAnchorRelativeError } from '../../core/sync-applicability.ts';
+import { assertManagedRepoPathApplicable, assertSyncAnchorAbsolute, syncAnchorRelativeError, syncContentDirectory } from '../../core/sync-applicability.ts';
 import { composeAbortSignals } from '../../core/sync-reconcile.ts';
 import { acknowledgeFailures, unacknowledgedSyncFailures } from '../../core/sync.ts';
 import type { SyncResult, SyncOpts } from '../sync.ts';
@@ -160,10 +160,12 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
   // never reached, and "Already up to date." leaves the log untouched. Both
   // doctor and printSyncResult instruct users to run --skip-failed in
   // exactly this case, so the flag has to handle stale entries up-front.
-  const cli = await resolveCliSyncSource(engine, args, { repoPath, syncAll, dryRun, jsonOut, noEmbed });
+  const cli = await resolveCliSyncSource(engine, args, { repoPath, srcSubpath: fanout.srcSubpath, syncAll, dryRun, jsonOut, noEmbed });
   const { sourceId, companyPolicy, embeddingCredentialError } = cli;
   noEmbed = cli.noEmbed;
-  await implyManagedNoPull(engine, flags, syncAll ? null : sourceId);
+  if (syncAll || !(await syncContentDirectory(engine, { sourceId, repoPath }))) {
+    await implyManagedNoPull(engine, flags, syncAll ? null : sourceId);
+  }
 
   // --skip-failed: acknowledge pre-existing unacked failures BEFORE the sync
   // runs, not only ones the current run produces. Without this, the common
@@ -285,9 +287,9 @@ async function runSyncBreakLock(
 async function resolveCliSyncSource(
   engine: BrainEngine,
   args: string[],
-  input: { repoPath: string | undefined; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean },
+  input: { repoPath: string | undefined; srcSubpath?: string; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean },
 ): Promise<{ sourceId: string; companyPolicy: Awaited<ReturnType<typeof getCompanyBrainProfile>> | null; noEmbed: boolean; embeddingCredentialError: Error | undefined }> {
-  const { repoPath, syncAll, dryRun, jsonOut } = input;
+  const { repoPath, srcSubpath, syncAll, dryRun, jsonOut } = input;
   let { noEmbed } = input;
   // v0.18.0 Step 5: --source resolves to a sources(id) row. Falls back
   // to pre-v0.17 global config (sync.repo_path + sync.last_commit) when
@@ -348,6 +350,15 @@ async function resolveCliSyncSource(
       }
       embeddingCredentialError = error instanceof Error ? error : new Error(String(error));
     }
+  }
+  if (!syncAll && repoPath && await readManagedMode(engine)) {
+    await assertManagedRepoPathApplicable(engine, {
+      sourceId,
+      repoPath,
+      srcSubpath,
+      noEmbed,
+      explicitSource: Boolean(explicitSource),
+    });
   }
   if (resolved.tier === 'sole_non_default') {
     const nudge = formatSoleNonDefaultNudge(sourceId);

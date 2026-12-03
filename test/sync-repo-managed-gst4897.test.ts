@@ -1,0 +1,344 @@
+/**
+ * GST-4897 (Prompt 1 A3): `gbrain sync --repo <path>` on a managed brain
+ * (created by `gbrain init --pglite --no-embedding`) must not ignore `<path>`,
+ * blame the gbrain-owned default content directory, or print a circular
+ * `Fix: gbrain sync --source default` hint that fails with `sync_not_applicable`
+ * again.
+ *
+ * Covers:
+ * - Fresh HOME (`gbrain init --pglite --no-embedding`):
+ *   1. `gbrain sync --repo <unregistered-git-repo>` refuses `sync_not_applicable`
+ *      (`reason: unregistered_repo`) naming the repo path; its `Fix:` runs
+ *      verbatim and exits 0 on the first try; re-running `gbrain sync --repo <git-repo>`
+ *      then exits 0 and imports the committed page.
+ *   2. `gbrain sync --repo <unregistered-plain-dir>` refuses `sync_not_applicable`
+ *      (`reason: unregistered_repo`) naming the folder path; its `Fix:`
+ *      (`gbrain import ...`) runs verbatim and exits 0 on the first try and
+ *      imports the page into `default`.
+ *   3. `gbrain sync --repo <uncommitted-git-repo>` refuses `sync_not_applicable`
+ *      with a `Fix:` that exits 0 on the first try.
+ *   4. `gbrain sync --source default --repo <git-repo>` and `--source default --repo <plain-dir>`
+ *      never print `Fix: gbrain sync --source default`; their `Fix:` exits 0 on the first try.
+ *   5. `gbrain sync --source default --repo <registered-git-repo>` points `Fix:` at
+ *      the registered source, and running `Fix:` exits 0 on the first try.
+ *   6. `gbrain sync --repo <nonexistent-path>` returns typed `not_found` (no raw ENOENT)
+ *      with a `Fix:` that exits 0 on the first try.
+ *   7. Direct `resolveManagedSyncContext` on a gbrain-owned content directory refuses
+ *      `content_directory` (import fix), never `plain_directory` (`gbrain sync --source default`).
+ *   8. Managed brain with two non-default sources + unregistered `--repo <git-repo>`
+ *      and `--repo <plain-dir>`: both print a first-try-working `sources add` fix,
+ *      after which `gbrain sync --repo <path>` exits 0.
+ *   9. `gbrain --help` advertises `sync [--source <id>]` (not `sync [--repo <path>]`),
+ *      and `gbrain sync --help` no longer claims `--repo` defaults to a path saved by `gbrain init`.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createEngine } from '../src/core/engine-factory.ts';
+import { loadConfig } from '../src/core/config.ts';
+import { resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const REPO_ROOT = resolve(import.meta.dir, '..');
+const CLI = join(REPO_ROOT, 'src', 'cli.ts');
+const tempRoots: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  tempRoots.push(dir);
+  return dir;
+}
+
+function cleanEnv(home: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (
+      k === 'GBRAIN_HOME' ||
+      k === 'GBRAIN_SOURCE' ||
+      k === 'GBRAIN_BRAIN_ID' ||
+      k === 'GBRAIN_ALLOW_DEFAULT_WRITE' ||
+      k === 'DATABASE_URL' ||
+      k === 'GBRAIN_DATABASE_URL' ||
+      k === 'GBRAIN_PGBOUNCER_URL' ||
+      k === 'GBRAIN_PGBOUNCER_DIRECT_URL' ||
+      k === 'OPENAI_API_KEY' ||
+      k === 'VOYAGE_API_KEY' ||
+      k === 'ANTHROPIC_API_KEY' ||
+      k === 'GEMINI_API_KEY' ||
+      k === 'GOOGLE_API_KEY' ||
+      k === 'OPENROUTER_API_KEY'
+    ) continue;
+    env[k] = v;
+  }
+  env.HOME = home;
+  return env;
+}
+
+function runCli(home: string, args: string[], cwd = REPO_ROOT) {
+  const res = spawnSync(process.execPath, ['run', CLI, ...args], {
+    cwd,
+    env: cleanEnv(home),
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
+  return {
+    status: res.status ?? -1,
+    stdout: res.stdout ?? '',
+    stderr: res.stderr ?? '',
+  };
+}
+
+function initFreshHome(): { root: string; home: string } {
+  const root = makeTempDir('gbrain-gst4897-');
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  const init = runCli(home, ['init', '--pglite', '--no-embedding']);
+  if (init.status !== 0) {
+    throw new Error(`gbrain init failed (${init.status}):\n${init.stderr}\n${init.stdout}`);
+  }
+  return { root, home };
+}
+
+function makeGitRepo(parent: string, name: string, personName: string, slug: string): string {
+  const dir = join(parent, name);
+  mkdirSync(join(dir, 'people'), { recursive: true });
+  writeFileSync(
+    join(dir, 'people', `${slug}.md`),
+    `---\ntitle: "${personName}"\ntype: "person"\n---\n\n# ${personName}\n\nWorks at [[companies/acme-example]].\n`,
+  );
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  execFileSync('git', ['add', '.'], { cwd: dir });
+  execFileSync('git', ['commit', '-q', '-m', 'seed'], { cwd: dir });
+  return realpathSync(dir);
+}
+
+function makePlainDir(parent: string, name: string, personName: string, slug: string): string {
+  const dir = join(parent, name);
+  mkdirSync(join(dir, 'people'), { recursive: true });
+  writeFileSync(
+    join(dir, 'people', `${slug}.md`),
+    `---\ntitle: "${personName}"\ntype: "person"\n---\n\n# ${personName}\n\nWorks at [[companies/acme-example]].\n`,
+  );
+  return realpathSync(dir);
+}
+
+function parseJsonEnvelope(stdout: string): Record<string, any> {
+  const trimmed = stdout.trim();
+  const start = trimmed.indexOf('{');
+  if (start === -1) throw new Error(`No JSON envelope in stdout:\n${stdout}`);
+  return JSON.parse(trimmed.slice(start));
+}
+
+function runFixArgv(home: string, argv: string[]) {
+  expect(argv[0]).toBe('gbrain');
+  return runCli(home, argv.slice(1));
+}
+
+afterAll(() => {
+  for (const dir of tempRoots) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('GST-4897: gbrain sync --repo <path> on managed brains', () => {
+  test('unregistered git repo refuses naming <path>; Fix runs verbatim and makes sync --repo succeed', () => {
+    const { root, home } = initFreshHome();
+    const gitRepo = makeGitRepo(root, 'acme-notes', 'Alice Example', 'alice-example');
+
+    const first = runCli(home, ['sync', '--repo', gitRepo, '--json']);
+    expect(first.status).toBe(1);
+    expect(first.stderr).not.toContain('importing source default');
+    const env = parseJsonEnvelope(first.stdout);
+    expect(env.code).toBe('sync_not_applicable');
+    expect(env.reason).toBe('unregistered_repo');
+    expect(env.message).toContain(gitRepo);
+    expect(env.message).not.toContain('.gbrain/content/');
+    expect(env.fix?.argv).toEqual(['gbrain', 'sources', 'add', 'acme-notes', '--path', gitRepo, '--brain', 'host']);
+
+    // Text mode prints the same actionable Fix line and never suggests `gbrain sync --source default`.
+    const textRun = runCli(home, ['sync', '--repo', gitRepo]);
+    expect(textRun.status).toBe(1);
+    expect(textRun.stderr).toContain('Error [sync_not_applicable]:');
+    expect(textRun.stderr).toContain(gitRepo);
+    expect(textRun.stderr).not.toContain('Fix: gbrain sync --source default');
+    expect(textRun.stderr).toContain('Fix: gbrain sources add acme-notes --path');
+
+    // Running the exact Fix command succeeds on the first try.
+    const fixRun = runFixArgv(home, env.fix.argv);
+    expect(fixRun.status).toBe(0);
+
+    // Re-running the original `gbrain sync --repo <gitRepo>` (and relative path) now succeeds and imports the page.
+    const synced = runCli(home, ['sync', '--repo', './acme-notes'], root);
+    expect(synced.status).toBe(0);
+    const getPage = runCli(home, ['get', 'people/alice-example', '--source', 'acme-notes']);
+    expect(getPage.status).toBe(0);
+    expect(getPage.stdout).toContain('Alice Example');
+  }, 180_000);
+
+  test('unregistered plain folder refuses naming <path>; Fix imports it on the first try', () => {
+    const { root, home } = initFreshHome();
+    const plainDir = makePlainDir(root, 'plain-notes', 'Bob Example', 'bob-example');
+
+    const first = runCli(home, ['sync', '--repo', plainDir, '--json']);
+    expect(first.status).toBe(1);
+    expect(first.stderr).not.toContain('importing source default');
+    const env = parseJsonEnvelope(first.stdout);
+    expect(env.code).toBe('sync_not_applicable');
+    expect(env.reason).toBe('unregistered_repo');
+    expect(env.message).toContain(plainDir);
+    expect(env.message).not.toContain('.gbrain/content/');
+    expect(env.fix?.argv).toEqual(['gbrain', 'import', plainDir, '--no-embed', '--source', 'default', '--brain', 'host']);
+
+    // Running the exact Fix command succeeds on the first try and imports the page.
+    const fixRun = runFixArgv(home, env.fix.argv);
+    expect(fixRun.status).toBe(0);
+    const getPage = runCli(home, ['get', 'people/bob-example', '--source', 'default']);
+    expect(getPage.status).toBe(0);
+    expect(getPage.stdout).toContain('Bob Example');
+  }, 180_000);
+
+  test('uncommitted git repo (0 commits) gives a Fix that succeeds on the first try', () => {
+    const { root, home } = initFreshHome();
+    const emptyGit = makePlainDir(root, 'unborn-git', 'Carol Example', 'carol-example');
+    execFileSync('git', ['init', '-q'], { cwd: emptyGit });
+
+    const first = runCli(home, ['sync', '--repo', emptyGit, '--json']);
+    expect(first.status).toBe(1);
+    const env = parseJsonEnvelope(first.stdout);
+    expect(env.code).toBe('sync_not_applicable');
+    expect(env.reason).toBe('unregistered_repo');
+    expect(env.fix?.argv).toEqual(['gbrain', 'import', emptyGit, '--no-embed', '--source', 'default', '--brain', 'host']);
+
+    const fixRun = runFixArgv(home, env.fix.argv);
+    expect(fixRun.status).toBe(0);
+    const getPage = runCli(home, ['get', 'people/carol-example', '--source', 'default']);
+    expect(getPage.status).toBe(0);
+  }, 180_000);
+
+  test('explicit --source default --repo <path> and registered-source mismatch never give a circular default sync hint', () => {
+    const { root, home } = initFreshHome();
+    const gitRepo = makeGitRepo(root, 'notes-alpha', 'Alice Example', 'alice-example');
+    const plainDir = makePlainDir(root, 'notes-beta', 'Bob Example', 'bob-example');
+
+    // Explicit --source default with unregistered git repo
+    const r1 = runCli(home, ['sync', '--source', 'default', '--repo', gitRepo, '--json']);
+    expect(r1.status).toBe(1);
+    const env1 = parseJsonEnvelope(r1.stdout);
+    expect(env1.code).toBe('sync_not_applicable');
+    expect(env1.fix?.command).not.toContain('gbrain sync --source default');
+    expect(runFixArgv(home, env1.fix.argv).status).toBe(0);
+
+    // Now gitRepo is registered as notes-alpha; explicit --source default --repo <gitRepo> must point to notes-alpha, not default
+    const r2 = runCli(home, ['sync', '--source', 'default', '--repo', gitRepo, '--json']);
+    expect(r2.status).toBe(1);
+    const env2 = parseJsonEnvelope(r2.stdout);
+    expect(env2.code).toBe('source_changed');
+    expect(env2.fix?.argv).toEqual(['gbrain', 'sync', '--no-pull', '--source', 'notes-alpha', '--brain', 'host']);
+    expect(runFixArgv(home, env2.fix.argv).status).toBe(0);
+
+    // Explicit --source default with unregistered plain dir
+    const r3 = runCli(home, ['sync', '--source', 'default', '--repo', plainDir, '--json']);
+    expect(r3.status).toBe(1);
+    const env3 = parseJsonEnvelope(r3.stdout);
+    expect(env3.code).toBe('sync_not_applicable');
+    expect(env3.fix?.argv).toEqual(['gbrain', 'import', plainDir, '--no-embed', '--source', 'default', '--brain', 'host']);
+    expect(runFixArgv(home, env3.fix.argv).status).toBe(0);
+  }, 180_000);
+
+  test('nonexistent or non-directory --repo path returns typed error (no raw ENOENT/ENOTDIR) with a working Fix', () => {
+    const { root, home } = initFreshHome();
+    const missing = join(root, 'does-not-exist');
+
+    const res = runCli(home, ['sync', '--repo', missing, '--json']);
+    expect(res.status).toBe(1);
+    const env = parseJsonEnvelope(res.stdout);
+    expect(env.code).toBe('not_found');
+    expect(env.message).toContain(missing);
+    expect(runFixArgv(home, env.fix.argv).status).toBe(0);
+
+    const singleFile = join(root, 'single-note.md');
+    writeFileSync(singleFile, '---\ntitle: "Single Note"\ntype: "note"\n---\n\n# Single Note\n');
+    const fileRes = runCli(home, ['sync', '--repo', singleFile, '--json']);
+    expect(fileRes.status).toBe(2);
+    const fileEnv = parseJsonEnvelope(fileRes.stdout);
+    expect(fileEnv.code).toBe('invalid_params');
+    expect(fileEnv.fix?.argv).toEqual(['gbrain', 'import', singleFile, '--no-embed', '--source', 'default', '--brain', 'host']);
+    expect(runFixArgv(home, fileEnv.fix.argv).status).toBe(0);
+  }, 180_000);
+
+  test('managed brain with two non-default sources: unregistered --repo gives first-try sources add Fix', () => {
+    const { root, home } = initFreshHome();
+    const repoA = makeGitRepo(root, 'vault-a', 'Alice Example', 'alice-example');
+    const repoB = makeGitRepo(root, 'vault-b', 'Bob Example', 'bob-example');
+    const repoC = makeGitRepo(root, 'vault-c', 'Carol Example', 'carol-example');
+    const plainD = makePlainDir(root, 'plain-d', 'Dana Example', 'dana-example');
+
+    expect(runCli(home, ['sources', 'add', 'vault-a', '--path', repoA]).status).toBe(0);
+    expect(runCli(home, ['sources', 'add', 'vault-b', '--path', repoB]).status).toBe(0);
+    expect(runCli(home, ['sync', '--repo', repoA]).status).toBe(0);
+    expect(runCli(home, ['sync', '--repo', repoB]).status).toBe(0);
+
+    // Unregistered git repo C
+    const rC = runCli(home, ['sync', '--repo', repoC, '--json']);
+    expect(rC.status).toBe(1);
+    const envC = parseJsonEnvelope(rC.stdout);
+    expect(envC.code).toBe('sync_not_applicable');
+    expect(envC.reason).toBe('unregistered_repo');
+    expect(envC.fix?.argv).toEqual(['gbrain', 'sources', 'add', 'vault-c', '--path', repoC, '--brain', 'host']);
+    expect(runFixArgv(home, envC.fix.argv).status).toBe(0);
+    expect(runCli(home, ['sync', '--repo', repoC]).status).toBe(0);
+
+    // Unregistered plain folder D (non-default sources own content, so Fix registers rather than dumping into default)
+    const rD = runCli(home, ['sync', '--repo', plainD, '--json']);
+    expect(rD.status).toBe(1);
+    const envD = parseJsonEnvelope(rD.stdout);
+    expect(envD.code).toBe('sync_not_applicable');
+    expect(envD.reason).toBe('unregistered_repo');
+    expect(envD.fix?.argv).toEqual(['gbrain', 'sources', 'add', 'plain-d', '--path', plainD, '--brain', 'host']);
+    expect(runFixArgv(home, envD.fix.argv).status).toBe(0);
+    expect(runCli(home, ['sync', '--repo', plainD]).status).toBe(0);
+  }, 240_000);
+
+  test('resolveManagedSyncContext on a gbrain-owned content directory refuses content_directory, never plain_directory', async () => {
+    const { home } = initFreshHome();
+    await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
+      const cfg = loadConfig()!;
+      const engine = await createEngine(cfg);
+      await engine.connect(cfg);
+      try {
+        await expect(resolveManagedSyncContext(engine, { sourceId: 'default', noPull: true })).rejects.toMatchObject({
+          code: 'sync_not_applicable',
+          reason: 'content_directory',
+          fix: { argv: ['gbrain', 'import', '<dir>', '--no-embed', '--source', 'default'] },
+        });
+      } finally {
+        await engine.disconnect();
+      }
+    });
+    // Bare `gbrain sync` on a fresh managed brain also refuses content_directory without the misleading managed-pull notice.
+    const bare = runCli(home, ['sync', '--json']);
+    expect(bare.status).toBe(1);
+    expect(bare.stderr).not.toContain('importing source default');
+    const bareEnv = parseJsonEnvelope(bare.stdout);
+    expect(bareEnv.code).toBe('sync_not_applicable');
+    expect(bareEnv.reason).toBe('content_directory');
+  }, 120_000);
+
+  test('CLI help accurately documents sync --source and sync --repo', () => {
+    const home = makeTempDir('gbrain-gst4897-help-');
+    const topHelp = runCli(home, ['--help']);
+    expect(topHelp.status).toBe(0);
+    expect(topHelp.stdout).toContain('sync [--source <id>] [flags]');
+    expect(topHelp.stdout).not.toContain('sync [--repo <path>] [flags]');
+
+    const syncHelp = runCli(home, ['sync', '--help']);
+    expect(syncHelp.status).toBe(0);
+    expect(syncHelp.stdout).not.toContain("saved by 'gbrain init'");
+    expect(syncHelp.stdout).toContain("gbrain sources add <id>");
+  }, 60_000);
+});
