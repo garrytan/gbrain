@@ -51,9 +51,11 @@ import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFil
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { RealOpenclaw, blockIds, openclawBin, promptText, systemText, type ModelRequest, type TelegramMessage, type TelegramUser } from '../helpers/openclaw-real-gateway.ts';
+import { notePrerequisiteSkip } from '../helpers/prerequisite-skip.ts';
 
 const BIN = openclawBin();
 if (!BIN && process.env.GBRAIN_TEST_REQUIRE_OPENCLAW === '1') throw new Error('GBRAIN_TEST_REQUIRE_OPENCLAW=1 but no OpenClaw CLI was found (set GBRAIN_TEST_OPENCLAW_SKILL_BIN)');
+if (!BIN) notePrerequisiteSkip('GBRAIN_TEST_REQUIRE_OPENCLAW', import.meta.path);
 const PLUGIN = 'gbrain-skill-resolver';
 const TURN_MS = 60_000;
 

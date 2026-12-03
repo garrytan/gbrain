@@ -159,8 +159,10 @@ for _e2e_var in $(env | grep -oE '^(CONDUCTOR_|MCP_|OPENCLAW_|HERMES_|GROK_|OPEN
     GBRAIN_PGBOUNCER_E2E_URL|GBRAIN_PGBOUNCER_E2E_DB) ;; # backend-matrix pooled target (scripts/e2e-backend-matrix.txt)
     GBRAIN_SUPAVISOR_URL) ;; # #6543 explicit Supavisor transaction-pooler target for the live pooler suites
     GBRAIN_TEST_WAIT_MULTIPLIER) ;;  # coverage deadline multiplier read by test/helpers/wait-for.ts — keep
-    GBRAIN_TEST_SEED_EVIDENCE|GBRAIN_TEST_RUST_ADDON_REQUIRED|GBRAIN_TEST_SEED_PG17_URL) ;;  # seed evidence lane (test/helpers/seed-evidence.ts, shadow-seed-pg17): stripped, the PG17 suite skips and the run still passes — keep
+    GBRAIN_TEST_SEED_EVIDENCE|GBRAIN_TEST_RUST_ADDON_REQUIRED|GBRAIN_TEST_SEED_PG17_URL|GBRAIN_TEST_REQUIRE_SEED_PG17) ;;  # seed evidence lane (test/helpers/seed-evidence.ts, shadow-seed-pg17): stripped, the PG17 suite skips and the run still passes — keep
     GBRAIN_TEST_REQUIRE_COMPILE) ;;  # bootstrap-compiled-binary opt-in: a failed compile fails instead of skipping
+    GBRAIN_TEST_SKIP_MARKER_DIR) ;;  # test:stress skip records (test/helpers/prerequisite-skip.ts): stripped, an owned file's never-connected arm fails
+    GBRAIN_E2E_FRESH_DATABASE) ;;  # test:stress made this database for the call: stripped, the first file's cleanup query makes a never-connected file look connected
     GBRAIN_E2E_FILE_TIMEOUT) ;;  # per-file cap override — read AFTER this scrub, so it must survive it
     GBRAIN_E2E_ALLOW_DB) ;;  # #3485 name-floor opt-in — the guard's own error
                              # message tells operators to set it; stripping it
@@ -421,8 +423,13 @@ for f in "${files[@]}"; do
   # the next file's TRUNCATE CASCADE → cross-file fixture-state pollution
   # (people/sarah-chen disappears mid-test, etc.). The terminate call is
   # idempotent + fast (~50ms); on the first iteration there's nothing to
-  # terminate so it's effectively free.
-  if [ -n "${DATABASE_URL:-}" ]; then
+  # terminate so it's effectively free. A reused database (one file per
+  # call, as scripts/ubicloud/ci-item.sh runs it) gets it before the first
+  # file too. GBRAIN_E2E_FRESH_DATABASE=1 says the caller created the
+  # database for this call (scripts/stress/run.ts), so the first file skips
+  # it: nothing earlier left a pool, and the query would itself be a
+  # transaction there, so a file that never connects would look connected.
+  if [ -n "${DATABASE_URL:-}" ] && { [ "$file_idx" -gt 1 ] || [ "${GBRAIN_E2E_FRESH_DATABASE:-}" != 1 ]; }; then
     psql "$DATABASE_URL" -At -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid != pg_backend_pid() AND datname = current_database()" >/dev/null 2>&1 || true
   fi
   # Hard outer timeout (default 180s per file; GBRAIN_E2E_FILE_TIMEOUT or

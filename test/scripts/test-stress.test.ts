@@ -177,6 +177,100 @@ describe('test:stress runner', () => {
     expect(r.manifest.files[0]).toMatchObject({ status: 'not-stressed' });
   });
 
+  const NEEDS_BIN = "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n";
+  const claimsWorkflow = (o: { jobIf?: string; runIf?: string; checkIf?: string }) => `jobs:\n  claims:\n${o.jobIf ? `    if: ${o.jobIf}\n` : ''}    steps:\n      - name: run\n${o.runIf ? `        if: ${o.runIf}\n` : ''}        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - ${o.checkIf ? `if: ${o.checkIf}\n        ` : ''}run: bun scripts/require-executed-tests.ts dir fixture-lane\n`;
+
+  for (const [what, opts] of [
+    ['an if: on the receipt step that is never true', { runIf: 'false' }],
+    ['an if: on the receipt step that is false on pull requests', { runIf: "github.event_name == 'workflow_dispatch'" }],
+    ['a wrapped if: on the receipt step', { runIf: "${{ inputs.extra == 'yes' }}" }],
+    ['an if: on the require-executed step that only runs on failure', { checkIf: 'failure()' }],
+    ['a constant-false if: on the require-executed step', { checkIf: '${{ false }}' }],
+    ['a constant-false if: on the job', { jobIf: 'false' }],
+    ['a constant-false if: on the job with a trailing comment', { jobIf: 'false # disabled' }],
+    ['a constant-false if: on the job written as a block scalar', { jobIf: '|\n      false' }],
+    ['a constant-false if: on the receipt step written as a block scalar', { runIf: '>-\n          false' }],
+    ['a job if: that is never true on a normal run', { jobIf: '${{ !always() }}' }],
+    ['a job if: that runs only on cancellation', { jobIf: 'cancelled()' }],
+    ['a job if: that also needs an earlier failure', { jobIf: "${{ failure() && github.event_name == 'push' }}" }],
+  ] as const) {
+    test(`a receipt lane disabled by ${what} does not claim the file: still a zero-executed failure`, () => {
+      const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': claimsWorkflow(opts) });
+      const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain('zero tests executed');
+    });
+  }
+
+  for (const [what, opts] of [
+    ['always-true step conditions', { runIf: 'always()', checkIf: '${{ !cancelled() }}' }],
+    ['a job gated off only for nightly runs', { jobIf: "github.event_name != 'schedule'" }],
+    ['commented and block-scalar always-true step conditions', { runIf: 'always() # keep the receipt', checkIf: '>-\n          ${{ success() }}' }],
+  ] as const) {
+    test(`a receipt lane with ${what} still claims the file`, () => {
+      const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': claimsWorkflow(opts) });
+      const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
+      expect(r.code, r.out).toBe(0);
+      expect(r.manifest.files[0]).toMatchObject({ status: 'not-stressed', reason: expect.stringContaining('.github/workflows/claims.yml supplies the prerequisite') });
+    });
+  }
+
+  const RUN_STEP = "      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n";
+  const CHECK_STEP = '      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n';
+  for (const [what, wf] of [
+    ['a require-executed step whose failure is ignored', `jobs:\n  claims:\n    steps:\n${RUN_STEP}${CHECK_STEP}        continue-on-error: true\n`],
+    ['a receipt step whose failure is ignored', `jobs:\n  claims:\n    steps:\n${RUN_STEP}        continue-on-error: \${{ true }}\n${CHECK_STEP}`],
+    ['a job whose failure is ignored', `jobs:\n  claims:\n    continue-on-error: true\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
+  ] as const) {
+    test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
+      const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+      const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain('zero tests executed');
+    });
+  }
+
+  for (const [what, wf] of [
+    ['a receipt step switched off with a quoted if: key', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        "if": false\n')}${CHECK_STEP}`],
+    ['a job switched off with a quoted if: key', `jobs:\n  claims:\n    'if': false\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
+    ['a require-executed check that runs before the receipt step', `jobs:\n  claims:\n    steps:\n${CHECK_STEP}${RUN_STEP}`],
+    ['a require-executed check commented out inside its run block', `jobs:\n  claims:\n    steps:\n${RUN_STEP}      - run: |\n          # bun scripts/require-executed-tests.ts dir fixture-lane\n          echo off\n`],
+    ['a job variable that the receipt step sets back to 0', `jobs:\n  claims:\n    env:\n      GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n    steps:\n${RUN_STEP.replace("FIXTURE_BIN: '1'", "FIXTURE_BIN: '0'")}${CHECK_STEP}`],
+    ['a variable padded with spaces, which the test does not read as 1', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace("FIXTURE_BIN: '1'", "FIXTURE_BIN: ' 1 '")}${CHECK_STEP}`],
+    ['a receipt command commented out inside its run block', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('        run: bash', '        run: |\n          # bash').replace(' bun test test/needs-bin.test.ts\n', ' bun test test/needs-bin.test.ts\n          echo off\n')}${CHECK_STEP}`],
+  ] as const) {
+    test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
+      const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+      const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain('zero tests executed');
+    });
+  }
+
+  test('a variable set on the job, not on the receipt step, still claims the file', () => {
+    const wf = `jobs:\n  claims:\n    env:\n      GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n    steps:\n${RUN_STEP.replace("        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n", '')}${CHECK_STEP}`;
+    const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+    const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+    expect(r.code, r.out).toBe(0);
+    expect(r.manifest.files[0]).toMatchObject({ status: 'not-stressed' });
+  });
+
+  test('a switched-off receipt step for the file does not hide a later one that runs', () => {
+    const wf = `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        if: false\n')}${RUN_STEP}${CHECK_STEP}`;
+    const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+    const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+    expect(r.code, r.out).toBe(0);
+    expect(r.manifest.files[0]).toMatchObject({ status: 'not-stressed', reason: expect.stringContaining('.github/workflows/claims.yml supplies the prerequisite') });
+  });
+
+  test('a nested list item inside the receipt step does not split the step away from its env', () => {
+    const wf = "jobs:\n  claims:\n    steps:\n      - name: run\n        run: |\n          bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        with:\n          paths:\n            - a\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n";
+    const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
+    const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
+    expect(r.code, r.out).toBe(0);
+    expect(r.manifest.files[0]).toMatchObject({ status: 'not-stressed' });
+  });
+
   test('test/e2e/pgbouncer-teardown.test.ts is pooler-owned in this repository', async () => {
     const reason = await withEnv({ GBRAIN_PGBOUNCER_URL: undefined }, () => skipReason('test/e2e/pgbouncer-teardown.test.ts'));
     expect(reason).toContain('PgBouncer fixture');

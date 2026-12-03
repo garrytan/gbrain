@@ -27,14 +27,21 @@ import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts'
 import { evidenceSuite, evTest } from '../helpers/seed-evidence.ts';
 import { Sampler } from '../helpers/seed-pg-probe.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
+import { notePrerequisiteSkip } from '../helpers/prerequisite-skip.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON) notePrerequisiteSkip('GBRAIN_TEST_REQUIRE_RUST_ADDON', import.meta.path);
 if (!HAVE_ADDON && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1')) {
   throw new Error(`the Rust addon is required here (GBRAIN_TEST_RUST_ADDON_REQUIRED or GBRAIN_TEST_REQUIRE_RUST_ADDON is 1) but ${BUILT} does not exist; run bun run rust:build`);
 }
 const PG17_URL = process.env.GBRAIN_TEST_SEED_PG17_URL;
+// The arm reads only this server, never DATABASE_URL, so a missing PG17 URL is a whole-file prerequisite skip like the addon.
+if (!PG17_URL) notePrerequisiteSkip('GBRAIN_TEST_REQUIRE_SEED_PG17', import.meta.path);
+if (!PG17_URL && process.env.GBRAIN_TEST_REQUIRE_SEED_PG17 === '1') {
+  throw new Error('a Postgres 17+ server is required here (GBRAIN_TEST_REQUIRE_SEED_PG17 is 1) but GBRAIN_TEST_SEED_PG17_URL is not set');
+}
 
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
 let engine: PostgresEngine;

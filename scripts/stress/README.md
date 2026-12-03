@@ -75,18 +75,40 @@ from a blank template the run creates once. Names carry a `test` segment
 (`gbrain_stress_<pid>_<rand>_i<n>_test`). Every database and container the run
 creates is recorded under `.context/test-stress/owned/` and dropped after the
 iteration, on Ctrl-C (SIGINT/SIGTERM stop the running file first), and by the
-next run when the owning process is gone.
+next run when the owning process is gone. Tests that stress files of the real
+checkout point `GBRAIN_STRESS_OWNED_DIR` at a private folder, so they never
+sweep the records of another run on that checkout.
 
 Every iteration writes an executed-test receipt (`<out>/receipts/<file>--i<n>/`:
 the receipt, its file list and Bun's JUnit report). The first iteration's
 executed tests are the expected set: a later iteration that does not run one
 of them is an unexpected skip and fails. A `postgres-arm` iteration whose fresh
 database served no transaction fails too (the arm never connected), unless
-its test report records every test as skipped and the file's owning job sets
-its `GBRAIN_TEST_REQUIRE_*` variable, runs it through `run-with-receipt.sh`
-and fails that lane on zero executed tests (the Rust addon that job builds,
-say): that file is not stressed. No other skip rule excuses an arm that never
-connected. Each
+its test report records every test as skipped, the file itself recorded that
+it skipped for that missing prerequisite (`notePrerequisiteSkip` in
+`test/helpers/prerequisite-skip.ts`, which writes the variable name and the
+file to `$GBRAIN_TEST_SKIP_MARKER_DIR/prerequisite-skips.txt`; Bun's JUnit
+report gives no skip reason), and the file's owning job sets its
+`GBRAIN_TEST_REQUIRE_*` variable to exactly `1` (a step's own `env:` wins over the job's), runs it through `run-with-receipt.sh` and
+fails that lane on zero executed tests (the Rust addon that job builds, say):
+that file is not stressed. The record excuses the whole file, so only a file
+whose every test needs that prerequisite writes it. A job whose `if:` never
+holds on a passing run (`false`, `!always()`, `cancelled()`, `failure()`, or
+one of them joined to another condition with `&&`) does not count, nor does a receipt step or lane check with any `if:` other than an
+always-true one (`always()`, `success()`, `!cancelled()`, `true`), nor a job or
+step whose `continue-on-error` is not constant false. The lane check must come
+after the receipt step. The workflow is read as YAML, so a trailing comment, a
+quoted key or a block scalar does not change it. Every receipt step for the file
+counts on its own. An all-skipped E2E file that never connected is also not
+stressed when it reads a secret, a credentialed external service
+(`GBRAIN_SUPAVISOR_URL`) or the PgBouncer fixture its owning pooled runner
+requires, and this run does not have it. No other skip rule excuses an arm that
+never connected. A gated unit arm
+that ran tests but never connected also fails. An E2E arm that ran tests
+passes without a connection, because some E2E files never need the database.
+The runner sets `GBRAIN_E2E_FRESH_DATABASE=1`, so `run-e2e.sh` sends the new
+database no cleanup query of its own before the first file and the count stays
+honest. A reused database still gets that cleanup. Each
 iteration has a 15-minute wall cap (`GBRAIN_STRESS_ITERATION_TIMEOUT_MS`).
 Seeds: iteration `n` exports `GBRAIN_TEST_SEED=<base>+n-1`; the base is
 `--seed` or a hash of the commit and file, and `--randomize` passes it to
