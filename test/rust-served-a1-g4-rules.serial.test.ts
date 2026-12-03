@@ -472,7 +472,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
   });
 
   /** The hold rows of a held-hit answer as lines: each hold as `source:path`, then the count. */
-  const holdLines: Pick = v => {
+  const holdLines = (v: unknown) => {
     const rows = v as Array<{ record: { source_id: string; path: string } | null; could_affect: number | string | null }>;
     return { holds: rows.filter(r => r.record).map(r => `${r.record!.source_id}:${r.record!.path}`).sort(), count: rows.filter(r => !r.record).map(r => Number(r.could_affect)) };
   };
@@ -528,7 +528,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
 
   test('the segment region read answers the chunks of a page the caller may read, and nothing for a page it may not or a chunk of another page, on both routes', async () => {
     const hits = (page: string, chunks: number[]) => chunks.map(chunkId => ({ pageId: SEG[page]!.pageId, chunkId }));
-    const regions: Pick = v => (v as Array<{ chunk_id: number; byte_start: number }>).map(r => `${r.chunk_id}@${r.byte_start}`);
+    const regions = (v: unknown): string[] => (v as Array<{ chunk_id: number; byte_start: number }>).map(r => `${r.chunk_id}@${r.byte_start}`);
     const own = hits('open', SEG.open!.chunks);
     const hushed = hits('hush', SEG.hush!.chunks);
     const crossed = [{ pageId: SEG.open!.pageId, chunkId: SEG.hush!.chunks[0]! }];
@@ -549,7 +549,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
   });
 
   test('an owner-bound caller with a grant of every source reads the regions of a page it may read as in process, on both routes', async () => {
-    const regions: Pick = v => (v as Array<{ chunk_id: number; byte_start: number }>).map(r => `${r.chunk_id}@${r.byte_start}`);
+    const regions = (v: unknown): string[] => (v as Array<{ chunk_id: number; byte_start: number }>).map(r => `${r.chunk_id}@${r.byte_start}`);
     const hushed = SEG.hush!.chunks.map(chunkId => ({ pageId: SEG.hush!.pageId, chunkId }));
     const inProcess = regions(await asCaller(() => owner.readSegmentRegions!(hushed), dana));
     expect((inProcess as string[]).length).toBe(hushed.length);

@@ -93,6 +93,7 @@ import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { remoteVisibleBeliefRows, type RemoteBeliefRowFields } from '../../belief/history.ts';
 import type { BrainEngine } from '../../engine.ts';
+import { hitScopes } from './remote-hit-scope.ts';
 import { identityScopes } from './remote-identity-scope.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
@@ -117,13 +118,15 @@ export type CallRoute = 'served' | 'socket';
 type Call = { route: CallRoute | undefined; floor: boolean };
 /** One member's scope for a remote caller with source grant `grant`, for the call `call`. */
 export type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[], call: Call) => Promise<Verdict> | Verdict;
-/** The helpers the scopes of remote-identity-scope.ts share with this table (that module imports only this file's types). */
+/** The helpers the scopes of remote-identity-scope.ts and remote-hit-scope.ts share with this table (those modules import only this file's types). */
 export interface ScopeKit {
   obj: (given: unknown) => Raw;
   strings: (given: unknown) => string[];
   stringList: (member: string, what: string, given: unknown, noun: string, most?: number) => string[];
   refusedForm: (member: string, what: string, reason: string, why: string) => Error;
   readableRefKeys: (engine: BrainEngine, grant: Grant, refs: readonly { source_id: string; slug: string }[]) => Promise<Set<string>>;
+  /** The page ids among a list of ids that name a page the caller may read in a granted source. */
+  readableIds: (engine: BrainEngine, grant: Grant, given: unknown) => Promise<Set<number>>;
   run: (...args: unknown[]) => Verdict;
   empty: (answer: unknown) => Verdict;
 }
@@ -705,7 +708,9 @@ const ownerOnlyMark = (answer: unknown): unknown =>
 /** The closed table: members whose privacy or sources come from arguments a remote client chose. */
 const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // Slice g4: the folder access, member directory and write attribution reads (remote-identity-scope.ts).
-  ...identityScopes({ obj, strings, stringList, refusedForm, readableRefKeys, run, empty }),
+  ...identityScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, run, empty }),
+  // Slice g4, group C: the held hit and segment region reads (remote-hit-scope.ts).
+  ...hitScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, run, empty }),
   getPage: (_e, grant, [slug, opts, ...rest], { floor }) => {
     const narrowed = narrowSources(obj(opts), grant);
     if (!narrowed) return empty(null);

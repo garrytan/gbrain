@@ -117,23 +117,18 @@ readCycleLocks	operator job state; no remote need
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
 readGuestRefPages	guest ref pages by ids and keys the client chose, soft-deleted pages included; the server guard (served/remote-arg-scope.ts) narrows them to the grant and forces the caller's page policy, row kept by ruling EMBER-L3:0912-PST
 readHeldCoverageRows	sync hold rows; no remote need
-readHeldHitRows	page ids and source ids are client arguments; limit them to pages and sources the caller may read
 readLedgerSource	ledger source internals; no remote need
 readLocalWriterRow	returns credential hash to remote
 readManagedModeRows	host configuration; no remote need
 readManifest	client picks page id; the server does not check that the caller may read those pages
 readOAuthClientWriteGrant	answers the scopes, source and deletion of any client-named OAuth client; the server guard (served/remote-arg-scope.ts) refuses any client but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readOwnerOnlySourceConfig	answers the full config of any source the client names, an owner-only source included; the server guard (served/remote-arg-scope.ts) refuses a source outside the grant and answers only the owner-only mark, row kept by ruling EMBER-L3-g1-split:1727-PST
-readPageRevisionAttribution	the page id is a client argument and the writer's principal id comes back for any page; the op checks visibility first, the raw member does not
 readPageSnapshot	page snapshot; privacy flag-gated
 readPageSnapshotsBatch	client picks page refs; no PAGE_ID_GUARDS entry
-readPageTitlesById	page ids come from the client; no privacy or member check, so it answers the title of any page id, soft-deleted ones too
 readPersistenceBrainId	host brain id, no page data; one remote read: the A1 swap probe token's only allowed call
 readProjectionReadiness	readiness counters only; counted across every source and private page, with the scope the client chose
 readProjectionReadinessGeneration	generation counter only; counted across every source and private page, with the scope the client chose
-readReferrerRecordPages	page ids come from the client; no privacy or member check, so it answers the title and dates of any page id, soft-deleted ones too
 readSegmentDerivations	client picks occurrence ids
-readSegmentRegions	page and chunk ids come from the client; no privacy or member check, so it answers the stored byte position of any chunk
 readSegmentTexts	client picks content hashes; no page binding
 readSourceMembership	tells whether any client-named source exists, its incarnation and whether it is archived; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
 readSourcesNotReadable	the readable set and `excludePrivate` come from the client; the server guard (served/remote-arg-scope.ts) reads the grant as the readable set and sets excludePrivate, row kept by ruling EMBER-L3-g1-split:1727-PST

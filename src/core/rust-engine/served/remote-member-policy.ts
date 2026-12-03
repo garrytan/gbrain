@@ -63,6 +63,9 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
   // A guest mark rides on a soft-deleted page the caller may read too, as get_page include_deleted reads it.
   readGuestMarks: { ...read('The guest marks read', list), deleted: true },
   readOldestVersionAttribution: read('The first-writer attribution read', one),
+  readPageRevisionAttribution: read('The page revision attribution read', one),
+  readPageTitlesById: read('The page titles read', list),
+  readReferrerRecordPages: read('The referrer record pages read', list),
 };
 
 /**
