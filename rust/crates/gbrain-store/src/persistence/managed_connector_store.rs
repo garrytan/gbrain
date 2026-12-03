@@ -396,7 +396,7 @@ pub(super) fn read(
         // keeps it as text already).
         "connector_source_text_row" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![json!({
-                "incarnation": s.incarnation, "local_path": s.local_path, "config": Value::Object(s.config.clone()),
+                "incarnation": s.incarnation, "local_path": s.local_path, "config": Value::Object(s.config.clone().into_inner()),
             })]),
             None => rows(vec![]),
         },

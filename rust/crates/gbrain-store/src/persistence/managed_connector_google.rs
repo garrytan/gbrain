@@ -68,7 +68,7 @@ pub(super) fn read(
                 .filter(|pg| pg.slug.starts_with("emails/"))
                 .map(|pg| {
                     json!({
-                        "slug": pg.slug, "source_path": pg.source_path, "frontmatter": Value::Object(pg.frontmatter),
+                        "slug": pg.slug, "source_path": pg.source_path, "frontmatter": Value::Object(pg.frontmatter.into_inner()),
                     })
                 })
                 .collect(),
@@ -173,7 +173,7 @@ pub(super) fn read(
         "live_page_labels" => rows(
             read_page(read, &text(p, 0)?, &text(p, 1)?)?
                 .filter(|pg| pg.deleted_at_us.is_none())
-                .map(|pg| json!({ "type": pg.page_type, "frontmatter": Value::Object(pg.frontmatter) }))
+                .map(|pg| json!({ "type": pg.page_type, "frontmatter": Value::Object(pg.frontmatter.into_inner()) }))
                 .into_iter()
                 .collect(),
         ),

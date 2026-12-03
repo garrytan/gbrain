@@ -81,7 +81,7 @@ pub(super) fn read(
         // The slug and frontmatter of the live contact page of a contact id.
         "apple_contacts_contact_page" => rows(
             contact_page(read, &text(p, 0)?, &text(p, 1)?)?
-                .map(|pg| json!({ "slug": pg.slug, "frontmatter": Value::Object(pg.frontmatter) }))
+                .map(|pg| json!({ "slug": pg.slug, "frontmatter": Value::Object(pg.frontmatter.into_inner()) }))
                 .into_iter()
                 .collect(),
         ),
@@ -143,7 +143,7 @@ pub(super) fn read(
             rows(
                 cards
                     .into_iter()
-                    .map(|pg| json!({ "id": pg.id, "slug": pg.slug, "frontmatter": Value::Object(pg.frontmatter) }))
+                    .map(|pg| json!({ "id": pg.id, "slug": pg.slug, "frontmatter": Value::Object(pg.frontmatter.into_inner()) }))
                     .collect(),
             )
         }
@@ -176,7 +176,7 @@ pub(super) fn read(
                     }
                     out.insert(
                         (*card, pg.source_id, pg.slug),
-                        Value::Object(pg.frontmatter),
+                        Value::Object(pg.frontmatter.into_inner()),
                     );
                 }
             }
@@ -227,7 +227,7 @@ pub(super) fn read(
                     .map(|pg| {
                         json!({
                             "source_id": pg.source_id, "slug": pg.slug, "title": pg.title,
-                            "frontmatter": Value::Object(pg.frontmatter),
+                            "frontmatter": Value::Object(pg.frontmatter.into_inner()),
                         })
                     })
                     .collect(),

@@ -882,6 +882,7 @@ fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_n
             std::sync::Arc::new(crate::SystemEnv),
             options,
             FORMAT_VERSIONS,
+            crate::OpenMode::Write { dir: None },
         );
         drop(opened);
         let after_crash = record_number(&dir);

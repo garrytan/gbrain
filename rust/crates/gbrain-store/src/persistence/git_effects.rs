@@ -329,6 +329,7 @@ mod tests {
                 .git_effect_write(&GitEffectWrite::RecordPlainOutcome {
                     claims: claims(&[2, 1]),
                     outcome_json: "{}".into(),
+                    fence: None,
                 })
                 .unwrap_err();
             assert!(
@@ -353,6 +354,7 @@ mod tests {
         s.git_effect_write(&GitEffectWrite::RecordPlainOutcome {
             claims: claims(&[1, 2]),
             outcome_json: "{}".into(),
+            fence: None,
         })
         .unwrap();
         assert_eq!(stored(&s, 1).state, "failed");
