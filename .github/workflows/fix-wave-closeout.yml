@@ -5,12 +5,13 @@ name: Fix-wave closeout
 # wave (docs/RELEASING.md, "Fix-wave closeout"). `Fixes #N` closes issues
 # through GitHub itself.
 #
-# pull_request_target runs this file and the checked-out script from the
-# default branch. It reads only event metadata and the REST API: it NEVER
-# checks out, builds or runs PR code.
+# Runs on pull_request (closed) only after a same-repo PR merges into master,
+# and sparse-checks-out scripts/fix-wave-closeout.ts explicitly from ref: master.
+# It reads only event metadata and the REST API: it NEVER checks out, builds or
+# runs PR code.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [master]
     types: [closed]
 
@@ -30,6 +31,7 @@ jobs:
         timeout-minutes: 3
         continue-on-error: true
         with:
+          ref: master
           persist-credentials: false
           sparse-checkout: scripts/fix-wave-closeout.ts
           sparse-checkout-cone-mode: false
@@ -38,6 +40,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         with:
+          ref: master
           persist-credentials: false
           sparse-checkout: scripts/fix-wave-closeout.ts
           sparse-checkout-cone-mode: false

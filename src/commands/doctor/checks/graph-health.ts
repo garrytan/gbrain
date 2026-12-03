@@ -14,7 +14,9 @@ import { entityTypePredicateSql, resolveEntityTypes } from '../../../core/schema
 import { MIN_ENTITY_PAGES_FOR_COVERAGE } from '../../../core/types.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry, doctorHealth, doctorSourceIds } from '../context.ts';
-import { agentFix, brainScorePlanFix, checkError } from '../check-fix.ts';
+import { embeddingsDisabled } from '../../../core/embedding-disabled.ts';
+import { formatDoctorBrainScoreCheck } from '../brain-score.ts';
+import { agentFix, checkError } from '../check-fix.ts';
 import { priorityRunNames } from '../priority.ts';
 import { ORPHAN_FULL_SCAN_KEY, countLivePages, estimateOrphanRatio, orphanFullScanMaxPages, type OrphanEstimate } from './orphan-estimate.ts';
 
@@ -122,27 +124,7 @@ async function runGraphCoverage(ctx: DoctorContext): Promise<Check[]> {
       });
     }
 
-    // Bug 11 — brain_score breakdown. When the total is < 100, show which
-    // components contributed the deficit so users know what to fix.
-    // Uses distinct *_score field names (not overloading link_coverage /
-    // timeline_coverage, which are entity-scoped).
-    if (health.brain_score < 100) {
-      const parts = [
-        `embed ${health.embed_coverage_score}/35`,
-        `links ${health.link_density_score}/25`,
-        `timeline density (entity and event pages) ${health.timeline_coverage_score}/15`,
-        `orphans ${health.no_orphans_score}/15`,
-        `dead-links ${health.no_dead_links_score}/10`,
-      ];
-      checks.push({
-        name: 'brain_score',
-        status: health.brain_score >= 70 ? 'ok' : 'warn',
-        message: `Brain score ${health.brain_score}/100 (${parts.join(', ')})`,
-        ...(health.brain_score >= 70 ? {} : { fix: brainScorePlanFix() }),
-      });
-    } else {
-      checks.push({ name: 'brain_score', status: 'ok', message: `Brain score 100/100` });
-    }
+    checks.push(formatDoctorBrainScoreCheck(health, await embeddingsDisabled(engine), { breakdown: true }));
   } catch {
     checks.push(checkError('graph_coverage', 'check graph coverage'));
   }
