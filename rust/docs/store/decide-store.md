@@ -45,9 +45,13 @@ number Postgres prints for it.
 - `NaN` and `Infinity` reach Rust as `null` through JSON and are refused; Postgres would store them.
 - A window is a whole number of hours; a null or `NaN` window is refused and a non-whole one is `invalid_argument`. A window
   that reaches before 4713 BC or past 294276 AD is refused as Postgres's "timestamp out of range". A window of zero
-  hours is `created_at >= now() - 0`, so a receipt stamped in the read's own clock tick (a read in the receipt's own
-  transaction) is counted; a negative window starts after the read's own tick and holds nothing. The TypeScript SQL
-  (`src/core/engine-sql/decide-store.ts`) has no earlier guard for either case, and nor does the Rust store.
+  hours is `created_at >= now() - 0`, so a receipt stamped at the read's own moment is counted; a negative window starts
+  after that moment and holds nothing. The TypeScript SQL (`src/core/engine-sql/decide-store.ts`) has no earlier guard
+  for either case, and nor does the Rust store.
+- Known limit: Postgres's `now()` is the start of the transaction, so on Postgres a zero window also counts a receipt
+  written earlier in the same transaction. The Rust store has no transaction-start clock: it compares against the
+  clock when the read runs, so it counts only a receipt stamped in that same microsecond, and a receipt written
+  earlier in the same transaction falls outside a zero window.
 - Days are 24 hours (no daylight-saving nuance).
 - The SQL does not pin text orderings to `COLLATE "C"` (the calibration list, the receipt stats and slot usage, and the
   replay read order by `slot`, `decision_id` and similar text columns as written). PGLite and the Rust store sort text
