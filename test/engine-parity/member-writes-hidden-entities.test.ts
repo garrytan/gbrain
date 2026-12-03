@@ -248,6 +248,9 @@ describe('a member\'s calls that find a private page by name or by subject', () 
             audience: after?.frontmatter?.household_audience ?? null });
         }
         expect({ kind: shape.fm.kind, hidden: marks[0] }).toEqual({ kind: shape.fm.kind, hidden: marks[1]! });
+        // The shared supply narrows to the adults; the kids-folder team record is refused rather than widened.
+        expect({ kind: shape.fm.kind, ok: marks[0]!.ok, code: marks[0]!.code || null, audience: marks[0]!.audience })
+          .toEqual(shape.fm.kind === 'supply' ? { kind: 'supply', ok: true, code: null, audience: 'adults' } : { kind: 'deadline', ok: false, code: 'household_reclassify', audience: 'adults' });
         out.push(marks[0]);
       }
       return out;
@@ -342,6 +345,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
           audience: after?.frontmatter?.household_audience ?? null, rewritten: String(after?.updated_at) !== String(before?.updated_at) });
       }
       expect(out[0]).toEqual(out[1]!);
+      expect({ isError: out[0]!.isError, code: out[0]!.code, replaced: out[0]!.replaced }).toEqual({ isError: false, code: null, replaced: [] });
       return out;
     } finally { await live.close(); }
   });
@@ -350,7 +354,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // write was admitted (or a request that could not read the owner policy) gains nothing at storage. Lineage rows are
   // written by SQL, which the Rust arm refuses (requires raw_sql).
   parityTest('a stored write reads a page still marked owner-only as the owner only when its request read as the owner', {
-    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken'], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/child-example';
     const OWNER_KEY = 'tok-owner-ceiling';
@@ -365,7 +369,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
     (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = async () => false;
     const ref = await legacyTokenByName(engine, `owner-${OWNER_KEY}`);
-    const authority: WriteAuthority = { version: 1, principal: { kind: 'legacy_token', id: String(ref.id) }, remote: true, sourceId: 'default', excludePrivate: true,
+    const authority: WriteAuthority = { version: 1, principal: { kind: 'legacy_token', id: String(ref.id) }, remote: true, sourceId: 'default', sourceIncarnation: '', excludePrivate: true,
       scopes: ['read', 'write'], operations: null, slugPrefixes: null, takesHolders: ['world'], autoLinkTrusted: false };
     const hidden = { asMember: await storedWriterCannotRead(engine, authority, 'default', CHILD),
       asOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD) };
