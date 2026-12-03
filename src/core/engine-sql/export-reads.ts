@@ -7,7 +7,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { rowToPage } from '../utils.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
@@ -74,10 +74,14 @@ export async function readExportPageRows(tx: Raw, ids: readonly string[]): Promi
   const { text, params } = renderFragment(sqlFragment`WITH export_page AS MATERIALIZED (
     SELECT * FROM pages WHERE id = ANY(${ids}::bigint[])
   ) SELECT p.*,
+    (${trustedSql(pageHasMarkedTakeSql('p'))}) AS export_has_marked_take,
     COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS export_tags
     FROM export_page p WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`);
   const rows = await tx.executeRaw<Record<string, unknown>>(text, params);
-  return rows.map(row => ({ page: rowToPage(row), tags: row.export_tags as string[] }));
+  return rows.map(row => ({
+    page: rowToPage(row.export_has_marked_take ? { ...row, emotional_weight: 0, salience_touched_at: null } : row),
+    tags: row.export_tags as string[],
+  }));
 }
 
 /** One normalized body pair: `i` is the 1-based position in the input; a body that is empty or null normalizes to null. */

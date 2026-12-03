@@ -723,6 +723,9 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
       const racedListed = (await engine.listPages({ slugPrefix: slug, sourceId: 'default' })).find(p => p.slug === slug);
       expect(racedListed?.emotional_weight).toBe(0);
       expect(racedListed?.salience_touched_at ?? null).toBeNull();
+      const [racedExport] = await engine.readExportPageRows([String(racedPage!.id)]);
+      expect(racedExport?.page.emotional_weight).toBe(0);
+      expect(racedExport?.page.salience_touched_at ?? null).toBeNull();
       // Pre-upgrade stale emotional_weight on a page with an already-marked take is also scrubbed in storage by v348.
       await engine.executeRaw(v348.sql);
       const [ewAfterV348] = await engine.executeRaw<{ emotional_weight: number }>('SELECT emotional_weight FROM pages WHERE source_id = $1 AND slug = $2', ['default', slug]);
@@ -920,18 +923,29 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-01', source: `life-chronicle:event:${MARKED}`, summary: `Marked event row ${SECRET_TOKEN}`, detail: '' }, { sourceId: 'default' });
     // Old v2 copier also wrote plain rows for soft-deleted or hard-purged event pages: cleanup removes target-only remnants
     // even when 0 event rows land, while keeping a legitimate plain timeline entry whose caller-supplied source uses that prefix.
-    await src.addTimelineEntry(DEPTH, { date: '2026-05-10', source: 'life-chronicle:event:manual-plain', summary: 'Valid plain prefixed row', detail: '' }, { sourceId: 'default' });
-    await dst.addTimelineEntry(DEPTH, { date: '2026-05-10', source: 'life-chronicle:event:manual-plain', summary: 'Valid plain prefixed row', detail: '' }, { sourceId: 'default' });
+    await src.addTimelineEntry(DEPTH, { date: '2026-05-10', source: 'life-chronicle:event:manual-plain', summary: 'Valid plain prefixed row', detail: 'updated detail' }, { sourceId: 'default' });
+    await dst.addTimelineEntry(DEPTH, { date: '2026-05-10', source: 'life-chronicle:event:manual-plain', summary: 'Valid plain prefixed row', detail: 'stale detail' }, { sourceId: 'default' });
+    await src.addTimelineEntry(DEPTH, { date: '2026-05-11', source: 'life-chronicle:event:manual-plain-renamed', summary: 'Updated plain summary', detail: 'fresh' }, { sourceId: 'default' });
+    await dst.addTimelineEntry(DEPTH, { date: '2026-05-11', source: 'life-chronicle:event:manual-plain-renamed', summary: 'Stale plain summary', detail: 'old' }, { sourceId: 'default' });
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-02', source: `life-chronicle:event:${GONE}`, summary: 'Gone event row', detail: '' }, { sourceId: 'default' });
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-09', source: 'life-chronicle:event:events/hard-purged-event', summary: 'Hard purged event summary', detail: '' }, { sourceId: 'default' });
     expect(await copyMigrationEventTimeline(src, dst, new Set([MARKED, LIVE]))).toBe(0);
     expect(await dst.executeRaw("SELECT id FROM timeline_entries WHERE date IN ('2026-05-02', '2026-05-09')")).toEqual([]);
-    expect(await dst.executeRaw<{ summary: string }>("SELECT summary FROM timeline_entries WHERE date = '2026-05-10'")).toEqual([{ summary: 'Valid plain prefixed row' }]);
+    expect(await dst.executeRaw<{ summary: string; detail: string }>("SELECT summary, detail FROM timeline_entries WHERE date = '2026-05-10'")).toEqual([
+      { summary: 'Valid plain prefixed row', detail: 'updated detail' },
+    ]);
+    expect(await dst.executeRaw<{ summary: string; detail: string }>("SELECT summary, detail FROM timeline_entries WHERE date = '2026-05-11'")).toEqual([
+      { summary: 'Updated plain summary', detail: 'fresh' },
+    ]);
     expect(await copyMigrationEventTimeline(src, dst)).toBe(2);
     const reconciled = await dst.executeRaw<{ event_slug: string | null }>(
       `SELECT ep.slug AS event_slug FROM timeline_entries te LEFT JOIN pages ep ON ep.id = te.event_page_id WHERE te.date = '2026-05-01'`,
     );
     expect(reconciled).toEqual([{ event_slug: MARKED }]);
+    // Resume after an already-linked event row was hard-purged on source (even when 0 source events remain) clears the linked target row.
+    await src.executeRaw('DELETE FROM timeline_entries WHERE event_page_id IS NOT NULL');
+    expect(await copyMigrationEventTimeline(src, dst)).toBe(0);
+    expect(await dst.executeRaw('SELECT id FROM timeline_entries WHERE event_page_id IS NOT NULL')).toEqual([]);
 
     // Direct takes mark on an unmarked page with a canonical takes fence survives engine migration and a subsequent extract-takes run.
     const TAKE_SLUG = 'wiki/mig-direct-take-example';

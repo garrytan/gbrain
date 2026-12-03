@@ -157,50 +157,88 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
        FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages ep ON ep.id = te.event_page_id
       WHERE p.deleted_at IS NULL AND (te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%')
       ORDER BY te.id`);
-  const allRows = scanned.filter(r => r.is_event && r.event_slug != null && r.event_source_id != null);
-  const sourcePlainPrefixed = scanned.filter(r => !r.is_event);
-  // An older copier wrote event rows (including those whose event page was later soft-deleted or hard-purged) as plain
-  // rows (event_page_id IS NULL). Clear every plain row matching a source event row and every target-only
-  // life-chronicle:event:% plain row that does not exist as a plain row in source, preserving caller-supplied plain rows.
-  await target.executeRaw(
-    `DELETE FROM timeline_entries te
-      WHERE te.event_page_id IS NULL
-        AND (
-          EXISTS (
-            SELECT 1
-              FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, date text, source text, summary text)
-              JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
-             WHERE te.page_id = p.id
-               AND te.date = r.date::date AND md5(te.summary) = md5(r.summary)
-               AND te.source IS NOT DISTINCT FROM r.source
-          )
-          OR (
-            te.source LIKE 'life-chronicle:event:%'
-            AND NOT EXISTS (
-              SELECT 1
-                FROM jsonb_to_recordset($2::text::jsonb) AS k(page_slug text, page_source_id text, date text, source text, summary text)
-                JOIN pages p ON p.slug = k.page_slug AND p.source_id = k.page_source_id
-               WHERE te.page_id = p.id
-                 AND te.date = k.date::date AND md5(te.summary) = md5(k.summary)
-                 AND te.source IS NOT DISTINCT FROM k.source
-            )
-          )
-        )`, [JSON.stringify(allRows), JSON.stringify(sourcePlainPrefixed)]);
-  if (allRows.length === 0) return 0;
-  const rows = allRows.filter(
+  const allEvents = scanned.filter(r => r.is_event && r.event_slug != null && r.event_source_id != null);
+  const liveEvents = allEvents.filter(
     r => !r.event_deleted
       && !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
       && !failedKeys.has(makeManifestKey(r.event_source_id!, r.event_slug!)),
   );
-  if (rows.length === 0) return 0;
-  return (await target.executeRaw(
-    `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
-     SELECT p.id, r.date::date, r.source, r.summary, r.detail, ep.id
-       FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, event_slug text, event_source_id text,
-                                                    date text, source text, summary text, detail text)
-       JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
-       JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
-     ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
-     DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
-     RETURNING id`, [JSON.stringify(rows)])).length;
+  const allPlainPrefixed = scanned.filter(r => !r.is_event);
+  const copyablePlainPrefixed = allPlainPrefixed.filter(r => !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug)));
+
+  const apply = async (tx: BrainEngine): Promise<number> => {
+    // Reconcile both event-linked rows (event_page_id IS NOT NULL) and plain life-chronicle:event:% rows against the
+    // authoritative source before upserting: clears linked rows whose events were soft-deleted or hard-purged between
+    // attempts, legacy plain event copies, and stale plain prefixed rows whose summary or detail changed on resume.
+    await tx.executeRaw(
+      `DELETE FROM timeline_entries te
+        WHERE (
+          te.event_page_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1
+              FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, event_slug text, event_source_id text, date text, source text, summary text, detail text)
+              JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
+              JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
+             WHERE te.page_id = p.id
+               AND te.event_page_id = ep.id
+               AND te.date = r.date::date
+               AND md5(te.summary) = md5(r.summary)
+               AND te.summary = r.summary
+               AND te.source IS NOT DISTINCT FROM r.source
+               AND COALESCE(te.detail, '') = COALESCE(r.detail, '')
+          )
+        )
+        OR (
+          te.event_page_id IS NULL
+          AND (
+            EXISTS (
+              SELECT 1
+                FROM jsonb_to_recordset($2::text::jsonb) AS r(page_slug text, page_source_id text, date text, source text, summary text)
+                JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
+               WHERE te.page_id = p.id
+                 AND te.date = r.date::date AND md5(te.summary) = md5(r.summary)
+                 AND te.source IS NOT DISTINCT FROM r.source
+            )
+            OR (
+              te.source LIKE 'life-chronicle:event:%'
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM jsonb_to_recordset($3::text::jsonb) AS k(page_slug text, page_source_id text, date text, source text, summary text, detail text)
+                  JOIN pages p ON p.slug = k.page_slug AND p.source_id = k.page_source_id
+                 WHERE te.page_id = p.id
+                   AND te.date = k.date::date AND md5(te.summary) = md5(k.summary)
+                   AND te.summary = k.summary
+                   AND te.source IS NOT DISTINCT FROM k.source
+                   AND COALESCE(te.detail, '') = COALESCE(k.detail, '')
+              )
+            )
+          )
+        )`,
+      [JSON.stringify(liveEvents), JSON.stringify(allEvents), JSON.stringify(allPlainPrefixed)],
+    );
+    if (copyablePlainPrefixed.length > 0) {
+      await tx.executeRaw(
+        `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
+         SELECT p.id, k.date::date, k.source, k.summary, COALESCE(k.detail, ''), NULL
+           FROM jsonb_to_recordset($1::text::jsonb) AS k(page_slug text, page_source_id text, date text, source text, summary text, detail text)
+           JOIN pages p ON p.slug = k.page_slug AND p.source_id = k.page_source_id
+         ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING`,
+        [JSON.stringify(copyablePlainPrefixed)],
+      );
+    }
+    if (liveEvents.length === 0) return 0;
+    return (await tx.executeRaw(
+      `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
+       SELECT p.id, r.date::date, r.source, r.summary, COALESCE(r.detail, ''), ep.id
+         FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, event_slug text, event_source_id text,
+                                                      date text, source text, summary text, detail text)
+         JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
+         JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
+       ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
+       DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
+       RETURNING id`,
+      [JSON.stringify(liveEvents)],
+    )).length;
+  };
+  return typeof target.transaction === 'function' ? target.transaction(apply) : apply(target);
 }
