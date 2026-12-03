@@ -78,11 +78,13 @@ export async function sourceBasenameIndex(engine: BrainEngine, sourceId: string)
  * The origin read and each source's residual read use (source_id, slug).
  */
 export const LINK_ENDPOINTS_SQL = `WITH own AS (
-    SELECT slug, source_id, type, knowledge_revision FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL),
+    SELECT slug, source_id, type, knowledge_revision,
+      to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
+    FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL),
   elsewhere AS (SELECT array_agg(k) AS refs FROM unnest($2::text[]) k WHERE k=ANY($3::text[]) OR NOT EXISTS (SELECT 1 FROM own WHERE own.slug=k))
-  SELECT slug, source_id, type, knowledge_revision FROM own
+  SELECT slug, source_id, type, knowledge_revision, updated_at_iso FROM own
   UNION ALL
-  SELECT p.slug, p.source_id, p.type, p.knowledge_revision FROM elsewhere e, sources s, LATERAL (SELECT slug, source_id, type, knowledge_revision
+  SELECT p.slug, p.source_id, p.type, p.knowledge_revision, NULL::text AS updated_at_iso FROM elsewhere e, sources s, LATERAL (SELECT slug, source_id, type, knowledge_revision
     FROM pages WHERE source_id=s.id AND slug=ANY(e.refs) AND deleted_at IS NULL OFFSET 0) p
   WHERE s.id<>$1`;
 
@@ -128,7 +130,7 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     aliases.has(c.targetSlug) && (c.targetSourceId ?? sourceId) === sourceId ? { ...c, targetSlug: aliases.get(c.targetSlug)! } : c;
   const keys = [...new Set([...referenced, ...initial.candidates.map(retarget).flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
   // Another source's same-slug page only decides a slug the origin lacks (a counted cross_source drop) or one a link names there.
-  const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string }>(LINK_ENDPOINTS_SQL,
+  const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string; updated_at_iso?: string | null }>(LINK_ENDPOINTS_SQL,
     [sourceId, keys, [...new Set(initial.candidates.filter(c => c.targetSourceId && c.targetSourceId !== sourceId).map(c => c.targetSlug))]]);
   const endpoints = indexLinkSources(endpointRows);
   const policy = await loadLinkSourcePolicy(engine, sourceId);
@@ -155,7 +157,8 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     if (admitted.reason === 'cross_source') skippedCrossSource++;
     return [];
   });
-  return { attendanceComplete, settings, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
+  const originRow = metadata.get(`${sourceId}\0${slug}`);
+  return { attendanceComplete, settings, originUpdatedAtIso: originRow?.updated_at_iso ?? null, originKnowledgeRevision: originRow?.knowledge_revision ?? null, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
     { sourceId: row.from_source_id!, slug: row.from_slug }, { sourceId: row.to_source_id!, slug: row.to_slug },
   ])], apply: async (tx: BrainEngine) => {
     if (!attendanceComplete) return { created: 0, removed: 0, errors: 1, unresolved_count: Math.max(1, unresolved.length) };
