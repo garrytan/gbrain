@@ -22,8 +22,10 @@
  *
  * Evidence retrieval (#2811):
  *   The default evidence retriever runs a real hybrid search on the take's
- *   claim (expansion off, source-scoped, the take's own page excluded) and
- *   formats the hits via the pure `formatEvidenceBlock` — each item carries
+ *   claim (expansion off, source-scoped, the take's own page excluded), drops
+ *   hits whose page is soft-deleted, quarantined, or awaiting re-derivation
+ *   (#10923, `servableEvidenceHits`), and
+ *   formats the rest via the pure `formatEvidenceBlock` — each item carries
  *   its slug + effective_date and is annotated relative to the take's
  *   since_date (evidence dated BEFORE the claim is context, not outcome).
  *   Items clamp at ~500 chars; the whole block caps at 4k. Zero hits and
@@ -39,7 +41,10 @@ import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type Bas
 import { hybridSearch } from '../search/hybrid.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import type { SearchResult } from '../types.ts';
-import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
+import { chat as gatewayChat, getChatModel, thinkingOffOutputCap } from '../ai/gateway.ts';
+import { GRADE_TAKES_MAX_PARSE_ATTEMPTS, GradeParseBackoff, JudgeParseError, isJudgeParseError, takeClaimSig } from './grade-takes-backoff.ts';
+import { QUARANTINE_KEY } from '../quarantine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { GBrainError } from '../types.ts';
@@ -59,6 +64,52 @@ import { isConfigTruthy } from '../config.ts';
  * LLM tokens.
  */
 export const GRADE_TAKES_PROMPT_VERSION = 'hybrid-evidence-v2';
+/** Requested output cap for the single-JSON judge reply (with thinking: 'off' so reasoning cannot starve the verdict). */
+export const GRADE_TAKES_JUDGE_MAX_TOKENS = 800;
+/** Output cap for the native Anthropic models that always think (Opus 5.5, Fable 5.x); their reasoning bills against it. */
+const GRADE_TAKES_ADAPTIVE_MAX_TOKENS = 4096;
+/** Native Anthropic ids that reject thinking `disabled` and `enabled`: adaptive thinking only, steered by effort. */
+const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-5|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
+const TAKE_RECHECK_PAGE = 500;
+
+export interface GradeJudgeCallOptions {
+  maxTokens: number;
+  thinking?: 'off';
+  providerOptions?: { anthropic: { thinking: { type: 'adaptive' }; effort: 'low' } };
+  budgetedOutputTokens: number;
+}
+
+/**
+ * Resolve the gateway chat options and matching budget cap for the grade_takes judge.
+ * Native Anthropic claude-opus-5-5 and claude-fable-5* always use adaptive thinking and reject
+ * `thinking: { type: 'disabled' }`, so they get no `thinking: 'off'`: the call pins adaptive
+ * thinking at effort low (replacing any configured budget or effort) with explicit headroom,
+ * and the budget prices that exact cap.
+ */
+export function resolveGradeJudgeCallOptions(modelStr: string): GradeJudgeCallOptions {
+  const { provider, model } = splitProviderModelId(modelStr);
+  if (provider === 'anthropic' && NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE.test(model.trim().toLowerCase())) {
+    return {
+      maxTokens: GRADE_TAKES_ADAPTIVE_MAX_TOKENS,
+      providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
+      budgetedOutputTokens: GRADE_TAKES_ADAPTIVE_MAX_TOKENS,
+    };
+  }
+  return {
+    maxTokens: GRADE_TAKES_JUDGE_MAX_TOKENS,
+    thinking: 'off',
+    budgetedOutputTokens: thinkingOffOutputCap(modelStr, GRADE_TAKES_JUDGE_MAX_TOKENS),
+  };
+}
+
+/**
+ * Short fingerprint of the judge call options a parse failure happened under: the
+ * transmitted output cap, the thinking switch and the effort. Stored on the backoff
+ * entry, so changing any of them retries a parked take without clearing the ledger.
+ */
+export function gradeJudgeCallOptsSig(callOpts: GradeJudgeCallOptions): string {
+  return `${callOpts.budgetedOutputTokens}:${callOpts.thinking ?? '-'}:${callOpts.providerOptions?.anthropic.effort ?? '-'}`;
+}
 
 export const GRADE_TAKE_PROMPT = `[hybrid-evidence-v2] You are grading a single forecasting take. The author
 made this claim on the given date. Based on the evidence provided, did the
@@ -196,6 +247,8 @@ export interface GradeTakesOpts extends BasePhaseOpts {
   deadlineMs?: number;
   /** Minimum age in months before a take is eligible for grading. Default 6. */
   minAgeMonths?: number;
+  /** Clock override in epoch ms (tests). Default: Date.now(). */
+  nowMs?: number;
   /** Limit takes processed in this cycle. Default 50. */
   takeLimit?: number;
   /** Inject the judge model call (tests). */
@@ -261,6 +314,7 @@ export interface GradeTakesOpts extends BasePhaseOpts {
 export interface GradeTakesResult {
   takes_scanned: number;
   cache_hits: number;
+  backoff_skipped: number;
   verdicts_written: number;
   auto_applied: number;
   too_recent: number;
@@ -414,11 +468,60 @@ export function formatEvidenceBlock(take: Take, hits: EvidenceHit[]): string {
 }
 
 /**
+ * Whether an evidence hit's page may reach the judge (#10923): 'hidden' when the
+ * page is soft-deleted or gone, quarantined, or awaiting re-derivation, and
+ * 'unreadable' when its state could not be read. A capability refusal rethrows.
+ */
+async function evidencePageState(
+  engine: Pick<BrainEngine, 'getPage' | 'pageAwaitsRederive'>,
+  hit: Pick<SearchResult, 'slug' | 'page_id' | 'source_id'>,
+): Promise<'servable' | 'hidden' | 'unreadable'> {
+  try {
+    const page = await engine.getPage(hit.slug, { sourceId: hit.source_id ?? 'default' });
+    if (
+      !page ||
+      page.id !== hit.page_id ||
+      page.deleted_at != null ||
+      (page.frontmatter != null && QUARANTINE_KEY in Object(page.frontmatter))
+    ) {
+      return 'hidden';
+    }
+    return (await engine.pageAwaitsRederive(hit.page_id)) ? 'hidden' : 'servable';
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return 'unreadable';
+  }
+}
+
+/**
+ * The evidence hits whose page is live, matches hit.page_id, is not quarantined
+ * and is not awaiting re-derivation, in their ranked order. Each unique page is
+ * read once under Promise.all (no unhandled rejections) and fails closed on its own.
+ */
+export async function servableEvidenceHits<H extends Pick<SearchResult, 'slug' | 'page_id' | 'source_id'>>(
+  engine: Pick<BrainEngine, 'getPage' | 'pageAwaitsRederive'>,
+  hits: H[],
+): Promise<H[]> {
+  const uniqueHits = new Map<number, H>();
+  for (const hit of hits) {
+    if (!uniqueHits.has(hit.page_id)) uniqueHits.set(hit.page_id, hit);
+  }
+  const states = new Map(
+    await Promise.all(
+      [...uniqueHits.entries()].map(async ([pageId, hit]) => [pageId, await evidencePageState(engine, hit)] as const),
+    ),
+  );
+  return hits.filter((hit) => states.get(hit.page_id) === 'servable');
+}
+
+/**
  * Default evidence retriever (#2811) — real hybrid search on the take's
  * claim text: expansion off (deterministic, no extra LLM spend), source
  * scope threaded (federated array beats scalar per sourceScopeOpts), and
  * the take's OWN page excluded (its body restates the claim — feeding it
- * back in would let the judge grade a claim against itself). Fail-open:
+ * back in would let the judge grade a claim against itself). Hits on a
+ * soft-deleted, quarantined, or needs_rederive page are dropped before
+ * formatting (`servableEvidenceHits`, #10923). Fail-open on the search:
  * a retrieval error degrades to a claim-only note steering the judge to
  * 'unresolvable' rather than aborting the phase.
  *
@@ -444,8 +547,9 @@ export async function defaultEvidenceRetriever(
     });
     // Belt-and-suspenders on top of exclude_slugs.
     const filtered = hits.filter((h) => h.slug !== take.page_slug);
-    return formatEvidenceBlock(take, filtered);
+    return formatEvidenceBlock(take, await servableEvidenceHits(engine, filtered));
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     return (
       `[evidence retrieval failed: ${(err as Error).message}]\n` +
       `Claim: ${take.claim}\n` +
@@ -474,38 +578,92 @@ export async function defaultJudge(input: {
     .replace('{WEIGHT}', String(input.take.weight))
     .replace('{EVIDENCE_BLOCK}', input.evidence);
 
+  const callOpts = resolveGradeJudgeCallOptions(input.modelHint ?? getChatModel());
   const result = await chatFn({
     messages: [{ role: 'user', content: prompt }],
     ...(input.modelHint ? { model: input.modelHint } : {}),
-    maxTokens: 600,
+    maxTokens: callOpts.maxTokens,
+    ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
+    ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
     allowFallback: false,
   });
   const parsed = parseJudgeOutput(result.text);
   if (!parsed) {
-    // Throw, don't mint a verdict: a synthetic 'unresolvable' row would be
-    // cached under the deterministic evidence signature and skipped forever,
-    // indistinguishable from a genuine evidence-based verdict (#3910). The
-    // per-take catch turns this into a warning and retries next cycle — the
-    // same policy the loop already applies to thrown judge errors.
-    throw new Error(`judge output parse failed: unparseable judge response (${result.text.length} chars)`);
+    // Never cache a synthetic verdict (#3910); the phase catch records per-take
+    // exponential backoff (#10938) and logs stop_reason + output_tokens.
+    throw new JudgeParseError({
+      stopReason: result.stopReason,
+      outputTokens: result.usage?.output_tokens,
+      reasoningTokens: result.usage?.reasoning_tokens,
+      responseChars: result.text.length,
+    });
   }
   return parsed;
 }
 
 /**
- * The phase's work window: unresolved active takes, oldest-first. Takes too
- * recent to grade are left out in SQL so they cannot fill the window, and
- * takes with no verdict for this prompt and judge come first, so graded takes
- * (which stay unresolved while auto-resolve is off) leave room for the ones
- * behind them. takeIsOldEnough still runs on each take for dates SQL cannot read.
+ * The phase's work window: eligible unresolved active takes (excluding
+ * soft-deleted, quarantined, and needs_rederive pages/takes, #10923),
+ * oldest-first. Ungraded takes come before cached ones so graded takes leave
+ * room for the ones behind them.
  */
-function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; promptVersion: string; judgeModelId: string; limit: number }): Promise<Take[]> {
-  const cutoff = new Date();
+function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; promptVersion: string; judgeModelId: string; limit: number; offset?: number; now: Date }): Promise<Take[]> {
+  const cutoff = new Date(opts.now);
   cutoff.setMonth(cutoff.getMonth() - opts.minAgeMonths);
   return engine.listTakes({
     resolved: false, active: true, sortBy: 'since_date', oldestFirst: true, sinceOnOrBefore: utcDate(cutoff),
     ungradedFirst: { promptVersion: opts.promptVersion, judgeModelId: opts.judgeModelId }, limit: opts.limit,
+    ...(opts.offset ? { offset: opts.offset } : {}),
+    eligibility: {},
   });
+}
+
+/**
+ * Revalidate immediately before retrieval and before each judge dispatch so a page deleted, quarantined, or marked
+ * needs_rederive mid-run never leaks (#10923). Reads the page's eligible takes oldest-first, as the window does, and
+ * pages through all of them, so a take is found however many newer takes share its page.
+ */
+async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boolean> {
+  const seen = new Set<number>();
+  for (let offset = 0; ; offset += TAKE_RECHECK_PAGE) {
+    const live = await engine.listTakes({
+      page_id: take.page_id, active: true, resolved: false, eligibility: {}, sortBy: 'since_date', oldestFirst: true,
+      limit: TAKE_RECHECK_PAGE, ...(offset ? { offset } : {}),
+    });
+    if (live.some((t) => t.id === take.id && t.claim === take.claim)) return true;
+    const before = seen.size;
+    for (const t of live) seen.add(t.id);
+    if (live.length < TAKE_RECHECK_PAGE || seen.size === before) return false;
+  }
+}
+
+async function maybeWriteGstackCoupling(take: Take, verdict: JudgeVerdict, warnings: string[]): Promise<void> {
+  if (verdict.verdict !== 'incorrect' && verdict.verdict !== 'partial') return;
+  const { writeIncorrectResolution } = await import('../calibration/gstack-coupling.ts');
+  const coupling = await writeIncorrectResolution({
+    event: {
+      takeId: take.id, pageSlug: take.page_slug, rowNum: take.row_num, holder: take.holder, claim: take.claim,
+      quality: verdict.verdict, weight: take.weight, confidence: verdict.confidence, reasoning: verdict.reasoning,
+    },
+    enabled: true,
+  });
+  if (!coupling.written && coupling.reason !== 'config_disabled') {
+    warnings.push(`gstack coupling skipped (take ${take.id}): ${coupling.reason}${coupling.error ? ` — ${coupling.error}` : ''}`);
+  }
+}
+
+function summarizeGradeRun(result: GradeTakesResult): { summary: string; halted: boolean; phaseFailed: boolean } {
+  const halted = result.budget_exhausted || result.deadline_hit === true || result.aborted_global_error !== undefined;
+  const phaseFailed = result.aborted_global_error !== undefined && result.judge_calls_succeeded === 0;
+  const summary =
+    `grade_takes: scanned ${result.takes_scanned} takes ` +
+    `(${result.too_recent} too recent, ${result.cache_hits} cached` +
+    (result.backoff_skipped > 0 ? `, ${result.backoff_skipped} backed off` : '') +
+    `, ${result.verdicts_written} new verdicts, ${result.auto_applied} auto-applied)` +
+    (result.deadline_hit ? ' [deadline hit — partial]' : '') +
+    (result.aborted_global_error ? `; aborted on ${result.aborted_global_error} error after ${result.takes_scanned} take(s)` : '') +
+    (result.warnings.length > 0 ? ` (${result.warnings.length} warning(s))` : '');
+  return { summary, halted, phaseFailed };
 }
 
 /**
@@ -600,6 +758,7 @@ class GradeTakesPhase extends BaseCyclePhase {
     const result: GradeTakesResult = {
       takes_scanned: 0,
       cache_hits: 0,
+      backoff_skipped: 0,
       verdicts_written: 0,
       auto_applied: 0,
       too_recent: 0,
@@ -637,98 +796,139 @@ class GradeTakesPhase extends BaseCyclePhase {
     // rateLimitedThisTake). A take that completes without one resets the
     // streak; auth/billing halt on the first hit.
     const llmHalt = createGlobalLlmHaltTracker();
-
-    const takes = await listGradeWindow(engine, { minAgeMonths, promptVersion, judgeModelId, limit: takeLimit });
-
-    if (opts.reporter) {
-      opts.reporter.start('grade_takes.takes' as never, takes.length);
+    const nowMs = opts.nowMs ?? Date.now();
+    const now = new Date(nowMs);
+    const backoff = await GradeParseBackoff.load(engine);
+    if (backoff.loadFailed) {
+      // The parked set is unknown: grading now could pay again for takes already parked.
+      result.warnings.push(`phase skipped: parse backoff state (grade_takes.parse_backoff) could not be read: ${backoff.loadError}`);
+      return {
+        summary: 'grade_takes: skipped — parse backoff state could not be read',
+        details: { ...result, prompt_version: promptVersion, auto_resolve: autoResolve, auto_resolve_threshold: autoResolveThreshold },
+        status: 'warn',
+      };
     }
-
-    // #5280: a managed brain refuses the raw takes update; resolutions go
-    // through the coordinated, markdown-canonical takes_resolve mutation.
+    const judgeCallOpts = resolveGradeJudgeCallOptions(judgeModelFull);
+    const callOptsSig = gradeJudgeCallOptsSig(judgeCallOpts);
+    const maxJudgeOutputTokens = judgeCallOpts.budgetedOutputTokens;
     const managed = await managedPersistenceEnabled(engine);
-    const now = new Date();
-    for (const take of takes) {
-      // Phase deadline check (gbrain#4168). Break, not throw: verdicts
-      // already cached stay banked, and the phase reports partial cleanly
-      // before the worker's kill switch fires.
-      const elapsedMs = Date.now() - phaseStartMs;
-      if (elapsedMs > deadlineMs) {
-        result.warnings.push(
-          `phase deadline hit at take ${result.takes_scanned}/${takes.length} ` +
-          `after ${(elapsedMs / 1000).toFixed(0)}s (cap ${(deadlineMs / 1000).toFixed(0)}s); partial completion`,
-        );
+    const pageSize = Math.min(500, Math.max(takeLimit + Math.min(backoff.activeCount(promptVersion, judgeModelId, nowMs), 450), 50));
+    const seenIds = new Set<number>();
+    let nonBackedOff = 0;
+    let parkedSkipped = 0;
+    let offset = 0;
+    let prevOffset = -1;
+    let prevPageKey = '';
+    let stopLoop = false;
+    while (!stopLoop && nonBackedOff < takeLimit) {
+      const pageElapsedMs = Date.now() - phaseStartMs;
+      if (pageElapsedMs > deadlineMs) {
+        result.warnings.push(`phase deadline hit at take ${result.takes_scanned} after ${(pageElapsedMs / 1000).toFixed(0)}s (cap ${(deadlineMs / 1000).toFixed(0)}s); partial completion`);
         result.deadline_hit = true;
         break;
       }
-
-      result.takes_scanned += 1;
-      this.tick(opts);
-
-      if (!takeIsOldEnough(take, minAgeMonths, now)) {
-        result.too_recent += 1;
-        continue;
-      }
-
-      // Retrieve evidence first — the signature depends on it.
-      const evidence = await evidenceRetriever(take, scope);
-      const sig = evidenceSignature(evidence, judgeModelId);
-
-      // Idempotency: skip when (take_id, prompt_version, judge_model_id, evidence_signature) exists.
-      const cached = await engine.executeRaw<{ verdict: string; confidence: number; applied: boolean }>(
-        `SELECT verdict, confidence, applied FROM take_grade_cache
-         WHERE take_id = $1 AND prompt_version = $2 AND judge_model_id = $3 AND evidence_signature = $4
-         LIMIT 1`,
-        [take.id, promptVersion, judgeModelId, sig],
-      );
-      if (cached.length > 0) {
-        result.cache_hits += 1;
-        continue;
-      }
-
-      // Budget pre-check. #2811: the input estimate is size-derived — real
-      // evidence blocks vary from a one-line no-evidence note to the 4k cap,
-      // and the old fixed 1200 underestimated a full block by ~2x.
-      const budget = this.checkBudget({
-        modelId: judgeModelId,
-        estimatedInputTokens: Math.ceil(
-          (GRADE_TAKE_PROMPT.length + take.claim.length + evidence.length) / 4,
-        ),
-        maxOutputTokens: 400,
-      });
-      if (!budget.allowed) {
-        result.budget_exhausted = true;
-        result.warnings.push(
-          `budget exhausted at take ${result.takes_scanned}/${takes.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`,
-        );
-        break;
-      }
-
-      // Call the single-model judge. Per-take errors log a warning and
-      // continue — UNLESS they classify as a whole-run condition (#3044):
-      // auth/billing halts on the first hit; a bare rate_limit halts only
-      // after RATE_LIMIT_HALT_STREAK consecutive hits.
-      let rateLimitedThisTake = false;
-      let verdict: JudgeVerdict;
-      try {
-        verdict = await judge({ take, evidence, modelHint: judgeModelFull });
-      } catch (err) {
-        result.judge_calls_failed += 1;
-        const msg = err instanceof Error ? err.message : String(err);
-        const detail = `judge failed on take ${take.id}: ${msg}`;
-        const decision = llmHalt.observe(err);
-        if (decision !== 'continue') {
-          result.aborted_global_error = haltedClassOf(decision)!;
-          result.warnings.push(
-            `aborting phase at take ${result.takes_scanned}/${takes.length}: ` +
-            `${llmHalt.note()} (${detail})`,
-          );
+      const takes = await listGradeWindow(engine, { minAgeMonths, promptVersion, judgeModelId, limit: pageSize, offset, now });
+      if (takes.length === 0) break;
+      const pageKey = takes.map((t) => t.id).join(',');
+      if (seenIds.size === 0 && opts.reporter) opts.reporter.start('grade_takes.takes' as never, takes.length);
+      let leftWindowPlace = 0;
+      let sawNew = false;
+      for (const take of takes) {
+        if (seenIds.has(take.id)) continue;
+        seenIds.add(take.id);
+        sawNew = true;
+        if (nonBackedOff >= takeLimit) { stopLoop = true; break; }
+        const elapsedMs = Date.now() - phaseStartMs;
+        if (elapsedMs > deadlineMs) {
+          result.warnings.push(`phase deadline hit at take ${result.takes_scanned}/${takes.length} after ${(elapsedMs / 1000).toFixed(0)}s (cap ${(deadlineMs / 1000).toFixed(0)}s); partial completion`);
+          result.deadline_hit = true;
+          stopLoop = true;
           break;
         }
-        result.warnings.push(detail);
-        continue;
-      }
+
+        const backoffSkip = backoff.skipReason(take, judgeModelId, promptVersion, nowMs, callOptsSig);
+        if (backoffSkip) {
+          result.takes_scanned += 1;
+          result.backoff_skipped += 1;
+          if (backoffSkip === 'parked') parkedSkipped += 1;
+          continue;
+        }
+        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
+
+        result.takes_scanned += 1;
+        this.tick(opts);
+
+        if (!takeIsOldEnough(take, minAgeMonths, now)) {
+          nonBackedOff += 1;
+          result.too_recent += 1;
+          continue;
+        }
+
+        const minInputTokens = Math.ceil((GRADE_TAKE_PROMPT.length + take.claim.length) / 4);
+        if (!this.canAffordBudget({ modelId: judgeModelFull, estimatedInputTokens: minInputTokens, maxOutputTokens: maxJudgeOutputTokens })) {
+          const denied = this.checkBudget({ modelId: judgeModelFull, estimatedInputTokens: minInputTokens, maxOutputTokens: maxJudgeOutputTokens });
+          result.budget_exhausted = true;
+          result.warnings.push(`budget exhausted at take ${result.takes_scanned}/${takes.length} (cumulative $${denied.cumulativeCostUsd.toFixed(4)} / cap $${denied.budgetUsd.toFixed(2)})`);
+          stopLoop = true;
+          break;
+        }
+
+        const evidence = await evidenceRetriever(take, scope);
+        const sig = evidenceSignature(evidence, judgeModelId);
+        const backoffKey = { takeId: take.id, evidenceSig: sig, judgeModelId, promptVersion, claimSig: takeClaimSig(take), callOptsSig };
+
+        const cached = await engine.executeRaw<{ verdict: string; confidence: number; applied: boolean }>(
+          `SELECT verdict, confidence, applied FROM take_grade_cache
+           WHERE take_id = $1 AND prompt_version = $2 AND judge_model_id = $3 AND evidence_signature = $4
+           LIMIT 1`,
+          [take.id, promptVersion, judgeModelId, sig],
+        );
+        if (cached.length > 0) {
+          nonBackedOff += 1;
+          result.cache_hits += 1;
+          continue;
+        }
+        nonBackedOff += 1;
+        // The page can be deleted, quarantined or marked needs_rederive while evidence was retrieved (#10923).
+        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
+
+        const budget = this.checkBudget({
+          modelId: judgeModelFull,
+          estimatedInputTokens: Math.ceil((GRADE_TAKE_PROMPT.length + take.claim.length + evidence.length) / 4),
+          maxOutputTokens: maxJudgeOutputTokens,
+        });
+        if (!budget.allowed) {
+          result.budget_exhausted = true;
+          result.warnings.push(`budget exhausted at take ${result.takes_scanned}/${takes.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`);
+          stopLoop = true;
+          break;
+        }
+
+        let rateLimitedThisTake = false;
+        let verdict: JudgeVerdict;
+        try {
+          verdict = await judge({ take, evidence, modelHint: judgeModelFull });
+        } catch (err) {
+          result.judge_calls_failed += 1;
+          const msg = err instanceof Error ? err.message : String(err);
+          const detail = `judge failed on take ${take.id}: ${msg}`;
+          const decision = llmHalt.observe(err);
+          if (decision !== 'continue') {
+            result.aborted_global_error = haltedClassOf(decision)!;
+            result.warnings.push(`aborting phase at take ${result.takes_scanned}/${takes.length}: ${llmHalt.note()} (${detail})`);
+            stopLoop = true;
+            break;
+          }
+          if (isJudgeParseError(err)) {
+            backoff.recordFailure(backoffKey, err, nowMs);
+            await backoff.save(engine, nowMs);
+          }
+          result.warnings.push(detail);
+          continue;
+        }
       result.judge_calls_succeeded += 1;
+      backoff.clear(take.id);
+      await backoff.save(engine, nowMs);
 
       // T5 — ensemble tiebreaker for borderline single-model verdicts.
       let recordedJudgeModelId = judgeModelId;
@@ -740,6 +940,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         verdict.verdict !== 'unresolvable';
 
       if (useEnsemble && inBorderlineBand && opts.ensembleJudges && opts.ensembleJudges.length > 0) {
+        if (!(await takeStillEligible(engine, take))) { leftWindowPlace += 1; continue; }
         result.ensemble_invoked += 1;
         const ensembleResults = await Promise.allSettled(
           opts.ensembleJudges.map(j => j.fn({ take, evidence, modelHint: j.modelId })),
@@ -776,6 +977,7 @@ class GradeTakesPhase extends BaseCyclePhase {
             `aborting phase at take ${result.takes_scanned}/${takes.length}: ` +
             `${llmHalt.note()} (${ensembleHaltDetail})`,
           );
+          stopLoop = true;
           break;
         }
 
@@ -839,6 +1041,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         [take.id, promptVersion, recordedJudgeModelId, recordedSig, recordedVerdict.verdict, recordedVerdict.confidence, shouldApply],
       );
       result.verdicts_written += 1;
+      leftWindowPlace += 1;
 
       // Apply to canonical takes if eligible.
       if (shouldApply && resolution) {
@@ -867,32 +1070,8 @@ class GradeTakesPhase extends BaseCyclePhase {
           }
           result.auto_applied += 1;
 
-          // T11 / E4 — gstack-learnings coupling on incorrect / partial
-          // auto-resolutions. Best-effort: failures log warning + continue.
-          if (
-            (recordedVerdict.verdict === 'incorrect' || recordedVerdict.verdict === 'partial') &&
-            opts.writeGstackLearnings === true
-          ) {
-            const { writeIncorrectResolution } = await import('../calibration/gstack-coupling.ts');
-            const coupling = await writeIncorrectResolution({
-              event: {
-                takeId: take.id,
-                pageSlug: take.page_slug,
-                rowNum: take.row_num,
-                holder: take.holder,
-                claim: take.claim,
-                quality: recordedVerdict.verdict,
-                weight: take.weight,
-                confidence: recordedVerdict.confidence,
-                reasoning: recordedVerdict.reasoning,
-              },
-              enabled: true,
-            });
-            if (!coupling.written && coupling.reason !== 'config_disabled') {
-              result.warnings.push(
-                `gstack coupling skipped (take ${take.id}): ${coupling.reason}${coupling.error ? ` — ${coupling.error}` : ''}`,
-              );
-            }
+          if (opts.writeGstackLearnings === true) {
+            await maybeWriteGstackCoupling(take, recordedVerdict, result.warnings);
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -913,36 +1092,20 @@ class GradeTakesPhase extends BaseCyclePhase {
 
       // Tally is silent — the caller surfaces it via the GradeTakesResult.
       void recordedVerdict;
+      }
+      if (takes.length < pageSize) break;
+      if (!sawNew && leftWindowPlace === 0 && offset > prevOffset && pageKey === prevPageKey) break;
+      prevOffset = offset;
+      prevPageKey = pageKey;
+      offset += takes.length - leftWindowPlace;
+    }
+    if (parkedSkipped > 0) {
+      result.warnings.push(`${parkedSkipped} take(s) parked after ${GRADE_TAKES_MAX_PARSE_ATTEMPTS} unparseable judge replies were skipped; they retry when the judge model, prompt, call options or claim changes, or after \`gbrain config unset grade_takes.parse_backoff\``);
     }
 
     if (opts.reporter) opts.reporter.finish();
 
-    // Status folds warnings in (the extract_facts precedent from #1928): a
-    // run with swallowed per-take failures must not read as a clean 'ok'.
-    // Severity split (#3044): a global halt with ZERO successful judge calls
-    // means the whole LLM lane is down — phase 'fail' (deriveStatus turns
-    // one failed phase into a 'partial' cycle; the autopilot handler
-    // deliberately does not throw on partial). A halt after some successes
-    // is a partial run → 'warn'.
-    const warningCount = result.warnings.length;
-    // A deadline-hit run halted mid-list the same way a budget-exhausted one
-    // does (matches the propose_takes #4168 posture) — folded into `halted`
-    // so both the details field and the status derivation see it.
-    const halted =
-      result.budget_exhausted ||
-      result.deadline_hit === true ||
-      result.aborted_global_error !== undefined;
-    const phaseFailed =
-      result.aborted_global_error !== undefined && result.judge_calls_succeeded === 0;
-    const summary =
-      `grade_takes: scanned ${result.takes_scanned} takes ` +
-      `(${result.too_recent} too recent, ${result.cache_hits} cached, ` +
-      `${result.verdicts_written} new verdicts, ${result.auto_applied} auto-applied)` +
-      (result.deadline_hit ? ' [deadline hit — partial]' : '') +
-      (result.aborted_global_error
-        ? `; aborted on ${result.aborted_global_error} error after ${result.takes_scanned} take(s)`
-        : '') +
-      (warningCount > 0 ? ` (${warningCount} warning(s))` : '');
+    const { summary, halted, phaseFailed } = summarizeGradeRun(result);
     return {
       summary,
       details: {
@@ -952,7 +1115,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         auto_resolve: autoResolve,
         auto_resolve_threshold: autoResolveThreshold,
       },
-      status: phaseFailed ? 'fail' : halted || warningCount > 0 ? 'warn' : 'ok',
+      status: phaseFailed ? 'fail' : halted || result.warnings.length > 0 ? 'warn' : 'ok',
     };
   }
 }
