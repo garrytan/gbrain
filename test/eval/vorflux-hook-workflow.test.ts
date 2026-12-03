@@ -81,8 +81,9 @@ describe('Vorflux hook workflow: shape (GST-3280)', () => {
       issue_comment: { types: ['created'] },
       pull_request_review: { types: ['submitted'] },
       pull_request_review_comment: { types: ['created'] },
-      pull_request_target: { types: ['closed'] },
+      pull_request: { types: ['closed'] },
     });
+    expect(source).not.toContain('pull_request_target');
   });
 
   test('has no token permissions, no checkout and no action, one job with a job-level condition and a timeout', () => {
@@ -113,8 +114,8 @@ describe('Vorflux hook workflow: who rings', () => {
     expect(rings('issue_comment', prComment())).toBe(true);
     expect(rings('pull_request_review', review())).toBe(true);
     expect(rings('pull_request_review_comment', reviewComment())).toBe(true);
-    expect(rings('pull_request_target', closed(true))).toBe(true);
-    expect(rings('pull_request_target', closed(false))).toBe(true);
+    expect(rings('pull_request', closed(true))).toBe(true);
+    expect(rings('pull_request', closed(false))).toBe(true);
   });
 
   test('stays silent for anyone else, for unlabelled pull requests and for plain issues', () => {
@@ -123,15 +124,19 @@ describe('Vorflux hook workflow: who rings', () => {
     expect(rings('issue_comment', prComment(capy, labelled, null))).toBe(false);
     expect(rings('pull_request_review', review(human))).toBe(false);
     expect(rings('pull_request_review_comment', reviewComment(human))).toBe(false);
-    expect(rings('pull_request_target', closed(true, []))).toBe(false);
-    expect(rings('pull_request_target', { ...closed(false), action: 'opened' })).toBe(false);
+    expect(rings('pull_request', closed(true, []))).toBe(false);
+    expect(rings('pull_request', { ...closed(false), action: 'opened' })).toBe(false);
+    expect(rings('pull_request_target', closed(true))).toBe(false);
   });
 
-  test('a review or review comment on a fork pull request starts no runner, because GitHub gives it no secret', () => {
+  test('a review, review comment, or closed pull request on a fork starts no runner, because GitHub gives it no secret', () => {
     const fork = { sha: 'forksha', repo: { full_name: 'someone/gbrain-evals' } };
+    const deletedFork = { sha: 'forksha', repo: null };
     expect(rings('pull_request_review', { ...review(), pull_request: pr({ head: fork }) })).toBe(false);
     expect(rings('pull_request_review_comment', { ...reviewComment(), pull_request: pr({ head: fork }) })).toBe(false);
-    expect(rings('pull_request_target', { ...closed(true), pull_request: pr({ merged: true, head: fork }) })).toBe(true);
+    expect(rings('pull_request', { ...closed(true), pull_request: pr({ merged: true, head: fork }) })).toBe(false);
+    expect(rings('pull_request', { ...closed(false), pull_request: pr({ merged: false, head: fork }) })).toBe(false);
+    expect(rings('pull_request', { ...closed(false), pull_request: pr({ merged: false, head: deletedFork }) })).toBe(false);
   });
 });
 
@@ -161,10 +166,14 @@ describe('Vorflux hook workflow: what it sends (stubbed curl, no network)', () =
   });
 
   test('merged sends the merge commit; closed without merging does not', () => {
-    const m = runStep('pull_request_target', closed(true));
-    expect(m.body).toMatchObject({ event: 'merged', merge_commit_sha: 'testmergesha', author: 'garrytan', delivery_id: 'garrytan/gbrain-evals#547/merged/testmergesha' });
-    const c = runStep('pull_request_target', closed(false));
-    expect(c.body).toMatchObject({ event: 'closed', delivery_id: 'garrytan/gbrain-evals#547/closed/2026-11-20T16:00:00Z' });
+    const m = runStep('pull_request', closed(true));
+    expect(m.status).toBe(0);
+    expect(m.ghCalled).toBe(false);
+    expect(m.body).toMatchObject({ event: 'merged', github_event: 'pull_request', merge_commit_sha: 'testmergesha', author: 'garrytan', delivery_id: 'garrytan/gbrain-evals#547/merged/testmergesha' });
+    const c = runStep('pull_request', closed(false));
+    expect(c.status).toBe(0);
+    expect(c.ghCalled).toBe(false);
+    expect(c.body).toMatchObject({ event: 'closed', github_event: 'pull_request', delivery_id: 'garrytan/gbrain-evals#547/closed/2026-11-20T16:00:00Z' });
     expect(c.body.merge_commit_sha).toBeUndefined();
   });
 
