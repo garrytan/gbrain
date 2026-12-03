@@ -7,7 +7,7 @@ import { cliChildStdio, jsonRequested, setCliExitVerdict, writeJsonDocument } fr
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { VERSION } from '../version.ts';
-import type { InteractiveProbe } from '../core/interaction.ts';
+import { isHumanStdout, type InteractiveProbe } from '../core/interaction.ts';
 import { forwardProgressPast, hostWorkOwedForVersion, hostWorkOwedMessage, indexCompletedEntries, migrationLedgerSummary, wedgedLedgerHint } from '../core/migration-ledger.ts';
 import { loadCompletedMigrations } from '../core/preferences.ts';
 import { MIGRATIONS_RUNNING_EXIT_CODE, readMigrationLockHolder } from '../core/migration-orchestration-lock.ts';
@@ -1096,8 +1096,8 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
             if (isTty) {
               enabled = await promptEnableSkillPublishing();
             } else {
-              console.log('[AGENT] Relay this to your operator. Recommended: enable it.');
-              console.log('[AGENT] Enable with: gbrain config set mcp.publish_skills true');
+              const { directiveBlock } = await import('../core/agent-markers.ts');
+              console.log(directiveBlock({ why: 'Recommended: enable skill publishing.', next: 'gbrain config set mcp.publish_skills true' }, { showUser: 'Enable skill publishing with: gbrain config set mcp.publish_skills true', human: isHumanStdout() }).trimEnd());
             }
             if (enabled) {
               await engine.setConfig('mcp.publish_skills', 'true');
@@ -1140,7 +1140,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         try {
           const { postUpgradeRecoveryBanner } = await import('./doctor/upgrade-banner.ts');
           const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
-          for (const line of await postUpgradeRecoveryBanner(engine, `host (${engine.kind}${brain ? `, id ${brain.brain_id}` : ''})`)) console.log(line);
+          for (const line of await postUpgradeRecoveryBanner(engine, `host (${engine.kind}${brain ? `, id ${brain.brain_id}` : ''})`, { human: isHumanStdout() })) console.log(line);
         } catch (be) {
           console.warn(`\nRecovery checks skipped: ${be instanceof Error ? be.message : String(be)}. Run \`gbrain doctor --remediation-plan\` to preview.`);
         }
@@ -1203,7 +1203,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
 /** The one-shot search-mode banner post-upgrade prints for a brain with no search.mode (stdout; stderr under --json). */
 async function printSearchModeBanner(): Promise<void> {
   const { upgradeBannerLines } = await import('../core/search/mode-advice.ts');
-  for (const line of upgradeBannerLines()) console.log(line);
+  for (const line of upgradeBannerLines({ human: isHumanStdout() })) console.log(line);
 }
 
 interface PostUpgradeReport {
