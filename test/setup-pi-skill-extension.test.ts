@@ -10,7 +10,7 @@
  * with skill paths, puts the pins in a system prompt section on every run,
  * suggests nothing on custom runs, never suggests a pinned skill or one Pi
  * hides from the model, dedupes within a session until session_compact;
- * a warm run over a catalog of more than 500 skills waits 100 ms (50 ms
+ * a warm run over a catalog of more than 200 skills waits 100 ms (50 ms
  * otherwise, 150 ms while the worker starts); off removes it; a brainless
  * home stays brainless.
  */
@@ -101,7 +101,7 @@ process.exit(0);
 }
 
 describe.skipIf(!NODE)('gbrain setup pi --skill-loading', () => {
-  test('a warm run over a catalog of more than 500 skills waits 100 ms; a smaller catalog keeps 50 ms and the cold first run 150 ms', async () => {
+  test('a warm run over a catalog of more than 200 skills waits 100 ms; a smaller catalog keeps 50 ms and the cold first run 150 ms', async () => {
     const b = box();
     expect((await setup(b, ['--skill-loading', 'resolve'])).exitCode).toBe(0);
     const lib = 'export const GBRAIN_VERSION = "test";\nexport async function resolveSkills(input, opts) { const name = "deadline-" + opts.deadlineMs; return { output: { block: "<skills>" + name + "</skills>", suggestions: [{ name, path: null, match_strength: "name" }], deduped: [], meta: {} } }; }\nexport async function commitSessionAsync() {}\nexport async function buildSkillIndex() {}\n';

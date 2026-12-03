@@ -91,8 +91,13 @@ export function rederiveHiddenSql(table: EligibilityTable, alias: string): strin
  * Gate holds never reach these tables (write_gate_holds) and purged rows are
  * deleted, so neither needs a clause here.
  */
+function owningPageRederiveHiddenSql(alias: string): string {
+  return `NOT EXISTS (SELECT 1 FROM needs_rederive elig_pnr WHERE elig_pnr.derived_table = 'pages' AND elig_pnr.derived_id = ${alias}.page_id::text)`;
+}
+
 export function projectionEligibleSql(table: Exclude<EligibilityTable, 'pages'>, alias: string, policy: ReadEligibility | undefined): string {
   const clauses = [deletedPageProjectionHiddenSql(table, alias), quarantinedProjectionHiddenSql(table, alias), rederiveHiddenSql(table, alias)];
+  if (table === 'takes') clauses.push(owningPageRederiveHiddenSql(alias));
   if (policy?.floor) clauses.push(trustFloorSql(alias, policy.floor));
   if (policy?.suppressFlagged) clauses.push(`NOT ${activationSuppressedSql(table, alias)}`);
   return clauses.join(' AND ');

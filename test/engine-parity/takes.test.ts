@@ -639,6 +639,54 @@ describe('engine parity: takes', () => {
       return { before, after };
     },
   );
+
+  parityTest(
+    'eligibility hides soft-deleted, quarantined, and needs_rederive pages and takes across listTakes, searchTakes, and searchTakesVector',
+    {
+      methods: [
+        'putPage', 'softDeletePage', 'addTakesBatch', 'listTakes', 'searchTakes',
+        'updateTakeEmbeddings', 'searchTakesVector', 'markNeedsRederive',
+      ],
+    },
+    async (engine) => {
+      const live = await page(engine, 'people/elig-live-example');
+      const gone = await page(engine, 'people/elig-gone-example');
+      const quarantined = await engine.putPage('people/elig-quar-example', {
+        type: 'person', title: 'Quarantined Example', compiled_truth: 'Quarantined page.', timeline: '',
+        frontmatter: { quarantine: { reason: 'audit' } },
+      });
+      const nrPage = await page(engine, 'people/elig-nr-page-example');
+      const nrTakePage = await page(engine, 'people/elig-nr-take-example');
+
+      await engine.addTakesBatch([
+        take(live.id, 1, 'orbital telemetry live claim', { holder: 'alice-example', weight: 0.7 }),
+        take(gone.id, 1, 'orbital telemetry deleted claim', { holder: 'alice-example', weight: 0.7 }),
+        take(quarantined.id, 1, 'orbital telemetry quarantined claim', { holder: 'alice-example', weight: 0.7 }),
+        take(nrPage.id, 1, 'orbital telemetry rederive page claim', { holder: 'alice-example', weight: 0.7 }),
+        take(nrTakePage.id, 1, 'orbital telemetry rederive take claim', { holder: 'alice-example', weight: 0.7 }),
+      ]);
+
+      const all = await engine.listTakes({ active: true });
+      await engine.updateTakeEmbeddings(all.map((t, i) => ({
+        take_id: t.id, embedding: basisEmbedding(i), claim: t.claim, model: 'embed-m1',
+      })));
+      await engine.softDeletePage('people/elig-gone-example', { sourceId: 'default' });
+      const nrTakeRow = all.find((t) => t.page_id === nrTakePage.id)!;
+      await engine.markNeedsRederive('pages', [String(nrPage.id)], 'default', null, 'test', []);
+      await engine.markNeedsRederive('takes', [String(nrTakeRow.id)], 'default', null, 'test', []);
+
+      const qVec = new Float32Array(1536);
+      for (let i = 0; i < all.length; i++) qVec[i] = 1;
+
+      const listed = sorted(claims(await engine.listTakes({ active: true, eligibility: {} })));
+      const kw = sorted(claims(await engine.searchTakes('orbital telemetry', { eligibility: {} })));
+      const vec = sorted(claims(await engine.searchTakesVector(qVec, { eligibility: {} })));
+      expect(listed).toEqual(['orbital telemetry live claim']);
+      expect(kw).toEqual(['orbital telemetry live claim']);
+      expect(vec).toEqual(['orbital telemetry live claim']);
+      return { listed, kw, vec };
+    },
+  );
 });
 
 describe('engine parity: contradiction probe runs and judge cache', () => {
