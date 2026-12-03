@@ -99,7 +99,12 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
       + `entity resolution failed for ${JSON.stringify(raw)}: ${message}; preserving fact without an entity target\n`);
   }, unbacked);
   // GST-3216: the owner entity is the one the owner line names, whether or not its page exists yet; the guard below decides.
-  for (const [i, raw] of raws.entries()) if (isOwnerSubject(owner, raw)) extracted[i] = { ...extracted[i]!, entity_slug: raw };
+  for (const [i, raw] of raws.entries()) {
+    if (isOwnerSubject(owner, raw)) {
+      extracted[i] = { ...extracted[i]!, entity_slug: raw };
+      unbacked?.delete(i);
+    }
+  }
   if (extracted.length === 0) return { extracted: 0, rows: [], resolution };
   const visibility = await tightenToStoredPage(run.engine, run.sourceId, run.factVisibility, page);
   const inferred = await inferConversationSubjects(run.engine, run.sourceId, visibility, extracted.map((fact, i) => ({ // #6764
@@ -133,12 +138,17 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   // BrainBench's injected extractor.
   if (run.extractor) return { extracted: extracted.length, rows, resolution };
   const exact: boolean[] = [];
+  const remappedUnbacked = unbacked ? new Map<number, string>() : undefined;
   for (const [k, row] of rows.entries()) {
     const i = kept[k]!;
     exact.push(!!row.entity_slug && (!extracted[i]!.entity_slug
       || (await resolveStrictEntityReference(run.engine, run.sourceId, raws[i]!)).slug === row.entity_slug));
+    const unbackedName = unbacked?.get(i);
+    if (unbackedName !== undefined && row.entity_slug && row.entity_slug === extracted[i]!.entity_slug) {
+      remappedUnbacked!.set(k, unbackedName);
+    }
   }
-  const tagged = await tagSlots(run.engine, run.sourceId, rows, exact, run.signal, unbacked);
+  const tagged = await tagSlots(run.engine, run.sourceId, rows, exact, run.signal, remappedUnbacked);
   if (tagged.failed) {
     run.result.slot_tagging_failed = (run.result.slot_tagging_failed ?? 0) + 1;
     process.stderr.write(`[extract-conversation-facts] ${page.slug} segment ${seg.startIso}..${seg.endIso}: slot tagging failed; `

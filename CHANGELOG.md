@@ -10,6 +10,47 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.798.0] - 2026-12-03
+
+**Added preview-first `gbrain identity backfill` and `gbrain facts relink --owner` to mark older Google and iMessage pages and move owner facts safely without re-extracting.**
+
+**Real Git repositories with tracked symlinks, nested skill directories, and multi-thousand-chunk embedding backfills now add, import, and embed cleanly without spurious failures.**
+
+<!-- behavior-change: real_repo_onboarding_fixes -->
+
+**CI test-sharding timing weights are refreshed from the December 2 nightly runs so unit, serial, and end-to-end shards stay balanced.**
+
+**Embedding rate-limit retries now honor standard HTTP Retry-After headers, and loopback digital twins for Google and embedding APIs are available for local end-to-end tests.**
+
+**Managed atom re-extraction no longer retires atoms without a live replacement, and doctor reports the full restorable count.**
+
+### Added
+- Added `gbrain identity backfill --source <id>` to preview and stamp `speaker_owner` on stored Google Mail and iMessage pages where the stored page proves which speaker is the owner. The preview shows eligible counts, skip reasons, sample slugs, zero estimated spend, and a hash that `--apply --expect <hash>` requires. Applying keeps extraction watermarks in place so no paid re-extraction runs, writes git-tracked files through `gbrain git commit-push` (untracked or non-Git Google files atomically in place with `0600`) or the managed writer coordinator, retries `commit_lock_busy` once, and returns structured `fix.argv` recovery commands for `writer_coordinator_required`, `commit_lock_busy`, and pending writes (exit 10).
+- Added `gbrain facts relink --owner --source <id>` to preview and link previously `speaker unknown` conversation facts onto the owner entity once their page carries a trusted `speaker_owner` marker, without calling a model.
+- Added `gbrain facts relink --owner --move-entity --source <id>` with `--apply --expect <hash>` to move active derived conversation facts onto the current owner entity after an owner-page change, paired with a read-only `owner_identity` warning in `gbrain doctor` that reports the flip and prints the preview command.
+
+<!-- public-surface: no-behavior-change: adding internal ./core/cli-options.ts import to the identity CLI dispatch case does not alter any existing command, flag, tool, config key, or exit code -->
+
+- Added strict IP-literal loopback endpoint override helpers (`GBRAIN_GOOGLE_API_BASE_URL` restricted to `http://127.0.0.1` and `http://[::1]` with no userinfo, path, query, or fragment, and quarantined from cwd `.env` files in `src/core/env-trust.ts`) in `src/core/google/base-url.ts`.
+- Added reusable loopback Google Workspace and OpenAI embedding HTTP digital twins with contract validation and headless end-to-end suites under `test/dtu/`.
+
+### Fixed
+- Managed `gbrain sources add`, `reclone`, and worktree manifest verification now hash tracked Git symlinks (`120000`) from their `readlink` target bytes with a domain-separated `symlink:<sha256>` tag (plus `core.symlinks=false` stub parity) and allow verified tracked symlink leaves during staged clone flushes without ever following link targets; symlinked parents, regular files replaced by symlinks, submodules, and non-Git `tree`-scope symlinks still refuse `writer_manifest_unsafe`.
+- Managed directory imports (`gbrain import <dir>`) now skip reserved skill paths (`skills/` at any depth and `skillpack.json`) with a stderr summary and skip paths beneath symlinked parent folders cleanly with exit code 0 instead of counting them as fatal errors, while explicit single-file imports of reserved skill paths still refuse with `skill_bundle_required`.
+- Capped embedding backfills (`gbrain embed --stale --yes` and `--max-usd`) now wait for in-flight reservations to settle, halve multi-input sub-batches when remaining headroom is tight, persist already-paid prefix vectors and settle per-page budgets proportionally when a cap stops mid-batch, include contextual title wrappers and pricing overrides in pre-flight estimates, and explain reservation-ceiling stops transparently in the verdict.
+
+- `embedBatchWithBackoff` and background embedding effects now honor RFC 7231 `Retry-After` response headers (delta-seconds and IMF-fixdate, RFC 850, and asctime HTTP dates) across error cause and AI SDK retry chains before falling back to OpenAI message text or the 60-second default.
+- Credential-bearing Google OAuth and Workspace API requests now reject HTTP redirects instead of following them off-host.
+
+- Managed atom re-extraction now verifies under page locks that every active replacement atom of a live generation has settled and still exists live before retiring an earlier atom, and resumes pending overwrites before pending retirements.
+- Empty rescans after an unrelated source-wide withdrawal and prose edit no longer falsely retire quote-bearing atoms, and intentional withdrawal and rename retirements now stamp `extract-atoms` instead of `managed-reextract` so `gbrain repair atoms-restore` never offers to revive withdrawn or private-renamed claims.
+- Renamed non-private managed pages now publish their new atom generation before retiring atoms under the old slug so a held or failed publication leaves old atoms live.
+- Same-hash re-extractions superseded by a live generation with live replacement atoms are now recognized as replaced instead of restorable duplicates across Postgres, PGLite, and the Rust store.
+- `gbrain doctor` `atom_retirements_restorable` now counts every restorable retirement (both legacy and generation-ledger-recorded) in a single faster query matching `gbrain repair atoms-restore` one-to-one, propagates statement deadlines instead of swallowing them, and flags budget-expired cached results as potentially stale.
+
+### Changed
+- Updated `scripts/test-weights.json`, `scripts/serial-weights.json`, `scripts/e2e-weights.json`, and their `.metadata.json` files from the December 2, 2026 nightly Test (`46834206050`) and full E2E (`46823566957`) runs, reducing unweighted test shares to 0.41% (unit), 0.00% (serial), and 0.68% (E2E) with zero dead entries.
+
 ## [0.60.797.0] - 2026-12-02
 
 **Codex worker sessions that another Codex launched are no longer saved as your own words.**
