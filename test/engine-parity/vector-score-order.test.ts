@@ -23,13 +23,15 @@ import { parityArms, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 
-// The workflow step that runs this file with the service container sets this, so a missing database fails the run
-// instead of dropping the Postgres arm (the arm that pins the FMA gap).
-if (process.env.GBRAIN_TEST_REQUIRE_ALL_ENGINES === '1' && (!process.env.DATABASE_URL || process.env.GBRAIN_TEST_RUST_ARM !== '1')) {
-  throw new Error('GBRAIN_TEST_REQUIRE_ALL_ENGINES=1 needs DATABASE_URL and GBRAIN_TEST_RUST_ARM=1');
+const BACKENDS = testBackends();
+// The workflow step that runs this file with the service container sets this, so a run that would drop an arm fails
+// instead (the Postgres arm pins the FMA gap; the harness already fails when the requested Rust addon is missing).
+if (process.env.GBRAIN_TEST_REQUIRE_ALL_ENGINES === '1'
+  && (!BACKENDS.includes('pglite') || !BACKENDS.includes('postgres') || process.env.GBRAIN_TEST_RUST_ARM !== '1')) {
+  throw new Error(`GBRAIN_TEST_REQUIRE_ALL_ENGINES=1 needs the PGLite, Postgres and Rust arms; this run has ${BACKENDS.join(', ')}${process.env.GBRAIN_TEST_RUST_ARM === '1' ? ', rust' : ''}`);
 }
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest } = parityArms(BACKENDS);
 
 const DIMS = 1536;
 
@@ -101,6 +103,9 @@ describe('engine parity: vector score floats', () => {
       for (const [name, query] of QUERIES) {
         const rows = await engine.searchVector(query, { limit: PAGES.length });
         const cosines = await engine.cosinesByChunkIds([...chunkSlug.keys()], 'embedding', query);
+        // Every page answers both reads, so no arm can pass by leaving a row out.
+        expect(sorted(rows.map((r) => `${name}: ${r.slug}`))).toEqual(sorted(PAGES.map(([slug]) => `${name}: ${slug}`)));
+        expect(sorted([...cosines.keys()].map((id) => `${name}: ${chunkSlug.get(id)}`))).toEqual(sorted(PAGES.map(([slug]) => `${name}: ${slug}`)));
         const got: Array<[string, number, number]> = [
           ...rows.map((r): [string, number, number] => [`search ${r.slug}`, r.score, pgReference(query, vectors.get(r.slug)!)]),
           ...[...cosines].map(([id, cos]): [string, number, number] => [`cosine ${chunkSlug.get(id)}`, cos, pgReference(query, vectors.get(chunkSlug.get(id)!)!)]),
@@ -117,10 +122,40 @@ describe('engine parity: vector score floats', () => {
         const bicycle = (await engine.searchVector(QUERIES[0][1], { limit: 1 }))[0];
         expect([bicycle.slug, bicycle.score.toFixed(6)]).toEqual(['notes/bicycle', '0.261117']);
       }
-      expect(compared).toBeGreaterThan(4 * PAGES.length - 10);
+      expect(compared).toBe(2 * QUERIES.length * PAGES.length);
       // The CI log records how far this host's pgvector build is from PGLite's float (the FMA gap).
       if (!exact) console.log(`[vector-score-order] ${backend}: ${equal} of ${compared} scores equal PGLite's float`);
       return seen;
+    },
+  );
+
+  // cosinesByChunkIds scores 0 only for a true zero vector (`vector_norm(v) = 0` sums in float64). A vector whose
+  // elements are all 1e-30 is not zero, but its float32 squares add to 0, so `<=>` divides by 0: 1 against a normal
+  // vector, NaN against itself. Every engine gives these exact values, Postgres's FMA build included.
+  parityTest(
+    'cosinesByChunkIds scores 0 for a zero vector and 1 or NaN for one whose float32 squares add to 0',
+    { methods: ['putPage', 'sealChunks', 'getChunks', 'cosinesByChunkIds'] },
+    async (engine) => {
+      const zero = new Float32Array(DIMS);
+      const tiny = new Float32Array(DIMS).fill(1e-30);
+      const normal = fixedVector(BICYCLE);
+      const stored: Array<[string, Float32Array]> = [['notes/zero', zero], ['notes/tiny', tiny], ['notes/normal', normal]];
+      for (const [slug, embedding] of stored) {
+        await seedPage(engine, { slug, input: { type: 'note', title: slug, compiled_truth: slug, timeline: '' }, chunks: [chunk(0, slug, { embedding })] });
+      }
+      const chunkSlug = new Map<number, string>();
+      for (const [slug] of stored) for (const c of await engine.getChunks(slug)) chunkSlug.set(Number(c.id), slug);
+      const got: Record<string, string> = {};
+      for (const [name, query] of [['zero', zero], ['tiny', tiny], ['normal', normal]] as const) {
+        const cosines = await engine.cosinesByChunkIds([...chunkSlug.keys()], 'embedding', query);
+        for (const [id, cos] of cosines) got[`${name} query, ${chunkSlug.get(id)}`] = String(cos);
+      }
+      expect(got).toEqual({
+        'zero query, notes/zero': '0', 'zero query, notes/tiny': '0', 'zero query, notes/normal': '0',
+        'tiny query, notes/zero': '0', 'tiny query, notes/tiny': 'NaN', 'tiny query, notes/normal': '1',
+        'normal query, notes/zero': '0', 'normal query, notes/tiny': '1', 'normal query, notes/normal': '1',
+      });
+      return got;
     },
   );
 });

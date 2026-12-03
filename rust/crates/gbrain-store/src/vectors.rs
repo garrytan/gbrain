@@ -261,9 +261,10 @@ fn load_index(read: &dyn KvRead, cache: Option<&VectorCache>) -> Result<Arc<Vect
 ///
 /// The summation order is the output: a score printed by the Rust engine equals PGLite's byte for
 /// byte only while this loop adds the elements in index order, in float32, with no fused
-/// multiply-add. A faster path (the SIMD vector slab) must keep exactly this order and these
-/// roundings, or prove its sums equal this loop's on the parity fixtures; lanes or float64
-/// accumulators change the last digits of printed scores.
+/// multiply-add. A faster path (the SIMD vector slab) must give this loop's sum for every input,
+/// not only on the parity fixtures (they are regression checks, not the proof): lanes within one
+/// vector or float64 accumulators change the last digits of printed scores. SIMD across stored
+/// vectors (one vector per lane, each summed in this order) keeps the sum.
 fn dot(a: &[f32], b: &[f32]) -> f64 {
     let mut sum = 0f32;
     for (x, y) in a.iter().zip(b) {
@@ -291,16 +292,23 @@ pub(crate) fn norm_sq(vector: &[f32]) -> f64 {
 /// The text-space cosine `cosinesByChunkIds` reports for one served stored vector
 /// (`cosineByChunkIdsStatement`): another dimension count, a zero vector or a zero query scores 0
 /// without a comparison; otherwise `1 - (stored <=> query)`, with pgvector's cosine kept in [-1, 1].
+///
+/// The zero test is pgvector's `vector_norm(v) = 0`, which sums in float64, so it holds only when
+/// every element is 0. The cosine itself sums in float32 (`dot`), where the squares of elements
+/// below about 1e-23 add to 0: such a vector is not zero here, and its cosine is 1, -1 or NaN, as
+/// in PGLite. NaN reaches JSON as null; the TypeScript member reads null back as NaN.
 pub(crate) fn served_cosine(query: &[f32], query_norm_sq: f64, stored: &[f32]) -> f64 {
-    if stored.len() != query.len() {
+    if stored.len() != query.len() || is_zero(stored) || is_zero(query) {
         return 0.0;
     }
-    let stored_norm_sq = dot(stored, stored);
-    if stored_norm_sq == 0.0 || query_norm_sq == 0.0 {
-        return 0.0;
-    }
-    let similarity = dot(query, stored) / (query_norm_sq * stored_norm_sq).sqrt();
+    let similarity = dot(query, stored) / (query_norm_sq * dot(stored, stored)).sqrt();
     1.0 - (1.0 - similarity.clamp(-1.0, 1.0))
+}
+
+/// pgvector's `vector_norm(v) = 0`: the float64 sum of squares of float32 elements is 0 only
+/// when every element is 0 (the smallest float32 squared is still a float64 above 0).
+fn is_zero(vector: &[f32]) -> bool {
+    vector.iter().all(|x| *x == 0.0)
 }
 
 /// `ORDER BY score DESC` with NaN first, as Postgres orders a float.
