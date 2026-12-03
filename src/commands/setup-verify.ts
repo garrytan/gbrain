@@ -21,7 +21,7 @@ import { detectCapabilities, renderCapabilityReport, type CapabilityReport } fro
 import { localSetupRecords, providerDeclineRecord, type LocalSetupRecord } from '../core/setup/local-receipts.ts';
 import { readManifest, readReceiptState } from '../core/bootstrap/format.ts';
 import { checkDoctorGreen, checkEmbeddingPlane, runRoundtrip, type VerifyCheck } from '../core/bootstrap/verify.ts';
-import { getCliOptions } from '../core/cli-options.ts';
+import { chosenBrainEnv } from './setup-brain-layout.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 import { probeHttpRegistration, redactRegistrationUrl } from './doctor/checks/harness-wiring.ts';
@@ -103,7 +103,7 @@ export function resolveRequestedBrainId(
   receipts: LocalSetupRecord[],
   extrasByPath: Map<string, ReceiptExtras | null>,
 ): { brainId: string | null; conflict: string | null } {
-  const explicit = opts.brainId ?? getCliOptions().brain ?? process.env.GBRAIN_BRAIN_ID?.trim() ?? null;
+  const explicit = opts.brainId ?? chosenBrainEnv().GBRAIN_BRAIN_ID ?? process.env.GBRAIN_BRAIN_ID?.trim() ?? null;
   if (explicit) return { brainId: explicit === HOST_BRAIN_ID ? null : explicit, conflict: null };
   const pins = [...new Set(receipts.filter((r) => r.status === 'installed').map((r) => receiptBrainPin(extrasByPath.get(r.path))))];
   if (pins.length > 1) {

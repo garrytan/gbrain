@@ -29,6 +29,7 @@ import { probeHashesFor } from '../src/core/bootstrap/verify-probe.ts';
 import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
 import type { LocalSetupRecord } from '../src/core/setup/local-receipts.ts';
 import { smokeStdioRegistration, type HarnessRegistration } from '../src/commands/doctor/checks/harness-wiring.ts';
+import { pinRouting, routingFlagsFor } from '../src/core/fix-routing.ts';
 import { isSetupOnlyInstall, receiptSourceForBrain, resolveRequestedBrainId } from '../src/commands/setup-verify.ts';
 import {
   checkSetupHarnessWiring,
@@ -801,4 +802,10 @@ describe('gbrain setup verify hardening (R147 review blockers)', () => {
       await eng.executeRaw(`DELETE FROM page_purges WHERE source_id = $1 AND request_id = $2::uuid`, ['default', sharedUserReqId]);
     }
   }, 60_000);
+
+  test('fix-routing: setup stays out of CLI_ROUTING_FLAGS so doctor setup fixes never append --brain host', () => {
+    expect(routingFlagsFor('setup')).toEqual({ brain: false, source: false });
+    expect(pinRouting(['gbrain', 'setup', 'claude-code', '--providers'], { brain: 'host', source: 'default' }))
+      .toEqual(['gbrain', 'setup', 'claude-code', '--providers']);
+  });
 });
