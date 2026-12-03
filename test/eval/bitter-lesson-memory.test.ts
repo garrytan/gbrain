@@ -2967,4 +2967,75 @@ describe('14. Ex 14 hardening regressions (all 16 items)', () => {
       globalThis.fetch = prevTestFetch;
     }
   }, { timeout: 60_000 });
+
+  test('R61 world hardening: S1 22-code registers, S2 same-domain synonym saturation, S3 indirect high-volume hops, S4 buried cue-free supersession, and S8 3-session free_text synthesis', () => {
+    const dev = generateBlmWorld({ worldId: 'blm-dev01', split: 'dev' });
+    const sealed = generateBlmWorld({ worldId: 'blm-w01', split: 'sealed' });
+    for (const w of [dev, sealed]) {
+      const audit = auditWorldCorpus(w);
+      expect(audit.ok).toBe(true);
+      expect(audit.shortcuts.s2_max_sequential_accuracy).toBeLessThanOrEqual(0.5);
+      const sById = new Map(w.sessions.map(s => [s.session_id, s]));
+
+      for (const q of w.questions.filter(q => q.stratum === 'S1')) {
+        const [sid, seqStr] = q.gold_events[0]!.split('#');
+        const sess = sById.get(sid!)!;
+        const p1 = (sess.turns[1]!.text.split('Part 1 — ')[1] ?? '').split(';').length;
+        const p2 = (sess.turns[2]!.text.split('Part 2 (continued) — ')[1] ?? '').split(';').length;
+        expect(p1 + p2).toBe(22);
+        const goldTurn = sess.turns.find(t => t.seq === Number(seqStr))!;
+        expect(goldTurn.text).toContain(String(q.canonical_answer));
+      }
+
+      const s1Set = new Set(w.questions.filter(q => q.stratum === 'S1').flatMap(q => q.gold_sessions));
+      const s2Gold = w.questions.filter(q => q.stratum === 'S2').map(q => q.gold_sessions[0]!);
+      expect(new Set(s2Gold).size).toBe(8);
+      for (const sid of s2Gold) expect(s1Set.has(sid)).toBe(false);
+
+      for (const q of w.questions.filter(q => q.stratum === 'S3')) {
+        const canon = q.primary_entity!;
+        const [handle, , codename] = q.entity_aliases!;
+        expect(w.sessions.filter(s => s.turns.some(t => t.text.includes(canon))).length).toBeGreaterThanOrEqual(30);
+        expect(w.sessions.filter(s => s.turns.some(t => t.text.includes(handle!))).length).toBeGreaterThanOrEqual(30);
+        expect(w.sessions.filter(s => s.turns.some(t => t.text.includes(codename!))).length).toBeGreaterThanOrEqual(30);
+        const attr = /^What is the (.+?) for /.exec(q.prompt)![1]!.toLowerCase();
+        const competing = w.sessions.filter(
+          s => !q.gold_sessions.includes(s.session_id) && s.turns.some(t => t.text.toLowerCase().includes(attr)),
+        ).length;
+        expect(competing).toBeGreaterThanOrEqual(12);
+        const hopTexts = q.gold_events.map(ev => {
+          const [sid, seqStr] = ev.split('#');
+          return sById.get(sid!)!.turns.find(t => t.seq === Number(seqStr))!.text;
+        });
+        expect(hopTexts[0]).not.toMatch(/Account onboarding record/i);
+        expect(hopTexts[1]).not.toMatch(/referring to .* internally as/i);
+      }
+
+      for (const q of w.questions.filter(q => q.stratum === 'S4')) {
+        const e = q.primary_entity!;
+        const goldIdx = w.sessions.findIndex(s => s.session_id === q.gold_sessions[0]);
+        const postNoise = w.sessions.slice(goldIdx + 1).filter(
+          s => s.phase === 'early' && s.turns.some(t => t.text.includes(e)),
+        ).length;
+        expect(postNoise).toBeGreaterThanOrEqual(25);
+        if (q.s4_changed) {
+          const stale = String(q.stale_values![0]!);
+          const echoesBefore = w.sessions.slice(0, goldIdx).filter(
+            s => s.turns.some(t => t.text.includes(e) && t.text.includes(stale)),
+          ).length;
+          expect(echoesBefore).toBeGreaterThanOrEqual(25);
+        }
+      }
+
+      const s8 = w.questions.filter(q => q.stratum === 'S8');
+      expect(s8.filter(q => q.answer_kind === 'free_text').length).toBe(5);
+      expect(s8.filter(q => q.answer_kind === 'string_set').length).toBe(1);
+      for (const q of s8) {
+        expect(q.gold_sessions.length).toBe(3);
+        expect(q.gold_events.length).toBe(3);
+        if (q.answer_kind === 'string_set') expect((q.canonical_answer as string[]).length).toBe(3);
+      }
+    }
+    expect(auditDevSealedOverlap([dev], [sealed]).ok).toBe(true);
+  });
 });

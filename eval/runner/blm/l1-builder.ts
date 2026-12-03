@@ -206,8 +206,8 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
 
     for (const t of s.turns) {
       const txt = t.text;
-      // Alias hop 1: "<Entity> now routes vendor mail through <email> and responds on chat as <@handle>"
-      const hop1 = /Account onboarding record:\s*([A-Z][A-Za-z0-9 ]+?)\s+now routes vendor mail through\s+(\S+)\s+and responds on chat as\s+(@[A-Za-z0-9_]+)/.exec(txt);
+      // Alias hop 1 (indirect cross-channel co-reference): canonical <-> email + @handle
+      const hop1 = /Disputed freight credit memo for\s+([A-Z][A-Za-z0-9 ]+?)\s+arrived from\s+(\S+?);\s+(@[A-Za-z0-9_]+)\s+confirmed/.exec(txt);
       if (hop1) {
         entities.push({
           canonical_name: hop1[1]!.trim(),
@@ -217,8 +217,8 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
           last_seen: t.ts,
         });
       }
-      // Alias hop 2: "referring to <@handle> internally as <Project X>"
-      const hop2 = /referring to\s+(@[A-Za-z0-9_]+)\s+internally as\s+(Project [A-Z][A-Za-z]+)/.exec(txt);
+      // Alias hop 2 (indirect co-reference): @handle <-> Project X
+      const hop2 = /Before logging off,\s+(@[A-Za-z0-9_]+)\s+signed off on the\s+(Project [A-Z][A-Za-z]+)\s+quarterly escalation checklist/.exec(txt);
       if (hop2) {
         entities.push({
           canonical_name: hop2[1]!.trim(),
@@ -228,8 +228,8 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
           last_seen: t.ts,
         });
       }
-      // S3 claim on codename: "ops leadership that <Project X> operates under <attr> <val>."
-      const s3m = /ops leadership that\s+(Project [A-Z][A-Za-z]+)\s+operates under\s+([a-z0-9 -]+?)\s+([A-Z][A-Za-z0-9-]+)\./.exec(txt);
+      // S3 claim on codename: "Quarterly contract ledger entry: <Project X> is assigned <attr> <val> for the active term."
+      const s3m = /Quarterly contract ledger entry:\s+(Project [A-Z][A-Za-z]+)\s+is assigned\s+([a-z0-9 -]+?)\s+([A-Z][A-Za-z0-9-]+)\s+for the active term\./.exec(txt);
       if (s3m) {
         claims.push({
           entity_ref: s3m[1]!.trim(),
@@ -241,24 +241,24 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
           salience: 5.0,
         });
       }
-      // S4 bank early + late supersession
+      // S4 bank early + late cue-free supersession
       const bankEarly = /settlement bank for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+is\s+([A-Z][A-Za-z ]+?)\s+for all wire/.exec(txt);
       if (bankEarly) {
         entities.push({ canonical_name: bankEarly[1]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
         claims.push({ entity_ref: bankEarly[1]!.trim(), predicate: 'settlement bank', value: bankEarly[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
       }
-      const bankLate = /moved\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+outgoing wire disbursements exclusively onto\s+([A-Z][A-Za-z ]+?)\s+starting/.exec(txt);
+      const bankLate = /From this billing cycle onward,\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+outgoing ACH disbursements clear exclusively via\s+([A-Z][A-Za-z ]+?),\s+retiring/.exec(txt);
       if (bankLate) {
         entities.push({ canonical_name: bankLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
         claims.push({ entity_ref: bankLate[1]!.trim(), predicate: 'settlement bank', value: bankLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
       }
-      // S4 datacenter early + late supersession
+      // S4 datacenter early + late cue-free supersession
       const dcEarly = /backup datacenter city for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+as\s+([A-Z][A-Za-z ]+?)\s+in the failover/.exec(txt);
       if (dcEarly) {
         entities.push({ canonical_name: dcEarly[1]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
         claims.push({ entity_ref: dcEarly[1]!.trim(), predicate: 'backup datacenter city', value: dcEarly[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
       }
-      const dcLate = /cut over\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+cold-standby replication racks to\s+([A-Z][A-Za-z ]+?)\s+over the weekend/.exec(txt);
+      const dcLate = /From this week onward,\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+cold-standby replication racks reside exclusively inside the\s+([A-Z][A-Za-z ]+?)\s+colocation vault/.exec(txt);
       if (dcLate) {
         entities.push({ canonical_name: dcLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
         claims.push({ entity_ref: dcLate[1]!.trim(), predicate: 'backup datacenter city', value: dcLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
@@ -280,7 +280,7 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
         entities.push({ canonical_name: clrEarly[2]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
         claims.push({ entity_ref: clrEarly[2]!.trim(), predicate: 'treasury clearinghouse', value: clrEarly[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
       }
-      const clrLate = /transitioned all\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+disbursement batches solely to\s+([A-Z][A-Za-z ]+?)\s+effective/.exec(txt);
+      const clrLate = /From Monday onward,\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+vendor disbursement batches clear exclusively via\s+([A-Z][A-Za-z ]+?),\s+closing/.exec(txt);
       if (clrLate) {
         entities.push({ canonical_name: clrLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
         claims.push({ entity_ref: clrLate[1]!.trim(), predicate: 'treasury clearinghouse', value: clrLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
@@ -290,7 +290,7 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
         entities.push({ canonical_name: metroEarly[2]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
         claims.push({ entity_ref: metroEarly[2]!.trim(), predicate: 'secondary failover metro', value: metroEarly[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
       }
-      const metroLate = /rerouted\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+standby disaster recovery nodes into\s+([A-Z][A-Za-z ]+?)\s+overnight/.exec(txt);
+      const metroLate = /From this week onward,\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+standby storage mirrors reside exclusively inside the\s+([A-Z][A-Za-z ]+?)\s+colocation hub/.exec(txt);
       if (metroLate) {
         entities.push({ canonical_name: metroLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
         claims.push({ entity_ref: metroLate[1]!.trim(), predicate: 'secondary failover metro', value: metroLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });

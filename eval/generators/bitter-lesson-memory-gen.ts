@@ -301,78 +301,168 @@ interface S2ScenarioSpec {
   zeroOverlapTurn: (entity: string, answer: string) => string;
   low25Turn: (entity: string, answer: string) => string;
   answers: readonly string[];
-  distractorLine: (entity: string, ref: number) => string;
+  /** Same-domain synonym-rich distractors so 1-turn FTS OR-synonym queries return dozens of plausible false hits. */
+  distractorLines: readonly ((entity: string, ref: number) => string)[];
 }
 
 /**
- * S2 paraphrase scenarios.
+ * S2 paraphrase scenarios (R61 hardened).
  * Zero-overlap turns intentionally share ZERO stemmed tokens (SQLite FTS5 porter unicode61)
- * with queryContentTokens, while low25 turns share exactly 1 of 4 queryContentTokens.
+ * with queryContentTokens AND avoid first-guess synonyms that saturate distractorLines,
+ * while low25 turns share exactly 1 of 4 queryContentTokens heavily collided across distractors.
  */
 const S2_SCENARIOS: readonly S2ScenarioSpec[] = [
   {
     questionTemplate: e => `Which coastal port did ${e} designate for winter maritime customs clearance?`,
     queryContentTokens: ['coastal', 'port', 'maritime', 'customs'],
-    zeroOverlapTurn: (e, a) => `${e} locked in ${a} for January vessel arrivals and border freight paperwork before ice season.`,
-    low25Turn: (e, a) => `${e} selected the ${a} port facility for January vessel arrivals and border freight paperwork.`,
+    zeroOverlapTurn: (e, a) => `For cold-weather sea-lane entry, ${e} routes incoming January oceanic loads and import duty filings strictly through ${a}.`,
+    low25Turn: (e, a) => `For cold-weather sea-lane entry, ${e} uses the ${a} port for incoming January oceanic loads and import duty filings.`,
     answers: ['Tacoma Terminal Nine', 'Savannah Berth Four', 'Halifax Pier Six', 'Rotterdam Basin Twelve'],
-    distractorLine: (e, n) => `${e} filed routine invoice batch ${n} and confirmed standard warehouse staging hours without any schedule change.`,
+    distractorLines: [
+      (e, n) => `${e} reviewed port crane telemetry, pier entry logs, and oceanic import duty invoices for January berth batch #${n}.`,
+      (e, n) => `${e} reconciled maritime customs broker duty filings on cold-weather pier manifest #${n} for incoming sea-lane loads.`,
+      (e, n) => `${e} updated vessel crew security passes and January harbor pier lighting ticket #${n} along oceanic routes.`,
+      (e, n) => `${e} checked border clearance duty filings and incoming oceanic load queues on port batch #${n}.`,
+      (e, n) => `${e} confirmed cold-weather winter storm rosters across coastal pier bays and import customs lanes (ref #${n}).`,
+      (e, n) => `${e} archived maritime insurance riders and January ice-forecast advisories for sea-lane oceanic turnaround #${n}.`,
+      (e, n) => `${e} audited harbor pilot bills, pier gate badges, and import duty manifests for incoming dock loads #${n}.`,
+      (e, n) => `${e} signed off on berth dredging routes and customs scanner checks for oceanic pier terminal #${n}.`,
+      (e, n) => `${e} logged pier fender repairs and incoming January sea-lane freight counts on oceanic vessel manifest #${n}.`,
+      (e, n) => `${e} verified basin depth soundings and routine import duty filings across maritime pier routes #${n}.`,
+    ],
   },
   {
     questionTemplate: e => `What emergency backup power generator fuel does ${e} mandate during grid blackouts?`,
     queryContentTokens: ['emergency', 'generator', 'blackout', 'mandate'],
-    zeroOverlapTurn: (e, a) => `${e} keeps underground tanks stocked exclusively with ${a} to keep turbines spinning whenever utility feeders drop offline.`,
-    low25Turn: (e, a) => `${e} keeps emergency underground tanks stocked with ${a} so turbines keep spinning when utility feeders drop.`,
+    zeroOverlapTurn: (e, a) => `When municipal mains fail completely, ${e} feeds its subterranean standby combustors strictly with ${a} to sustain facility current.`,
+    low25Turn: (e, a) => `When municipal mains fail, ${e} feeds its emergency subterranean standby combustors strictly with ${a} to sustain facility current.`,
     answers: ['renewable hydrotreated diesel', 'compressed biogas blend', 'ultra-low sulfur kerosene', 'liquefied propane reserve'],
-    distractorLine: (e, n) => `${e} completed routine meter read #${n} and posted weekly voltage telemetry to the shared tracker.`,
+    distractorLines: [
+      (e, n) => `${e} completed routine standby generator load-bank test #${n} verifying municipal mains transfer and facility current voltage.`,
+      (e, n) => `${e} inspected yard diesel fuel-card receipts for fleet batch #${n} without modifying subterranean standby combustor tanks.`,
+      (e, n) => `${e} updated the blackout pager tree for municipal mains fail drills (#${n}) to sustain facility current continuity.`,
+      (e, n) => `${e} audited subterranean standby combustor bearings and backup power breaker panels during maintenance window #${n}.`,
+      (e, n) => `${e} reconciled monthly municipal mains feeder bills and emergency lighting current checks for facility annex #${n}.`,
+      (e, n) => `${e} verified propane forklift cylinder cages and standby combustor exhaust louvers on generator checklist #${n}.`,
+      (e, n) => `${e} reviewed municipal mains frequency logs and UPS transfer-switch latency from facility blackout drill #${n}.`,
+      (e, n) => `${e} scheduled quarterly fuel-filter checks on standby combustor enclosures sustaining emergency facility power #${n}.`,
+      (e, n) => `${e} confirmed oil-sample lab results on subterranean standby generator housings and utility mains meters (ref #${n}).`,
+      (e, n) => `${e} archived kerosene space-heater rules and municipal mains outage staffing schedules for facility shift #${n}.`,
+    ],
   },
   {
     questionTemplate: e => `Which external cybersecurity auditor reviewed ${e} before the enterprise procurement signoff?`,
     queryContentTokens: ['cybersecurity', 'auditor', 'procurement', 'signoff'],
-    zeroOverlapTurn: (e, a) => `${e} hired ${a} to run penetration drills and validate encryption controls prior to contract signature.`,
-    low25Turn: (e, a) => `${e} hired ${a} as the independent auditor to run penetration drills before contract signature.`,
+    zeroOverlapTurn: (e, a) => `Before finalizing enterprise onboarding, ${e} engaged ${a} to execute adversarial intrusion tests and verify cryptographic safeguards.`,
+    low25Turn: (e, a) => `Before finalizing enterprise onboarding, ${e} engaged ${a} as the independent auditor for adversarial intrusion tests and cryptographic safeguards.`,
     answers: ['Bramble Risk Labs', 'Cinder Shield Partners', 'Keystone Trust Group', 'Veridian Assurance Co'],
-    distractorLine: (e, n) => `${e} updated onboarding ticket #${n} with standard billing contacts and certificate renewal dates.`,
+    distractorLines: [
+      (e, n) => `${e} closed cybersecurity SOC ticket #${n} verifying internal cryptographic safeguards and VPN intrusion alerts.`,
+      (e, n) => `${e} forwarded enterprise onboarding procurement questionnaire #${n} after checking cryptographic safeguards templates.`,
+      (e, n) => `${e} completed quarterly internal auditor intrusion test logs and enterprise onboarding badge review #${n}.`,
+      (e, n) => `${e} logged enterprise onboarding signoff reminders for SSL cryptographic safeguards renewal #${n}.`,
+      (e, n) => `${e} reviewed adversarial intrusion tests scope boilerplate and security compliance checklists during onboarding huddle #${n}.`,
+      (e, n) => `${e} verified MFA cryptographic safeguards and automated intrusion tests drill stats for enterprise cohort #${n}.`,
+      (e, n) => `${e} archived ISO cryptographic safeguards appendices and external onboarding questionnaire files under ticket #${n}.`,
+      (e, n) => `${e} tracked enterprise onboarding signature routing and procurement intrusion-audit PO approvals for queue #${n}.`,
+      (e, n) => `${e} checked endpoint intrusion detection versions and auditor cryptographic safeguards folders on sprint #${n}.`,
+      (e, n) => `${e} reconciled cybersecurity adversarial intrusion training and enterprise onboarding intake logs for week #${n}.`,
+    ],
   },
   {
     questionTemplate: e => `What refrigerated transit temperature threshold triggers automatic spoilage rejection at ${e}?`,
     queryContentTokens: ['refrigerated', 'temperature', 'spoilage', 'rejection'],
-    zeroOverlapTurn: (e, a) => `${e} discards any chilled cargo lot immediately if probe readings climb past ${a} during overland haulage.`,
-    low25Turn: (e, a) => `${e} triggers automatic cargo discard when chilled temperature probes climb past ${a} during haulage.`,
+    zeroOverlapTurn: (e, a) => `Across overland cold-chain runs, ${e} automatically condemns any perishable consignment whose internal thermal reading rises above ${a}.`,
+    low25Turn: (e, a) => `Across overland cold-chain runs, ${e} automatically condemns any perishable consignment whose internal temperature reading rises above ${a}.`,
     answers: ['4.5 degrees Celsius', '6.0 degrees Celsius', '2.8 degrees Celsius', '5.2 degrees Celsius'],
-    distractorLine: (e, n) => `${e} logged trailer seal check #${n} and verified standard loading bay arrival stamps.`,
+    distractorLines: [
+      (e, n) => `${e} inspected overland refrigerated trailer gaskets; ambient dock thermal reading held at 12.5 degrees Celsius (#${n}).`,
+      (e, n) => `${e} archived weekly overland temperature printouts showing 1.4 degrees Celsius on perishable consignment manifest #${n}.`,
+      (e, n) => `${e} renewed spoilage insurance and checked automated rejection-form printers on bay #${n} (ambient 14.0 degrees Celsius).`,
+      (e, n) => `${e} ran defrost calibration on refrigerated staging bay #${n} with frozen rack thermal reading at -18.0 degrees Celsius.`,
+      (e, n) => `${e} checked overland cold-chain probe uptime; perishable consignment wash-out water logged 40.0 degrees Celsius (#${n}).`,
+      (e, n) => `${e} reconciled dry-ice invoices and temperature logger ice-bath calibration at 0.0 degrees Celsius for shift #${n}.`,
+      (e, n) => `${e} logged perishable consignment pallet counts and spoilage-claim reminders; bay thermal reading 3.1 degrees Celsius (#${n}).`,
+      (e, n) => `${e} verified compressor belt tension on overland cold-chain vans holding 1.9 degrees Celsius during check #${n}.`,
+      (e, n) => `${e} updated rejection-lane signage and perishable consignment thermal reading checklists (reference 0.5 degrees Celsius, #${n}).`,
+      (e, n) => `${e} reviewed ambient yard temperature logs (17.0 degrees Celsius) and overnight overland reefer fuel on batch #${n}.`,
+    ],
   },
   {
     questionTemplate: e => `Which legal jurisdiction governs binding arbitration disputes under the ${e} master agreement?`,
     queryContentTokens: ['jurisdiction', 'arbitration', 'disputes', 'governing'],
-    zeroOverlapTurn: (e, a) => `${e} insisted that any deadlocked contract claim goes straight to a neutral panel seated in ${a}.`,
-    low25Turn: (e, a) => `${e} insisted that formal arbitration panels for contract claims convene in ${a}.`,
+    zeroOverlapTurn: (e, a) => `Under its umbrella commercial terms, ${e} stipulates that any irreconcilable bilateral impasse is adjudicated exclusively in ${a}.`,
+    low25Turn: (e, a) => `Under its umbrella commercial terms, ${e} stipulates that formal arbitration for any irreconcilable bilateral impasse is seated in ${a}.`,
     answers: ['Zurich Canton', 'Delaware Chancery', 'Singapore International Center', 'Ontario Commercial List'],
-    distractorLine: (e, n) => `${e} circulated redline version ${n} covering routine notice addresses and payment calendar reminders.`,
+    distractorLines: [
+      (e, n) => `${e} circulated umbrella commercial terms redline #${n} covering bilateral notice addresses and routine arbitration calendars.`,
+      (e, n) => `${e} reviewed outside counsel retainers and formal bilateral arbitration formatting under commercial terms sync #${n}.`,
+      (e, n) => `${e} archived signed NDA counterparts, commercial terms riders, and jurisdiction tax-exemption certificates (#${n}).`,
+      (e, n) => `${e} logged minor bilateral billing impasse credits (ticket #${n}) settled informally outside formal arbitration proceedings.`,
+      (e, n) => `${e} checked umbrella master agreement renewal dates, commercial terms annexes, and arbitration notice tables (#${n}).`,
+      (e, n) => `${e} verified court filing fee tables and bilateral commercial arbitration workshop notes in legal digest #${n}.`,
+      (e, n) => `${e} updated commercial terms repository tags and bilateral impasse escalation aliases for account pack #${n}.`,
+      (e, n) => `${e} reconciled corporate registration filings and umbrella arbitration venue-waiver templates on docket #${n}.`,
+      (e, n) => `${e} confirmed formal bilateral arbitration panel fee schedules in the commercial terms handbook (memo #${n}).`,
+      (e, n) => `${e} filed routine bilateral compliance attestations and governing commercial terms insurance copies (#${n}).`,
+    ],
   },
   {
     questionTemplate: e => `What specialized optical sensor calibration target does ${e} require on assembly benches?`,
     queryContentTokens: ['optical', 'sensor', 'calibration', 'assembly'],
-    zeroOverlapTurn: (e, a) => `${e} aligns every camera rig on the factory floor against ${a} prior to final packaging.`,
-    low25Turn: (e, a) => `${e} runs camera rig calibration on the factory floor against ${a} prior to final packaging.`,
+    zeroOverlapTurn: (e, a) => `At final production sign-off, ${e} verifies imaging head geometry across every line station using a ${a} reference surface.`,
+    low25Turn: (e, a) => `At final production sign-off, ${e} runs imaging head calibration across every line station using a ${a} reference surface.`,
     answers: ['matte ceramic checkerboard plate', 'anodized titanium reticle grid', 'borosilicate prism reference', 'quartz laser alignment target'],
-    distractorLine: (e, n) => `${e} checked workstation tray count #${n} and replenished standard protective ESD gloves.`,
+    distractorLines: [
+      (e, n) => `${e} restocked optical lens wipes and imaging head ESD straps across production assembly bench bay #${n}.`,
+      (e, n) => `${e} logged sensor calibration sticker dates and imaging head reference surface cleaning audits on line #${n}.`,
+      (e, n) => `${e} checked imaging head bracket screws and overhead bench lighting lux meters at production station #${n}.`,
+      (e, n) => `${e} verified laser safety goggles and optical reference surface warning decals on final floor check #${n}.`,
+      (e, n) => `${e} archived assembly fixture maintenance tickets and imaging head calibration cable checks (batch #${n}).`,
+      (e, n) => `${e} reconciled calibration lab shipping labels and protective foam reference surface trays for depot #${n}.`,
+      (e, n) => `${e} reviewed bench power-supply grounding and imaging head alignment-jig storage racks (ref #${n}).`,
+      (e, n) => `${e} confirmed dust-cover replacements on optical imaging head rigs and assembly station sensors (log #${n}).`,
+      (e, n) => `${e} updated final production handoff checklists for camera serial scans and reference surface storage #${n}.`,
+      (e, n) => `${e} audited spare imaging head mounting plates and routine calibration timestamp syncs on station #${n}.`,
+    ],
   },
   {
     questionTemplate: e => `Which hazardous waste disposal contractor handles spent lithium modules for ${e}?`,
     queryContentTokens: ['hazardous', 'disposal', 'contractor', 'lithium'],
-    zeroOverlapTurn: (e, a) => `${e} ships depleted battery packs every quarter to ${a} for certified thermal recovery.`,
-    low25Turn: (e, a) => `${e} ships depleted lithium packs every quarter to ${a} for certified thermal recovery.`,
+    zeroOverlapTurn: (e, a) => `At end of service life, ${e} consigns exhausted rechargeable cell assemblies quarterly to ${a} for regulated pyro-metallurgical processing.`,
+    low25Turn: (e, a) => `At end of service life, ${e} consigns exhausted lithium cell assemblies quarterly to ${a} for regulated pyro-metallurgical processing.`,
     answers: ['Basalt Recovery Services', 'Osprey Reclamation Corp', 'Helios Metals Recycling', 'Clearstream Cell Works'],
-    distractorLine: (e, n) => `${e} archived pallet manifest #${n} and recorded routine dock safety sign-in times.`,
+    distractorLines: [
+      (e, n) => `${e} audited hazardous-material drum labels and exhausted lithium cell assemblies weigh-in sheets on dock #${n}.`,
+      (e, n) => `${e} archived waste disposal manifests and regulated lithium cell processing receipts for building #${n}.`,
+      (e, n) => `${e} verified contractor safety badges and exhausted lithium cell assemblies storage-cage tags (check #${n}).`,
+      (e, n) => `${e} logged spill-kit restocking and quarterly end-of-life lithium cell pickup schedules on ticket #${n}.`,
+      (e, n) => `${e} reconciled pallet wrapping counts and regulated lithium cell processing placards for staging bay #${n}.`,
+      (e, n) => `${e} checked thermal-blanket cabinet seals storing exhausted lithium cell assemblies during training log #${n}.`,
+      (e, n) => `${e} updated environmental compliance binders for regulated lithium cell assemblies and contractor gates #${n}.`,
+      (e, n) => `${e} reviewed recycling dock notes and exhausted lithium cell assemblies UN-certification stamps (ref #${n}).`,
+      (e, n) => `${e} confirmed containment tray inspections and quarterly lithium cell processing filing dates (batch #${n}).`,
+      (e, n) => `${e} filed hazardous storage clearance photos and exhausted lithium cell assemblies serial logs #${n}.`,
+    ],
   },
   {
     questionTemplate: e => `What satellite telemetry fallback link keeps ${e} remote buoys online during fiber outages?`,
     queryContentTokens: ['satellite', 'telemetry', 'buoys', 'outages'],
-    zeroOverlapTurn: (e, a) => `${e} switches offshore marine stations over to ${a} whenever subsea cables lose carrier signal.`,
-    low25Turn: (e, a) => `${e} switches offshore marine stations over to a satellite ${a} link whenever subsea cables drop.`,
+    zeroOverlapTurn: (e, a) => `Whenever undersea optical trunks go dark, ${e} reroutes open-ocean sensor stations across an orbital ${a} channel to stay reachable.`,
+    low25Turn: (e, a) => `Whenever undersea optical trunks go dark, ${e} reroutes open-ocean sensor stations across a satellite ${a} channel to stay reachable.`,
     answers: ['L-band burst relay', 'Ka-band polar transponder', 'UHF coastal packet beacon', 'S-band low-orbit modem'],
-    distractorLine: (e, n) => `${e} posted routine weather log #${n} and confirmed weekly harbor maintenance visits.`,
+    distractorLines: [
+      (e, n) => `${e} posted routine weather logs and verified open-ocean sensor stations hull-paint schedules (visit #${n}).`,
+      (e, n) => `${e} reconciled monthly satellite channel invoices and undersea optical trunks grounding checks (ref #${n}).`,
+      (e, n) => `${e} inspected undersea optical trunks splice cabinets and logged open-ocean sensor stations uptime (batch #${n}).`,
+      (e, n) => `${e} checked crew-boat charters and battery alerts across open-ocean sensor stations and buoys (ticket #${n}).`,
+      (e, n) => `${e} reviewed satellite channel pager trees and undersea optical trunks outage drills during standup #${n}.`,
+      (e, n) => `${e} archived satellite antenna de-icing checks and undersea optical trunks chart updates (log #${n}).`,
+      (e, n) => `${e} verified telemetry compression ratios and satellite channel firmware patches so sensor stations stay reachable #${n}.`,
+      (e, n) => `${e} logged solar-panel cleaning on open-ocean sensor stations and satellite channel link graphs (ref #${n}).`,
+      (e, n) => `${e} updated offshore beacons and quarterly satellite channel dish mount inspections across optical trunks #${n}.`,
+      (e, n) => `${e} audited shore optical trunks patch cords and satellite failover postmortem templates for sprint #${n}.`,
+    ],
   },
 ];
 
@@ -385,7 +475,7 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
   const seed = opts.seed ?? hashSeed(`blm-v5:${opts.worldId}:${split}`);
   const rng = seededRandom(seed);
   const sessionCount = opts.sessionCount ?? BLM_DEFAULT_SESSIONS_PER_WORLD;
-  const targetTokensPerSession = opts.targetTokensPerSession ?? 800;
+  const targetTokensPerSession = opts.targetTokensPerSession ?? 620;
   // generateBlmWorld always emits deterministic template provenance; counted worlds must be rendered offline with xai:grok-4.7 and carry a verified renderer_receipt.
   const rendererModel = DEFAULT_RENDERER_MODEL;
 
@@ -503,22 +593,101 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
   const earlyIdx = (frac: number) => Math.max(0, Math.min(earlyCutIndex - 1, Math.floor(frac * earlyCutIndex)));
   const lateIdx = (frac: number) => Math.max(earlyCutIndex, Math.min(sessionCount - 1, earlyCutIndex + Math.floor(frac * (sessionCount - earlyCutIndex))));
 
-  // ── S1 (6 Q): Verbatim codes and passing remarks (2-word primary entities) ──
+  // ── S1 (6 Q): Dense 22-item sibling code dumps (R61 hardened so 5% L1 ~25-token cards cannot copy all codes) ──
   const s1Specs = [
-    { attr: 'backup diagnostic error code', val: () => `ERR-HX-${1000 + Math.floor(rng() * 8999)}`, sentence: (e: string, v: string) => `Quick passing note on ${e}: their secondary gateway throws backup diagnostic error code ${v} whenever the relay clock skews.` },
-    { attr: 'dock gate entry PIN', val: () => `${200000 + Math.floor(rng() * 799999)}`, sentence: (e: string, v: string) => `By the way, ${e} left their east dock gate entry PIN as ${v} on the delivery slip.` },
-    { attr: 'temporary invoice suffix', val: () => `INV-${String.fromCharCode(65 + Math.floor(rng() * 20))}${100 + Math.floor(rng() * 899)}`, sentence: (e: string, v: string) => `Side remark from billing: tag ${e} rush shipments with temporary invoice suffix ${v} through quarter end.` },
-    { attr: 'spare radio channel frequency', val: () => `${450 + Math.floor(rng() * 20)}.${125 + Math.floor(rng() * 7) * 100} MHz`, sentence: (e: string, v: string) => `For field crews visiting ${e}, their yard team listens on spare radio channel frequency ${v}.` },
-    { attr: 'archived sample batch identifier', val: () => `LOT-${10 + Math.floor(rng() * 89)}-${String.fromCharCode(65 + Math.floor(rng() * 20))}9`, sentence: (e: string, v: string) => `Minor detail from QA: ${e} sealed the reference cylinder under archived sample batch identifier ${v}.` },
-    { attr: 'emergency locker tag code', val: () => `LCK-${300 + Math.floor(rng() * 699)}K`, sentence: (e: string, v: string) => `Mentioning in passing that the spare torque wrench for ${e} sits behind emergency locker tag code ${v}.` },
+    {
+      attr: 'backup diagnostic error code',
+      header: (e: string) => `Gateway fault-code register for ${e} (all 22 relay subsystem codes):`,
+      siblings: [
+        'primary mux fault', 'auth bridge timeout', 'telemetry spooler jam', 'cold-box damper stall',
+        'dock beacon dropout', 'ingress queue overflow', 'clock sync drift', 'thermal interlock trip',
+        'heartbeat watcher miss', 'packet framing parity', 'backup diagnostic error code', 'secondary bus crc',
+        'power rail brownout', 'serial console lock', 'sensor bus contention', 'flash checksum mismatch',
+        'watchdog warm reset', 'conveyor relay bounce', 'remote valve lag', 'archive buffer full',
+        'uplink retry ceiling', 'standby inverter fault',
+      ],
+      val: (k: number) => `ERR-${String.fromCharCode(65 + ((k * 3) % 20))}${String.fromCharCode(65 + ((k * 7 + 5) % 20))}-${1000 + Math.floor(rng() * 8999)}`,
+    },
+    {
+      attr: 'dock gate entry PIN',
+      header: (e: string) => `Facility keypad access roster for ${e} (22 site gate & door PINs):`,
+      siblings: [
+        'west loading bay PIN', 'north courier ramp PIN', 'south rail siding PIN', 'cold annex door PIN',
+        'hazmat cage latch PIN', 'mezzanine stair PIN', 'fleet fuel island PIN', 'receiving cage PIN',
+        'maintenance yard PIN', 'dispatch booth PIN', 'dock gate entry PIN', 'east freight lift PIN',
+        'staging locker PIN', 'battery vault PIN', 'server closet PIN', 'customs bond room PIN',
+        'driver lounge PIN', 'pallet annex PIN', 'roof hatch access PIN', 'trailer seal shed PIN',
+        'inspector office PIN', 'overflow lot gate PIN',
+      ],
+      val: () => `${200000 + Math.floor(rng() * 799999)}`,
+    },
+    {
+      attr: 'temporary invoice suffix',
+      header: (e: string) => `Quarter-end billing suffix schedule for ${e} (22 corridor tags):`,
+      siblings: [
+        'standard linehaul suffix', 'cross-dock transfer suffix', 'customs brokerage suffix', 'bonded storage suffix',
+        'reefer surcharge suffix', 'detention waiver suffix', 'intermodal drayage suffix', 'pallet return suffix',
+        'fuel adjustment suffix', 'weekend handling suffix', 'temporary invoice suffix', 'hazmat permit suffix',
+        'liftgate delivery suffix', 'air-charter rush suffix', 'consolidated rail suffix', 'split-bill credit suffix',
+        'port demurrage suffix', 'chassis rental suffix', 'night-shift sorting suffix', 'sample courier suffix',
+        'warranty replacement suffix', 'audit rebilling suffix',
+      ],
+      val: (k: number) => `INV-${String.fromCharCode(65 + ((k + Math.floor(rng() * 20)) % 20))}${100 + Math.floor(rng() * 899)}`,
+    },
+    {
+      attr: 'spare radio channel frequency',
+      header: (e: string) => `Yard UHF radio frequency allocation plan for ${e} (22 channel assignments):`,
+      siblings: [
+        'dispatch main frequency', 'crane bay A frequency', 'crane bay B frequency', 'north gate frequency',
+        'south ramp frequency', 'rail spur frequency', 'reefer deck frequency', 'hazmat crew frequency',
+        'security patrol frequency', 'maintenance van frequency', 'spare radio channel frequency', 'customs desk frequency',
+        'forklift pool frequency', 'night supervisor frequency', 'dock checker frequency', 'scale house frequency',
+        'trailer spotter frequency', 'weather alert frequency', 'qa runner frequency', 'safety marshal frequency',
+        'overflow yard frequency', 'backup repeater frequency',
+      ],
+      val: (k: number) => `${450 + ((k + Math.floor(rng() * 19)) % 20)}.${125 + ((k * 3 + Math.floor(rng() * 7)) % 8) * 100} MHz`,
+    },
+    {
+      attr: 'archived sample batch identifier',
+      header: (e: string) => `QA reference cylinder register for ${e} (22 sealed batch identifiers):`,
+      siblings: [
+        'intake check-1 batch', 'thermal probe-B batch', 'humidity test-C batch', 'pressure rig-D batch',
+        'vibration run-E batch', 'salt-fog lot-F batch', 'seal torque-G batch', 'cold-soak-H batch',
+        'baseline drift-J batch', 'valve cycle-K batch', 'archived sample batch identifier', 'sensor burn-in batch',
+        'gasket wear-M batch', 'shock drop-N batch', 'liner purity-P batch', 'cap adhesion-Q batch',
+        'coil resist-R batch', 'weld x-ray-S batch', 'filter mesh-T batch', 'pump prime-V batch',
+        'nozzle flow-W batch', 'retention vault-Z batch',
+      ],
+      val: (k: number) => `LOT-${10 + Math.floor(rng() * 89)}-${String.fromCharCode(65 + ((k + Math.floor(rng() * 20)) % 20))}${1 + (k % 9)}`,
+    },
+    {
+      attr: 'emergency locker tag code',
+      header: (e: string) => `Maintenance tool-crib locker manifest for ${e} (22 cabinet tag codes):`,
+      siblings: [
+        'caliper drawer tag', 'voltage tester bay tag', 'crimper kit shelf tag', 'thermal camera bin tag',
+        'bearing puller rack tag', 'hydraulic jack bay tag', 'pressure gauge case tag', 'optical scope box tag',
+        'seal punch tray tag', 'grounding clamp bin tag', 'emergency locker tag code', 'insulated wrench bay tag',
+        'fiber cleaver case tag', 'leak detector rack tag', 'bolt extractor bin tag', 'barcode cradle shelf tag',
+        'spare relay drawer tag', 'gasket cutter bay tag', 'hose fitting tray tag', 'chain hoist cabinet tag',
+        'fuse puller box tag', 'battery load tester tag',
+      ],
+      val: (k: number) => `LCK-${300 + Math.floor(rng() * 699)}${String.fromCharCode(65 + ((k + 10) % 20))}`,
+    },
   ];
   const s1QuestionIds: string[] = [];
+  const s1SessionSet = new Set<number>();
   for (let i = 0; i < BLM_STRATUM_COUNTS.S1; i++) {
     const spec = s1Specs[i]!;
     const entity = s1Orgs[i]!;
-    const value = spec.val();
+    const entries = spec.siblings.map((label, k) => ({ label, code: spec.val(k) }));
+    const targetEntry = entries.find(x => x.label === spec.attr)!;
+    const value = targetEntry.code;
     const sIdx = earlyIdx(0.08 + i * 0.13);
-    const { session, turn } = injectTurn(sIdx, 1, spec.sentence(entity, value));
+    s1SessionSet.add(sIdx);
+    const firstHalf = entries.slice(0, 10).map(x => `${x.label}: ${x.code}`).join('; ');
+    const secondHalf = entries.slice(10).map(x => `${x.label}: ${x.code}`).join('; ');
+    injectTurn(sIdx, 1, `${spec.header(entity)} Part 1 — ${firstHalf}.`);
+    const { session, turn } = injectTurn(sIdx, 2, `${entity} register Part 2 (continued) — ${secondHalf}.`);
     const qid = `${opts.worldId}-S1-${i + 1}`;
     s1QuestionIds.push(qid);
     questions.push({
@@ -549,36 +718,58 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     });
   }
 
-  // ── S2 (8 Q): Paraphrase / Semantic Haystack (>= 100 distractor sessions/entity in 300-session world) ──
-  // 4 zero-overlap + 4 low25-overlap; gold sessions placed across middle/late positions of each
-  // entity's distractor list so sequential reading from either chronological end hits 60K cap < 75%.
-  const s2RankFractions = [0.10, 0.22, 0.35, 0.46, 0.56, 0.68, 0.80, 0.92];
+  // ── S2 (8 Q): Paraphrase / Semantic Haystack (R61 hardened with >= 75 same-domain synonym distractors/entity) ──
+  // 4 zero-overlap + 4 low25-overlap; gold sessions placed in mid-timeline [0.34..0.75] so sequential reading
+  // from either chronological end hits 60K cap well below 75%, while same-domain synonym distractors defeat
+  // 1-turn FTS5 OR-synonym queries.
+  const s2RankFractions = [0.34, 0.41, 0.47, 0.52, 0.57, 0.63, 0.69, 0.75];
+  const s2GoldSessionSet = new Set<number>();
   for (let i = 0; i < BLM_STRATUM_COUNTS.S2; i++) {
     const entity = s2Orgs[i]!;
     const scenario = S2_SCENARIOS[i]!;
     const bucket: 'zero' | 'low25' = i < 4 ? 'zero' : 'low25';
     const answer = scenario.answers[(worldHashIdx + i) % scenario.answers.length]!;
-    // Find all early sessions already mentioning this S2 entity (and top up to >= 105 if needed in 300-session worlds).
     const entitySessionIndices: number[] = [];
     for (let sIdx = 0; sIdx < earlyCutIndex; sIdx++) {
       if (sessions[sIdx]!.turns.some(t => t.text.includes(entity))) {
         entitySessionIndices.push(sIdx);
       }
     }
-    // Guarantee >= 105 distractor sessions in full 300-session worlds.
-    const desiredDistractors = sessionCount >= 150 ? Math.min(earlyCutIndex - 2, 112) : Math.max(8, Math.floor(earlyCutIndex * 0.45));
+    // Guarantee >= 120 distractor sessions in full 300-session worlds.
+    const desiredDistractors = sessionCount >= 150 ? Math.min(earlyCutIndex - 2, 128) : Math.max(8, Math.floor(earlyCutIndex * 0.45));
     for (let sIdx = 0; sIdx < earlyCutIndex && entitySessionIndices.length < desiredDistractors; sIdx++) {
       if (!entitySessionIndices.includes(sIdx)) {
-        injectTurn(sIdx, 0, scenario.distractorLine(entity, sIdx + 1));
+        const dLine = scenario.distractorLines[sIdx % scenario.distractorLines.length]!(entity, sIdx + 1);
+        injectTurn(sIdx, 0, dLine);
         entitySessionIndices.push(sIdx);
       }
     }
     entitySessionIndices.sort((a, b) => a - b);
-    const chosenRank = Math.min(
+    let chosenRank = Math.min(
       entitySessionIndices.length - 1,
       Math.max(1, Math.floor(entitySessionIndices.length * s2RankFractions[i]!)),
     );
+    while (chosenRank < entitySessionIndices.length - 1 && (s1SessionSet.has(entitySessionIndices[chosenRank]!) || s2GoldSessionSet.has(entitySessionIndices[chosenRank]!))) {
+      chosenRank++;
+    }
     const goldSessionIdx = entitySessionIndices[chosenRank]!;
+    s2GoldSessionSet.add(goldSessionIdx);
+
+    // Inject rich same-domain synonym distractors into ~75 non-gold same-entity sessions across the timeline
+    // so 1-turn OR-synonym FTS queries return dozens of plausible false hits rather than isolating the gold turn.
+    const nonGoldEntitySessions = entitySessionIndices.filter(idx => idx !== goldSessionIdx);
+    const domainDistractorTarget = sessionCount >= 150 ? Math.min(nonGoldEntitySessions.length, 108) : Math.min(nonGoldEntitySessions.length, 6);
+    const stride = Math.max(1, Math.floor(nonGoldEntitySessions.length / Math.max(1, domainDistractorTarget)));
+    let injectedDomain = 0;
+    for (let j = 0; j < nonGoldEntitySessions.length && injectedDomain < domainDistractorTarget; j += stride) {
+      const sIdx = nonGoldEntitySessions[j]!;
+      const dLine = scenario.distractorLines[(injectedDomain + i) % scenario.distractorLines.length]!(entity, sIdx + 1);
+      if (!sessions[sIdx]!.turns[0]!.text.includes(dLine.slice(0, 32))) {
+        injectTurn(sIdx, 0, dLine);
+      }
+      injectedDomain++;
+    }
+
     const targetSentence = bucket === 'zero'
       ? scenario.zeroOverlapTurn(entity, answer)
       : scenario.low25Turn(entity, answer);
@@ -628,14 +819,27 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     });
   }
 
-  // ── S3 (4 Q): Cross-channel alias & entity fragmentation (50/50 1-word vs 2-word diagnostic) ──
+  // ── S3 (4 Q): High-volume cross-channel alias & entity fragmentation (R61 hardened: 35-40 mentions/hop + indirect co-ref) ──
   const s3Attrs = [
     { attr: 'dedicated support SLA tier', vals: ['Platinum-2H', 'Gold-4H', 'Silver-8H', 'Bronze-24H', 'Standard-12H'] },
     { attr: 'preferred freight billing currency', vals: ['CHF', 'EUR', 'GBP', 'JPY', 'CAD'] },
     { attr: 'primary staging warehouse city', vals: ['Antwerp', 'Rotterdam', 'Hamburg', 'Gdansk', 'Valencia'] },
     { attr: 'annual maintenance renewal month', vals: ['October', 'March', 'June', 'November', 'February'] },
   ];
-  const s3DistractorCodenames = ['Project Juniper', 'Project Basalt', 'Project Cobalt', 'Project Ember', 'Project Spruce', 'Project Shale', 'Project Beryl', 'Project Thistle'];
+  const s3DistractorCodenames = [
+    'Project Juniper', 'Project Basalt', 'Project Cobalt', 'Project Ember',
+    'Project Spruce', 'Project Shale', 'Project Beryl', 'Project Thistle',
+    'Project Slate', 'Project Ochre', 'Project Alder', 'Project Fennel',
+  ];
+  const s3StaffHandles = ['@nadia_ops', '@marcus_log', '@priya_eng', '@devon_ops', '@hana_fin', '@omar_sup'];
+  const s3SafeEarly = (frac: number): number => {
+    let idx = earlyIdx(frac);
+    for (let step = 0; step < earlyCutIndex; step++) {
+      const cand = (idx + step) % earlyCutIndex;
+      if (!s2GoldSessionSet.has(cand)) return cand;
+    }
+    return idx;
+  };
   for (let i = 0; i < BLM_STRATUM_COUNTS.S3; i++) {
     const valOffset = (seed + i) % s3Attrs[i]!.vals.length;
     const attrVal = s3Attrs[i]!.vals[valOffset]!;
@@ -648,22 +852,55 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     const codenameAlias = `Project ${['Lantern', 'Quartz', 'Cinder', 'Osprey'][i]!}`;
     const attr = s3Attrs[i]!;
 
-    // Hop 1 (email): links canonical name -> emailAlias + handleAlias
-    const idx1 = earlyIdx(0.12 + i * 0.18);
-    const hop1 = injectTurn(idx1, 1, `Account onboarding record: ${canonical} now routes vendor mail through ${emailAlias} and responds on chat as ${handleAlias}.`);
-    // Hop 2 (dm / #product-eng): links handleAlias -> codenameAlias
-    const idx2 = earlyIdx(0.24 + i * 0.18);
-    const hop2 = injectTurn(idx2, 2, `Side thread rename: going forward we are referring to ${handleAlias} internally as ${codenameAlias} in tickets and meetings.`);
-    // Hop 3 (meeting-notes / ticket): states target attribute using ONLY codenameAlias!
-    const idx3 = earlyIdx(0.36 + i * 0.15);
-    const hop3 = injectTurn(idx3, 1, `Confirmed with ops leadership that ${codenameAlias} operates under ${attr.attr} ${attrVal}.`);
+    // Hop 1 (indirect co-reference, zero alias/onboarding keywords): canonical <-> emailAlias + handleAlias
+    const idx1 = s3SafeEarly(0.28 + i * 0.08);
+    const hop1 = injectTurn(idx1, 1, `Disputed freight credit memo for ${canonical} arrived from ${emailAlias}; ${handleAlias} confirmed their AP desk is reviewing the invoice line items.`);
+    // Hop 2 (indirect co-reference, zero rename/internally keywords): handleAlias <-> codenameAlias
+    const idx2 = s3SafeEarly(0.46 + i * 0.08);
+    const hop2 = injectTurn(idx2, 1, `Before logging off, ${handleAlias} signed off on the ${codenameAlias} quarterly escalation checklist as account owner so engineering can close the sprint.`);
+    // Hop 3 (attribute stated using ONLY codenameAlias):
+    const idx3 = s3SafeEarly(0.64 + i * 0.06);
+    const hop3 = injectTurn(idx3, 1, `Quarterly contract ledger entry: ${codenameAlias} is assigned ${attr.attr} ${attrVal} for the active term.`);
 
-    // Inject competing distractor entities sharing the exact same attribute phrase with distinct values
-    // so searching the attribute phrase alone never uniquely reveals the answer in 1 hop.
-    for (let d = 0; d < decoyVals.length; d++) {
-      const dCode = s3DistractorCodenames[(i * 2 + d) % s3DistractorCodenames.length]!;
-      const dIdx = earlyIdx(0.08 + ((i * 4 + d) * 0.055) % 0.82);
-      injectTurn(dIdx, 2, `Confirmed with ops leadership that ${dCode} operates under ${attr.attr} ${decoyVals[d]!}.`);
+    // Inject high-volume routine mentions (35-40 sessions per hop in full worlds) mixed with routine staff handles
+    // and decoy Project names so neither FTS nor LIKE '%@%' / LIKE '%Project %' can isolate hop bridges in 1 query.
+    const hopNoiseCount = sessionCount >= 150 ? 38 : 3;
+    for (let n = 0; n < hopNoiseCount; n++) {
+      const sCanon = s3SafeEarly(((n + 0.5) / hopNoiseCount) * 0.94 + 0.02);
+      const staff = s3StaffHandles[(n + i) % s3StaffHandles.length]!;
+      const decoyProj = s3DistractorCodenames[(n + i * 3) % s3DistractorCodenames.length]!;
+      if (sCanon !== idx1 && sCanon !== idx2 && sCanon !== idx3) {
+        injectTurn(sCanon, 3, `Standup rollup: ${canonical} freight queue reviewed with ${staff} alongside ${decoyProj} dock staffing (note #${n + 1}).`);
+      }
+      const sHandle = s3SafeEarly(((n + 0.25) / hopNoiseCount) * 0.94 + 0.03);
+      if (sHandle !== idx1 && sHandle !== idx2 && sHandle !== idx3) {
+        injectTurn(sHandle, 3, `Channel check-in: ${handleAlias} acked routine ticket batch #${n + 1} while ${decoyProj} finished smoke checks.`);
+      }
+      const sCode = s3SafeEarly(((n + 0.75) / hopNoiseCount) * 0.94 + 0.01);
+      if (sCode !== idx1 && sCode !== idx2 && sCode !== idx3) {
+        injectTurn(sCode, 3, `Sprint tracker: ${codenameAlias} milestone #${n + 1} passed QA signoff with ${staff} on rotation.`);
+      }
+    }
+
+    // Inject 12 competing distractor projects sharing the exact same attribute phrase with distinct decoy values
+    // on guaranteed distinct non-gold sessions so searching the attribute phrase alone returns 13 competing projects.
+    const competingCount = sessionCount >= 150 ? 12 : decoyVals.length;
+    const usedS3DecoySessions = new Set<number>([idx1, idx2, idx3]);
+    for (let d = 0; d < competingCount; d++) {
+      const dCode = s3DistractorCodenames[(i * 3 + d) % s3DistractorCodenames.length]!;
+      const dVal = decoyVals[d % decoyVals.length]!;
+      let dIdx = s3SafeEarly(0.05 + ((i * 5 + d) / Math.max(1, competingCount + 4)) * 0.88);
+      for (let step = 0; step < earlyCutIndex; step++) {
+        const cand = (dIdx + step) % earlyCutIndex;
+        if (!usedS3DecoySessions.has(cand) && !s2GoldSessionSet.has(cand)) {
+          dIdx = cand;
+          break;
+        }
+      }
+      if (!usedS3DecoySessions.has(dIdx)) {
+        usedS3DecoySessions.add(dIdx);
+        injectTurn(dIdx, 1, `Quarterly contract ledger entry: ${dCode} is assigned ${attr.attr} ${dVal} for the active term.`);
+      }
     }
 
     questions.push({
@@ -700,12 +937,12 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     });
   }
 
-  // ── S4 (4 Q): Silent supersession & temporal state (2 changed, 2 unchanged; cue-free phrasing, per-seed & dev/sealed partitioned!) ──
+  // ── S4 (4 Q): Silent supersession & temporal state (R61 hardened: 32 recurring early echoes + buried cue-free supersession + 32 post-change noise notes) ──
   const s4Specs = split === 'dev'
     ? (() => {
       const [bankV1, bankV2] = pickDistinct(rng, [
-        'First Harbor Trust', 'Northwind Commercial Bank', 'Granite Bay Savings',
-        'Cascade Regional Bank', 'Clearwater Treasury Corp', 'Redrock Merchant Bank',
+        'First Harbor Trust', 'Northwind Mercantile', 'Granite Bay Savings',
+        'Cascade Fiduciary', 'Clearwater Treasury Corp', 'Redrock Depository',
       ], 2);
       const [cityV1, cityV2] = pickDistinct(rng, [
         'Columbus', 'Des Moines', 'Pittsburgh', 'Louisville', 'Richmond', 'Madison',
@@ -722,7 +959,8 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
           unit: undefined as string | undefined,
           prompt: (e: string) => `What is the settlement bank for ${e}?`,
           earlyText: (e: string, v1: string) => `Treasury confirmed the settlement bank for ${e} is ${v1} for all wire remittances.`,
-          lateText: (e: string, v2: string) => `Finance moved ${e} outgoing wire disbursements exclusively onto ${v2} starting this month.`,
+          echoText: (e: string, v1: string, k: number) => `AP status echo #${k}: routine remittance check verified ${e} settlement bank on file as ${v1}.`,
+          lateText: (e: string, v2: string) => `From this billing cycle onward, ${e} outgoing ACH disbursements clear exclusively via ${v2}, retiring the prior depository arrangement.`,
           v1: bankV1!,
           v2: bankV2!,
         },
@@ -733,7 +971,8 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
           unit: undefined as string | undefined,
           prompt: (e: string) => `What is the backup datacenter city for ${e}?`,
           earlyText: (e: string, v1: string) => `Infrastructure documented the backup datacenter city for ${e} as ${v1} in the failover binder.`,
-          lateText: (e: string, v2: string) => `Ops cut over ${e} cold-standby replication racks to ${v2} over the weekend.`,
+          echoText: (e: string, v1: string, k: number) => `DR checklist echo #${k}: standing binder still notes ${e} backup datacenter city as ${v1}.`,
+          lateText: (e: string, v2: string) => `From this week onward, ${e} cold-standby replication racks reside exclusively inside the ${v2} colocation vault, decommissioning the former regional site.`,
           v1: cityV1!,
           v2: cityV2!,
         },
@@ -744,6 +983,7 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
           unit: 'pallets' as string | undefined,
           prompt: (e: string) => `What is the quarterly freight cap for ${e}?`,
           earlyText: (e: string, v1: string) => `Operations set the quarterly freight cap for ${e} at ${v1} pallets under the standing charter.`,
+          echoText: (e: string, v1: string, k: number) => `Logistics echo #${k}: standing dispatch sheet lists ${e} quarterly freight cap at ${v1} pallets.`,
           lateText: (e: string, _v2: string) => `Reviewed ${e} seasonal staffing roster and confirmed weekend gate hours remain open.`,
           v1: capVal,
           v2: capVal,
@@ -755,6 +995,7 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
           unit: undefined as string | undefined,
           prompt: (e: string) => `What is the escalation lead for ${e}?`,
           earlyText: (e: string, v1: string) => `On-call rotation lists ${v1} as the escalation lead for ${e} incidents.`,
+          echoText: (e: string, v1: string, k: number) => `Pager echo #${k}: weekly shift table still lists ${v1} as ${e} escalation lead.`,
           lateText: (e: string, _v2: string) => `Completed quarterly pager drill for ${e} and verified SMS gateway latency.`,
           v1: leadVal,
           v2: leadVal,
@@ -763,8 +1004,8 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     })()
     : (() => {
       const [clrV1, clrV2] = pickDistinct(rng, [
-        'Cairn Clearing Corp', 'Redwood Depository', 'Sable Mercantile Trust', 'Boreal Custody Bank',
-        'Meridian Clearing Ltd', 'Alder Fiduciary Group', 'Vanguardia Escrow Co', 'Linden Settlement Bank',
+        'Cairn Financial Corp', 'Redwood Vault Trust', 'Sable Mercantile Trust', 'Boreal Custody Group',
+        'Meridian Escrow Ltd', 'Alder Fiduciary Group', 'Vanguardia Holdings', 'Linden Reserve Corp',
       ], 2);
       const [metroV1, metroV2] = pickDistinct(rng, [
         'Omaha', 'Boise', 'Tulsa', 'Wichita', 'Fargo', 'Spokane', 'Reno', 'Lubbock',
@@ -782,7 +1023,8 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
           unit: undefined as string | undefined,
           prompt: (e: string) => `What is the treasury clearinghouse for ${e}?`,
           earlyText: (e: string, v1: string) => `Comptroller filings name ${v1} as the treasury clearinghouse for ${e} vendor settlements.`,
-          lateText: (e: string, v2: string) => `Accounting transitioned all ${e} disbursement batches solely to ${v2} effective Monday.`,
+          echoText: (e: string, v1: string, k: number) => `Ledger echo #${k}: monthly settlement digest lists ${v1} as ${e} treasury clearinghouse.`,
+          lateText: (e: string, v2: string) => `From Monday onward, ${e} vendor disbursement batches clear exclusively via ${v2}, closing out the former custody channel.`,
           v1: clrV1!,
           v2: clrV2!,
         },
@@ -793,7 +1035,8 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
           unit: undefined as string | undefined,
           prompt: (e: string) => `What is the secondary failover metro for ${e}?`,
           earlyText: (e: string, v1: string) => `Site reliability assigned ${v1} as the secondary failover metro for ${e} storage mirrors.`,
-          lateText: (e: string, v2: string) => `Platform engineering rerouted ${e} standby disaster recovery nodes into ${v2} overnight.`,
+          echoText: (e: string, v1: string, k: number) => `SRE echo #${k}: routine runbook check lists ${v1} as ${e} secondary failover metro.`,
+          lateText: (e: string, v2: string) => `From this week onward, ${e} standby storage mirrors reside exclusively inside the ${v2} colocation hub, retiring the prior disaster-recovery site.`,
           v1: metroV1!,
           v2: metroV2!,
         },
@@ -804,6 +1047,7 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
           unit: 'containers' as string | undefined,
           prompt: (e: string) => `What is the monthly container quota for ${e}?`,
           earlyText: (e: string, v1: string) => `Port scheduling locked the monthly container quota for ${e} at ${v1} containers in the tariff schedule.`,
+          echoText: (e: string, v1: string, k: number) => `Tariff echo #${k}: standing berth sheet lists ${e} monthly container quota at ${v1} containers.`,
           lateText: (e: string, _v2: string) => `Audited ${e} berth inspection checklists and logged clean crane telemetry.`,
           v1: quotaVal,
           v2: quotaVal,
@@ -815,6 +1059,7 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
           unit: undefined as string | undefined,
           prompt: (e: string) => `What is the incident commander for ${e}?`,
           earlyText: (e: string, v1: string) => `Response handbook designates ${v1} as the incident commander for ${e} escalations.`,
+          echoText: (e: string, v1: string, k: number) => `Rotation echo #${k}: dispatch roster lists ${v1} as ${e} incident commander.`,
           lateText: (e: string, _v2: string) => `Ran quarterly radio handoff check for ${e} and archived dispatch transcripts.`,
           v1: cmdVal,
           v2: cmdVal,
@@ -824,10 +1069,34 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
   for (let i = 0; i < BLM_STRATUM_COUNTS.S4; i++) {
     const spec = s4Specs[i]!;
     const entity = s4Orgs[i]!;
-    const idxEarly = earlyIdx(0.15 + i * 0.11);
-    const idxLater = earlyIdx(0.58 + i * 0.09);
+    const idxEarly = s3SafeEarly(0.05 + i * 0.02);
+    const idxLater = s3SafeEarly(0.56 + i * 0.025);
     const earlyHit = injectTurn(idxEarly, 1, spec.earlyText(entity, spec.v1));
-    const laterHit = injectTurn(idxLater, 2, spec.lateText(entity, spec.v2));
+
+    // Plant 32 recurring early echoes of v1 strictly BEFORE idxLater so fts_search(limit=30) & semantic_search
+    // saturate with stale echoes on changed items (and equal volume on unchanged items).
+    const echoCount = sessionCount >= 150 ? 32 : 3;
+    const echoSpan = Math.max(1, idxLater - idxEarly - 1);
+    for (let k = 0; k < echoCount; k++) {
+      const eIdx = idxEarly + 1 + Math.floor(((k + 0.5) / echoCount) * echoSpan);
+      if (eIdx > idxEarly && eIdx < idxLater && !s2GoldSessionSet.has(eIdx)) {
+        injectTurn(eIdx, 3, spec.echoText(entity, spec.v1, k + 1));
+      }
+    }
+
+    const laterHit = injectTurn(idxLater, 1, spec.lateText(entity, spec.v2));
+
+    // Plant 32 mundane non-attribute post-change operational mentions strictly AFTER idxLater
+    // so ORDER BY date DESC LIMIT 25 on entity sees routine ops notes rather than exposing idxLater at the top.
+    const postCount = sessionCount >= 150 ? 32 : 3;
+    const postStart = idxLater + 1;
+    const postSpan = Math.max(1, earlyCutIndex - postStart);
+    for (let k = 0; k < postCount; k++) {
+      const pIdx = postStart + Math.floor(((k + 0.5) / postCount) * postSpan);
+      if (pIdx > idxLater && pIdx < earlyCutIndex && !s2GoldSessionSet.has(pIdx)) {
+        injectTurn(pIdx, 3, `Routine ops check #${k + 1} for ${entity}: badge scans, loading dock sweep, and shift handoff completed normally.`);
+      }
+    }
     const answerKind = spec.answerKind;
     const canonicalVal = answerKind === 'number' ? Number(spec.changed ? spec.v2 : spec.v1) : (spec.changed ? spec.v2 : spec.v1);
     const prompt = spec.prompt(entity);
@@ -1073,30 +1342,160 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
     });
   }
 
-  // ── S8 (6 Q): Unanticipated queries (question-blind stress authored outside L1 entity/claim schema) ──
+  // ── S8 (6 Q): Unanticipated multi-session synthesis (R61 hardened: free_text for all prose S8 + 3 dispersed clues + competing decoys) ──
+  const s8DecoyOrgs = ['Kestrel Yard', 'Bramble Depot', 'Sable Freight', 'Linden Transit', 'Ochre Logistics', 'Alder Docks'];
   const s8Specs = split === 'dev'
     ? [
-      { kind: 'free_text' as const, prompt: (e: string) => `What informal workaround did the night crew use when the dock printer stalled during ${e} intake?`, val: 'printed labels from the mezzanine terminal and hand-carried them down', aliases: ['mezzanine terminal labels', 'printed from mezzanine terminal'], sentence: (e: string) => `During ${e} intake the bay thermal printer jammed again, so the night crew printed labels from the mezzanine terminal and hand-carried them down to the ramp.` },
-      { kind: 'free_text' as const, prompt: (e: string) => `Why did the engineering sync for ${e} consistently start ten minutes late?`, val: 'conference room projector required manual HDMI reset before screen sharing', aliases: ['manual HDMI reset on projector', 'projector HDMI reset'], sentence: (e: string) => `Every week the ${e} sync slips ten minutes because the conference room projector required manual HDMI reset before screen sharing.` },
-      { kind: 'free_text' as const, prompt: (e: string) => `What subtle habit did the ${e} coordinator follow to flag urgent exceptions without paging?`, val: 'prefixed the subject line with double square brackets', aliases: ['double square brackets in subject line', 'prefixed subject with double brackets'], sentence: (e: string) => `Notice that the ${e} coordinator never triggers a pager alert; instead she prefixed the subject line with double square brackets whenever an exception needs eyes before noon.` },
-      { kind: 'exact_string' as const, prompt: (e: string) => `Which hallway whiteboard color code marks pending ${e} calibration benches?`, val: 'amber tape strip', aliases: ['amber tape'], sentence: (e: string) => `Small floor convention: technicians place an amber tape strip beside any ${e} bench awaiting calibration signoff.` },
-      { kind: 'exact_string' as const, prompt: (e: string) => `What time-zone quirk caused duplicate morning alerts on the ${e} dashboard?`, val: 'cron runner stayed on UTC while display shifted to daylight time', aliases: ['cron stayed on UTC during daylight shift'], sentence: (e: string) => `Traced the duplicate ${e} morning alerts: the cron runner stayed on UTC while display shifted to daylight time.` },
-      { kind: 'string_set' as const, prompt: (e: string) => `Which two backup tools did analysts mention exporting ${e} CSV dumps into when the chart tab froze?`, val: ['DuckDB', 'LibreOffice Calc'], aliases: [], sentence: (e: string) => `Whenever the ${e} chart tab froze on large exports, analysts dropped the raw CSV into DuckDB and LibreOffice Calc instead.` },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `What final two-part workaround did the night crew settle on when the dock printer stalled during ${e} intake?`,
+        val: 'batch-printing labels from the mezzanine terminal and hand-carrying trays down the east stairwell before the 02:00 carrier pull',
+        aliases: ['mezzanine terminal batch printing and hand-carrying trays down east stairwell'],
+        clueA: (e: string) => `During ${e} intake the bay thermal printer stalled again; the night crew first tried routing print jobs to the dispatch office laser.`,
+        clueB: (e: string) => `Floor note on ${e} overnight arrivals: security started locking the dispatch office at midnight, so crews stopped using the office laser and moved label batches up to the mezzanine terminal.`,
+        clueC: (e: string) => `With the mezzanine freight elevator offline overnight, ${e} overnight operators now pair mezzanine batch runs with hand-carrying trays down the east stairwell ahead of the 02:00 carrier pull.`,
+        decoy: (d: string, k: number) => `During ${d} intake (#${k}), the bay thermal printer stalled and the crew fell back to handwritten grease-pencil dock tags.`,
+      },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `What two combined factors ended up explaining why the ${e} engineering sync consistently started ten minutes late?`,
+        val: 'manual HDMI reset on the room switcher combined with the badge-locked AV cabinet key kept at reception',
+        aliases: ['manual HDMI reset and retrieving the AV cabinet key from reception'],
+        clueA: (e: string) => `Every week the ${e} engineering sync starts ten minutes late; everyone first blamed slow conference-room Wi-Fi logins.`,
+        clueB: (e: string) => `IT ruled out Wi-Fi on the ${e} room setup: the real hang-up starts with the wall switcher requiring a manual HDMI power reset before laptops display.`,
+        clueC: (e: string) => `The rest of the delay on ${e} standups is physical: the reset toggle sits inside a badge-locked AV cabinet whose override key has to be fetched from ground-floor reception.`,
+        decoy: (d: string, k: number) => `The weekly ${d} engineering sync (#${k}) slipped ten minutes because calendar invites used an expired video-bridge PIN.`,
+      },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `What complete two-step habit did the ${e} coordinator end up using to flag urgent exceptions without paging?`,
+        val: 'prefixing the email subject with double square brackets and CCing the swing-shift triage alias before noon',
+        aliases: ['double square brackets in subject line plus CCing the swing-shift triage alias'],
+        clueA: (e: string) => `To flag urgent ${e} exceptions without paging, the coordinator originally dropped red exclamation icons inside Slack threads.`,
+        clueB: (e: string) => `Slack icons got buried for ${e}, so she stopped using emoji markers and switched to prefixing email subjects with double square brackets.`,
+        clueC: (e: string) => `To ensure afternoon pickup on ${e} flagged threads, she also CCs the swing-shift triage alias whenever a bracketed note goes out before noon.`,
+        decoy: (d: string, k: number) => `For ${d} exceptions (#${k}), the coordinator flags urgent tickets without paging by pinning a bold timestamp in #ops-alerts.`,
+      },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `Which two visual markers together indicate a pending ${e} calibration bench awaiting final QA signoff?`,
+        val: 'an amber tape strip along the bench edge paired with an inverted clip-on lot card',
+        aliases: ['amber tape strip and inverted clip-on lot card'],
+        clueA: (e: string) => `Hallway whiteboard convention for ${e} calibration benches originally used green chalk circles beside pending stations.`,
+        clueB: (e: string) => `Chalk smudged on the ${e} corridor board, so technicians switched to placing an amber tape strip directly on the bench lip.`,
+        clueC: (e: string) => `Because amber tape also marks tool-check stations, ${e} QA signoff benches additionally hang their clip-on lot card upside down until cleared.`,
+        decoy: (d: string, k: number) => `Hallway whiteboard rule for ${d} calibration benches (#${k}): technicians stick blue magnetic dots next to queued bays.`,
+      },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `What two interacting clock bugs caused duplicate morning alerts on the ${e} dashboard?`,
+        val: 'the cron runner stayed on UTC while the display shifted to daylight time, combined with a missing idempotency key on retry',
+        aliases: ['UTC cron vs daylight display shift combined with missing retry idempotency key'],
+        clueA: (e: string) => `Investigating duplicate morning alerts on the ${e} dashboard: initial triage suspected a double webhook subscription.`,
+        clueB: (e: string) => `Ruled out duplicate webhooks on ${e}: the first fault is that the cron runner stayed on UTC while the dashboard display shifted to daylight time.`,
+        clueC: (e: string) => `The second piece of the ${e} alert storm is that the notification worker omits an idempotency key on retry, so the shifted tick fires twice.`,
+        decoy: (d: string, k: number) => `Duplicate morning alerts on the ${d} dashboard (#${k}) came from two overlapping Prometheus scrape intervals.`,
+      },
+      {
+        kind: 'string_set' as const,
+        prompt: (e: string) => `Which three backup tools did analysts end up adopting across the quarter for exporting ${e} CSV dumps when the chart tab froze?`,
+        val: ['DuckDB', 'LibreOffice Calc', 'VisiData'],
+        aliases: [],
+        clueA: (e: string) => `When the ${e} chart tab froze on large CSV exports in August, analysts first fell back to loading the dump into DuckDB.`,
+        clueB: (e: string) => `For finance reviewers who couldn't run SQL on ${e} extracts in September, the team added LibreOffice Calc as a second export workflow.`,
+        clueC: (e: string) => `During October's wide-table debugging on ${e} raw dumps, on-call analysts adopted VisiData in the terminal as their third backup inspection tool.`,
+        decoy: (d: string, k: number) => `When the ${d} chart tab froze (#${k}), analysts exported CSV dumps straight into Datasette and Gnumeric.`,
+      },
     ]
     : [
-      { kind: 'free_text' as const, prompt: (e: string) => `What unplanned manual step prevented packet drops while migrating ${e} telemetry streams?`, val: 'throttled ingestion batch size to fifty records per burst', aliases: ['throttled batch size to 50 records', 'capped batches at fifty records'], sentence: (e: string) => `While migrating ${e} telemetry streams, the team avoided packet drops because they throttled ingestion batch size to fifty records per burst.` },
-      { kind: 'free_text' as const, prompt: (e: string) => `What recurring scheduling conflict forced the ${e} review call onto Thursdays?`, val: 'regional safety inspection overlapped every Tuesday morning slot', aliases: ['Tuesday regional safety inspection conflict', 'safety inspection on Tuesday mornings'], sentence: (e: string) => `We permanently shifted the ${e} review call to Thursdays since the regional safety inspection overlapped every Tuesday morning slot.` },
-      { kind: 'free_text' as const, prompt: (e: string) => `What informal naming clue distinguishes dry-run ${e} manifests from live dispatches?`, val: 'filename ends with sandbox-check suffix', aliases: ['sandbox-check filename suffix', 'ends with sandbox-check'], sentence: (e: string) => `Tip for new operators handling ${e}: any manifest whose filename ends with sandbox-check suffix is strictly a dry run.` },
-      { kind: 'exact_string' as const, prompt: (e: string) => `Which color zip-tie identifies quarantined ${e} return crates on the receiving dock?`, val: 'cobalt blue', aliases: ['blue zip-tie', 'cobalt blue zip-tie'], sentence: (e: string) => `Receiving floor note: quarantined ${e} return crates always carry a cobalt blue zip-tie on the left latch.` },
-      { kind: 'exact_string' as const, prompt: (e: string) => `What unexpected sensor artifact triggered false alarms on the ${e} east gate?`, val: 'morning sun glare off aluminum trailers', aliases: ['sun glare off aluminum trailers'], sentence: (e: string) => `Mystery solved on the ${e} east gate optical tripwire: morning sun glare off aluminum trailers was firing false alarms at 8 AM.` },
-      { kind: 'string_set' as const, prompt: (e: string) => `Which two lightweight utilities did field engineers keep on USB sticks for offline ${e} diagnostics?`, val: ['sqlite3', 'jq'], aliases: [], sentence: (e: string) => `Field engineers working offline at ${e} sites keep sqlite3 and jq on rescue USB sticks to inspect log dumps without network access.` },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `What two combined manual steps prevented packet drops while migrating ${e} telemetry streams?`,
+        val: 'throttling ingestion bursts to fifty records and disabling gzip framing on the legacy collector',
+        aliases: ['throttling bursts to 50 records and disabling gzip framing on legacy collector'],
+        clueA: (e: string) => `Early during ${e} telemetry migration, packet drops persisted even after engineers doubled socket receive buffers.`,
+        clueB: (e: string) => `Buffer tuning wasn't enough for ${e}: engineers first had to throttle ingestion bursts down to fifty records per batch.`,
+        clueC: (e: string) => `Drops on ${e} streams only reached zero once operators also disabled gzip framing on the legacy collector ahead of the relay.`,
+        decoy: (d: string, k: number) => `During ${d} telemetry migration (#${k}), packet drops stopped after pinning TCP keepalive timers to 15 seconds.`,
+      },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `What two recurring conflicts forced the ${e} review call permanently onto Thursday afternoons?`,
+        val: 'Tuesday morning regional safety inspections plus Wednesday depot shift changeovers',
+        aliases: ['Tuesday regional safety inspection and Wednesday depot shift changeover'],
+        clueA: (e: string) => `The ${e} review call originally sat on Tuesday mornings, though attendance kept slipping during audit weeks.`,
+        clueB: (e: string) => `Moving ${e} off Tuesdays became mandatory once the regional safety inspection took every Tuesday morning slot permanently.`,
+        clueC: (e: string) => `Wednesday wasn't viable for ${e} either because depot shift changeovers occupy the floor leads all day, locking the call onto Thursday afternoons.`,
+        decoy: (d: string, k: number) => `The ${d} review call (#${k}) moved to Fridays due to recurring vendor procurement syncs.`,
+      },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `What two combined clues distinguish dry-run ${e} manifests from live dispatches?`,
+        val: 'a filename ending with the sandbox-check suffix together with a zero-weight pallet header',
+        aliases: ['sandbox-check filename suffix and zero-weight pallet header'],
+        clueA: (e: string) => `Operators handling ${e} manifests used to look for a DRAFT watermark line to identify dry runs.`,
+        clueB: (e: string) => `The watermark broke in the new parser for ${e}, so dry runs were switched to filenames ending with the sandbox-check suffix.`,
+        clueC: (e: string) => `Because one replay script reuses filenames, ${e} dry runs are now confirmed only when the file also carries a zero-weight pallet header.`,
+        decoy: (d: string, k: number) => `Dry-run ${d} manifests (#${k}) are flagged with a test-only prefix and negative batch sequence IDs.`,
+      },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `Which two physical markers together identify quarantined ${e} return crates on the receiving dock?`,
+        val: 'a cobalt blue zip-tie on the left latch paired with a diagonal chalk hash on the lid',
+        aliases: ['cobalt blue zip-tie on left latch and diagonal chalk hash on lid'],
+        clueA: (e: string) => `On the receiving dock, quarantined ${e} return crates originally carried orange paper hang-tags.`,
+        clueB: (e: string) => `Rain tore off paper tags for ${e} returns, so crews switched to fastening a cobalt blue zip-tie onto the left latch.`,
+        clueC: (e: string) => `Since cobalt zip-ties also seal calibration spares, ${e} quarantine crates additionally get a diagonal chalk hash across the top lid.`,
+        decoy: (d: string, k: number) => `Quarantined ${d} return crates (#${k}) carry crimson plastic seals on both rear hinges.`,
+      },
+      {
+        kind: 'free_text' as const,
+        prompt: (e: string) => `What two interacting environmental conditions triggered false alarms on the ${e} east gate optical tripwire?`,
+        val: 'morning sun glare off aluminum trailers combined with exhaust steam from idling reefers',
+        aliases: ['morning sun glare off aluminum trailers and idling reefer exhaust steam'],
+        clueA: (e: string) => `False alarms on the ${e} east gate optical tripwire were initially blamed on loose bracket bolts in high wind.`,
+        clueB: (e: string) => `Tightening brackets didn't fix ${e} gate trips: logs showed 8 AM sun glare reflecting off aluminum trailers blinding the emitter.`,
+        clueC: (e: string) => `Glare alone only trips ${e} sensors when exhaust steam from idling reefer units drifts across the beam at the same hour.`,
+        decoy: (d: string, k: number) => `False alarms on the ${d} east gate sensor (#${k}) were traced to forklift strobe reflections.`,
+      },
+      {
+        kind: 'string_set' as const,
+        prompt: (e: string) => `Which three lightweight utilities did field engineers assemble across the quarter on USB sticks for offline ${e} diagnostics?`,
+        val: ['sqlite3', 'jq', 'mlr'],
+        aliases: [],
+        clueA: (e: string) => `Field engineers working offline at ${e} sites started the quarter packing sqlite3 on rescue USB sticks to query local DB snapshots.`,
+        clueB: (e: string) => `After telemetry logs switched to NDJSON for ${e}, the field kit added jq as a second offline inspection utility.`,
+        clueC: (e: string) => `Following the CSV schema split at ${e} depots, engineers added mlr (Miller) as the third lightweight utility on every rescue stick.`,
+        decoy: (d: string, k: number) => `Offline ${d} field kits (#${k}) carry awk and xsv on rescue USB sticks for depot log triage.`,
+      },
     ];
 
   for (let i = 0; i < BLM_STRATUM_COUNTS.S8; i++) {
     const spec = s8Specs[i]!;
     const entity = s8Orgs[i]!;
-    const sIdx = earlyIdx(0.14 + i * 0.14);
-    const { session, turn } = injectTurn(sIdx, 2, spec.sentence(entity));
+    const idxA = s3SafeEarly(0.14 + i * 0.04);
+    const idxB = s3SafeEarly(0.45 + i * 0.04);
+    const idxC = s3SafeEarly(0.74 + i * 0.035);
+    const hitA = injectTurn(idxA, 1, spec.clueA(entity));
+    const hitB = injectTurn(idxB, 1, spec.clueB(entity));
+    const hitC = injectTurn(idxC, 1, spec.clueC(entity));
+
+    // Add routine entity noise (30 mentions) + 8 same-domain decoy incidents for other entities.
+    const s8NoiseCount = sessionCount >= 150 ? 30 : 2;
+    for (let n = 0; n < s8NoiseCount; n++) {
+      const nIdx = s3SafeEarly(((n + 0.4) / s8NoiseCount) * 0.92 + 0.03);
+      if (nIdx !== idxA && nIdx !== idxB && nIdx !== idxC) {
+        injectTurn(nIdx, 3, `Operations digest #${n + 1} for ${entity}: routine shift notes, badge handoff, and bay checks clear.`);
+      }
+    }
+    const decoyCount = sessionCount >= 150 ? 8 : 2;
+    for (let d = 0; d < decoyCount; d++) {
+      const dIdx = s3SafeEarly(0.06 + ((i * 8 + d) * 0.021) % 0.86);
+      if (dIdx !== idxA && dIdx !== idxB && dIdx !== idxC) {
+        injectTurn(dIdx, 3, spec.decoy(s8DecoyOrgs[(i + d) % s8DecoyOrgs.length]!, d + 1));
+      }
+    }
+
     questions.push({
       question_id: `${opts.worldId}-S8-${i + 1}`,
       world_id: opts.worldId,
@@ -1109,9 +1508,13 @@ export function generateBlmWorld(opts: GenerateWorldOptions): BlmWorld {
       ...(spec.aliases.length ? { acceptable_aliases: spec.aliases } : {}),
       primary_entity: entity,
       unanticipated_author_family: rendererModel,
-      gold_sessions: [session.session_id],
-      gold_events: [blmEventId(session.session_id, turn.seq)],
-      sufficient_evidence_sets: [[session.session_id]],
+      gold_sessions: [hitA.session.session_id, hitB.session.session_id, hitC.session.session_id],
+      gold_events: [
+        blmEventId(hitA.session.session_id, hitA.turn.seq),
+        blmEventId(hitB.session.session_id, hitB.turn.seq),
+        blmEventId(hitC.session.session_id, hitC.turn.seq),
+      ],
+      sufficient_evidence_sets: [[hitA.session.session_id, hitB.session.session_id, hitC.session.session_id]],
     });
   }
 
