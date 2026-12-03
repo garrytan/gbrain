@@ -1127,13 +1127,15 @@ export async function requireWritablePage(
     }
     return;
   }
-  if (allowCreate) {
-    if (hidden) throw pageNotVisibleError();
-    // A delegated write judged by member access alone cannot see a page hidden only by privacy (a Rust brain's member
-    // read answers no page for it), so it must not take that page for a create.
-    if (ctx.viaSubagent === true && !writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug)) throw outsideDelegatedVisibility();
-    return;
+  if (allowCreate && hidden) throw pageNotVisibleError();
+  // A delegated write judged by member access alone cannot see a page hidden only by privacy (a Rust brain's member
+  // read answers no page for it): it gets the delegated refusal it gets when its read finds the page, never a create.
+  // A page its member access hides still answers as missing below.
+  if (ctx.viaSubagent === true && !writable && !hidden) {
+    const accessHidden = !allowCreate && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, true);
+    if (!accessHidden && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug)) throw outsideDelegatedVisibility();
   }
+  if (allowCreate) return;
 
   const visibleScope = federatedSearchScope(ctx);
   // GBRA-218: the diagnostic reads only the other sources, under the caller's read policy, so a page the caller cannot

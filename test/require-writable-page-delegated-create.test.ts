@@ -1,5 +1,5 @@
 /**
- * A delegated (subagent) write that may create a page, aimed at a private page it cannot read.
+ * A delegated (subagent) write aimed at a private page it cannot read, with and without a create.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: when the read of the target comes back empty (a Rust brain's member read hides a private page) and the
@@ -58,5 +58,24 @@ describe('requireWritablePage for a delegated write that may create', () => {
 
   test('lets the write through on a page it can read', async () => {
     await expect(requireWritablePage(ctx(), OPEN, 'ontology_propose', 'page', true)).resolves.toBeUndefined();
+  });
+});
+
+describe('requireWritablePage for a delegated write that may not create', () => {
+  const refused = { code: 'permission_denied', message: expect.stringContaining('outside your write visibility') };
+
+  test('refuses a private page the same way whether its read finds the page or not', async () => {
+    await expect(requireWritablePage(ctx(), PRIVATE, 'add_timeline_entry', 'page')).rejects.toMatchObject(refused);
+    const read = memberRead();
+    try {
+      await expect(requireWritablePage(ctx(), PRIVATE, 'add_timeline_entry', 'page')).rejects.toMatchObject(refused);
+    } finally { read.mockRestore(); }
+  });
+
+  test('still answers a missing slug as missing', async () => {
+    const read = memberRead();
+    try {
+      await expect(requireWritablePage(ctx(), 'people/nobody-example', 'add_timeline_entry', 'page')).rejects.toMatchObject({ code: 'page_not_found' });
+    } finally { read.mockRestore(); }
   });
 });
