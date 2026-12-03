@@ -46,7 +46,7 @@ import { markedScopeSources } from '../src/core/access/attest-sources.ts';
 import { resolveTokenGrant, touchTokenLastUsed } from '../src/core/grants/legacy-token.ts';
 import { OAuthGrants } from '../src/core/oauth-grants.ts';
 import { hashToken } from '../src/core/utils.ts';
-import { activationSuppressedSql, pageEligibleSql, projectionEligibleSql } from '../src/core/eligibility/sql.ts';
+import { activationSuppressedSql, pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../src/core/eligibility/sql.ts';
 import { trustRankSql } from '../src/core/trust/tier.ts';
 import { grantedPrivateFactSql, memberFactAdmitSql } from '../src/core/access/member-facts.ts';
 import { quarantineFilterFragment } from '../src/core/quarantine.ts';
@@ -839,10 +839,10 @@ const PINS: Pin[] = [
     },
     texts: () => [`WITH tgt AS MATERIALIZED (
       SELECT t.id FROM pages t JOIN unnest($1::text[], $2::text[]) AS k(s, g) ON t.source_id = k.s AND t.slug = k.g
-       WHERE t.deleted_at IS NULL${excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : ''}
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : ''}
     ),
     refs AS MATERIALIZED (
-      SELECT DISTINCT l.from_page_id AS id FROM links l WHERE l.to_page_id IN (SELECT id FROM tgt)${excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''}
+      SELECT DISTINCT l.from_page_id AS id FROM links l WHERE l.to_page_id IN (SELECT id FROM tgt) AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id = l.origin_page_id AND ${rederiveHiddenSql('pages', 'o')}))${excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''}
     ),
     typed AS MATERIALIZED (
       SELECT f.id, f.slug, f.source_id, f.type,
@@ -850,7 +850,7 @@ const PINS: Pin[] = [
              COALESCE(($5::text[])[array_position($4::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
         FROM pages f
        WHERE f.id IN (SELECT id FROM refs)
-         AND f.deleted_at IS NULL AND f.source_id = ANY($3::text[])
+         AND f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($3::text[])
          AND f.id NOT IN (SELECT id FROM tgt)${excludePrivate ? ` AND ${privatePagesFilterFastForCaller('f')}` : ''} AND ${pageEligibleSql('f', floored ? { floor: 'operator_curated' } : undefined)} AND ${quarantineFilterFragment('f')}
     ),
      counts AS (SELECT canonical_type, count(*)::int AS n FROM typed GROUP BY canonical_type)
@@ -871,17 +871,17 @@ const PINS: Pin[] = [
     },
     texts: () => [`WITH tgt AS MATERIALIZED (
       SELECT k.i, t.id FROM pages t JOIN unnest($1::text[], $2::text[], $3::int[]) AS k(s, g, i) ON t.source_id = k.s AND t.slug = k.g
-       WHERE t.deleted_at IS NULL${excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : ''}
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : ''}
     ),
     refs AS MATERIALIZED (
-      SELECT DISTINCT tg.i, l.from_page_id AS id FROM links l JOIN tgt tg ON l.to_page_id = tg.id WHERE true${excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''}
+      SELECT DISTINCT tg.i, l.from_page_id AS id FROM links l JOIN tgt tg ON l.to_page_id = tg.id WHERE true AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id = l.origin_page_id AND ${rederiveHiddenSql('pages', 'o')}))${excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''}
     ),
     typed AS MATERIALIZED (
       SELECT r.i, f.id, f.slug, f.source_id, f.type,
              COALESCE(f.effective_date, f.updated_at) AS d,
              COALESCE(($6::text[])[array_position($5::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
         FROM refs r JOIN pages f ON f.id = r.id
-       WHERE f.deleted_at IS NULL AND f.source_id = ANY($4::text[])
+       WHERE f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($4::text[])
          AND NOT EXISTS (SELECT 1 FROM tgt x WHERE x.i = r.i AND x.id = f.id)${excludePrivate ? ` AND ${privatePagesFilterFastForCaller('f')}` : ''} AND ${pageEligibleSql('f', floored ? { floor: 'operator_curated' } : undefined)} AND ${quarantineFilterFragment('f')}
     )
      SELECT i, NULL::text AS canonical_type, count(*)::int AS n FROM typed GROUP BY i
@@ -894,7 +894,7 @@ const PINS: Pin[] = [
     texts: () => [`SELECT id, title, left(${boundedBodyPrefixSql('pages')}, 4000) AS body,
             CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source,
             trust_tier, write_origin, ${activationSuppressedSql('pages', 'pages')} AS flagged, frontmatter
-       FROM pages WHERE id = ANY($1::int[])`],
+       FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`],
   },
   {
     from: 'src/core/ops/backlinks-paged.ts:50 targetSource (at 97bf5544dd)',
@@ -946,17 +946,17 @@ const PINS: Pin[] = [
     },
     texts: () => [`WITH tgt AS MATERIALIZED (
       SELECT k.i, t.id FROM pages t JOIN unnest($1::text[], $2::text[], $3::int[]) AS k(s, g, i) ON t.source_id = k.s AND t.slug = k.g
-       WHERE t.deleted_at IS NULL${excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : ''}
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : ''}
     ),
     refs AS MATERIALIZED (
-      SELECT DISTINCT tg.i, l.from_page_id AS id FROM links l JOIN tgt tg ON l.to_page_id = tg.id WHERE true${excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''}
+      SELECT DISTINCT tg.i, l.from_page_id AS id FROM links l JOIN tgt tg ON l.to_page_id = tg.id WHERE true AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id = l.origin_page_id AND ${rederiveHiddenSql('pages', 'o')}))${excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''}
     ),
     typed AS MATERIALIZED (
       SELECT r.i, f.id, f.slug, f.source_id, f.type,
              COALESCE(f.effective_date, f.updated_at) AS d,
              COALESCE(($6::text[])[array_position($5::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
         FROM refs r JOIN pages f ON f.id = r.id
-       WHERE f.deleted_at IS NULL AND f.source_id = ANY($4::text[])
+       WHERE f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($4::text[])
          AND NOT EXISTS (SELECT 1 FROM tgt x WHERE x.i = r.i AND x.id = f.id)${excludePrivate ? ` AND ${privatePagesFilterFastForCaller('f')}` : ''} AND ${pageEligibleSql('f', floored ? { floor: 'operator_curated' } : undefined)} AND ${quarantineFilterFragment('f')}
     )
      SELECT x.i, x.id, x.slug, x.source_id, x.canonical_type, to_char(x.d AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS d
@@ -1026,7 +1026,7 @@ const PINS: Pin[] = [
     from: 'src/core/mentions/referrers.ts:414 hydrateRecords (at 97bf5544dd)',
     case: { method: 'readReferrerRecordPages', variant: 'default', run: e => e.readReferrerRecordPages([7, 3]) },
     texts: [`SELECT id, title, CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source
-         FROM pages WHERE id = ANY($1::int[])`],
+         FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`],
   },
   {
     from: 'src/core/access/owner-only.ts:56 ownerOnlySourcesPresent (rust-engine/main reads the v320 lineage function, OWNER_ONLY_LINEAGE_PRESENT_SQL)',
@@ -2873,8 +2873,8 @@ const PINS: Pin[] = [
     case: { method: 'readEntityAnchoredPages', variant: 'default', run: e => e.readEntityAnchoredPages('default', 'people/alice-example') },
     // The second statement is written out in engine-sql (the dynamic-SQL guard allows `$4` twice only in a static
     // statement); the caller's interpolations are rebuilt here from their constants, so a drift in either fails.
-    texts: () => ['SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
-      `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug <> $2
+    texts: () => [`SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`,
+      `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.slug <> $2
        AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? '${PINNED_QUESTION_MARKER}')
        AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND ${rankingLinkSql('l')})))
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${MAX_ANCHORED}`],
@@ -3044,7 +3044,7 @@ const PINS: Pin[] = [
     from: 'src/core/search/entity-anchor.ts:43 prefixAnchoredPages (the newest pages under a slug prefix; at f9592f7a7e)',
     case: { method: 'readPrefixAnchoredPages', variant: 'default', run: e => e.readPrefixAnchoredPages('default', 'projects/widget_') },
     // The marker and the limit are written out in engine-sql; the caller's interpolations are rebuilt from their constants.
-    texts: () => [`SELECT id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE $2
+    texts: () => [`SELECT id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND slug LIKE $2
        AND type NOT IN ('question', 'synthesis') AND NOT (frontmatter ? '${PINNED_QUESTION_MARKER}')
      ORDER BY COALESCE(effective_date, updated_at) DESC, id DESC LIMIT ${MAX_ANCHORED}`],
   },
@@ -3828,7 +3828,7 @@ const PINS: Pin[] = [
     from: 'src/core/search/facts-arm.ts:417 applyFactSourcePages (the fact source page read, at b7b18e5ab3)',
     case: { method: 'listFactSourcePages', variant: 'default', run: e => e.listFactSourcePages([1, 2]) },
     texts: [`SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
-       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
+       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
        WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`],
   },
   {
@@ -4612,23 +4612,25 @@ function reflexPins(): Pin[] {
   const names = { kind: 'names' as const, titlesLc: ['alice example'], exactSlugs: ['alice-example'], slugSuffixes: ['%/alice-example'] };
   return (['none', 'caller', 'floor'] as const).flatMap((privacy): Pin[] => {
     const privacySql = pinnedReflexPrivacy(privacy);
+    /** engine-sql/reflex-reads.ts liveReflexPage (master #10971): live, unmarked, then the privacy conjunct. */
+    const live = `p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}${privacySql ? ` ${privacySql}` : ''}`;
     return [
       { from: `${at('79')} weakTitleHits (${privacy})`,
         case: { method: 'readReflexPages', variant: `titles-${privacy}`, run: e => e.readReflexPages(scope(privacy), { kind: 'titles', titlesLc: ['acme example'] }) },
         texts: () => [`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${PREFIX_SQL} AS compiled_truth
          FROM pages p
-        WHERE p.deleted_at IS NULL ${privacySql}
+        WHERE ${live}
           AND p.source_id = ANY($1::text[])
           AND lower(p.title) = ANY($2::text[])`] },
       { from: `${at('357')} the alias live check (${privacy})`,
         case: { method: 'readReflexLiveKeys', variant: privacy, run: e => e.readReflexLiveKeys(scope(privacy), ['people/alice-example']) },
         texts: () => [`SELECT p.slug, p.source_id FROM pages p
-            WHERE p.deleted_at IS NULL AND p.source_id = ANY($1::text[]) AND p.slug = ANY($2::text[]) ${privacySql}`] },
+            WHERE ${live} AND p.source_id = ANY($1::text[]) AND p.slug = ANY($2::text[])`] },
       { from: `${at('417')} the title, slug and surname arm (${privacy})`,
         case: { method: 'readReflexPages', variant: `surname-${privacy}`, run: e => e.readReflexPages(scope(privacy), { ...names, surnamePatterns: ['% example'] }) },
         texts: () => [`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${PREFIX_SQL} AS compiled_truth
              FROM pages p
-            WHERE p.deleted_at IS NULL ${privacySql}
+            WHERE ${live}
               AND p.source_id = ANY($1::text[])
               AND ( lower(p.title) = ANY($2::text[])
                  OR p.slug = ANY($3::text[])
@@ -4638,7 +4640,7 @@ function reflexPins(): Pin[] {
         case: { method: 'readReflexPages', variant: `names-${privacy}`, run: e => e.readReflexPages(scope(privacy), names) },
         texts: () => [`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${PREFIX_SQL} AS compiled_truth
              FROM pages p
-            WHERE p.deleted_at IS NULL ${privacySql}
+            WHERE ${live}
               AND p.source_id = ANY($1::text[])
               AND ( lower(p.title) = ANY($2::text[])
              OR p.slug = ANY($3::text[])
@@ -4647,19 +4649,18 @@ function reflexPins(): Pin[] {
         case: { method: 'readReflexPages', variant: `slugs-${privacy}`, run: e => e.readReflexPages(scope(privacy), { kind: 'slugs', slugs: ['people/alice-example'] }) },
         texts: () => [`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${PREFIX_SQL} AS compiled_truth
            FROM pages p
-          WHERE p.deleted_at IS NULL ${privacySql} AND p.source_id = ANY($1::text[]) AND p.slug = ANY($2::text[])`] },
+          WHERE ${live} AND p.source_id = ANY($1::text[]) AND p.slug = ANY($2::text[])`] },
       { from: `${at('531')} the CJK exact arm (${privacy})`,
         case: { method: 'readReflexPages', variant: `cjk-${privacy}`, run: e => e.readReflexPages(scope(privacy), { kind: 'cjkExact', norms: ['爱丽丝'] }) },
         texts: () => [`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${PREFIX_SQL} AS compiled_truth
              FROM pages p
-            WHERE p.deleted_at IS NULL ${privacySql}
+            WHERE ${live}
               AND p.source_id = ANY($1::text[])
               AND ( lower(p.title) = ANY($2::text[]) OR p.slug = ANY($3::text[]) )`] },
       { from: `src/core/context/proactive-brief.ts:203 entityPages at efeb078093 (${privacy}, a trust floor)`,
         case: { method: 'readBriefEntityPages', variant: privacy, run: e => e.readBriefEntityPages('default', ['people/alice-example'], { privacy, eligibility: { floor: 'operator_curated', suppressFlagged: true } }) },
         texts: () => [`SELECT p.slug, p.title, p.type FROM pages p
-      WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL
-        ${privacy !== 'none' ? `AND ${privacy === 'caller' ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}` : ''}
+      WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}${privacy !== 'none' ? ` AND ${privacy === 'caller' ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}` : ''}
         AND ${pageEligibleSql('p', { floor: 'operator_curated', suppressFlagged: true })}`] },
     ];
   });
@@ -4682,13 +4683,13 @@ function briefPins(): Pin[] {
       case: { method: 'readBriefMeetingPages', variant: 'floor', run: e => e.readBriefMeetingPages(['g1'], '2026-11-20', '2026-11-21~', elig) },
       texts: () => [`SELECT p.slug, p.source_id, p.frontmatter->>'start' AS start, p.frontmatter->'attendees' AS attendees, p.frontmatter->>'account' AS account
        FROM pages p
-      WHERE p.deleted_at IS NULL AND p.type = 'meeting' AND p.source_id = ANY($1::text[])
+      WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.type = 'meeting' AND p.source_id = ANY($1::text[])
         AND p.frontmatter->>'start' >= $2 AND p.frontmatter->>'start' <= $3
         AND ${remoteReadFloorSql('p')} AND ${pageEligibleSql('p', elig)}`] },
     { from: `${at('338')} meetingCounterparties (a trust floor)`,
       case: { method: 'readBriefEmailAliasPages', variant: 'floor', run: e => e.readBriefEmailAliasPages('default', ['alice@example.com'], elig) },
       texts: () => [`SELECT a.alias_norm, p.slug, p.title, p.type FROM page_aliases a
-       JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug AND p.deleted_at IS NULL
+       JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
       WHERE a.source_id = $1 AND a.alias_norm = ANY($2::text[])
         AND ${remoteReadFloorSql('p')} AND ${pageEligibleSql('p', elig)}`] },
     { from: `${at('421')} loopItems worldProjections (a trust floor)`,
@@ -4701,7 +4702,8 @@ function briefPins(): Pin[] {
       case: { method: 'readBriefPageVersions', variant: 'default', run: e => e.readBriefPageVersions(5, '2026-11-01T00:00:00.000Z', 65536, 5) },
       texts: [`SELECT v.id, CASE WHEN octet_length(v.compiled_truth) + octet_length(COALESCE(v.timeline, '')) <= $1 THEN v.compiled_truth END AS compiled_truth,
               v.timeline, v.snapshot_at, v.is_deleted
-         FROM page_versions v WHERE v.page_id = $2 AND v.snapshot_at >= $3::timestamptz
+         FROM page_versions v JOIN pages p ON p.id = v.page_id AND ${rederiveHiddenSql('pages', 'p')}
+        WHERE v.page_id = $2 AND v.snapshot_at >= $3::timestamptz
         ORDER BY v.id DESC LIMIT 5`] },
   ];
   const byPrivacy = (['none', 'caller', 'floor'] as const).flatMap((privacy): Pin[] => [
@@ -4710,7 +4712,7 @@ function briefPins(): Pin[] {
       texts: () => [`SELECT p.id, CASE WHEN octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) <= $1 THEN p.compiled_truth END AS compiled_truth,
             p.timeline, p.trust_tier, p.write_origin
        FROM pages p
-      WHERE p.source_id = $2 AND p.slug = $3 AND p.deleted_at IS NULL
+      WHERE p.source_id = $2 AND p.slug = $3 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
         AND ${privacy === 'none' ? 'TRUE' : privacy === 'caller' ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}
         AND ${pageEligibleSql('p', elig)}`] },
     { from: `${at('491')} editItem timeline entry (${privacy}, a trust floor; renumbered: since $2 and $3)`,
@@ -4781,10 +4783,10 @@ function pinnedLongPageSizes(scope: { sourceId?: string; sourceIds?: string[]; m
 function pinnedReferrersCte(excludePrivate: boolean, floored: boolean): string {
   return `WITH tgt AS MATERIALIZED (
       SELECT t.id FROM pages t JOIN unnest($1::text[], $2::text[]) AS k(s, g) ON t.source_id = k.s AND t.slug = k.g
-       WHERE t.deleted_at IS NULL${excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : ''}
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : ''}
     ),
     refs AS MATERIALIZED (
-      SELECT DISTINCT l.from_page_id AS id FROM links l WHERE l.to_page_id IN (SELECT id FROM tgt)${excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''}
+      SELECT DISTINCT l.from_page_id AS id FROM links l WHERE l.to_page_id IN (SELECT id FROM tgt) AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id = l.origin_page_id AND ${rederiveHiddenSql('pages', 'o')}))${excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''}
     ),
     typed AS MATERIALIZED (
       SELECT f.id, f.slug, f.source_id, f.type,
@@ -4792,7 +4794,7 @@ function pinnedReferrersCte(excludePrivate: boolean, floored: boolean): string {
              COALESCE(($5::text[])[array_position($4::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
         FROM pages f
        WHERE f.id IN (SELECT id FROM refs)
-         AND f.deleted_at IS NULL AND f.source_id = ANY($3::text[])
+         AND f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($3::text[])
          AND f.id NOT IN (SELECT id FROM tgt)${excludePrivate ? ` AND ${privatePagesFilterFastForCaller('f')}` : ''} AND ${pageEligibleSql('f', floored ? { floor: 'operator_curated' } : undefined)} AND ${quarantineFilterFragment('f')}
     )`;
 }

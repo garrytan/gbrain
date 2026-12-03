@@ -11640,6 +11640,7 @@
         "readMentionPolicyFingerprints": "none",
         "readMentionStatusStates": "none",
         "readMigrationPageColumns": "none",
+        "readMigrationRederiveState": "none",
         "readMigrationRows": "none",
         "readMirrorGateRows": "none",
         "readMovedBeliefLifetimes": "none",
