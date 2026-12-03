@@ -1,9 +1,9 @@
 {
   "schema": "engine-pregate-baseline/1",
   "recorded": {
-    "at": "2026-12-03T03:11:27.820Z",
+    "at": "2026-12-03T05:02:44.250Z",
     "gbrain_version": "0.60.798.0",
-    "gbrain_commit": "eba27ec9bca251a0a8b756ea308337d27ec82435"
+    "gbrain_commit": "abab19078fe19ed99558579b09170c39d6400e51"
   },
   "sample": {
     "per_type": 8,
@@ -12,15 +12,17 @@
     "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
     "matches_published_sha256": true,
     "embedding": "ollama:all-minilm",
-    "top_k": 5
+    "embedding_dimensions": 384,
+    "top_k": 5,
+    "page_names": "hashed-v1"
   },
   "engines": {
     "pglite": {
       "keyword": {
         "p_at_5": 0.2772727272727273,
-        "r_at_5": 0.8636363636363636,
-        "mrr": 0.7791666666666667,
-        "ndcg_at_5": 0.7923312995826535
+        "r_at_5": 0.8484848484848485,
+        "mrr": 0.8030303030303029,
+        "ndcg_at_5": 0.805967589272282
       },
       "vector": {
         "p_at_5": 0.3090909090909091,
@@ -38,9 +40,9 @@
     "postgres": {
       "keyword": {
         "p_at_5": 0.2772727272727273,
-        "r_at_5": 0.8636363636363636,
-        "mrr": 0.7791666666666667,
-        "ndcg_at_5": 0.7923312995826535
+        "r_at_5": 0.8484848484848485,
+        "mrr": 0.8030303030303029,
+        "ndcg_at_5": 0.805967589272282
       },
       "vector": {
         "p_at_5": 0.3090909090909091,
